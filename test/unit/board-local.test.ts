@@ -5,14 +5,12 @@ import type {
   BoardConnector,
   BoardItem,
   DecisionAskInput,
-  DecisionProofWriter,
   DecisionRecordCall,
   DocLinked,
   ItemAddInput,
   ItemPlace,
   ItemRanked,
   LocalBoard,
-  RequestDecider,
   RequestSettlement,
 } from '../../src/board/contract.js';
 import { strictRequestOf, type DecideRequest } from '../../src/board/decide.js';
@@ -25,7 +23,6 @@ import {
   checkSameItems,
   checkSettlement,
   closeRequestIn,
-  moveItemIn,
   rankItemIn,
   type Edit,
 } from '../../src/board/edit.js';
@@ -33,15 +30,12 @@ import { resolveFields, declaredFields } from '../../src/board/fields.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readDecisionLog, readWaiting, type BoardDoc } from '../../src/board/files.js';
 import { boardJsonText } from '../../src/board/json.js';
 import { createLocalBoard, type LocalBoardOptions } from '../../src/board/local.js';
-import { firstStageOf, requireSettableStage, requireStage, stageShown, stagesOf, UNLISTED_MARK } from '../../src/board/stages.js';
+import { firstStageOf, requireStage, stageShown, stagesOf, UNLISTED_MARK } from '../../src/board/stages.js';
 import { trackIdIssue, trackNameIssue, tracksOf } from '../../src/board/tracks.js';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { Deps, LinkInfo } from '../../src/core/deps.js';
-import type { DecisionInput, DecisionWrite } from '../../src/core/owner-record.js';
-import { canonicalRequestText, requestHashOf } from '../../src/core/request-hash.js';
+import { canonicalRequestText } from '../../src/core/request-text.js';
 import { ok } from '../../src/core/result.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
-import { guardsFor } from '../../src/guards/registry.js';
 import {
   boardKeys,
   boardTextLimits,
@@ -53,30 +47,23 @@ import {
   env,
   files as fileNames,
   flags,
-  guardIds,
-  guardValues,
   maxBoardNumber,
-  maxEchoChars,
   markLimits,
   maxFileBytes,
-  relayedMarker,
-  requestDeciders,
   requestGroups,
   stateLock,
   values,
-  workerFieldGuard,
   type CommandName,
 } from '../../src/names.js';
 import type { CheckedRecord } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
-import { softwareRecipe } from '../../src/recipes/software/entry.js';
 import { softwareRecordCheck } from '../../src/recipes/software/record.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { describeBoardContract } from '../contract/board-contract.js';
-import { APPROVAL_ID, APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
+import { LINKED_ID, REQUEST_LINK, linkedRequest } from '../helpers/linked-request.js';
 import { boardRepo, type BoardRepo } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, withFailingWrites, withFsWatch } from '../helpers/fake-deps.js';
-import { HOOK, linkAt } from '../helpers/guard-fixture.js';
+import { linkAt } from '../helpers/state-repo.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { publishBoard } from '../helpers/publish-recipe.js';
 import { sampleBoard } from '../helpers/sample-config.js';
@@ -439,28 +426,6 @@ describe('the stages of the recipe', () => {
     }
   });
 
-  it('refuses a flow-only stage with exit 2, and names the flow that the recipe gives for it', () => {
-    for (const [stage, flow] of Object.entries(softwareBoard.flowOnly ?? {})) {
-      const result = requireSettableStage(softwareBoard, stage);
-      expect(exitOf(result)).toBe(2);
-      expect(errorOf(result).message).toContain(flow);
-    }
-    expect(valueOf(requireSettableStage(softwareBoard, 'building'))).toBe('building');
-  });
-
-  it('names the flow of a recipe whose flow-only mark names another flow', () => {
-    const result = requireSettableStage(publishBoard, 'printed');
-    expect(exitOf(result)).toBe(2);
-    expect(errorOf(result).message).toContain('press flow');
-    expect(errorOf(result).message).not.toContain('merge');
-  });
-
-  it('refuses an unknown stage before it looks at the flow-only marks, and still lists the stages', () => {
-    const result = requireSettableStage(softwareBoard, 'nowhere');
-    expect(exitOf(result)).toBe(2);
-    expect(errorOf(result).message).toContain('ticket');
-  });
-
   it('shows a stored stage as written, and a stored stage outside the list with a mark', () => {
     expect(stageShown(softwareBoard, 'building')).toBe('building');
     expect(stageShown(softwareBoard, 'merged')).toBe('merged');
@@ -557,7 +522,6 @@ const SAMPLE = readFileSync(join(__dirname, '..', 'fixtures', 'board-sample.json
 const EMPTY_BOARD = jsonOf({ [QUEUE]: [], items: [], tracks: [] });
 const LOCK_FILE = join(LAYOUT.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
 const PRIORITY = { priority: 'P1' } as const;
-/** An environment that gives the owner store a place. A change of a request needs one. */
 const STORE_ENV = { PATH: '/bin', XDG_STATE_HOME: '/state' };
 const DOC_PATH = 'docs/design.md';
 
@@ -720,15 +684,15 @@ describe('the local connector: the parent field', () => {
 describe('the local connector: item results', () => {
   it('checks the result from the locked board before it changes the state or adds a note', async () => {
     const repo = await repoWith(boardWith([item('B-1')]));
-    const concurrent = boardWith([item('B-1', { result: { kind: 'merged', ref: '45' } })]);
+    const concurrent = boardWith([item('B-1', { result: { kind: 'merged', extra: 'keep' } })]);
     let arrived = false;
     const deps = withFsWatch(repo.deps, (_method, path) => {
       if (path !== LOCK_FILE || arrived) return;
       arrived = true;
       repo.deps.seed(BOARD_PATH, concurrent);
     });
-    const result = await connectorOf({ ...repo, deps }).closeItem('B-1', 'Finished work', { kind: 'shipped' });
-    expect(errorOf(result)).toMatchObject({ kind: 'usage', message: 'the result of B-1 takes only --result-version and --text' });
+    const result = await connectorOf({ ...repo, deps }).closeItem('B-1', 'Finished work', { version: 'v2' });
+    expect(errorOf(result)).toMatchObject({ kind: 'failure', message: 'board.json: the "result" of B-1 has the wrong form' });
     expectUntouched(repo, concurrent);
   });
 
@@ -946,37 +910,10 @@ describe('the local connector: item notes', () => {
     } });
   });
 
-  it.each(['note', 'close'] as const)('refuses a full commit id in %s before the lock and does not repeat it', async (action) => {
-    const board = boardWith([item('B-1')]);
-    const repo = await repoWith(board);
-    const lockCalls: string[] = [];
-    const deps = withFsWatch(repo.deps, (method, path) => {
-      if (path === LOCK_FILE) lockCalls.push(method);
-    });
-    const done = await writeNote(connectorOf({ ...repo, deps }), action, fullCommitId);
-    const again = action === 'note' ? 'factory item note B-1 TEXT' : 'factory item close B-1 --reason TEXT';
-    expect(done).toEqual({ ok: false, error: {
-      kind: 'safety', message: 'the note or close reason looks like a token',
-      hint: `Remove the token from the text. Then run "${again}" again.`,
-    } });
-    expect(lockCalls).toEqual([]);
-    expectUntouched(repo, board);
-  });
-
-  it.each(['note', 'close'] as const)('allows a full commit id in %s when the secrets guard is off', async (action) => {
+  it.each(['note', 'close'] as const)('takes a full commit id in %s', async (action) => {
     const repo = await repoWith(boardWith([item('B-1')]));
-    const guards = guardSourceOf({ home: HOME, values: { [guardIds.secrets]: guardValues.off }, state: null });
-    const result = await writeNote(connectorOf({ ...repo, deps: { ...repo.deps, guards } }), action, fullCommitId);
-    expect(result.ok).toBe(true);
+    valueOf(await writeNote(connectorOf(repo), action, fullCommitId));
     expect(itemAfter(repo, 'B-1')[boardKeys.notes]).toEqual([{ text: fullCommitId, at: repo.deps.now().toISOString() }]);
-  });
-
-  it.each(['note', 'close'] as const)('allows a short commit id in %s when the secrets guard is on', async (action) => {
-    const repo = await repoWith(boardWith([item('B-1')]));
-    const text = fullCommitId.slice(0, 7);
-    const result = await writeNote(connectorOf(repo), action, text);
-    expect(result.ok).toBe(true);
-    expect(itemAfter(repo, 'B-1')[boardKeys.notes]).toEqual([{ text, at: repo.deps.now().toISOString() }]);
   });
 });
 
@@ -1383,7 +1320,7 @@ describe('the local connector: the ids of a write', () => {
     expect(request.options).toEqual(options);
   });
 
-  it('keeps doc paths through add, strict read and link, and changes the hash', async () => {
+  it('keeps doc paths through add, strict read and link, and changes the canonical text', async () => {
     const repo = await repoWith(EMPTY_BOARD, { env: STORE_ENV });
     repo.deps.seed(join(HOME, 'docs/other.md'), '# Other\n');
     const connector = connectorOf(repo);
@@ -1394,7 +1331,7 @@ describe('the local connector: the ids of a write', () => {
     expect(valueOf(await connector.linkRequestDoc({ id: 'D-1', path: 'docs/other.md' }))).toBe(true);
     const after = valueOf(strictRequestOf(valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? '')), 'D-1'));
     expect(after.docs).toEqual([DOC_PATH, 'docs/other.md']);
-    expect(after.hash).not.toBe(before.hash);
+    expect(after.canonical).not.toBe(before.canonical);
   });
 
   it('leaves the rows that are open as they are when it adds one, even for a row with no open time', async () => {
@@ -1518,28 +1455,16 @@ describe('the local connector: a file that cannot be read', () => {
   });
 });
 
-describe('the local connector: the lost-id check', () => {
-  it('refuses with exit 4 a write on a board that lost an item id since the last commit, and writes nothing', async () => {
+describe('the local connector: the item ids of the last commit', () => {
+  it('writes to a board that lacks an item of the last commit, and keeps the text on disk', async () => {
     const head = boardWith([item('B-1'), item('B-2')]);
-    const board = boardWith([item('B-1')]);
-    const repo = await boardRepo({ board, head });
-    const error = errorOf(await connectorOf(repo).addTrack({ id: 'core', name: 'Core', roadmap: true }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('B-2');
-    expectUntouched(repo, board);
+    const repo = await boardRepo({ board: boardWith([item('B-1')]), head });
+    expect(await connectorOf(repo).addTrack({ id: 'core', name: 'Core', roadmap: true })).toMatchObject({ ok: true });
+    expect(JSON.parse(repo.textOf(fileNames.board) ?? '')).toMatchObject({ items: [{ id: 'B-1' }] });
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
   });
 
-  it('refuses with exit 4 a write on a board where an item id differs in case from the last commit', async () => {
-    const head = boardWith([{ id: 'b-1', title: 'Old form', status: 'open' }]);
-    const board = boardWith([item('B-1')]);
-    const repo = await boardRepo({ board, head });
-    const error = errorOf(await connectorOf(repo).addTrack({ id: 'core', name: 'Core', roadmap: true }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('b-1');
-    expectUntouched(repo, board);
-  });
-
-  it('lets a track add, a state move and a stage move pass, because they keep every item id', async () => {
+  it('lets a track add, a state move and a stage move pass', async () => {
     const board = boardWith([item('B-1'), item('B-2')]);
     const repo = await boardRepo({ board });
     const connector = connectorOf(repo);
@@ -1561,15 +1486,6 @@ describe('the local connector: an item that is not on the board', () => {
       expect(exitOf(await connector.linkDoc({ id, path: DOC_PATH })), id).toBe(2);
     }
     expectUntouched(repo, EMPTY_BOARD);
-  });
-
-  it('refuses a stage that only a flow sets with exit 2, names the flow, and takes no lock', async () => {
-    const repo = await repoWith(boardWith([item('B-1')]));
-    const error = errorOf(await connectorOf(repo).moveItem('B-1', { stage: 'merged' }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('merge flow');
-    expect(repo.gitCommands()).toEqual([]);
-    expect(repo.commits).toEqual([]);
   });
 });
 
@@ -1647,10 +1563,6 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     ['the local config of the factory folder', fileNames.localConfig],
     ['the local config in capital letters', fileNames.localConfig.toUpperCase()],
     ['the local config with a capital first letter', upperFirst(fileNames.localConfig)],
-    ['a file in a folder that starts with a dot', '.hidden/plan.md'],
-    ['a file that starts with a dot', 'docs/.plan.md'],
-    ['a file below a folder that starts with a dot', 'docs/.hidden/plan.md'],
-    ['a file in the orders folder', `${dirs.state}/${dirs.orders}/order.md`],
   ])('refuses %s with exit 4, a remedy line, and writes nothing, also when the file is there', async (_name, path) => {
     const board = boardWith([item('B-1')]);
     const repo = await repoWith(board);
@@ -1676,12 +1588,12 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expect(valueOf(parseBoard(repo.textOf(fileNames.board) ?? '', QUEUE)).items[0]?.record['docs']).toEqual([path]);
   });
 
-  it('keeps the message to the cut path: a long part with a dot does not appear whole', async () => {
+  it.each(['.hidden/plan.md', 'docs/.plan.md', 'docs/.hidden/plan.md', `${dirs.state}/${dirs.orders}/order.md`])('links the file %s, with a part that starts with a dot', async (path) => {
     const repo = await repoWith(boardWith([item('B-1')]));
-    const part = `.${'a'.repeat(150)}`;
-    const error = errorOf(await link(repo, `${part}/x.md`));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).not.toContain('a'.repeat(maxEchoChars + 1));
+    repo.deps.seed(join(HOME, path), '# Plan\n');
+    valueOf(await link(repo, path));
+    expect(itemAfter(repo, 'B-1')['docs']).toEqual([path]);
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('refuses a path with a zero-width space with exit 2, also when the file is there, and writes nothing', async () => {
@@ -1892,14 +1804,11 @@ describe('the local connector: request doc links', () => {
     });
   });
 
-  it.each([
-    ['an answered request', (): string => storeOf(storedRecord()), 2],
-    ['an unreadable owner store', (): string => '{', 1],
-  ] as const)('refuses %s with the expected exit code and changes nothing', async (_name, store, exit) => {
-    const repo = await decideRepo({ store: store() });
+  it('refuses an answered request with exit 2 and changes nothing', async () => {
+    const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(answerRow()) });
     repo.deps.seed(join(HOME, DOC_PATH), '# Context\n');
     const waiting = repo.textOf(fileNames.waiting);
-    expect(exitOf(await link(localOf(repo.deps)))).toBe(exit);
+    expect(exitOf(await link(localOf(repo.deps)))).toBe(2);
     expect(repo.textOf(fileNames.waiting)).toBe(waiting);
     expect(repo.commits).toEqual([]);
   });
@@ -1909,7 +1818,6 @@ describe('the local connector: request doc links', () => {
     [`docs/a${String.fromCodePoint(0x200b)}.md`, 2], [`docs/a${String.fromCodePoint(0x202e)}.md`, 2],
     [`${'d'.repeat(198)}.md`, 2], ['docs/missing.md', 2], ['docs', 2],
     [fileNames.localConfig, 4], [fileNames.localConfig.toUpperCase(), 4],
-    ['.hidden/plan.md', 4], ['docs/.plan.md', 4], [`${dirs.state}/${dirs.orders}/order.md`, 4],
   ];
 
   it.each(badPaths)('refuses doc path %s with exit %s on add and link', async (path, exit) => {
@@ -1920,6 +1828,18 @@ describe('the local connector: request doc links', () => {
     const connector = connectorOf(repo);
     expect(exitOf(await link(connector, path))).toBe(exit);
     expect(exitOf(await connector.askDecision({ ...DECISION, docs: [path] }))).toBe(exit);
+    expect(repo.textOf(fileNames.waiting)).toBe(waiting);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it.each(['.hidden/plan.md', 'docs/.plan.md', `${dirs.state}/${dirs.orders}/order.md`])('takes no doc path %s with a dot part on add and link', async (path) => {
+    const waiting = waitingWithDocs();
+    const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
+    repo.deps.seed(join(HOME, path), '# Context\n');
+    const connector = connectorOf(repo);
+    for (const result of [await link(connector, path), await connector.askDecision({ ...DECISION, docs: [path] })]) {
+      expect(errorOf<unknown>(result)).toMatchObject({ kind: 'usage', message: expect.stringContaining('starts with a dot') });
+    }
     expect(repo.textOf(fileNames.waiting)).toBe(waiting);
     expect(repo.commits).toEqual([]);
   });
@@ -1957,17 +1877,14 @@ describe('the local connector: request doc links', () => {
   });
 });
 
-describe('the local connector: the version of a relay', () => {
+describe('the local connector: the pin of a close', () => {
   const OPENED = '2030-01-01T00:00:00.000Z';
   const CHANGED = '2030-01-01T00:00:00.001Z';
   const waitingAt = (extra: Record<string, unknown> = {}): string => jsonOf({ intro: '', groups: [], items: [
     { id: 'D-1', title: 'Open', question: 'Choose?', options: [{ key: 'a', text: 'Yes' }], opened_at: OPENED, group: 'now', ...extra },
   ] });
 
-  it.each([
-    ['an old time', OPENED, 1, 'request D-1 is not the version of --since "2030-01-01T00:00:00.000Z"'],
-    ['no time', undefined, 2, 'request D-1 changed after it was added, so a relay needs --since STAMP'],
-  ] as const)('stops a relay with %s when the request changes before the lock', async (_name, since, exit, message) => {
+  it('stops a close when the request changes after the pin and before the lock', async () => {
     const repo = await repoWith(EMPTY_BOARD, { waiting: waitingAt(), env: STORE_ENV });
     let changed = false;
     const deps = withFsWatch(repo.deps, (_method, path) => {
@@ -1975,12 +1892,11 @@ describe('the local connector: the version of a relay', () => {
       changed = true;
       repo.deps.seed(WAITING_PATH, waitingAt({ title: 'New', changed_at: CHANGED }));
     });
-    const board = connectorOf({ ...repo, deps });
-    expect(valueOf(await board.listRequests())[0]?.changedAt).toBeNull();
-    const result = await board.closeRequest('D-1', { decider: 'coordinator', decision: 'a', relayed: true, ...(since === undefined ? {} : { since }) });
+    const error = errorOf(await connectorOf({ ...repo, deps }).closeRequest('D-1', { decision: 'Use a', givenBy: 'Ada', since: OPENED }));
     expect(changed).toBe(true);
-    expect(exitOf(result)).toBe(exit);
-    expect(errorOf(result).message).toBe(message);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe(`request D-1 changed at ${CHANGED}, after ${OPENED}`);
+    expect(error.hint).toContain(`"factory request close D-1 --decision 'Use a' --made-by Ada --since ${CHANGED}"`);
     expect(repo.textOf(fileNames.waiting)).toBe(waitingAt({ title: 'New', changed_at: CHANGED }));
     expect(repo.commits).toEqual([]);
   });
@@ -2472,7 +2388,7 @@ describe('the local connector: item rank', () => {
   });
 });
 
-// The decision operations: read an open request, and record the answer of the owner.
+// The decision operations: read an open request, and record an answer.
 
 const PERSON_ENV = { [env.stateHome]: '/state', [env.userHome]: '/home/me' };
 const DECISIONS_PATH = '/state/factory/owner-decisions.json';
@@ -2498,7 +2414,6 @@ const requestTextOf = (entry: Record<string, unknown>): string => {
   return text.value;
 };
 const TEXT = requestTextOf(ENTRY);
-const HASH = requestHashOf(TEXT);
 
 const waitingOf = (...entries: readonly Record<string, unknown>[]): string => jsonOf({ intro: '', groups: [], items: entries });
 const logOf = (...rows: readonly Record<string, unknown>[]): string => jsonOf({ rows });
@@ -2506,7 +2421,7 @@ const answerRow = (overrides: Record<string, unknown> = {}): Record<string, unkn
   item: 'D-1: Pick a plan',
   decision: 'a',
   date: '2030-01-02',
-  by: 'owner',
+  at: AT,
   request: TEXT,
   ...overrides,
 });
@@ -2516,22 +2431,10 @@ const closedRow = (overrides: Record<string, unknown> = {}): Record<string, unkn
   date: '2030-01-02',
   ...overrides,
 });
-const storedRecord = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
-  node: NODE,
-  root: HOME,
-  id: 'D-1',
-  option: 'a',
-  hash: HASH,
-  at: AT,
-  ...overrides,
-});
-const storeOf = (...records: readonly Record<string, unknown>[]): string => jsonOf({ schema: 1, records });
 
 interface DecideSetup {
   readonly waiting?: string;
   readonly decisionLog?: string;
-  readonly store?: string;
-  readonly env?: Readonly<Record<string, string | undefined>>;
   /** False: the profile folder is not there. */
   readonly profile?: boolean;
   readonly profileLog?: string;
@@ -2542,10 +2445,9 @@ const decideRepo = async (setup: DecideSetup = {}): Promise<BoardRepo> => {
     board: EMPTY_BOARD,
     waiting: setup.waiting ?? waitingOf(ENTRY),
     ...(setup.decisionLog === undefined ? {} : { decisionLog: setup.decisionLog }),
-    env: setup.env ?? PERSON_ENV,
+    env: PERSON_ENV,
   });
   if (setup.profile !== false) repo.deps.seedDir(PROFILE_DIR);
-  if (setup.store !== undefined) repo.deps.seed(DECISIONS_PATH, setup.store);
   if (setup.profileLog !== undefined) repo.deps.seed(PROFILE_LOG_PATH, setup.profileLog);
   return repo;
 };
@@ -2569,69 +2471,23 @@ const requestOf = (entry: Record<string, unknown>): DecideRequest =>
 const callOf = (overrides: Partial<DecisionRecordCall> = {}): DecisionRecordCall => ({
   request: requestOf(ENTRY),
   option: 'a',
+  givenBy: null,
   note: null,
   at: AT,
   ...overrides,
 });
 
-interface ProofSpy {
-  readonly writer: DecisionProofWriter;
-  readonly calls: DecisionInput[];
-}
-
-/** A writer of the owner record that keeps its inputs. It stands in for the writer that the command of decide gives. */
-const proofSpy = (
-  result: CliResult<DecisionWrite> = ok({ outcome: 'stored', warning: null }),
-  during: () => Promise<void> = async () => undefined,
-): ProofSpy => {
-  const calls: DecisionInput[] = [];
-  return {
-    calls,
-    writer: async (input) => {
-      calls.push(input);
-      await during();
-      return result;
-    },
-  };
-};
-
 const kindAt = async (repo: BoardRepo, path: string): Promise<string | null> => valueOf(await repo.deps.fs.lstat(path));
 
-describe('the local connector: an open request for the owner', () => {
-  it('reads an open request with its canonical text, its hash, no stored record and the place, and writes nothing', async () => {
+describe('the local connector: an open request for its answer', () => {
+  it('reads an open request with its canonical text, and writes nothing', async () => {
     const repo = await decideRepo();
     const before = new Map(repo.deps.files);
     const read = valueOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(read.request).toMatchObject({ id: 'D-1', title: 'Pick a plan', canonical: TEXT, hash: HASH });
-    expect(read.stored).toEqual({ kind: 'none' });
-    expect(read.place).toEqual({ node: NODE, root: HOME, path: DECISIONS_PATH });
+    expect(read).toMatchObject({ id: 'D-1', title: 'Pick a plan', canonical: TEXT });
     expect(repo.deps.files).toEqual(before);
     expect(repo.commits).toEqual([]);
     expect(repo.deps.files.has(LOCK_FILE)).toBe(false);
-  });
-
-  it('gives the record of the store for the same request text, with the stored option and time', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord({ option: 'b' })) });
-    const read = valueOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(read.stored).toEqual({ kind: 'record', node: NODE, root: HOME, id: 'D-1', option: 'b', at: AT });
-  });
-
-  it('reads a row of four keys against an owner record that holds the hash from before the two new keys', async () => {
-    /** The SHA-256 of the canonical text of `ENTRY`, as an older build stored it. */
-    const olderHash = 'f05b05a0fee4b0db32e437f89268a9e34b557640d9f779274da7cbde438884d9';
-    const repo = await decideRepo({ store: storeOf(storedRecord({ hash: olderHash })) });
-    const read = valueOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(read.request).toMatchObject({ openedAt: null, group: null, hash: olderHash });
-    expect(read.stored).toEqual({ kind: 'record', node: NODE, root: HOME, id: 'D-1', option: 'a', at: AT });
-  });
-
-  it('reads a row with the open time and the group, hashes the whole row, and finds a mismatch for the hash of the four keys', async () => {
-    const entry = { ...ENTRY, opened_at: AT, group: 'later' };
-    const repo = await decideRepo({ waiting: waitingOf(entry), store: storeOf(storedRecord()) });
-    const read = valueOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(read.request).toMatchObject({ openedAt: AT, group: 'later', canonical: requestTextOf(entry), hash: requestHashOf(requestTextOf(entry)) });
-    expect(read.request.hash).not.toBe(HASH);
-    expect(read.stored).toEqual({ kind: 'mismatch', option: 'a', at: AT });
   });
 
   it.each([
@@ -2647,40 +2503,17 @@ describe('the local connector: an open request for the owner', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('gives a mismatch with the stored option and time for a record of another request text', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord({ hash: requestHashOf(requestTextOf(CHANGED_ENTRY)) })) });
-    const read = valueOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(read.stored).toEqual({ kind: 'mismatch', option: 'a', at: AT });
-  });
-
-  it.each([
-    ['another node', { node: 'other' }],
-    ['another root', { root: '/h/other' }],
-  ])('does not count a record of %s', async (_name, overrides) => {
-    const repo = await decideRepo({ store: storeOf(storedRecord(overrides)) });
-    expect(valueOf(await localOf(repo.deps).decisionRequest('D-1')).stored).toEqual({ kind: 'none' });
-  });
-
-  it('stops with exit 4 when the delete guard is off, and changes nothing', async () => {
-    const repo = await decideRepo({ store: storeOf() });
-    repo.deps.files.delete(HOOK);
-    const before = new Map(repo.deps.files);
-    const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(repo.deps.files).toEqual(before);
-  });
-
-  it('exits 2 for a number that no file and no store record holds', async () => {
+  it('exits 2 for a number that no file holds', async () => {
     const repo = await decideRepo();
     const error = errorOf(await localOf(repo.deps).decisionRequest('D-9'));
     expect(exitCodeOf[error.kind]).toBe(2);
     expect(error.message).toContain(fileNames.waiting);
   });
 
-  it('exits 1 for a closed number and names its date', async () => {
+  it('exits 2 for a closed number and names its date', async () => {
     const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(closedRow()) });
     const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(exitCodeOf[error.kind]).toBe(2);
     expect(error.message).toContain('closed');
     expect(error.message).toContain('2030-01-02');
   });
@@ -2689,68 +2522,6 @@ describe('the local connector: an open request for the owner', () => {
     const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(closedRow({ date: '2030\u001b[31m-01-02' })) });
     const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
     expect(error.message).not.toContain('\u001b');
-  });
-
-  it('reports a closed number before it looks for the place of the decision file', async () => {
-    const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(closedRow()), env: {} });
-    const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(error.message).toContain('closed');
-  });
-
-  it('exits 1 for a number that only the store holds, and names the stored time', async () => {
-    const repo = await decideRepo({ waiting: waitingOf(), store: storeOf(storedRecord()) });
-    const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(AT);
-  });
-
-  it('exits 1 for an answered row with a matching store record, and names the date of the answer', async () => {
-    const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(answerRow()), store: storeOf(storedRecord()) });
-    const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('2030-01-02');
-    expect(error.hint).toContain(commandText(commandLines.requestAdd));
-  });
-
-  it.each([
-    ['no record in the store', answerRow(), storeOf()],
-    ['no decision file', answerRow(), undefined],
-    ['a record of another request text', answerRow({ request: requestTextOf(CHANGED_ENTRY) }), storeOf(storedRecord())],
-    ['a row with no request text', Object.fromEntries(Object.entries(answerRow()).filter(([key]) => key !== 'request')), storeOf(storedRecord())],
-    ['another value of the by key', answerRow({ by: 'coordinator' }), storeOf()],
-  ])('exits 1 for a row with %s: it is not an owner answer, and the remedy adds a new request', async (_name, row, store) => {
-    const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(row), ...(store === undefined ? {} : { store }) });
-    const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('not an owner answer');
-    expect(error.hint).toContain(commandText(commandLines.requestAdd));
-  });
-
-  it.each([
-    ['an open request', waitingOf(ENTRY), logOf()],
-    ['an answered row', waitingOf(), logOf(answerRow())],
-    ['a number that is in no file', waitingOf(), logOf()],
-  ])('exits 1 and names the decision file when it cannot be read, for %s', async (_name, waiting, decisionLog) => {
-    const repo = await decideRepo({ waiting, decisionLog, store: 'not json' });
-    const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(DECISIONS_PATH);
-  });
-
-  it('exits 1 before the prompt when no variable names a state folder', async () => {
-    const repo = await decideRepo({ env: {} });
-    const before = new Map(repo.deps.files);
-    const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('no variable names a state folder');
-    expect(error.hint).toContain(env.stateHome);
-    expect(repo.deps.files).toEqual(before);
-    expect(repo.commits).toEqual([]);
-  });
-
-  it('exits 4 when the decision file would be inside the factory folder', async () => {
-    const repo = await decideRepo({ env: { [env.stateHome]: `${HOME}/state`, [env.userHome]: '/home/me' } });
-    expect(exitOf(await localOf(repo.deps).decisionRequest('D-1'))).toBe(4);
   });
 
   it('exits 1 and names both files for a number that is in the waiting file and in the log', async () => {
@@ -2772,12 +2543,6 @@ describe('the local connector: an open request for the owner', () => {
     expect(error.hint).toContain(commandText(commandLines.requestClose));
   });
 
-  it('reads the strict entry before the store: a bad entry exits 1 with no record needed', async () => {
-    const repo = await decideRepo({ waiting: waitingOf({ ...ENTRY, title: 'two\nlines' }), store: 'not json' });
-    const error = errorOf(await localOf(repo.deps).decisionRequest('D-1'));
-    expect(error.message).toContain(fileNames.waiting);
-  });
-
   it('stops on a board with the old queue key, as a write does', async () => {
     const repo = await decideRepo();
     repo.deps.seed(BOARD_PATH, jsonOf({ queue: [], items: [] }));
@@ -2790,47 +2555,42 @@ describe('the local connector: an open request for the owner', () => {
     const repo = await decideRepo();
     repo.deps.seed(LOCK_FILE, '1\n');
     const slept = repo.deps.sleeps.length;
-    expect(valueOf(await localOf(repo.deps).decisionRequest('D-1')).request.id).toBe('D-1');
+    expect(valueOf(await localOf(repo.deps).decisionRequest('D-1')).id).toBe('D-1');
     expect(repo.deps.sleeps.length).toBe(slept);
     expect(repo.deps.files.get(LOCK_FILE)).toBe('1\n');
   });
 });
 
-describe('the local connector: record the answer of the owner', () => {
-  const filesOf = (repo: BoardRepo): string[] => [...repo.deps.files.keys()].sort();
-
+describe('the local connector: record an answer', () => {
   it('writes the record file and a line at the top of log.md in the same commit as the board files', async () => {
     const repo = await decideRepo();
-    const spy = proofSpy();
-    const recorded = valueOf(await localOf(repo.deps).recordDecision(callOf(), spy.writer));
-    expect(recorded).toEqual({ id: 'D-1', option: 'a', path: RECORD_PATH, outcome: 'stored', warning: null });
+    const recorded = valueOf(await localOf(repo.deps).recordDecision(callOf()));
+    expect(recorded).toEqual({ id: 'D-1', option: 'a', path: RECORD_PATH });
     expect(repo.commits).toHaveLength(1);
     expect(repo.commits[0]?.message).toBe('chore: record decision D-1');
     expect([...(repo.commits[0]?.staged ?? [])].sort()).toEqual(
       [fileNames.waiting, fileNames.decisionLog, RECORD_PATH, stateRel.profileLog].sort(),
     );
     const record = repo.textOf(RECORD_PATH) ?? '';
-    expect(record).toContain('decided_by: owner');
+    expect(record).not.toContain('decided_by');
     expect(record).toContain(`context: ${NODE}`);
     expect(record).toContain(`time: ${AT}`);
     expect(repo.textOf(stateRel.profileLog)).toBe(`# Decision log\n\n- 2030-01-02 D-1: a ([[${RECORD_NAME.slice(0, -3)}]])\n`);
-    expect(spy.calls).toEqual([{ id: 'D-1', option: 'a', hash: HASH, at: AT }]);
   });
 
-  it('takes the request off the waiting file and adds the row with by, the option and the canonical text', async () => {
+  it('takes the request off the waiting file and adds the row with the option, the time and the canonical text', async () => {
     const repo = await decideRepo({ waiting: waitingOf(ENTRY, { ...ENTRY, id: 'D-2' }) });
-    valueOf(await localOf(repo.deps).recordDecision(callOf(), proofSpy().writer));
+    valueOf(await localOf(repo.deps).recordDecision(callOf()));
     expect(valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? '')).items.map((entry) => entry.id)).toEqual(['D-2']);
     const row = valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows[0]?.record;
     expect(row).toEqual(answerRow());
     expect(row?.['request']).toBe(TEXT);
-    expect(requestHashOf(String(row?.['request']))).toBe(HASH);
   });
 
   it('keeps the rows and the lines that were there, and puts the new line at the top of the list', async () => {
     const old = closedRow({ item: 'D-0: Old' });
     const repo = await decideRepo({ decisionLog: logOf(old), profileLog: '# Decision log\n\n- 2029-12-31 D-0: a ([[older]])\n' });
-    valueOf(await localOf(repo.deps).recordDecision(callOf(), proofSpy().writer));
+    valueOf(await localOf(repo.deps).recordDecision(callOf()));
     expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows.map((row) => row.record)).toEqual([old, answerRow()]);
     expect(repo.textOf(stateRel.profileLog)).toBe(
       `# Decision log\n\n- 2030-01-02 D-1: a ([[${RECORD_NAME.slice(0, -3)}]])\n- 2029-12-31 D-0: a ([[older]])\n`,
@@ -2841,58 +2601,24 @@ describe('the local connector: record the answer of the owner', () => {
     const repo = await decideRepo();
     expect(await kindAt(repo, DECISIONS_DIR)).toBeNull();
     expect(repo.deps.files.has(PROFILE_LOG_PATH)).toBe(false);
-    valueOf(await localOf(repo.deps).recordDecision(callOf(), proofSpy().writer));
+    valueOf(await localOf(repo.deps).recordDecision(callOf()));
     expect(await kindAt(repo, DECISIONS_DIR)).toBe('dir');
     expect(repo.textOf(stateRel.profileLog)).toContain('# Decision log');
   });
 
-  it('puts the note in the record and the date of the time in the file name', async () => {
+  it('puts the name and the note in the record and the date of the time in the file name', async () => {
     const repo = await decideRepo();
-    valueOf(await localOf(repo.deps).recordDecision(callOf({ note: 'cheaper', at: '2030-03-04T23:59:59.000Z' }), proofSpy().writer));
+    valueOf(await localOf(repo.deps).recordDecision(callOf({ givenBy: 'Ada', note: 'cheaper', at: '2030-03-04T23:59:59.000Z' })));
     const path = join(stateRel.profileDecisions, '2030-03-04-d-1-pick-a-plan.md');
     expect(repo.textOf(path)).toContain('Note: "cheaper"');
+    expect(repo.textOf(path)).toContain('decided_by: "Ada"');
     expect(repo.textOf(fileNames.decisionLog)).toContain('"date": "2030-03-04"');
   });
 
-  it('writes the owner record first: under the state lock, with the folder made and no board file changed yet', async () => {
-    const repo = await decideRepo();
-    const seen: unknown[] = [];
-    const spy = proofSpy(undefined, async () => {
-      seen.push(
-        repo.deps.files.has(LOCK_FILE),
-        await kindAt(repo, DECISIONS_DIR),
-        repo.textOf(fileNames.waiting),
-        repo.textOf(fileNames.decisionLog),
-        repo.deps.files.has(RECORD_FILE),
-        repo.commits.length,
-      );
-    });
-    valueOf(await localOf(repo.deps).recordDecision(callOf(), spy.writer));
-    expect(seen).toEqual([true, 'dir', waitingOf(ENTRY), jsonOf({ rows: [] }), false, 0]);
-    expect(repo.deps.files.has(LOCK_FILE)).toBe(false);
-  });
-
-  it('gives the warning of the writer to the result and still writes the board copies', async () => {
-    const repo = await decideRepo();
-    const spy = proofSpy(ok({ outcome: 'stored', warning: 'the lock file stays' }));
-    const recorded = valueOf(await localOf(repo.deps).recordDecision(callOf(), spy.writer));
-    expect(recorded.warning).toBe('the lock file stays');
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  it('completes the copies of an orphan record: the writer says existing, and the result says so', async () => {
-    const repo = await decideRepo();
-    const spy = proofSpy(ok({ outcome: 'existing', warning: null }));
-    const recorded = valueOf(await localOf(repo.deps).recordDecision(callOf(), spy.writer));
-    expect(recorded.outcome).toBe('existing');
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  describe('a check that fails under the lock makes no folder, no store write and no commit', () => {
+  describe('a check that fails under the lock makes no folder and no commit', () => {
     const BIG_LOG_ROW = closedRow({ item: 'D-9: Big', pad: 'x'.repeat(maxFileBytes - 200) });
     const CASES: readonly (readonly [string, DecideSetup, Partial<DecisionRecordCall>, string])[] = [
-      ['the request changed after the prompt', { waiting: waitingOf(CHANGED_ENTRY) }, {}, 'changed after the prompt'],
-      ['the request closed after the prompt', { waiting: waitingOf(), decisionLog: logOf(closedRow()) }, {}, 'not open'],
+      ['the request changed after the read', { waiting: waitingOf(CHANGED_ENTRY) }, {}, 'changed while this command ran'],
       ['the new text of the decision log is over the cap', { decisionLog: logOf(BIG_LOG_ROW) }, {}, fileNames.decisionLog],
       [
         'the new text of log.md is over the cap',
@@ -2906,19 +2632,27 @@ describe('the local connector: record the answer of the owner', () => {
     it.each(CASES)('refuses when %s, exit 1, and writes nothing', async (_name, setup, overrides, phrase) => {
       const repo = await decideRepo(setup);
       const before = new Map(repo.deps.files);
-      const spy = proofSpy();
-      const error = errorOf(await localOf(repo.deps).recordDecision(callOf(overrides), spy.writer));
+        const error = errorOf(await localOf(repo.deps).recordDecision(callOf(overrides)));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain(phrase);
-      expect(spy.calls).toEqual([]);
       expect(repo.commits).toEqual([]);
       expect(await kindAt(repo, DECISIONS_DIR)).toBeNull();
       expect(repo.deps.files).toEqual(before);
     });
 
+    it('refuses a request that closed after the read with exit 2, and keeps the row that is there', async () => {
+      const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(closedRow()) });
+      const before = new Map(repo.deps.files);
+      const error = errorOf(await localOf(repo.deps).recordDecision(callOf()));
+      expect(exitCodeOf[error.kind]).toBe(2);
+      expect(error.message).toContain('is closed');
+      expect(repo.commits).toEqual([]);
+      expect(repo.deps.files).toEqual(before);
+    });
+
     it('names the cap and says how to make room, for the text of log.md', async () => {
       const repo = await decideRepo({ profileLog: `# Decision log\n\n${'x'.repeat(maxFileBytes - 20)}` });
-      const error = errorOf(await localOf(repo.deps).recordDecision(callOf(), proofSpy().writer));
+      const error = errorOf(await localOf(repo.deps).recordDecision(callOf()));
       expect(error.message).toContain(String(maxFileBytes));
       expect(error.hint).toContain('Move old lines');
       expect(error.hint).toContain(commandText(PASSED_COMMAND));
@@ -2928,17 +2662,16 @@ describe('the local connector: record the answer of the owner', () => {
       [
         'the profile log is over the cap',
         { profileLog: `# Decision log\n\n${'x'.repeat(maxFileBytes - 20)}` },
-        (board) => board.recordDecision(callOf(), proofSpy().writer),
+        (board) => board.recordDecision(callOf()),
       ],
       [
         'the record path has text already',
         {},
         (board, repo) => {
           repo.deps.seed(RECORD_FILE, 'older text\n');
-          return board.recordDecision(callOf(), proofSpy().writer);
+          return board.recordDecision(callOf());
         },
       ],
-      ['no variable names a state folder', { env: {} }, (board) => board.decisionRequest('D-1')],
     ];
 
     it.each(REMEDIES)('names the command that the connector was given, and no other, when %s', async (_name, setup, run) => {
@@ -2950,7 +2683,7 @@ describe('the local connector: record the answer of the owner', () => {
 
     it('names the cap and says not to remove rows, for the text of the decision log', async () => {
       const repo = await decideRepo({ decisionLog: logOf(BIG_LOG_ROW) });
-      const error = errorOf(await localOf(repo.deps).recordDecision(callOf(), proofSpy().writer));
+      const error = errorOf(await localOf(repo.deps).recordDecision(callOf()));
       expect(error.message).toContain(String(maxFileBytes));
       expect(error.hint).toContain('Do not remove rows');
     });
@@ -2958,41 +2691,31 @@ describe('the local connector: record the answer of the owner', () => {
     it('refuses a record path that has text already, and overwrites no file', async () => {
       const repo = await decideRepo();
       repo.deps.seed(RECORD_FILE, 'older text\n');
-      const spy = proofSpy();
-      const error = errorOf(await localOf(repo.deps).recordDecision(callOf(), spy.writer));
+        const error = errorOf(await localOf(repo.deps).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain(RECORD_NAME);
       expect(repo.textOf(RECORD_PATH)).toBe('older text\n');
-      expect(spy.calls).toEqual([]);
       expect(repo.commits).toEqual([]);
     });
 
     it('refuses a time that is not an ISO time in UTC before it takes the lock', async () => {
       const repo = await decideRepo();
-      const spy = proofSpy();
-      const error = errorOf(await localOf(repo.deps).recordDecision(callOf({ at: 'yesterday' }), spy.writer));
+        const error = errorOf(await localOf(repo.deps).recordDecision(callOf({ at: 'yesterday' })));
       expect(exitCodeOf[error.kind]).toBe(1);
-      expect(spy.calls).toEqual([]);
       expect(repo.deps.files.has(LOCK_FILE)).toBe(false);
     });
 
-    it('names log.md and stops before the store write when it has a change that is not committed', async () => {
+    it('commits a change of log.md that is not committed with the new row, and names the file', async () => {
       const repo = await decideRepo({ profileLog: '# Decision log\n' });
-      const dirty = {
-        ...repo.deps,
-        run: async (command: string, args: readonly string[], options?: Parameters<Deps['run']>[2]) =>
-          args.includes('status') ? exited(0, ` M ${stateRel.profileLog}\0`) : repo.deps.run(command, args, options),
-      };
-      const spy = proofSpy();
-      const error = errorOf(await localOf(dirty).recordDecision(callOf(), spy.writer));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain(stateRel.profileLog);
-      expect(spy.calls).toEqual([]);
-      expect(repo.commits).toEqual([]);
+      repo.deps.seed(PROFILE_LOG_PATH, '# Decision log\n\nMy note.\n');
+      expect(await localOf(repo.deps).recordDecision(callOf())).toMatchObject({ ok: true });
+      expect(repo.textOf(stateRel.profileLog)).toContain('My note.\n');
+      expect(repo.commits.at(-1)?.staged).toContain(stateRel.profileLog);
+      expect(repo.deps.warned).toEqual([expect.stringContaining(`earlier changes of these files: ${stateRel.profileLog}.`)]);
     });
   });
 
-  describe('a link or a missing folder stops the call before the store write', () => {
+  describe('a link or a missing folder stops the call before the first write', () => {
     it.each([
       ['the profile folder', PROFILE_DIR],
       ['the decisions folder', DECISIONS_DIR],
@@ -3000,10 +2723,8 @@ describe('the local connector: record the answer of the owner', () => {
       const repo = await decideRepo();
       repo.deps.seedDir(DECISIONS_DIR);
       const before = new Map(repo.deps.files);
-      const spy = proofSpy();
-      const error = errorOf(await localOf(linkAt(repo.deps, path)).recordDecision(callOf(), spy.writer));
+        const error = errorOf(await localOf(linkAt(repo.deps, path)).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(4);
-      expect(spy.calls).toEqual([]);
       expect(repo.commits).toEqual([]);
       expect(repo.deps.files).toEqual(before);
     });
@@ -3022,41 +2743,22 @@ describe('the local connector: record the answer of the owner', () => {
           },
         },
       };
-      const spy = proofSpy();
-      const error = errorOf(await localOf(racing).recordDecision(callOf(), spy.writer));
+        const error = errorOf(await localOf(racing).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(4);
-      expect(spy.calls).toEqual([]);
       expect(repo.commits).toEqual([]);
     });
 
     it('exits 1 and writes no record when the profile folder is not there', async () => {
       const repo = await decideRepo({ profile: false });
-      const spy = proofSpy();
-      const error = errorOf(await localOf(repo.deps).recordDecision(callOf(), spy.writer));
+        const error = errorOf(await localOf(repo.deps).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain(dirs.profile);
-      expect(spy.calls).toEqual([]);
       expect(repo.commits).toEqual([]);
       expect(await kindAt(repo, DECISIONS_DIR)).toBeNull();
     });
   });
 
-  describe('a failure of the writer, or of the commit after it', () => {
-    const SAVED = 'saved in the owner store';
-
-    const failingWriter = (): ProofSpy => proofSpy(failure('the decision was not recorded: the file is full'));
-
-    it('gives the error of the writer as it is, and no line about a saved answer, and changes no board file', async () => {
-      const repo = await decideRepo();
-      const error = errorOf(await localOf(repo.deps).recordDecision(callOf(), failingWriter().writer));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toBe('the decision was not recorded: the file is full');
-      expect(error.hint).toBeUndefined();
-      expect(repo.commits).toEqual([]);
-      expect(repo.textOf(fileNames.waiting)).toBe(waitingOf(ENTRY));
-      expect(repo.deps.files.has(LOCK_FILE)).toBe(false);
-    });
-
+  describe('a failure of the commit', () => {
     /** The deps in which the commit of the helper ends as `how` says. */
     const committing = (repo: BoardRepo, how: 'fails' | 'lands' | 'lost-head'): Deps => {
       let attempted = false;
@@ -3077,52 +2779,35 @@ describe('the local connector: record the answer of the owner', () => {
       };
     };
 
-    it('says that the answer is saved and the same command finishes the copies, when the files are put back', async () => {
+    it('names the same command when the files are put back, and that command works', async () => {
       const repo = await decideRepo();
-      const error = errorOf(await localOf(committing(repo, 'fails')).recordDecision(callOf(), proofSpy().writer));
+      const error = errorOf(await localOf(committing(repo, 'fails')).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain('The board files are as they were.');
-      expect(error.hint).toBe('Run "factory decide D-1 a" again. The answer is saved in the owner store. The next run finishes the board copy.');
+      expect(error.hint).toBe('Run "factory decide D-1 a" again.');
       expect(repo.textOf(fileNames.waiting)).toBe(waitingOf(ENTRY));
       expect(repo.deps.files.has(RECORD_FILE)).toBe(false);
-    });
-
-    it('adds the warning of the writer to the hint after the saved line, when the commit fails after the store write', async () => {
-      const repo = await decideRepo();
-      const writer = proofSpy(ok({ outcome: 'stored', warning: 'the lock file stays' })).writer;
-      const error = errorOf(await localOf(committing(repo, 'fails')).recordDecision(callOf(), writer));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.hint).toContain(SAVED);
-      expect(error.hint?.endsWith('the lock file stays')).toBe(true);
-    });
-
-    it('finishes with exit 0 when the same command runs again after the files were put back', async () => {
-      const repo = await decideRepo();
-      errorOf(await localOf(committing(repo, 'fails')).recordDecision(callOf(), proofSpy().writer));
-      const again = proofSpy(ok({ outcome: 'existing', warning: null }));
-      const recorded = valueOf(await localOf(repo.deps).recordDecision(callOf(), again.writer));
-      expect(recorded.outcome).toBe('existing');
+      valueOf(await localOf(repo.deps).recordDecision(callOf()));
       expect(repo.commits).toHaveLength(1);
     });
 
-    it('says that the answer is saved, advises a commit and only a conditional retry when all files stay', async () => {
+    it('advises a commit and only a conditional retry when all files stay', async () => {
       const repo = await decideRepo();
-      const error = errorOf(await localOf(committing(repo, 'lost-head')).recordDecision(callOf(), proofSpy().writer));
+      const error = errorOf(await localOf(committing(repo, 'lost-head')).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain('The last commit cannot be read');
       expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files to complete this change. ' +
-        'Run "factory decide D-1 a" again only if you do not keep the change. The answer is saved in the owner store.');
+        'Run "factory decide D-1 a" again only if you do not keep the change.');
     });
 
-    it('says that the answer is saved, names what is back and what stays when a file cannot be put back', async () => {
+    it('names what is back and what stays when a file cannot be put back', async () => {
       const repo = await decideRepo();
       // The first write of the waiting file is the new text, the second is the put back after the failed commit.
       const waitingFile = join(LAYOUT.stateDir, fileNames.waiting);
       const failing = withFailingWrites(committing(repo, 'fails'), (path, attempt) => path === waitingFile && attempt === 2);
-      const error = errorOf(await localOf(failing).recordDecision(callOf(), proofSpy().writer));
+      const error = errorOf(await localOf(failing).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain('disk full');
-      expect(error.hint).toContain(SAVED);
       expect(error.hint).toContain('Do not commit yet');
       expect(error.message).toContain('Back:');
       expect(error.message).toContain(`${fileNames.waiting} (keeps the new state)`);
@@ -3139,21 +2824,9 @@ describe('the local connector: record the answer of the owner', () => {
           return repo.deps.run(command, args, options);
         },
       };
-      expect(await localOf(racing).recordDecision(callOf(), proofSpy().writer)).toMatchObject({ ok: true });
+      expect(await localOf(racing).recordDecision(callOf())).toMatchObject({ ok: true });
       expect(repo.textOf(fileNames.waiting)).toBe(waiting);
       expect(repo.deps.warned.join(' ')).toContain(`${fileNames.waiting} changed after the write`);
-    });
-
-    it('keeps the owner edit of the waiting file made during the store write', async () => {
-      const repo = await decideRepo();
-      const waiting = waitingOf(CHANGED_ENTRY);
-      const result = await localOf(repo.deps).recordDecision(callOf(), async (proof) => {
-        repo.deps.seed(join(LAYOUT.stateDir, fileNames.waiting), waiting);
-        return proofSpy().writer(proof);
-      });
-      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('changed during') } });
-      expect(repo.textOf(fileNames.waiting)).toBe(waiting);
-      expect(repo.commits).toHaveLength(0);
     });
 
     it('does not advise a commit or retry when HEAD moves and the second write fails', async () => {
@@ -3165,150 +2838,67 @@ describe('the local connector: record the answer of the owner', () => {
           ? Promise.resolve(exited(0, `${'f'.repeat(40)}\n`)) : repo.deps.run(command, args, options),
       };
       const failing = withFailingWrites(racing, (path) => {
-        if (path !== join(LAYOUT.stateDir, fileNames.decisionLog)) return false;
+        if (path !== join(LAYOUT.stateDir, fileNames.waiting)) return false;
         moved = true;
         return true;
       });
-      const error = errorOf(await localOf(failing).recordDecision(callOf(), proofSpy().writer));
+      const error = errorOf(await localOf(failing).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain(`${fileNames.decisionLog} (not written)`);
-      expect(error.message).toContain(`${fileNames.waiting} (keeps the new state)`);
-      expect(error.hint).toContain(SAVED);
+      expect(error.message).toContain(`${fileNames.waiting} (not written)`);
+      expect(error.message).toContain(`${fileNames.decisionLog} (keeps the new state)`);
       expectPartSaveOutput(`${error.message}\n${error.hint}`);
-    });
-
-    it('adds no saved line to a failure that comes before the store write', async () => {
-      const repo = await decideRepo({ waiting: waitingOf(CHANGED_ENTRY) });
-      const error = errorOf(await localOf(repo.deps).recordDecision(callOf(), proofSpy().writer));
-      expect(error.hint ?? '').not.toContain(SAVED);
-      expect(filesOf(repo)).not.toContain(RECORD_FILE);
     });
   });
 });
 
-describe('the local connector: request add and request close read the owner decision file', () => {
-  const UNREADABLE: readonly (readonly [string, string])[] = [
-    ['text that is not JSON', 'not json'],
-    ['a file with another schema number', jsonOf({ schema: 2, records: [] })],
-  ];
-
-  it('numbers a new request above the highest D-n of the store, the waiting file and the log', async () => {
-    const repo = await decideRepo({ decisionLog: logOf(closedRow({ item: 'D-3: Old' })), store: storeOf(storedRecord({ id: 'D-7' })) });
-    expect(valueOf(await localOf(repo.deps).askDecision(DECISION))).toBe('D-8');
+describe('the local connector: request add and request close', () => {
+  it('numbers a new request above the highest D-n of the waiting file and the log', async () => {
+    const repo = await decideRepo({ decisionLog: logOf(closedRow({ item: 'D-3: Old' })) });
+    expect(valueOf(await localOf(repo.deps).askDecision(DECISION))).toBe('D-4');
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('numbers a new request above a stored D-n that the waiting file and the log no longer hold', async () => {
-    const repo = await decideRepo({ waiting: waitingOf(), store: storeOf(storedRecord({ id: 'D-4' })) });
-    expect(valueOf(await localOf(repo.deps).askDecision(DECISION))).toBe('D-5');
-  });
-
-  it.each([
-    ['another node', { node: 'other' }],
-    ['another root', { root: '/h/other' }],
-  ])('does not count a record of %s', async (_name, overrides) => {
-    const repo = await decideRepo({ store: storeOf(storedRecord({ ...overrides, id: 'D-7' })) });
+  it('adds and closes with a broken decision file of an earlier version in the user state folder, and leaves that file as it is', async () => {
+    const repo = await decideRepo();
+    repo.deps.seed(DECISIONS_PATH, 'not json');
     expect(valueOf(await localOf(repo.deps).askDecision(DECISION))).toBe('D-2');
+    expect(valueOf(await localOf(repo.deps).closeRequest('D-1'))).toEqual({ id: 'D-1', title: 'Pick a plan' });
+    expect(repo.deps.files.get(DECISIONS_PATH)).toBe('not json');
   });
 
-  it('counts no record when no variable names a state folder', async () => {
-    const repo = await decideRepo({ env: {}, store: storeOf(storedRecord({ id: 'D-7' })) });
-    expect(valueOf(await localOf(repo.deps).askDecision(DECISION))).toBe('D-2');
-  });
-
-  it('reads the decision file under the state lock and leaves its lock file alone', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord({ id: 'D-7' })) });
-    const before = repo.deps.files.get(DECISIONS_PATH);
-    valueOf(await localOf(repo.deps).askDecision(DECISION));
-    expect(repo.deps.files.get(DECISIONS_PATH)).toBe(before);
-    expect([...repo.deps.files.keys()].filter((path) => path.startsWith(DECISIONS_PATH) && path !== DECISIONS_PATH)).toEqual([]);
-  });
-
-  it.each(UNREADABLE)('exits 1, names the decision file and writes nothing for a request add with %s', async (_name, store) => {
-    const repo = await decideRepo({ store });
-    const before = new Map(repo.deps.files);
-    const error = errorOf(await localOf(repo.deps).askDecision(DECISION));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(DECISIONS_PATH);
-    expect(error.message).toContain('cannot be read');
-    expect(repo.commits).toEqual([]);
-    expect(repo.deps.files).toEqual(before);
-  });
-
-  it('exits 4 and writes nothing for a request add when the decision file would be inside the factory folder', async () => {
-    const repo = await decideRepo({ env: { [env.stateHome]: `${HOME}/state`, [env.userHome]: '/home/me' } });
-    const before = new Map(repo.deps.files);
-    expect(exitOf(await localOf(repo.deps).askDecision(DECISION))).toBe(4);
-    expect(repo.deps.files).toEqual(before);
-  });
-
-  it('refuses to close a request that has a record, says that the owner answered, names decide, and writes nothing', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord()) });
-    const before = new Map(repo.deps.files);
-    const error = errorOf(await localOf(repo.deps).closeRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('D-1');
-    expect(error.message).toContain('answered');
-    expect(error.hint).toContain(commandText(commands.decide));
-    expect(repo.commits).toEqual([]);
-    expect(repo.deps.files).toEqual(before);
-  });
-
-  it('refuses to close a request whose record has another request hash', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord({ hash: requestHashOf(requestTextOf(CHANGED_ENTRY)) })) });
-    const error = errorOf(await localOf(repo.deps).closeRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('answered');
-    expect(repo.commits).toEqual([]);
-  });
-
-  it.each([
-    ['another D-n', { id: 'D-2' }],
-    ['another node', { node: 'other' }],
-    ['another root', { root: '/h/other' }],
-  ])('closes a request when the only record is a record of %s', async (_name, overrides) => {
-    const repo = await decideRepo({ store: storeOf(storedRecord(overrides)) });
-    expect(valueOf(await localOf(repo.deps).closeRequest('D-1'))).toEqual({ id: 'D-1', title: 'Pick a plan', decider: null });
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  it('closes a request when no variable names a state folder', async () => {
-    const repo = await decideRepo({ env: {}, store: storeOf(storedRecord()) });
-    expect(valueOf(await localOf(repo.deps).closeRequest('D-1')).id).toBe('D-1');
-  });
-
-  it.each(UNREADABLE)('exits 1, names the decision file and writes nothing for a request close with %s', async (_name, store) => {
-    const repo = await decideRepo({ store });
-    const before = new Map(repo.deps.files);
-    const error = errorOf(await localOf(repo.deps).closeRequest('D-1'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(DECISIONS_PATH);
-    expect(repo.commits).toEqual([]);
-    expect(repo.deps.files).toEqual(before);
-  });
-
-  it('keeps the message of an answered row for a number that the log holds, with a record in the store', async () => {
-    const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(answerRow()), store: storeOf(storedRecord()) });
+  it('refuses to close a number that the log holds', async () => {
+    const repo = await decideRepo({ waiting: waitingOf(), decisionLog: logOf(answerRow()) });
     const error = errorOf(await localOf(repo.deps).closeRequest('D-1'));
     expect(exitCodeOf[error.kind]).toBe(2);
     expect(error.message).toContain(fileNames.waiting);
   });
 
-  it.each(['owner', 'Coordinator', ''])('refuses the decider %j of a close with exit 2, names no internal detail, and writes nothing', async (decider) => {
+  it.each([
+    ['an empty name', { decision: 'Yes', givenBy: '' }],
+    ['a name with a line break', { decision: 'Yes', givenBy: 'a\nb' }],
+    ['an empty decision', { decision: '  ' }],
+    ['a time that is not exact', { decision: 'Yes', since: '2030-01-02' }],
+  ])('refuses a close with %s, exit 2, and writes nothing', async (_name, settlement) => {
     const repo = await decideRepo();
     const before = new Map(repo.deps.files);
-    const error = errorOf(await localOf(repo.deps).closeRequest('D-1', { decider: decider as RequestDecider, decision: 'Yes' }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('decider');
-    expect(error.message).not.toContain(`"${decider}"`);
+    expect(exitOf(await localOf(repo.deps).closeRequest('D-1', settlement))).toBe(2);
     expect(repo.commits).toEqual([]);
     expect(repo.deps.files).toEqual(before);
   });
 
-  it.each(Object.values(requestDeciders))('closes a request with the decider %s and records it in the row', async (decider) => {
+  it.each([[{}], [{ givenBy: 'owner' }], [{ givenBy: 'Ada Lovelace' }]])('closes a request with the text as typed and the name %j, in one commit of two files', async (name) => {
     const repo = await decideRepo();
-    expect(valueOf(await localOf(repo.deps).closeRequest('D-1', { decider, decision: 'Yes' }))).toEqual({ id: 'D-1', title: 'Pick a plan', decider });
-    expect(repo.commits).toHaveLength(1);
+    const decision = 'one\n\ntwo\n';
+    const before = new Map(repo.deps.files);
+    expect(valueOf(await localOf(repo.deps).closeRequest('D-1', { decision, ...name }))).toEqual({ id: 'D-1', title: 'Pick a plan' });
+    expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows.map(({ record }) => record)).toEqual([{
+      item: 'D-1: Pick a plan', decision, date: expect.stringMatching(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/) as unknown,
+      ...('givenBy' in name ? { given_by: name.givenBy } : {}),
+    }]);
+    expect(repo.textOf(fileNames.waiting)).toBe(waitingOf());
+    const changed = [...repo.deps.files.keys()].filter((path) => repo.deps.files.get(path) !== before.get(path));
+    expect(changed.sort()).toEqual([LOG_PATH, WAITING_PATH].sort());
+    expect(repo.commits.map((commit) => [...commit.staged].sort())).toEqual([[fileNames.decisionLog, fileNames.waiting].sort()]);
   });
 
   it('names the cap and says not to remove rows when the new text of the decision log is over the cap, and writes nothing', async () => {
@@ -3324,6 +2914,52 @@ describe('the local connector: request add and request close read the owner deci
   });
 });
 
+describe('a change that is on disk and that no commit holds', () => {
+  const HEAD = boardWith([{ id: 'B-1', title: 'One', status: 'open' }, { id: 'B-2', title: 'Two', status: 'open' }]);
+  const MOVED = boardWith([{ id: 'B-1', title: 'One', status: 'doing' }, { id: 'B-2', title: 'Two', status: 'open' }]);
+
+  const boardOf = async (disk: string) => {
+    const repo = await boardRepo({ board: disk, head: HEAD });
+    const synced: number[] = [];
+    const local = connectorOf(repo, { afterTaskCommit: async () => { synced.push(repo.commits.length); } });
+    return { repo, synced, local };
+  };
+
+  it('is in the commit of the same move, and the task step runs after that commit', async () => {
+    const { repo, synced, local } = await boardOf(MOVED);
+    expect(valueOf(await local.moveItem('B-1', { state: 'doing' }))).toEqual({ id: 'B-1', from: 'doing', to: 'doing', changed: false });
+    expect(repo.commits).toEqual([{ message: 'chore: move item B-1', staged: ['board.json'] }]);
+    expect(repo.textOf('board.json')).toBe(MOVED);
+    expect(synced).toEqual([1]);
+  });
+
+  it('runs the task step also when a rank commits it', async () => {
+    const { repo, synced, local } = await boardOf(MOVED);
+    expect(valueOf(await local.rankItem('B-2', { edge: 'first' })).changed).toBe(true);
+    expect(repo.commits).toHaveLength(1);
+    expect(synced).toEqual([1]);
+  });
+
+  it('makes no commit and runs no task step when the last commit holds the board', async () => {
+    const { repo, synced, local } = await boardOf(HEAD);
+    expect(valueOf(await local.moveItem('B-1', { state: 'open' })).changed).toBe(false);
+    expect([repo.commits, synced, repo.deps.warned]).toEqual([[], [], []]);
+  });
+
+  it.each<readonly [string, (local: LocalBoard) => Promise<CliResult<unknown>>]>([
+    ['rank', (local: LocalBoard) => local.rankRequest('D-1', { edge: 'first' })],
+    ['doc removal', (local: LocalBoard) => local.linkRequestDoc({ id: 'D-1', path: 'docs/none.md', remove: true })],
+    ['update', (local: LocalBoard) => local.updateRequest('D-1', { title: 'Pick another plan' })],
+  ])('is in the commit of a request %s that changes no text', async (_name, call) => {
+    const repo = await decideRepo();
+    const edited = waitingOf({ ...ENTRY, title: 'Pick another plan' });
+    repo.deps.seed(WAITING_PATH, edited);
+    valueOf(await call(localOf(repo.deps)));
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['waiting.json']]);
+    expect(repo.textOf('waiting.json')).toBe(edited);
+  });
+});
+
 describe('the checked settlement of a close', () => {
   const DATE = '2030-01-02';
   const docs = (): { waiting: ReturnType<typeof parseWaiting>; log: ReturnType<typeof parseDecisionLog> } => ({
@@ -3331,25 +2967,25 @@ describe('the checked settlement of a close', () => {
     log: parseDecisionLog(logOf()),
   });
 
-  it('closes a request with the text and the decider that checkSettlement gave', () => {
+  it('closes a request with the text and the name that checkSettlement gave', () => {
     const { waiting, log } = docs();
-    const checked = valueOf(checkSettlement({ decider: requestDeciders.delegate, decision: '  Use plan A  ' }));
-    const close = valueOf(checkRequestClose(valueOf(waiting), valueOf(log), 'D-1', checked, [], undefined));
+    const checked = valueOf(checkSettlement({ givenBy: 'Ada', decision: '  Use plan A  ' }));
+    const close = valueOf(checkRequestClose(valueOf(waiting), valueOf(log), 'D-1', checked, undefined));
     const edited = closeRequestIn(valueOf(waiting), valueOf(log), close, DATE);
-    expect(edited.closed).toEqual({ id: 'D-1', title: 'Pick a plan', decider: requestDeciders.delegate });
-    expect(edited.log).toEqual({ rows: [{ item: 'D-1: Pick a plan', decision: '  Use plan A  ', date: DATE, decider: requestDeciders.delegate }] });
+    expect(edited.closed).toEqual({ id: 'D-1', title: 'Pick a plan' });
+    expect(edited.log).toEqual({ rows: [{ item: 'D-1: Pick a plan', decision: '  Use plan A  ', date: DATE, given_by: 'Ada' }] });
   });
 
   it('does not compile a settlement that checkSettlement did not check', () => {
     const { waiting, log } = docs();
-    const raw: RequestSettlement = { decider: requestDeciders.coordinator, decision: 'Yes' };
+    const raw: RequestSettlement = { decision: 'Yes' };
     // @ts-expect-error The settlement of checkRequestClose is the one that checkSettlement made.
-    const close = checkRequestClose(valueOf(waiting), valueOf(log), 'D-1', raw, [], undefined);
+    const close = checkRequestClose(valueOf(waiting), valueOf(log), 'D-1', raw, undefined);
     expect(close.ok).toBe(true);
   });
 });
 
-// The board records: the merge record, the worker mark, the worker field guard, the decision log and the relayed close.
+// The board records: the merge record, the worker mark, the check of the worker field, and the decision log.
 
 const PR_HEAD = 'a'.repeat(40);
 const MERGE_COMMIT = 'b'.repeat(40);
@@ -3369,128 +3005,35 @@ const itemAfter = (repo: BoardRepo, id: string): Readonly<Record<string, unknown
   return found.record;
 };
 
-const DELEGATED_CHECK = { point: softwareRecordCheck.point, mode: 'delegated' } as const;
-const OWNER_CHECK = { ...DELEGATED_CHECK, mode: 'owner' } as const;
-const RECORD_LINK = { ...APPROVAL_LINK, ref: '12', head: PR_HEAD };
-const RECORD_RELAY = approvalRelay(APPROVAL_ID, undefined, RECORD_LINK);
+const RECORD_LINK = { ...REQUEST_LINK, ref: '12', head: PR_HEAD };
 const RECORD_RULES = { points: [softwareRecordCheck.point], parseRef: softwareRecordCheck.parseRef, parseHead: softwareRecordCheck.parseHead };
 
-describe('the local connector: item notes give no approval', () => {
-  it.each(['note', 'close with a reason'] as const)('does not accept an approval claim in a %s', async (action) => {
-    const { item: id, ref } = RECORD_LINK;
-    const repo = await repoWith(boardWith([workItem()]));
-    const connector = connectorOf(repo, { requestLinkRules: RECORD_RULES });
-    const before = await connector.checkApproval(id, OWNER_CHECK, ref);
-    const text = `The owner approved the merge of pull request ${ref}`;
-    const done = action === 'note' ? await connector.noteItem(id, text) : await connector.closeItem(id, text);
-    expect(done.ok).toBe(true);
-    expect(before).toMatchObject({ ok: false, error: {
-      kind: 'failure', message: 'there is no linked approval request', hint: expect.stringContaining('factory request add'),
-    } });
-    expect(await connector.checkApproval(id, OWNER_CHECK, ref)).toEqual(before);
-  });
-});
-
-describe('the local connector: read approval proof', () => {
-  const { item: id, point, ref, head } = RECORD_LINK;
-  const board = boardWith([workItem()]);
-  const { row, record } = approvalAnswer(approvalRequest(APPROVAL_ID, RECORD_LINK));
-  const proofBoard = async (rows: readonly Record<string, unknown>[], records: readonly typeof record[]) => {
-    const repo = await boardRepo({ board, decisionLog: logOf(...rows), env: PERSON_ENV });
-    repo.deps.seed(DECISIONS_PATH, jsonOf({ schema: 1, records }));
-    const guards = guardSourceOf({ home: HOME, values: { [guardIds.ownerGo]: guardValues.off }, state: null });
-    return { repo, connector: connectorOf({ ...repo, deps: { ...repo.deps, guards } }, { requestLinkRules: RECORD_RULES }) };
-  };
-  const localRecord = { ...record, root: HOME };
-  const otherRecord = { ...localRecord, root: '/other/node' };
-
-  it('reads the scoped owner store even when the record check can skip approval', async () => {
-    const { repo, connector } = await proofBoard([row], [localRecord, { ...otherRecord, hash: '0'.repeat(64) }]);
-    expect(await connector.proveApproval(id, point, ref, head)).toEqual({
-      ok: true, value: { kind: 'record', id: APPROVAL_ID, decider: 'owner' },
-    });
-    expectUntouched(repo, board);
-  });
-
-  it('does not take the guard skip when proof is absent', async () => {
-    const { connector } = await proofBoard([row], [otherRecord]);
-    expect(await connector.checkApproval(id, OWNER_CHECK, ref)).toEqual({ ok: true, value: undefined });
-    expect(await connector.proveApproval(id, point, ref, head)).toMatchObject({ ok: false, error: {
-      kind: 'failure', message: `request "${APPROVAL_ID}" has no settled approval`, hint: expect.stringContaining('Add a linked request'),
-    } });
-  });
-
-  it('gives the coordinator as decider of a relayed go', async () => {
-    const { connector } = await proofBoard([RECORD_RELAY], []);
-    expect(await connector.proveApproval(id, point, ref, head)).toEqual({
-      ok: true, value: { kind: 'relayed', id: APPROVAL_ID, decider: 'coordinator' },
-    });
-  });
-
-  it('keeps the mismatch variant on a proof read', async () => {
-    const { connector } = await proofBoard([row], [{ ...localRecord, hash: '0'.repeat(64) }]);
-    expect(await connector.proveApproval(id, point, ref, head)).toMatchObject({
-      ok: false, error: { reason: 'hash-mismatch', hint: expect.stringContaining('Add a linked request') },
-    });
-  });
-
-  it.each([{ ref: '13' }, { head: 'b'.repeat(40) }])('refuses a proof for a different reference or head: %j', async (change) => {
-    const { connector } = await proofBoard([row], [localRecord]);
-    const target = { ...RECORD_LINK, ...change };
-    expect(await connector.proveApproval(id, point, target.ref, target.head)).toMatchObject({ ok: false, error: {
-      kind: 'failure', message: `request "${APPROVAL_ID}" does not match the reference and head`, hint: expect.stringContaining('for the new head'),
-    } });
-  });
-});
-
 describe('the local connector: close a linked request', () => {
-  it('keeps the request open when the owner store has no path', async () => {
-    const waiting = waitingOf(approvalRequest());
-    const repo = await boardRepo({ board: boardWith([workItem()]), waiting, env: {} });
-    const connector = connectorOf(repo, { requestLinkRules: RECORD_RULES });
-    const result = await connector.closeRequest(APPROVAL_ID, { decider: 'coordinator', relayed: true, decision: 'approve' }, [RECORD_LINK.point]);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('owner store') } });
-    expect(repo.textOf(fileNames.waiting)).toBe(waiting);
-    expect(repo.commits).toEqual([]);
+  it('closes a linked request with any decision text, and copies the link to the row', async () => {
+    const repo = await boardRepo({ board: boardWith([workItem()]), waiting: waitingOf(linkedRequest()), env: {} });
+    valueOf(await connectorOf(repo, { requestLinkRules: RECORD_RULES }).closeRequest(LINKED_ID, { decision: 'Go on.' }));
+    expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows.map(({ record }) => record)).toEqual([{
+      item: 'D-1: Private title', decision: 'Go on.', date: expect.any(String) as unknown,
+      point: REQUEST_LINK.point, board_item: REQUEST_LINK.item, ref: REQUEST_LINK.ref, head: REQUEST_LINK.head,
+    }]);
   });
 });
 
 describe('the local connector: record a passed check', () => {
-  it('reads each decision file and the owner store under the state lock and checks the board at the write', async () => {
-    const repo = await boardRepo({ board: boardWith([workItem()]), decisionLog: logOf(RECORD_RELAY), env: PERSON_ENV });
-    repo.deps.seed(DECISIONS_PATH, jsonOf({ schema: 1, records: [] }));
-    const paths = [BOARD_PATH, WAITING_PATH, LOG_PATH, DECISIONS_PATH];
+  it('reads the board under the state lock and no request file', async () => {
+    const waiting = jsonOf({ intro: '', groups: [], items: [linkedRequest('D-2', RECORD_LINK)] });
+    const repo = await boardRepo({ board: boardWith([workItem()]), waiting, decisionLog: logOf(), env: PERSON_ENV });
     const reads: { path: string; locked: boolean }[] = [];
     const deps = withFsWatch(repo.deps, (method, path) => {
-      if (method.startsWith('read') && paths.includes(path)) reads.push({ path, locked: repo.deps.files.has(LOCK_FILE) });
+      if (method.startsWith('read') && [BOARD_PATH, WAITING_PATH, LOG_PATH].includes(path)) {
+        reads.push({ path, locked: repo.deps.files.has(LOCK_FILE) });
+      }
     });
-    const connector = connectorOf({ ...repo, deps }, { requestLinkRules: RECORD_RULES });
 
-    expect(await connector.recordChecked('B-1', checkedRecord(), 'w1', OWNER_CHECK)).toMatchObject({ ok: true });
-    expect(reads).toEqual(expect.arrayContaining(paths.map((path) => ({ path, locked: true }))));
-    expect(reads.every(({ locked }) => locked)).toBe(true);
-    for (const path of paths.slice(1)) expect(reads.filter((read) => read.path === path)).toHaveLength(1);
-  });
-
-  it('refuses a relay when the owner store has no path', async () => {
-    const board = boardWith([workItem()]);
-    const repo = await boardRepo({ board, decisionLog: logOf(RECORD_RELAY), env: {} });
-    const connector = connectorOf(repo, { requestLinkRules: RECORD_RULES });
-    expect(await connector.recordChecked('B-1', checkedRecord(), 'w1', OWNER_CHECK)).toMatchObject({
-      ok: false, error: { kind: 'failure', message: expect.stringContaining(APPROVAL_ID) },
-    });
-    expectUntouched(repo, board);
-  });
-
-  it('refuses an already recorded item with a new open linked request', async () => {
-    const board = boardWith([workItem({ status: 'done', stage: 'merged', merged_pr_head: PR_HEAD })]);
-    const waiting = jsonOf({ intro: '', groups: [], items: [approvalRequest('D-2', RECORD_LINK)] });
-    const repo = await repoWith(board, { waiting });
-    const connector = connectorOf(repo, { requestLinkRules: RECORD_RULES });
-    expect(await connector.recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK)).toMatchObject({
-      ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' },
-    });
-    expectUntouched(repo, board);
+    expect(await connectorOf({ ...repo, deps }).recordChecked('B-1', checkedRecord(), 'w1')).toMatchObject({ ok: true });
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.filter(({ path, locked }) => path !== BOARD_PATH || !locked)).toEqual([]);
+    expect(repo.textOf(fileNames.waiting)).toBe(waiting);
   });
 
   const ROWS = [
@@ -3503,7 +3046,7 @@ describe('the local connector: record a passed check', () => {
   it('sets the merged stage, the closed state and the PR head, and keeps the merge commit out of the item', async () => {
     const repo = await repoWith(boardWith([workItem({ zeta: 1 }), item('B-2')]));
     const at = repo.deps.now().toISOString();
-    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(done.changed).toBe(true);
     expect(done.item.status).toBe('done');
     expect(done.item.stage).toBe('merged');
@@ -3516,7 +3059,7 @@ describe('the local connector: record a passed check', () => {
 
   it('takes the item out of each queue row that lists it, drops a row that becomes empty, and keeps the other rows', async () => {
     const repo = await repoWith(boardWith([workItem(), item('B-2')], { [QUEUE]: ROWS }));
-    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(valueOf(boardAfter(repo)).queue).toEqual([
       { name: 'First', items: ['B-2'], release: true },
       { name: 'Other', items: ['B-2'] },
@@ -3526,7 +3069,7 @@ describe('the local connector: record a passed check', () => {
 
   it('makes one commit of the board file, and its message names the stage and the summary of the check', async () => {
     const repo = await repoWith(boardWith([workItem()]));
-    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(repo.commits).toHaveLength(1);
     expect(repo.commits[0]?.staged).toEqual([fileNames.board]);
     expect(repo.commits[0]?.message).toContain('merged');
@@ -3538,18 +3081,18 @@ describe('the local connector: record a passed check', () => {
     const board = boardWith([workItem()]);
     const repo = await repoWith(board);
     const connector = connectorOf(repo);
-    expect(exitOf(await connector.recordChecked('B-1', checkedRecord({ stage: 'unlisted' }), 'w1', DELEGATED_CHECK))).toBe(2);
+    expect(exitOf(await connector.recordChecked('B-1', checkedRecord({ stage: 'unlisted' }), 'w1'))).toBe(2);
     expectUntouched(repo, board);
-    valueOf(await connector.recordChecked('B-1', checkedRecord({ stage: 'released' }), 'w1', DELEGATED_CHECK));
+    valueOf(await connector.recordChecked('B-1', checkedRecord({ stage: 'released' }), 'w1'));
     expect(itemAfter(repo, 'B-1')).toMatchObject({ stage: 'released', status: 'done' });
   });
 
   it('is a success with no commit when the same record is made again', async () => {
     const repo = await repoWith(boardWith([workItem()], { [QUEUE]: ROWS }));
     const connector = connectorOf(repo);
-    valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1'));
     const written = repo.textOf(fileNames.board);
-    const again = valueOf(await connector.recordChecked('B-1', checkedRecord({ summary: `PR 12, merge commit ${'c'.repeat(40)}` }), 'w1', DELEGATED_CHECK));
+    const again = valueOf(await connector.recordChecked('B-1', checkedRecord({ summary: `PR 12, merge commit ${'c'.repeat(40)}` }), 'w1'));
     expect(again.changed).toBe(false);
     expect(repo.commits).toHaveLength(1);
     expect(repo.textOf(fileNames.board)).toBe(written);
@@ -3558,7 +3101,7 @@ describe('the local connector: record a passed check', () => {
   it('records the item and takes it out of the queue when the item holds the stage, the state and the head and a queue row lists it', async () => {
     const recorded = workItem({ status: 'done', stage: 'merged', merged_pr_head: PR_HEAD });
     const repo = await repoWith(boardWith([recorded, item('B-2')], { [QUEUE]: ROWS }));
-    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(done.changed).toBe(true);
     expect(repo.commits).toHaveLength(1);
     expect(valueOf(boardAfter(repo)).queue).toEqual([
@@ -3572,7 +3115,7 @@ describe('the local connector: record a passed check', () => {
   it('does not add a result to an old recorded item when nothing else changes', async () => {
     const board = boardWith([workItem({ status: 'done', stage: 'merged', merged_pr_head: PR_HEAD })]);
     const repo = await repoWith(board);
-    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(done.changed).toBe(false);
     expect(done.item.record).not.toHaveProperty('result');
     expectUntouched(repo, board);
@@ -3581,7 +3124,7 @@ describe('the local connector: record a passed check', () => {
   it.each([['readable', { kind: 'shipped', ref: 'older' }], ['unreadable', ['bad result']]] as const)('keeps a %s result when the record changes the board', async (_form, result) => {
     const saved = workItem({ result });
     const repo = await repoWith(boardWith([saved]));
-    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(done.changed).toBe(true);
     expect(itemAfter(repo, 'B-1')['result']).toEqual(result);
     expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
@@ -3590,31 +3133,28 @@ describe('the local connector: record a passed check', () => {
   it('exits 1 and writes nothing when the item records another PR head', async () => {
     const board = boardWith([workItem({ merged_pr_head: 'd'.repeat(40), status: 'done', stage: 'merged' })]);
     const repo = await repoWith(board);
-    expect(exitOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK))).toBe(1);
+    expect(exitOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'))).toBe(1);
     expectUntouched(repo, board);
   });
 
-  it('exits 1 and writes nothing when another item records the PR head already, and names that item and the command in the remedy', async () => {
-    const board = boardWith([workItem(), item('B-2', { status: 'done', stage: 'merged', merged_pr_head: PR_HEAD })], { [QUEUE]: ROWS });
-    const repo = await repoWith(board);
-    const error = errorOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('B-2');
-    expect(error.message).not.toContain(PR_HEAD);
-    expect(error.hint).toContain(commandText(commandLines.itemRecord));
-    expectUntouched(repo, board);
+  it('records the item when another item records the same PR head', async () => {
+    const other = item('B-2', { status: 'done', stage: 'merged', merged_pr_head: PR_HEAD });
+    const repo = await repoWith(boardWith([workItem(), other]));
+    expect(valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1')).changed).toBe(true);
+    expect(itemAfter(repo, 'B-1')).toMatchObject({ stage: 'merged', merged_pr_head: PR_HEAD });
+    expect(itemAfter(repo, 'B-2')).toEqual(other);
   });
 
   it('records the item when the other items record other PR heads', async () => {
     const repo = await repoWith(boardWith([workItem(), item('B-2', { status: 'done', stage: 'merged', merged_pr_head: 'd'.repeat(40) })]));
-    expect(valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK)).changed).toBe(true);
+    expect(valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1')).changed).toBe(true);
   });
 
   it('keeps a rerun of the same item a success with no commit, whatever the other items record', async () => {
     const repo = await repoWith(boardWith([workItem(), item('B-2', { status: 'done', stage: 'merged', merged_pr_head: 'd'.repeat(40) })]));
     const connector = connectorOf(repo);
-    valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
-    expect(valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK)).changed).toBe(false);
+    valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1'));
+    expect(valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1')).changed).toBe(false);
     expect(repo.commits).toHaveLength(1);
   });
 
@@ -3626,7 +3166,7 @@ describe('the local connector: record a passed check', () => {
   ])('exits 1 and writes nothing when the worker field holds %s since the check', async (_name, stored, worker) => {
     const board = boardWith([stored], { [QUEUE]: ROWS });
     const repo = await repoWith(board);
-    const error = errorOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), worker, DELEGATED_CHECK));
+    const error = errorOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), worker));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('B-1');
     expectUntouched(repo, board);
@@ -3634,7 +3174,7 @@ describe('the local connector: record a passed check', () => {
 
   it('records the merge of an item that has no worker when the check bound none', async () => {
     const repo = await repoWith(boardWith([item('B-1', { stage: 'review' })]));
-    expect(valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), null, DELEGATED_CHECK)).changed).toBe(true);
+    expect(valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), null)).changed).toBe(true);
   });
 
   it.each([
@@ -3643,7 +3183,7 @@ describe('the local connector: record a passed check', () => {
   ])('exits 2 and writes nothing for %s', async (_name, id) => {
     const board = boardWith([workItem()]);
     const repo = await repoWith(board);
-    expect(exitOf(await connectorOf(repo).recordChecked(id, checkedRecord(), 'w1', DELEGATED_CHECK))).toBe(2);
+    expect(exitOf(await connectorOf(repo).recordChecked(id, checkedRecord(), 'w1'))).toBe(2);
     expectUntouched(repo, board);
   });
 
@@ -3651,7 +3191,7 @@ describe('the local connector: record a passed check', () => {
     const board = boardWith([workItem()]);
     const repo = await repoWith(board);
     const bare = connectorOf(repo, { recipe: { queueKey: QUEUE } });
-    expect(exitOf(await bare.recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK))).toBe(2);
+    expect(exitOf(await bare.recordChecked('B-1', checkedRecord(), 'w1'))).toBe(2);
     expectUntouched(repo, board);
   });
 
@@ -3659,14 +3199,7 @@ describe('the local connector: record a passed check', () => {
     const board = boardWith([workItem()]);
     const repo = await repoWith(board);
     const { closed: _closed, ...open } = sampleBoard();
-    expect(exitOf(await connectorOf(repo, { config: open }).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK))).toBe(2);
-    expectUntouched(repo, board);
-  });
-
-  it('stops with exit 4 for a hosted tracker kind, before it reads the board', async () => {
-    const board = boardWith([workItem()]);
-    const repo = await repoWith(board);
-    expect(exitOf(await connectorOf(repo, { tracker: 'github' }).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK))).toBe(4);
+    expect(exitOf(await connectorOf(repo, { config: open }).recordChecked('B-1', checkedRecord(), 'w1'))).toBe(2);
     expectUntouched(repo, board);
   });
 });
@@ -3755,39 +3288,35 @@ describe('the local connector: take a worker off an item', () => {
     expect(exitOf(await connectorOf(repo).unassignItem(id))).toBe(2);
     expectUntouched(repo, board);
   });
-
-  it('stops with exit 4 for a hosted tracker kind', async () => {
-    const board = boardWith([workItem()]);
-    const repo = await repoWith(board);
-    expect(exitOf(await connectorOf(repo, { tracker: 'github' }).unassignItem('B-1'))).toBe(4);
-    expectUntouched(repo, board);
-  });
 });
 
-describe('the local connector: the worker field of an item that has a worker', () => {
-  it('refuses an update that replaces the worker with exit 2, names the item and the command that frees the worker, and writes nothing', async () => {
-    const board = boardWith([workItem()]);
-    const repo = await repoWith(board);
-    const error = errorOf(await connectorOf(repo).updateItem('B-1', { fields: { lane: 'w2' } }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toBe(workerFieldGuard.message('B-1'));
-    expect(error.hint).toBe(workerFieldGuard.remedy('B-1'));
-    expect(error.hint).toContain(commandLines.itemUnassign);
-    expectUntouched(repo, board);
+describe('the local connector: an update of the worker field', () => {
+  it('replaces the worker in one commit, and the item keeps the mark of the former worker', async () => {
+    const repo = await repoWith(boardWith([workItem()]));
+    valueOf(await connectorOf(repo).updateItem('B-1', { fields: { lane: 'w2' } }));
+    expect(itemAfter(repo, 'B-1')).toMatchObject({ lane: 'w2', unassigned_from: ['w1'] });
+    expect(repo.commits).toHaveLength(1);
   });
 
-  it('refuses an update that clears the worker with exit 2 and the remedy that frees the worker, and writes nothing', async () => {
-    const board = boardWith([workItem()]);
-    const repo = await repoWith(board);
-    const error = errorOf(await connectorOf(repo).updateItem('B-1', { fields: { lane: '' } }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toBe(workerFieldGuard.message('B-1'));
-    expect(error.hint).toBe(workerFieldGuard.remedy('B-1'));
-    expectUntouched(repo, board);
+  it('clears the worker as an unassign does: the same record, with the mark of the former worker', async () => {
+    const cleared = await repoWith(boardWith([workItem({ unassigned_from: ['w0'] })]));
+    valueOf(await connectorOf(cleared).updateItem('B-1', { fields: {}, clear: ['lane'] }));
+    const unassigned = await repoWith(boardWith([workItem({ unassigned_from: ['w0'] })]));
+    valueOf(await connectorOf(unassigned).unassignItem('B-1'));
+    expect(itemAfter(cleared, 'B-1')).not.toHaveProperty('lane');
+    expect(itemAfter(cleared, 'B-1')['unassigned_from']).toEqual(['w0', 'w1']);
+    expect(itemAfter(cleared, 'B-1')).toEqual(itemAfter(unassigned, 'B-1'));
   });
 
-  it('keeps the refusal of an empty worker value for an item that has no worker, and writes nothing', async () => {
+  it('makes no commit for a clear of the worker of an item that has none', async () => {
     const board = boardWith([item('B-1')]);
+    const repo = await repoWith(board);
+    valueOf(await connectorOf(repo).updateItem('B-1', { fields: {}, clear: ['lane'] }));
+    expectUntouched(repo, board);
+  });
+
+  it.each([['no worker', item('B-1')], ['a worker', workItem()]])('refuses an empty worker value for an item with %s, and writes nothing', async (_name, stored) => {
+    const board = boardWith([stored]);
     const repo = await repoWith(board);
     const error = errorOf(await connectorOf(repo).updateItem('B-1', { fields: { lane: '' } }));
     expect(exitCodeOf[error.kind]).toBe(2);
@@ -3795,11 +3324,10 @@ describe('the local connector: the worker field of an item that has a worker', (
     expectUntouched(repo, board);
   });
 
-  it('refuses a patch that changes the worker together with the title, and changes nothing of the title', async () => {
-    const board = boardWith([workItem()]);
-    const repo = await repoWith(board);
-    expect(exitOf(await connectorOf(repo).updateItem('B-1', { title: 'Changed', fields: { lane: 'w2' } }))).toBe(2);
-    expectUntouched(repo, board);
+  it('changes the worker together with the title', async () => {
+    const repo = await repoWith(boardWith([workItem()]));
+    valueOf(await connectorOf(repo).updateItem('B-1', { title: 'Changed', fields: { lane: 'w2' } }));
+    expect(itemAfter(repo, 'B-1')).toMatchObject({ title: 'Changed', lane: 'w2', unassigned_from: ['w1'] });
   });
 
   it('treats a patch with the same worker as no change: no commit, the text as it is', async () => {
@@ -3835,46 +3363,66 @@ describe('the local connector: the worker field of an item that has a worker', (
     expect(itemAfter(repo, 'B-1')).toMatchObject({ lane: 'w2', unassigned_from: ['w1'] });
   });
 
-  it('stays refused when the list of former workers is at its cap, so no update frees the field', async () => {
+  it('keeps the worker when the list of former workers is at its cap', async () => {
     const full = Array.from({ length: markLimits.maxFormerWorkers }, (_, at) => `w-${at}`);
     const board = boardWith([workItem({ unassigned_from: full })]);
     const repo = await repoWith(board);
     const connector = connectorOf(repo);
     expect(exitOf(await connector.updateItem('B-1', { fields: { lane: 'w2' } }))).toBe(2);
+    expect(exitOf(await connector.updateItem('B-1', { fields: {}, clear: ['lane'] }))).toBe(2);
     expect(exitOf(await connector.unassignItem('B-1'))).toBe(2);
     expectUntouched(repo, board);
   });
 
-  it('refuses to change a stored value that is not text, whatever the patch holds', async () => {
-    const board = boardWith([workItem({ lane: null })]);
-    const repo = await repoWith(board);
-    expect(exitOf(await connectorOf(repo).updateItem('B-1', { fields: { lane: 'w2' } }))).toBe(2);
-    expectUntouched(repo, board);
+  it('replaces a stored value that is not text, and makes no mark for it', async () => {
+    const repo = await repoWith(boardWith([workItem({ lane: null })]));
+    valueOf(await connectorOf(repo).updateItem('B-1', { fields: { lane: 'w2' } }));
+    expect(itemAfter(repo, 'B-1')['lane']).toBe('w2');
+    expect(itemAfter(repo, 'B-1')).not.toHaveProperty('unassigned_from');
   });
 
-  it('checks the record that the lock read, so a worker that arrived after the first look still stops the patch', () => {
+  it('marks the worker of the record that the lock read, so a worker that arrived after the first look keeps its mark', () => {
     const doc = valueOf(parseBoard(boardWith([workItem()]), QUEUE));
     const setup = { recipe: softwareBoard, config: sampleBoard() };
     const at = '2030-01-01T00:00:00.000Z';
-    const changes = valueOf(checkPatch(setup, 'B-1', { fields: { lane: 'w2' } }, () => ok(undefined)));
-    expect(exitOf(changeItemIn(doc, 'B-1', changes, setup, at))).toBe(2);
+    const changes = valueOf(checkPatch(setup, { fields: { lane: 'w2' } }));
+    expect(valueOf(changeItemIn(doc, 'B-1', changes, setup, at)).top).toMatchObject({ items: [{ lane: 'w2', unassigned_from: ['w1'] }] });
     expect(valueOf(changeItemIn(doc, 'B-1', changes, { ...setup, config: undefined }, at)).top).not.toBeNull();
+  });
+
+  describe('a patch that takes the item from its worker', () => {
+    const full = Array.from({ length: markLimits.maxFormerWorkers }, (_, at) => `w-${at}`);
+    const changed = (former: readonly unknown[], lane = 'w1') => {
+      const doc = valueOf(parseBoard(boardWith([workItem({ lane, unassigned_from: former })]), QUEUE));
+      const setup = { recipe: softwareBoard, config: sampleBoard() };
+      const changes = valueOf(checkPatch(setup, { fields: { lane: 'w2' } }));
+      return changeItemIn(doc, 'B-1', changes, setup, '2030-01-01T00:00:00.000Z');
+    };
+
+    it.each([
+      ['a full list', full, 2, `${markLimits.maxFormerWorkers} former workers`],
+      ['a list with a value that is not text', [7], 1, 'is not a list of text'],
+    ])('keeps the worker if the former workers are %s', (_name, former, code, reason) => {
+      const error = errorOf(changed(former));
+      expect(exitCodeOf[error.kind]).toBe(code);
+      expect(error.message).toContain(reason);
+    });
+
+    it('keeps a worker that the full list names already once', () => {
+      expect(valueOf(changed(full, 'w-3')).top).toMatchObject({ items: [{ lane: 'w2', unassigned_from: full }] });
+    });
   });
 });
 
 describe('the local connector: log a decision', () => {
-  const UNREADABLE: readonly (readonly [string, string])[] = [
-    ['text that is not JSON', 'not json'],
-    ['a file with another schema number', jsonOf({ schema: 2, records: [] })],
-  ];
-  const LOGGED = { title: 'Pick a plan', decider: requestDeciders.coordinator, decision: 'Use plan A' } as const;
+  const LOGGED = { title: 'Pick a plan', decision: 'Use plan A' } as const;
 
   it('writes one row to the decision log with the next id, and no waiting entry', async () => {
     const repo = await decideRepo({ waiting: waitingOf(ENTRY), decisionLog: logOf(closedRow({ item: 'D-4: Old' })) });
     expect(valueOf(await localOf(repo.deps).logDecision(LOGGED))).toBe('D-5');
     expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows.map((row) => row.record)).toEqual([
       closedRow({ item: 'D-4: Old' }),
-      { item: 'D-5: Pick a plan', decision: 'Use plan A', date: expect.stringMatching(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/) as unknown, decider: 'coordinator' },
+      { item: 'D-5: Pick a plan', decision: 'Use plan A', date: expect.stringMatching(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/) as unknown },
     ]);
     expect(repo.textOf(fileNames.waiting)).toBe(waitingOf(ENTRY));
   });
@@ -3885,22 +3433,17 @@ describe('the local connector: log a decision', () => {
     expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.decisionLog]]);
   });
 
-  it('gives the id after the highest of the waiting file, the log and the owner store', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord({ id: 'D-7' })) });
-    expect(valueOf(await localOf(repo.deps).logDecision(LOGGED))).toBe('D-8');
-  });
-
-  it('writes no owner record and no profile file, and has no owner key in the row', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord({ id: 'D-7' })) });
+  it('writes only the decision log, with the name that the user states', async () => {
+    const repo = await decideRepo();
     const before = new Map(repo.deps.files);
-    valueOf(await localOf(repo.deps).logDecision({ ...LOGGED, decider: requestDeciders.delegate }));
+    valueOf(await localOf(repo.deps).logDecision({ ...LOGGED, givenBy: 'lead' }));
     const changed = [...repo.deps.files.keys()].filter((path) => repo.deps.files.get(path) !== before.get(path));
     expect(changed).toEqual([LOG_PATH]);
-    expect(repo.textOf(fileNames.decisionLog)).not.toContain('"by"');
+    expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows[0]?.record).toMatchObject({ given_by: 'lead' });
   });
 
   it.each([
-    ['the owner as the decider', { ...LOGGED, decider: 'owner' as RequestDecider }],
+    ['an empty name', { ...LOGGED, givenBy: ' ' }],
     ['a decision with a carriage return', { ...LOGGED, decision: 'one\rtwo' }],
     ['an empty decision', { ...LOGGED, decision: '  ' }],
     ['a title with a line break', { ...LOGGED, title: 'one\ntwo' }],
@@ -3909,16 +3452,6 @@ describe('the local connector: log a decision', () => {
     const repo = await decideRepo();
     const before = new Map(repo.deps.files);
     expect(exitOf(await localOf(repo.deps).logDecision(input))).toBe(2);
-    expect(repo.commits).toEqual([]);
-    expect(repo.deps.files).toEqual(before);
-  });
-
-  it.each(UNREADABLE)('exits 1, names the decision file and writes nothing for an owner store with %s', async (_name, store) => {
-    const repo = await decideRepo({ store });
-    const before = new Map(repo.deps.files);
-    const error = errorOf(await localOf(repo.deps).logDecision(LOGGED));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(DECISIONS_PATH);
     expect(repo.commits).toEqual([]);
     expect(repo.deps.files).toEqual(before);
   });
@@ -3932,168 +3465,9 @@ describe('the local connector: log a decision', () => {
     expect(repo.commits).toEqual([]);
     expect(repo.deps.files).toEqual(before);
   });
-
-  it('stops with exit 4 for a hosted tracker kind', async () => {
-    const repo = await decideRepo();
-    const hosted = createLocalBoard(repo.deps, LAYOUT, {
-      queueKey: QUEUE,
-      recipe: softwareBoard,
-      config: sampleBoard(),
-      command: PASSED_COMMAND,
-      tracker: 'github',
-      node: NODE,
-    });
-    expect(exitOf(await hosted.logDecision(LOGGED))).toBe(4);
-    expect(repo.commits).toEqual([]);
-  });
 });
 
-describe('the local connector: close a request with a relayed answer', () => {
-  const RELAYED: RequestSettlement = { decider: requestDeciders.coordinator, decision: 'Use plan A', relayed: true };
-
-  it('writes the coordinator as the decider, the fixed relayed marker, the text as typed and no owner key', async () => {
-    const repo = await decideRepo();
-    expect(valueOf(await localOf(repo.deps).closeRequest('D-1', RELAYED))).toEqual({ id: 'D-1', title: 'Pick a plan', decider: requestDeciders.coordinator });
-    const rows = valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows;
-    expect(rows.map((row) => row.record)).toEqual([
-      {
-        item: 'D-1: Pick a plan',
-        decision: 'Use plan A',
-        date: expect.stringMatching(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/) as unknown,
-        decider: 'coordinator',
-        relayed: relayedMarker,
-      },
-    ]);
-    expect(rows[0]?.record).not.toHaveProperty('by');
-    expect(repo.textOf(fileNames.waiting)).toBe(waitingOf());
-  });
-
-  it('writes no owner record and no profile record, and makes one commit of the two request files', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord({ id: 'D-7' })) });
-    const before = new Map(repo.deps.files);
-    valueOf(await localOf(repo.deps).closeRequest('D-1', RELAYED));
-    const changed = [...repo.deps.files.keys()].filter((path) => repo.deps.files.get(path) !== before.get(path));
-    expect(changed.sort()).toEqual([LOG_PATH, WAITING_PATH].sort());
-    expect(repo.commits.map((commit) => [...commit.staged].sort())).toEqual([[fileNames.decisionLog, fileNames.waiting].sort()]);
-  });
-
-  it('refuses a relayed close of a request that has an owner record, as a plain close does', async () => {
-    const repo = await decideRepo({ store: storeOf(storedRecord()) });
-    const before = new Map(repo.deps.files);
-    const error = errorOf(await localOf(repo.deps).closeRequest('D-1', RELAYED));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('answered');
-    expect(repo.commits).toEqual([]);
-    expect(repo.deps.files).toEqual(before);
-  });
-
-  it('refuses a relayed settlement of any decider but the coordinator with exit 2, and writes nothing', async () => {
-    const repo = await decideRepo();
-    const before = new Map(repo.deps.files);
-    const settlement = { decider: requestDeciders.delegate, decision: 'Yes', relayed: true } as unknown as RequestSettlement;
-    expect(exitOf(await localOf(repo.deps).closeRequest('D-1', settlement))).toBe(2);
-    expect(repo.commits).toEqual([]);
-    expect(repo.deps.files).toEqual(before);
-  });
-
-  it('keeps the lines of a relayed decision for an unlinked request', async () => {
-    const repo = await decideRepo();
-    const decision = 'one\n\ntwo\n';
-    expect((await localOf(repo.deps).closeRequest('D-1', { ...RELAYED, decision })).ok).toBe(true);
-    expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows[0]?.record).toMatchObject({ decision });
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  it('keeps the row of a close with no relay free of the relayed marker', async () => {
-    const repo = await decideRepo();
-    valueOf(await localOf(repo.deps).closeRequest('D-1', { decider: requestDeciders.coordinator, decision: 'Yes' }));
-    expect(repo.textOf(fileNames.decisionLog)).not.toContain('relayed');
-  });
-
-  it('adds the name of who passed on the answer only when it is given', async () => {
-    const row = { decision: 'Use plan A', date: expect.stringMatching(/^[0-9-]{10}$/) as unknown, decider: 'coordinator', relayed: 'owner answer, relayed by the coordinator, no owner proof' };
-    for (const extra of [{}, { relayed_by: 'session-2' }]) {
-      const repo = await decideRepo();
-      const settlement: RequestSettlement = { ...RELAYED, ...('relayed_by' in extra ? { relayedBy: 'session-2' } : {}) };
-      valueOf(await localOf(repo.deps).closeRequest('D-1', settlement));
-      const rows = valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows.map(({ record }) => record);
-      expect(rows).toEqual([{ item: 'D-1: Pick a plan', ...row, ...extra }]);
-      expect(repo.commits).toHaveLength(1);
-    }
-  });
-
-  it.each(['Owner', 'two words', ''])('refuses the name %j of a relay with exit 2 and writes nothing', async (relayedBy) => {
-    const repo = await decideRepo();
-    const before = new Map(repo.deps.files);
-    const settlement: RequestSettlement = { ...RELAYED, relayedBy };
-    expect(exitOf(await localOf(repo.deps).closeRequest('D-1', settlement))).toBe(2);
-    expect(repo.commits).toEqual([]);
-    expect(repo.deps.files).toEqual(before);
-  });
-});
-
-describe.each([
-  { mode: 'on', values: {} },
-  { mode: 'off', values: Object.fromEntries(guardsFor(softwareRecipe).map(({ id }) => [id, guardValues.off])) },
-])('the local connector: the owner gate with guards $mode', ({ mode, values }) => {
-  const withGuardValues = (repo: BoardRepo): LocalBoard =>
-    connectorOf({ ...repo, deps: { ...repo.deps, guards: guardSourceOf({ home: HOME, values, state: null }) } });
-
-  it.each([
-    ['plan-review', 'ticket', 'held at plan-review'],
-    ['plan-review', 'building', 'held at plan-review'],
-    ['plan-review', 'review', 'held at plan-review'],
-    ['plan-review', 'fixes', 'held at plan-review'],
-    ['plan-review', 'plan-approved', 'needs the stage time pin'],
-    ['ticket', 'plan-approved', 'only from plan-review'],
-    ['planning', 'plan-approved', 'only from plan-review'],
-    ['planning', 'building', 'can not skip plan-review'],
-    ['planning', 'review', 'can not skip plan-review'],
-    ['planning', 'fixes', 'can not skip plan-review'],
-    ...(mode === 'off' ? [
-      ['plan-review', 'merged', 'held at plan-review'],
-      ['plan-review', 'released', 'held at plan-review'],
-      ['planning', 'merged', 'can not skip plan-review'],
-      ['planning', 'released', 'can not skip plan-review'],
-    ] : []),
-  ])('refuses a stage move from %s to %s without a commit', async (from, to, reason) => {
-    const board = boardWith([item('B-1', { stage: from, [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
-    const repo = await repoWith(board);
-    const result = await withGuardValues(repo).moveItem('B-1', { stage: to });
-    expect(result).toMatchObject({ ok: false, error: {
-      kind: 'safety',
-      message: expect.stringContaining(reason),
-      hint: expect.stringContaining(from === 'plan-review' ? "Move it back to planning, or wait for the owner's move." : 'move it to plan-review'),
-    } });
-    expectUntouched(repo, board);
-  });
-
-  it('refuses an unpinned move to plan-approved if the item has no stage', async () => {
-    const board = boardWith([item('B-1', { [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
-    const repo = await repoWith(board);
-    const result = await withGuardValues(repo).moveItem('B-1', { stage: 'plan-approved' });
-    expect(result).toMatchObject({ ok: false, error: {
-      message: 'an item can move to plan-approved only from plan-review',
-      hint: `First move it to plan-review with "factory item move <id> --stage plan-review". Then wait for the owner's move.`,
-    } });
-    expect(exitOf(result)).toBe(4);
-    expectUntouched(repo, board);
-  });
-
-  it('refuses to record a passed check for an item at plan review', async () => {
-    const board = boardWith([workItem({ stage: 'plan-review', [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
-    const repo = await repoWith(board);
-    const result = await withGuardValues(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK);
-    expect(result).toMatchObject({ ok: false, error: {
-      kind: 'safety',
-      message: expect.stringContaining('held at plan-review'),
-      hint: `Move it back to planning, or wait for the owner's move. To move it back, run "factory item move <id> --stage planning".`,
-    } });
-    expectUntouched(repo, board);
-  });
-});
-
-describe('the local connector: stage and record operations outside the owner gate', () => {
+describe('the local connector: a stage move goes from each stage to each other stage', () => {
   it.each([
     ['planning', 'plan-review'],
     ['plan-review', 'planning'],
@@ -4101,6 +3475,13 @@ describe('the local connector: stage and record operations outside the owner gat
     ['ticket', 'building'],
     ['plan-approved', 'building'],
     ['building', 'review'],
+    ['plan-review', 'plan-approved'],
+    ['plan-review', 'building'],
+    ['planning', 'building'],
+    ['ticket', 'plan-approved'],
+    ['review', 'merged'],
+    ['merged', 'released'],
+    ['released', 'fixes'],
   ])('moves an item from %s to %s in one commit and sets its stage time', async (from, to) => {
     const repo = await repoWith(boardWith([item('B-1', { stage: from })]));
     const at = repo.deps.now().toISOString();
@@ -4110,71 +3491,31 @@ describe('the local connector: stage and record operations outside the owner gat
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('moves from review to approval without a pin if the recipe has no gate', async () => {
-    const repo = await repoWith(boardWith([item('B-1', { stage: 'plan-review' })]));
-    const connector = connectorOf(repo, { recipe: { stages: softwareBoard.stages } });
-    expect(valueOf(await connector.moveItem('B-1', { stage: 'plan-approved' })).changed).toBe(true);
-  });
-
-  it('refuses a stage time pin if the recipe has no gate', async () => {
-    const since = '2029-12-31T23:59:59.000Z';
-    const board = boardWith([item('B-1', { stage: 'plan-review', [boardKeys.stageAt]: since })]);
-    const repo = await repoWith(board);
-    const connector = connectorOf(repo, { recipe: { ...softwareBoard, ownerGate: undefined } });
-    const result = await connector.moveItem('B-1', { stage: 'plan-approved', since });
-    expect(result).toMatchObject({ ok: false, error: {
-      message: 'a stage time pin applies only to the owner gate move',
-      hint: 'Remove the stage time pin. Run "factory item move <id> --stage <stage>" with a permitted stage.',
-    } });
-    expect(exitOf(result)).toBe(2);
-    expectUntouched(repo, board);
-  });
-
   it('allows a state-only move at the review stage', async () => {
     const repo = await repoWith(boardWith([item('B-1', { stage: 'plan-review' })]));
     valueOf(await connectorOf(repo).moveItem('B-1', { state: 'doing' }));
     expect(itemAfter(repo, 'B-1')).toMatchObject({ stage: 'plan-review', status: 'doing' });
   });
 
-  it('records a passed check from planning', async () => {
-    const repo = await repoWith(boardWith([workItem({ stage: 'planning' })]));
-    const result = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+  it('keeps an item with no stage movable to a stage in the middle of the list', async () => {
+    const repo = await repoWith(boardWith([item('B-1')]));
+    expect(valueOf(await connectorOf(repo).moveItem('B-1', { stage: 'plan-approved' }))).toMatchObject({ from: null, to: 'plan-approved' });
+  });
+
+  it('reads and moves an item at a stage that only the merge of version 0.7.0 set', async () => {
+    // The record form of `item record` in 0.7.0: no stage list, no result, and the stage time next to the head.
+    const stored = item('B-1', { status: 'done', stage: 'merged', lane: 'w1', merged_pr_head: PR_HEAD, [boardKeys.stageAt]: '2029-12-31T23:59:59.000Z' });
+    const repo = await repoWith(boardWith([stored]));
+    const connector = connectorOf(repo);
+    expect(valueOf(await connector.listItems({ all: true })).map(({ id, stage }) => [id, stage])).toEqual([['B-1', 'merged']]);
+    expect(valueOf(await connector.moveItem('B-1', { stage: 'released' }))).toEqual({ id: 'B-1', from: 'merged', to: 'released', changed: true });
+    expect(itemAfter(repo, 'B-1')).toEqual({ ...stored, stage: 'released', [boardKeys.stageAt]: repo.deps.now().toISOString() });
+  });
+
+  it.each(['planning', 'plan-review'])('records a passed check from %s', async (stage) => {
+    const repo = await repoWith(boardWith([workItem({ stage })]));
+    const result = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(result.item.stage).toBe('merged');
-  });
-});
-
-describe('a checked move with a stage time pin', () => {
-  const SINCE = '2029-12-31T23:59:59.000Z';
-  const AT = '2030-01-01T00:00:00.000Z';
-  const pinnedMove = (to: string, storedSince: unknown, since: string = SINCE) => {
-    const text = boardWith([item('B-1', { stage: 'plan-review', [boardKeys.stageAt]: storedSince })]);
-    const doc = valueOf(parseBoard(text, QUEUE));
-    const move = { key: boardKeys.stage, value: to, board: softwareBoard, since };
-    return moveItemIn(doc, 'B-1', move, AT);
-  };
-
-  it('moves to the next stage when the pin is the exact stored stage time', () => {
-    const result = valueOf(pinnedMove('plan-approved', SINCE));
-    expect(result.top).toMatchObject({ items: [{ stage: 'plan-approved', [boardKeys.stageAt]: AT }] });
-  });
-
-  it.each([
-    { stored: SINCE, pin: '2029-12-31T23:59:59Z', reason: 'does not match' },
-    { stored: undefined, pin: SINCE, reason: 'has no stored stage time' },
-  ])('refuses a move to the next stage: $reason', ({ stored, pin, reason }) => {
-    expect(pinnedMove('plan-approved', stored, pin)).toMatchObject({ ok: false, error: {
-      kind: 'safety',
-      message: expect.stringContaining(reason),
-      hint: `Move it back to planning, or wait for the owner's move. To move it back, run "factory item move <id> --stage planning".`,
-    } });
-  });
-
-  it('returns a usage error for a pin on the move back to planning', () => {
-    expect(pinnedMove('planning', SINCE)).toMatchObject({ ok: false, error: {
-      kind: 'usage',
-      message: expect.stringContaining('only to the owner gate move'),
-      hint: 'Remove the stage time pin. Run "factory item move <id> --stage <stage>" with a permitted stage.',
-    } });
   });
 });
 
@@ -4247,20 +3588,20 @@ describe('the local connector: the time of the last stage change', () => {
     const repo = await repoWith(boardWith([workItem({ [boardKeys.stageAt]: STAGE_AT })]));
     repo.deps.advance(5_000);
     const at = timeOf(repo);
-    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(itemAfter(repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done', [boardKeys.stageAt]: at });
   });
 
   it('keeps the stored time when a record finds the stage that it sets', async () => {
     const repo = await repoWith(boardWith([workItem({ stage: 'merged', [boardKeys.stageAt]: STAGE_AT }), item('B-2')]));
     repo.deps.advance(5_000);
-    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(itemAfter(repo, 'B-1')).toMatchObject({ status: 'done', [boardKeys.stageAt]: STAGE_AT });
   });
 
   it('adds no time when a record finds the stage that it sets on an item that has none', async () => {
     const repo = await repoWith(boardWith([workItem({ stage: 'merged' })]));
-    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
     expect(Object.hasOwn(itemAfter(repo, 'B-1'), boardKeys.stageAt)).toBe(false);
   });
 
@@ -4268,9 +3609,9 @@ describe('the local connector: the time of the last stage change', () => {
     const repo = await repoWith(boardWith([workItem()]));
     const connector = connectorOf(repo);
     const at = timeOf(repo);
-    valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1'));
     repo.deps.advance(5_000);
-    const again = valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    const again = valueOf(await connector.recordChecked('B-1', checkedRecord(), 'w1'));
     expect(again.changed).toBe(false);
     expect(repo.commits).toHaveLength(1);
     expect(stageAtOf(repo, 'B-1')).toBe(at);

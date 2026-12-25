@@ -1,8 +1,7 @@
 import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
 import { codedFailure, failure, gitConfigUnreadable, hasCode, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
-import { guardOnAtState } from '../guards/effective.js';
-import { commands, commandText, dirs, guardIds, minGitVersion, program, stateSaveWords, trackedFiles, type CommandText } from '../names.js';
+import { commands, commandText, dirs, minGitVersion, program, stateSaveWords, trackedFiles, type CommandText } from '../names.js';
 import type { Deps, RunOptions, RunOutput } from './deps.js';
 import { isInUserClaudeFolder, isWrittenInside, userClaudeFolderOf } from './paths.js';
 import { ok } from './result.js';
@@ -283,11 +282,20 @@ export const addWorkTree = async (deps: Deps, clone: string, branch: string, fol
 export const gitInit = (deps: Deps, dir: string): Promise<CliResult<void>> =>
   gitStepWith(stateGit(deps, dir, { mode: 'init' }), ['init', '-q'], 'create the state repository');
 
+/** The events of git that a step of this tool can start: a change of the index, a commit, a change of a ref and the clean-up after it. */
+const HOOK_EVENTS = [
+  'post-index-change', 'pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'reference-transaction', 'pre-auto-gc',
+] as const;
+
 /**
  * The hooks of a repo do not run for a step of this tool. `/dev/null` is a file, so git finds no hook below it.
- * That turns off every hook, where the option of a commit turns off only two. An empty value is not documented as "no hooks".
+ * That turns off every hook file, where the option of a commit turns off only two. An empty value is not documented as "no hooks".
+ * From git 2.54 the config can name a hook too, and the folder setting does not turn that off. From git 2.55 the switch of
+ * each event does. An older git ignores the switch.
  */
-const NO_HOOKS = 'core.hooksPath=/dev/null';
+const NO_HOOKS: readonly string[] = [
+  'core.hooksPath=/dev/null', ...HOOK_EVENTS.map((event) => `hook.${event}.enabled=false`),
+].flatMap((setting) => ['-c', setting]);
 
 /** The setting that turns off the signing of a commit. */
 const NO_SIGNING = ['-c', 'commit.gpgsign=false'] as const;
@@ -303,7 +311,7 @@ type StateGitOptions = NonNullable<RunOptions['stateRepo']> & Pick<RunOptions, '
 /** Run Git without parent repo variables. Init has no repo to pin. Only a config read sees the hook path. */
 const stateGit = (deps: Deps, dir: string, { indexFile, mode, timeoutMs = GIT_TIMEOUT_MS, input }: StateGitOptions = {}): GitRun => {
   const lead = ['-C', dir];
-  if (mode === undefined) lead.push('-c', NO_HOOKS);
+  if (mode === undefined) lead.push(...NO_HOOKS);
   if (mode !== 'init') lead.push(...STATE_REPO_WORDS);
   const stateRepo = indexFile === undefined ? {} : { indexFile };
   return (args) => deps.run('git', [...lead, ...args], { timeoutMs, stateRepo, ...(input === undefined ? {} : { input }) });
@@ -330,9 +338,6 @@ export const requireGitAccepts = async (deps: Deps, dir: string, command?: Comma
   if (command === undefined) return asked;
   return failure(asked.error.message, `Check the folder with "git -C ${dirs.state} status", then run "${commandText(command)}" again.`);
 };
-
-const stateStep = (deps: Deps, dir: string, args: readonly string[], what: string): Promise<CliResult<void>> =>
-  gitStepWith(stateGit(deps, dir), args, what);
 
 export interface RootRepoInput {
   /** The paths, relative to the root, that the first commit holds. No other path is staged. */
@@ -363,7 +368,7 @@ export const initRootRepo = async (deps: Deps, root: string, input: RootRepoInpu
   const committed = await gitStep(
     deps,
     root,
-    [...NO_SIGNING, '-c', NO_HOOKS, ...commitWords(input.message)],
+    [...NO_SIGNING, ...NO_HOOKS, ...commitWords(input.message)],
     'commit the config files',
   );
   return committed.ok ? ok({ committed: true }) : committed;
@@ -411,6 +416,22 @@ export const trackedFilesOf = async (
   return ok({ paths: paths.slice(0, maxCount), reachedCap: paths.length > maxCount });
 };
 
+/** The most time that git gets to look for one tracked name. The status line waits for the answer. */
+const TRACKED_NAME_TIMEOUT_MS = 1_000;
+
+/**
+ * The tracked paths that are `path` when the letter case does not count, as git writes them. `path` starts at `dir`, the top folder
+ * of the repo. The words of `path` are plain text for git, with no pattern.
+ */
+export const trackedNamesOf = async (deps: Deps, dir: string, path: string): Promise<CliResult<readonly string[]>> => {
+  const result = await gitAt(deps, dir, { timeoutMs: TRACKED_NAME_TIMEOUT_MS })(
+    ['--no-literal-pathspecs', 'ls-files', '-z', '--', `:(top,icase,literal)${path}`],
+  );
+  if (!result.ok) return result;
+  if (result.value.exitCode !== 0) return failure(`git exited with ${result.value.exitCode}`);
+  return ok([...new Set(result.value.stdout.split('\0').filter((name) => name !== ''))]);
+};
+
 /** The git mode of a link. */
 export const LINK_MODE = '120000';
 
@@ -447,10 +468,10 @@ const treeEntryOf = (record: string): TreeEntry | null => {
  * tree of the repo starts from.
  */
 export const headEntriesAt = (deps: Deps, dir: string, path: string): Promise<CliResult<readonly TreeEntry[]>> =>
-  entriesWith(gitAt(deps, dir), dir, HEAD_REV, path);
+  entriesWith(gitAt(deps, dir), dir, path);
 
 /** The name of the last commit, as git takes it. */
-export const HEAD_REV = 'HEAD';
+const HEAD_REV = 'HEAD';
 
 const OBJECT_ID = /^[0-9a-f]{40,64}$/;
 
@@ -460,12 +481,10 @@ export const isObjectId = (text: string): boolean => OBJECT_ID.test(text);
 const entriesWith = async (
   run: GitRun,
   dir: string,
-  rev: string,
   path: string,
 ): Promise<CliResult<readonly TreeEntry[]>> => {
-  if (rev !== HEAD_REV && !OBJECT_ID.test(rev)) return failure('cannot read a file of a commit: the commit id is not valid');
-  const what = `cannot read ${path} of ${rev === HEAD_REV ? 'the last commit' : `the commit ${rev.slice(0, 12)}`} of ${dir}`;
-  const result = await run(['ls-tree', '-z', '-l', rev, '--', path]);
+  const what = `cannot read ${path} of the last commit of ${dir}`;
+  const result = await run(['ls-tree', '-z', '-l', HEAD_REV, '--', path]);
   if (!result.ok) return failure(`${what}: ${result.error.message}`);
   if (result.value.exitCode !== 0) return failure(`${what}: git exited with ${result.value.exitCode}`);
   const entries: TreeEntry[] = [];
@@ -478,12 +497,9 @@ const entriesWith = async (
   return ok(entries);
 };
 
-/**
- * As `headEntriesAt`, for the state repo at `dir`, with the hooks off. `rev` is `HEAD` or a commit id (40 to 64 hex digits), so no
- * word acts as an option.
- */
-export const stateEntriesAt = (deps: Deps, dir: string, rev: string, path: string): Promise<CliResult<readonly TreeEntry[]>> =>
-  entriesWith(stateGit(deps, dir), dir, rev, path);
+/** As `headEntriesAt`, for the state repo at `dir`, with the hooks off. */
+export const stateEntriesAt = (deps: Deps, dir: string, path: string): Promise<CliResult<readonly TreeEntry[]>> =>
+  entriesWith(stateGit(deps, dir), dir, path);
 
 const blobTextWith = async (run: GitRun, dir: string, id: string): Promise<CliResult<string>> => {
   if (!OBJECT_ID.test(id)) return failure('cannot read a file of git: the object id is not valid');
@@ -501,25 +517,6 @@ export const blobTextOf = (deps: Deps, dir: string, id: string): Promise<CliResu
 /** As `blobTextOf`, for the state repo at `dir`, with the hooks off. */
 export const stateBlobTextOf = (deps: Deps, dir: string, id: string): Promise<CliResult<string>> =>
   blobTextWith(stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS }), dir, id);
-
-/**
- * The ids of the commits that changed `path`, on the line of first parents from the last commit of the state repo at `dir`, newest
- * first, at most `limit` of them (`git log --first-parent`). The first id is the commit that made the file as the last commit has it.
- * An id that git prints and that is no object id is a failure, so a line of other text (for example a signature report) never counts.
- */
-export const stateCommitsOf = async (deps: Deps, dir: string, path: string, limit: number): Promise<CliResult<readonly string[]>> => {
-  if (!Number.isInteger(limit) || limit < 1) return failure('cannot read the history of a file: the limit is not a whole number above 0');
-  const what = `cannot read the history of ${path} in ${dir}`;
-  const words = ['log', '--first-parent', '--no-show-signature', '--format=%H', '-n', String(limit), HEAD_REV, '--', path];
-  const result = await stateGit(deps, dir)(words);
-  if (!result.ok) return failure(`${what}: ${result.error.message}`);
-  if (result.value.exitCode !== 0) return failure(`${what}: git exited with ${result.value.exitCode}`);
-  const ids = result.value.stdout.split('\n').filter((line) => line !== '');
-  if (ids.length > limit || !ids.every((id) => OBJECT_ID.test(id))) {
-    return failure(`${what}: git printed a line that ${program} can not read`);
-  }
-  return ok(ids);
-};
 
 /** The most paths that one ignore check takes. */
 export const MAX_IGNORE_PATHS = 256;
@@ -549,22 +546,19 @@ export const ignoredPathsOf = async (
   return ok(ignored);
 };
 
-const isStateWorkTreeRoot = async (deps: Deps, dir: string): Promise<boolean> => {
-  const root = await workTreeRootWith(stateGit(deps, dir), dir);
-  return root.ok && root.value;
-};
-
 /**
  * `dir` is the top folder of a work tree of its own. A git write in a folder that is inside the work tree of another repo
  * would change that repo, so the write waits for this check. `what` names the folder for the message.
  */
-export const requireWorkTreeTop = async (deps: Deps, dir: string, what: string): Promise<CliResult<void>> =>
-  (await isStateWorkTreeRoot(deps, dir))
+export const requireWorkTreeTop = async (deps: Deps, dir: string, what: string): Promise<CliResult<void>> => {
+  const root = await workTreeRootWith(stateGit(deps, dir), dir);
+  return root.ok && root.value
     ? ok(undefined)
     : safetyRefusal(
         `${what} ${dir} is not the top folder of a git work tree of its own, so ${program} makes no git change there`,
         `Move ${dir} away, then run "${commandText(commands.init)}" again.`,
       );
+};
 
 /**
  * The id of the commit that HEAD names, or null when the repo has no commit. It is an error when git cannot run. `gitDir` is the git
@@ -574,6 +568,36 @@ export const headOf = async (deps: Deps, dir: string, gitDir?: string): Promise<
   const result = await gitAt(deps, dir, { gitDir })(['rev-parse', '--verify', HEAD_REV]);
   if (!result.ok) return failure(`cannot read the last commit of ${dir}: ${result.error.message}`);
   return ok(result.value.exitCode === 0 ? result.value.stdout.trim() : null);
+};
+
+/** The prefix of the full name of a local branch. */
+const BRANCH_REFS = 'refs/heads/';
+
+/** The exit code of `git symbolic-ref --quiet` for a HEAD that names a commit and no branch. */
+const DETACHED_EXIT = 1;
+
+/**
+ * The branch that HEAD names, or null when HEAD names a commit and no branch. A HEAD that git can not read is a failure, never a
+ * null. `gitDir` is the git folder that the repo of `dir` has; see `gitIn`.
+ */
+export const headBranchOf = async (deps: Deps, dir: string, gitDir: string): Promise<CliResult<string | null>> => {
+  const what = `read the branch of ${dir}`;
+  const result = await gitAt(deps, dir, { gitDir })(['symbolic-ref', '--quiet', HEAD_REV]);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  if (result.value.exitCode === DETACHED_EXIT) return ok(null);
+  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+  const ref = result.value.stdout.trim();
+  return ref.startsWith(BRANCH_REFS) ? ok(ref.slice(BRANCH_REFS.length)) : failure(`cannot ${what}: HEAD does not name a branch`);
+};
+
+/** True when a local branch, or the local copy of a remote branch, holds the commit in the repo of `dir`. */
+export const isOnBranch = async (deps: Deps, dir: string, commit: string): Promise<CliResult<boolean>> => {
+  if (!isObjectId(commit)) return failure('cannot look for the branches of a commit: the commit id is not valid');
+  const what = `look for the branches that hold the commit ${commit}`;
+  const result = await gitAt(deps, dir)(['for-each-ref', '--count=1', '--format=%(refname)', '--contains', commit, BRANCH_REFS, 'refs/remotes/']);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+  return ok(result.value.stdout.trim() !== '');
 };
 
 /** The exit code of `git rev-parse -q --verify` for a name that git does not find: the repo has no commit. */
@@ -629,12 +653,6 @@ const shownPaths = (paths: readonly string[]): string => {
   return paths.length > MAX_SHOWN_PATHS ? `${shown} and ${paths.length - MAX_SHOWN_PATHS} more` : shown;
 };
 
-/** The keys of the local git config that name a program and have no switch to turn them off for one call: a filter driver and a config hook. */
-const PROGRAM_KEY_PREFIXES: readonly string[] = ['filter.', 'hook.'];
-
-/** The scopes of `git config --show-scope` that belong to the folder itself. */
-const FOLDER_SCOPES: ReadonlySet<string> = new Set(['local', 'worktree']);
-
 /** The exit code of git for an option that it does not know. */
 const GIT_UNKNOWN_OPTION_EXIT = 129;
 
@@ -678,50 +696,37 @@ export const gitVersionProblem = async (deps: Deps): Promise<string | null> => {
 /** The scope word that git prints: lower case letters only. Any other text means that the list is not read right. */
 const SCOPE_WORD = /^[a-z]+$/;
 
-interface ProgramKey {
-  readonly scope: string;
-  readonly key: string;
-  /** Git prints these driver names like attribute states. */
-  readonly reserved: boolean;
-}
+/** Git prints a driver with one of these names like an attribute state: `check-attr` can not show the difference. */
+const RESERVED_FILTER_PREFIXES: readonly string[] = ['filter.unset.', 'filter.unspecified.'];
 
 /**
- * Read the program keys of the folder and command scopes, and reserved driver keys of every scope. With `-z`, git prints
- * the scope, a NUL, the key, a line break, the value and a NUL. The line break is absent when a key has no value.
- * The value can hold line breaks, so the key ends at the first one. Null when the list is not in this form.
+ * The keys of the reserved filter drivers, of every scope. With `-z`, git prints the scope, a NUL, the key, a line break, the
+ * value and a NUL. The line break is absent when a key has no value. The value can hold line breaks, so the key ends at the first
+ * one. Null when the list is not in this form.
  */
-const programKeysOf = (stdout: string): readonly ProgramKey[] | null => {
+const reservedFilterKeysOf = (stdout: string): readonly string[] | null => {
   const parts = stdout.split('\0');
   if (parts.pop() !== '' || parts.length % 2 !== 0) return null;
-  const keys: ProgramKey[] = [];
+  const keys: string[] = [];
   for (let at = 0; at < parts.length; at += 2) {
-    const scope = parts[at] ?? '';
     const entry = parts[at + 1] ?? '';
-    if (!SCOPE_WORD.test(scope)) return null;
+    if (!SCOPE_WORD.test(parts[at] ?? '')) return null;
     const lineBreak = entry.indexOf('\n');
     const key = lineBreak < 0 ? entry : entry.slice(0, lineBreak);
-    const lower = key.toLowerCase();
-    const reserved = lower.startsWith('filter.unset.') || lower.startsWith('filter.unspecified.');
-    if (reserved || ((FOLDER_SCOPES.has(scope) || scope === 'command') && PROGRAM_KEY_PREFIXES.some((prefix) => lower.startsWith(prefix)))) {
-      keys.push({ scope, key, reserved });
-    }
+    if (RESERVED_FILTER_PREFIXES.some((prefix) => key.toLowerCase().startsWith(prefix))) keys.push(key);
   }
   return keys;
 };
 
 /**
- * Refuse (exit 4) for a program key in the folder or command config. Refuse reserved filter driver keys in every scope,
- * even when the guard is off. The refusal names the keys. The check reads only.
- * The read needs git 2.26 (`--show-scope`). A git that does not know the option exits with 129: that error (exit 1) names the
- * version and carries the code `gitConfigUnreadable`, so a caller can tell it from the other failures. Any other fault (git does
- * not run, the time limit, another exit code, a list that does not parse) is a plain failure (exit 1) with no code and no
- * version text. Every fault is an error, never an accept. `command` is the command that the person runs again. While the git
- * safety guard of the node above the state folder is off, a key that names a program is no stop; a list that git can not give
- * still is.
+ * No filter driver has a reserved name (`RESERVED_FILTER_PREFIXES`), so `requireNoStateFilters` can trust the attributes that git
+ * prints. The error names the keys. The check reads only.
+ * The read needs git 2.26 (`--show-scope`). A git that does not know the option exits with 129: that error names the version and
+ * carries the code `gitConfigUnreadable`, so a caller can tell it from the other failures. Any other fault (git does not run, the
+ * time limit, another exit code, a list that does not parse) is a failure with no code and no version text. Every fault is an
+ * error, never an accept. `command` is the command that the person runs again.
  */
-export const requireStateConfigSafe = async (
-  deps: Deps, stateDir: string, command: CommandText, alwaysCheck = false, localHint?: string,
-): Promise<CliResult<void>> => {
+export const requireNoReservedFilterNames = async (deps: Deps, stateDir: string, command: CommandText): Promise<CliResult<void>> => {
   const again = `then run "${commandText(command)}" again.`;
   const cannotRead = `cannot read the git config of ${dirs.state}`;
   const unreadable = (detail: string): CliResult<never> =>
@@ -736,46 +741,24 @@ export const requireStateConfigSafe = async (
     );
   }
   if (result.value.exitCode !== 0) return unreadable(`git exited with ${result.value.exitCode}`);
-  const keys = programKeysOf(result.value.stdout);
+  const keys = reservedFilterKeysOf(result.value.stdout);
   if (keys === null) return unreadable('git printed a list that is not in the form that was expected');
-  if (keys.length === 0) return ok(undefined);
-  const checkAll = alwaysCheck || await guardOnAtState(deps, guardIds.gitSafety, stateDir);
-  const refused = checkAll ? keys : keys.filter(({ reserved }) => reserved);
-  const local = refused.filter(({ scope }) => FOLDER_SCOPES.has(scope)).map(({ key }) => key);
-  const fromCommand = refused.filter(({ scope }) => scope === 'command').map(({ key }) => key);
-  const [first] = local;
-  if (first !== undefined) {
-    const unset = `git -C ${dirs.state} config --unset ${shellWord(first)}`;
-    const other = fromCommand.length === 0 ? '' : ` Command config also sets ${shownPaths(fromCommand)}.`;
-    return safetyRefusal(
-      `the local git config of ${dirs.state} sets ${shownPaths(local)}, which ${local.length === 1 ? 'names' : 'name'} a program, so ${program} makes no git change there.${other}`,
-      localHint ?? (local.length === 1
-        ? `Remove the key with "${unset}", ${again}`
-        : `Remove each key, for example the first with "${unset}", ${again}`),
-    );
-  }
-  if (fromCommand.length > 0) {
-    return safetyRefusal(
-      `GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS sets ${shownPaths(fromCommand)} in ${dirs.state}. ${program} makes no git change there.`,
-      `Remove these settings from GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS, ${again}`,
-    );
-  }
-  return refused.length === 0 ? ok(undefined) : safetyRefusal(
-    `the git config sets reserved filter keys: ${shownPaths(refused.map(({ key }) => key))}`,
+  return keys.length === 0 ? ok(undefined) : failure(
+    `the git config sets reserved filter keys: ${shownPaths(keys)}`,
     `Rename the filter drivers or remove their settings, ${again}`,
   );
 };
 
 /**
  * The check of a command that only warns about a state repo that is not ready, and still stops (exit 1) when git is too old to list
- * the config scopes: the one failure of `requireStateConfigSafe` that carries the code `gitConfigUnreadable`. A state folder with no
- * `.git` entry has no config to list, and every other result is ok here: the first step that commits reports it, as a warning.
+ * the config scopes: the one failure of `requireNoReservedFilterNames` that carries the code `gitConfigUnreadable`. A state folder
+ * with no `.git` entry has no config to list, and every other result is ok here: the first step that commits reports it, as a warning.
  */
 export const requireStateConfigListable = async (deps: Deps, stateDir: string, command: CommandText): Promise<CliResult<void>> => {
   const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
   if (!repo.ok || repo.value === null) return ok(undefined);
-  const safe = await requireStateConfigSafe(deps, stateDir, command);
-  return !safe.ok && hasCode(safe.error, gitConfigUnreadable) ? safe : ok(undefined);
+  const listed = await requireNoReservedFilterNames(deps, stateDir, command);
+  return !listed.ok && hasCode(listed.error, gitConfigUnreadable) ? listed : ok(undefined);
 };
 
 /** The commit and paths that the ready check read. The old entries come only from that commit. */
@@ -790,15 +773,11 @@ interface StateFolderMove {
   readonly to: string;
 }
 
-export interface StateReadyOptions {
+interface StateReadyOptions {
   /** Paths from the top of the state repository. */
   readonly folderMoves?: readonly StateFolderMove[];
-  /** Paths that can have work tree changes. Staged changes and conflicts still have their own checks. */
-  readonly allowDirty?: readonly string[];
-  /** Repair handles these exact staged paths itself or leaves them alone. A conflict still stops the repair. */
-  readonly allowStaged?: readonly string[];
-  /** A hint for a dirty-path stop. Undefined keeps the general hint. */
-  readonly dirtyHint?: (entries: readonly StatusEntry[], message: string) => string | undefined;
+  /** The status of a repair: both names of a rename, with no refresh of the index on disk. A conflict of any path stops it. */
+  readonly repair?: boolean;
 }
 
 const pathWithin = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`);
@@ -1105,24 +1084,28 @@ const unfinishedChange = (paths: readonly string[], command: CommandText): CliRe
   return failure(`${dirs.state} ${stateSaveWords.unfinishedMerge}${named}`, readyHint(command, stateSaveWords.finishMerge));
 };
 
-const stagedChanges = (status: readonly StatusEntry[]): readonly StatusEntry[] =>
-  status.filter((entry) => ![' ', '?', '!'].includes(entry.index));
-
 const inConflict = ({ index, tree }: StatusEntry): boolean => index === 'U' || tree === 'U' ||
   (index === tree && (index === 'A' || index === 'D'));
 
-const readReadyState = async (
-  deps: Deps, dir: string, touched: readonly string[], command: CommandText, moves: readonly StateFolderMove[],
-  strict: boolean, otherPaths: readonly string[] = [], repair = false,
-): Promise<CliResult<{ readonly checked: StateRepoReady; readonly status: readonly StatusEntry[] }>> => {
+/**
+ * Check the paths of a state save, and read the commit that the save starts from. A filter, a conflict, an open Git operation, another
+ * letter case and an index mark stop the save. A staged change and an edit do not: the save commits its own files only, with the
+ * text on disk, and it leaves each staged entry of the owner.
+ */
+export const requireStateRepoReady = async (
+  deps: Deps,
+  dir: string,
+  touched: readonly string[],
+  command: CommandText,
+  { folderMoves: moves = [], repair = false }: StateReadyOptions = {},
+): Promise<CliResult<StateRepoReady>> => {
   const direct = [...new Set([...touched, ...moves.flatMap(({ from, to }) => [from, to])])];
-  const all = [...new Set([...direct, ...otherPaths])];
-  const unreadable = (error: CliError) => readyReadFailure(error, all, command);
-  if (!all.every(isPlainPath)) return failure('cannot check the state files: a path is not relative to the state folder');
+  const unreadable = (error: CliError) => readyReadFailure(error, direct, command);
+  if (!direct.every(isPlainPath)) return failure('cannot check the state files: a path is not relative to the state folder');
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return unreadable(head.error);
-  const safe = await requireStateConfigSafe(deps, dir, command, strict);
-  if (!safe.ok) return safe;
+  const names = await requireNoReservedFilterNames(deps, dir, command);
+  if (!names.ok) return names;
   const run = stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS });
   const [oldEntries, indexPaths, tracked] = await Promise.all([
     treeForReady(run, head.value, direct), moveIndexPaths(run, moves), trackedInAnyCase(run, head.value, direct),
@@ -1132,13 +1115,13 @@ const readReadyState = async (
   if (!tracked.ok) return unreadable(tracked.error);
   const paths = new Set(direct);
   addMoveNames(paths, oldEntries.value.keys(), moves);
-  const filterPaths = new Set([...paths, ...otherPaths]);
+  const filterPaths = new Set(paths);
   addMoveNames(filterPaths, indexPaths.value, moves);
   const filters = await requireNoStateFilters(deps, dir, filterPaths, command);
   if (!filters.ok) return filters.error.kind === 'safety' ? filters : readyReadFailure(filters.error, [...filterPaths], command);
   const pending = await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   if (!pending.ok) return unreadable(pending.error);
-  if (pending.value.exitCode === 0) return unfinishedChange(all, command);
+  if (pending.value.exitCode === 0) return unfinishedChange(direct, command);
   if (pending.value.exitCode !== GIT_NOT_FOUND_EXIT) {
     return unreadable({ kind: 'failure', message: `${stateSaveWords.unreadableMerge} of ${dirs.state}: git exited with ${pending.value.exitCode}` });
   }
@@ -1146,32 +1129,11 @@ const readReadyState = async (
   if (!named.ok) return named;
   const unmarked = requireNoIndexMarks(tracked.value, command);
   if (!unmarked.ok) return unmarked;
-  const status = await (repair ? stateRepairStatusOf(deps, dir) : stateStatusOf(deps, dir, strict ? ['--no-renames'] : []));
+  const status = await (repair ? stateRepairStatusOf(deps, dir) : stateStatusOf(deps, dir));
   if (!status.ok) return unreadable(status.error);
-  const conflicts = status.value.filter((entry) => inConflict(entry) && (repair || all.some((path) => pathWithin(entry.path, path))));
+  const conflicts = status.value.filter((entry) => inConflict(entry) && (repair || direct.some((path) => pathWithin(entry.path, path))));
   if (conflicts.length > 0) return unfinishedChange(conflicts.map(({ path }) => path), command);
-  return ok({ checked: { head: head.value, paths: [...paths], oldEntries: oldEntries.value }, status: status.value });
-};
-
-/** Check the paths of a state save. The Git guard can permit staged and work tree changes, but not a filter or an unfinished Git operation. */
-export const requireStateRepoReady = async (
-  deps: Deps,
-  stateDir: string,
-  touched: readonly string[],
-  changing: string,
-  command: CommandText,
-  { folderMoves = [], allowDirty = [], allowStaged, dirtyHint }: StateReadyOptions = {},
-): Promise<CliResult<StateRepoReady>> => {
-  const repair = allowStaged !== undefined;
-  const ready = await readReadyState(deps, stateDir, touched, command, folderMoves, repair, [], repair);
-  if (!ready.ok) return ready;
-  const { checked, status } = ready.value;
-  const staged = stagedChanges(status).filter(({ path }) => !allowStaged?.includes(path));
-  const changed = status.filter(({ path }) => checked.paths.some((root) => pathWithin(path, root)) && !allowDirty.includes(path));
-  if (staged.length + changed.length === 0 || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir))) return ok(checked);
-  const [entries, what] = staged.length > 0 ? [staged, 'staged changes'] : [changed, `changes in files that ${changing} changes`];
-  const message = `${dirs.state} has ${what}: ${shownPaths(entries.map(({ path }) => path))}`;
-  return failure(message, dirtyHint?.(entries, message) ?? readyHint(command));
+  return ok({ head: head.value, paths: [...paths], oldEntries: oldEntries.value });
 };
 
 const noIdentity = (command: CommandText): CliResult<never> =>
@@ -1179,14 +1141,12 @@ const noIdentity = (command: CommandText): CliResult<never> =>
 
 /**
  * Refuse before a command writes files of the state repo and commits them: the state folder must be a git repo, git must
- * have an identity, and the commit must not take a change of the owner (`requireStateRepoReady`). `changing` names the
- * change ("the upgrade"), and `command` is the command that the person runs again.
+ * have an identity, and the paths must pass `requireStateRepoReady`. `command` is the command that the person runs again.
  */
 export const requireStateRepoCommit = async (
   deps: Deps,
   stateDir: string,
   touched: readonly string[],
-  changing: string,
   command: CommandText,
   options?: StateReadyOptions,
 ): Promise<CliResult<StateRepoReady>> => {
@@ -1196,33 +1156,7 @@ export const requireStateRepoCommit = async (
   const accepted = await requireGitAccepts(deps, stateDir, command);
   if (!accepted.ok) return accepted;
   if (!(await hasStateIdentity(deps, stateDir))) return noIdentity(command);
-  return requireStateRepoReady(deps, stateDir, touched, changing, command, options);
-};
-
-/** A repair that the command makes on its own must not take an owner's edit, even with the Git guard off. */
-export const requireCleanStatePath = async (
-  deps: Deps, dir: string, path: string, command: CommandText, otherPaths: readonly string[] = [],
-): Promise<CliResult<StateRepoReady>> => {
-  const keep = `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`;
-  const repo = await deps.fs.lstat(join(dir, GIT_ENTRY));
-  if (!repo.ok) return repo;
-  if (repo.value === null) return failure(`${dirs.state} is not a git repository`, keep);
-  if (repo.value !== 'dir') return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, keep);
-  const accepted = await requireGitAccepts(deps, dir, command);
-  if (!accepted.ok) return accepted;
-  if (!(await isStateWorkTreeRoot(deps, dir))) return failure(`${dirs.state} is not the top of a usable git work tree`, keep);
-  const ready = await readReadyState(deps, dir, [path], command, [], true, otherPaths);
-  if (!ready.ok) return ready;
-  const { checked, status } = ready.value;
-  if (status.some((entry) => entry.path === path)) {
-    return failure(`${dirs.state}/${path} has uncommitted changes`, readyHint(command));
-  }
-  const staged = stagedChanges(status);
-  if (staged.length > 0) {
-    return failure(`${dirs.state} has ${staged.length} other staged ${staged.length === 1 ? 'change' : 'changes'}: ${shownPaths(staged.map(({ path }) => path))}`,
-      readyHint(command));
-  }
-  return await hasStateIdentity(deps, dir) ? ok(checked) : noIdentity(command);
+  return requireStateRepoReady(deps, stateDir, touched, command, options);
 };
 
 const statusEntriesOf = (result: CliResult<RunOutput>, dir: string): CliResult<readonly StatusEntry[]> => {
@@ -1242,44 +1176,33 @@ export const statusOf = async (deps: Deps, dir: string, gitDir: string): Promise
   statusEntriesOf(await gitAt(deps, dir, { gitDir })(STATUS_WORDS), dir);
 
 /**
- * The changes in the index and in the work tree of the state repo at `dir`, as `statusOf`. A staged submodule pointer shows, because
- * a commit takes the whole index. The work tree of a submodule is not read, so git starts no program in it.
+ * The changes in the index and in the work tree of the state repo at `dir`, as `statusOf`. The work tree of a submodule is not read,
+ * so git starts no program in it.
  */
-export const stateStatusOf = async (
-  deps: Deps, dir: string, extra: readonly string[] = [],
-): Promise<CliResult<readonly StatusEntry[]>> =>
-  statusEntriesOf(
-    await stateGit(deps, dir)([...STATUS_WORDS, '--ignore-submodules=dirty', ...extra]),
-    dir,
-  );
+export const stateStatusOf = async (deps: Deps, dir: string): Promise<CliResult<readonly StatusEntry[]>> =>
+  statusEntriesOf(await stateGit(deps, dir)([...STATUS_WORDS, '--ignore-submodules=dirty']), dir);
 
 /** Read both names of a rename, without refreshing the index on disk. */
 export const stateRepairStatusOf = async (deps: Deps, dir: string): Promise<CliResult<readonly StatusEntry[]>> =>
   statusEntriesOf(await stateGit(deps, dir)(['--no-optional-locks', ...STATUS_WORDS, '--no-renames', '--ignore-submodules=dirty']), dir);
 
 /**
- * The value of one local setting of the state folder as git reads it, or null when it is not set. This read leaves the hooks as they
+ * The value of one setting in the config file of the state folder, or null when the file has none. This read leaves the hooks as they
  * are set: with the hooks forced off, the value of `core.hooksPath` would always be `/dev/null`. The key is a name of the code.
- * The scope `local` reads only the config file of the state folder, so a value of the global or system config does not show.
+ * A value of the global or system config does not show.
  */
 export const stateConfigValue = async (
   deps: Deps,
   dir: string,
   key: string,
-  scope: 'effective' | 'local' = 'effective',
 ): Promise<CliResult<string | null>> => {
   const what = `read ${key} of ${dir}`;
-  const words = scope === 'local' ? ['config', '--local', key] : ['config', key];
-  const result = await stateGit(deps, dir, { mode: 'read-config' })(words);
+  const result = await stateGit(deps, dir, { mode: 'read-config' })(['config', '--local', key]);
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   if (result.value.exitCode === 1) return ok(null);
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
   return ok(result.value.stdout.replace(/\n$/, ''));
 };
-
-/** Set one setting in the local git config of the state folder. The separator keeps a value that starts with a dash from acting as an option. */
-export const setStateConfig = (deps: Deps, dir: string, key: string, value: string): Promise<CliResult<void>> =>
-  stateStep(deps, dir, ['config', '--', key, value], `set ${key}`);
 
 /** The exit code of `git config --unset` for a setting that is not in the file. */
 const CONFIG_KEY_ABSENT = 5;
@@ -1308,27 +1231,6 @@ export interface IndexEntry {
 
 /** `<mode> <id> <stage>TAB<path>`: the line of `git ls-files --stage -z`. */
 const INDEX_ENTRY = /^(\d{6}) ([0-9a-f]{40,64}) (\d)\t([\s\S]+)$/;
-
-/**
- * The entry that the index of the state repo at `dir` has at `path`, or null when the index has none. The index is the one that git
- * gives the program through `GIT_INDEX_FILE`, so a program that git starts for a commit reads the index of that commit. A path with
- * two entries (a conflict), or an entry that is not at stage 0, is a failure. The read changes nothing.
- */
-export const stateIndexEntryAt = async (
-  deps: Deps, dir: string, path: string, indexFile?: string,
-): Promise<CliResult<IndexEntry | null>> => {
-  const what = `read ${path} in the index of ${dir}`;
-  const result = await stateGit(deps, dir, indexFile === undefined ? {} : { indexFile })(['ls-files', '--stage', '-z', '--', path]);
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
-  const records = result.value.stdout.split('\0').filter((record) => record !== '');
-  if (records.length === 0) return ok(null);
-  const [mode, id, stage, entryPath] = INDEX_ENTRY.exec(records[0] ?? '')?.slice(1) ?? [];
-  if (records.length !== 1 || mode === undefined || id === undefined || stage !== '0' || entryPath !== path) {
-    return failure(`cannot ${what}: git printed an entry that ${program} can not read`);
-  }
-  return ok({ mode, id });
-};
 
 /** The longest wait for a fetch: it reads the network. */
 const FETCH_TIMEOUT_MS = 60_000;

@@ -64,19 +64,17 @@ describe('the plain-words table', () => {
     );
   });
 
-  it('leaves out of the docs scan only the software recipe word', () => {
+  it('has a docs pattern for each scanned row', () => {
     const patterned = new Set(JARGON_PATTERNS.map((entry) => entry.term));
     const left = PLAIN_WORDS.filter((row) => row.scan === 'scanned' && !patterned.has(row.term)).map((row) => row.term);
-    expect(left).toEqual(['release scope']);
+    expect(left).toEqual([]);
   });
 });
 
 describe('the glossary and the plain words', () => {
   /** Plain words that are no glossary entry: a phrase for one place, a command name, or the record of another owner. */
   const WITHOUT_ENTRY = new Set([
-    'a setting that skips permission prompts',
     'a value that looks like a password or a token',
-    'your own factory, received factory',
     'message',
     'doctor, `STUCK:`',
   ]);
@@ -99,7 +97,7 @@ describe('the glossary and the plain words', () => {
 
   it('gives each scanned jargon term a plain word that differs from the term', () => {
     const scanned = PLAIN_WORDS.filter((row) => row.scan === 'scanned');
-    expect(scanned.length).toBeGreaterThan(15);
+    expect(scanned.length).toBeGreaterThan(13);
     for (const row of scanned) expect(row.plain.toLowerCase(), row.term).not.toBe(row.term.toLowerCase());
   });
 
@@ -153,11 +151,8 @@ describe('the docs scan: what it finds', () => {
     ['root rule', 'The root rule stops it.'],
     ['allow list', 'The allow list ignores it.'],
     ['allow list', 'The allow-list file ignores it.'],
-    ['owner record', 'The owner record writer.'],
-    ['owner channel', 'Through the owner channel.'],
     ['core block', 'The core block is fixed.'],
     ['trust step', 'The trust step asks.'],
-    ['permission-skip list', 'The permission-skip list stops it.'],
     ['token-like value', 'A token-like value stops it.'],
   ])('finds the jargon word "%s" in "%s"', (term, text) => {
     const hits = scanDoc('design.md', `${text}\n`);

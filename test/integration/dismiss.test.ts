@@ -2,10 +2,6 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { shellWord } from '../../src/core/shell-word.js';
-import { files } from '../../src/names.js';
-import { runInTerminal, scriptGate } from './fake-terminal.js';
-import { DIST } from './harness.js';
 import { hasTmux, isAlive, LIFECYCLE_CASE_MS, SESSIONS, useLab, waitUntilEnded, type Marker } from './lifecycle-lab.js';
 import { loadNote } from './load.js';
 
@@ -40,7 +36,7 @@ const commitWork = async (id: string): Promise<void> => {
   expect(committed.code, committed.stderr).toBe(0);
 };
 
-describe.skipIf(!hasTmux)('factory dismiss frees a work copy only when its work is pushed (built binary, separate tmux server)', () => {
+describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (built binary, separate tmux server)', () => {
   it('prints the dry run of a pushed worker, names the ignored settings file that the removal deletes, and changes nothing', async () => {
     await lab.node();
     await push('alpha');
@@ -131,7 +127,52 @@ describe.skipIf(!hasTmux)('factory dismiss frees a work copy only when its work 
     await expectIntact('alpha');
   }, LIFECYCLE_CASE_MS);
 
-  it('prints STUCK when the stash of the repo holds an entry', async () => {
+  it('frees the worker with --yes --force when its commit is not pushed, and the commit stays on its branch in the clone', async () => {
+    await lab.node();
+    await commitWork('alpha');
+    const head = (await lab.box.git(copyOf('alpha'), ['rev-parse', 'HEAD'])).stdout.trim();
+    expect(head).toMatch(/^[0-9a-f]{40}$/);
+
+    const dry = await lab.factory('dismiss', ['alpha', '--force']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain('Run "factory dismiss alpha --yes --force" to do it.');
+    await expectIntact('alpha');
+
+    const result = await lab.factory('dismiss', ['alpha', '--yes', '--force']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`The branch worker/alpha stays at the commit ${head}.`);
+    expect(existsSync(copyOf('alpha'))).toBe(false);
+    expect(existsSync(recordDirOf('alpha'))).toBe(false);
+    const kept = await lab.box.git(cloneOf(), ['rev-parse', '--verify', 'refs/heads/worker/alpha']);
+    expect(kept.stdout.trim()).toBe(head);
+    const message = await lab.box.git(cloneOf(), ['log', '-1', '--format=%s', head]);
+    expect(message.stdout.trim()).toBe('work of the worker');
+    await expectIntact('beta');
+  }, LIFECYCLE_CASE_MS);
+
+  it('stops with --yes --force for a commit on no branch, and frees the worker after the named step', async () => {
+    await lab.node();
+    const detached = await lab.box.git(copyOf('alpha'), ['switch', '-q', '--detach']);
+    expect(detached.code, detached.stderr).toBe(0);
+    await commitWork('alpha');
+    const head = (await lab.box.git(copyOf('alpha'), ['rev-parse', 'HEAD'])).stdout.trim();
+
+    const stopped = await lab.factory('dismiss', ['alpha', '--yes', '--force']);
+    expect(stopped.code, stopped.stderr).toBe(1);
+    expect(stopped.stdout).toContain(`the commit ${head.slice(0, 12)} is on no branch`);
+    expect(stopped.stdout).toContain('switch -c NAME');
+    await expectIntact('alpha');
+
+    const named = await lab.box.git(copyOf('alpha'), ['switch', '-q', '-c', 'kept']);
+    expect(named.code, named.stderr).toBe(0);
+    const freed = await lab.factory('dismiss', ['alpha', '--yes', '--force']);
+    expect(freed.code, freed.stderr).toBe(0);
+    expect(freed.stdout).toContain(`The branch kept stays at the commit ${head}.`);
+    const kept = await lab.box.git(cloneOf(), ['rev-parse', '--verify', 'refs/heads/kept']);
+    expect(kept.stdout.trim()).toBe(head);
+  }, LIFECYCLE_CASE_MS);
+
+  it('warns about an entry of the stash, frees the worker, and keeps the entry', async () => {
     await lab.node();
     await push('alpha');
     await writeFile(join(copyOf('alpha'), 'saved.txt'), 'in the stash\n');
@@ -139,9 +180,11 @@ describe.skipIf(!hasTmux)('factory dismiss frees a work copy only when its work 
     expect(stashed.code, stashed.stderr).toBe(0);
 
     const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stderr).toBe(1);
-    expect(result.stdout).toMatch(/^\[FAIL\] STUCK: .*stash/m);
-    await expectIntact('alpha');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('stash');
+    expect(existsSync(copyOf('alpha'))).toBe(false);
+    const stash = await lab.box.git(cloneOf(), ['stash', 'list']);
+    expect(stash.stdout).toContain('saved');
   }, LIFECYCLE_CASE_MS);
 
   it('prunes a stale remote reference with its fetch, so a branch that the remote dropped is not pushed', async () => {
@@ -199,16 +242,16 @@ describe.skipIf(!hasTmux)('factory dismiss frees a work copy only when its work 
   }, LIFECYCLE_CASE_MS);
 });
 
-describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and the pick step stops in a session (built binary, separate tmux server)', () => {
+describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and runs in a session (built binary, separate tmux server)', () => {
   it('refuses a worker whose session works with exit 1 and a remedy, and ends nothing', async () => {
     await lab.node();
     await push('alpha');
     expect((await lab.event('alpha', 'UserPromptSubmit')).code).toBe(0);
 
-    const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stdout).toBe(1);
-    expect(result.stderr).toContain('busy');
-    expect(result.stderr).toContain('dismiss alpha');
+    const result = await lab.factory('dismiss', ['alpha', '--yes', '--force']);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stdout).toMatch(/^\[FAIL\] STUCK: .*busy/m);
+    expect(result.stdout).toContain('dismiss alpha');
     await expectIntact('alpha');
   }, LIFECYCLE_CASE_MS);
 
@@ -224,19 +267,13 @@ describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and the pick s
     await expectIntact('beta');
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 for --yes and for the pick step with FACTORY_SESSION set, and ends nothing', async () => {
+  it('frees a worker for a caller in a factory session', async () => {
     await lab.node();
     await push('alpha');
 
-    const confirm = await lab.factory('dismiss', ['alpha', '--yes'], { FACTORY_SESSION: 'demo' });
-    expect(confirm.code, confirm.stderr).toBe(4);
-    expect(confirm.stderr).toContain('outside');
-
-    const pick = await lab.factory('dismiss', ['--idle'], { FACTORY_SESSION: 'demo' });
-    expect(pick.code, pick.stderr).toBe(4);
-    expect(pick.stdout).toContain('outside');
-
-    await expectIntact('alpha');
+    const freed = await lab.factory('dismiss', ['alpha', '--yes'], { FACTORY_SESSION: 'demo' });
+    expect(freed.code, freed.stderr).toBe(0);
+    expect(existsSync(copyOf('alpha'))).toBe(false);
     await expectIntact('beta');
   }, LIFECYCLE_CASE_MS);
 
@@ -251,116 +288,5 @@ describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and the pick s
     await expectIntact('alpha');
     await expectIntact('beta');
     expect(await lab.hasSession('demo')).toBe(true);
-  }, LIFECYCLE_CASE_MS);
-});
-
-/** The `board` block of the setup: three item states, and the field `lane` that names the worker of an item. */
-const BOARD_BLOCK = [
-  'board:',
-  '  states: [open, doing, done]',
-  '  in_progress: doing',
-  '  closed: done',
-  '  worker_field: lane',
-  '  fields:',
-  '    - name: lane',
-  '      target: item',
-  '      kind: token',
-  '',
-].join('\n');
-
-describe.skipIf(!hasTmux)('factory dismiss --closed frees a finished worker for the coordinator pane only (built binary, separate tmux server)', () => {
-  const inPaneOf = (pane: string): Record<string, string> => ({ TMUX_PANE: pane, FACTORY_SESSION: 'demo' });
-
-  /** A node with the board block, and an item of alpha that is closed. */
-  const nodeWithClosedItem = async (): Promise<void> => {
-    await lab.node();
-    const config = join(lab.box.node, files.config);
-    const text = await readFile(config, 'utf8');
-    await writeFile(config, `${text}${text.endsWith('\n') ? '' : '\n'}${BOARD_BLOCK}`);
-    const added = await lab.factory('item', ['add', '--title', 'Build the page', '--field', 'lane=alpha']);
-    expect(added.code, added.stderr).toBe(0);
-    const closed = await lab.factory('item', ['close', 'B-1']);
-    expect(closed.code, closed.stderr).toBe(0);
-  };
-
-  const logText = (): Promise<string> => readFile(join(lab.stateOf(), files.decisionLog), 'utf8');
-
-  it('refuses a caller in a worker pane, refuses a worker with no closed item, and frees the finished worker for the coordinator pane after it logs one decision', async () => {
-    await nodeWithClosedItem();
-    await push('alpha');
-    const alphaPane = await lab.livePaneOf('alpha');
-    const betaPane = await lab.livePaneOf('beta');
-    expect(alphaPane).toBeDefined();
-    expect(betaPane).toBeDefined();
-
-    const fromWorker = await lab.factory('dismiss', ['alpha', '--closed'], inPaneOf(betaPane?.pane ?? ''));
-    expect(fromWorker.code, fromWorker.stderr).toBe(2);
-    expect(await logText()).not.toContain('Free the worker');
-    await expectIntact('alpha');
-    await expectIntact('beta');
-
-    const coordinator = inPaneOf(await lab.coordinatorPane());
-    const noItem = await lab.factory('dismiss', ['beta', '--closed'], coordinator);
-    expect(noItem.code, noItem.stderr).toBe(4);
-    expect(noItem.stderr).toContain('dismiss beta --yes');
-    await expectIntact('beta');
-
-    const freed = await lab.factory('dismiss', ['alpha', '--closed'], coordinator);
-    expect(freed.code, freed.stderr).toBe(0);
-    expect(freed.stdout).toContain('Logged the decision D-1 to free the worker alpha.');
-    expect(freed.stdout).toContain('Removed the work copy');
-    expect(await waitUntilEnded(alphaPane?.pid ?? 0), loadNote()).toBe(true);
-    expect(await lab.livePaneOf('alpha')).toBeUndefined();
-    expect(existsSync(copyOf('alpha'))).toBe(false);
-    expect(existsSync(recordDirOf('alpha'))).toBe(false);
-    expect(existsSync(lineOf('alpha'))).toBe(false);
-    const log = await logText();
-    expect(log).toContain('D-1: Free the worker alpha');
-    expect(log).toContain('"decider": "coordinator"');
-    expect(log.match(/Free the worker/g)).toHaveLength(2);
-    await expectIntact('beta');
-  }, LIFECYCLE_CASE_MS);
-
-  it.skipIf(scriptGate() !== 'run')('keeps the request open until the owner frees the worker and records the answer', async () => {
-    await nodeWithClosedItem();
-    await push('alpha');
-    const coordinator = inPaneOf(await lab.coordinatorPane());
-    const home = lab.box.node;
-    const waitingText = (): Promise<string> => readFile(join(lab.stateOf(), files.waiting), 'utf8');
-    const logBefore = await logText();
-
-    const asked = await lab.factory('dismiss', ['alpha', '--closed', '--ask-owner'], coordinator);
-    expect(asked.code, asked.stderr).toBe(0);
-    expect(asked.stdout).toContain('Opened D-1 for worker alpha');
-    await expectIntact('alpha');
-    const waiting = await waitingText();
-    expect(waiting).toContain('D-1');
-    expect(await logText()).toBe(logBefore);
-
-    const freeWords = ['dismiss', 'alpha', '--home', home];
-    const preview = await lab.box.run(freeWords);
-    expect(preview.code, preview.stderr).toBe(0);
-    expect(preview.stdout).toContain('Would end the pane');
-    const freed = await lab.box.run([...freeWords, '--yes']);
-    expect(freed.code, freed.stderr).toBe(0);
-    expect(freed.stdout).toContain('Removed the work copy');
-    expect(await waitingText()).toBe(waiting);
-    expect(await logText()).toBe(logBefore);
-
-    const answer = await runInTerminal(lab.box, [process.execPath, DIST, 'decide', 'D-1', 'done', '--home', home], {
-      exchanges: [{ prompt: /Record the answer done for D-1\? \[y\/N\] $/, answer: 'y' }],
-    });
-    expect(answer.code, answer.screen).toBe(0);
-    const command = `factory dismiss alpha --home ${shellWord(home)}`;
-    expect(answer.screen.split('\n')).toEqual(expect.arrayContaining([command, `${command} --yes`]));
-    expect(answer.screen).toContain('Recorded the answer done for D-1: Free the worker alpha');
-
-    const status = await lab.factory('status');
-    expect(status.code, status.stderr).toBe(0);
-    expect(status.stdout).not.toMatch(/\balpha\b/);
-    expect(status.stdout).toMatch(/\bbeta\b/);
-    expect(await waitingText()).not.toContain('D-1');
-    const log: unknown = JSON.parse(await logText());
-    expect(log).toMatchObject({ rows: [{ item: 'D-1: Free the worker alpha', decision: 'done', by: 'owner' }] });
   }, LIFECYCLE_CASE_MS);
 });

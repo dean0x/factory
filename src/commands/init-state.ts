@@ -1,14 +1,13 @@
 import { dirname, join, relative } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { gitInit, hasStateIdentity, requireNoStateFilters, requireStateConfigSafe, requireWorkTreeTop, stateHeadOf } from '../core/git.js';
+import { gitInit, hasStateIdentity, requireNoReservedFilterNames, requireNoStateFilters, requireWorkTreeTop, stateHeadOf } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { createInFolder } from '../core/safe-write.js';
 import { commands, commandText, dirs, files, keptStateFolder, privateFile, program, stateLock } from '../names.js';
 import { landSave, prepareSave } from '../state/save.js';
 import { moveToFreePath, restoreFile } from '../upgrade/apply.js';
-import { guardPlanOf, guardPlanWarnings, installGuard } from '../state/guard.js';
 import type { Layout } from '../state/layout.js';
 import type { StateFile } from './init.js';
 
@@ -74,28 +73,18 @@ export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Prom
 };
 
 /**
- * The remedy of a key that names a program in the config of the new repository. The repository has only the settings that git copied
- * from its template folder, and this run removes the staging folder, so the key is removed at its source.
- */
-const TEMPLATE_REMEDY = `Remove the filter and hook settings from the git template folder (init.templateDir). Then run "${commandText(commands.init)}" again.`;
-
-/**
  * What the new state folder holds: whether its first commit was made (git makes none when it has no identity), and the warnings
- * about the delete guard. A guard that only a person can repair is a warning, and the folder is made without it.
+ * of that commit.
  */
 export interface MadeState {
   readonly committed: boolean;
   readonly warnings: readonly string[];
-  readonly guardDetails: readonly string[];
 }
 
 /**
  * Make the state folder. The state files go into a staging folder first. The staging folder becomes a git repo, holds
  * the first commit when git has an identity, and is then renamed onto the state path. The staging folder can sit in a
- * folder of a repo (the root repo), so a commit waits until the folder is the top of its own work tree. The config of the new repo
- * must name no program that has no switch to turn it off for one call (a filter or a config hook, from a git template): the run
- * stops with a security stop before it stages a file. The delete guard is written into the staging folder before the first commit
- * (when the install can write it, see `guardPlanOf`); its setting names the path that the folder has after the rename.
+ * folder of a repo (the root repo), so a commit waits until the folder is the top of its own work tree.
  * The rename needs an absent target: a state folder that another program made during the run is never replaced. A run that
  * fails may leave the staging folder, and the caller removes it.
  */
@@ -119,25 +108,15 @@ export const makeStateFolder = async (
   if (!initialized.ok) return initialized;
   const top = await requireWorkTreeTop(deps, staging, dirs.state);
   if (!top.ok) return top;
-  // A git template folder can put a key that names a program (a filter) into the config of the new repository, and the first
-  // `git add` would run it. So the config is checked before any step that stages a file.
-  const safe = await requireStateConfigSafe(deps, staging, commands.init, false, TEMPLATE_REMEDY);
-  if (!safe.ok) return safe;
-  const guard = await guardPlanOf(deps, staging, commands.init);
-  if (!guard.ok) return guard;
-  let outcome = guard.value;
-  if (outcome.action === 'install') {
-    const guarded = await installGuard(deps, staging, layout.stateDir, { expected: outcome.expected, command: commands.init });
-    if (!guarded.ok) return guarded;
-    outcome = guarded.value ?? outcome;
-  }
+  const names = await requireNoReservedFilterNames(deps, staging, commands.init);
+  if (!names.ok) return names;
   const paths = stateFiles.map(({ rel }) => rel);
   const filter = await requireNoStateFilters(deps, staging, new Set(paths), commands.init);
   if (!filter.ok) return filter;
   const locks = await deps.fs.mkdirOne(join(staging, dirs.locks), stateLock.folderMode);
   if (!locks.ok) return locks;
   const committed = await hasStateIdentity(deps, staging);
-  const warnings = [...guardPlanWarnings(outcome, false)];
+  const warnings: string[] = [];
   if (committed) {
     const head = await stateHeadOf(deps, staging);
     if (!head.ok) return head;
@@ -159,6 +138,5 @@ export const makeStateFolder = async (
   if (!target.ok) return target;
   if (target.value !== null) return failure(`${dirs.state} was made by another program during the run`);
   const moved = await deps.fs.rename(staging, layout.stateDir);
-  return moved.ok ? ok({ committed, warnings,
-    guardDetails: outcome.action === 'install' ? guardPlanWarnings(outcome, true) : [] }) : moved;
+  return moved.ok ? ok({ committed, warnings }) : moved;
 };

@@ -29,7 +29,8 @@ import { sharedRootPaths } from '../state/files.js';
 import { keepText, STAMP_PATTERN, timestampOf } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { planFile, type BlockPlan, type FilePlan, type LocalPlan, type MovePlan } from './plan.js';
-import type { UpgradeFile, UpgradeSpec } from './spec.js';
+import { fileOfRetired, isEditedRetired, withoutRetiredBlocks, type RetiredBlock } from './retired-blocks.js';
+import type { StateFileSpec, UpgradeFile, UpgradeSpec } from './spec.js';
 
 /** Report only mismatches proved by the current marker and block reads. */
 export const blockVersionMismatches = async (
@@ -178,14 +179,16 @@ type FileVersions = readonly { readonly name: string; readonly version: number }
 
 /**
  * The migrated state and the versions of changed blocks and template files.
- * A block that gets a new name leaves its old name.
+ * A block that gets a new name leaves its old name. The state does not keep the name of a retired block.
  */
-export const nextStateRaw = (migrated: unknown, changes: readonly BlockPlan[], files: FileVersions = []): CliResult<unknown> => {
-  if (changes.length === 0 && files.length === 0) return ok(migrated);
+export const nextStateRaw = (
+  migrated: unknown, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
+): CliResult<unknown> => {
+  if (changes.length === 0 && files.length === 0 && retired.length === 0) return ok(migrated);
   if (!isRecord(migrated)) return failure(`${stateKeys.blocks}: the migrated state is not a mapping`);
   const current = migrated[stateKeys.blocks];
   const versions = Object.fromEntries([...changes.map(({ template }) => template), ...files].map(({ name, version }) => [name, version]));
-  const oldNames = new Set(changes.flatMap((change) => renamedFromOf(change.status) ?? []));
+  const oldNames = new Set([...changes.flatMap((change) => renamedFromOf(change.status) ?? []), ...retired.map(({ name }) => name)]);
   const kept = Object.entries(isRecord(current) ? current : {}).filter(([name]) => !oldNames.has(name));
   return ok({ ...migrated, [stateKeys.blocks]: { ...Object.fromEntries(kept), ...versions } });
 };
@@ -262,7 +265,7 @@ export interface BlockBackup {
 }
 
 /**
- * Keep the old text of each edited block that the upgrade replaces, one new file for each block in the backups folder,
+ * Keep the old text of each edited block that the upgrade replaces or removes, one new file for each block in the backups folder,
  * before anything is written (`keepText`). The text is the body, as it was in the block.
  */
 export const backupBlocks = async (
@@ -270,12 +273,17 @@ export const backupBlocks = async (
   home: string,
   plans: readonly BlockPlan[],
   command: CommandText = commands.upgrade,
+  retired: readonly RetiredBlock[] = [],
 ): Promise<CliResult<readonly BlockBackup[]>> => {
+  const edited = [
+    ...plans.flatMap(({ action, status, template }) =>
+      (action === 'replace' || action === blockMergeActions.merge) && status.kind === 'edited'
+        ? [{ block: renamedFromOf(status) ?? template.name, body: status.block.body }] : []),
+    ...retired.flatMap((plan) => plan.block !== null && isEditedRetired(plan) ? [{ block: plan.name, body: plan.block.body }] : []),
+  ];
   const saved: BlockBackup[] = [];
-  for (const plan of plans) {
-    if ((plan.action !== 'replace' && plan.action !== blockMergeActions.merge) || plan.status.kind !== 'edited') continue;
-    const block = renamedFromOf(plan.status) ?? plan.template.name;
-    const path = await keepText(deps, home, `block-${block}.md`, `${plan.status.block.body}\n`, command);
+  for (const { block, body } of edited) {
+    const path = await keepText(deps, home, `block-${block}.md`, `${body}\n`, command);
     if (!path.ok) return path;
     saved.push({ block, path: relative(home, path.value) });
   }
@@ -466,8 +474,9 @@ export const readSaveText = async (deps: Deps, home: string, path: string): Prom
   return deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
 };
 
+/** Remove a file that still has the expected text. With null, the file must be gone already. */
 export const removeComparedFile = async (
-  deps: Deps, home: string, path: string, expected: string, written: Written[], command: CommandText, checkLock: CheckLock,
+  deps: Deps, home: string, path: string, expected: string | null, written: Written[], command: CommandText, checkLock: CheckLock,
 ): Promise<CliResult<void>> => {
   const held = await checkLock();
   if (!held.ok) return held;
@@ -475,7 +484,9 @@ export const removeComparedFile = async (
   if (!info.ok) return info;
   const current = await readSaveText(deps, home, path);
   if (!current.ok) return current;
-  if (current.value !== expected || info.value?.kind !== 'file') return changedDuringRun(relative(home, path), command);
+  if (current.value !== expected) return changedDuringRun(relative(home, path), command);
+  if (expected === null) return ok(undefined);
+  if (info.value?.kind !== 'file') return changedDuringRun(relative(home, path), command);
   const removed = await deps.fs.removeFile(path);
   if (removed.ok) written.push({ path, text: null, previous: expected, mode: info.value.mode });
   return removed;
@@ -533,30 +544,36 @@ export const blockFileTexts = async (
   moves: readonly MovePlan[] = [],
   command: CommandText = commands.upgrade,
   remerge?: Remerge,
+  retired: readonly RetiredBlock[] = [],
 ): Promise<CliResult<readonly NewFile[]>> => {
   const layout = layoutOf(home);
-  const paths = [...new Set(changes.map((change) => fileOfTarget(layout, change.template.target)))];
+  const paths = [...new Set([
+    ...retired.flatMap(({ name, block }) => (block === null ? [] : [fileOfRetired(layout, name)])),
+    ...changes.map((change) => fileOfTarget(layout, change.template.target)),
+  ])];
   const result: NewFile[] = [];
   for (const path of paths) {
     const source = moves.find((move) => move.toPath === path)?.fromPath ?? path;
     const text = await readIfFile(deps, source);
     if (!text.ok) return text;
-    const edited = await blockFileText(text.value,
+    const kept = withoutRetiredBlocks(text.value ?? '', retired.filter(({ name }) => fileOfRetired(layout, name) === path));
+    if (kept === null) return changedDuringRun(relative(home, path), command);
+    const edited = await blockFileText(kept,
       changes.filter((change) => fileOfTarget(layout, change.template.target) === path),
       path, relative(home, path), command, remerge);
     if (!edited.ok) return edited;
-    result.push(edited.value);
+    result.push({ ...edited.value, expected: text.value });
   }
   return ok(result);
 };
 
 export const stateFileText = (
-  state: FilePlan, upgrade: UpgradeSpec, changes: readonly BlockPlan[], files: FileVersions = [],
+  state: FilePlan, upgrade: StateFileSpec, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
 ): CliResult<string | null> => {
-  if (state.kind === 'current' && changes.length === 0 && files.length === 0) return ok(null);
+  if (state.kind === 'current' && changes.length === 0 && files.length === 0 && retired.length === 0) return ok(null);
   const migrated = state.kind === 'migrate' ? runMigrations(state.raw, state.steps) : ok(state.raw);
   if (!migrated.ok) return failure(`${upgrade.state.spec.file}: ${migrated.error.message}`);
-  const next = nextStateRaw(migrated.value, changes, files);
+  const next = nextStateRaw(migrated.value, changes, files, retired);
   if (!next.ok) return next;
   const text = upgrade.state.finish(next.value);
   return text.ok ? ok(text.value) : failure(`${upgrade.state.spec.file}: ${text.error.message}`);
@@ -570,14 +587,11 @@ const checkedText = (text: string, file: UpgradeFile): CliResult<string> => {
   return checked.ok ? ok(text) : checked;
 };
 
-/** The text path of a file: the text steps and then the text step of the finisher edit the text, and the new text is checked. */
+/** The text path of a file: the text steps edit the text, and the new text is checked. */
 const editedText = (text: string, steps: readonly TextMigration[], file: UpgradeFile): CliResult<string> => {
   const label = file.spec.file;
   const migrated = runTextMigrations(text, steps);
-  if (!migrated.ok) return failure(`${label}: ${migrated.error.message}`);
-  // The text path removes the same values as the finisher of the value path.
-  const finished = file.finishText === undefined ? migrated : file.finishText(migrated.value);
-  return finished.ok ? checkedText(finished.value, file) : failure(`${label}: ${finished.error.message}`);
+  return migrated.ok ? checkedText(migrated.value, file) : failure(`${label}: ${migrated.error.message}`);
 };
 
 type ConfigTextPath = 'text' | 'value';
@@ -620,7 +634,7 @@ export const configFileText = async (
 /**
  * The new text of the local file, or null when the file stays. A root of schema 1 gets the local keys of its migrated
  * config. The local file never gets a text that holds a key of the shared file: the parser of the local file refuses it.
- * When every step can work on the text and the finisher has a text step, the steps edit the text that the plan read after
+ * When every step can work on the text, the steps edit the text that the plan read after
  * the checks of the private file, so that a comment of the owner stays. Else the file is written from its migrated value.
  */
 export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: UpgradeSpec): CliResult<ConfigFileText | null> => {
@@ -638,7 +652,7 @@ export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: Upgra
     }
     case 'migrate': {
       const textSteps = local.steps.filter(isTextMigration);
-      if (file.finishText !== undefined && local.text !== null && textSteps.length === local.steps.length) {
+      if (local.text !== null && textSteps.length === local.steps.length) {
         return taggedText(editedText(local.text, textSteps, file), 'text');
       }
       const migrated = runMigrations(local.raw, local.steps);

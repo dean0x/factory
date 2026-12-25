@@ -2,7 +2,7 @@ import { toolNames } from '../../src/core/tools.js';
 import { launchArgv } from '../../src/launch/argv.js';
 import { LAYOUT } from './board-repo.js';
 import type { FakeDeps } from './fake-deps.js';
-import { HOME } from './guard-fixture.js';
+import { HOME } from './state-repo.js';
 import { sampleConfigWithBoard } from './sample-config.js';
 import { tmuxHandler } from './tmux-fake.js';
 

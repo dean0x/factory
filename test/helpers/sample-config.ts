@@ -1,19 +1,15 @@
 import { renderConfig } from '../../src/config/render.js';
 import { splitConfigValue, type BoardConfig, type FactoryConfig } from '../../src/config/schema.js';
-import { describeIssues } from '../../src/core/zod.js';
 import { files } from '../../src/names.js';
-import { ownerModes, recipes } from '../../src/recipes/index.js';
+import { recipes } from '../../src/recipes/index.js';
 import type { FakeDeps } from './fake-deps.js';
 import { parseConfig } from './package-registry.js';
 
 export const sampleConfig = (): FactoryConfig => ({
   core: {
-    guards: {},
-    shared_guards: {},
     node: { id: 'demo', layer: 1 },
     owner: {
       display: 'Test Owner',
-      prefix: "[From {owner}, typed by {node} at the owner's explicit instruction, {date}]",
     },
     session: {
       permission_mode: 'auto',
@@ -34,7 +30,6 @@ export const sampleConfig = (): FactoryConfig => ({
       context_max_pct: 40,
       idle_after: '2h',
     },
-    approval: ownerModes(recipes[0].approvalPoints),
     tracker: { kind: 'local' },
     parent: null,
     children: [],
@@ -55,6 +50,7 @@ export const sampleConfig = (): FactoryConfig => ({
     ],
   },
   entry: recipes[0],
+  ignored: { shared: [], local: [] },
 });
 
 /** The `board` block of a setup that declares its states and its owner fields. The sample config has no board block. */
@@ -94,13 +90,6 @@ export const sampleFiles = (mixed: Record<string, any> = sampleObject()): { shar
 export const parseMixed = (mixed: unknown): ReturnType<typeof parseConfig> => {
   const { shared, local } = splitConfigValue(mixed);
   return parseConfig(shared, local);
-};
-
-/** The merged config of a mixed document. It throws with the issues when the document is not valid. */
-export const configOfMixed = (mixed: unknown): FactoryConfig => {
-  const parsed = parseMixed(mixed);
-  if (!parsed.success) throw new Error(`${parsed.file}: ${describeIssues(parsed.error)}`);
-  return parsed.data;
 };
 
 /** Write both config files of a node into the fake file system. The local file gets no mode, so it counts as mode 600. */

@@ -65,14 +65,17 @@ describe('runMerge', () => {
     expect(deps.sleeps).toEqual([]);
   });
 
+  const noProgram = missingProgram('gh');
   it.each([
-    ['time limit', failure('time limit')],
-    ['no start', missingProgram('gh')],
-    ['nonzero exit', exited(1, 'MERGED', 'arbitrary text')],
-  ])('does not repeat a call after %s or return gh text', async (_name, answer) => {
+    ['time limit', failure('time limit'), 'gh could not complete the merge call: time limit'],
+    ['no start', noProgram, `gh could not complete the merge call: ${noProgram.ok ? '' : noProgram.error.message}`],
+    ['nonzero exit', exited(1, 'MERGED', 'GraphQL: Base branch was modified\n\u001b[31mTry again\n'),
+      'gh could not complete the merge call: GraphQL: Base branch was modified [31mTry again'],
+    ['nonzero exit with no text', exited(1, 'MERGED', '\n'), 'gh could not complete the merge call.'],
+  ])('does not repeat a call after %s and gives the error of gh in one clean line', async (_name, answer, message) => {
     const deps = sequence(answer);
     expect(await runMerge(deps, REQUEST)).toEqual({ ok: false, error: {
-      kind: 'failure', message: 'gh could not complete the merge call.',
+      kind: 'failure', message,
       hint: 'Run "factory check 12" to check the PR state before a new merge call.',
     } });
     expect(deps.calls).toHaveLength(1);

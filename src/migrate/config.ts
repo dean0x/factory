@@ -3,7 +3,7 @@ import { failure, type CliResult } from '../cli/errors.js';
 import { checkFileAddress } from '../comms/address.js';
 import { isSlug } from '../config/primitives.js';
 import { ok } from '../core/result.js';
-import { commands, commandText, flags, flagText, keys, nodeCommands, roles, schema1, values } from '../names.js';
+import { commands, commandText, flags, flagText, ignoredKeys, keys, nodeCommands, roles, schema1, values } from '../names.js';
 import type { Migration } from './runner.js';
 
 const FROM = 1;
@@ -16,7 +16,7 @@ const COORDINATOR_LAYER = 1;
 const ADDED_KEYS: readonly string[] = [
   keys.root.workers,
   keys.root.tracker,
-  keys.root.approval,
+  ignoredKeys.approval,
   keys.root.recipe,
   keys.root.parent,
 ];

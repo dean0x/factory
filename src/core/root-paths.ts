@@ -1,5 +1,6 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
+import { visibleLine } from '../cli/output.js';
 import {
   claudeSettings,
   commands,
@@ -10,13 +11,11 @@ import {
   places,
   program,
   roles,
-  trackedFiles,
 } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { Deps } from './deps.js';
 import { projectFolderKey } from './project-path.js';
 import { ok } from './result.js';
-import { visiblePath } from './setup-acceptance.js';
 
 /** The most parts that one path below the factory folder can have. A longer path is not one of ours. */
 export const maxPathParts = 32;
@@ -33,21 +32,10 @@ const partsBelow = (root: string, path: string): readonly string[] | null => {
 };
 
 /**
- * How the link rule treats a link below the factory folder. Only a caller that reads the guard of file and link safety sets
- * `allowLinks`, while that guard is off. Every other caller keeps the default, which refuses a link. The rule reads no guard value.
- */
-export interface LinkRule {
-  readonly allowLinks: boolean;
-}
-
-const REFUSE_LINKS: LinkRule = Object.freeze({ allowLinks: false });
-
-/**
  * The link rule. No part of a path below the factory folder may be a link, because a link can lead to a file outside the
  * folder. The folders above the factory folder are the layout of the user, so they may hold links, and a factory folder
  * that is a link itself works. A part that does not exist ends the walk of its path: nothing below it can be a link.
  * The first link, or the first path outside the folder, is a security stop (exit 4) that names the part and the remedy.
- * With `allowLinks`, a link does not stop the walk; a path outside the folder still stops.
  * The caller checks again before it writes, because a path can change after this check.
  */
 export const requireNoLinks = async (
@@ -55,7 +43,6 @@ export const requireNoLinks = async (
   root: string,
   paths: readonly string[],
   remedy: string = LINK_REMEDY,
-  rule: LinkRule = REFUSE_LINKS,
 ): Promise<CliResult<void>> => {
   for (const path of paths) {
     const parts = partsBelow(root, path);
@@ -68,7 +55,7 @@ export const requireNoLinks = async (
       const kind = await deps.fs.lstat(current);
       if (!kind.ok) return kind;
       if (kind.value === null) break;
-      if (kind.value === 'link' && !rule.allowLinks) {
+      if (kind.value === 'link') {
         return safetyRefusal(`${parts.slice(0, index + 1).join('/')} is a link, so ${program} does not use it`, remedy);
       }
     }
@@ -81,7 +68,7 @@ export const requireNoLinks = async (
  * the setup folder and its two texts, the coordinator folder and its `CLAUDE.md`, the worker file and the backups. The
  * local file has its own check, with its own remedy line, in `localFileAccess`.
  */
-export const rootGuardPaths = (layout: Layout): readonly string[] => [
+export const linkCheckedPaths = (layout: Layout): readonly string[] => [
   layout.setupCoordinatorFile,
   layout.setupWorkerFile,
   layout.claudeMd,
@@ -90,24 +77,8 @@ export const rootGuardPaths = (layout: Layout): readonly string[] => [
 ];
 
 /** Check the link rule for every path that the commands read or write below the factory folder. */
-export const requireNoRootLinks = (deps: Deps, layout: Layout, rule: LinkRule = REFUSE_LINKS): Promise<CliResult<void>> =>
-  requireNoLinks(deps, layout.home, rootGuardPaths(layout), LINK_REMEDY, rule);
-
-/**
- * The tracked set of a received root: every path that the root repo tracks, apart from `factory.yaml` and the
- * `.gitignore` of the root, which have their own checks. The set needs no list of names, so a new kind of file is in it
- * from the first day. The paths are relative to the root and keep the order of the list.
- */
-export const trackedSetOf = (tracked: readonly string[]): readonly string[] =>
-  tracked.filter((path) => path !== files.config && path !== files.gitignore);
-
-/** The link rule for the paths that a repo tracks, which are relative to the root. A tracked link is a stop (exit 4). */
-export const requireNoTrackedLinks = (deps: Deps, root: string, tracked: readonly string[]): Promise<CliResult<void>> =>
-  requireNoLinks(
-    deps,
-    root,
-    tracked.map((path) => join(root, path)),
-  );
+export const requireNoRootLinks = (deps: Deps, layout: Layout): Promise<CliResult<void>> =>
+  requireNoLinks(deps, layout.home, linkCheckedPaths(layout));
 
 const lowerKey = (path: string): string => path.normalize('NFKC').toLowerCase();
 
@@ -160,7 +131,7 @@ export const ignoreProbesOf = (projectPaths: readonly string[]): IgnoreProbes =>
   clones: projectPaths.map((path) => join(path, files.claudeMd)),
 });
 
-/** Why a tracked path stops `init`. */
+/** The kind of a tracked path that must stay on this machine. */
 export type TrackedProblemKind = 'local-file' | 'state-folder' | 'session-folder' | 'clone';
 
 export interface TrackedProblem {
@@ -169,9 +140,9 @@ export interface TrackedProblem {
 }
 
 /**
- * The tracked paths that stop `init` on a received or a moved root: the local file, a path in the state folder, a path in
- * the coordinator folder, and (when the caller names the clone folders) a path in a clone folder. The first part of the
- * path decides, in the normal form of the folder key, so a case-blind file system finds no way around the check.
+ * The tracked paths that must stay on this machine: the local file, a path in the state folder, a path in the coordinator folder,
+ * and (when the caller names the clone folders) a path in a clone folder. The first part of the path decides, in the normal form
+ * of the folder key, because a case-blind file system reads both forms as one folder.
  * The problems keep the order of the list.
  */
 export const trackedProblems = (tracked: readonly string[], cloneFolders: readonly string[]): readonly TrackedProblem[] => {
@@ -193,7 +164,7 @@ export const trackedProblems = (tracked: readonly string[], cloneFolders: readon
 export const MAX_NAMED_ITEMS = 5;
 
 /** A path as one line of text: every control character shows as an escape, the line break and the tab among them. */
-export const shownPath = visiblePath;
+export const shownPath = visibleLine;
 
 /** The first items of a list as text, and the count of the rest. */
 export const namedItems = (items: readonly string[]): string =>
@@ -202,10 +173,6 @@ export const namedItems = (items: readonly string[]): string =>
 
 /** The remedy line for the tracked paths that must stay on this machine. */
 export const REMOVE_REMEDY = `Remove each of them from git with "git rm --cached", commit the change, then run "${commandText(commands.doctor)}".`;
-
-/** The stop for a list of tracked files over its cap, and its remedy line. */
-export const TRACKED_CAP_MESSAGE = `the git repo of the ${places.folder} tracks more than ${trackedFiles.maxCount} files, so ${program} does not hash them`;
-export const TRACKED_CAP_REMEDY = `Remove the files that the ${places.folder} does not need from git with "git rm --cached", then run "${commandText(commands.init)}" again.`;
 
 const trackedProblemText = (problem: TrackedProblem): string => {
   switch (problem.kind) {

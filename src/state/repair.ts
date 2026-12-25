@@ -2,7 +2,7 @@ import { join, relative } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
-  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoStateFilters, requireStateConfigSafe,
+  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoReservedFilterNames, requireNoStateFilters,
   requireStateRepoReady, sameEntry, stateBlobId, stateBlobTextOf, stateEntriesForCommit, stateFileBlobId, stateFileBlobIds, stateHeadOf, stateRepairStatusOf,
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
@@ -16,7 +16,7 @@ import { repairPaths, type Layout } from './layout.js';
 import { saveState, type SaveFile } from './save.js';
 import { withStateLock } from './state-lock.js';
 
-export const isRepairPath = (path: string): boolean => repairPaths.fixed.includes(path) || decisionRecordIdOf(path) !== undefined;
+const isRepairPath = (path: string): boolean => repairPaths.fixed.includes(path) || decisionRecordIdOf(path) !== undefined;
 
 const foldersOf = (layout: Layout) => [layout.stateDir, join(layout.stateDir, GIT_ENTRY), layout.backupsDir,
   join(layout.stateDir, dirs.profile), join(layout.stateDir, repairPaths.recordFolder)];
@@ -116,8 +116,8 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   const dir = layout.stateDir;
   const git = await requireGitAccepts(deps, dir, commandLines.stateRepair);
   if (!git.ok) return git;
-  const config = await requireStateConfigSafe(deps, dir, commandLines.stateRepair, true);
-  if (!config.ok) return config;
+  const filterNames = await requireNoReservedFilterNames(deps, dir, commandLines.stateRepair);
+  if (!filterNames.ok) return filterNames;
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return head;
   const tree = await stateEntriesForCommit(deps, dir, head.value, [...repairPaths.fixed, repairPaths.recordFolder]);
@@ -157,33 +157,34 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   return ok({ head: head.value, changed, other, index: inIndex.value, entries });
 };
 
-export interface AnswerNotes {
-  readonly orphaned: readonly string[];
-  readonly retry: boolean;
+/** An answer of the decision log on disk that the last commit does not hold. */
+export interface LostAnswer {
+  readonly item: string;
+  readonly decision: string;
 }
+
+/** The answers that an undo takes out of the log, or null when the log on disk can not be read. */
+export type LostAnswers = readonly LostAnswer[] | null;
 
 export interface RepairList {
   readonly changed: readonly string[];
   readonly other: readonly string[];
-  readonly answers: AnswerNotes;
+  readonly answers: LostAnswers;
 }
 
 export type RepairSide = 'last-commit' | 'disk';
 
-export interface RepairFile {
-  readonly changedOnDisk: boolean;
-  readonly present: boolean;
-  readonly readText: (side: RepairSide) => Promise<CliResult<string | null>>;
-}
+export type ReadRepairText = (path: string, side: RepairSide) => Promise<CliResult<string | null>>;
 
-/** A read-only check. For undo, it runs under the state lock and before the first copy. */
-export type CheckRepair = (files: ReadonlyMap<string, RepairFile>, undo: boolean) => Promise<CliResult<AnswerNotes>>;
+/** A read with no write. For undo, it runs under the state lock and before the first copy. */
+export type FindLostAnswers = (readText: ReadRepairText) => Promise<LostAnswers>;
 
-export const listRepair = async (deps: Deps, layout: Layout, check: CheckRepair): Promise<CliResult<RepairList>> => {
+export const listRepair = async (deps: Deps, layout: Layout, findLost: FindLostAnswers): Promise<CliResult<RepairList>> => {
   const survey = await surveyRepair(deps, layout);
   if (!survey.ok) return survey;
-  const answers = await check(repairFilesOf(deps, layout, survey.value.entries, []), false);
-  return answers.ok ? ok({ changed: survey.value.changed.map(({ path }) => path), other: survey.value.other, answers: answers.value }) : answers;
+  const { changed, other, entries } = survey.value;
+  const answers = await findLost(textReaderOf(deps, layout, entries, []));
+  return ok({ changed: changed.map(({ path }) => path), other, answers });
 };
 
 interface RepairText extends RepairEntry {
@@ -237,24 +238,18 @@ const loadRepairTexts = async (deps: Deps, layout: Layout, changed: readonly Rep
   return ok(texts);
 };
 
-const repairFilesOf = (
+/** The reader of the texts of the repair. It uses a text that is loaded already, and a path that the repair does not know has no text. */
+const textReaderOf = (
   deps: Deps, layout: Layout, entries: readonly RepairEntry[], texts: readonly RepairText[],
-): ReadonlyMap<string, RepairFile> => {
-  const loaded = new Map(texts.map((file) => [file.path, file]));
-  return new Map(entries.map((file) => {
-    const text = loaded.get(file.path);
-    return [file.path, {
-      changedOnDisk: !sameEntry(file.head, file.disk),
-      present: file.head !== null || file.disk !== null,
-      readText: async (side: RepairSide) => text === undefined
-        ? readCheckedText(deps, layout, file, side)
-        : ok(side === 'last-commit' ? text.after : text.before),
-    }];
-  }));
+): ReadRepairText => async (path, side) => {
+  const loaded = texts.find((file) => file.path === path);
+  if (loaded !== undefined) return ok(side === 'last-commit' ? loaded.after : loaded.before);
+  const entry = entries.find((file) => file.path === path);
+  return entry === undefined ? ok(null) : readCheckedText(deps, layout, entry, side);
 };
 
 export interface RepairUndo {
-  readonly answers: AnswerNotes;
+  readonly answers: LostAnswers;
   readonly restored: readonly string[];
   readonly removed: readonly string[];
   readonly left: readonly string[];
@@ -338,7 +333,7 @@ const copyAndSave = async (
 };
 
 const finishUndo = async (
-  deps: Deps, layout: Layout, survey: RepairSurvey, copies: readonly string[], done: CliResult<void>, answers: AnswerNotes,
+  deps: Deps, layout: Layout, survey: RepairSurvey, copies: readonly string[], done: CliResult<void>, answers: LostAnswers,
 ): Promise<RepairUndo> => {
   const { changed } = survey;
   const restored: string[] = [];
@@ -352,20 +347,18 @@ const finishUndo = async (
       !sameEntry(file.head, index.value.get(file.path)) || !sameEntry(file.head, disk.value)) left.push(file.path);
     else (file.head === null ? removed : restored).push(file.path);
   }
-  return { restored, removed, left, copies, problem: done.ok ? null : done.error.message,
-    answers: { ...answers, retry: done.ok && left.length === 0 && answers.retry } };
+  return { restored, removed, left, copies, answers, problem: done.ok ? null : done.error.message };
 };
 
-export const undoRepair = async (deps: Deps, layout: Layout, check: CheckRepair): Promise<CliResult<RepairUndo>> => {
+export const undoRepair = async (deps: Deps, layout: Layout, findLost: FindLostAnswers): Promise<CliResult<RepairUndo>> => {
   const plain = await checkFolders(deps, layout);
   if (!plain.ok) return plain;
   return withStateLock(deps, layout, async (held) => {
     const survey = await surveyRepair(deps, layout);
     if (!survey.ok) return survey;
-    const { changed, head, other } = survey.value;
+    const { changed, head } = survey.value;
     const paths = changed.map(({ path }) => path);
-    const ready = await requireStateRepoReady(deps, layout.stateDir, [...new Set([...repairPaths.fixed, ...paths])], 'the repair', commandLines.stateRepairUndo,
-      { allowDirty: paths, allowStaged: [...paths, ...other] });
+    const ready = await requireStateRepoReady(deps, layout.stateDir, [...new Set([...repairPaths.fixed, ...paths])], commandLines.stateRepairUndo, { repair: true });
     if (!ready.ok) return ready;
     if (ready.value.head !== head) return failure('The last state commit changed before the repair.');
     for (const path of repairPaths.required) {
@@ -376,15 +369,14 @@ export const undoRepair = async (deps: Deps, layout: Layout, check: CheckRepair)
     }
     const texts = await loadRepairTexts(deps, layout, changed);
     if (!texts.ok) return texts;
-    const answers = await check(repairFilesOf(deps, layout, survey.value.entries, texts.value), true);
-    if (!answers.ok) return answers;
+    const answers = await findLost(textReaderOf(deps, layout, survey.value.entries, texts.value));
     if (texts.value.length > 0) {
       const unlocked = await requireIndexUnlocked(deps, layout);
       if (!unlocked.ok) return unlocked;
     }
     const copies: string[] = [];
     const done = await copyAndSave(deps, layout, texts.value, ready.value, copies, held);
-    const result = await finishUndo(deps, layout, survey.value, copies, done, answers.value);
+    const result = await finishUndo(deps, layout, survey.value, copies, done, answers);
     if (copiedAndRestored(result) && (await held()).ok) {
       const plain = await requireNoLinks(deps, layout.home, [layout.backupsDir]);
       if (plain.ok) for (const warning of await pruneKeptTexts(deps, layout.home, copies)) deps.warn(warning);

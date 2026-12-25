@@ -2,10 +2,10 @@ import { lstat, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlocks, sha256Hex, type ParsedBlock } from '../../src/blocks/managed.js';
-import { blockNames, defaultOwnerPrefix, env, files, program } from '../../src/names.js';
+import { blockNames, env, files, program } from '../../src/names.js';
 import { mergePacketSchema, type MergePacket } from '../../src/upgrade/packet-data.js';
 import { runInTerminal, scriptGate } from './fake-terminal.js';
-import { DIST, makeSandbox, placesInStateRepo, removeOpenSandboxes, treeOf, type Sandbox } from './harness.js';
+import { DIST, makeSandbox, removeOpenSandboxes, treeOf, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 /**
@@ -18,7 +18,7 @@ const gate = scriptGate();
 if (gate === 'skip') console.warn('packet.test.ts is skipped: the program script is not installed.');
 
 const CASE_MS = scaled(120_000);
-const PACKAGE_TEXT = 'Coordinate. Do not produce.';
+const PACKAGE_TEXT = 'A stage shows where the work is.';
 const NEXT_PACKAGE_TEXT = 'Coordinate the work. Do not produce.';
 const OWNER_LINE = '- Write short notes for this team.';
 const QUESTION = /Apply this draft to block coordinator\? \[y\/N\] $/;
@@ -105,12 +105,12 @@ describe('factory packet apply (built binary)', () => {
     throw new Error('the program script is not installed, and the tests run with CI set');
   });
 
-  it('refuses with no terminal, names the terminal window and writes nothing', async () => {
+  it('refuses with no terminal, names the yes flag and writes nothing', async () => {
     const before = await filesNow();
     const refused = await box.run(applyWords, { cwd: box.node, program: next, input: 'y\n' });
-    expect(refused).toMatchObject({ code: 4, stdout: '' });
-    expect(refused.stderr).toContain('apply needs a terminal window');
-    expect(refused.stderr).toContain('Run "factory packet apply coordinator" in a terminal window with no redirect.');
+    expect(refused).toMatchObject({ code: 2, stdout: '' });
+    expect(refused.stderr).toContain('apply has no terminal window to ask in');
+    expect(refused.stderr).toContain('Run "factory packet apply coordinator --yes" to apply the draft with no question.');
     expect(await filesNow()).toEqual(before);
   }, CASE_MS);
 
@@ -124,35 +124,35 @@ describe('factory packet apply (built binary)', () => {
       exchanges: [{ prompt: /Ready for the test\? $/, answer: '' }],
     });
     const message = await box.read(reviewFile);
-    expect(refused.code).toBe(4);
-    expect(message).toContain('apply needs a terminal window');
-    expect(message).toContain('Run "factory packet apply coordinator" in a terminal window with no redirect.');
+    expect(refused.code).toBe(2);
+    expect(message).toContain('apply has no terminal window to ask in');
     expect(message).not.toContain(OWNER_LINE);
     expect(await filesNow()).toEqual(before);
   }, CASE_MS);
 
-  it.skipIf(gate !== 'run')('refuses in a session, also as a dry run, and outside it the same packet gets a question with no as the default', async () => {
+  it('applies the draft with the yes flag in a session with no terminal', async () => {
+    const draft = await box.read(draftPath);
+    const run = (flag: string) => box.run([...applyWords, flag], { cwd: box.node, env: { [env.session]: 'demo' }, program: next });
     const before = await filesNow();
-    const session = { [env.session]: 'demo' };
-    const refused = await applyInTerminal({ env: session });
-    expect(refused.code, refused.screen).toBe(4);
-    expect(refused.screen).toContain('a factory session cannot apply a packet');
-    expect(refused.screen).toContain('Run "factory packet apply coordinator" in a terminal window outside a factory session.');
-    const dryRun = await box.run([...applyWords, '--dry-run'], { cwd: box.node, env: session, program: next });
-    expect(dryRun).toMatchObject({ code: 4, stdout: '' });
-    expect(dryRun.stderr).toContain('a factory session cannot apply a packet');
+    const dryRun = await run('--dry-run');
+    expect(dryRun.code, dryRun.stderr).toBe(0);
+    expect(await filesNow()).toEqual(before);
+    const applied = await run('--yes');
+    expect(applied.code, applied.stderr).toBe(0);
+    expect(applied.stdout).toContain('Applied the draft to block coordinator.');
+    expect(await coordinatorBlock()).toMatchObject({ body: draft, version: packet.binding.to });
+  }, CASE_MS);
 
-    const declined = await applyInTerminal({ exchanges: [{ prompt: QUESTION, answer: '' }] });
+  it.skipIf(gate !== 'run')('asks a question with no as the default in a session with a terminal', async () => {
+    const before = await filesNow();
+    const declined = await applyInTerminal({ env: { [env.session]: 'demo' }, exchanges: [{ prompt: QUESTION, answer: '' }] });
     expect(declined.code, declined.screen).toBe(0);
     expect(declined.screen).toContain('Nothing changed.');
     expect(await filesNow()).toEqual(before);
   }, CASE_MS);
 
-  it.skipIf(gate !== 'run')('writes the draft after a yes, and keeps the owner prefix out of the state repo, the packet files and the apply record', async () => {
+  it.skipIf(gate !== 'run')('writes the draft after a yes, closes the packet and keeps the owner text out of the apply record', async () => {
     const state = join(box.node, '.factory');
-    expect(await box.read(join(box.node, 'coordinator', files.claudeMd))).toContain(defaultOwnerPrefix);
-    expect(await box.read(packetPath())).not.toContain(defaultOwnerPrefix);
-    expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
     const draft = await box.read(draftPath);
     const commits = await commitCount();
 
@@ -160,7 +160,6 @@ describe('factory packet apply (built binary)', () => {
     expect(applied.code, applied.screen).toBe(0);
     expect(applied.screen).toContain(NEXT_PACKAGE_TEXT);
     expect(applied.screen).toContain('Applied the draft to block coordinator.');
-    expect(applied.screen).not.toContain(defaultOwnerPrefix);
     expect(await coordinatorBlock()).toMatchObject({ body: draft, version: packet.binding.to });
 
     // The apply closes the packet and makes one commit of the block version.
@@ -169,20 +168,12 @@ describe('factory packet apply (built binary)', () => {
     expect(await commitCount()).toBe(commits + 1);
     expect((await box.git(state, ['show', '--name-only', '--format=', 'HEAD'])).stdout.trim()).toBe(files.nodeState);
 
-    // The search finds a text that the state repo does hold, so an empty result for the prefix is a proof.
-    expect(await placesInStateRepo(box, `"${blockNames.coordinator}"`)).toEqual(['tracked files', 'commits']);
-    expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
-    for (const [path, text] of Object.entries(await filesNow())) {
-      if (path.startsWith(join(state, 'merge'))) expect(text, path).not.toContain(defaultOwnerPrefix);
-    }
-
     const records = await box.read(recordPath());
     expect((await stat(recordPath())).mode & 0o777).toBe(0o600);
     expect((await stat(userState())).mode & 0o777).toBe(0o700);
     expect(JSON.parse(records)).toMatchObject({ records: [{
       block: blockNames.coordinator, from: packet.binding.from, to: packet.binding.to, writtenHash: sha256Hex(draft),
     }] });
-    expect(records).not.toContain(defaultOwnerPrefix);
     expect(records).not.toContain(OWNER_LINE);
 
     const again = await box.run(['upgrade', '--home', box.node], { program: next });

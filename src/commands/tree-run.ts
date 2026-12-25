@@ -50,7 +50,7 @@ interface MachineCheck {
 export interface TreeAction<T> {
   readonly schema: string;
   readonly root: TreeRoot;
-  readonly trust: (link: LinkConfig) => Promise<Result<string, TreeFault>>;
+  readonly locate: (link: LinkConfig) => Promise<Result<string, TreeFault>>;
   readonly run: (target: TreeTarget) => Promise<Result<TreeNodeResult<T>, TreeFault>>;
   readonly machine?: () => Promise<readonly MachineCheck[]>;
 }
@@ -110,7 +110,6 @@ export const treeConfigFault = (state: Exclude<DocState<FactoryConfig>, { kind: 
     if (Array.isArray(children) && children.length <= reportLimits.maxChildren && children.some(badAddress)) {
       return { reason: treeReasons.addressInvalid, exitCode: exitCodeOf.safety };
     }
-    if (badAddress(state.raw[keys.root.parent])) return { reason: treeReasons.otherParent, exitCode: exitCodeOf.safety };
   }
   const problem = configResult(state);
   return problem.ok ? unexpected : treeFaultOf(problem.error, treeReasons.configInvalid);
@@ -164,8 +163,8 @@ const walkNodes = async <T>(deps: Deps, action: TreeAction<T>, onRow: (row: RowO
     targetOf: async (node) => {
       if (node.entry.kind === 'root') return ok({ home: root.home, lister: null });
       try {
-        const trusted = await action.trust(node.entry.link);
-        return trusted.ok ? ok({ home: trusted.value, lister: node.entry.lister }) : err(faultRow(node, trusted.error));
+        const located = await action.locate(node.entry.link);
+        return located.ok ? ok({ home: located.value, lister: node.entry.lister }) : err(faultRow(node, located.error));
       } catch {
         return err(faultRow(node, unexpected));
       }

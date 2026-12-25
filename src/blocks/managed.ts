@@ -113,6 +113,21 @@ export const verifyBlock = (block: ParsedBlock): BlockIntegrity =>
 export const replaceBlock = (text: string, block: ParsedBlock, rendered: string): string =>
   `${text.slice(0, block.start)}${rendered}${text.slice(block.end)}`;
 
+/** What a file has between two of its blocks: a line end and one empty line. */
+const BLOCK_GAP = /^\n\r?\n$/;
+
+/**
+ * The text without `block`. The empty line that keeps two blocks apart goes with it. Any other text around the block keeps its bytes.
+ * `blocks` are the blocks that `parseBlocks` found in the same text.
+ */
+export const removeBlock = (text: string, blocks: readonly ParsedBlock[], block: ParsedBlock): string => {
+  const next = blocks.find(({ start }) => start > block.start);
+  const previous = blocks.filter(({ start }) => start < block.start).at(-1);
+  if (next !== undefined && BLOCK_GAP.test(text.slice(block.end, next.start))) return text.slice(0, block.start) + text.slice(next.start);
+  if (previous !== undefined && BLOCK_GAP.test(text.slice(previous.end, block.start))) return text.slice(0, previous.end) + text.slice(block.end);
+  return text.slice(0, block.start) + text.slice(block.end);
+};
+
 /**
  * The lines of the text that no block holds: the text of the person. Each line is trimmed, and a blank line is left out.
  * `blocks` are the blocks that `parseBlocks` found in the same text.

@@ -1,14 +1,12 @@
 import { existsSync } from 'node:fs';
-import { appendFile, chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { appendFile, chmod, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import {
-  currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit, requireCleanStatePath, requireStateConfigSafe,
-  requireStateRepoReady, requireWorkTreeTop, stateStatusOf,
+  currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit, requireNoReservedFilterNames,
+  requireStateRepoReady, requireWorkTreeTop, stateStatusOf, type StateRepoReady,
 } from '../../src/core/git.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
-import { guardStateOf, installGuard } from '../../src/state/guard.js';
 import { saveState } from '../../src/state/save.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { commands } from '../../src/names.js';
@@ -17,7 +15,7 @@ import { scaled } from './load.js';
 
 /**
  * The checks that run before a step changes the state repo, with real git in a scratch folder with its own HOME and git identity:
- * the git config check (a program that the config names must not start) and the ready check (the index holds no staged change).
+ * the names of the filter drivers in the git config, and the ready check (no conflict, no filter on a file of the save).
  * The calls run in the test process, with the git of the scratch HOME.
  */
 
@@ -60,22 +58,25 @@ afterEach(async () => {
 
 afterAll(removeOpenSandboxes);
 
-describe('the ready check of the state repo with a staged submodule pointer', () => {
+describe('the ready check of the state repo', () => {
   const stageGitlink = async (): Promise<void> => {
     const head = (await mustGit(['rev-parse', 'HEAD'])).stdout.trim();
     await mustGit(['update-index', '--add', '--cacheinfo', `160000,${head},sub`]);
   };
 
-  it('stops, and names the staged path, when the index holds a submodule pointer that the owner staged', async () => {
+  it('goes on with a submodule pointer that the owner staged, and the save leaves it staged', async () => {
     await stageGitlink();
-    const ready = await requireStateRepoReady(deps, stateDir, [BOARD], 'the upgrade', commands.upgrade);
-    expect(ready).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('has staged changes: sub') } });
+    const checked = await ready();
+    if (!checked.ok) throw new Error(checked.error.message);
+    expect(await saveBoard(checked.value)).toMatchObject({ kind: 'saved', committed: true });
+    expect((await mustGit(['show', '--format=', '--name-only', 'HEAD'])).stdout).toBe(`${BOARD}\n`);
+    expect((await mustGit(['status', '--porcelain', '--ignore-submodules=dirty'])).stdout).toBe('AD sub\n');
   });
 
   it('returns the checked HEAD and old entry of a clean path', async () => {
     const head = (await mustGit(['rev-parse', 'HEAD'])).stdout.trim();
     const id = (await mustGit(['rev-parse', `HEAD:${BOARD}`])).stdout.trim();
-    expect(await requireStateRepoReady(deps, stateDir, [BOARD], 'the upgrade', commands.upgrade)).toEqual({
+    expect(await requireStateRepoReady(deps, stateDir, [BOARD], commands.upgrade)).toEqual({
       ok: true, value: { head, paths: [BOARD], oldEntries: new Map([[BOARD, { mode: '100644', kind: 'blob', id, size: 3, path: BOARD }]]) },
     });
   });
@@ -107,7 +108,12 @@ const setCommandConfig = (source: typeof configSources[number], key: string, val
   }
 };
 
-const ready = (target = deps) => requireStateRepoReady(target, stateDir, [BOARD], 'the upgrade', commands.upgrade);
+const saveBoard = async (checked: StateRepoReady) => {
+  await mkdir(join(stateDir, 'locks'));
+  return saveState(deps, { stateDir, ready: checked, message: 'save the board', command: commands.upgrade,
+    files: [{ path: BOARD, expected: '{}\n', text: '{"new":true}\n' }] });
+};
+const ready = (target = deps) => requireStateRepoReady(target, stateDir, [BOARD], commands.upgrade);
 const expectReady = async () => expect(await ready()).toMatchObject({ ok: true });
 
 const selectStateRepo = (): void => {
@@ -137,7 +143,7 @@ describe('the state repo of a Git child', () => {
 
     expect(await gitInit(deps, fresh)).toMatchObject({ ok: true });
     expect(await requireWorkTreeTop(deps, fresh, '.factory')).toMatchObject({ ok: true });
-    const ready = await requireStateRepoReady(deps, fresh, ['note'], 'the save', commands.init);
+    const ready = await requireStateRepoReady(deps, fresh, ['note'], commands.init);
     if (!ready.ok) throw new Error(ready.error.message);
     expect(await saveState(deps, { stateDir: fresh, ready: ready.value, message: 'first state', command: commands.init,
       files: [{ path: 'note', expected: null, text: 'new state\n' }],
@@ -151,17 +157,6 @@ describe('the state repo of a Git child', () => {
     const linked = join(box.root, 'linked');
     await mustGit(['worktree', 'add', '-q', '-b', 'linked', linked]);
     expect(await stateStatusOf(deps, linked)).toEqual({ ok: true, value: [] });
-  });
-
-  it.each(configSources)('reports the delete guard off before and after an install when %s sets another hook path', async (source) => {
-    expect(await installGuard(deps, stateDir, stateDir)).toMatchObject({ ok: true });
-    expect(await guardStateOf(deps, stateDir)).toEqual({ ok: true, value: { on: true } });
-    setCommandConfig(source, 'core.hooksPath', join(box.root, 'other-hooks'));
-
-    const off = { ok: true, value: { on: false, kind: 'hooks-path' } };
-    expect(await guardStateOf(deps, stateDir)).toMatchObject(off);
-    expect(await installGuard(deps, stateDir, stateDir)).toMatchObject({ ok: true });
-    expect(await guardStateOf(deps, stateDir)).toMatchObject(off);
   });
 });
 
@@ -182,14 +177,14 @@ describe('the git steps of the state repo start no file monitor program', () => 
 
 describe('the state config from the parent command', () => {
   it.each(configSources.flatMap((source) => ['filter.x.clean', 'hook.x.command'].map((key) => [source, key] as const)))(
-    'refuses %s with %s before status, without a program start', async (source, key) => {
+    'goes on for %s with %s when no file of the save has the filter, without a program start', async (source, key) => {
       await expectReady();
       const { program, marker } = await writeProgram('command', true);
-      const run = vi.fn(deps.run);
       setCommandConfig(source, key, program);
 
-      expect(await ready({ ...deps, run })).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(key) } });
-      expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+      const checked = await ready();
+      if (!checked.ok) throw new Error(checked.error.message);
+      expect(await saveBoard(checked.value)).toMatchObject({ kind: 'saved', committed: true });
       expect(existsSync(marker)).toBe(false);
     },
   );
@@ -212,10 +207,6 @@ const setReservedFilter = async (scope: typeof reservedScopes[number], name: str
   return writeFile(system, text);
 };
 
-const withoutGitSafety = (others: { 'delete-guard'?: 'off' } = {}): Deps => ({ ...deps, guards: guardSourceOf({
-  home: dirname(stateDir), values: { 'git-safety': 'off', ...others }, state: null,
-}) });
-
 const enableGlobalFilter = async () => {
   const filter = await writeProgram('attr-filter', true);
   await appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', `[filter "checked"]\n\tclean = ${filter.program}\n`);
@@ -223,14 +214,13 @@ const enableGlobalFilter = async () => {
 };
 
 describe('attributes of state save paths', () => {
-  it.each([true, false].flatMap((on) => ['.gitattributes', '.git/info/attributes'].map((file) => [on, file] as const)))(
-    'refuses a filter before status with git-safety %s and %s', async (on, file) => {
+  it.each(['.gitattributes', '.git/info/attributes'])(
+    'refuses a filter before status with %s', async (file) => {
       const marker = await enableGlobalFilter();
-      const target = on ? deps : withoutGitSafety();
-      expect(await ready(target)).toMatchObject({ ok: true });
+      await expectReady();
       await writeFile(join(stateDir, file), `${BOARD} filter=checked\n`);
-      const run = vi.fn(target.run);
-      expect(await ready({ ...target, run })).toMatchObject({ ok: false, error: {
+      const run = vi.fn(deps.run);
+      expect(await ready({ ...deps, run })).toMatchObject({ ok: false, error: {
         kind: 'safety', message: expect.stringMatching(/board\.json.*filter.*checked/),
         hint: expect.stringContaining('use "git status", "git diff" and "git diff --cached" to check the files before you commit.'),
       } });
@@ -249,9 +239,8 @@ describe('attributes of state save paths', () => {
       await writeFile(join(stateDir, path), 'owner text\n');
       await mustGit(['add', path]);
       if (committed) await mustGit(['commit', '-qm', 'add note']);
-      const target = withoutGitSafety();
-      const run = vi.fn(target.run);
-      const check = () => requireStateRepoReady({ ...target, run }, stateDir, [BOARD], 'the upgrade', commands.upgrade, {
+      const run = vi.fn(deps.run);
+      const check = () => requireStateRepoReady({ ...deps, run }, stateDir, [BOARD], commands.upgrade, {
         folderMoves: [{ from: 'briefs', to: 'notes' }],
       });
       const control = await check();
@@ -267,24 +256,11 @@ describe('attributes of state save paths', () => {
       expect(existsSync(marker)).toBe(false);
     },
   );
-
-  it('checks the render paths before status in the strict ignore check', async () => {
-    const marker = await enableGlobalFilter();
-    const run = vi.fn(deps.run);
-    const check = () => requireCleanStatePath({ ...deps, run }, stateDir, '.gitignore', commands.start, [BOARD]);
-    expect(await check()).toMatchObject({ ok: true, value: { paths: ['.gitignore'], oldEntries: new Map() } });
-    run.mockClear();
-    await writeFile(join(stateDir, '.git', 'info', 'attributes'), `${BOARD} filter=checked\n`);
-    expect(await check()).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(BOARD) } });
-    expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
-    expect(existsSync(marker)).toBe(false);
-  });
 });
 
 describe('an unfinished state merge', () => {
   it('refuses a conflict left in the index after Git forgets the merge', async () => {
-    const targets = [withoutGitSafety(), withoutGitSafety({ 'delete-guard': 'off' })];
-    for (const target of targets) expect(await ready(target)).toMatchObject({ ok: true });
+    await expectReady();
     await mustGit(['switch', '-qc', 'side']);
     await writeFile(join(stateDir, BOARD), '{"side":true}\n');
     await mustGit(['commit', '-qam', 'edit on side']);
@@ -296,92 +272,97 @@ describe('an unfinished state merge', () => {
     const status = (await mustGit(['status', '--porcelain'])).stdout;
     expect(status).toContain(`UU ${BOARD}`);
 
-    const otherCase = [BOARD.toUpperCase()];
-    for (const target of targets) {
-      for (const result of [await ready(target), await requireStateRepoReady(target, stateDir, otherCase, 'the upgrade', commands.upgrade)]) {
-        expect(result).toMatchObject({ ok: false, error: {
-          message: expect.stringContaining(BOARD), hint: expect.stringMatching(/^Finish the (merge|open change)(?!.*git -C)/),
-        } });
-      }
+    for (const result of [await ready(), await requireStateRepoReady(deps, stateDir, [BOARD.toUpperCase()], commands.upgrade)]) {
+      expect(result).toMatchObject({ ok: false, error: {
+        message: expect.stringContaining(BOARD), hint: expect.stringMatching(/^Finish the (merge|open change)(?!.*git -C)/),
+      } });
     }
     expect((await mustGit(['status', '--porcelain'])).stdout).toBe(status);
   });
 
-  it.each([true, false].flatMap((on) => [false, true].map((staged) => [on, staged] as const)))(
-    'refuses with git-safety %s and a staged change: %s', async (on, staged) => {
-      const target = on ? deps : withoutGitSafety();
-      expect(await ready(target)).toMatchObject({ ok: true });
-      if (staged) {
-        await writeFile(join(stateDir, BOARD), '{"resolved":true}\n');
-        await mustGit(['add', BOARD]);
-      }
-      const head = (await mustGit(['rev-parse', 'HEAD'])).stdout;
-      await writeFile(join(stateDir, '.git', 'MERGE_HEAD'), head);
-      const run = vi.fn(target.run);
-      expect(await ready({ ...target, run })).toMatchObject({ ok: false, error: {
-        message: expect.stringContaining('merge'), hint: expect.stringContaining('Finish the merge'),
-      } });
-      expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
-    },
-  );
+  it.each([false, true])('refuses with a staged change: %s', async (staged) => {
+    await expectReady();
+    if (staged) {
+      await writeFile(join(stateDir, BOARD), '{"resolved":true}\n');
+      await mustGit(['add', BOARD]);
+    }
+    const head = (await mustGit(['rev-parse', 'HEAD'])).stdout;
+    await writeFile(join(stateDir, '.git', 'MERGE_HEAD'), head);
+    const run = vi.fn(deps.run);
+    expect(await ready({ ...deps, run })).toMatchObject({ ok: false, error: {
+      message: expect.stringContaining('merge'), hint: expect.stringContaining('Finish the merge'),
+    } });
+    expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+  });
 });
 
 describe('filter names that Git cannot distinguish from an attribute state', () => {
   it.each(reservedScopes.flatMap((scope) => ['unset', 'unspecified'].map((name) => [scope, name] as const)))(
-    'refuses a %s filter named %s even with the Git guard off', async (scope, name) => {
-      const target = withoutGitSafety();
-      expect(await ready(target)).toMatchObject({ ok: true });
+    'refuses a %s filter named %s', async (scope, name) => {
+      await expectReady();
       const { program, marker } = await writeProgram('reserved', true);
       await setReservedFilter(scope, name, program);
 
-      expect(await ready(target)).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(`filter.${name}.clean`) } });
+      expect(await ready()).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`filter.${name}.clean`) } });
       expect(existsSync(marker)).toBe(false);
     },
   );
+
+  it('finds a reserved name in a file that the local config includes', async () => {
+    const included = join(box.root, 'filter.cfg');
+    await writeFile(included, '[filter "unset"]\n\tclean = cat\n');
+    await appendToLocalConfig(`[include]\n\tpath = ${included}\n`);
+    expect(await requireNoReservedFilterNames(deps, stateDir, commands.upgrade)).toMatchObject({
+      ok: false, error: { kind: 'failure', message: expect.stringContaining('filter.unset.clean') },
+    });
+  });
 });
 
-describe('the git config check of a state repo whose config names a program', () => {
-  const FILTER_FILE = 'attributes-filter.cfg';
-
-  it('stops with exit 4, names the key, and starts no program, for a filter in a file that the local config includes', async () => {
+describe('a state repo whose local config names a program', () => {
+  it('saves with a filter that no file of the save has, and stops with exit 4 when a file of the save has it', async () => {
     const { program, marker } = await writeProgram('filter', true);
-    const included = join(box.root, FILTER_FILE);
-    await writeFile(included, `[filter "x"]\n\tclean = ${program}\n`);
+    const included = join(box.root, 'filter.cfg');
+    await writeFile(included, `[filter "x"]\n\tclean = ${program}\n\tsmudge = ${program}\n`);
     await appendToLocalConfig(`[include]\n\tpath = ${included}\n`);
+    await writeFile(join(stateDir, '.gitattributes'), '*.txt filter=x\n');
+    await writeFile(join(stateDir, 'notes.txt'), 'one\n');
 
-    const checked = await requireStateConfigSafe(deps, stateDir, commands.upgrade);
-
-    expect(checked).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('filter.x.clean') } });
+    const checked = await ready();
+    if (!checked.ok) throw new Error(checked.error.message);
+    expect(await saveBoard(checked.value)).toMatchObject({ kind: 'saved', committed: true });
+    await writeFile(join(stateDir, '.gitattributes'), '* filter=x\n');
+    expect(await ready()).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringMatching(/board\.json.*filter.*x/) } });
     expect(existsSync(marker), 'the filter program ran').toBe(false);
 
-    // Control: git itself starts that program when a file matches the filter, so the marker proves the check kept it from running.
-    await writeFile(join(stateDir, '.gitattributes'), '* filter=x\n');
-    await writeFile(join(stateDir, 'notes.txt'), 'one\n');
+    // Control: git itself starts that program when a file matches the filter.
     await mustGit(['add', 'notes.txt']);
     expect(existsSync(marker), 'the control did not start the filter program').toBe(true);
   });
 
-  it('stops requireStateRepoReady with exit 4 before it reads the status, for a filter in an included file', async () => {
-    const { program, marker } = await writeProgram('filter-ready', true);
-    const included = join(box.root, FILTER_FILE);
-    await writeFile(included, `[filter "x"]\n\tsmudge = ${program}\n`);
-    await appendToLocalConfig(`[include]\n\tpath = ${included}\n`);
-    await writeFile(join(stateDir, '.gitattributes'), '* filter=x\n');
-    await writeFile(join(stateDir, 'notes.txt'), 'one\n');
-
-    const ready = await requireStateRepoReady(deps, stateDir, [BOARD], 'the upgrade', commands.upgrade);
-
-    expect(ready).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('filter.x.smudge') } });
-    expect(existsSync(marker), 'the filter program ran').toBe(false);
-  });
-
-  it('stops with exit 4, names the key, and starts no program, for a config hook in the local config', async () => {
+  it('saves and starts no hook that the local config or the folder names', async () => {
     const { program, marker } = await writeProgram('hook');
-    await appendToLocalConfig(`[hook "x"]\n\tevent = pre-commit\n\tcommand = ${program}\n`);
+    const named = await writeProgram('named-hook');
+    // Git accepts no hook with the name of an event.
+    await appendToLocalConfig(['reference-transaction', 'post-index-change', 'pre-commit', 'post-commit']
+      .map((event) => `[hook "own-${event}"]\n\tevent = ${event}\n\tcommand = ${named.program}\n`).join(''));
+    const hook = join(stateDir, '.git', 'hooks', 'reference-transaction');
+    await mkdir(join(stateDir, '.git', 'hooks'), { recursive: true });
+    await writeFile(hook, `#!/bin/sh\nexec '${program}'\n`);
+    await chmod(hook, 0o755);
 
-    const checked = await requireStateConfigSafe(deps, stateDir, commands.upgrade);
-
-    expect(checked).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('hook.x.command') } });
+    const checked = await ready();
+    if (!checked.ok) throw new Error(checked.error.message);
+    expect(await saveBoard(checked.value)).toMatchObject({ kind: 'saved', committed: true });
     expect(existsSync(marker), 'the hook program ran').toBe(false);
+    const [major = 0, minor = 0] = ((await mustGit(['--version'])).stdout.match(/\d+/g) ?? []).map(Number);
+    // Git 2.54 can still start a hook that the config names.
+    if (major !== 2 || minor !== 54) expect(existsSync(named.marker), 'the hook program of the config ran').toBe(false);
+
+    // Control: git itself starts the hook of the folder, and from git 2.54 also the hook of the config.
+    await rm(named.marker, { force: true });
+    await mustGit(['commit', '-q', '--allow-empty', '-m', 'control']);
+    expect(existsSync(marker), 'the control did not start the hook program').toBe(true);
+    const readsNamedHooks = major > 2 || (major === 2 && minor >= 54);
+    expect(existsSync(named.marker), 'the control and the hook of the config').toBe(readsNamedHooks);
   });
 });

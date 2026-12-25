@@ -64,6 +64,10 @@ export interface GitFixture {
   readonly noWorkTree?: readonly string[];
   /** The commit id that `git rev-parse --verify HEAD` prints, by folder. It wins over `committed`. */
   readonly heads?: Readonly<Record<string, string>>;
+  /** The branch that HEAD names, by folder, or null for a HEAD that names no branch. A folder with no entry is on `worker/<its name>`. */
+  readonly headBranches?: Readonly<Record<string, string | null>>;
+  /** The commits that a local or remote branch holds, for `for-each-ref --contains`. */
+  readonly onBranches?: readonly string[];
   /** The remote branches of a repo, by the folder that git runs in. A folder with no entry has no remote branch. */
   readonly remotes?: Readonly<Record<string, FakeRemote>>;
   /** The commits below another commit, by the commit above them. The count of `rev-list` is 0 for the same commit too. */
@@ -87,10 +91,8 @@ export interface GitFixture {
   readonly version?: string;
   /** The exit code of `git --version`. Default: 0. */
   readonly versionExit?: number;
-  /** The value of `core.hooksPath` that git reads, by folder. A folder with no entry has none, and git exits with 1. */
+  /** The value of `core.hooksPath` in the config file of a folder. A folder with no entry has none, and git exits with 1. */
   readonly hooksPath?: Readonly<Record<string, string>>;
-  /** The value of `core.hooksPath` at a level other than the local file (global or system), by folder. The local value wins over it. */
-  readonly otherLevelHooksPath?: Readonly<Record<string, string>>;
   /** What `git rev-parse --absolute-git-dir` prints, by folder. Default: the folder `.git` inside the folder. */
   readonly gitDirs?: Readonly<Record<string, string>>;
   /** What git prints on stderr for a folder that no work tree holds. Default: the form that names the parent folders. */
@@ -121,14 +123,26 @@ export const FILE_MONITOR_OFF_WORD = 'core.fsmonitor=';
 /** The repo and work tree of a state config read. The hook path stays as set. */
 export const STATE_READ_WORDS: readonly string[] = ['-c', FILE_MONITOR_OFF_WORD, '-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
 
+/** The words that turn off the hook files of a repo and the hooks that its config names. */
+const NO_HOOKS_WORDS: readonly string[] = [
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'hook.post-index-change.enabled=false',
+  '-c', 'hook.pre-commit.enabled=false',
+  '-c', 'hook.prepare-commit-msg.enabled=false',
+  '-c', 'hook.commit-msg.enabled=false',
+  '-c', 'hook.post-commit.enabled=false',
+  '-c', 'hook.reference-transaction.enabled=false',
+  '-c', 'hook.pre-auto-gc.enabled=false',
+];
+
+/** The same words as one text, for the commit of a command line. */
+export const NO_HOOKS = NO_HOOKS_WORDS.join(' ');
+
 /** The words that pin a state Git step and turn off hooks. */
-export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.hooksPath=/dev/null', ...STATE_READ_WORDS];
+export const STATE_GIT_WORDS: readonly string[] = [...NO_HOOKS_WORDS, ...STATE_READ_WORDS];
 
 /** The same words as one text, for the pin of a command line. */
 export const STATE_GIT = STATE_GIT_WORDS.join(' ');
-
-/** The same words as one text, for the pin of a command line. */
-export const STATE_READ = STATE_READ_WORDS.join(' ');
 
 const wordsAt = (args: readonly string[], at: number, words: readonly string[]): boolean =>
   words.every((word, index) => args[at + index] === word);
@@ -207,11 +221,9 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
     copies.set(dir, found);
     return found;
   };
-  /**
-   * The local settings that a `git config -- <key> <value>` call wrote, by folder and key, or null for a `git config --unset <key>` call.
-   * A write wins over the fixture.
-   */
-  const written = new Map<string, string | null>();
+  /** The folders whose `core.hooksPath` a `git config --unset` call removed. */
+  const unsetHooksPath = new Set<string>();
+  const hooksPathOf = (dir: string): string | undefined => (unsetHooksPath.has(dir) ? undefined : fixture.hooksPath?.[dir]);
   const handler: RunHandler = (call) => {
     calls.push(call);
     if (call.command === 'gh') {
@@ -255,22 +267,14 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       if (code !== 0) return exited(code, '', "error: unknown option `show-scope'");
       return exited(0, fixture.configList?.[dir] ?? PLAIN_CONFIG_LIST);
     }
-    if (args[2] === 'config' && args[3] === '--' && args.length === 6) {
-      written.set(`${dir}\0${args[4]}`, args[5] ?? '');
-      return exited(0);
+    if (rest === 'config --unset core.hooksPath') {
+      const present = hooksPathOf(dir) !== undefined;
+      unsetHooksPath.add(dir);
+      return exited(present ? 0 : 5);
     }
-    if (args[2] === 'config' && args[3] === '--unset' && args.length === 5) {
-      const key = `${dir}\0${args[4]}`;
-      const current = written.has(key) ? written.get(key) : fixture.hooksPath?.[dir];
-      written.set(key, null);
-      return exited(current === undefined || current === null ? 5 : 0);
-    }
-    // The fixture value counts as a local setting, so a read of the local file and a read of every level agree.
-    if (rest === 'config core.hooksPath' || rest === 'config --local core.hooksPath') {
-      const local = written.has(`${dir}\0core.hooksPath`) ? written.get(`${dir}\0core.hooksPath`) : fixture.hooksPath?.[dir];
-      // A level other than the local file (global or system) shows only in a read of every level, and the local file wins.
-      const value = local ?? (rest === 'config core.hooksPath' ? fixture.otherLevelHooksPath?.[dir] : undefined);
-      return value === undefined || value === null ? exited(1) : exited(0, `${value}\n`);
+    if (rest === 'config --local core.hooksPath') {
+      const value = hooksPathOf(dir);
+      return value === undefined ? exited(1) : exited(0, `${value}\n`);
     }
     if (rest === 'rev-parse --git-dir') return exited(0, '.git\n');
     if (rest === 'rev-parse --absolute-git-dir') return exited(0, `${fixture.gitDirs?.[dir] ?? `${dir}/.git`}\n`);
@@ -305,6 +309,14 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       const copy = remote === undefined ? undefined : copiesOf(dir, remote).find(([name]) => name === branch);
       return copy === undefined ? exited(1) : exited(0, `${copy[1]}\n`);
     }
+    if (rest === 'symbolic-ref --quiet HEAD') {
+      const branch = fixture.headBranches?.[dir];
+      return branch === null ? exited(1) : exited(0, `refs/heads/${branch ?? `worker/${posix.basename(dir)}`}\n`);
+    }
+    if (args[2] === 'for-each-ref') {
+      const commit = args[args.indexOf('--contains') + 1] ?? '';
+      return exited(0, fixture.onBranches?.includes(commit) === true ? 'refs/heads/kept\n' : '');
+    }
     if (args[2] === 'rev-list' && args[3] === '--count') {
       const [descendant = '', ancestor = ''] = (args[4] ?? '').split('..');
       return ancestor === descendant || fixture.ancestors?.[descendant]?.includes(ancestor) === true ? exited(0, '0\n') : exited(0, '1\n');
@@ -330,7 +342,6 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
         return exited(1);
       case 'status --porcelain -z --untracked-files=all':
       case 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty':
-      case 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty --no-renames':
         return exited(0, fixture.status?.[dir] ?? '');
       case 'rev-parse --git-common-dir':
         return repo === undefined ? exited(128) : exited(0, `${repo.commonDir ?? '.git'}\n`);

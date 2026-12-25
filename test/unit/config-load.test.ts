@@ -182,13 +182,6 @@ describe('parseConfigTexts', () => {
     expect(older.ok).toBe(false);
     if (!older.ok) expect(older.error.message).toContain('factory upgrade');
   });
-
-  it('checks the approval points of the local text against the recipe', () => {
-    const texts = sample();
-    const parsed = parseConfigTexts(texts.shared, texts.local.replace(/approval:[\s\S]*?\n\n/, 'approval:\n  nope: owner\n\n'));
-    expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.error.message).toContain('approval.nope');
-  });
 });
 
 describe('parseYamlText', () => {
@@ -364,7 +357,7 @@ describe('inspectConfig and loadConfig', () => {
   it('keeps the keys of both files in the raw document of a valid state, for the secret scan', async () => {
     const state = await inspectConfig(withSample(), HOME);
     expect(state.kind === 'valid' && Object.keys(state.raw as object)).toEqual(
-      expect.arrayContaining(['schema', 'node', 'owner', 'proxies', 'approval']),
+      expect.arrayContaining(['schema', 'node', 'owner', 'proxies', 'workers']),
     );
   });
 
@@ -435,13 +428,11 @@ describe('a pulled change in the shared file', () => {
   });
 
   it('says to make the node again for a config of the older layout, with exit 1', async () => {
-    for (const older of ['cells: {}\n', 'approval:\n  land: each\n']) {
-      const loaded = await loadConfig(withFiles(`${sample().shared}${older}`, sample().local), HOME);
-      expect(loaded).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      if (!loaded.ok) {
-        expect(loaded.error.message).toContain('older layout');
-        expect(loaded.error.message).toContain('factory init');
-      }
+    const loaded = await loadConfig(withFiles(`${sample().shared}cells: {}\n`, sample().local), HOME);
+    expect(loaded).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    if (!loaded.ok) {
+      expect(loaded.error.message).toContain('older layout');
+      expect(loaded.error.message).toContain('factory init');
     }
   });
 });
@@ -603,9 +594,8 @@ describe('renderConfig', () => {
 
   const full = (): FactoryConfig => {
     const base = sampleConfig();
-    const [firstPoint] = Object.keys(base.core.approval);
     return {
-      entry: base.entry,
+      ...base,
       core: {
         ...base.core,
         owner: { ...base.core.owner, display: 'Name: "quoted" # not a comment', github: 'some-login' },
@@ -621,7 +611,6 @@ describe('renderConfig', () => {
         proxies: [{ id: 'local', base_url: 'http://127.0.0.1:8787/v1', health: '/health', on_fail: 'direct' }],
         workers: { 'web-search': { proxy: 'none' }, no: { proxy: 'local' } },
         limits: { ...base.core.limits, load_max: 7.5, idle_after: '45m' },
-        approval: { ...base.core.approval, [firstPoint ?? '']: 'delegated' },
         tracker: { kind: 'jira', items: 'ACME', decisions: 'ACME-DEC', watch_interval: '2h' },
         parent: { id: 'acme', address: 'file:///srv/nodes/acme-factory' },
         children: [{ id: 'web', address: 'file:///srv/nodes/web-factory' }],
@@ -685,7 +674,6 @@ describe('renderConfig', () => {
       'session',
       'proxies',
       'workers',
-      'approval',
       'sources',
       'parent',
       'children',
@@ -734,11 +722,6 @@ describe('renderConfig', () => {
     expect(text).toContain('recipe:\n  id: software\n  variant: plain');
     expect(text).toContain('  projects:\n    - id: web\n      url: "https://github.com/acme/web.git"\n      path: "web"');
     expect(text).toContain('tracker:\n  kind: local');
-  });
-
-  it('writes the mode of each approval point in the local file', () => {
-    const [point] = Object.keys(sampleConfig().core.approval);
-    expect(sample().local).toContain(`approval:\n  ${point}: owner`);
   });
 
   it('writes a parent as a block and a child as a list item in the local file', () => {

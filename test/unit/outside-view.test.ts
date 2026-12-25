@@ -3,7 +3,7 @@ import { runCli } from '../../src/cli/run.js';
 import { watchPoll } from '../../src/names.js';
 import { boardNode, boardText } from '../helpers/board-node.js';
 import type { FakeDeps } from '../helpers/fake-deps.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { captureSink } from '../helpers/sink.js';
 import { seedWorkerSession, withWorkerPanes } from '../helpers/worker-session.js';
 

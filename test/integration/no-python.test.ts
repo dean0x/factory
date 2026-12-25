@@ -1,22 +1,21 @@
 import { execFile, spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { files, program } from '../../src/names.js';
+import { files } from '../../src/names.js';
 import { stateRel } from '../../src/state/layout.js';
-import { runInTerminal, scriptForm } from './fake-terminal.js';
-import { DIST, makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
+import { makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 /**
  * No command needs python3, jq or glow. The built program runs with a PATH of one folder. The folder holds links to
- * node, git, sh, grep, script and tmux, and to nothing else. `init`, `item`, `track`, `request`, `queue` and `status` must work,
- * and so must `decide` in a fake terminal, and a manual commit that the delete guard reads.
+ * node, git, sh, grep and tmux, and to nothing else. `init`, `item`, `track`, `request`, `decide`, `queue` and `status`
+ * must work, and so must a manual commit in the state repo.
  */
 
 /** The programs that the PATH of the test holds. */
-const TOOLS = ['node', 'git', 'sh', 'grep', 'script', 'tmux'] as const;
+const TOOLS = ['node', 'git', 'sh', 'grep', 'tmux'] as const;
 
 /** Programs that the PATH of the test must not hold. */
 const ABSENT_TOOLS = ['python3', 'python', 'jq', 'glow'] as const;
@@ -24,9 +23,6 @@ const ABSENT_TOOLS = ['python3', 'python', 'jq', 'glow'] as const;
 /** The time that a case may take: `init`, a run of the program for each command, and the git commands. */
 const CASE_MS = scaled(120_000);
 const PROBE_MS = scaled(20_000);
-/** The bounds of a run in the fake terminal: the wait for one prompt and the whole run. */
-const PROMPT_MS = scaled(15_000);
-const TOTAL_MS = scaled(90_000);
 
 /** The path of a program on the PATH of this process, or null. The node of this process is the node of the test. */
 const findTool = (name: string): string | null => {
@@ -87,8 +83,6 @@ const stateDir = (): string => join(box.node, '.factory');
 
 const commitCount = async (): Promise<number> => Number((await restrictedGit(stateDir(), ['rev-list', '--count', 'HEAD'])).stdout.trim());
 
-const headId = async (): Promise<string> => (await restrictedGit(stateDir(), ['rev-parse', 'HEAD'])).stdout.trim();
-
 /** A node made by `init` with the restricted PATH, and a `board` block that declares the item states. */
 const makeNode = async (): Promise<void> => {
   const project = await box.makeProject('web');
@@ -125,7 +119,7 @@ describe.skipIf(!hasTools)('the commands with a PATH of node, git, sh, grep, scr
   });
 
   it(
-    'holds the six programs in the folder of the PATH, and finds none of python3, jq and glow',
+    'holds the five programs in the folder of the PATH, and finds none of python3, jq and glow',
     async () => {
       expect((await readdir(bin)).sort()).toEqual([...TOOLS].sort());
       for (const name of ABSENT_TOOLS) expect(await startCode(name), name).toBe('ENOENT');
@@ -155,33 +149,26 @@ describe.skipIf(!hasTools)('the commands with a PATH of node, git, sh, grep, scr
     CASE_MS,
   );
 
-  it.skipIf(scriptForm() === null)(
-    'records the answer of decide in a fake terminal, with the PATH of the six programs only',
+  it(
+    'records the answer of decide, with the PATH of the five programs only',
     async () => {
       await makeNode();
       await mustRun(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes', '--option', 'b=No']);
       const before = await commitCount();
 
-      const result = await runInTerminal(box, [process.execPath, DIST, 'decide', 'D-1', 'a', '--home', box.node], {
-        env: { PATH: bin },
-        exchanges: [{ prompt: /Record the answer a for D-1\? \[y\/N\] $/, answer: 'y' }],
-        promptMs: PROMPT_MS,
-        totalMs: TOTAL_MS,
-      });
+      const result = await mustRun(['decide', 'D-1', 'a']);
 
-      expect(result.code, result.screen).toBe(0);
-      expect(result.screen).toContain('Recorded the answer a for D-1: Pick');
+      expect(result.stdout).toContain('Recorded the answer a for D-1: Pick');
       expect(await commitCount()).toBe(before + 1);
       const decisions = await readdir(join(stateDir(), stateRel.profileDecisions));
       expect(decisions).toHaveLength(1);
       expect(decisions[0]).toMatch(/^\d{4}-\d{2}-\d{2}-d-1-pick\.md$/);
-      expect(existsSync(join(box.env['HOME'] ?? '', '.local', 'state', program, files.ownerDecisions))).toBe(true);
     },
     CASE_MS,
   );
 
   it(
-    'passes a manual commit that keeps every item id, and stops a manual commit that removes an item id',
+    'passes a manual commit that changes the board file',
     async () => {
       await makeNode();
       await mustRun(['item', 'add', '--title', 'One']);
@@ -194,18 +181,9 @@ describe.skipIf(!hasTools)('the commands with a PATH of node, git, sh, grep, scr
       const renamed = { ...parsed, items: parsed.items.map((item) => ({ ...item, title: `${item.title} by hand` })) };
       await writeFile(board, `${JSON.stringify(renamed, null, 2)}\n`);
       expect((await restrictedGit(stateDir(), ['add', files.board])).code).toBe(0);
-      const kept = await restrictedGit(stateDir(), ['commit', '-q', '-m', 'manual: keep the ids']);
+      const kept = await restrictedGit(stateDir(), ['commit', '-q', '-m', 'manual: change the titles']);
       expect(kept.code, kept.stderr).toBe(0);
       expect(await commitCount()).toBe(before + 1);
-
-      const head = await headId();
-      await writeFile(board, `${JSON.stringify({ ...parsed, items: parsed.items.slice(0, 1) }, null, 2)}\n`);
-      expect((await restrictedGit(stateDir(), ['add', files.board])).code).toBe(0);
-      const lost = await restrictedGit(stateDir(), ['commit', '-q', '-m', 'manual: drop an id']);
-      expect(lost.code).not.toBe(0);
-      expect(lost.stderr).toContain('B-2');
-      expect(lost.stderr).toContain('Mark an item closed, never remove it.');
-      expect(await headId()).toBe(head);
     },
     CASE_MS,
   );

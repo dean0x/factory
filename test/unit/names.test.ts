@@ -4,38 +4,24 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   address,
-  approvalOptions,
   blockNames,
+  retiredBlockNames,
   boardKeys,
   boardTextLimits,
   checkIds,
-  claudeSettingKeys,
   claudeSettings,
   commandLines,
   commands,
   coordinatorTemplateValues,
   decisionKeys,
-  decisionLogKeys,
   dirs,
   env,
   files,
   flags,
   ghTimeoutMs,
-  guardCommands,
-  guardIds,
-  guardKinds,
-  guardListWords,
-  guardRecords,
-  guardSetWords,
-  guardConfirmWords,
-  guardRecordWords,
-  guardStartWords,
-  guardDoctorWords,
-  guardDenyWords,
-  guardValues,
-  harmMark,
   heavyLock,
   hookNames,
+  ignoredKeys,
   instructionFiles,
   itemCommands,
   itemWords,
@@ -55,7 +41,6 @@ import {
   nodeCommands,
   nodeInbox,
   nodeSendReasons,
-  permissionSkipList,
   powerKeys,
   powerSources,
   program,
@@ -63,10 +48,9 @@ import {
   refreshRunPath,
   refreshText,
   refreshWait,
-  relayedMarker,
   requestCommands,
   requestGroups,
-  requestHash,
+  requestText,
   requestFieldKeys,
   requestKinds,
   requestWords,
@@ -83,7 +67,7 @@ import {
   boardDocKeys,
   boardWords,
   sessionNames,
-  setupAcceptance,
+  setupFaults,
   stateKeys,
   statuslinePrefixOf,
   templateValues,
@@ -96,12 +80,10 @@ import {
   trackedFiles,
   typing,
   usageNames,
-  values,
   workItemDisplayKeys,
   workerRowKeys,
 } from '../../src/names.js';
 import { stopCaseRefused, type FailureCode } from '../../src/cli/errors.js';
-import { isSlug } from '../../src/config/primitives.js';
 import { projectPathIssue } from '../../src/core/project-path.js';
 import { commandTable, renderCommandHelp, renderHelp } from '../../src/cli/table.js';
 import { glossary } from '../../src/glossary.js';
@@ -125,7 +107,7 @@ const GLOSSARY_FILE = join(SRC, 'glossary.ts');
 const EXIT_CHECK = join(__dirname, '..', '..', 'scripts', 'exit-check.sh');
 const INSTALL_CHECK = join(__dirname, '..', '..', 'scripts', 'install-check.sh');
 
-/** An import path, and the repo path of a source file that a row of the guard registry cites, are no text for a user. */
+/** An import path, and the repo path of a source file, are no text for a user. */
 const PATH_LITERAL = /^(?:node:|\.{1,2}\/|src\/[\w./-]+\.ts$)/;
 
 const sourceFiles = (dir: string): string[] =>
@@ -140,11 +122,11 @@ const flat = (...groups: readonly Record<string, unknown>[]): string[] =>
 
 /**
  * Flags that are plain words too, which the source uses for other things: `text` is the level of a line of output, `title`
- * and `stage` are keys of an item, `file` is the kind of an entry in a folder, `closed` is a state of an item and of a pane, and
- * `after` is a side of a file change. The CLI uses `usage` for its error kind. A literal that equals one of these words is valid.
+ * and `stage` are keys of an item, `file` is the kind of an entry in a folder, and `after` is a side of a file change. The CLI uses
+ * `usage` for its error kind. A literal that equals one of these words is valid.
  * A literal with two dashes (`--text`) still fails the flag check below.
  */
-const PLAIN_WORD_FLAGS: ReadonlySet<string> = new Set([flags.text, flags.title, flags.stage, flags.file, flags.closed, flags.remove, flags.after, flags.usage]);
+const PLAIN_WORD_FLAGS: ReadonlySet<string> = new Set([flags.text, flags.title, flags.stage, flags.file, flags.remove, flags.after, flags.usage]);
 
 /** Subcommands that are plain words too: `tree` is also the kind of an entry in a git tree. A literal that equals one of them is no breach. */
 const PLAIN_WORD_SUBCOMMANDS: ReadonlySet<string> = new Set([nodeCommands.tree]);
@@ -168,20 +150,18 @@ const EXACT_NAMES = new Set([
     keys.recipe,
     keys.link,
     stateKeys,
-    guardIds,
     schema1.keys,
     { windowView: tmuxNames.windowView, windowWorkers: tmuxNames.windowWorkers, slotBoard: tmuxNames.slotBoard },
   ).filter((name) => !PLAIN_WORD_FLAGS.has(name) && !PLAIN_WORD_SUBCOMMANDS.has(name)),
-  ...values.approvalModes,
 ]);
 
 /**
- * The approval point ids of every recipe. They are config keys, so no file may hold one as a literal,
- * except the approval file and the words file of a recipe (`src/recipes/<id>/approval.ts` and `words.ts`),
+ * The request point ids of every recipe. The link of a request stores them, so no file may hold one as a literal,
+ * except the request points file and the words file of a recipe (`src/recipes/<id>/request-points.ts` and `words.ts`),
  * which own the names of their recipe.
  */
-const POINT_IDS = new Set(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
-const RECIPE_APPROVAL_FILE = /[\\/]recipes[\\/][^\\/]+[\\/](?:approval|words)\.ts$/;
+const POINT_IDS = new Set(recipes.flatMap((entry) => entry.requestPoints.map((point) => point.id)));
+const RECIPE_NAMES_FILE = /[\\/]recipes[\\/][^\\/]+[\\/](?:request-points|words)\.ts$/;
 
 /**
  * The project key and the values of a recipe. They are config names, so the same rule holds for them.
@@ -229,8 +209,8 @@ const violationsInText = (source: string, path: string): string[] => {
   const found: string[] = [];
   for (const literal of literalsOf(source)) {
     if (PATH_LITERAL.test(literal)) continue;
-    if (POINT_IDS.has(literal) && !RECIPE_APPROVAL_FILE.test(path)) found.push(`"${literal}" is an approval point id`);
-    if (RECIPE_NAMES.has(literal) && !RECIPE_APPROVAL_FILE.test(path)) found.push(`"${literal}" is a name of a recipe`);
+    if (POINT_IDS.has(literal) && !RECIPE_NAMES_FILE.test(path)) found.push(`"${literal}" is a request point id`);
+    if (RECIPE_NAMES.has(literal) && !RECIPE_NAMES_FILE.test(path)) found.push(`"${literal}" is a name of a recipe`);
     if (!GIT_VOCABULARY_FILES.has(path)) {
       if (EXACT_NAMES.has(literal)) found.push(`"${literal}" is a name`);
       for (const flag of flat(flags)) {
@@ -295,11 +275,8 @@ describe('names', () => {
     expect(violationsInText(`const a = 'git restore --${flags.home}=x';`, path)).toHaveLength(1);
   });
 
-  it('keeps a core guard id out of the other source files, and leaves the repo path of a source file alone', () => {
+  it('leaves the repo path of a source file alone, and reads the same words in a normal text', () => {
     const path = join(SRC, 'sample.ts');
-    expect(violationsInText(`const a = '${guardIds.fileLinkSafety}';`, path)).toEqual([
-      `sample.ts: "${guardIds.fileLinkSafety}" is a name`,
-    ]);
     expect(violationsInText("const a = 'src/workers/launch.ts';", path)).toEqual([]);
     expect(violationsInText("const a = 'the workers launch';", path)).toHaveLength(1);
   });
@@ -551,7 +528,6 @@ describe('words of the old names', () => {
       yes: true,
       recipe: undefined,
       layer: undefined,
-      approval: [],
     });
     expect(result.ok).toBe(true);
     expect(deps.files.size).toBeGreaterThan(10);
@@ -619,7 +595,7 @@ describe('the flow and the clean-up of the exit check', () => {
   const lines = readFileSync(EXIT_CHECK, 'utf8').split('\n');
   const code = lines.filter((line) => !line.trimStart().startsWith('#'));
 
-  it('removes one folder only: the one that its own mktemp made, behind a guard that tests the variable', () => {
+  it('removes one folder only: the one that its own mktemp made, behind a check that tests the variable', () => {
     const removals = code.map((line, index) => ({ line: line.trim(), index })).filter(({ line }) => /\brm\b/.test(line));
     expect(removals.map(({ line }) => line)).toEqual(['rm -rf "$tmp"']);
     const removal = removals[0]?.index ?? -1;
@@ -671,7 +647,7 @@ describe('the install check', () => {
   const unsetNames = (all: string[]): string[] =>
     unsetLines(all).flatMap((line) => line.trim().slice('unset '.length).split(' '));
 
-  it('removes one folder only: the one that its own mktemp made, behind a guard that tests the variable', () => {
+  it('removes one folder only: the one that its own mktemp made, behind a check that tests the variable', () => {
     const removals = code.map((line, index) => ({ line: line.trim(), index })).filter(({ line }) => /\brm\b/.test(line));
     expect(removals.map(({ line }) => line)).toEqual(['rm -rf "$tmp"']);
     const removal = removals[0]?.index ?? -1;
@@ -708,13 +684,13 @@ describe('the install check', () => {
   });
 
   it('stops before its first git command when a git hook exports the names of a repo, or git settings come from the environment, so that npm can not write the source repo or read a setting of the caller', () => {
-    const guard = lines.findIndex((line) => line.startsWith('for name in GIT_DIR '));
-    expect(lines[guard]).toBe(
+    const check = lines.findIndex((line) => line.startsWith('for name in GIT_DIR '));
+    expect(lines[check]).toBe(
       'for name in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; do',
     );
-    expect(lines[guard + 1]).toMatch(/^\[ -z "\$\{!name\+set\}" \] \|\| fail /);
+    expect(lines[check + 1]).toMatch(/^\[ -z "\$\{!name\+set\}" \] \|\| fail /);
     const firstGit = lines.findIndex((line) => /\bgit (-C|-c|init|config|--git-dir)\b/.test(line));
-    expect(firstGit).toBeGreaterThan(guard);
+    expect(firstGit).toBeGreaterThan(check);
   });
 
   it('takes the base of its temp folder from FACTORY_TMP or TMPDIR, as the exit check does', () => {
@@ -908,9 +884,7 @@ describe('the old words and the jargon words in the text of the source', () => {
    * In user text, "request" means only the item that waits on the owner (the glossary entry, and the name of its term),
    * and "message" means only the record from another owner. The tmux command `display-message`, the recipe word
    * "pull request" and the phrase "messages between sessions" (the name of the agent feature that sends text from one
-   * session to another) are other names. The note of the header of a file that `node send` writes states that the file is a
-   * message: it is the one literal of `names.ts` that holds the word. A "checkout" of a project is a work copy, or a work
-   * tree of git.
+   * session to another) are other names. A "checkout" of a project is a work copy, or a work tree of git.
    */
   const wordRuleHits = (source: string, path: string): string[] =>
     literalsOf(source)
@@ -919,7 +893,7 @@ describe('the old words and the jargon words in the text of the source', () => {
         (literal) =>
           literal !== 'display-message' &&
           literal !== '--no-sparse-checkout' &&
-          !(path === NAMES_FILE && (literal === 'request' || literal === requestHash.tag || literal === messageHeader.notice)),
+          !(path === NAMES_FILE && (literal === 'request' || literal === requestText.tag)),
       )
       .map((literal) => literal.replace(/pull requests?/gi, ' ').replace(/messages between sessions/gi, ' '))
       .filter((literal) => path !== GLOSSARY_FILE && /(?<![A-Za-z0-9_])(?:requests?|messages?|checkouts?)(?![A-Za-z0-9_])/i.test(literal))
@@ -952,8 +926,8 @@ describe('the old words and the jargon words in the text of the source', () => {
       'commands/sample.ts: "the staging folder" holds staging',
     ]);
     expect(plainWordHits('const a = `a ${x} brief`;', path)).toHaveLength(1);
-    expect(plainWordHits("const a = 'the owner record is stale';", path)).toEqual([
-      'commands/sample.ts: "the owner record is stale" holds owner record',
+    expect(plainWordHits("const a = 'the trust step is stale';", path)).toEqual([
+      'commands/sample.ts: "the trust step is stale" holds trust step',
     ]);
     expect(plainWordHits("// the staging folder\nconst staging = 'plain';", path)).toEqual([]);
     expect(plainWordHits("const schema1 = { keys: { lanes: 'lanes' } };", NAMES_FILE)).toEqual([]);
@@ -1092,23 +1066,17 @@ describe('template placeholders', () => {
 
   it('builds the paths of the state files from the constants', () => {
     expect(templateValues['nodeFile']).toBe(`${dirs.state}/${files.nodeState}`);
-    expect(templateValues['ownerPrefixKey']).toBe(`${keys.root.owner}.${keys.owner.prefix}`);
     expect(templateValues['profileDir']).toBe(`${dirs.state}/${dirs.profile}/`);
-  });
-
-  it('puts the program name in the safety block', () => {
-    const safety = allBlocks.find((template) => template.name === 'safety');
-    expect(safety?.body).toContain(`${program[0]?.toUpperCase()}${program.slice(1)} enforces them`);
   });
 });
 
-describe('the approval points of a recipe', () => {
+describe('the request points of a recipe', () => {
   const CORE_FOLDERS = ['core', 'config', 'templates'].map((folder) => join(SRC, folder));
-  const APPROVAL_FILE = join(SRC, 'recipes', 'software', 'approval.ts');
+  const POINTS_FILE = join(SRC, 'recipes', 'software', 'request-points.ts');
   /** The forms merge, merges, merged, release, releases and released, as whole words, in any case. */
   const RECIPE_WORD = /\b(?:merge[sd]?|release[sd]?)\b/gi;
-  /** An import of `approval.ts` inside a folder of a recipe, from any place. */
-  const APPROVAL_IMPORT = /(?:^|\/)[^/.][^/]*\/approval(?:\.js)?$/;
+  /** An import of `request-points.ts` inside a folder of a recipe, from any place. */
+  const POINTS_IMPORT = /(?:^|\/)[^/.][^/]*\/request-points(?:\.js)?$/;
 
   /** The lines of a source text that hold a recipe word, in a string or in a comment. */
   const recipeWordLines = (source: string): string[] =>
@@ -1137,31 +1105,31 @@ describe('the approval points of a recipe', () => {
     }
   });
 
-  it('lets no file of src/core or src/config import the approval file of a recipe', () => {
+  it('lets no file of src/core or src/config import the request points file of a recipe', () => {
     const found = filesIn([join(SRC, 'core'), join(SRC, 'config')]).filter((path) =>
-      importPathsOf(readFileSync(path, 'utf8')).some((importPath) => APPROVAL_IMPORT.test(importPath)),
+      importPathsOf(readFileSync(path, 'utf8')).some((importPath) => POINTS_IMPORT.test(importPath)),
     );
     expect(found.map((path) => relative(SRC, path))).toEqual([]);
   });
 
   it('reads the module path of each form of import', () => {
     const source = [
-      "import { a } from '../recipes/software/approval.js';",
-      "export { b } from '../recipes/software/approval';",
-      "const c = await import('../recipes/software/approval.js');",
-      "import '../recipes/software/approval.js';",
+      "import { a } from '../recipes/software/request-points.js';",
+      "export { b } from '../recipes/software/request-points';",
+      "const c = await import('../recipes/software/request-points.js');",
+      "import '../recipes/software/request-points.js';",
       "import { d } from '../recipes/index.js';",
     ].join('\n');
     const paths = importPathsOf(source);
     expect(paths).toHaveLength(5);
-    expect(paths.filter((path) => APPROVAL_IMPORT.test(path))).toHaveLength(4);
+    expect(paths.filter((path) => POINTS_IMPORT.test(path))).toHaveLength(4);
   });
 
-  it('keeps approval names in the recipe and the names file, and the entry file imports them', () => {
-    const imports = importPathsOf(readFileSync(APPROVAL_FILE, 'utf8'));
-    expect(imports.filter((path) => !path.endsWith('/names.js') && path !== './guard-parts.js')).toEqual([]);
+  it('keeps the names of the request points in the recipe and the names file, and the entry file imports them', () => {
+    const imports = importPathsOf(readFileSync(POINTS_FILE, 'utf8'));
+    expect(imports.filter((path) => !path.endsWith('/names.js'))).toEqual([]);
     const entry = readFileSync(join(SRC, 'recipes', 'software', 'entry.ts'), 'utf8');
-    expect(importPathsOf(entry)).toContain('./approval.js');
+    expect(importPathsOf(entry)).toContain('./request-points.js');
   });
 
   it('accepts the project key and the values of a recipe in its words file, and refuses them in other files', () => {
@@ -1174,33 +1142,26 @@ describe('the approval points of a recipe', () => {
     }
   });
 
-  it('accepts the approval point ids in the approval file of a recipe, and refuses them in other files', () => {
+  it('accepts the request point ids in the request points file of a recipe, and refuses them in other files', () => {
     const ids = [...POINT_IDS];
     expect(ids).toEqual(expect.arrayContaining(['merge', 'release']));
     for (const id of ids) {
-      expect(violationsInText(`const a = '${id}';`, APPROVAL_FILE)).toEqual([]);
+      expect(violationsInText(`const a = '${id}';`, POINTS_FILE)).toEqual([]);
       expect(violationsInText(`const a = '${id}';`, join(SRC, 'sample.ts'))).toEqual([
-        `sample.ts: "${id}" is an approval point id`,
+        `sample.ts: "${id}" is a request point id`,
       ]);
       expect(violationsInText(`const a = '${id}';`, join(SRC, 'recipes', 'software', 'recipe.ts'))).toHaveLength(1);
     }
   });
 
-  it('still scans the approval file for the other names', () => {
-    expect(violationsInText(`const a = '${commands.init}';`, APPROVAL_FILE)).toEqual([
-      'recipes/software/approval.ts: "init" is a name',
+  it('still scans the request points file for the other names', () => {
+    expect(violationsInText(`const a = '${commands.init}';`, POINTS_FILE)).toEqual([
+      'recipes/software/request-points.ts: "init" is a name',
     ]);
-  });
-
-  it('names the two modes of an approval point in the names file', () => {
-    expect(values.approvalModes).toEqual(['owner', 'delegated']);
-    expect(violationsInText("const a = 'delegated';", join(SRC, 'sample.ts'))).toEqual(['sample.ts: "delegated" is a name']);
   });
 });
 
-describe('the writers of the approval record and of the setup acceptance', () => {
-  const OWNER_RECORD = join(SRC, 'core', 'owner-record.ts');
-  const SETUP_ACCEPTANCE = join(SRC, 'core', 'setup-acceptance.ts');
+describe('the writers of the per-user files', () => {
   const PRIVATE_FILE = join(SRC, 'core', 'private-file.ts');
   const HOME_INDEX = join(SRC, 'core', 'home-index.ts');
   const APPLY_RECORD = join(SRC, 'core', 'apply-record.ts');
@@ -1209,16 +1170,10 @@ describe('the writers of the approval record and of the setup acceptance', () =>
   const textOf = (path: string): string => stripComments(readFileSync(path, 'utf8'));
   const withText = (pattern: RegExp): string[] =>
     allSourceFiles(SRC).filter((path) => path !== NAMES_FILE && pattern.test(textOf(path)));
-  const importPathsOf = (source: string): string[] =>
-    [...source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)].map((match) => match[1] ?? '');
 
-  it('limits the approval store name to its writer and own file rules', () => {
-    expect(rel(withText(/\bownerRecords\b/))).toEqual(['core/claude-settings.ts', 'core/owner-record.ts']);
-  });
-
-  it('limits the decision store name to its writer and own file rules', () => {
-    expect(rel(withText(/\bownerDecisions\b/))).toEqual(['core/claude-settings.ts', 'core/owner-record.ts']);
-    expect(rel(withText(/\bfiles\.ownerDecisions\b/))).toEqual(['core/claude-settings.ts', 'core/owner-record.ts']);
+  it('limits the names of the two files of an earlier version to the own file rules', () => {
+    expect(rel(withText(/\bownerRecords\b/))).toEqual(['core/claude-settings.ts']);
+    expect(rel(withText(/\bownerDecisions\b/))).toEqual(['core/claude-settings.ts']);
   });
 
   const writerHits = (source: string, path: string, pattern: RegExp, owners: readonly string[]): readonly string[] =>
@@ -1227,31 +1182,21 @@ describe('the writers of the approval record and of the setup acceptance', () =>
   const writerCallersOf = (pattern: RegExp, owners: readonly string[]): string[] =>
     sourceFiles(SRC).flatMap((path) => writerHits(readFileSync(path, 'utf8'), relative(SRC, path), pattern, owners)).sort();
 
-  const writerCases = [
-    { writer: 'putDecision', owners: ['core/owner-record.ts', 'commands/decide.ts'] },
-    { writer: 'recordScope', owners: ['core/owner-record.ts'] },
-  ];
-
-  it.each(writerCases)('finds real $writer use outside its allowed files', ({ writer, owners }) => {
-    const path = 'commands/other.ts';
-    const pattern = new RegExp(`\\b${writer}\\b`);
-    expect(writerHits(`${writer}(deps, input);`, path, pattern, owners)).toEqual([path]);
-    expect(writerHits(`import { ${writer} as write } from '../core/owner-record.js';`, path, pattern, owners)).toEqual([path]);
-    expect(writerHits(`const write = ${writer};`, path, pattern, owners)).toEqual([path]);
-    expect(writerHits('const note = `saved ${' + writer + '(deps, input)}`;', path, pattern, owners)).toEqual([path]);
-    expect(writerHits(`${writer}(deps, input);`, 'core/owner-record.ts', pattern, owners)).toEqual([]);
+  it('finds real writer use outside its allowed files, and leaves out strings', () => {
+    const owners = ['board/local.ts'];
+    const pattern = /\brecordDecision\b/;
+    const hits = (source: string, path = 'commands/other.ts') => writerHits(source, path, pattern, owners);
+    expect(hits('recordDecision(input);')).toEqual(['commands/other.ts']);
+    expect(hits("import { recordDecision as write } from '../board/local.js';")).toEqual(['commands/other.ts']);
+    expect(hits('const write = recordDecision;')).toEqual(['commands/other.ts']);
+    expect(hits('const note = `saved ${' + 'recordDecision(input)}`;')).toEqual(['commands/other.ts']);
+    expect(hits('recordDecision(input);', 'board/local.ts')).toEqual([]);
+    expect(hits('const sites = [\'recordDecision\', "recordDecision()", `recordDecision`];')).toEqual([]);
   });
 
-  it.each(writerCases)('leaves $writer site strings out of the writer scan', ({ writer, owners }) => {
-    const source = `const sites = ['${writer}', "${writer}()", \`${writer}\`];`;
-    expect(writerHits(source, 'commands/other.ts', new RegExp(`\\b${writer}\\b`), owners)).toEqual([]);
-  });
-
-  it('lets only the code of decide name the decision writer, and only decide call recordDecision', () => {
-    const decide = 'commands/decide.ts';
-    expect(writerCallersOf(/\bputDecision\b/, ['core/owner-record.ts', decide])).toEqual([]);
+  it('lets only decide call recordDecision', () => {
     // The definition in the local board and the type in the contract are no calls.
-    expect(writerCallersOf(/\brecordDecision\(/, ['board/local.ts', 'board/contract.ts', decide])).toEqual([]);
+    expect(writerCallersOf(/\brecordDecision\(/, ['board/local.ts', 'board/contract.ts', 'commands/decide.ts'])).toEqual([]);
   });
 
   it('limits the key of the decisions folder to the state layout, the record path and the local board', () => {
@@ -1268,8 +1213,7 @@ describe('the writers of the approval record and of the setup acceptance', () =>
       'commands/decide.ts',
       'board/decide.ts',
       'board/decision-record.ts',
-      'core/owner-record.ts',
-      'core/request-hash.ts',
+      'core/request-text.ts',
       'board/local.ts',
     ];
     for (const path of decideSources) {
@@ -1279,9 +1223,9 @@ describe('the writers of the approval record and of the setup acceptance', () =>
     }
   });
 
-  it('has the private file writer in the four modules that own a store, and in no other module', () => {
+  it('has the private file writer in the two modules that own a store and the private file module, and in no other module', () => {
     expect(rel(withText(/\bchangePrivateFile\b/))).toEqual(
-      rel([APPLY_RECORD, HOME_INDEX, OWNER_RECORD, PRIVATE_FILE, SETUP_ACCEPTANCE]),
+      rel([APPLY_RECORD, HOME_INDEX, PRIVATE_FILE]),
     );
   });
 
@@ -1295,43 +1239,14 @@ describe('the writers of the approval record and of the setup acceptance', () =>
     expect(rel(withText(/\btakeLock\b/))).toEqual(['commands/lock.ts', 'core/file-lock.ts', 'core/private-file.ts', 'core/safe-write.ts']);
   });
 
-  it('has no module that writes the approval record apart from the owner record writer', () => {
-    expect(writerCallersOf(/\brecordScope\b/, ['core/owner-record.ts'])).toEqual([]);
-    // The code of init is the only caller of the delegation writer: it records the points that the owner sets.
-    expect(writerCallersOf(/\brecordDelegation\b/, ['core/owner-record.ts']).filter((path) => !/^commands\/init[^/]*\.ts$/.test(path))).toEqual([]);
-  });
-
-  it('keeps the setup acceptance writer apart: it imports nothing of the approval store and names none of it', () => {
-    const source = textOf(SETUP_ACCEPTANCE);
-    expect(importPathsOf(source).filter((path) => /owner-record/.test(path))).toEqual([]);
-    expect(source).not.toMatch(/\bownerRecords\b|\bfiles\.ownerRecords\b|\brecordDelegation\b|\brecordScope\b/);
-  });
-
-  it('keeps the owner record writer apart from the setup acceptance store, too', () => {
-    const source = textOf(OWNER_RECORD);
-    expect(importPathsOf(source).filter((path) => /setup-acceptance/.test(path))).toEqual([]);
-    expect(source).not.toMatch(/\bsetupAcceptance\b|\bfiles\.setupAcceptances\b/);
-  });
-
-  it('limits the setup acceptance store name to its writer and own file rules', () => {
-    expect(rel(withText(/\bfiles\.setupAcceptances\b/))).toEqual(['core/claude-settings.ts', 'core/setup-acceptance.ts']);
+  it('names the setup acceptance store of an older version for the old rules only', () => {
+    expect(rel(withText(/\bfiles\.setupAcceptances\b/))).toEqual(['core/claude-settings.ts']);
   });
 
   it('limits the apply record store name to its writer and own file rules', () => {
     expect(rel(withText(/\bfiles\.applyRecords\b/))).toEqual(['core/apply-record.ts', 'core/claude-settings.ts']);
   });
 
-  it('lets no module but the code of init pass the limits of init with yes to the setup acceptance writer', () => {
-    const callers = withText(/\bfromInitYes\b/).filter((path) => path !== SETUP_ACCEPTANCE);
-    expect(callers.filter((path) => !/commands\/init[^/]*\.ts$/.test(path))).toEqual([]);
-  });
-
-  it('gives both writers one guard: no factory session, and the terminal window', () => {
-    for (const path of [OWNER_RECORD, SETUP_ACCEPTANCE]) {
-      expect(textOf(path), relative(SRC, path)).toMatch(/\binFactorySession\(/);
-      expect(textOf(path), relative(SRC, path)).toMatch(/\bstdinIsTTY\b/);
-    }
-  });
 });
 
 describe('the layers of the board source', () => {
@@ -1408,9 +1323,7 @@ describe('the work item port is a required parameter', () => {
     const lastArguments = (file: string, name: string): (string | undefined)[] =>
       callsOf(readFileSync(join(SRC, file), 'utf8'), name).map((args) => args.at(-1)?.trim());
     expect(lastArguments('cli/table.ts', 'runStatus')).toEqual(['boardWorkItems(registry)']);
-    const dismissPorts = callsOf(readFileSync(join(SRC, 'cli/table.ts'), 'utf8'), 'runDismiss')
-      .map((args) => args.slice(-2).map((arg) => arg.trim()));
-    expect(dismissPorts).toEqual([['boardWorkItems(registry)', 'boardRequests']]);
+    expect(lastArguments('cli/table.ts', 'runDismiss')).toEqual(['boardWorkItems(registry)']);
     expect(lastArguments('commands/worker.ts', 'runWorkerList')).toEqual(['boardWorkItems(registry)']);
   });
 
@@ -1432,10 +1345,6 @@ describe('the caps that the change log and the pull request state', () => {
     expect(trackedFiles.maxFileBytes).toBe(1_048_576);
   });
 
-  it('shows at most 16,384 bytes of one file and 262,144 bytes in all in the accept prompt', () => {
-    expect(setupAcceptance.maxDisplayBytes).toBe(16_384);
-    expect(setupAcceptance.maxDisplayTotalBytes).toBe(262_144);
-  });
 });
 
 describe('the instruction files', () => {
@@ -1446,8 +1355,7 @@ describe('the instruction files', () => {
       .map((path) => relative(SRC, path))
       .sort();
 
-  it('has one check id for them', () => {
-    expect(checkIds.instructionFiles).toBe('instruction-files');
+  it('has one id for each check', () => {
     expect(new Set(Object.values(checkIds)).size).toBe(Object.values(checkIds).length);
   });
 
@@ -1489,10 +1397,10 @@ describe('the instruction files', () => {
     // dirs.claude is the only place of the folder name outside names.ts (see the test of the names above), so a path
     // below the user home and the Claude folder needs both words in one module. Another module with both is a new
     // reader of that folder, and this test makes a person look at it first.
-    const joinsUserHome = ['core/instruction-files.ts', 'core/paths.ts', 'core/private-file.ts'];
+    const joinsUserHome = ['core/paths.ts', 'core/private-file.ts'];
     // These modules join the name with a folder that the command gives them: a session folder or a root. They never take
     // the home of the user, so the settings writer can not reach the user folder by a join.
-    const joinsGivenFolder = ['commands/root-content.ts', 'core/claude-settings.ts', 'core/root-paths.ts'];
+    const joinsGivenFolder = ['core/claude-settings.ts', 'core/root-paths.ts'];
     const usesName = withText(/\bdirs\.claude\b/).filter((path) => path !== 'names.ts');
     expect(usesName).toEqual([...joinsGivenFolder, ...joinsUserHome].sort());
     expect(withText(/\benv\.userHome\b/).filter((path) => usesName.includes(path))).toEqual(joinsUserHome);
@@ -1515,25 +1423,16 @@ describe('the root checks', () => {
       .sort();
 
   it('has one check id for each root check, and no two ids are equal', () => {
-    expect([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths, checkIds.permissionMode, checkIds.delegations]).toEqual([
+    expect([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths]).toEqual([
       'root-repo',
       'root-files',
       'project-paths',
-      'permission-mode',
-      'delegations',
     ]);
     expect(new Set(Object.values(checkIds)).size).toBe(Object.values(checkIds).length);
   });
 
-  it('holds the permission-skip list in names.ts: four items with their own labels, and the first is the bypass mode', () => {
-    expect(permissionSkipList).toHaveLength(4);
-    expect(new Set(permissionSkipList.map((item) => item.label)).size).toBe(permissionSkipList.length);
-    expect(permissionSkipList[0]).toMatchObject({ kind: 'setting', path: ['permissions', 'defaultMode'], value: 'bypassPermissions' });
-  });
-
-  it('keeps the words of the skip list in names.ts: no other source file holds one', () => {
-    const words = /bypassPermissions|dangerously-skip-permissions|skipDangerousModePermissionPrompt|dangerouslySkipPermissions/;
-    expect(withText(words).filter((path) => path !== 'names.ts')).toEqual([]);
+  it('holds no word that skips the permission questions of a session', () => {
+    expect(withText(/bypassPermissions|dangerously-skip-permissions|skipDangerousModePermissionPrompt|dangerouslySkipPermissions/)).toEqual([]);
   });
 
   it('keeps the names of the settings that approve project MCP servers in names.ts', () => {
@@ -1690,11 +1589,6 @@ describe('the heavy lock policy and the lock words', () => {
     expect(new Set(words).size).toBe(words.length);
     for (const word of words) expect(lockLine(word, 'x')).toBe(`factory lock run: ${word}. x`);
   });
-
-  it('gives the worker text the lock command and the priority flag', () => {
-    expect(templateValues['lockRunCommand']).toBe('factory lock run');
-    expect(templateValues['lockPriorityFlag']).toBe('--priority');
-  });
 });
 
 describe('the names of node send', () => {
@@ -1707,20 +1601,17 @@ describe('the names of node send', () => {
     expect(schemaIds.nodeSend).toBe(`${program}.node-send/v1`);
   });
 
-  it('writes the header in this order: sender id, sender address, target id, then the note of no owner authority', () => {
+  it('writes the header in this order: sender id, sender address, target id', () => {
     const lines = messageHeaderLines(parts);
-    expect(lines).toHaveLength(4);
+    expect(lines).toHaveLength(3);
     expect(lines[0]).toBe(`${messageHeader.senderId}parent`);
     expect(lines[1]).toBe(`${messageHeader.senderAddress}file:///work/parent`);
     expect(lines[2]).toBe(`${messageHeader.targetId}child`);
-    expect(lines[3]).toBe(messageHeader.notice);
   });
 
-  it('puts the node word and the owner word of the roles in the header, and the same note in each header', () => {
+  it('puts the node word of the roles in the header', () => {
     expect(messageHeader.senderId).toContain(roles.node);
     expect(messageHeader.targetId).toContain(roles.node);
-    expect(messageHeader.notice).toContain(roles.owner);
-    expect(messageHeaderLines({ ...parts, targetId: 'other' })[3]).toBe(messageHeaderLines(parts)[3]);
   });
 
   it('caps the inbox of a child at 100 files and 8 MiB', () => {
@@ -1736,7 +1627,7 @@ describe('the names of node send', () => {
   it('has a fixed reason for each failure, with no placeholder and no line break', () => {
     const reasons = Object.values(nodeSendReasons);
     expect(Object.keys(nodeSendReasons).sort()).toEqual(
-      ['controlChars', 'full', 'io', 'mismatch', 'notAnswering', 'notChild', 'notIgnored', 'removeFailed', 'token', 'unsafe'].sort(),
+      ['full', 'io', 'mismatch', 'notAnswering', 'notChild', 'removeFailed'],
     );
     for (const reason of reasons) {
       expect(reason.trim()).toBe(reason);
@@ -1751,11 +1642,6 @@ describe('the names of node send', () => {
     expect(templateValues['nodeInboxDir']).toBe(`${dirs.state}/${dirs.inbox}/`);
     expect(coordinatorTemplateValues['nodeInboxDir']).toBe(`../${dirs.state}/${dirs.inbox}/`);
     expect(coordinatorTemplateValues['nodeSendCommand']).toBe(templateValues['nodeSendCommand']);
-  });
-
-  it('gives the note of the header to the template texts, so that no text outside names.ts holds the word of the note', () => {
-    expect(templateValues['inboxNotice']).toBe(messageHeader.notice);
-    expect(coordinatorTemplateValues['inboxNotice']).toBe(messageHeader.notice);
   });
 });
 
@@ -1814,30 +1700,12 @@ describe('the names of the board records', () => {
     expect(flags).toMatchObject({ item: 'item', ref: 'ref', head: 'head' });
   });
 
-  it('names the flag of the relayed close', () => {
-    expect(flags.relayed).toBe('relayed');
-  });
-
-  it('fixes the option keys of a linked approval request', () => {
-    expect(approvalOptions).toEqual({ go: 'approve', stop: 'stop' });
-  });
-
-  it('gives the linked approval option keys to the templates', () => {
-    expect(templateValues).toMatchObject({ approvalGoOption: 'approve', approvalStopOption: 'stop' });
-  });
-
   it('reserves the two item keys, so that no owner field can take their name', () => {
     expect(boardKeys.mergedPrHead).toBe('merged_pr_head');
     expect(boardKeys.unassignedFrom).toBe('unassigned_from');
     expect(reservedFieldNames).toContain(boardKeys.mergedPrHead);
     expect(reservedFieldNames).toContain(boardKeys.unassignedFrom);
     expect(duplicatesOf(reservedFieldNames)).toEqual([]);
-  });
-
-  it('keeps the key and the fixed marker of a relayed close apart from the owner proof keys', () => {
-    expect(decisionLogKeys.relayed).toBe('relayed');
-    expect(decisionLogKeys.relayed).not.toBe(decisionLogKeys.by);
-    expect(relayedMarker).toBe('owner answer, relayed by the coordinator, no owner proof');
   });
 
   it('caps the list of former workers of an item at 30', () => {
@@ -1889,16 +1757,12 @@ describe('the lessons file of the coordinator', () => {
     expect(Object.values(files).filter((name) => name === files.lessons)).toHaveLength(1);
   });
 
-  it('holds at most 40 entries, and the texts get that number as a value', () => {
+  it('holds at most 40 entries', () => {
     expect(lessonLimits.maxEntries).toBe(40);
-    expect(templateValues['maxLessons']).toBe('40');
-    expect(coordinatorTemplateValues['maxLessons']).toBe('40');
   });
 
-  it('holds at most 32768 bytes, and the texts get that number as a value', () => {
+  it('holds at most 32768 bytes', () => {
     expect(lessonLimits.maxBytes).toBe(32_768);
-    expect(templateValues['maxLessonBytes']).toBe('32768');
-    expect(coordinatorTemplateValues['maxLessonBytes']).toBe('32768');
   });
 });
 
@@ -1982,10 +1846,10 @@ describe('the names of the role text delivery', () => {
     });
   });
 
-  it('names the setting that turns off every hook, the check id and the block name', () => {
-    expect(claudeSettingKeys.disableAllHooks).toBe('disableAllHooks');
+  it('names the check id, and keeps each retired block name out of the block names', () => {
     expect(checkIds.roleDelivery).toBe('role-delivery');
-    expect(blockNames.workRules).toBe('work-rules');
+    expect(retiredBlockNames).toEqual(['safety', 'work-rules']);
+    for (const name of retiredBlockNames) expect(Object.values(blockNames)).not.toContain(name);
     expect(new Set(Object.values(blockNames)).size).toBe(Object.values(blockNames).length);
   });
 
@@ -1994,137 +1858,39 @@ describe('the names of the role text delivery', () => {
     expect(maxSetupTextBytes).toBe(65_536);
   });
 
-  it('has one fixed refusal text', () => {
-    expect(roleText.refusal).toBe('The factory role text did not arrive. Do no work. Tell the coordinator.');
-  });
-
-  it('has a source line of one line that names the package rules and the accepted setup file', () => {
+  it('has a source line of one line that names the package rules and the setup file, and says nothing about a yes of the owner', () => {
     expect(roleText.sourceLine).not.toMatch(/[\r\n]/);
     expect(roleText.sourceLine).toContain('rules of the factory package');
     expect(roleText.sourceLine).toContain('setup/roles/worker.md');
+    expect(roleText.sourceLine).not.toContain('accept');
   });
 
-  it('has one fixed reason of one line for each of the nine faults and for the input of the hook, and no two are the same', () => {
-    const reasons = Object.values(roleText.reasons);
-    expect(Object.keys(roleText.reasons).sort()).toEqual(
-      [
-        'blockMarker',
-        'configNotUsable',
-        'inputNotUsable',
-        'link',
-        'notAccepted',
-        'notPlainText',
-        'notUtf8',
-        'ownerOrMode',
-        'readFailed',
-        'tooLarge',
-      ].sort(),
-    );
+  it('has one reason of one line for each fault of a setup file, and no two are the same', () => {
+    const reasons = Object.values(setupFaults);
+    expect(Object.keys(setupFaults).sort()).toEqual(['blockMarker', 'claudeFolder', 'notUtf8', 'readFailed', 'tooLarge']);
     expect(new Set(reasons).size).toBe(reasons.length);
     for (const reason of reasons) expect(reason).toMatch(/^[^\r\n]+$/);
   });
 
   it('keeps the old words and the jargon words out of its texts', () => {
-    const texts = [roleText.sourceLine, roleText.refusal, ...Object.values(roleText.reasons)];
+    const texts = [roleText.sourceLine, roleText.setupFault('one reason'), roleText.hooksOff('w1', 'a file'), ...Object.values(setupFaults)];
     expect(texts.flatMap(plainWordsIn)).toEqual([]);
   });
 
-  it('names the size and the cap of a text that is too large, in the unit of the size', () => {
-    expect(roleText.tooLargeText(12_345, 'bytes')).toBe('the role text has 12345 bytes, and the cap is 9000 characters');
-    expect(roleText.tooLargeText(9_001, 'characters')).toBe('the role text has 9001 characters, and the cap is 9000 characters');
+  it('names the size and the cap of a text that is too large', () => {
+    expect(roleText.tooLargeText(9_001)).toBe('the role text has 9001 characters, and the cap is 9000 characters');
   });
 });
 
-describe('the names of the guards', () => {
-  it('holds the 28 core guard ids as slugs, once each, and no id of an approval point', () => {
-    const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(28);
-    expect(new Set(ids).size).toBe(28);
-    expect(ids.every(isSlug)).toBe(true);
-    const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
-    expect(ids.filter((id) => taken.has(id))).toEqual([]);
+describe('the names of an earlier version', () => {
+  it('names the ignored config keys', () => {
+    expect(ignoredKeys).toEqual({ guards: 'guards', sharedGuards: 'shared_guards', approval: 'approval', ownerPrefix: 'prefix' });
   });
 
-  it('names the guard command, its three subcommands and the family flag', () => {
-    expect(commands.guard).toBe('guard');
-    expect(guardCommands).toEqual({ list: 'list', set: 'set', confirm: 'confirm' });
-    expect(commandLines.guardList).toBe('guard list');
-    expect(commandLines.guardSet).toBe('guard set');
-    expect(commandLines.guardConfirm).toBe('guard confirm');
-    expect(flags.family).toBe('family');
-  });
-
-  it('names the kinds, the values, the harm mark, the schema id of the list and the term', () => {
-    expect(guardKinds).toEqual({ code: 'code', text: 'text' });
-    expect(guardValues).toEqual({ on: 'on', off: 'off' });
-    expect(harmMark).toBe('H');
-    expect(schemaIds.guardList).toBe(`${program}.guard-list/v1`);
-    expect(terms).toContain('guard');
-  });
-
-  it('names the guard store with its own schema, keys and fixed limits', () => {
-    expect(files.guardRecords).toBe('guard-records.json');
-    expect(guardRecords).toEqual({
-      schema: 1,
-      keys: { schema: 'schema', records: 'records', node: 'node', root: 'root', id: 'id', value: 'value', values: 'values', prefix: 'prefix', hash: 'hash', at: 'at' },
-      maxRecords: 1_000,
-      warnRecords: 900,
-      maxBytes: maxFileBytes,
-    });
-    expect(maxFileBytes).toBe(1_048_576);
-    expect(checkIds.guards).toBe('guards');
-    expect(schemaIds.guardSet).toBe(`${program}.guard-set/v1`);
-    expect(schemaIds.guardConfirm).toBe(`${program}.guard-confirm/v1`);
-  });
-
-  it('names the list command for an unknown guard id', () => {
-    expect(guardSetWords.unknownId('old-id')).toBe('Unknown guard "old-id". Run "factory guard list".');
-    expect(guardSetWords.summary).toBe('Set guards in the local file.');
-    expect(guardConfirmWords.summary).toBe('Confirm the owner prefix for this folder.');
-  });
-
-  it('gives the guard channel four separate refusals and its own remedy', () => {
-    expect(guardRecordWords).toMatchObject({
-      sessionRefused: 'A factory session cannot write a guard record.',
-      claudeRefused: 'A Claude Code session cannot write a guard record.',
-      inputRequired: 'A guard record needs terminal input.',
-      outputRequired: 'A guard record needs terminal output.',
-      channelRemedy: 'Run the guard command in your terminal window, outside a session.',
-    });
-    expect(guardRecordWords.unreadable).toBe('The guard store cannot be read.');
-    expect(guardRecordWords.unreadableRemedy).toBe(
-      'move the file away to turn every guard on and remove the prefix records of every node',
-    );
-  });
-
-  it('names the guard summary, doctor notice and own file rules by their effects', () => {
-    expect(guardStartWords).toMatchObject({ prefix: 'Guards:', noPrefixRecord: 'owner prefix has no record' });
-    expect(guardDoctorWords.noKey).toBe('No guards key: every guard is on.');
-    expect(guardDenyWords).toMatchObject({
-      edit: 'Edit',
-      missing: 'Own file Edit rules are incomplete.',
-      remedy: 'Run "factory upgrade" to add the own file Edit rules.',
-    });
-  });
-
-  it('names the off count, harm count, proxies, unmatched ids and prefix mismatch', () => {
-    expect(guardStartWords.off(2)).toBe('2 off');
-    expect(guardStartWords.harm(1)).toBe('1 with H');
-    expect(guardStartWords.directProxy('session.proxy')).toBe('direct proxy session.proxy');
-    expect(guardStartWords.unmatched('sample-guard')).toBe('unmatched sample-guard');
-    expect(guardStartWords.prefixMismatch).toBe('owner prefix differs from its record');
-  });
-
-  it('keeps the guard store file name in names only', () => {
+  it('keeps the file name of an old store in names only', () => {
     const path = join(SRC, 'sample.ts');
     expect(violationsInText("const a = 'guard-records.json';", path)).toContain(
       'sample.ts: "guard-records.json" holds the name guard-records.json',
     );
-  });
-
-  it('words the more line and the count line of the list', () => {
-    expect(guardListWords.moreLine(15)).toBe('and 15 more: run with --all or --json');
-    expect(guardListWords.countLine(3, 32, 2)).toBe('3 of 32 guards are off. 2 of them have the mark H.');
-    expect(guardListWords.unknown).toBe('unknown');
   });
 });

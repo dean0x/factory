@@ -10,7 +10,8 @@ import { commandLines, commands, commandText, env, files, flags, flagText, keys,
 export const DOC_FOLDER_REMEDY = `Use a plain folder outside the protected places. Check ${keys.root.docFolders} in ${files.localConfig}. Run "${commandText(commands.doctor)}" to check the folder.`;
 
 /** The commands that link a doc. A refusal names the command that the person ran. */
-export type DocCommand = typeof commandLines.itemDoc | typeof commandLines.requestDoc | typeof commandLines.requestAdd;
+export type DocCommand = typeof commandLines.itemDoc | RequestDocCommand;
+export type RequestDocCommand = typeof commandLines.requestDoc | typeof commandLines.requestAdd;
 
 /** The command line that links the doc `place`, for a remedy. */
 export const docLinkLine = (command: DocCommand, place: string): string =>

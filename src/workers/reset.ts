@@ -5,8 +5,7 @@ import { typeLine } from '../comms/typing.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { guardValuesFor, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
+import { requireSession } from '../launch/tmux-run.js';
 import {
   capitalize,
   commandLines,
@@ -15,7 +14,6 @@ import {
   files,
   flags,
   flagText,
-  guardIds,
   lastSeen,
   resetKinds,
   roles,
@@ -28,32 +26,28 @@ import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { confirmReset } from './confirm.js';
 import { fetchClone, planDismiss, unpushedReasons } from './dismiss.js';
 import { promptStateOf, readOwnLastSeen, type LastSeen } from './last-seen.js';
-import { requireBoundPane, requireCoordinatorCaller, type BoundPane } from './panes.js';
+import { requireBoundPane, type BoundPane } from './panes.js';
 import { requireRecord, type WorkerRecord } from './registry.js';
 import {
   paneProcessStart,
   requireLineAfterStart,
-  requireWorkerHooks,
+  requireOwnHooks,
   requireResumeFile,
-  requireSettingsOlderThan,
 } from './session-checks.js';
 import { readWorkerPanes } from './slot.js';
 import { requireRoleText } from './role-text.js';
 import { requireOneLivePane } from './stop.js';
 
 /**
- * `worker reset ID --clear|--compact` (design 4.12): the coordinator clears or compacts the session of a worker that waits at its
- * prompt. The command types one fixed line into the pane of the worker, so it checks everything first, in a fixed order, and a
- * refusal types nothing. After the keys it waits for the hook line that proves the reset. The order, with the exit code of each
- * refusal:
+ * `worker reset ID --clear|--compact` (design 4.12): clears or compacts the session of a worker that waits at its prompt. The command
+ * types one fixed line into the pane of the worker, so it checks everything first, in a fixed order, and a refusal types nothing.
+ * After the keys it waits for the hook line that proves the reset. The order, with the exit code of each refusal:
  *  1. the words of the command line: one worker id and one flag (exit 2), in `parseReset`;
- *  2. the caller rule (`requireCoordinatorCaller`): the env of the caller (exit 2), the tmux session (exit 3, exit 4), the
- *     coordinator pane and the caller pane (exit 3, exit 4, exit 2);
+ *  2. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4);
  *  3. the record of the worker (exit 2, exit 4);
  *  4. the one live pane of the worker, which a summon does not show in the view window (exit 2, exit 3);
- *  5. the start of the pane process, then the hook events of the settings of the work copy, then the age of that settings file
- *     (exit 3), then the role text that the session gets at its next start (exit 4 for a link, a wrong owner or mode, or a setup text
- *     that the owner did not accept, exit 1 for any other fault);
+ *  5. the start of the pane process, then the hook events of the settings of the work copy (exit 3, exit 4 for a link), then the
+ *     role text that the session gets at its next start (exit 1 for a fault);
  *  6. the work is pushed after one fetch (exit 1);
  *  7. the resume notes of the worker (exit 3, exit 4);
  *  8. the pane is read and bound again, and it has the same process (exit 4, exit 3);
@@ -62,9 +56,7 @@ import { requireOneLivePane } from './stop.js';
  * 10. `typeLine`: the mode of the pane is read (exit 1 for a failed read, exit 3 for a pane in a mode of tmux), then the capture of the
  *     screen, which is the last read before the keys (exit 3 for a numbered list of choices);
  * 11. the confirm (`confirmReset`).
- * A mode or a dialog that opens after its read and before the keys is not seen. While pane safety is off, the view check of steps 4
- * and 8, steps 6 and 7, the state and time checks of step 9 and the mode and screen checks of step 10 do not run. The bind of steps 4
- * and 8, the owned line of step 9 and the line checks of `typeLine` run with every value.
+ * A mode or a dialog that opens after its read and before the keys is not seen.
  */
 
 const KINDS = Object.keys(resetKinds) as readonly ResetKind[];
@@ -120,8 +112,8 @@ export interface ResetOutcome {
   readonly paneId: string;
   /** The name of the session in the session list of the agent program. */
   readonly name: string;
-  /** How long ago the resume notes changed, in milliseconds. Null when pane safety is off, because then the notes are not read. */
-  readonly resumeAgeMs: number | null;
+  /** How long ago the resume notes changed, in milliseconds. */
+  readonly resumeAgeMs: number;
 }
 
 /** The clause that ends a remedy line: `run "<command>" again.` It follows `Then`, and at the start of a sentence it follows `capitalize`. */
@@ -144,12 +136,9 @@ export const requireLivePane = async (deps: Deps, target: WorkerTarget, again: s
   );
 };
 
-/**
- * A pane that a summon shows in the view window is refused: the person looks at it, and a typed line could meet a typed answer.
- * `checked` is false while pane safety is off, and then the pane passes.
- */
-export const requireOutOfView = (pane: BoundPane, { workerId }: WorkerTarget, again: string, checked: boolean): CliResult<void> =>
-  checked && pane.inView
+/** A pane that a summon shows in the view window is refused: the person looks at it, and a typed line could meet a typed answer. */
+export const requireOutOfView = (pane: BoundPane, { workerId }: WorkerTarget, again: string): CliResult<void> =>
+  pane.inView
     ? notReady(
         `the pane ${pane.paneId} of the ${roles.worker} ${workerId} is in the window ${tmuxNames.windowView}: a summon shows it there`,
         `Wait until the summon ends, or run "${commandText(commands.layout)}" to show the board again. Then ${runAgain(again)}`,
@@ -159,18 +148,14 @@ export const requireOutOfView = (pane: BoundPane, { workerId }: WorkerTarget, ag
 /** The checks of the process of the pane and of the settings of the work copy. The value is the start of the pane process. */
 export const requireFreshSession = async (
   deps: Deps,
-  { home }: WorkerTarget,
   record: WorkerRecord,
   pane: BoundPane,
   again: string,
 ): Promise<CliResult<number>> => {
   const start = await paneProcessStart(deps, pane.pid, again);
   if (!start.ok) return start;
-  const then = lineFor(commands.restart, record.id);
-  const hooks = await requireWorkerHooks(deps, { home, folder: record.workCopy, then });
-  if (!hooks.ok) return hooks;
-  const older = await requireSettingsOlderThan(deps, { home, folder: record.workCopy, then, start: start.value });
-  return older.ok ? start : older;
+  const hooks = await requireOwnHooks(deps, { folder: record.workCopy, then: lineFor(commands.restart, record.id), worker: record.id });
+  return hooks.ok ? start : hooks;
 };
 
 /** The work of the worker is pushed after one fetch: the plan of the path checks of `dismiss` gives the clone and the work copy. */
@@ -215,13 +200,12 @@ const requireResumeNotes = async (deps: Deps, home: string, workerId: string, ag
   return notes.ok ? ok(notes.value.ageMs) : notes;
 };
 
-/** Bind the pane again. It must be alive and have the same process. If `checked`, it must be out of the view window. */
+/** Bind the pane again. It must be alive, out of the view window, and have the same process. */
 export const requireSamePane = async (
   deps: Deps,
   target: WorkerTarget,
   pane: BoundPane,
   again: string,
-  checked: boolean,
 ): Promise<CliResult<BoundPane>> => {
   const { home, workerId } = target;
   const bound = await requireBoundPane(deps, { home, paneId: pane.paneId, workerId, again });
@@ -233,7 +217,7 @@ export const requireSamePane = async (
       `Run "${commandText(lineFor(commandLines.workerResume, workerId))}" to start the ${roles.worker} again. Then ${runAgain(again)}`,
     );
   }
-  const visible = requireOutOfView(now, target, again, checked);
+  const visible = requireOutOfView(now, target, again);
   if (!visible.ok) return visible;
   if (now.pid !== pane.pid) {
     return notReady(
@@ -247,8 +231,7 @@ export const requireSamePane = async (
 /**
  * The last-seen line of the worker, read after the bind. The line must belong to the worker and hold an event. The session must wait
  * at its prompt: a session that works or waits at a dialog is exit 1. The line must be later than the start of the pane process, so a
- * line of an earlier process of a pid that tmux used again never passes. Return the last-seen line. While pane safety is off,
- * only the owner of the line and the absence of a dialog are required.
+ * line of an earlier process of a pid that tmux used again never passes. Return the last-seen line.
  */
 export const requireIdleSession = async (
   deps: Deps,
@@ -256,7 +239,6 @@ export const requireIdleSession = async (
   paneId: string,
   start: number,
   again: string,
-  checked: boolean,
 ): Promise<CliResult<LastSeen>> => {
   const { home, workerId } = target;
   const seen = await readOwnLastSeen(deps, home, workerId);
@@ -267,7 +249,6 @@ export const requireIdleSession = async (
   }
   const { line } = seen.value;
   const state = promptStateOf(line);
-  if (!checked && state !== 'waits') return ok(line);
   switch (state) {
     case null: {
       const reason = line[lastSeen.keys.event] === null ? 'holds no event' : 'has a session start with no known source';
@@ -298,36 +279,32 @@ export const requireIdleSession = async (
 interface Checked {
   readonly pane: BoundPane;
   readonly sessionId: string;
-  readonly resumeAgeMs: number | null;
+  readonly resumeAgeMs: number;
   readonly name: string;
 }
 
-/**
- * The checks from the record of the worker to the line of its session. Nothing is typed. While pane safety is off, the view check,
- * the push check and the resume notes do not stop the reset. The session can be busy, but a dialog still stops the reset.
- */
-const checkWorker = async (deps: Deps, request: ResetRequest, again: string, guards: GuardValues): Promise<CliResult<Checked>> => {
+/** The checks from the record of the worker to the line of its session. Nothing is typed. */
+const checkWorker = async (deps: Deps, request: ResetRequest, again: string): Promise<CliResult<Checked>> => {
   const { home, config, workerId, kind } = request;
-  const checked = isGuardOn(guards, guardIds.paneSafety);
   const record = await requireRecord(deps, home, workerId, commandText(commandLines.workerReset), flagText(resetKinds[kind].flag));
   if (!record.ok) return record;
   const name = sessionNames.worker(config.core.node.id, workerId);
   if (!name.ok) return failure(name.error);
   const live = await requireLivePane(deps, request, again);
   if (!live.ok) return live;
-  const placed = requireOutOfView(live.value, request, again, checked);
+  const placed = requireOutOfView(live.value, request, again);
   if (!placed.ok) return placed;
-  const start = await requireFreshSession(deps, request, record.value, live.value, again);
+  const start = await requireFreshSession(deps, record.value, live.value, again);
   if (!start.ok) return start;
-  const roleTextChecked = await requireRoleText(deps, { home, config, guards, retry: commandText(again) });
+  const roleTextChecked = await requireRoleText(deps, { home, config, retry: commandText(again) });
   if (!roleTextChecked.ok) return roleTextChecked;
-  const pushed = checked ? await requirePushed(deps, request, record.value, again) : ok(undefined);
+  const pushed = await requirePushed(deps, request, record.value, again);
   if (!pushed.ok) return pushed;
-  const resumeAgeMs = checked ? await requireResumeNotes(deps, home, workerId, again) : ok(null);
+  const resumeAgeMs = await requireResumeNotes(deps, home, workerId, again);
   if (!resumeAgeMs.ok) return resumeAgeMs;
-  const pane = await requireSamePane(deps, request, live.value, again, checked);
+  const pane = await requireSamePane(deps, request, live.value, again);
   if (!pane.ok) return pane;
-  const session = await requireIdleSession(deps, request, pane.value.paneId, start.value, again, checked);
+  const session = await requireIdleSession(deps, request, pane.value.paneId, start.value, again);
   if (!session.ok) return session;
   return ok({ pane: pane.value, sessionId: session.value[lastSeen.keys.sessionId], resumeAgeMs: resumeAgeMs.value, name: name.value });
 };
@@ -340,14 +317,13 @@ const checkWorker = async (deps: Deps, request: ResetRequest, again: string, gua
 export const resetWorker = async (deps: Deps, request: ResetRequest): Promise<CliResult<ResetOutcome>> => {
   const { home, config, workerId, kind } = request;
   const again = resetLine(workerId, kind);
-  const caller = await requireCoordinatorCaller(deps, home, config, again);
-  if (!caller.ok) return caller;
-  const guards = await guardValuesFor(deps, home);
-  const checked = await checkWorker(deps, request, again, guards);
+  const session = await requireSession(deps, config.core.node.id, home, commandText(again));
+  if (!session.ok) return session;
+  const checked = await checkWorker(deps, request, again);
   if (!checked.ok) return checked;
   const { pane, sessionId, resumeAgeMs, name } = checked.value;
   const typedAt = deps.now();
-  const typed = await typeLine(deps, pane.paneId, resetKinds[kind].line, `Then ${runAgain(again)}`, guards);
+  const typed = await typeLine(deps, pane.paneId, resetKinds[kind].line, `Then ${runAgain(again)}`);
   if (!typed.ok) return typed;
   const confirmed = await confirmReset(deps, { home, paneId: pane.paneId, workerId, kind, typedAt, sessionBefore: sessionId, again });
   if (!confirmed.ok) return confirmed;
@@ -381,7 +357,7 @@ export const resetOutput = (outcome: ResetOutcome): CommandOutput => {
   return {
     lines: [
       { level: 'ok', text: `${capitalize(resetKinds[kind].done)} the session of the ${roles.worker} ${workerId} in the pane ${paneId}, and its session confirmed it.` },
-      ...(resumeAgeMs === null ? [] : [text(`The resume notes changed ${ageText(resumeAgeMs)} ago.`)]),
+      text(`The resume notes changed ${ageText(resumeAgeMs)} ago.`),
       text(next),
     ],
     json: {
@@ -391,7 +367,7 @@ export const resetOutput = (outcome: ResetOutcome): CommandOutput => {
       pane: paneId,
       name,
       confirmed: true,
-      resumeAgeSeconds: resumeAgeMs === null ? null : Math.floor(resumeAgeMs / MS_PER_SECOND),
+      resumeAgeSeconds: Math.floor(resumeAgeMs / MS_PER_SECOND),
     },
     warnings: [],
     failed: false,

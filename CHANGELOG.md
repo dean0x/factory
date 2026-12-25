@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+Factory now starts your sessions, shows them, and keeps your board, with far fewer stops. The guards, the approval modes and the owner records are gone. Each command does its work for a person and for an agent, in a terminal window and in a session.
+
+**Before you update**
+
+- An agent can merge a pull request and make a release. If you want a stop there, set branch rules on GitHub.
+- Factory does not look for keys and tokens in your files.
+- Factory does not check the Claude Code settings of a project. Read them before you add a project that is not yours.
+- A factory that this version makes does not open with 0.7.0. To go back to 0.7.0, do the steps in "Return to 0.7.0".
+
+**To update**, run `factory upgrade --dry-run` and then `factory upgrade` in the factory folder. Your board, requests, decisions, workers and setup text stay.
+
 ### Added
 
 - Local items can hold issue references, parent IDs and results. Item lists can filter by track, epic and parent.
@@ -13,23 +24,92 @@
 - `state repair` lists uncommitted board files. `state repair --undo` saves private copies and restores those files from the last commit.
 - `request update` corrects an open request without a new ID. `request rank` changes its place. Information requests can have no options.
 - Requests accept factory paths, named folder docs and HTTPS links. `request doc --remove` removes an exact link. Fields can use `target: request` or the one-line kind `text`.
-- Request rows in `request list --json` and `board --json` include `changedAt`. A relay after a change needs `--since`. Use `--relayed-by NAME` to record who passed on the answer.
-- `decide read --json` adds `relayed_by` and `passed_on`. A passed-on row is never a go or proof. No command writes `passed_on`.
+- Request rows in `request list --json` and `board --json` include `changedAt`. Give it to `request close --since TIME` to stop the close if the request changed after that time.
+
+### Removed
+
+- The command `factory guard` is gone, with every guard and its setting.
+- `init` asks no question about guards and approval points. The flag `--approval` is gone.
+- `request close --relayed`, `dismiss --closed`, `dismiss --ask-owner` and `item move --since` are gone.
+- The keys `guards`, `shared_guards`, `approval` and `owner.prefix` have no effect. They stay in your files, and `start`, `doctor` and `upgrade` name them in one line. You can delete them.
+- The text for the coordinator and the workers is much shorter. It tells an agent how the commands work. The blocks `safety` and `work-rules` are gone. `upgrade` takes them out of `coordinator/CLAUDE.md`. If you edited one, its text goes to `.factory/backups/` first.
+- The state repo `.factory` has no Git hook. `upgrade` removes the setting of the old hook, so you can commit there by hand.
+- `doctor` has no checks `secrets`, `permission-mode`, `delegations`, `guards`, `instruction-files` and `state-guard`.
+- No command reads or deletes the old files `guard-records.json`, `owner-records.json`, `owner-decisions.json` and `setup-acceptances.json`.
+
+### Changed
+
+**Start and setup**
+
+- `start`, `worker new` and the other launches write the hook settings of Claude Code with no question, and show each change. Your other settings stay. If you had another status line, its old value goes to `.factory/backups/`. The flag `--yes` has no effect on `start` and `worker new`.
+- `start` and `upgrade` remove the "do not edit" entries that Factory added to these settings.
+- You do not accept the setup text any more. `start` puts the text of `setup/` in place at each run. If you empty or delete a setup file, its block goes out too, but a block that you edited stays with a notice.
+- `start` repairs the Factory lines in `.gitignore`. If Git tracks a private file, you get a warning, and the start goes on.
+- A proxy that does not answer gives a warning, and the session starts without it. To stop there, set `on_fail: stop`. **A local file from an earlier version can hold `on_fail: stop` already.** Change it to `direct` if you want the new default.
+- Factory uses the status line command and the proxy only from your own local file.
+- If `disableAllHooks` is true in the settings of a work copy, the worker starts with no role text, and one line says so. Its state is `unknown`: no command ends its session or types into it.
+- An event from before the program in the pane started does not count. `status` shows `unknown` for that worker, and `worker stop`, `restart`, `shutdown`, `reboot` and `dismiss` do not end its session.
+- `init` adds a factory folder that you cloned or moved, and shows its findings as warnings. `init --yes` and `upgrade --yes` also work in a factory session.
+
+**Workers and child factories**
+
+- `dismiss ID --yes` works for each caller. It asks one question if work is not pushed or an item is open. `--force` answers it. Changed files always stop it: commit them, or delete them yourself. The branch always stays.
+- `worker stop`, `worker reset`, `worker summon`, `worker watch`, `self reset` and `refresh` work for each caller. A reset still waits for an idle session.
+- `worker relay` shows a worker the closed request that it must read.
+- A task file for `worker new` and `node send` can be in any folder, except your `.claude` folder.
+- `node send` works for each caller and also for a child whose inbox Git does not ignore.
+
+**Answers and requests**
+
+- `decide ID OPTION` records an answer in any session and asks no question. `--made-by NAME` stores the name that you give in the row key `given_by`. With no name, the row has no such key, and the output says `not stated`.
+- `request close ID --decision TEXT` and `request log` also take `--made-by NAME`, with any name of one line.
+- `decide read` shows each closed request, also a row of an earlier version.
+
+**Items and pull requests**
+
+- `pr merge PR` shows the state of the pull request in one or two lines, for example `2 checks failed`, and then merges the head that it showed. GitHub can still refuse the merge. `--head` is optional now. `--admin` asks GitHub to skip the branch rules.
+- `item move` and `item update` set each state and each stage. `item update` can also set, change and clear the worker. `item record` needs a merged pull request, and no approval.
+- `item doc` takes a path with a part that starts with a dot. A request does not.
+- With a hosted tracker, the board commands use the local board files, and `doctor` gives a warning.
+
+**Saves and updates**
+
+- Your own changes in `.factory` do not stop a command. If a board command also commits an earlier change of yours, it prints one warning.
+- A board command that finds its change on disk already, but in no commit, commits it.
+- If `decide` or `request close` stops between two files, the request stays in a file. The next command for it names `state repair --undo`.
+- If an `upgrade` stops before its commit, a later `upgrade` commits its files, also after more than one stop.
+- `dismiss --idle` ends nothing if a picked worker has ignored files that the table did not count.
+- `packet apply` works in a session. With no terminal window, give `--yes`. An open update packet of an earlier version is stale. Run `factory upgrade` to make it again.
+
+**Board data**
+
+- Item JSON adds `issues`, `result` and `unreadable`. List rows also add `docs`. `item record --json` keeps its form.
+- `item record` adds the result on a changed record when the item has no stored result.
+- For example, the new data can add about 0.2 to 0.3 KB for a usual closed item, about 5 KB for an item with full lists, or about 20 KB for 100 epics.
+- Requests allow 12 fields, 10 docs and 500 characters per field value, option text or option reason. An add, update or new link caps an entry at 48 KiB of board JSON.
+- `--decision` accepts 2,000 characters and 40 lines. `decide read` shows the full text.
+- A full request with plain ASCII text adds about 21 KB to the log if `decide` records the answer. The 1 MiB log can hold 49 such rows. Most rows are smaller.
+- Rename a factory file such as `guide:plan.md` before you add a new request link. Old links stay valid.
+- If a request lacks a newly required field, give it with `--field` at the next update.
+
+**For scripts**
+
+- Exit 4 is less common. Tracked private files, ignore rules and a folder with no Git repo give a warning. A wrong child id, a fault in a setup file and a reserved Git filter name are exit 1. A command that needs a yes and has no terminal window is exit 2.
+- `init`: the keys `approval` and `accepted` are gone.
+- `start`: a session that runs already gives no key `workers`.
+- `upgrade`: the keys `stateGuard`, `stateGuardAffectedPaths` and `stateGuardBackup` are gone. A row can have the action `remove` for a setup block.
+- `dismiss`: the keys `closed`, `askOwner` and `decision` are gone. Each worker has `branch`, `head`, `openItems` and `needsConsent`, and the document has `force`.
+- `decide`: `given_by` and `at` are new, and `outcome` is gone.
+- `decide read`: `state`, `title`, `question`, `options`, `given_by` and `decision` tell you the answer. The keys `proof`, `reason`, `node`, `root` and `decider` are gone.
+- `request close` and `request log`: `given_by` replaces `decider` and `relayed`.
+- `pr merge` and its event file: the keys `proof`, `request` and `decider` are gone. The output of `pr merge` also has no keys `offLines` and `callFailed`. Its key `state` is new and holds the state lines, and `error` is there only if the merge call failed. The key `recordError` gives the cause of `MERGED NOT RECORDED`. `check` has no key `offGuards`, and `worker relay` has no key `option`.
+- `packet apply`: `checks.ran` has no value `state-changes`, and `checks` has no key `off`.
 
 ### Fixed
 
 - The token totals no longer show `?` when tokenmeter also reports Devin use. The limits no longer show `?` when it reports eight providers.
-
-### Changed
-
-- Item JSON adds `issues`, `result` and `unreadable`. List rows also add `docs`. `item record --json` keeps its form.
-- `item record` adds the result on a changed record when the item has no stored result. Epic IDs, issues and results give no proof.
-- For example, the new data can add about 0.2 to 0.3 KB for a usual closed item, about 5 KB for an item with full lists, or about 20 KB for 100 epics.
-- Requests allow 12 fields, 10 docs and 500 characters per field value, option text or option reason. An add, update or new link caps an entry at 48 KiB of board JSON.
-- `--decision` accepts 2,000 characters and 40 lines. `decide read` shows the full text.
-- A full request with plain ASCII text adds about 21 KB to the log if the owner answers with `decide`. The 1 MiB log can hold 49 such rows. Most rows are smaller.
-- `request doc` stops if the owner store has no place. Rename a factory file such as `guide:plan.md` before you add a new request link. Old links stay valid.
-- If a request lacks a newly required field, give it with `--field` at the next update.
+- The message for a doc link to `factory.local.yaml` shows its full reason.
+- With Git 2.55 or newer, a save in `.factory` runs no hook that a Git config file names.
 
 ### Return to 0.7.0
 
@@ -37,14 +117,14 @@ A read or a command that makes no change keeps the old board bytes. Upgrade need
 
 1. First write down the epic labels, because they do not come back. This includes each text label that `epic add --from-label` moved to a record. Use `factory epic list` to see the records. Then, for each open or closed item that names an epic record, run `factory item update ID --clear epic`. Use `factory item list --all --json` to find the items.
 2. Run `factory epic remove ID` for each record. The last removal deletes the `epics` key. If the file has a manually added empty `epics` list, delete that key.
-3. Run `factory request close ID` without an answer for each open request with `changed_at`, a web link, a folder doc or no option. Also close each request over the older limits: six fields, five docs or 200 characters per field value, option text or option reason. If the owner already saved an answer, use the current `factory decide` with the same option to finish it instead.
+3. Run `factory request close ID` without an answer for each open request with `changed_at`, a web link, a folder doc or no option. Also close each request over the older limits: six fields, five docs or 200 characters per field value, option text or option reason. To answer a request instead, use the current `factory decide`.
 4. Remove each field of kind `item` or `text` and each field with target `request` from the `board` block of `factory.yaml`.
-5. Remove `doc_folders` from `factory.local.yaml`.
-6. Move `coordinator/CLAUDE.md` to a safe place outside the factory. This keeps any text you wrote outside the managed blocks.
-7. Switch the owner's terminal and all sessions to version 0.7.0 together. From the factory folder, run `factory upgrade --overwrite coordinator --overwrite safety --overwrite work-rules --overwrite context --overwrite setup`. This restores the state hook and creates a new coordinator file.
-8. Copy only your text from outside the managed blocks in the saved file. Paste it outside the blocks in the new `coordinator/CLAUDE.md`.
+5. Remove `doc_folders` from `factory.local.yaml`. If `owner` has no `prefix` there, add one line of text that holds `{owner}`, for example `prefix: "[From {owner}]"`.
+6. Move `coordinator/CLAUDE.md` and `.factory/roles/worker.md` to a safe place outside the factory. This keeps any text you wrote outside the managed blocks. Then commit the move of the worker file: `git -C .factory commit -m "Move the worker file" -- roles/worker.md`.
+7. Switch the owner's terminal and all sessions to version 0.7.0 together. From the factory folder, in a terminal window, run `factory upgrade --overwrite coordinator --overwrite safety --overwrite work-rules --overwrite context --overwrite setup --overwrite worker --overwrite worker-context --overwrite setup-worker`. Answer yes to each question about the settings of Claude Code. This restores the state hook and makes the two files again.
+8. Copy only your text from outside the managed blocks in each saved file. Paste it outside the blocks in the new file.
 
-Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name. It ignores `relayed_by` and `passed_on`. For an owner answer with options over the older text limits, it can omit the option text.
+Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name. It ignores `given_by`. It does not count an answer of the current version as an owner answer, so ask again for each approval that it needs.
 
 Version 0.7.0 keeps parent values in the board file but does not show them. Closed requests do not reopen. A plain close does not save the request text or docs in the log. Epic records and epic values do not come back. A text label that `epic add --from-label` moved to a record does not come back either, so write the labels down before step 1.
 

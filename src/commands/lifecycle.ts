@@ -32,7 +32,6 @@ import { listPanes, readPanes } from '../workers/panes.js';
 import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
 import { listWorkerRecords, requireRecord } from '../workers/registry.js';
 import { stopWorker, type StopOutcome } from '../workers/stop.js';
-import type { GuardValues } from '../guards/types.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { coordinatorResumeLine, renderStartFiles, requireSessionGit, startAgain } from './start.js';
 
@@ -194,12 +193,12 @@ const restartOutput = (input: {
  * `restart ID`: stops one worker and starts it again with its session id. The other workers keep their panes. In order: the checks
  * of `start` for the root and the tools (exit 4) and the session (exit 3, which names `start`, or exit 4 for a session of another
  * folder); the record of the worker (exit 2); one list of the panes; then the checks of this worker before the stop: a session id
- * that passed the owner check, a known case, a work copy with clean settings files (exit 3 or exit 4), a role text that reaches the
- * session (exit 3, exit 4 or exit 1), and the proxy of the worker (exit 1). After these checks the worker stops (`stopWorker`) and
+ * that passed the owner check, a known case, a work copy whose settings file the launch can write (exit 4 or exit 1), a role text that
+ * has no fault (exit 1), and the proxy of the worker (exit 1). After these checks the worker stops (`stopWorker`) and
  * starts again (`resumeWorker`), with the answer of the proxy check. A fault of a check stops no worker.
  */
 export const runRestart = async (
-  base: Deps,
+  deps: Deps,
   options: RestartOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
@@ -210,31 +209,30 @@ export const runRestart = async (
       `Run "${commandText(commands.restart)} ${flagText(flags.help)}".`,
     );
   }
-  const located = await locate(base, options.home, commands.restart, registry);
+  const located = await locate(deps, options.home, commands.restart, registry);
   if (!located.ok) return located;
   const home = located.value;
   const again = `${commands.restart} ${id}`;
-  const prepared = await prepareLaunch(base, home, registry, commandText(again));
+  const prepared = await prepareLaunch(deps, home, registry, commandText(again));
   if (!prepared.ok) return prepared;
-  // Every later step acts on the guard values of the launch checks.
-  const { config, notes, deps } = prepared.value;
+  const { config, notes } = prepared.value;
   const record = await requireRecord(deps, home, id, commandText(commands.restart));
   if (!record.ok) return record;
   const session = config.core.node.id;
   const listed = await listPanes(deps, session);
   if (!listed.ok) return listed;
   const panes = listed.value.filter((row) => row.worker === id);
-  const checked = await checkTargets(deps, { home, config, session, again, panes, launches: [record.value], guards: prepared.value.guards.values });
+  const checked = await checkTargets(deps, { home, config, session, again, panes, launches: [record.value] });
   if (!checked.ok) return checked;
   const resumeId = checked.value.get(id);
   if (resumeId === undefined) {
     return failure(`no session id was checked for the ${roles.worker} ${id}`, `Run "${commandText(again)}" again.`);
   }
   const proxyAnswers = newProxyAnswers();
-  const proxy = await requireProxies(deps, config, [workerProxyWish(config, id, again)], proxyAnswers, prepared.value.guards.values);
+  const proxy = await requireProxies(deps, config, [workerProxyWish(config, id, again)], proxyAnswers);
   if (!proxy.ok) return proxy;
 
-  const stopped = await stopWorker(deps, { home, session, workerId: id, panes });
+  const stopped = await stopWorker(deps, { home, session, workerId: id, panes, again });
   if (!stopped.ok) return stopped;
   const launched = await resumeWorker(deps, {
     home,
@@ -243,7 +241,6 @@ export const runRestart = async (
     workCopy: record.value.workCopy,
     retry: resumeLine(id),
     resumeId,
-    guards: prepared.value.guards.values,
     proxyAnswers,
   });
   if (!launched.ok) return err(notStarted(launched.error, id, stopped.value));
@@ -280,7 +277,6 @@ interface RebootRun {
   readonly home: string;
   readonly session: string;
   readonly config: FactoryConfig;
-  readonly guards: GuardValues;
   readonly notes: readonly string[];
   /** One set of answers for the run, so each proxy is asked once (the start path and the recovery use it). */
   readonly answers: ProxyAnswers;
@@ -291,7 +287,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
   const { home, session, config, notes, answers } = run;
   const stopped = await stopWorkers(deps, { home, session, panes });
   if (stopped.fault !== null) return err(rebootFault(stopped.fault, stopped.stopped, false));
-  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, guards: run.guards });
+  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
   if (!recovered.ok) return err(rebootFault(recovered.error, stopped.stopped, false));
   const { report, waitsOnTrust } = recovered.value;
   return ok({
@@ -319,7 +315,7 @@ const rebootOutside = async (
   const { home, session, config, notes, answers } = run;
   const ended = panes === null ? ok(NOTHING_ENDED) : await endSession(deps, { home, session, panes, command: commands.reboot });
   if (!ended.ok) return ended;
-  const started = await startAgain(deps, home, config, answers, run.guards);
+  const started = await startAgain(deps, home, config, answers);
   if (!started.ok) return err(rebootFault(started.error, ended.value.stopped, true));
   const { proxy, coordinatorResumed, workers, waitsOnTrust, warnings } = started.value;
   return ok({
@@ -350,28 +346,27 @@ const rebootOutside = async (
  * `reboot`: every recorded worker stops and starts again with its session id. In order: the checks of `start` for the root and the
  * tools (exit 4); the session of the node, which must be the session of this folder when it runs (exit 4); one list of the panes;
  * then the checks of every worker before the first stop (`checkTargets`), which need a session id that passed the owner check
- * for each recorded worker (exit 3), a role text that reaches each session (exit 3, exit 4 or exit 1), and the proxy of each launch
+ * for each recorded worker (exit 3), a role text with no fault (exit 1), and the proxy of each launch
  * after the stop (exit 1). Outside the session, the git checks of
  * `start` come next (exit 1): a git older than 2.26 stops the reboot before the first stop. With no session, nothing stops and the
  * start path recovers the workers as `start` does.
- * Outside the session, the steps of `start` that change a file come first (the safety and role blocks rendered again, and the hook
+ * Outside the session, the steps of `start` that change a file come first (the managed blocks rendered again, and the hook
  * settings), before the first stop. Then the session ends as `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane
  * of the caller is a pane of it), only the workers stop and start again, and the coordinator pane stays. A fault after the first
  * stop names the workers that stopped, and its remedy finishes the reboot (`rebootFault`). A worker that did not start again is named,
  * and the exit code is 1, or 3 when the new pane of each such worker waits on a folder trust question (`failedExit`).
  */
 export const runReboot = async (
-  base: Deps,
+  deps: Deps,
   options: LifecycleOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  const located = await locate(base, options.home, commands.reboot, registry);
+  const located = await locate(deps, options.home, commands.reboot, registry);
   if (!located.ok) return located;
   const home = located.value;
-  const prepared = await prepareRoot(base, home, registry);
+  const prepared = await prepareRoot(deps, home, registry);
   if (!prepared.ok) return prepared;
-  // Every later step acts on the guard values of the launch checks.
-  const { config, notes, deps } = prepared.value;
+  const { config, notes } = prepared.value;
   const session = config.core.node.id;
   const panes = await readPanes(deps, session, home, commandText(commands.reboot));
   if (!panes.ok) return panes;
@@ -385,7 +380,6 @@ export const runReboot = async (
     again: commands.reboot,
     panes: running ?? [],
     launches: listed === null ? [] : listed.value.workers,
-    guards: prepared.value.guards.values,
   });
   if (!checked.ok) return checked;
   const inside = running !== null && runsInside(deps, running);
@@ -395,14 +389,14 @@ export const runReboot = async (
     const gitReady = await requireSessionGit(deps, home, commands.reboot);
     if (!gitReady.ok) return gitReady;
   }
-  const run: RebootRun = { home, session, config, notes, guards: prepared.value.guards.values, answers: newProxyAnswers() };
+  const run: RebootRun = { home, session, config, notes, answers: newProxyAnswers() };
   if (running !== null) {
-    // The launches come after the stop, so their proxies are asked first: a proxy that does not answer stops nothing.
+    // The launches come after the stop, so their proxies are asked first: a proxy with `on_fail: stop` that does not answer ends the reboot before any stop.
     const wishes = [
       ...(inside ? [] : [sessionProxyWish(config, commands.reboot)]),
       ...[...checked.value.keys()].map((id) => workerProxyWish(config, id, commands.reboot)),
     ];
-    const proxies = await requireProxies(deps, config, wishes, run.answers, run.guards);
+    const proxies = await requireProxies(deps, config, wishes, run.answers);
     if (!proxies.ok) return proxies;
   }
   if (running !== null && inside) {
@@ -410,7 +404,7 @@ export const runReboot = async (
     return rebootInside(deps, run, running);
   }
   // Outside the session, the coordinator starts as `start` starts it, so the steps of `start` that change a file come first.
-  const rendered = await renderStartFiles(deps, home, config, commands.reboot, prepared.value.guards);
+  const rendered = await renderStartFiles(deps, home, config, commands.reboot);
   if (!rendered.ok) return rendered;
   return rebootOutside(deps, run, running);
 };

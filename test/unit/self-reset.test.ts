@@ -4,13 +4,12 @@ import { parseSelfReset, selfReset, selfResetOutput, type SelfResetOutcome } fro
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
 import { launchArgv } from '../../src/launch/argv.js';
-import { guardIds, guardValues, maxFileBytes, schemaIds, type HookEvent } from '../../src/names.js';
+import { maxFileBytes, schemaIds, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
-import { FOLDER_ORIGINS, guardStatesOf, seedGuardedHome } from '../helpers/guarded-node.js';
+import { seedListedNode } from '../helpers/listed-node.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -329,17 +328,14 @@ describe('the own line of the coordinator', () => {
   });
 });
 
-describe('the caller rule comes first', () => {
+describe('the pane that gets the keys', () => {
   it.each([
-    ['no TMUX_PANE', { TMUX_PANE: undefined }],
-    ['a TMUX_PANE that is no pane id', { TMUX_PANE: 'coordinator' }],
-    ['the session word of a worker', { FACTORY_SESSION: WORKER }],
-    ['no FACTORY_SESSION', { FACTORY_SESSION: undefined }],
-  ])('a caller with %s is exit 2, and no tmux call and no file read run', async (_name, env) => {
-    const world = await make({ env });
-    const before = world.deps.calls.length;
-    expect(codeOf(await refused(world))).toBe(2);
-    expect(world.deps.calls).toHaveLength(before);
+    ['outside tmux', { TMUX_PANE: undefined, FACTORY_SESSION: undefined }],
+    ['in a worker pane', { TMUX_PANE: '%3', FACTORY_SESSION: WORKER }],
+  ])('a caller %s queues the line in the coordinator pane', async (_name, env) => {
+    const world = await make({ env, tmux: { panes: [workerPane(WORKER)] } });
+    expect(valueOf(await world.run())).toEqual({ paneId: COORDINATOR_PANE });
+    expect(world.tmux.typed()).toEqual(COMPACT_KEYS);
   });
 
   it('a tmux session that does not run is exit 3, and the remedy is the start command', async () => {
@@ -363,42 +359,25 @@ describe('the caller rule comes first', () => {
     expect(codeOf(await refused(await make({ tmux: { coordinatorCommands: { [NODE]: ['sleep', '3000'] } } })))).toBe(4);
   });
 
-  it('a caller in a worker pane is exit 2', async () => {
-    const world = await make({ env: { TMUX_PANE: '%3' }, tmux: { panes: [workerPane(WORKER)] } });
-    expect(codeOf(await refused(world))).toBe(2);
-  });
-
-  it('the caller rule checks before the settings, the line and the resume file are read', async () => {
-    const world = await make({ env: { TMUX_PANE: '%1' }, settings: null, resume: null, line: null });
-    const error = await refused(world);
-    expect(codeOf(error)).toBe(2);
+  it('checks the pane before the settings, the line and the resume file are read', async () => {
+    const world = await make({ tmux: { endedCoordinators: [NODE] }, settings: null, resume: null, line: null });
+    expect((await refused(world)).message).toContain('ended');
   });
 });
 
-describe('the guard of the pane safety', () => {
-  const runOff = (world: World): Promise<CliResult<SelfResetOutcome>> =>
-    selfReset(
-      { ...world.deps, guards: guardSourceOf({ home: HOME, values: { [guardIds.paneSafety]: guardValues.off }, state: null }) },
-      { home: HOME, config: sampleConfig() },
-    );
+describe('the state of the pane', () => {
   const withoutNotification = JSON.stringify({ hooks: Object.fromEntries(Object.entries(ownSettingsEntries.hooks).filter(([name]) => name !== 'Notification')) });
 
   it.each([
     ['a dialog in the last-seen line', 'a dialog waits', { line: { event: 'Notification' } }],
     ['a numbered list of choices on the screen', 'shows a numbered list of choices', { screen: DIALOG_SCREEN }],
-  ] as const)('stops for %s and types no keys with either guard value', async (_name, reason, setup: Setup) => {
-    const on = await make(setup);
-    const off = await make(setup);
-    const onResult = await on.run();
-    const offResult = await runOff(off);
-    expectNothingTyped(on);
-    expectNothingTyped(off);
-    for (const result of [onResult, offResult]) {
-      const error = errorOf(result);
-      expect(codeOf(error)).toBe(3);
-      expect(error.message).toContain(reason);
-      expect(error.hint).toContain('Then run "factory self reset" again.');
-    }
+  ] as const)('stops for %s and types no keys', async (_name, reason, setup: Setup) => {
+    const world = await make(setup);
+    const error = errorOf(await world.run());
+    expectNothingTyped(world);
+    expect(codeOf(error)).toBe(3);
+    expect(error.message).toContain(reason);
+    expect(error.hint).toContain('Then run "factory self reset" again.');
   });
 
   it.each([
@@ -407,70 +386,51 @@ describe('the guard of the pane safety', () => {
     ['no resume notes', { resume: null }],
     ['settings without a hook event', { settings: withoutNotification }],
     ['a pane in a mode of tmux', { tmux: { panesInMode: [COORDINATOR_PANE] } }],
-  ] as const)('stops for %s only while the guard is on, and else types the line', async (_name, setup: Setup) => {
+  ] as const)('stops for %s', async (_name, setup: Setup) => {
     expect(codeOf(await refused(await make(setup)))).toBe(3);
-    const off = await make(setup);
-    valueOf(await runOff(off));
-    expect(off.tmux.typed()).toEqual(COMPACT_KEYS);
   });
 
-  it('requires the caller session to name this folder even when pane safety is off', async () => {
+  it('requires the tmux session to name this folder', async () => {
     const world = await make({ tmux: { sessions: { [NODE]: '/other' } } });
-    expect(codeOf(errorOf(await runOff(world)))).toBe(4);
+    expect(codeOf(errorOf(await world.run()))).toBe(4);
     expectNothingTyped(world);
   });
 
-  it('refuses a pane with another pid in the second read also while the guard is off', async () => {
+  it('refuses a pane with another pid in the second read', async () => {
     const world = await make({
       rewriteRead: (nth, stdout) => (nth === 2 ? stdout.replace(`|${COORDINATOR_PID}|`, `|${COORDINATOR_PID + 1}|`) : stdout),
     });
-    const error = errorOf(await runOff(world));
+    const error = errorOf(await world.run());
     expect(codeOf(error)).toBe(3);
     expect(error.message).toContain('changed');
     expectNothingTyped(world);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('self reset in %s: the guard of the pane safety through the command', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.paneSafety))('exits 3 and types no key for a pane in a mode of tmux only while the guard counts as on, and else types the line, with the guard %s', async (_state, setup, on) => {
+describe('self reset: a pane in a mode of tmux', () => {
+  it('exits 3 and types no key for a pane in a mode of tmux', async () => {
     const world = await make({ tmux: { panesInMode: [COORDINATOR_PANE] } });
-    seedGuardedHome(world.deps, HOME, { ...setup, origin });
+    seedListedNode(world.deps, HOME);
     const sink = captureSink();
     const code = await runCli(['self', 'reset', '--home', HOME], world.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 3 : 0);
-    expect(sink.errors.join('').includes(`the pane ${COORDINATOR_PANE} is in a mode of tmux`)).toBe(on);
-    expect(world.tmux.typed()).toEqual(on ? [] : COMPACT_KEYS);
+    expect(code, sink.errors.join('')).toBe(3);
+    expect(sink.errors.join('').includes(`the pane ${COORDINATOR_PANE} is in a mode of tmux`)).toBe(true);
+    expect(world.tmux.typed()).toEqual([]);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('self reset in %s: the guard of the session checks through the command', (_title, origin) => {
+describe('self reset: the target pane', () => {
   const runSelfReset = async (world: World): Promise<{ readonly code: number; readonly err: string }> => {
     const sink = captureSink();
     const code = await runCli(['self', 'reset', '--home', HOME], world.deps, sink);
     return { code, err: sink.errors.join('') };
   };
 
-  it.each(guardStatesOf(guardIds.sessionChecks))('types the line into the coordinator pane for a caller in a worker pane only while the guard counts as off: %s', async (_state, setup, on) => {
-    const world = await make({ env: { TMUX_PANE: '%3' }, tmux: { panes: [workerPane(WORKER)] } });
-    seedGuardedHome(world.deps, HOME, { ...setup, origin });
-    const result = await runSelfReset(world);
-    expect(result.code, result.err).toBe(on ? 2 : 0);
-    expect(world.tmux.typed()).toEqual(on ? [] : COMPACT_KEYS);
-  });
-
-  it('still stops with exit 4 for a coordinator pane that factory did not start, with the guard off and a matching record', async () => {
+  it('stops with exit 4 for a coordinator pane that factory did not start', async () => {
     const world = await make({ env: { TMUX_PANE: '%3' }, tmux: { panes: [workerPane(WORKER)], coordinatorCommands: { [NODE]: ['sleep', '3000'] } } });
-    seedGuardedHome(world.deps, HOME, { off: [guardIds.sessionChecks], origin });
+    seedListedNode(world.deps, HOME);
     const result = await runSelfReset(world);
     expect(result.code, result.err).toBe(4);
-    expectNothingTyped(world);
-  });
-
-  it('still stops with exit 3 when the session of the node does not run, with the guard off and a matching record', async () => {
-    const world = await make({ env: { TMUX_PANE: undefined, FACTORY_SESSION: undefined }, tmux: { sessions: {} } });
-    seedGuardedHome(world.deps, HOME, { off: [guardIds.sessionChecks], origin });
-    const result = await runSelfReset(world);
-    expect(result.code, result.err).toBe(3);
     expectNothingTyped(world);
   });
 });

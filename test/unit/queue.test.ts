@@ -9,8 +9,7 @@ import { recipes } from '../../src/recipes/index.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
 
@@ -192,7 +191,7 @@ describe('queue set: a field of the kind text', () => {
   });
 
   it.each([
-    ['x '.repeat(101), 2, 'is longer than 200 characters'], ['two\nlines', 2, 'is not one line'], [FAKE_GITHUB_TOKEN, 4, 'looks like a token'],
+    ['x '.repeat(101), 2, 'is longer than 200 characters'], ['two\nlines', 2, 'is not one line'],
   ] as const)('refuses the text %j and changes no file', async (text, exit, reason) => {
     const repo = await nodeWith(ROWS, config);
     const before = new Map(repo.deps.files);
@@ -537,16 +536,13 @@ describe('queue: an old queue key and a hosted tracker kind', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('refuses queue set with exit 4 and writes nothing, and queue show still works', async () => {
+  it('writes and shows the queue of the local board with a hosted kind', async () => {
     const base = sampleConfigWithBoard();
     const config = { ...base, core: { ...base.core, tracker: { kind: 'jira' as const, items: 'ACME', decisions: 'ACME-DEC', watch_interval: '5m' } } };
     const repo = await boardNode({ config, board: boardText(ITEMS, [], ROWS) });
-    const before = repo.textOf(fileNames.board);
-    const error = errorOf(await run(repo, { words: ['set', 'Docs'], note: 'x' }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('FAC-M3 (provider plugin)');
-    expect(repo.textOf(fileNames.board)).toBe(before);
-    expect(repo.commits).toEqual([]);
+    valueOf(await run(repo, { words: ['set', 'Docs'], note: 'x' }));
+    expect(rowsOf(repo).find((entry) => entry['name'] === 'Docs')).toMatchObject({ note: 'x' });
+    expect(repo.commits).toHaveLength(1);
     expect(linesOf(await run(repo, { words: ['show'] }))[0]).toBe('2 rows in the queue.');
   });
 });

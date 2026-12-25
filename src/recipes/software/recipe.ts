@@ -1,17 +1,12 @@
-import { blockNames, commandText, commands, guardValues, layers, values } from '../../names.js';
-import { coordinatorValuesFor, fillTemplate, linesFor, workerValuesFor } from '../../templates/fill.js';
+import { blockNames, layers } from '../../names.js';
+import { coordinatorValuesFor, fillTemplate, workerValuesFor } from '../../templates/fill.js';
 import type { BlockInput, BlockTemplate } from '../../templates/types.js';
-import { approvalLines, type RecipeRoles } from '../entry.js';
-import { softwareApprovalPoints } from './approval.js';
-import { softwareRecordCheck } from './record.js';
-import { coordinatorLines } from './roles/coordinator.js';
-import { MANAGER_PARTS } from './roles/manager.js';
-import { workerPartsFor } from './roles/worker.js';
-import { prMergeCommand } from './words.js';
+import type { RecipeRoles } from '../entry.js';
+import { COORDINATOR_LINES } from './roles/coordinator.js';
+import { MANAGER_LINES } from './roles/manager.js';
+import { WORKER_LINES } from './roles/worker.js';
 
 type RoleName = typeof blockNames.worker | typeof blockNames.coordinator | typeof blockNames.manager;
-
-const [mergeApproval] = softwareApprovalPoints;
 
 /**
  * The worker block lives in the worker file in the state folder, so its paths are written from the factory folder. It names
@@ -20,35 +15,25 @@ const [mergeApproval] = softwareApprovalPoints;
  */
 const workerFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.worker,
-  version: 8,
+  version: 9,
   target: 'workerFile',
-  body: fillTemplate(linesFor(workerPartsFor(input.guards), input.guards), workerValuesFor(input)),
+  body: fillTemplate(WORKER_LINES, workerValuesFor(input)),
 });
 
 /** The manager block lives in the coordinator folder, so its paths are written from that folder. */
 const managerFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.manager,
-  version: 5,
+  version: 6,
   target: 'claudeFile',
-  body: fillTemplate(linesFor(MANAGER_PARTS, input.guards), coordinatorValuesFor(input)),
+  body: fillTemplate(MANAGER_LINES, coordinatorValuesFor(input)),
 });
 
-/**
- * The coordinator block has a section for the approval points, so its text follows the modes.
- * Its paths are written from the coordinator folder.
- */
+/** The coordinator block lives in the coordinator folder, so its paths are written from that folder. */
 const coordinatorFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.coordinator,
   version: 14,
   target: 'claudeFile',
-  body: fillTemplate(
-    coordinatorLines(
-      approvalLines(softwareApprovalPoints, input.modes, input.guards),
-      input.guards,
-      input.guards[mergeApproval.guard] !== guardValues.off && input.modes[softwareRecordCheck.point] !== values.approvalModes[1],
-    ),
-    { ...coordinatorValuesFor(input), checkCommand: commandText(commands.check), prMergeCommand },
-  ),
+  body: fillTemplate(COORDINATOR_LINES, coordinatorValuesFor(input)),
 });
 
 /**
@@ -61,7 +46,7 @@ const roleNameForLayer = (layer: number): RoleName | null => {
   return layer === layers.manager ? blockNames.manager : null;
 };
 
-/** The role template of the layer of `input`, with the approval point text for its modes. */
+/** The role template of the layer of `input`. */
 const roleForLayer = (input: BlockInput): BlockTemplate | null => {
   const name = roleNameForLayer(input.layer);
   switch (name) {

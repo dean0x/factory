@@ -4,12 +4,12 @@ import { docFolderLinkRemedy, docFolderOf, factoryDocExists } from '../board/doc
 import { docEntryOf } from '../board/edit.js';
 import { readBoard, type BoardDoc } from '../board/files.js';
 
-import { sha256Hex, linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
+import { linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
 import {
+  blockRecordsOf,
   inspectBlocks,
   isAddedAsNewBlock,
   isBlockRecorded,
-  isSafetyStop,
   malformedStep,
   NO_PENDING_FILES,
   recordedBlockNames,
@@ -20,19 +20,17 @@ import { exitCodeOf, type CliError, type CliResult } from '../cli/errors.js';
 import { visibleLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import { probeChildren } from '../comms/children.js';
 import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
-import { agreeWithLister, trustTreeTarget } from '../comms/tree-target.js';
+import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
+import { ignoredKeysLine } from '../config/ignored.js';
 import { inspectConfig, localFileAccess, readNodeIdentity, wideModeNote } from '../config/load.js';
 import { folderKey } from '../config/primitives.js';
-import { CONFIG_SCHEMA_VERSION, fixedGuardKeyWarnings, type FactoryConfig, type LinkConfig } from '../config/schema.js';
-import { withGuards, type Deps } from '../core/deps.js';
-import { GIT_ENTRY, gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
-import { guardStorePathOf, type GuardReadState } from '../core/guard-records.js';
-import { guardReadOf, guardSourceFor } from '../core/guard-source.js';
+import { CONFIG_SCHEMA_VERSION, type FactoryConfig, type LinkConfig } from '../config/schema.js';
+import type { Deps } from '../core/deps.js';
+import { gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
 import { locateHomeFolder, type LocateOptions } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
+import { notOwnLocalFile } from '../core/own-local.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
-import { instructionFileWarnings, scanInstructionFiles } from '../core/instruction-files.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import {
@@ -45,29 +43,18 @@ import {
   tmuxVersionOf,
   toolNames,
 } from '../core/tools.js';
-import { allGuardsOn, allOn, guardOn, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { blockRenamesOf, fileSteps } from '../migrate/files.js';
-import { isRecord, type DocState } from '../migrate/inspect.js';
-import { guardsFor } from '../guards/registry.js';
+import type { DocState } from '../migrate/inspect.js';
 import {
-  blockNames,
   boardWarnPercent,
   actionTreeStates,
   checkIds,
   boardKeys,
 
   doctorMachineCheckIds,
+  commandLines,
   commandText,
   commands,
-  commandLines,
-  guardDenyWords,
-  guardDoctorWords,
-  guardIds,
-  guardRecordWords,
-  guardRecords,
-  guardStartWords,
-  guardKeys,
   dirs,
   env,
   files,
@@ -92,11 +79,9 @@ import {
   treeReasons,
   values,
 } from '../names.js';
-import { queueKeyOf, type ApprovalModes, type RecipeRegistry } from '../recipes/index.js';
+import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
-import { findTokenPaths } from '../safety/secrets.js';
 import { locateShareList } from '../state/files.js';
-import { guardWarning } from '../state/guard.js';
 import { layoutOf } from '../state/layout.js';
 import { inspectState, STATE_LABEL } from '../state/load.js';
 import { STATE_SCHEMA_VERSION, type NodeState } from '../state/schema.js';
@@ -105,14 +90,14 @@ import { blockInputOf, blockTemplatesFor, roleBlockRenames, workerFileTemplatesF
 import { inputHashOf } from '../upgrade/packet-data.js';
 import { openPacketRemedy, readPacketStatus, type CurrentInputs, type PacketReport } from '../upgrade/packet-status.js';
 import { planBlock } from '../upgrade/plan.js';
+import { keptSetupRemedy, planTextlessSetup, textlessPlace, type TextlessSetup } from '../upgrade/retired-blocks.js';
 import { resumeLine } from '../workers/launch.js';
 import { listWorkerRecords, workCopyOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
-import { readRoleText, roleFaultRefusal, type RoleRead } from '../workers/role-text.js';
-import { readHookSettings, startOverCommands, type HookSettingsRead } from '../workers/session-checks.js';
+import { readRoleText, roleFaultError, type RoleRead } from '../workers/role-text.js';
+import { readHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
-import { requireConfirmedPrefix } from './launch-checks.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
-import { hasRootFailure, rootCheckResults, scanRoot } from './root-content.js';
+import { rootCheckResults, scanRoot } from './root-content.js';
 import { registrationFault, runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
 export type CheckLevel = 'ok' | 'warn' | 'fail';
@@ -375,7 +360,7 @@ export const checkIdleCompaction = async (deps: Deps, home: string, state: DocSt
   ];
   const gaps: string[] = [];
   for (const session of sessions) {
-    const read = await readHookSettings(deps, home, session.folder);
+    const read = await readHookSettings(deps, session.folder);
     const found = read.ok && read.value.state === 'plain' ? read.value : null;
     if (found !== null && (!found.hasOwnHook || found.idleCompaction === wanted)) continue;
     const reason = found === null ? 'not read' : `idle value does not match ${idleCompactionKeyPath}`;
@@ -445,13 +430,9 @@ const packetRemedy = (name: string, openPackets: ReadonlySet<string>): string =>
   openPackets.has(name) ? openPacketRemedy(name) : UPGRADE_REMEDY;
 
 /**
- * The remedy for an edited block. The safety block is a fixed rule: the owner replaces it, and the old text stays in a
- * backup file. The text of a setup block comes from its setup file, so `upgrade` puts the file text back by itself.
+ * The remedy for an edited block. The text of a setup block comes from its setup file, so `upgrade` puts the file text back by itself.
  */
 const editedRemedy = (name: string, openPackets: ReadonlySet<string>): string => {
-  if (name === blockNames.safety) {
-    return `Run "${overwriteCommand(name)}" to replace the text. It keeps the old text in a backup file.`;
-  }
   if (setupBlockNames.includes(name)) {
     return (
       `Move your edit to ${setupFileOf(name)}, then run "${commandText(commands.upgrade)}". ` +
@@ -484,8 +465,8 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
     case 'edited':
       return [{ text: `${name} (${where})`, remedy: editedRemedy(name, openPackets) }];
     case 'missing': {
-      // `upgrade` adds a setup block, and a block that the state never recorded when its file is there. It never adds the
-      // safety block. A block that the state records was removed.
+      // `upgrade` adds a setup block, and a block that the state never recorded when its file is there. A block that the state
+      // records was removed.
       const upgradeAdds = setupBlockNames.includes(name) || isAddedAsNewBlock(status, isBlockRecorded(recorded, name));
       return [{ text: `${name} (${where})`, remedy: upgradeAdds ? UPGRADE_REMEDY : `Run "${overwriteCommand(name)}" to add it.` }];
     }
@@ -498,129 +479,110 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
   }
 };
 
+/** The setup blocks whose setup file has no text: the next `start` removes one, or a person decides about it. */
+const textlessProblems = ({ removals, kept }: TextlessSetup): readonly BlockProblem[] => [
+  ...removals.flatMap(({ name, block }) => (block === null
+    ? []
+    : [{ text: `${name} (${textlessPlace(name)})`, remedy: `Run "${commandText(commands.start)}" to remove it.` }])),
+  ...kept.map((entry) => ({ text: `${entry.name} (${textlessPlace(entry.name)}, and ${entry.reason})`, remedy: keptSetupRemedy(entry.name) })),
+];
+
 /**
- * A safety block that is edited, missing or malformed fails the check while the guard of the safety block is on. Any other block
- * problem is a warning. `recorded` holds the names that the node state records. With null, every block counts as recorded.
- * `openPackets` holds the names of the blocks whose packet `packet apply` can use now.
+ * A block problem is a warning. A block that can not be read is a failure, because `start` stops there. `recorded` holds the
+ * names that the node state records. With null, every block counts as recorded.
+ * `openPackets` holds the names of the blocks whose packet `packet apply` can use now. `textless` holds the setup blocks whose setup
+ * file has no text.
  */
 export const checkBlocks = (
   statuses: readonly BlockStatus[],
   recorded: ReadonlySet<string> | null = null,
-  guards: GuardValues = allOn,
   openPackets: ReadonlySet<string> = new Set(),
+  textless: TextlessSetup = { removals: [], kept: [] },
 ): CheckResult => {
-  const problems = statuses.flatMap((status) => describeBlockProblem(status, recorded, openPackets));
+  const problems = [
+    ...statuses.flatMap((status) => describeBlockProblem(status, recorded, openPackets)),
+    ...textlessProblems(textless),
+  ];
   if (problems.length === 0) {
     const verdict = statuses.some(({ kind }) => kind === 'edited') ? 'need no update' : 'are intact';
     return check(checkIds.blocks, 'ok', `${statuses.length} managed blocks ${verdict}`);
   }
   return check(
     checkIds.blocks,
-    statuses.some(isSafetyStop) && isGuardOn(guards, guardIds.safetyBlock) ? 'fail' : 'warn',
+    statuses.some(({ kind }) => kind === 'malformed') ? 'fail' : 'warn',
     `${problems.map((problem) => problem.text).join('; ')}. ${[...new Set(problems.map((problem) => problem.remedy))].join(' ')}`,
   );
 };
 
-/** The layer of the node sets its role. `CLAUDE.md` has the safety and context blocks on every layer. */
+/** The layer of the node sets its role. `CLAUDE.md` has the context block on every layer. */
 export const checkRoles = (state: DocState<FactoryConfig>): CheckResult => {
   if (state.kind !== 'valid') return notChecked(checkIds.roles, `${files.config} is not valid`);
   const { layer } = state.value.core.node;
   const role = state.value.entry.roles.nameForLayer(layer);
   return role === null
-    ? check(checkIds.roles, 'warn', `layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks`)
+    ? check(checkIds.roles, 'warn', `layer ${layer} has no role template: ${files.claudeMd} holds the context block`)
     : check(checkIds.roles, 'ok', `layer ${layer} has the ${role} role template`);
-};
-
-/** A config value that looks like a token fails the check. With the guard of secrets off, the check does not run. */
-export const checkSecrets = (state: DocState<FactoryConfig>, guards: GuardValues = allOn): CheckResult => {
-  if (state.kind === 'missing' || state.kind === 'unparsable' || state.kind === 'unsafe') {
-    return notChecked(checkIds.secrets, `${fileOf(state)} does not parse`);
-  }
-  if (!isGuardOn(guards, guardIds.secrets)) return check(checkIds.secrets, 'ok', guardDoctorWords.notChecked(guardIds.secrets));
-  const where = `${files.config} or ${files.localConfig}`;
-  const paths = findTokenPaths(state.raw);
-  return paths.length === 0
-    ? check(checkIds.secrets, 'ok', `no value in ${where} looks like a token`)
-    : check(
-        checkIds.secrets,
-        'fail',
-        `${paths.join(', ')} in ${where} look${paths.length === 1 ? 's' : ''} like a token. Remove it.`,
-      );
-};
-
-/**
- * An instruction file of an agent in the root or in a folder above it reaches every session of the factory. It is a
- * warning only, never a failure: the file is the choice of the person who owns that folder. While folder trust is off, the check
- * does not run.
- */
-export const checkInstructionFiles = async (deps: Deps, home: string): Promise<CheckResult> => {
-  if (!(await guardOn(deps, guardIds.folderTrust, home))) {
-    return check(checkIds.instructionFiles, 'ok', guardDoctorWords.notChecked(guardIds.folderTrust));
-  }
-  const lines = instructionFileWarnings(await scanInstructionFiles(deps, home));
-  return lines.length === 0
-    ? check(checkIds.instructionFiles, 'ok', `no agent instruction file is in the ${places.folder} or above it`)
-    : check(checkIds.instructionFiles, 'warn', lines.join(' '));
 };
 
 /** A failed check from an error of a command, with its remedy line. */
 const failedFrom = (id: string, error: CliError): CheckResult =>
   check(id, 'fail', `${error.message}.${error.hint === undefined ? '' : ` ${error.hint}`}`);
 
-/** The managed blocks on disk, the names that the node state records, and the modes that the block texts use. */
+/** The managed blocks on disk and the names that the node state records. */
 interface NodeBlocks {
   readonly statuses: readonly BlockStatus[];
   readonly recorded: ReadonlySet<string> | null;
-  readonly modes: ApprovalModes;
+  readonly textless: TextlessSetup;
 }
 
-const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig, guards: GuardValues): Promise<CliResult<NodeBlocks>> => {
+const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig): Promise<CliResult<NodeBlocks>> => {
   const setup = await readSetupTexts(deps, layoutOf(home), commands.doctor);
   if (!setup.ok) return setup;
-  const modes = await effectiveModes(deps, home, config);
-  const input = blockInputOf(config, setup.value, modes, guards);
+  const input = blockInputOf(config, setup.value);
   const pending = { ...NO_PENDING_FILES, renames: [...blockRenamesOf(fileSteps), ...roleBlockRenames(input.recipe, input.layer)] };
   // A node state that is not valid gives no record, and every block then counts as recorded.
   const nodeState = await inspectState(deps, home);
-  const recorded = nodeState.kind === 'valid' ? recordedBlockNames(nodeState.raw, pending.renames) : null;
-  return ok({ statuses: await inspectBlocks(deps, home, blockTemplatesFor(input), pending), recorded, modes });
+  const raw = nodeState.kind === 'valid' ? nodeState.raw : null;
+  return ok({
+    statuses: await inspectBlocks(deps, home, blockTemplatesFor(input), pending),
+    recorded: recordedBlockNames(raw, pending.renames),
+    textless: await planTextlessSetup(deps, layoutOf(home), setup.value, blockRecordsOf(raw) ?? {}),
+  });
 };
 
 /**
  * The blocks come from the config of the node and from the setup texts, so a config that is not valid gives no block
- * list. A link in the paths that the check reads fails the check, and nothing is read through it. While the guard of file and
- * link safety is off, a link there does not fail the check; the setup texts keep their own link check.
+ * list. A link in the paths that the check reads fails the check, and nothing is read through it.
  */
 export const checkNodeBlocks = async (
   deps: Deps,
   home: string,
   state: DocState<FactoryConfig>,
-  guards: GuardValues = allOn,
   openPackets?: ReadonlySet<string>,
 ): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.blocks, `${files.config} is not valid`);
-  const plain = await requireNoRootLinks(deps, layoutOf(home), { allowLinks: !isGuardOn(guards, guardIds.fileLinkSafety) });
+  const plain = await requireNoRootLinks(deps, layoutOf(home));
   if (!plain.ok) return failedFrom(checkIds.blocks, plain.error);
-  const blocks = await readNodeBlocks(deps, home, state.value, guards);
+  const blocks = await readNodeBlocks(deps, home, state.value);
   if (!blocks.ok) return failedFrom(checkIds.blocks, blocks.error);
-  return checkBlocks(blocks.value.statuses, blocks.value.recorded, guards, openPackets);
+  return checkBlocks(blocks.value.statuses, blocks.value.recorded, openPackets, blocks.value.textless);
 };
 
 /**
  * The inputs that `upgrade` would use for a packet now. Null when one of them has no proof: `upgrade` stops at the same faults, so
- * no packet can count as open. It stops at a link and at a prefix that differs from its record too.
+ * no packet can count as open. It stops at a link too.
  */
 const currentInputsOf = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>, guards: GuardReadState | null,
+  deps: Deps, home: string, state: DocState<FactoryConfig>,
 ): Promise<CurrentInputs | null> => {
-  if (state.kind !== 'valid' || guards === null || !requireConfirmedPrefix(state.value, guards).ok) return null;
+  if (state.kind !== 'valid') return null;
   if (!(await requireNoRootLinks(deps, layoutOf(home))).ok) return null;
-  const read = await readNodeBlocks(deps, home, state.value, guards.values);
+  const read = await readNodeBlocks(deps, home, state.value);
   if (!read.ok) return null;
-  const { statuses, recorded, modes } = read.value;
-  const hash = inputHashOf(state.value, modes, guards);
+  const { statuses, recorded } = read.value;
+  const hash = inputHashOf(state.value);
   if (!hash.ok) return null;
-  const blocks = statuses.map((status) => planBlock(status, false, isBlockRecorded(recorded, status.template.name), guards.values));
+  const blocks = statuses.map((status) => planBlock(status, false, isBlockRecorded(recorded, status.template.name)));
   return { blocks, hash: hash.value };
 };
 
@@ -629,12 +591,12 @@ const currentInputsOf = async (
  * a person must act on it. The check reads nothing through a link of the state folder, and it writes nothing.
  */
 export const checkPackets = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>, guards: GuardReadState | null,
+  deps: Deps, home: string, state: DocState<FactoryConfig>,
 ): Promise<CheckResult> => {
   const layout = layoutOf(home);
   const plain = await requireNoLinks(deps, home, [layout.stateDir]);
   if (!plain.ok) return notChecked(checkIds.packets, plain.error.message);
-  const { packets, lines } = await readPacketStatus(deps, layout, () => currentInputsOf(deps, home, state, guards));
+  const { packets, lines } = await readPacketStatus(deps, layout, () => currentInputsOf(deps, home, state));
   if (lines.length === 0) return check(checkIds.packets, 'ok', 'no block has a packet');
   return { ...check(checkIds.packets, 'warn', lines.join(' ')), ...(packets.length === 0 ? {} : { packets }) };
 };
@@ -687,11 +649,11 @@ const strayLinesOf = async (deps: Deps, home: string, pair: RenderedPair): Promi
 /**
  * Only the setup folder travels. A line that a person wrote in `coordinator/CLAUDE.md` or in the worker file, outside the
  * managed blocks, stays on this machine, unless the setup file holds it too. This is a warning. It names the count and
- * the file, never the text. While the guard of file and link safety is off, a link in the paths of the folder does not fail it.
+ * the file, never the text. A setup file that can not be used is a failure.
  */
 export const checkSetupText = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const plain = await requireNoRootLinks(deps, layoutOf(home), { allowLinks: !(await guardOn(deps, guardIds.fileLinkSafety, home)) });
-  if (!plain.ok) return failedFrom(checkIds.setupText, plain.error);
+  const texts = await readSetupTexts(deps, layoutOf(home), commands.doctor);
+  if (!texts.ok) return failedFrom(checkIds.setupText, texts.error);
   const problems: string[] = [];
   const targets: string[] = [];
   for (const pair of renderedPairs(home)) {
@@ -711,20 +673,16 @@ export const checkSetupText = async (deps: Deps, home: string): Promise<CheckRes
 };
 
 /**
- * The finding for a work copy that a launch refuses, with its one remedy. It names each hook event that lacks the own hook, from
- * the same list that the launch check reads (`requireOwnHooks`), so the check and the launch agree. Null when its hook settings
- * hold the hook of every event.
+ * The finding for a work copy whose hook settings turn every hook off or lack an own hook, with its one remedy. It names each missing event, from the same
+ * list that a reset reads (`requireOwnHooks`). Null when its hook settings hold the hook of every event.
  */
 const hookGapOf = (record: WorkerRecord, settings: HookSettingsRead): string | null => {
   const words = roleText.doctor;
   const resume = commandText(resumeLine(record.id));
   if (settings.state === 'link') return `${words.linkGap(record.id, settings.part)} ${words.remedies.link(record.id, resume, settings.part)}`;
-  const missing = settings.state === 'not-parsed' ? hookNames.events : settings.missing;
-  if (missing.length === 0) return null;
-  // No own hook at all: `upgrade` leaves such a work copy as it is, because its owner said no to the hook.
-  const none = missing.length === hookNames.events.length;
-  const { dismiss, create } = startOverCommands(record.id, record.project);
-  return `${words.gap(record.id, missing)} ${none ? words.remedies.recreate(dismiss, create) : words.remedies.upgrade(resume)}`;
+  if (settings.state === 'not-parsed') return `${words.gap(record.id, hookNames.events)} ${words.remedies.broken(record.id, resume)}`;
+  if (settings.hooksOff) return `${roleText.hooksOff(record.id, settings.file)} ${words.remedies.hooksOn}`;
+  return settings.missing.length === 0 ? null : `${words.gap(record.id, settings.missing)} ${words.remedies.resume(resume)}`;
 };
 
 /** The finding for a work copy whose hook settings the check cannot read, with its one remedy. */
@@ -738,42 +696,41 @@ interface RolePart {
   readonly remedy: readonly string[];
 }
 
-const refusedPart = (error: CliError): RolePart => ({ level: 'fail', role: error.message, remedy: error.hint === undefined ? [] : [error.hint] });
-
-const rolePartOf = (read: CliResult<RoleRead>): RolePart => {
-  if (!read.ok) return refusedPart(read.error);
-  if (read.value.kind === 'ok') return { level: 'ok', role: roleText.doctor.size(read.value.chars), remedy: [] };
-  return refusedPart(roleFaultRefusal(read.value.fault, { retry: commandText(commands.doctor) }).error);
+const rolePartOf = (read: RoleRead): RolePart => {
+  if (read.kind === 'ok') return { level: 'ok', role: roleText.doctor.size(read.chars), remedy: [] };
+  const { message, hint } = roleFaultError(read.fault, commandText(commands.doctor)).error;
+  return { level: 'fail', role: message, remedy: hint === undefined ? [] : [hint] };
 };
+
 
 /**
  * The path from the setup text of the workers to their sessions, in one line: the work copies whose hook settings hold the own hook
- * of every event that a launch needs, the size of the role text against its cap, and in words where the acceptance of the setup text
- * is kept. A zero count of workers is ok, and so is a layer with no worker file. A fault of the role text fails the check. A work copy
- * that lacks the own hook of any event warns, and names the events, with the same rule as the launch. A work copy whose hook settings
+ * of every event, and the size of the role text against its cap.
+ * A zero count of workers is ok, and so is a layer with no worker file. A fault of the role text fails the check. A work copy
+ * that lacks the own hook of any event warns, and names the events. So does a work copy that turns every hook off. A work copy whose hook settings
  * the check cannot read warns too: that fault never hides a fault of the role text. Each finding gives one remedy. The list of the
  * workers holds at most `workerRecord.maxEntries` records, so the loop is bounded. The check reads and writes nothing else, and it
  * reads no hook settings file that is a link.
  */
 export const checkRoleDelivery = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>, guards?: GuardValues,
+  deps: Deps, home: string, state: DocState<FactoryConfig>,
 ): Promise<CheckResult> => {
   const id = checkIds.roleDelivery;
   if (state.kind !== 'valid') return notChecked(id, `${files.config} is not valid`);
   const config = state.value;
-  if (workerFileTemplatesFor(config, null, guards ?? allOn).length === 0) return check(id, 'ok', roleText.doctor.noWorkerFile);
+  if (workerFileTemplatesFor(config, null).length === 0) return check(id, 'ok', roleText.doctor.noWorkerFile);
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return failedFrom(id, listed.error);
   const gaps: string[] = [];
   for (const record of listed.value.workers) {
-    const settings = await readHookSettings(deps, home, workCopyOf(home, record.project, record.id));
+    const settings = await readHookSettings(deps, workCopyOf(home, record.project, record.id));
     const gap = settings.ok ? hookGapOf(record, settings.value) : unreadGapOf(record, settings.error.message);
     if (gap !== null) gaps.push(gap);
   }
   const copies = listed.value.workers.length;
-  const part = rolePartOf(await readRoleText(deps, { home, config, ...(guards === undefined ? {} : { guards }) }));
+  const part = rolePartOf(await readRoleText(deps, { home, config }));
   const level = part.level === 'ok' && gaps.length > 0 ? 'warn' : part.level;
-  const text = [`${roleText.doctor.hooks(copies - gaps.length, copies)}; ${part.role}.`, ...part.remedy, ...gaps, roleText.doctor.acceptance];
+  const text = [`${roleText.doctor.hooks(copies - gaps.length, copies)}; ${part.role}.`, ...part.remedy, ...gaps];
   return check(id, level, text.join(' '));
 };
 
@@ -791,14 +748,13 @@ const REMOTE_PROXY_FIX = `Use only a proxy that you control, or set ${keys.sessi
 /**
  * One health request for each proxy in use. The home passed the registration check of the lookup, so its config
  * counts as chosen by the user, whatever way the lookup found it. A proxy in use whose host is not loopback is a
- * warning at least: a proxy that answers is never ok then, and a proxy that is down keeps its level. While the proxy
- * guard is off, a launch sends no health request and uses the named proxy for each `on_fail` value, so a proxy that is
- * down is a warning that says so.
+ * warning at least: a proxy that answers is never ok then, and a proxy that is down keeps its level. The proxies of a local file
+ * that is not the own file of the user get no request, because no session uses them.
  */
 export const checkProxies = async (
   deps: Deps,
+  home: string,
   state: DocState<FactoryConfig>,
-  guards: GuardValues = allOn,
   healthOf: typeof checkProxyHealth = checkProxyHealth,
 ): Promise<readonly CheckResult[]> => {
   if (state.kind !== 'valid') return [notChecked(checkIds.proxy, `${files.config} is not valid`)];
@@ -807,6 +763,8 @@ export const checkProxies = async (
   inUse.delete(values.noProxy);
   const used = core.proxies.filter((proxy) => inUse.has(proxy.id));
   if (used.length === 0) return [check(checkIds.proxy, 'ok', 'no proxy is in use')];
+  const reason = await notOwnLocalFile(deps, home);
+  if (reason !== null) return [check(checkIds.proxy, 'warn', `sessions start without a proxy. ${reason}`)];
 
   return Promise.all(
     used.map(async (proxy): Promise<CheckResult> => {
@@ -818,15 +776,13 @@ export const checkProxies = async (
           ? check(id, 'warn', `${health.label} answers. ${REMOTE_PROXY_HOST} ${REMOTE_PROXY_FIX}`)
           : check(id, 'ok', `${health.label} answers`);
       }
-      // The fix of a proxy that is down already names proxy none, so the host note adds no second fix.
-      const fix = `Start the proxy, or set ${keys.session.proxy} to ${values.noProxy} for the session.`;
       const hostNote = remote ? ` ${REMOTE_PROXY_HOST}` : '';
-      if (!isGuardOn(guards, guardIds.proxy)) return check(id, 'warn', `${health.label} does not answer. ${guardDoctorWords.proxyOff} ${fix}${hostNote}`);
-      if (proxy.on_fail === values.onFail[1]) {
-        const note = remote ? ` ${REMOTE_PROXY_HOST} ${REMOTE_PROXY_FIX}` : '';
-        return check(id, 'warn', `${health.label} does not answer. ${keys.proxy.onFail} is ${proxy.on_fail}: sessions start without it.${note}`);
+      if (proxy.on_fail === values.onFail[0]) {
+        // The fix of a proxy that is down already names proxy none, so the host note adds no second fix.
+        const fix = `Start the proxy, or set ${keys.session.proxy} to ${values.noProxy} for the session.`;
+        return check(id, 'fail', `${health.label} does not answer. ${fix}${hostNote}`);
       }
-      return check(id, 'fail', `${health.label} does not answer. ${fix}${hostNote}`);
+      return check(id, 'warn', `${health.label} does not answer, so sessions start without it.${remote ? `${hostNote} ${REMOTE_PROXY_FIX}` : ''}`);
     }),
   );
 };
@@ -907,23 +863,6 @@ export const checkStateRepo = async (deps: Deps, home: string): Promise<CheckRes
 };
 
 /**
- * The delete guard of the state repo. An off guard is a warning with the remedy, never a failure: a factory with the guard off keeps
- * working, and only the commands that change the board refuse. The state-repo check names a folder that is no repo, and a missing git.
- * With the delete guard of the node off, the line says that the check did not run, at the ok level.
- */
-export const checkStateGuard = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const stateDir = layoutOf(home).stateDir;
-  const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
-  if (!repo.ok || repo.value === null) return notChecked(checkIds.stateGuard, `${dirs.state} is not a git repository`);
-  if (!(await onPath(deps, 'git'))) return notChecked(checkIds.stateGuard, 'git is missing');
-  if (!(await guardOn(deps, guardIds.deleteGuard, home))) return check(checkIds.stateGuard, 'ok', guardDoctorWords.notChecked(guardIds.deleteGuard));
-  const warning = await guardWarning(deps, stateDir);
-  return warning === null
-    ? check(checkIds.stateGuard, 'ok', `the delete guard of ${dirs.state} is on`)
-    : check(checkIds.stateGuard, 'warn', warning);
-};
-
-/**
  * The size of the board, the waiting file and the decision log against the read cap. A file that reaches `boardWarnPercent` of
  * `maxFileBytes` is a warning that names it: a command refuses to read a file above the cap, and a write that would make one is
  * refused. A file that is not there is no fault. The check is a warning at most, and it writes nothing.
@@ -969,7 +908,7 @@ const storedDocFaults = async (
     if (name === undefined || faults.has(name)) continue;
     const root = roots.get(name);
     if (root === null) continue;
-    const entry = docEntryOf(text);
+    const entry = docEntryOf(text, commandLines.itemDoc);
     if (!entry.ok || entry.value.kind !== 'folder') {
       if (root !== undefined) faults.set(name, check(id, 'fail', `folder ${name} has a refused doc path`));
       continue;
@@ -1098,64 +1037,10 @@ export const checkProjectUrls = (state: DocState<FactoryConfig>): readonly Check
   return [check(checkIds.projectUrls, 'ok', text)];
 };
 
-/** One guard diagnosis uses the same state as the block and role checks. The worst fault sets its level. */
-const checkGuards = async (
-  deps: Deps, home: string, config: DocState<FactoryConfig>, state: GuardReadState | null,
-): Promise<CheckResult> => {
-  const id = checkIds.guards;
-  if (config.kind !== 'valid' || state === null) return notChecked(id, `${files.config} is not valid`);
-  const definitions = guardsFor(config.value.entry);
-  const off = definitions.filter((guard) => state.values[guard.id] === 'off');
-  const parts = [guardStartWords.off(off.length), guardStartWords.harm(off.filter((guard) => guard.harm).length),
-    ...state.loosened.filter((part) => !definitions.some((guard) => guard.id === part))];
-  const warnings: string[] = [];
-  const failures: string[] = [];
-  if (isRecord(config.raw) && !Object.hasOwn(config.raw, guardKeys.local)) parts.push(guardDoctorWords.noKey);
-  const settable = definitions.filter((guard) => !guard.fixed);
-  const unmatched = new Set(state.unmatched);
-  if (unmatched.size > 0 && settable.every(({ id }) => unmatched.has(id) && config.value.core.guards[id] === 'off')) {
-    const note = guardStartWords.unmatchedOff(unmatched.size);
-    warnings.push(state.fault === null && state.proof === null ? `${note} ${guardStartWords.confirmOff}` : note);
-  } else {
-    for (const guard of unmatched) warnings.push(`${guardStartWords.unmatched(guard)}: run "${commandText(commandLines.guardSet)} ${guard} on"`);
-  }
-  warnings.push(...fixedGuardKeyWarnings(config.value));
-  const path = guardStorePathOf(deps, home).path ?? files.guardRecords;
-  if (state.recordCount !== null) {
-    parts.push(guardDoctorWords.recordCount(state.recordCount));
-    if (state.recordCount >= guardRecords.warnRecords) {
-      const full = state.recordCount >= guardRecords.maxRecords;
-      const notice = full ? guardDoctorWords.atCap : guardDoctorWords.nearCap;
-      (full ? failures : warnings).push(`${notice} ${path}: ${guardRecordWords.unreadableRemedy}`);
-    }
-  }
-  if (state.proof !== null) warnings.push(state.proof);
-  if (state.fault !== null) {
-    failures.push(`${path}: ${state.fault}${state.remedy === null ? '' : `; ${state.remedy}`}`);
-  } else if (state.prefix === null) {
-    warnings.push(`${guardStartWords.noPrefixRecord}; run "${commandText(commandLines.guardConfirm)}"`);
-  } else if (state.prefix.hash !== sha256Hex(config.value.core.owner.prefix)) {
-    failures.push(`${guardStartWords.prefixMismatch}; run "${commandText(commandLines.guardConfirm)}"`);
-  }
-  const listed = await listWorkerRecords(deps, home);
-  const folders = [layoutOf(home).coordinatorDir, ...(listed.ok ? listed.value.workers.map((record) => workCopyOf(home, record.project, record.id)) : [])];
-  const skipped = new Set<string>();
-  let missing = false;
-  for (const folder of folders) {
-    const settings = await readHookSettings(deps, home, folder);
-    if (!settings.ok || settings.value.state !== 'plain') missing = true;
-    else {
-      missing ||= settings.value.missingDeny.length > 0;
-      for (const path of settings.value.skipped) skipped.add(path);
-    }
-  }
-  if (missing) warnings.push(`${guardDenyWords.missing} ${guardDenyWords.remedy}`);
-  for (const path of skipped) warnings.push(`no exact Edit rule for ${path}`);
-  let level: CheckLevel = 'ok';
-  if (warnings.length > 0) level = 'warn';
-  if (failures.length > 0) level = 'fail';
-  return { id, level, text: [...parts, ...warnings, ...failures].join('; '),
-    since: Object.fromEntries(off.map((guard) => [guard.id, state.since[guard.id] ?? null])) };
+/** The line about the config keys that have no effect, when a file holds one. It is no failure. */
+const checkIgnoredKeys = (state: DocState<FactoryConfig>): readonly CheckResult[] => {
+  const line = state.kind === 'valid' ? ignoredKeysLine(state.value.ignored) : null;
+  return line === null ? [] : [check(checkIds.ignoredKeys, 'warn', line)];
 };
 
 interface CheckRun {
@@ -1166,13 +1051,6 @@ interface CheckRun {
   /** True when the local file is a link, of another account, or open to write: a security stop. */
   readonly localUnsafe: boolean;
 }
-
-/**
- * A failed root check sends no proxy health request: the proxy line says why. The root checks run first, because a
- * request to a proxy is a step toward a launch that the failure forbids.
- */
-const skippedProxyCheck = (): CheckResult =>
-  notChecked(checkIds.proxy, `a check of the ${places.folder} failed, so no health check went to a proxy`);
 
 type ProxyTarget = Parameters<typeof checkProxyHealth>[1];
 const healthKey = (proxy: ProxyTarget): string => {
@@ -1241,17 +1119,13 @@ const machineChecks = (deps: Deps) => {
 type MachineChecks = ReturnType<typeof machineChecks>;
 
 const runChecks = async (
-  base: Deps, home: string, registry: RecipeRegistry, config: DocState<FactoryConfig>,
+  deps: Deps, home: string, registry: RecipeRegistry, config: DocState<FactoryConfig>,
   tree?: { readonly machine: MachineChecks; readonly ping: Transport['ping'] },
 ): Promise<CheckRun> => {
   const machine = tree?.machine;
-  const read = config.kind === 'valid' ? await guardReadOf(base, home, config.value, 'always') : null;
-  const guards = read?.state ?? null;
-  // Every check acts on the guard values that the report shows: one read gives both. A config that does not load keeps every guard on.
-  const deps = read?.deps ?? withGuards(base, allGuardsOn);
   const state = await inspectState(deps, home);
   const rootScan = await scanRoot(deps, home, config.kind === 'valid' ? config.value : null);
-  const packets = await checkPackets(deps, home, config, guards);
+  const packets = await checkPackets(deps, home, config);
   const [
     root,
     tempFolder,
@@ -1262,12 +1136,10 @@ const runChecks = async (
     roleDelivery,
     idleCompaction,
     children,
-    instructionFileCheck,
     proxies,
     tools,
     agentVersion,
     stateRepo,
-    stateGuard,
     boardSize,
     docFolders,
 
@@ -1279,17 +1151,15 @@ const runChecks = async (
     checkTempFolders(deps, home),
     machine?.index() ?? checkIndex(deps),
     checkNodeId(deps, home, config, tree !== undefined),
-    checkNodeBlocks(deps, home, config, guards?.values, openPacketsOf(packets)),
+    checkNodeBlocks(deps, home, config, openPacketsOf(packets)),
     checkSetupText(deps, home),
-    checkRoleDelivery(deps, home, config, guards?.values),
+    checkRoleDelivery(deps, home, config),
     checkIdleCompaction(deps, home, config),
     checkChildLinks(deps, home, config, tree?.ping ?? fileTransport(deps, registry).ping),
-    checkInstructionFiles(deps, home),
-    hasRootFailure(rootScan) ? Promise.resolve([skippedProxyCheck()]) : checkProxies(deps, config, guards?.values, machine?.health),
+    checkProxies(deps, home, config, machine?.health),
     machine?.tools() ?? checkTools(deps),
     machine?.agent(config) ?? checkAgentVersion(deps, config),
     checkStateRepo(deps, home),
-    checkStateGuard(deps, home),
     checkBoardSize(deps, home),
     checkDocFolders(deps, home, config),
 
@@ -1299,7 +1169,7 @@ const runChecks = async (
   ]);
   const results = [
     checkConfig(config),
-    await checkGuards(deps, home, config, guards),
+    ...checkIgnoredKeys(config),
     checkConfigVersion(config),
     localFile,
     checkState(state),
@@ -1315,15 +1185,12 @@ const runChecks = async (
     checkTracker(config),
     idleCompaction,
     children,
-    checkSecrets(config, guards?.values),
     ...rootCheckResults(rootScan),
-    instructionFileCheck,
     machine?.proxyEnv ?? checkProxyEnv(deps),
     ...proxies,
     tools,
     agentVersion,
     stateRepo,
-    stateGuard,
     boardSize,
     ...(docFolders === null ? [] : [docFolders.result]),
     lessons,
@@ -1353,13 +1220,12 @@ const findDoctorHome = (deps: Deps, home: string | undefined, registry: RecipeRe
 const isProxyCheck = ({ id }: CheckResult): boolean => id === checkIds.proxy || id.startsWith(`${checkIds.proxy}:`);
 const CHILD_LOCATION = { tree: true, checkedRealHome: true } as const;
 
-/** Run the checks of a registered node with its own guard read and the machine probes of this run. */
+/** Run the checks of a registered node with the machine probes of this run. */
 const doctorNode = async (
-  base: Deps, target: TreeTarget, registry: RecipeRegistry, machine: MachineChecks,
+  deps: Deps, target: TreeTarget, registry: RecipeRegistry, machine: MachineChecks,
   config: Extract<DocState<FactoryConfig>, { kind: 'valid' }>, ping: Transport['ping'],
 ): Promise<TreeNodeResult<ReturnType<typeof doctorJson>>> => {
   const { home } = target;
-  const deps = withGuards(base, guardSourceFor(base, home, registry, commands.doctor, CHILD_LOCATION));
   const { results } = await runChecks(deps, home, registry, config, { machine, ping });
   const proxyChecks = results.filter(isProxyCheck);
   machine.recordProxies(config.value, proxyChecks);
@@ -1386,10 +1252,10 @@ const doctorNode = async (
 /** The child probe and the walk share one path resolution for each link. */
 const treeProbes = (deps: Deps, rootHome: string, registry: RecipeRegistry) => {
   const targets = new WeakMap<LinkConfig, Promise<Result<string, TreeFault>>>();
-  const trust = (link: LinkConfig): Promise<Result<string, TreeFault>> => {
+  const locate = (link: LinkConfig): Promise<Result<string, TreeFault>> => {
     const prior = targets.get(link);
     if (prior !== undefined) return prior;
-    const pending = trustTreeTarget(deps, link, rootHome)
+    const pending = locateTreeTarget(deps, link, rootHome)
       .catch(() => err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure }));
     targets.set(link, pending);
     return pending;
@@ -1399,17 +1265,17 @@ const treeProbes = (deps: Deps, rootHome: string, registry: RecipeRegistry) => {
     return async (address) => {
       const link = links.get(address);
       if (link === undefined) return { kind: 'unknown', reason: treeReasons.addressInvalid };
-      const trusted = await trust(link);
-      if (!trusted.ok) return { kind: 'unknown', reason: trusted.error.reason };
+      const located = await locate(link);
+      if (!located.ok) return { kind: 'unknown', reason: located.error.reason };
       try {
-        const answer = await pingFileHome(deps, trusted.value, registry);
+        const answer = await pingFileHome(deps, located.value, registry);
         return answer.kind === 'known' ? answer : { kind: 'unknown', reason: treeReasons.configInvalid };
       } catch {
         return { kind: 'unknown', reason: treeReasons.unexpectedFailure };
       }
     };
   };
-  return { trust, pingFor };
+  return { locate, pingFor };
 };
 
 const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
@@ -1417,11 +1283,11 @@ const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegis
   const rootConfig = await inspectConfig(deps, rootHome, registry).catch(() => null);
   const rootCore = rootConfig?.kind === 'valid' ? rootConfig.value.core : null;
   const machine = machineChecks(deps);
-  const { trust, pingFor } = treeProbes(deps, rootHome, registry);
+  const { locate, pingFor } = treeProbes(deps, rootHome, registry);
   return ok(await runActionTree(deps, {
     schema: schemaIds.doctorTree,
     root: { home: rootHome, node: rootCore?.node ?? null },
-    trust,
+    locate,
     machine: machine.report,
     run: async (target) => {
       const { home: targetHome, lister } = target;
@@ -1433,8 +1299,8 @@ const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegis
       }
       if (config === null) return err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure });
       if (config.kind !== 'valid') return err(treeConfigFault(config));
-      if (lister !== null && rootCore !== null) {
-        const agreement = await agreeWithLister(deps, config.value.core, lister, rootCore);
+      if (lister !== null) {
+        const agreement = agreeWithLister(config.value.core, lister);
         if (!agreement.ok) return agreement;
       }
       return ok(await doctorNode(deps, target, registry, machine, config, pingFor(config.value.core.children)));

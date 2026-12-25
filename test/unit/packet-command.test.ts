@@ -4,24 +4,19 @@ import { parseBlocks, renderBlock, replaceBlock, sha256Hex } from '../../src/blo
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { prepareApplyRecord } from '../../src/core/apply-record.js';
-import { ownDenyRulesOf } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoCommit } from '../../src/core/git.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
-import { effectiveModes } from '../../src/core/owner-record.js';
-import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, commands, env, guardIds, guardRecords, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
+import { blockNames, commands, env, ignoredKeys, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { saveState } from '../../src/state/save.js';
-import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { applyPacketSchema, maxPacketBytes, mergePacketOf, mergePacketSchema, type PacketBinding } from '../../src/upgrade/packet-data.js';
 import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
 import { createFakeDeps, exited, registerRoot, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { seedConfig } from '../helpers/sample-config.js';
@@ -44,7 +39,6 @@ const otherRecord = {
   block: name, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
 };
 const gitFixture = (files: Readonly<Record<string, string>> = {}) => gitHandler({
-  hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
   repos: { [home]: {} }, saves: { [layout.stateDir]: { files } },
 });
 
@@ -73,61 +67,37 @@ const apply = async (deps: Deps, words: readonly string[] = command) => {
 };
 
 interface PacketFixture {
-  readonly record?: boolean;
-  readonly off?: readonly string[];
   readonly rename?: boolean;
   readonly controlInOwner?: boolean;
   readonly ownerExtra?: string;
   readonly beforeBlock?: string;
-  readonly guardConflict?: boolean;
   readonly noStateChange?: boolean;
   readonly links?: Readonly<Record<string, string>>;
 }
 
-const beforeGuardChange = async (deps: FakeDeps) => {
-  const config = valueOf(await loadConfig(deps, home));
-  const modes = await effectiveModes(deps, home, config);
-  const render = (values: typeof allOn) => blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, modes, values))
-    .find((template) => template.name === name)?.body ?? '';
-  const off = new Set(render({ ...allOn, [guardIds.taskFiles]: 'off' }).split('\n'));
-  const lines = render(allOn).split('\n');
-  const line = lines.find((text) => text.trim() !== '' && !off.has(text));
-  expect(line).toBeDefined();
-  return { line, base: [...lines, oldBase].join('\n'), owner: [...lines.filter((text) => text !== line), oldBase].join('\n') };
-};
-
-const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', guardConflict, noStateChange, links }: PacketFixture = {}) => {
+const packetNode = async ({ rename, controlInOwner, ownerExtra = '', beforeBlock = '', noStateChange, links }: PacketFixture = {}) => {
   const git = gitFixture();
   const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler, links: links ?? {},
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
   valueOf(await runInit(deps, { home, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner',
-    ownerGithub: undefined, projects: [], recipe: undefined, approval: [] }));
+    ownerGithub: undefined, projects: [], recipe: undefined }));
   const original = valueOf(await loadConfig(deps, home));
-  if (record === true || off.length > 0) deps.seed(GUARD_STORE, guardStoreText('demo', home, off, deps.now()));
-  else if (record === false) deps.files.delete(GUARD_STORE);
-  if (off.length > 0 || rename) {
-    const config = withGuardsOff(original, off);
-    seedConfig(deps, home, rename ? { ...config, core: { ...config.core, node: { ...config.core.node, layer: 2 } } } : config);
-  }
+  if (rename) seedConfig(deps, home, { ...original, core: { ...original.core, node: { ...original.core.node, layer: 2 } } });
   const text = read(deps, layout.claudeMd);
   const before = findBlock(text);
-  const packageBefore = guardConflict ? await beforeGuardChange(deps) : null;
   const edit = controlInOwner ? `${ownerLine}\u001b` : ownerLine;
-  const initial = packageBefore?.base ?? oldBase;
-  const owner = packageBefore?.owner ?? `${before.body}\n${edit}${ownerExtra}`;
-  if (packageBefore !== null) deps.seed(join(layout.mergeBasesDir, sha256Hex(initial)), initial);
-  deps.seed(layout.claudeMd, replaceBlock(text, before, beforeBlock + valueOf(renderBlock({ ...before, body: owner }, sha256Hex(initial)))));
+  const owner = `${before.body}\n${edit}${ownerExtra}`;
+  deps.seed(layout.claudeMd, replaceBlock(text, before, beforeBlock + valueOf(renderBlock({ ...before, body: owner }, sha256Hex(oldBase)))));
   const target = rename ? blockNames.manager : name;
   const packetPath = join(layout.mergePacketsDir, `${target}.json`);
-  const upgraded = valueOf(await upgrade(deps));
-  if (guardConflict) expect(upgraded.warnings).toContainEqual(expect.stringContaining(`on guard ${guardIds.taskFiles}`));
+  valueOf(await upgrade(deps));
   const packet = mergePacketSchema.parse(JSON.parse(read(deps, packetPath)));
   const draftPath = mergedPathOf(layout, packet);
   const draft = `${packet.incoming}\n${ownerLine}`;
   deps.seed(draftPath, draft);
   if (!noStateChange && !rename) {
     const state = JSON.parse(read(deps, layout.nodeJson));
-    const ready = valueOf(await requireStateRepoCommit(deps, layout.stateDir, ['node.json'], 'the fixture', commands.upgrade));
+    const ready = valueOf(await requireStateRepoCommit(deps, layout.stateDir, ['node.json'], commands.upgrade));
     const previous = read(deps, layout.nodeJson);
     const saved = await saveState(deps, { stateDir: layout.stateDir, ready, command: commands.upgrade, message: 'test marker',
       files: [{ path: 'node.json', expected: previous, text: JSON.stringify({ ...state, blocks: { ...state.blocks, [target]: packet.binding.to + 1 } }) }],
@@ -137,7 +107,7 @@ const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra
   deps.calls.length = 0;
   deps.atomicWrites.length = 0;
   deps.prompts.length = 0;
-  return { deps, git, packet, packetPath, draftPath, draft, target, guardLine: packageBefore?.line };
+  return { deps, git, packet, packetPath, draftPath, draft, target };
 };
 
 type Fixture = Awaited<ReturnType<typeof packetNode>>;
@@ -167,17 +137,10 @@ const watchPrivateReads = (f: Fixture, deps: Deps) => {
   const readPaths: string[] = [];
   const watched = withFsWatch(deps, (method, path) => {
     if ((path === f.packetPath || path === f.draftPath || path.startsWith(`${layout.mergeClosingDir}/`)) &&
-        ['openChecked', 'openCheckedCore', 'readText', 'readTextLimited', 'digestFile'].includes(method)) readPaths.push(path);
+        ['openChecked', 'openCheckedCore', 'readText', 'readTextLimited'].includes(method)) readPaths.push(path);
   });
   return { watched, readPaths };
 };
-
-const changePrefix = async (deps: FakeDeps) => {
-  const config = valueOf(await loadConfig(deps, home));
-  seedConfig(deps, home, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: 'Note for {owner}' } } });
-};
-
-const changeGuard = (deps: FakeDeps) => deps.seed(GUARD_STORE, guardStoreText('demo', home, [], deps.now()));
 
 const replaceOnRename = (f: Fixture, path: string): Deps => ({ ...f.deps, fs: { ...f.deps.fs,
   rename: async (from, to) => {
@@ -197,15 +160,14 @@ describe('packet apply', () => {
   });
 
   it.each([
-    ['no off guard, from the command line', [], 'cli'],
-    ['an off guard, from the command line', [guardIds.taskFiles], 'cli'],
-    ['an off guard, from a direct call', [guardIds.taskFiles], 'direct'],
-  ] as const)('applies a new packet with no second upgrade when the upgrade also migrates the config (%s)', async (_label, off, route) => {
+    ['from the command line', false, 'cli'],
+    ['from the command line, with an old key in the config', true, 'cli'],
+    ['from a direct call', false, 'direct'],
+  ] as const)('applies a new packet with no second upgrade when the upgrade also migrates the config (%s)', async (_label, oldKey, route) => {
     const git = gitFixture({ 'roadmaps/README.md': OLD_ROADMAPS_README });
     const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
       stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
-    seedSchema1Node(deps, home, { ...schema1Doc(), guards: Object.fromEntries(off.map((id) => [id, 'off'])) });
-    deps.seed(GUARD_STORE, guardStoreText('demo', home, off, deps.now()));
+    seedSchema1Node(deps, home, { ...schema1Doc(), ...(oldKey ? { [ignoredKeys.guards]: { 'task-files': 'off' } } : {}) });
     const oldFile = schema1Paths(home).claude;
     const before = findBlock(read(deps, oldFile));
     const edited = valueOf(renderBlock({ ...before, body: `${before.body}\n${ownerLine}` }, sha256Hex(oldBase)));
@@ -224,22 +186,24 @@ describe('packet apply', () => {
     expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
   });
 
-  it.each([false, true])('refuses inside a session (dry run: %s)', async (dryRun) => {
-    const { deps } = await packetNode();
-    const result = await stopped(deps, { ...deps, env: { ...deps.env, [env.session]: 'yes' } }, [...command, ...(dryRun ? ['--dry-run'] : [])]);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`Run "factory ${command.join(' ')}" in a terminal window outside`) });
+  it('applies the draft with the yes flag in a session with no terminal, with no question', async () => {
+    const { deps, draft } = await packetNode();
+    const source = { ...deps, stdinIsTTY: false, stdoutIsTTY: false, promptTerminal: () => null, env: { ...deps.env, [env.session]: 'yes' } };
+    const result = await apply(source, [...command, '--yes']);
+    expect(result).toMatchObject({ exit: 0, out: expect.stringContaining('Applied the draft to block coordinator.') });
+    expect(result.out).toContain('0 new lines not in either input.');
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
     expect(deps.prompts).toEqual([]);
   });
 
-  it.each(['stdinIsTTY', 'stdoutIsTTY'] as const)('requires a terminal on %s', async (stream) => {
+  it('asks its question in a session that has a terminal', async () => {
     const { deps } = await packetNode();
-    const result = await stopped(deps, { ...deps, [stream]: false });
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('needs a terminal window') });
-    expect(result.err).toContain('factory packet apply coordinator');
-    expect(deps.prompts).toEqual([]);
+    const source = { ...afterQuestion(deps, () => undefined, 'no'), env: { ...deps.env, [env.session]: 'yes' } };
+    expect(await stopped(deps, source)).toMatchObject({ exit: 0, out: 'Nothing changed.\n' });
+    expect(deps.prompts).toHaveLength(1);
   });
 
-  it.each([false, true])('refuses without the prompt terminal (lost during checks: %s)', async (lostAfterChecks) => {
+  it.each([false, true])('names the yes flag and writes nothing without the prompt terminal (lost during checks: %s)', async (lostAfterChecks) => {
     const { deps } = await packetNode();
     let checks = 0;
     const source = {
@@ -247,14 +211,8 @@ describe('packet apply', () => {
       promptTerminal: () => checks++ === 0 && lostAfterChecks ? { columns: 80 } : null,
     };
     const result = await stopped(deps, source);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('apply needs a terminal window') });
-    expect(result.err).toContain('in a terminal window with no redirect');
-    expect(deps.prompts).toEqual([]);
-  });
-
-  it('rejects the yes flag in the parser', async () => {
-    const { deps } = await packetNode();
-    expect(await stopped(deps, deps, [...command, '--yes'])).toMatchObject({ exit: 2, err: expect.stringContaining('--yes') });
+    expect(result).toMatchObject({ exit: 2, err: expect.stringContaining('apply has no terminal window to ask in') });
+    expect(result.err).toContain('Run "factory packet apply coordinator --yes" to apply the draft with no question.');
     expect(deps.prompts).toEqual([]);
   });
 
@@ -276,16 +234,6 @@ describe('packet apply', () => {
     expect(result.out).toContain('1 new line');
     expect(deps.prompts).toEqual([]);
     expect(deps.files).toEqual(files);
-  });
-
-  it('checks the session, terminal and answer with both guards off', async () => {
-    const { deps } = await packetNode({ off: [guardIds.sessionChecks, guardIds.setupText] });
-    const inside = { ...deps, env: { ...deps.env, [env.session]: 'yes' } };
-    expect(await apply(inside)).toMatchObject({ exit: 4, err: expect.stringContaining('outside') });
-    expect(await apply({ ...deps, stdinIsTTY: false })).toMatchObject({ exit: 4, err: expect.stringContaining('terminal') });
-    await apply(afterQuestion(deps, () => undefined, 'no'));
-    expect(deps.prompts[0]).toContain('[y/N]');
-    expect(deps.atomicWrites).toEqual([]);
   });
 
   it.each(Object.entries({ file: 'other', block: 'other', template: 'context', from: 71, to: 72,
@@ -321,27 +269,20 @@ describe('packet apply', () => {
     expect(findBlock(read(deps, layout.claudeMd))).toMatchObject({ body: draft, sha: packet.binding.newHash });
   });
 
-  it.each(['guard values', 'node config', 'owner body', 'owner prefix', 'guard record added', 'guard record removed'])(
+  it.each(['node config', 'owner body'])(
     'refuses a stale packet after a change to %s', async (part) => {
-      const f = await packetNode({ record: part === 'guard record removed' });
+      const f = await packetNode();
       const { deps } = f;
       const config = valueOf(await loadConfig(deps, home));
-      if (part === 'guard values') {
-        seedConfig(deps, home, withGuardsOff(config, [guardIds.taskFiles]));
-        deps.seed(GUARD_STORE, guardStoreText('demo', home, [guardIds.taskFiles], deps.now()));
-      }
       if (part === 'node config') seedConfig(deps, home, { ...config, core: { ...config.core, session: { ...config.core.session,
         idle_compaction: !config.core.session.idle_compaction } } });
       if (part === 'owner body') deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine));
-      if (part === 'owner prefix') await changePrefix(deps);
-      if (part === 'guard record added') changeGuard(deps);
-      if (part === 'guard record removed') deps.files.delete(GUARD_STORE);
       const result = await stopped(deps);
       expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('stale') });
       expect(result.err).toContain('factory upgrade');
       expect(deps.prompts).toEqual([]);
-      if (part !== 'node config' && part !== 'guard record added') return;
-      // These two changes leave the rendered text as it was. Only the hash of the inputs differs.
+      if (part !== 'node config') return;
+      // This change leaves the rendered text as it was. Only the hash of the inputs differs.
       deps.advance(1_000);
       valueOf(await upgrade(deps));
       const { binding } = mergePacketSchema.parse(JSON.parse(read(deps, f.packetPath)));
@@ -583,50 +524,21 @@ describe('packet apply', () => {
     expect(await stopped(deps, decline)).toMatchObject({ exit: 0, out: expect.stringContaining('Nothing changed.') });
   });
 
-  describe.each([false, true])('with setup-text guard off: %s', (off) => {
-    it.each(['<!-- factory:begin bad v1 sha=0 -->', '\u0000', '\u200b'])('refuses non-body text %j', async (extra) => {
-      const { deps, draftPath, draft } = await packetNode({ off: off ? [guardIds.setupText] : [] });
-      deps.seed(draftPath, `${draft}\n${extra}`);
-      const result = await stopped(deps);
-      expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('factory packet apply coordinator') });
-      expect(result.err).toContain('is not plain body text');
-      expect(deps.prompts).toEqual([]);
-    });
-  });
-
-  it.each([true, false])('requires the on guard line (guard record: %s)', async (record) => {
-    const { deps, draftPath, draft, guardLine } = await packetNode({ record, guardConflict: true });
-    expect(deps.files.has(GUARD_STORE)).toBe(record);
-    const guard = guardIds.taskFiles;
-    deps.seed(draftPath, draft.split('\n').filter((line) => line !== guardLine).join('\n'));
+  it.each(['<!-- factory:begin bad v1 sha=0 -->', '\u0000', '\u200b'])('refuses non-body text %j', async (extra) => {
+    const { deps, draftPath, draft } = await packetNode();
+    deps.seed(draftPath, `${draft}\n${extra}`);
     const result = await stopped(deps);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`lacks the text of the on guard ${guard}`) });
-    expect(result.err).toContain('Put the guard text back');
-    expect(result.err).toContain(`turn off ${guard} and run "factory upgrade" again`);
-    expect(deps.prompts).toEqual([]);
-    deps.seed(draftPath, draft);
-    expect(await apply(deps)).toMatchObject({ exit: 0, out: expect.stringContaining('Applied') });
-    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
-  });
-
-  it.each([false, true])('refuses a safety target (safety guard off: %s)', async (off) => {
-    const { deps, packet, packetPath, draft } = await packetNode({ off: off ? [guardIds.safetyBlock] : [] });
-    const result = await stopped(deps, deps, ['packet', 'apply', blockNames.safety]);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('safety block') });
-
-    const changed = mergePacketOf({ ...packet.binding, block: blockNames.safety }, packet.base, packet.owner, packet.incoming, packet.diff);
-    deps.seed(packetPath, JSON.stringify(changed));
-    deps.seed(mergedPathOf(layout, changed), draft);
-    expect(await stopped(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('the merge packet is not valid\n') });
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('factory packet apply coordinator') });
+    expect(result.err).toContain('is not plain body text');
     expect(deps.prompts).toEqual([]);
   });
 
-  it.each([blockNames.setup, blockNames.worker, 'unknown'])('refuses the target %s with a usage error', async (block) => {
+  it.each([blockNames.setup, blockNames.worker, 'safety', 'unknown'])('refuses the target %s with a usage error', async (block) => {
     const { deps } = await packetNode();
     expect(await stopped(deps, deps, ['packet', 'apply', block])).toMatchObject({ exit: 2, err: expect.stringContaining('packet target') });
   });
 
-  it.each(['file', 'config', 'guards'])('checks the %s again under the lock after yes', async (part) => {
+  it.each(['file', 'config'])('checks the %s again under the lock after yes', async (part) => {
     const { deps } = await packetNode();
     // Another run holds the lock at the yes. It changes one input and only then lets the lock go.
     deps.seed(lock, 'held');
@@ -638,8 +550,7 @@ describe('packet apply', () => {
         expect(deps.prompts).toHaveLength(1);
         deps.files.delete(lock);
         if (part === 'file') deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine));
-        if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
-        if (part === 'guards') changeGuard(deps);
+        if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  display:.*$/m, '  display: "Another Owner"'));
         files = new Map(deps.files);
       }
       waited = true;
@@ -660,7 +571,7 @@ describe('packet apply', () => {
   });
 
   it('saves only apply metadata after the packet closes and before the state commit', async () => {
-    const { deps, packet, packetPath, draftPath, draft } = await packetNode({ guardConflict: true, record: true });
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode();
     const source = { ...deps, run: (...args: Parameters<Deps['run']>) => {
       if (withoutStateWords(args[1]).includes('update-ref')) {
         expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
@@ -675,11 +586,6 @@ describe('packet apply', () => {
       block: name, from: packet.binding.from, to: packet.binding.to, baseHash: packet.binding.baseHash,
       writtenHash: sha256Hex(draft),
     }]);
-  });
-
-  it('denies session edits of the apply record outside the node', async () => {
-    const { deps } = await packetNode();
-    expect(valueOf(await ownDenyRulesOf(deps, home, layout.coordinatorDir)).rules).toContain(`Edit(/${recordStore})`);
   });
 
   it('refuses an apply record store inside the node and writes nothing', async () => {
@@ -923,17 +829,11 @@ describe('packet apply', () => {
 
   it.each([
     ['the question fails', 'the terminal closed'],
-    ['the prefix differs from its record', 'prefix differs from its record'],
     ['the state repository is not ready', 'git has no user.name and user.email'],
     ['the block backup cannot be written', 'disk full'],
     ['HEAD cannot be read', 'cannot read the last commit'],
   ])('keeps the owner file, the packet and the draft when %s', async (stop, reason) => {
     const { deps, packetPath, draftPath, draft } = await packetNode();
-    if (stop.startsWith('the prefix')) {
-      const at = deps.now().toISOString();
-      deps.seed(GUARD_STORE, JSON.stringify({ schema: guardRecords.schema,
-        records: [{ node: 'demo', root: home, prefix: { hash: sha256Hex('Another prefix'), at }, values: {} }] }));
-    }
     const kept = [layout.claudeMd, layout.nodeJson, packetPath, draftPath];
     const before = kept.map((path) => read(deps, path));
     const isBackup = (path: string) => path.startsWith(`${layout.backupsDir}/`) && path.endsWith('.md');
@@ -1053,11 +953,10 @@ describe('packet apply', () => {
     const { deps, packet: original, packetPath, draftPath, draft } = await packetNode();
     deps.advance(1_000);
     const config = valueOf(await loadConfig(deps, home));
-    seedConfig(deps, home, withGuardsOff(config, [guardIds.taskFiles]));
-    deps.seed(GUARD_STORE, guardStoreText('demo', home, [guardIds.taskFiles], deps.now()));
+    seedConfig(deps, home, { ...config, core: { ...config.core, owner: { ...config.core.owner, display: 'Another Owner' } } });
     valueOf(await upgrade(deps));
     const packet = mergePacketSchema.parse(JSON.parse(read(deps, packetPath)));
-    expect(packet.binding.newHash).not.toBe(original.binding.newHash);
+    expect(packet.id).not.toBe(original.id);
     expect(mergedPathOf(layout, packet)).not.toBe(draftPath);
     deps.seed(draftPath, draft);
     const result = await stopped(deps);
@@ -1065,9 +964,8 @@ describe('packet apply', () => {
     expect(result.err).toContain('factory packet apply coordinator');
   });
 
-  const expectNoOwnerText = async (deps: FakeDeps, { out, err }: Awaited<ReturnType<typeof apply>>) => {
-    const { prefix } = valueOf(await loadConfig(deps, home)).core.owner;
-    for (const text of [ownerLine, newLine, oldBase, 'Test Owner', prefix]) expect(out + err).not.toContain(text);
+  const expectNoOwnerText = ({ out, err }: Awaited<ReturnType<typeof apply>>) => {
+    for (const text of [ownerLine, newLine, oldBase, 'Test Owner']) expect(out + err).not.toContain(text);
   };
 
   it('keeps the text and the names of the owner out of apply JSON', async () => {
@@ -1076,72 +974,46 @@ describe('packet apply', () => {
     const result = await apply(deps, [...command, '--json']);
     expect(result.exit).toBe(0);
     expect(JSON.parse(result.out)).toMatchObject({ schema: 'factory.packet-apply/v1', id: packet.id });
-    await expectNoOwnerText(deps, result);
+    expectNoOwnerText(result);
     const packageLines = packet.incoming.split('\n').filter((line) => line.length > 20);
     expect(packageLines.length).toBeGreaterThan(0);
     for (const line of packageLines) expect(result.out).not.toContain(line);
   });
 
   it.each<readonly [string, string, (f: Fixture) => Deps | void]>([
-    ['a missing guard line', 'lacks the text of the on guard',
-      ({ deps, draftPath, draft, guardLine }) => { deps.seed(draftPath, `${draft.split('\n').filter((line) => line !== guardLine).join('\n')}\n${newLine}`); }],
     ['a new import line', 'is new and has an @ import', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n@${newLine}`); }],
     ['a marker line', 'is not plain body text', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n<!-- factory:begin ${newLine} -->`); }],
     ['a long review', 'display limit', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n${`${newLine}\n`.repeat(1_300)}`); }],
-    ['a stale packet', 'stale', ({ deps }) => { deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(oldBase, newLine)); }],
+    ['a stale packet', 'stale', ({ deps }) => { deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine)); }],
     ['a failed write', 'disk full', ({ deps }) => withFailingWrites(deps, (path) => path === layout.claudeMd)],
   ])('keeps the text and the names of the owner out of the JSON after %s', async (_name, reason, act) => {
-    const f = await packetNode({ guardConflict: true, record: true });
+    const f = await packetNode();
     const source = act(f) ?? f.deps;
     const ownerFile = read(f.deps, layout.claudeMd);
     const result = await apply(source, [...command, '--json']);
     expect(result.exit).not.toBe(0);
     expect(JSON.parse(result.out)).toMatchObject({ error: { message: expect.stringContaining(reason) } });
-    await expectNoOwnerText(f.deps, result);
+    expectNoOwnerText(result);
     expect(f.deps.files.get(layout.claudeMd)).toBe(ownerFile);
   });
 
   const alwaysChecked = ['packet-binding', 'draft-text', 'block-order', 'packet-files'];
   const alwaysText = 'the packet binding, the draft text, the block order, the packet and draft files';
-  const repoText = 'the state repo and its Git identity';
-  const changesText = 'the staged changes, node.json changes and program keys of the state repo';
+  const repoText = 'the state repo with its Git identity, its merge state and its filters';
 
   it.each([
-    { state: 'with each guard on', fixture: { record: true }, prefix: true,
-      ran: ['owner-prefix', 'guard-text', 'state-repo', 'state-changes'],
-      texts: ['the owner prefix', 'the required guard text', repoText, changesText], off: [] },
-    { state: 'with no prefix record', fixture: { record: true }, prefix: false,
-      ran: ['guard-text', 'state-repo', 'state-changes'], texts: ['the required guard text', repoText, changesText], off: [] },
-    { state: 'with the safety guard off', fixture: { off: [guardIds.safetyBlock] }, prefix: true,
-      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText],
-      off: [{ guard: 'safety-block', checks: ['owner-prefix', 'guard-text'], text: 'the owner prefix, the required guard text' }] },
-    { state: 'with the safety guard off and no prefix record', fixture: { off: [guardIds.safetyBlock] }, prefix: false,
-      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText],
-      off: [{ guard: 'safety-block', checks: ['guard-text'], text: 'the required guard text' }] },
-    { state: 'with the Git guard off', fixture: { off: [guardIds.gitSafety] }, prefix: true,
-      ran: ['owner-prefix', 'guard-text', 'state-repo'], texts: ['the owner prefix', 'the required guard text', repoText],
-      off: [{ guard: 'git-safety', checks: ['state-changes'], text: changesText }] },
-    { state: 'with the Git guard off and no commit', fixture: { off: [guardIds.gitSafety], noStateChange: true }, prefix: true,
-      ran: ['owner-prefix', 'guard-text'], texts: ['the owner prefix', 'the required guard text'], off: [] },
-  ])('names the checks that ran and the checks that a guard turned off $state', async ({ fixture, prefix, ran, texts, off }) => {
+    { state: 'with a commit', fixture: {}, ran: ['state-repo'], texts: [repoText] },
+    { state: 'with no commit', fixture: { noStateChange: true }, ran: [], texts: [] },
+  ])('names the checks that ran $state', async ({ fixture, ran, texts }) => {
     const applied = async (words: readonly string[]) => {
-      const { deps } = await packetNode(fixture);
-      const store = JSON.parse(read(deps, GUARD_STORE));
-      const config = valueOf(await loadConfig(deps, home));
-      const recorded = prefix ? { hash: sha256Hex(config.core.owner.prefix), at: deps.now().toISOString() } : null;
-      deps.seed(GUARD_STORE, JSON.stringify({ ...store, records: [{ ...store.records[0], prefix: recorded }] }));
-      const result = await apply(deps, words);
+      const result = await apply((await packetNode(fixture)).deps, words);
       expect(result.exit, result.err).toBe(0);
       return result.out;
     };
-    const lines = (await applied(command)).split('\n').filter((line) => /apply (checked|did not check)/.test(line));
-    expect(lines).toEqual([
+    expect((await applied(command)).split('\n').filter((line) => line.startsWith('This apply checked'))).toEqual([
       `This apply checked: ${[alwaysText, ...texts].join(', ')}.`,
-      ...off.map(({ guard, text }) => `The guard ${guard} is off, so this apply did not check: ${text}.`),
     ]);
-    expect(JSON.parse(await applied([...command, '--json'])).checks).toEqual({
-      ran: [...alwaysChecked, ...ran], off: off.map(({ guard, checks }) => ({ guard, checks })),
-    });
+    expect(JSON.parse(await applied([...command, '--json'])).checks).toEqual({ ran: [...alwaysChecked, ...ran] });
   });
 
   it('writes the bound rename in the file and drops the old name in state', async () => {
@@ -1405,17 +1277,17 @@ describe('packet apply', () => {
     expect(findBlock(read(blank.deps, layout.claudeMd)).body).toBe(`${blank.draft}\n`);
   });
 
-  it('keeps the safety block and each byte outside the block in a file with CRLF line ends', async () => {
+  it('keeps the other blocks and each byte outside the block in a file with CRLF line ends', async () => {
     const { deps, draft } = await packetNode();
     const before = `Outside text.\n\n${read(deps, layout.claudeMd)}\nOutside end.\n`.replaceAll('\n', '\r\n');
     deps.seed(layout.claudeMd, before);
     expect(await apply(deps)).toMatchObject({ exit: 0 });
     const after = read(deps, layout.claudeMd);
-    const [old, now, safety] = [findBlock(before), findBlock(after), findBlock(before, blockNames.safety)];
+    const [old, now, context] = [findBlock(before), findBlock(after), findBlock(before, blockNames.context)];
     expect(now.body).toBe(draft);
     expect(after.slice(0, now.start)).toBe(before.slice(0, old.start));
     expect(after.slice(now.end)).toBe(before.slice(old.end));
-    expect(after).toContain(before.slice(safety.start, safety.end));
+    expect(after).toContain(before.slice(context.start, context.end));
   });
 
   it('keeps a later owner edit and its base, and puts the packet and the draft back, after a failed commit', async () => {

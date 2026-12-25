@@ -4,7 +4,7 @@ import { runCli } from '../../src/cli/run.js';
 import { ok } from '../../src/core/result.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
@@ -135,18 +135,17 @@ describe('external doc folders', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('stops if a link replaces the root during the file read', async () => {
+  it('stops if a link replaces the root during the file check', async () => {
     const repo = await node(dir);
     repo.deps.seed(`${dir}/plan.md`, '# Plan');
     let replaced = false;
     const fs = repo.deps.fs;
     const deps = { ...repo.deps, fs: { ...fs,
-      openChecked: async (...args: Parameters<typeof fs.openChecked>) => {
-        const result = await fs.openChecked(...args);
-        if (args[0] === `${dir}/plan.md`) replaced = true;
-        return result;
+      lstatInfo: async (path: string) => {
+        if (replaced && path === dir) return ok({ kind: 'link' as const });
+        if (path === `${dir}/plan.md`) replaced = true;
+        return fs.lstatInfo(path);
       },
-      lstatInfo: (path: string) => replaced && path === dir ? Promise.resolve(ok({ kind: 'link' as const })) : fs.lstatInfo(path),
     } };
     const sink = captureSink();
     expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
@@ -155,7 +154,7 @@ describe('external doc folders', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['lstatInfo', 'lstat', 'openChecked'] as const)('keeps machine paths out of a JSON doc error from %s', async (method) => {
+  it.each(['lstatInfo', 'lstat'] as const)('keeps machine paths out of a JSON doc error from %s', async (method) => {
     const repo = await node(dir);
     const file = `${dir}/plan.md`;
     repo.deps.seed(file, '# Plan');
@@ -164,7 +163,6 @@ describe('external doc folders', () => {
     const deps = { ...repo.deps, fs: { ...fs,
       lstatInfo: (path: string) => method === 'lstatInfo' && path === file ? Promise.resolve(fault) : fs.lstatInfo(path),
       lstat: (path: string) => method === 'lstat' && path === file ? Promise.resolve(fault) : fs.lstat(path),
-      openChecked: (...args: Parameters<typeof fs.openChecked>) => method === 'openChecked' && args[0] === file ? Promise.resolve(fault) : fs.openChecked(...args),
     } };
     const sink = captureSink();
     expect(await runCli([...link, 'guides:plan.md', '--json'], deps, sink)).toBe(1);
@@ -248,19 +246,18 @@ describe('external doc folders', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('refuses a folder whose real path changes during the file read', async () => {
+  it('refuses a folder whose real path changes during the file check', async () => {
     const repo = await node(dir);
     repo.deps.seed(`${dir}/plan.md`, '# Plan');
     repo.deps.seedDir('/exports/archive');
-    let opened = false;
+    let checked = false;
     const fs = repo.deps.fs;
     const deps = { ...repo.deps, fs: { ...fs,
-      openChecked: async (...args: Parameters<typeof fs.openChecked>) => {
-        const result = await fs.openChecked(...args);
-        if (args[0] === `${dir}/plan.md`) opened = true;
-        return result;
+      lstatInfo: async (path: string) => {
+        if (path === `${dir}/plan.md`) checked = true;
+        return fs.lstatInfo(path);
       },
-      realpath: (path: string) => opened && path === dir ? Promise.resolve(ok('/exports/archive')) : fs.realpath(path),
+      realpath: (path: string) => checked && path === dir ? Promise.resolve(ok('/exports/archive')) : fs.realpath(path),
     } };
     const sink = captureSink();
     expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
@@ -282,18 +279,6 @@ describe('external doc folders', () => {
     expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
     expect(sink.errors.join('')).toContain('folder guides cannot be checked');
     expect(sink.errors.join('')).toContain('Run "factory doctor" to check the folder.');
-    expect(repo.textOf('board.json')).toBe(board);
-    expect(repo.commits).toEqual([]);
-  });
-
-  it('checks the whole doc file for a token', async () => {
-    const repo = await node(dir);
-    const token = 'a1b2c3d4e5'.repeat(4);
-    repo.deps.seed(`${dir}/plan.md`, `# Plan\n${token}`);
-    const sink = captureSink();
-    expect(await runCli([...link, 'guides:plan.md'], repo.deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toContain('Remove the token from the doc file');
-    expect(sink.errors.join('')).not.toContain(token);
     expect(repo.textOf('board.json')).toBe(board);
     expect(repo.commits).toEqual([]);
   });

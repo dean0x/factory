@@ -11,14 +11,13 @@ import type {
   ItemRanked,
   ItemResultPatch,
 } from '../board/contract.js';
-import { checkItemId, checkNoteText, docEntryOf } from '../board/edit.js';
+import { docEntryOf } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
 import { epicOf } from '../board/epics.js';
 import { itemDataOf } from '../board/item-data.js';
 import { displayOf } from '../board/item-display.js';
 import { boardView, trackView } from '../board/list-view.js';
-import { requireLocalKind } from '../board/local.js';
 import { recordWork, type RecordedWork, type RecordWorkInput } from '../board/record-flow.js';
 import { stageShown } from '../board/stages.js';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
@@ -26,8 +25,6 @@ import { displayLine, visibleLine, type CommandOutput, type JsonDoc, type OutLin
 import type { BoardField, FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { guardValuesFor } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import {
   boardKeys,
   commandLines,
@@ -36,19 +33,13 @@ import {
   files,
   flags,
   flagText,
-  guardIds,
   itemCommands,
   itemWords,
-  requestWords,
-  roles,
   schemaIds,
 } from '../names.js';
-import type { RecordGuard } from '../recipes/entry.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { hideTokenKey } from '../safety/secrets.js';
 import { layoutOf } from '../state/layout.js';
-import { requireCoordinatorCaller } from '../workers/panes.js';
 import { resolveUsageTarget, type UsageTargetOptions } from '../workers/usage-target.js';
 import { openBoard, type OpenBoard } from './board-open.js';
 import { parseFieldWords, shown, usageFor } from './board-words.js';
@@ -74,8 +65,6 @@ export interface ItemOptions extends UsageTargetOptions {
   readonly fields: readonly string[];
   readonly state: string | undefined;
   readonly stage: string | undefined;
-  /** The exact stored stage time. Only a stage move takes it. */
-  readonly since?: string | undefined;
   readonly all: boolean;
   /** Draw the list again at each change of the board, until the reader goes. Only `list` takes it. */
   readonly follow: boolean;
@@ -121,7 +110,7 @@ const updateFlags = [flags.title, flags.text, flags.track, flags.epic, flags.par
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [itemCommands.add]: [flags.title, flags.id, flags.text, flags.track, flags.epic, flags.parent, flags.field, flags.issue, flags.state, ...syncFlags],
   [itemCommands.update]: [...updateFlags, ...syncFlags],
-  [itemCommands.move]: [flags.state, flags.stage, flags.since, ...syncFlags],
+  [itemCommands.move]: [flags.state, flags.stage, ...syncFlags],
   [itemCommands.close]: [flags.reason, flags.result, flags.ref, flags.resultVersion, flags.at, flags.text, ...syncFlags],
   [itemCommands.list]: [flags.all, flags.track, flags.epic, flags.parent, flags.follow],
   [itemCommands.record]: [flags.ref, flags.project, ...syncFlags],
@@ -151,7 +140,6 @@ const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResu
     [flags.field, options.fields.length > 0],
     [flags.state, options.state !== undefined],
     [flags.stage, options.stage !== undefined],
-    [flags.since, options.since !== undefined],
     [flags.all, options.all],
     [flags.follow, options.follow],
     [flags.ref, options.ref !== undefined],
@@ -200,7 +188,7 @@ const PLACE_FLAGS = `${flagText(flags.after)}, ${flagText(flags.first)} and ${fl
 
 /**
  * The one place of a rank. This checks only how many place flags are given: an empty after value counts as given. The connector
- * checks the id of the target after the check of the tracker kind, so a hosted kind refuses the rank first.
+ * checks the id of the target.
  */
 const placeOf = (options: ItemOptions): CliResult<ItemPlace> => {
   const given: readonly ItemPlace[] = [
@@ -271,8 +259,7 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
       if (!id.ok) return id;
       const both = `${flagText(flags.state)} and ${flagText(flags.stage)}`;
       if (options.state !== undefined && options.stage !== undefined) return needsUsage(`${subcommand} takes one of ${both}, not both`);
-      if (options.stage !== undefined) return ok({ kind: subcommand, id: id.value, move: { stage: options.stage, since: options.since } });
-      if (options.since !== undefined) return needsUsage(`${flagText(flags.since)} requires ${flagText(flags.stage)}`);
+      if (options.stage !== undefined) return ok({ kind: subcommand, id: id.value, move: { stage: options.stage } });
       if (options.state !== undefined) return ok({ kind: subcommand, id: id.value, move: { state: options.state } });
       return needsUsage(`${subcommand} needs one of ${both}`);
     }
@@ -345,15 +332,15 @@ const stageCopyOf = (item: BoardItem): readonly string[] | null => {
 
 /**
  * The docs of an item, in the stored order. Only a stored entry that is text and passes the doc name check is kept. This repeats the
- * name check of the write only, with the same guard values: the checks of the file itself (no link, a plain file, the size limit) are
+ * name check of the write only: the checks of the file itself (no link, a plain file, the size limit) are
  * the job of the reader of the path. A key that is not a list gives an empty list.
  */
-const docsOf = (item: BoardItem, guards: GuardValues): readonly string[] => {
+const docsOf = (item: BoardItem): readonly string[] => {
   const stored = item.record[boardKeys.docs];
-  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string' && docEntryOf(entry, guards).ok) : [];
+  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string' && docEntryOf(entry, commandLines.itemDoc).ok) : [];
 };
 
-const itemJson = (action: Subcommand, item: BoardItem, guards: GuardValues): JsonDoc => ({
+const itemJson = (action: Subcommand, item: BoardItem): JsonDoc => ({
   schema: schemaIds.item,
   action,
   item: {
@@ -364,29 +351,29 @@ const itemJson = (action: Subcommand, item: BoardItem, guards: GuardValues): Jso
     track: item.track,
     epic: epicOf(item),
     stages: stageCopyOf(item),
-    docs: docsOf(item, guards),
+    docs: docsOf(item),
     ...itemDataOf(item),
   },
 });
 
-const listRowOf = (item: BoardItem, declared: readonly BoardField[], guards: GuardValues) => ({
+const listRowOf = (item: BoardItem, declared: readonly BoardField[]) => ({
   id: item.id,
   ...displayOf(item),
   epic: epicOf(item),
   track: item.track,
   fields: storedFieldsOf(item, declared),
-  docs: docsOf(item, guards),
+  docs: docsOf(item),
   ...itemDataOf(item),
 });
 
-const itemAnswer = (verb: string, action: Subcommand, item: BoardItem, guards: GuardValues): CommandOutput =>
-  answer(`${verb} ${displayLine(item.id)}: ${titleText(item)}`, itemJson(action, item, guards));
+const itemAnswer = (verb: string, action: Subcommand, item: BoardItem): CommandOutput =>
+  answer(`${verb} ${displayLine(item.id)}: ${titleText(item)}`, itemJson(action, item));
 
 /** The line of a doc link: the item as for any write, or one line that says the item held the path already. */
-const linkAnswer = (path: string, linked: DocLinked, guards: GuardValues): CommandOutput => {
+const linkAnswer = (path: string, linked: DocLinked): CommandOutput => {
   const output = linked.changed
-    ? itemAnswer('Linked', itemCommands.doc, linked.item, guards)
-    : answer(`Already linked ${displayLine(path)} to ${displayLine(linked.item.id)}.`, itemJson(itemCommands.doc, linked.item, guards));
+    ? itemAnswer('Linked', itemCommands.doc, linked.item)
+    : answer(`Already linked ${displayLine(path)} to ${displayLine(linked.item.id)}.`, itemJson(itemCommands.doc, linked.item));
   if (linked.realPath === undefined) return output;
   return { ...output, lines: [...output.lines, textLine(`File: ${visibleLine(linked.realPath)}`)] };
 };
@@ -417,9 +404,8 @@ const rankAnswer = (ranked: ItemRanked): CommandOutput => {
 
 /** The list: the whole board by track, or the items of one track. It reads the local files and takes no lock. */
 const listAnswer = async (
-  connector: BoardConnector, config: FactoryConfig, query: ItemQuery, jsonGuards: GuardValues | undefined,
+  connector: BoardConnector, config: FactoryConfig, query: ItemQuery, json: boolean,
 ): Promise<CliResult<CommandOutput>> => {
-  const json = jsonGuards !== undefined;
   const items = await connector.listItems(query);
   if (!items.ok) return items;
   const filtered = query.epic !== undefined || query.parent !== undefined;
@@ -431,7 +417,7 @@ const listAnswer = async (
   const declared = declaredFields(config.core.board, itemTarget);
   if (json) {
     // Include all matching items of the 1 MiB board file. Read at most 20 fields per row.
-    const rows = items.value.map((item) => listRowOf(item, declared, jsonGuards));
+    const rows = items.value.map((item) => listRowOf(item, declared));
     return ok({
       lines: [], json: {
         schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows,
@@ -447,15 +433,10 @@ const listAnswer = async (
 /** The output of a follow that has ended: the frames went to stdout as they were drawn, so nothing is left to print. */
 const followed = (): CommandOutput => ({ lines: [], json: { schema: schemaIds.itemList }, warnings: [], failed: false });
 
-/** The line of a record while the owner-go guard is off: no check of the linked approval requests ran. */
-const UNAPPROVED_LINE = textLine(
-  `The guard ${guardIds.ownerGo} is off, so this record did not check the linked approval ${requestWords.requests} of the item.`,
-);
-
-const recordedAnswer = ({ checked, recorded, offGuards }: RecordedWork, guard: RecordGuard | undefined): CommandOutput => {
+const recordedAnswer = ({ checked, recorded }: RecordedWork): CommandOutput => {
   const id = displayLine(recorded.item.id);
   const summary = displayLine(checked.summary);
-  const done = answer(recorded.changed ? `Recorded ${id}: ${summary}` : `${id}: ${summary} already recorded`, {
+  return answer(recorded.changed ? `Recorded ${id}: ${summary}` : `${id}: ${summary} already recorded`, {
     schema: schemaIds.item,
     action: itemCommands.record,
     id: recorded.item.id,
@@ -465,132 +446,67 @@ const recordedAnswer = ({ checked, recorded, offGuards }: RecordedWork, guard: R
     summary: checked.summary,
     changed: recorded.changed,
   });
-  const lines: OutLine[] = [];
-  if (guard !== undefined && offGuards.includes(guard.id)) lines.push(textLine(guard.offLine));
-  if (offGuards.includes(guardIds.ownerGo)) lines.push(UNAPPROVED_LINE);
-  return lines.length === 0 ? done : { ...done, lines: [...done.lines, ...lines] };
 };
 
 const recordChecked = async (deps: Deps, board: OpenBoard, action: RecordWorkInput): Promise<CliResult<CommandOutput>> => {
   const result = await recordWork(deps, board, action);
-  return result.ok ? ok(recordedAnswer(result.value, board.config.entry.recordCheck?.guard)) : result;
+  return result.ok ? ok(recordedAnswer(result.value)) : result;
 };
 
-/**
- * `item unassign`: only the coordinator pane runs it, and the caller rule runs before the board is read. The id is checked first, so
- * the line that the rule prints never repeats text that is not an item id.
- */
-const unassign = async (deps: Deps, board: OpenBoard, id: string): Promise<CliResult<CommandOutput>> => {
-  const valid = checkItemId(id);
-  if (!valid.ok) return valid;
-  const caller = await requireCoordinatorCaller(deps, board.home, board.config, `${commandLines.itemUnassign} ${id}`);
-  if (!caller.ok) return caller;
+/** `item unassign`: takes the worker off an item, also when the worker has no record any more. */
+const unassign = async (board: OpenBoard, id: string): Promise<CliResult<CommandOutput>> => {
   const freed = await board.connector.unassignItem(id);
   if (!freed.ok) return freed;
   const { item, worker } = freed.value;
   return ok(
     answer(`Took ${displayLine(worker)} off ${displayLine(item.id)}: ${titleText(item)}`, {
-      ...itemJson(itemCommands.unassign, item, await guardValuesFor(deps, board.home)),
+      ...itemJson(itemCommands.unassign, item),
       worker,
     }),
   );
 };
 
-const noteTextFor = async (
-  deps: Deps,
-  board: OpenBoard,
-  id: string,
-  what: typeof itemWords.note | typeof itemWords.reason,
-  text: string,
-): Promise<CliResult<string>> => {
-  const valid = checkItemId(id);
-  if (!valid.ok) return valid;
-  const guards = await guardValuesFor(deps, board.home);
-  const local = requireLocalKind(board.config.core.tracker.kind, commands.item, guards);
-  if (!local.ok) return local;
-  const checked = checkNoteText(what, text);
-  if (!checked.ok) return checked;
-  const owner = checkOwnerText(board.config, what, [text]);
-  return owner.ok ? checked : owner;
-};
-
-const checkOwnerText = (config: FactoryConfig, what: string, texts: readonly string[]): CliResult<void> => {
-  const { prefix, display } = config.core.owner;
-  return texts.some((text) => hasOwnerPrefixInText(text, prefix, display))
-    ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : ok(undefined);
-};
-
-const checkItemOwner = async (deps: Deps, board: OpenBoard, what: string, texts: readonly string[]): Promise<CliResult<void>> => {
-  if (texts.length === 0) return ok(undefined);
-  const local = requireLocalKind(board.config.core.tracker.kind, commands.item, await guardValuesFor(deps, board.home));
-  return local.ok ? checkOwnerText(board.config, what, texts) : local;
-};
-
 const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<CliResult<CommandOutput>> => {
   const { connector, config } = board;
-  /** The guard values of the node, for the doc view of an item in the output. */
-  const guards = (): Promise<GuardValues> => guardValuesFor(deps, board.home);
   switch (action.kind) {
     case itemCommands.add: {
-      const owner = await checkItemOwner(deps, board, itemWords.issueRef, action.input.issues ?? []);
-      if (!owner.ok) return owner;
       const added = await connector.addItem(action.input);
-      return added.ok ? ok(itemAnswer('Added', action.kind, added.value, await guards())) : added;
+      return added.ok ? ok(itemAnswer('Added', action.kind, added.value)) : added;
     }
     case itemCommands.update: {
-      const owner = await checkItemOwner(deps, board, itemWords.issueRef, [...(action.patch.issues ?? []), ...(action.patch.removeIssues ?? [])]);
-      if (!owner.ok) return owner;
       const saved = await connector.updateItem(action.id, action.patch);
-      return saved.ok ? ok(itemAnswer('Saved', action.kind, saved.value, await guards())) : saved;
+      return saved.ok ? ok(itemAnswer('Saved', action.kind, saved.value)) : saved;
     }
     case itemCommands.move: {
       const moved = await connector.moveItem(action.id, action.move);
       return moved.ok ? ok(moveAnswer(config, action.move, moved.value)) : moved;
     }
     case itemCommands.close: {
-      let reason = action.reason;
-      if (reason !== undefined) {
-        const checked = await noteTextFor(deps, board, action.id, itemWords.reason, reason);
-        if (!checked.ok) return checked;
-        reason = checked.value;
-      }
-      if (action.result !== undefined) {
-        const texts = Object.values(action.result).filter((text) => text !== undefined);
-        const owner = await checkItemOwner(deps, board, itemWords.result, texts);
-        if (!owner.ok) return owner;
-      }
-      const closed = await connector.closeItem(action.id, reason, action.result);
-      return closed.ok ? ok(itemAnswer('Closed', action.kind, closed.value, await guards())) : closed;
+      const closed = await connector.closeItem(action.id, action.reason, action.result);
+      return closed.ok ? ok(itemAnswer('Closed', action.kind, closed.value)) : closed;
     }
     case itemCommands.list: {
-      if (!action.follow) return listAnswer(connector, config, action.query, action.json ? await guards() : undefined);
-      const ended = await followBoard(deps, { layout: layoutOf(board.home), draw: () => listAnswer(connector, config, action.query, undefined) });
+      if (!action.follow) return listAnswer(connector, config, action.query, action.json);
+      const ended = await followBoard(deps, { layout: layoutOf(board.home), draw: () => listAnswer(connector, config, action.query, false) });
       return ended.ok ? ok(followed()) : ended;
     }
     case itemCommands.record:
       return recordChecked(deps, board, action);
     case itemCommands.unassign:
-      return unassign(deps, board, action.id);
+      return unassign(board, action.id);
     case itemCommands.doc: {
-      if (!action.remove) {
-        const owner = await checkItemOwner(deps, board, 'doc entry', [action.path]);
-        if (!owner.ok) return owner;
-      }
       const linked = await connector.linkDoc({ id: action.id, path: action.path, remove: action.remove });
       if (!linked.ok) return linked;
-      const values = await guards();
-      if (!action.remove) return ok(linkAnswer(action.path, linked.value, values));
+      if (!action.remove) return ok(linkAnswer(action.path, linked.value));
       const { item, changed } = linked.value;
-      return ok(changed ? itemAnswer('Removed doc from', action.kind, item, values)
-        : answer('No change.', itemJson(action.kind, item, values)));
+      return ok(changed ? itemAnswer('Removed doc from', action.kind, item)
+        : answer('No change.', itemJson(action.kind, item)));
     }
     case itemCommands.note: {
-      const checked = await noteTextFor(deps, board, action.id, itemWords.note, action.text);
-      if (!checked.ok) return checked;
-      const noted = await connector.noteItem(action.id, checked.value);
+      const noted = await connector.noteItem(action.id, action.text);
       if (!noted.ok) return noted;
       const { item, note } = noted.value;
-      return ok(answer(`Noted ${displayLine(item.id)}: ${titleText(item)}`, { ...itemJson(action.kind, item, await guards()), note }));
+      return ok(answer(`Noted ${displayLine(item.id)}: ${titleText(item)}`, { ...itemJson(action.kind, item), note }));
     }
     case itemCommands.rank: {
       const ranked = await connector.rankItem(action.id, action.place);
@@ -607,8 +523,9 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
  * `item`: add, update, move, rank, close and list the items of the board. Add a note, link a file, record a passed check of the
  * recipe, or take a worker off an item. A close with a reason adds the reason as a note. `rank` moves an open item to a new place in
  * the board order: the order of the items in the board file, one list for each board. The command checks its words and flags first
- * (exit 2). Then it finds the node and uses the connector. A write makes one state commit, and a rank with no change makes none. For
- * a hosted tracker kind, the board edit guard can refuse the write. `list` reads the local files with no lock. It prints text or
+ * (exit 2). Then it finds the node and uses the connector. A write makes one state commit. A command with no change makes one only for an
+ * earlier change of the board file that no commit holds.
+ * `list` reads the local files with no lock. It prints text or
  * one JSON document. With the follow flag, it draws the text again at each board change until its reader goes (`followBoard`).
  */
 export const runItem = async (deps: Deps, options: ItemOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {

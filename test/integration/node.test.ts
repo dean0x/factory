@@ -1,9 +1,8 @@
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MANAGER_LAYER } from '../../src/config/schema.js';
-import { childReasons } from '../../src/names.js';
-import { homeTrustWarning, makeSandbox, removeOpenSandboxes, PREFIX_RECORD_NOTICE, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { homeTrustWarning, makeSandbox, removeOpenSandboxes, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 
 let box: Sandbox;
 let manager: string;
@@ -26,7 +25,7 @@ const initNode = async (home: string, name: string, layer: number): Promise<void
   const result = await box.run(args);
   // A layer above 2 has no role template.
   if (layer > MANAGER_LAYER) expect(result.stderr).toContain(`Layer ${layer} has no role template`);
-  else expect(withoutHookNotice(result.stderr)).toBe(homeTrustWarning(home) + PREFIX_RECORD_NOTICE);
+  else expect(withoutHookNotice(result.stderr)).toBe(homeTrustWarning(home));
   expect(result.code).toBe(0);
 };
 
@@ -196,7 +195,7 @@ describe('factory node send (built binary)', () => {
     const lines = (await readFile(file, 'utf8')).split('\n');
     expect(lines[0]).toBe('Sender node id: mgr');
     expect(lines[1]).toMatch(/^Sender node address: file:\/\//);
-    expect(lines.slice(2)).toEqual(['Target node id: web', 'Message, no owner authority.', '', 'Build the landing page.', 'Keep it short.', '']);
+    expect(lines.slice(2)).toEqual(['Target node id: web', '', 'Build the landing page.', 'Keep it short.', '']);
     expect(result.stdout).toContain(`File: ${file}`);
     expect(result.stdout).toContain('Session: web');
     expect(result.stdout).toContain('Check with ListAgents that exactly one session has the name web.');
@@ -212,50 +211,45 @@ describe('factory node send (built binary)', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ schema: 'factory.node-send/v1', id: 'web', session: 'web' });
   });
 
-  it('exits 4 for an inbox that is a link, and writes nothing through the link', async () => {
+  it('exits 1 for an inbox that is a link, and writes nothing through the link', async () => {
     const task = await readyPair();
     const elsewhere = join(box.root, 'elsewhere');
     await mkdir(elsewhere);
     await symlink(elsewhere, join(shop, '.factory', 'inbox'));
     const result = await node('send', 'web', '--file', task);
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('is a link');
-    expect(result.stderr).toContain('chmod go-w');
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('must not be links');
     expect(await readdir(elsewhere)).toEqual([]);
   });
 
-  it('exits 3 and names factory upgrade for a child whose state repo does not ignore the inbox, and sends after the upgrade', async () => {
+  it('sends a task file behind a link to a child behind a link whose .gitignore does not name the inbox', async () => {
     const task = await readyPair();
     const state = join(shop, '.factory');
-    // A state repo from before the inbox: it has every line of the .gitignore but "inbox/", and the rest of the folder is whole.
-    await writeFile(join(state, '.gitignore'), 'state/\nlocks/\nbackups/\nworkers/\n');
-    expect((await box.git(state, ['add', '.gitignore'])).code).toBe(0);
-    expect((await box.git(state, ['commit', '-q', '-m', 'drop the inbox line'])).code).toBe(0);
+    await writeFile(join(state, '.gitignore'), 'state/\nlocks/\n');
+    const alias = join(box.root, 'alias');
+    await symlink(shop, alias);
+    expect((await node('remove-child', 'web')).code).toBe(0);
+    expect((await node('add-child', alias)).code).toBe(0);
+    const outside = join(box.root, '.drafts');
+    await mkdir(outside);
+    await rename(task, join(outside, 'real.md'));
+    await symlink(join(outside, 'real.md'), join(outside, 'task.md'));
 
-    const refused = await node('send', 'web', '--file', task);
-    expect(refused.code).toBe(3);
-    expect(refused.stderr).toContain('factory upgrade');
-    await expect(stat(join(state, 'inbox'))).rejects.toMatchObject({ code: 'ENOENT' });
-
-    const upgraded = await box.run(['upgrade', '--home', shop]);
-    expect(upgraded.code, upgraded.stderr).toBe(0);
-    expect(await readFile(join(state, '.gitignore'), 'utf8')).toContain('inbox/\n');
-
-    const sent = await node('send', 'web', '--file', task);
+    const sent = await node('send', 'web', '--file', join(outside, 'task.md'));
     expect(sent.stderr).toBe('');
     expect(sent.code).toBe(0);
-    expect(await readdir(join(state, 'inbox'))).toHaveLength(1);
-    const status = await box.git(state, ['status', '--porcelain', '--untracked-files=all']);
-    expect(status.code).toBe(0);
-    expect(status.stdout).not.toContain('inbox');
+    const [name] = await readdir(join(state, 'inbox'));
+    expect(await readFile(join(state, 'inbox', name ?? ''), 'utf8')).toContain('\n\nBuild the landing page.\nKeep it short.\n');
+    expect(await readFile(join(outside, 'real.md'), 'utf8')).toBe(BODY);
+    expect(await readFile(join(state, '.gitignore'), 'utf8')).toBe('state/\nlocks/\n');
   });
 
-  it('exits 3 and does not make the state folder of a child that has none', async () => {
+  it('exits 1 and does not make the state folder of a child that has none', async () => {
     const task = await readyPair();
     await rm(join(shop, '.factory'), { recursive: true });
     const result = await node('send', 'web', '--file', task);
-    expect(result.code).toBe(3);
-    expect(result.stderr).toContain('factory upgrade');
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('has the folder .factory');
     await expect(stat(join(shop, '.factory'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
@@ -390,27 +384,23 @@ describe('factory node tree (built binary)', () => {
     expect(tree.nodes[0]).toMatchObject({ state: 'mismatch', report: { id: 'mid' } });
   });
 
-  it('shows a child with a linked config as unknown with one reason in node children, report and node tree, and reads nothing below it', async () => {
+  it('reads a child whose config and report file are links, in node children, report and node tree', async () => {
     await threeLayers();
     await reportIn(shop);
     await reportIn(middle);
-    const config = join(middle, 'factory.yaml');
-    const moved = join(box.root, 'moved-factory.yaml');
-    await rename(config, moved);
-    await symlink(moved, config);
+    for (const path of [join(middle, 'factory.yaml'), reportFileOf(middle)]) {
+      const moved = join(box.root, `moved-${basename(path)}`);
+      await rename(path, moved);
+      await symlink(moved, path);
+    }
 
     const listed = await node('children', '--json');
-    expect(listed.code, listed.stderr).toBe(0);
-    const [child] = (JSON.parse(listed.stdout) as { children: { id: string; status: string; reason: string | null }[] }).children;
+    expect(JSON.parse(listed.stdout), listed.stderr).toMatchObject({ children: [{ id: 'mid', status: 'ok', reason: null }] });
     const reported = await box.run(['report', '--json', '--home', manager]);
-    expect(reported.code, reported.stderr).toBe(0);
-    const [row] = (JSON.parse(reported.stdout) as { children: { id: string; state: string; reason: string | null }[] }).children;
+    expect(JSON.parse(reported.stdout), reported.stderr).toMatchObject({ children: [{ id: 'mid', state: 'ok', counts: { children: 1 } }] });
     const tree = await treeJson();
-
-    expect(child).toEqual({ id: 'mid', address: `file://${middle}`, layer: null, status: 'unknown', reason: childReasons.configUnsafe });
-    expect([row?.id, row?.state, row?.reason]).toEqual(['mid', child?.status, child?.reason]);
-    expect(tree.verdict).toBe('check');
-    expect(tree.nodes.map((row) => [row.report.id, row.state, row.reason])).toEqual([['mid', child?.status, child?.reason]]);
+    expect(tree.verdict).toBe('ok');
+    expect(tree.nodes.map((row) => [row.report.id, row.state])).toEqual([['mid', 'ok'], ['web', 'ok']]);
   });
 
   it('exits 2 for an argument, and for a node with no local file', async () => {

@@ -1,12 +1,6 @@
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { localErrorDetails, withErrorFacts } from '../../src/cli/errors.js';
-import { foundHomeOption } from '../../src/cli/home-option.js';
-import type { Deps } from '../../src/core/deps.js';
-import { guardOn } from '../../src/guards/effective.js';
-import {
-  GUARD_STORE, GUARDED_HOME, guardedNode, guardStoreText, OFF_GUARD, OTHER_HOME, OTHER_NODE_ID, PRE_READ_FAULTS, withFirstConfigReadFault,
-} from '../helpers/guarded-node.js';
 import {
   createStyle,
   detectStyle,
@@ -26,7 +20,6 @@ import {
   flags,
   itemCommands,
   queueCommands,
-  relayedMarker,
   requestCommands,
   selfCommands,
   trackCommands,
@@ -35,53 +28,15 @@ import {
 import { recipes, type RecipeEntry, type RecipeHost, type RecipeRegistry } from '../../src/recipes/index.js';
 import { FACTORY_VERSION } from '../../src/version.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
-import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { procStatPath, procStatText } from '../helpers/ps-fake.js';
 import { publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
-import { HOME as BOARD_HOME } from '../helpers/guard-fixture.js';
+import { HOME as BOARD_HOME } from '../helpers/state-repo.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE } from '../helpers/slot-fixture.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
-
-/**
- * A test-only hook event: the hook prints the guard value that its deps give for the install rules guard of the guarded node. An
- * init with the test-only node name prints that value for the home of the init, then for the guarded node.
- */
-const guardProbe = vi.hoisted(() => ({ event: 'GuardProbe', home: '/h/guarded', initName: 'guard-probe' }));
-
-vi.mock('../../src/commands/init.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/commands/init.js')>();
-  const effective = await import('../../src/guards/effective.js');
-  const { guardIds } = await import('../../src/names.js');
-  const { ok: okOf } = await import('../../src/core/result.js');
-  const { resolve } = await import('node:path');
-  return {
-    ...actual,
-    runInit: async (...args: Parameters<typeof actual.runInit>) => {
-      const [deps, options] = args;
-      if (options.name !== guardProbe.initName) return actual.runInit(...args);
-      const homes = [resolve(deps.cwd, options.home ?? '.'), guardProbe.home];
-      const text = (await Promise.all(homes.map((home) => effective.guardOn(deps, guardIds.installRules, home)))).join(' ');
-      return okOf({ lines: [{ level: 'text' as const, text }], json: { schema: 'test/v1' }, warnings: [], failed: false });
-    },
-  };
-});
-
-vi.mock('../../src/hooks/hook.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/hooks/hook.js')>();
-  const effective = await import('../../src/guards/effective.js');
-  const { guardIds } = await import('../../src/names.js');
-  return {
-    ...actual,
-    runHook: async (...args: Parameters<typeof actual.runHook>) => {
-      const [deps, words] = args;
-      if (words[0] !== guardProbe.event) return actual.runHook(...args);
-      return { ok: true as const, value: { context: String(await effective.guardOn(deps, guardIds.installRules, guardProbe.home)), problems: [] } };
-    },
-  };
-});
 
 const run = async (argv: string[]) => {
   const sink = captureSink();
@@ -150,59 +105,40 @@ describe('runCli', () => {
   });
 });
 
-describe('the owner request form of dismiss', () => {
-  it('shows the form and says it frees nothing', async () => {
+describe('the forms of dismiss', () => {
+  it('shows the two forms in the help', async () => {
     const result = await run(['dismiss', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory dismiss ID --closed --ask-owner [--home DIR]');
-    expect(result.out).toMatch(/^\s+--ask-owner\s+.*Free nothing\./m);
+    expect(result.out).toContain('factory dismiss ID [--home DIR] [--yes [--force]]');
+    expect(result.out).toContain('factory dismiss --idle [--home DIR]');
+    expect(result.out).not.toMatch(/--closed|--ask-owner|owner/);
   });
 
   it.each([
-    [['alpha', '--ask-owner'], 'requires the form --closed --ask-owner'],
-    [['alpha', '--closed', '--ask-owner', '--yes'], 'takes no other mode flag'],
-    [['alpha', '--closed', '--ask-owner', '--idle'], 'takes no other mode flag'],
-    [['--closed', '--ask-owner'], 'takes one argument'],
-    [['alpha', 'beta', '--closed', '--ask-owner'], 'takes one argument'],
+    [['alpha', '--closed'], '--closed'],
+    [['alpha', '--ask-owner'], '--ask-owner'],
+    [['--idle', '--force'], '--idle takes no --force'],
   ])('refuses %j before any read', async (argv, message) => {
     const calls: string[] = [];
     const deps = withFsWatch(createFakeDeps(), (method) => calls.push(method));
     const sink = captureSink();
     expect(await runCli(['dismiss', ...argv], deps, sink)).toBe(2);
     expect(sink.errors.join('')).toContain(message);
-    expect(sink.errors.join('')).not.toMatch(/--yes|--closed(?! --ask-owner)|run .+ again/i);
     expect(calls).toEqual([]);
   });
 });
 
-describe('the guard command in the command line', () => {
-  it('lists guard in the main help', async () => {
-    const result = await run(['--help']);
-    expect(result.code).toBe(0);
-    expect(result.out).toMatch(/^ {2}guard\s+\S/m);
-  });
-
-  it.each([['help', 'guard'], ['guard', '--help']])('shows the list command and its flags for %s %s', async (...argv) => {
-    const result = await run(argv);
-    expect(result.code).toBe(0);
-    expect(result.out).toContain('Usage: factory guard list [--all] [--family NAME] [--home DIR]');
-    expect(result.out).toContain('The list omits integrity checks and guards that are not built yet.');
-    for (const flag of ['--all', '--family NAME', '--home DIR', '--json']) expect(result.out).toContain(flag);
-    expect(result.out).toContain('factory guard set ID on|off');
-    expect(result.out).toContain('factory guard set --all on|off');
-    expect(result.out).toContain('factory guard confirm');
-    expect(result.out).toContain('--family and --json apply to list only.');
-  });
-
-  it.each([[[]], [['set']], [['list', 'extra']]])('refuses invalid guard arguments %j before any file read', async (words) => {
+describe('the word guard on the command line', () => {
+  it.each([[['guard']], [['guard', 'list']], [['guard', 'set', '--all', 'on']], [['guard', 'confirm']]])('is an unknown command and reads no file: %j', async (argv) => {
     const calls: string[] = [];
-    const deps = withFsWatch(createFakeDeps(), (method) => { calls.push(method); });
     const sink = captureSink();
-    const code = await runCli(['guard', ...words], deps, sink);
-    expect(code).toBe(2);
-    expect(sink.out.join('')).toBe('');
-    expect(sink.errors.join('')).toContain('factory guard list');
+    expect(await runCli(argv, withFsWatch(createFakeDeps(), (method) => { calls.push(method); }), sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('unknown command "guard"');
     expect(calls).toEqual([]);
+  });
+
+  it('is not in the main help', async () => {
+    expect((await run(['--help'])).out).not.toMatch(/^ {2}guard\s/m);
   });
 });
 
@@ -465,68 +401,7 @@ describe('the folder of a factory in the help text', () => {
 
   it('names the proposed folder of --yes with the plain word', async () => {
     const result = await run(['init', '--help']);
-    expect(result.out).toContain('Use the proposed factory folder.');
-  });
-});
-
-describe('the approval flag of init in the command line', () => {
-  const init = commandTable.find((command) => command.name === 'init');
-  const STATE_ENV = { XDG_STATE_HOME: '/state', HOME: '/users/me' };
-
-  /** The command runs in a fake folder with a place for the factory list and a fake git. */
-  const runInit = async (argv: readonly string[], extra: FakeOptions = {}) => {
-    const { handler } = gitHandler();
-    const deps = createFakeDeps({ cwd: '/w', run: handler, env: STATE_ENV, ...extra });
-    const sink = captureSink();
-    const code = await runCli(['init', '--home', '/w/node', '--owner-name', 'Test Owner', ...argv], deps, sink);
-    return { code, deps, out: sink.out.join(''), err: sink.errors.join('') };
-  };
-
-  it('is a flag of init that can repeat, and no other command takes it', () => {
-    expect(init?.options['approval']).toMatchObject({ type: 'string', multiple: true, placeholder: 'POINT=MODE' });
-    for (const command of commandTable.filter((other) => other !== init)) {
-      expect(Object.keys(command.options)).not.toContain('approval');
-    }
-  });
-
-  it('reads the repeated flag as a list of POINT=MODE texts', () => {
-    const parsed = parseFlags(['--approval', 'merge=delegated', '--approval', 'release=owner'], init?.options ?? {});
-    expect(parsed.ok && parsed.value.strings('approval')).toEqual(['merge=delegated', 'release=owner']);
-  });
-
-  it('shows the flag in the usage line and in the help of init', async () => {
-    const result = await run(['init', '--help']);
-    expect(result.code).toBe(0);
-    expect(result.out).toContain('[--approval POINT=owner|delegated]...');
-    expect(result.out).toContain('--approval POINT=MODE');
-    expect(result.out).toContain('owner or delegated');
-  });
-
-  it('exits 0 and writes the mode owner for each point when no approval flag is given', async () => {
-    const result = await runInit(['--yes']);
-    expect(result.code).toBe(0);
-    expect(result.deps.files.get('/w/node/factory.local.yaml')).toMatch(/approval:\n {2}merge: owner\n {2}release: owner\n/);
-  });
-
-  it('exits 2 for --yes with a flag that asks for delegated, and writes no file', async () => {
-    const result = await runInit(['--yes', '--approval', 'merge=delegated']);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('factory init --approval <point>=delegated');
-    expect(result.deps.files.size).toBe(0);
-  });
-
-  it('exits 4 for a delegated choice with no terminal window, and writes no file', async () => {
-    const result = await runInit(['--approval', 'merge=delegated']);
-    expect(result.code).toBe(4);
-    expect(result.err).toContain('terminal window outside a factory session');
-    expect(result.deps.files.size).toBe(0);
-  });
-
-  it('exits 2 for a point that the recipe does not list, and names the points', async () => {
-    const result = await runInit(['--approval', 'deploy=owner']);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('merge, release');
-    expect(result.deps.files.size).toBe(0);
+    expect(result.out).toContain('Use the proposed factory folder, and register a factory folder that is there already.');
   });
 });
 
@@ -629,8 +504,8 @@ describe('control characters in error text', () => {
 
   it('adds each fact to an error as its own sentence', () => {
     const error = { kind: 'failure' as const, message: 'cannot write settings.json' };
-    expect(withErrorFacts(error, ['The guard stays', 'The backup is in x.']).message)
-      .toBe('cannot write settings.json. The guard stays. The backup is in x.');
+    expect(withErrorFacts(error, ['The old file stays', 'The backup is in x.']).message)
+      .toBe('cannot write settings.json. The old file stays. The backup is in x.');
     expect(withErrorFacts(error, []).message).toBe('cannot write settings.json');
   });
 
@@ -735,7 +610,7 @@ describe('the reset, watch and self commands in the command line', () => {
     const result = await run(['worker', '--help']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('factory worker relay ID --decision D-n [--home DIR]');
-    expect(result.out).toMatch(/--decision D-n\s+With relay: relay a recorded decision of the owner/);
+    expect(result.out).toMatch(/--decision D-n\s+With relay: the closed request that the worker must read/);
   });
 
   it.each([
@@ -769,7 +644,8 @@ describe('the reset, watch and self commands in the command line', () => {
   it('shows the assignment flag in the usage of worker new and in the flag list of worker', async () => {
     const result = await run(['worker', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory worker new ID --project PROJECT [--assignment FILE] [--home DIR] [--yes]');
+    expect(result.out).toContain('factory worker new ID --project PROJECT [--assignment FILE] [--home DIR]\n');
+    expect(result.out).toMatch(/--yes\s+No effect\./);
     expect(result.out).toMatch(/--assignment FILE\s+With new: copy the text of FILE/);
     expect(result.out).toContain('.factory/orders/');
   });
@@ -789,11 +665,11 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(flag).toContain('Files: profile-format (.factory/decision-profile/README-format.md), roadmaps-readme (.factory/roadmaps/README.md).');
   });
 
-  it('says in the help of upgrade that the yes flag agrees to the new hook events of the work copies and of the coordinator', async () => {
+  it('says in the help of upgrade that the yes flag agrees only to the registration of a factory folder', async () => {
     const result = await run(['upgrade', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toMatch(/--yes\s+Agree with no question to two changes: the registration of a factory folder/);
-    expect(result.out).toContain('the new hook events in the Claude Code settings of the work copies and of the coordinator');
+    expect(result.out).toMatch(/--yes\s+Agree with no question to the registration of a factory folder/);
+    expect(result.out).not.toContain('Claude Code settings');
   });
 
   it.each([
@@ -901,17 +777,19 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(result.err).toContain('unknown subcommand "nope"');
   });
 
-  it.each([
-    ['worker reset with --clear', ['worker', 'reset', 'alpha', '--clear']],
-    ['worker reset with --compact', ['worker', 'reset', 'alpha', '--compact']],
-    ['self reset', ['self', 'reset']],
-  ])('reads the config, then exits 2 for %s outside the pane of the coordinator, with no tmux call', async (_name, argv) => {
-    const { deps, log } = made();
-    const result = await runOn(deps, [...argv, '--home', HOME]);
+  it.each([['--clear'], ['--compact']])('runs worker reset with %s for any caller, and exits 2 for an id that has no record', async (flag) => {
+    const result = await runOn(made().deps, ['worker', 'reset', 'ghost', flag, '--home', HOME]);
     expect(result.code).toBe(2);
-    expect(result.err).toContain('TMUX_PANE holds no pane id');
-    expect(deps.calls).toEqual([]);
-    expect(log.calls).toEqual([]);
+    expect(result.err).toContain('the worker ghost has no record');
+  });
+
+  it.each([
+    ['worker reset', ['worker', 'reset', 'alpha', '--clear']],
+    ['self reset', ['self', 'reset']],
+  ])('exits 3 for %s when no session of the node runs, and names factory start', async (_name, argv) => {
+    const result = await runOn(made(false).deps, [...argv, '--home', HOME]);
+    expect(result.code).toBe(3);
+    expect(result.err).toContain('"factory start"');
   });
 
   it('exits 3 for worker watch when no session of the node runs, and names factory start', async () => {
@@ -953,36 +831,39 @@ describe('the state command in the command line', () => {
     return { code, out: sink.out.join(''), err: sink.errors.join(''), log };
   };
 
-  it('shows the Git hook and the repair command in the help for state', async () => {
+  it('shows only the repair command in the help for state', async () => {
     const listed = await run(['help']);
-    expect(listed.out).toContain('List or undo board file changes, or check a state commit for Git.');
+    expect(listed.out).toContain('List or undo changes of the board files.');
     const result = await run(['state', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('Usage: factory state guard');
-    expect(result.out).toContain('factory state repair [--undo] [--home DIR] [--json]');
+    expect(result.out).toContain('Usage: factory state repair [--undo] [--home DIR] [--json]');
     expect(result.out).toContain('Without --undo, repair lists changes and writes nothing.');
-  });
-
-  it('exits 0 and prints nothing for state guard when the commit changes no board', async () => {
-    const result = await runInState(['state', 'guard']);
-    expect(result.code).toBe(0);
-    expect(result.out).toBe('');
-    expect(result.err).toBe('');
-    expect(result.log.calls.length).toBeGreaterThan(0);
-  });
-
-  it('prints the schema of the check for state guard with --json', async () => {
-    const result = await runInState(['state', 'guard', '--json']);
-    expect(result.code).toBe(0);
-    expect(JSON.parse(result.out)).toEqual({ schema: 'factory.state-guard/v1', passed: true });
+    expect(`${listed.out}${result.out}`).not.toMatch(/state guard/i);
   });
 
   it.each([
-    ['no subcommand', ['state'], 'needs a subcommand: guard, repair'],
+    { name: 'a folder with no factory', files: {} },
+    { name: 'a damaged board', files: { 'board.json': '{broken' } },
+    { name: 'a damaged config', files: { '../factory.yaml': ': [', '../factory.local.yaml': '\u0000' } },
+  ].flatMap(({ name, files }) => [[], ['now'], ['--json'], ['--home', '/other'], ['--undo'], ['--no-such-flag'], ['--help']]
+    .map((more) => ({ name, files, more }))))('exits 0 for state guard, prints and reads nothing: $name, more words $more', async ({ files, more }) => {
+    const { handler, log } = gitHandler();
+    const deps = createFakeDeps({ cwd: STATE_DIR, run: handler });
+    deps.seedDir(`${STATE_DIR}/.git`);
+    for (const [path, text] of Object.entries(files)) deps.seed(join(STATE_DIR, path), text);
+    const before = [...deps.files];
+    const paths: string[] = [];
+    const sink = captureSink();
+    expect(await runCli(['state', 'guard', ...more], withFsWatch(deps, (_method, path) => paths.push(path)), sink)).toBe(0);
+    expect([...sink.out, ...sink.errors, ...deps.warned]).toEqual([]);
+    expect(paths).toEqual([]);
+    expect(log.calls).toEqual([]);
+    expect([...deps.files]).toEqual(before);
+  });
+
+  it.each([
+    ['no subcommand', ['state'], 'needs a subcommand: repair'],
     ['an unknown subcommand', ['state', 'nope'], 'unknown subcommand "nope"'],
-    ['a word after guard', ['state', 'guard', 'now'], 'takes no argument'],
-    ['a home flag with guard', ['state', 'guard', '--home', '/other'], 'does not accept --home'],
-    ['an undo flag with guard', ['state', 'guard', '--undo'], 'does not accept --undo'],
     ['a word after repair', ['state', 'repair', 'now'], 'takes no argument'],
   ])('exits 2 for %s, and runs no program', async (_name, argv, message) => {
     const result = await runInState(argv);
@@ -1024,9 +905,7 @@ describe('the item and track commands in the command line', () => {
     const result = await run(['item', '--help']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('factory item move ID --state STATE|--stage STAGE [--home DIR]');
-    expect(result.out).toContain('factory item move ID --stage plan-approved --since STAMP [--home DIR]');
-    expect(result.out).toMatch(/--since STAMP\s+With move: the exact stored stage time for the owner gate move\./);
-    expect(result.out).toContain('Run outside a factory session. This relays an owner move and does not prove it.');
+    expect(result.out).not.toContain('--since');
     expect(result.out).toContain('factory item list [--all] [--track ID] [--epic TEXT] [--parent ID] [--follow] [--home DIR]');
     expect(result.out).toMatch(/--follow\s+With list: draw the list again at each change of the board, until the terminal goes/);
     expect(result.out).toMatch(/--field NAME=VALUE\s+With add and update: set a field of the owner on the item/);
@@ -1179,7 +1058,7 @@ describe('the item and track commands in the command line', () => {
     expect(repo.commits).toHaveLength(3);
   });
 
-  it('exits 2 for item doc with a missing path, and exits 4 for a path with a dot part', async () => {
+  it('exits 2 for item doc with a missing path, and links a path with a dot part', async () => {
     const repo = await boardNode({ board: boardText([itemRecord('B-1')], []) });
     repo.deps.seed(join(BOARD_HOME, 'docs/.hidden/x.md'), 'x');
     const runBoard = async (argv: readonly string[]) => {
@@ -1188,10 +1067,9 @@ describe('the item and track commands in the command line', () => {
       return { code, err: sink.errors.join('') };
     };
     expect((await runBoard(['item', 'doc', 'B-1'])).code).toBe(2);
-    const refused = await runBoard(['item', 'doc', 'B-1', 'docs/.hidden/x.md']);
-    expect(refused.code).toBe(4);
-    expect(refused.err).toContain('docs/.hidden/x.md');
     expect(repo.commits).toEqual([]);
+    expect(await runBoard(['item', 'doc', 'B-1', 'docs/.hidden/x.md'])).toEqual({ code: 0, err: '' });
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('runs item list --follow from the command line: a stdout that is not a terminal gets one frame, and the loop ends', async () => {
@@ -1222,9 +1100,9 @@ describe('the item and track commands in the command line', () => {
     expect(result.out).toMatch(/--project PROJECT\s+With record: the id of the project of the work\./);
   });
 
-  it('says in the help of item that the worker field changes only through unassign', async () => {
+  it('says in the help of item how to take the worker off an item', async () => {
     const result = await run(['item', '--help']);
-    expect(result.out).toMatch(/The worker field of an item that names a worker changes only through\s+unassign\./);
+    expect(result.out).toMatch(/To take the worker off an item, use unassign, or update with --clear and the worker field\./);
   });
 
   it('passes the reference flag and the project flag of item record to the command', async () => {
@@ -1260,7 +1138,7 @@ describe('the item and track commands in the command line', () => {
     expect(asked.code).toBe(0);
     expect(asked.out).toContain('factory request add --title TEXT --question TEXT [--option KEY=TEXT]... [--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc DOC]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
     expect(asked.out).toMatch(/An information request can have no options\./);
-    expect(asked.out).toContain('factory request close ID [--made-by WHO --decision TEXT] [--home DIR]');
+    expect(asked.out).toContain('factory request close ID [--decision TEXT [--made-by NAME] [--since TIME]] [--home DIR]');
     expect(asked.out).toMatch(/--option KEY=TEXT\s+With add and update: one answer that the owner can give/);
     const queue = await run(['queue', '--help']);
     expect(queue.code).toBe(0);
@@ -1275,36 +1153,40 @@ describe('the item and track commands in the command line', () => {
     }
   });
 
-  it('lists decide in the help and shows its usage and its two flags in its own help', async () => {
+  it('lists decide in the help and shows its usage and its flags in its own help', async () => {
     expect((await run(['help'])).out).toMatch(/\n {2}decide {2,}\S/);
     const asked = await run(['decide', '--help']);
     expect(asked.code).toBe(0);
-    expect(asked.out).toContain('factory decide ID OPTION [--note TEXT] [--home DIR]');
+    expect(asked.out).toContain('factory decide ID OPTION [--made-by NAME] [--note TEXT] [--since TIME] [--home DIR]');
     expect(asked.out).toContain('factory decide read ID [--json] [--home DIR]');
-    expect(asked.out).toContain('Read exit codes: 0 for a matching record, 1 for no owner proof, 2 for usage, 4 for a stop.');
+    expect(asked.out).toContain('Read exit codes: 0 for a closed request, 1 for an open one, 2 for usage or an unknown id.');
     expect(asked.out).toMatch(/--note TEXT\s+The reason for the answer/);
   });
 
-  it('gives the decide command no flag that skips the question: only home and note, and the flags of every command', () => {
+  it('gives the decide command only the flags of an answer and the home', () => {
     const decide = commandTable.find((command) => command.name === commands.decide);
-    expect(Object.keys(decide?.options ?? {}).sort()).toEqual([flags.home, flags.note].sort());
+    expect(Object.keys(decide?.options ?? {}).sort()).toEqual(['home', 'made-by', 'note', 'since']);
   });
 
-  it('routes read before the answer checks and keeps the answer form unchanged', async () => {
+  it('records an answer in a session with no terminal, and reads it back', async () => {
     const repo = await boardNode({ board: boardText([], []) });
+    repo.deps.seedDir(`${BOARD_HOME}/.factory/decision-profile`);
+    const deps = { ...repo.deps, stdinIsTTY: false, stdoutIsTTY: false, env: { ...repo.deps.env, CLAUDECODE: '1' } };
     const runBoard = async (argv: readonly string[]) => {
       const sink = captureSink();
-      const code = await runCli([...argv, '--home', BOARD_HOME], repo.deps, sink);
+      const code = await runCli([...argv, '--home', BOARD_HOME], deps, sink);
       return { code, out: sink.out.join(''), err: sink.errors.join('') };
     };
+    expect((await runBoard(['decide', 'read', 'D-1'])).code).toBe(2);
+    await runBoard(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Plan A']);
+    expect((await runBoard(['decide', 'read', 'D-1'])).code).toBe(1);
+    expect((await runBoard(['decide', 'read', 'D-1', '--note', 'x'])).err).toContain('does not take --note');
+    const answered = await runBoard(['decide', 'D-1', 'a', '--made-by', 'Ada', '--note', 'It is small.']);
+    expect(answered.code, answered.err).toBe(0);
     const read = await runBoard(['decide', 'read', 'D-1']);
-    expect(read.code).toBe(1);
-    expect(read.out).toContain('no owner proof');
-    expect((await runBoard(['decide', 'D-1', 'a', '--json'])).code).toBe(2);
-    const noTerminal = await runBoard(['decide', 'D-1', 'a']);
-    expect(noTerminal.code).toBe(4);
-    expect(noTerminal.err).toContain('terminal window');
-    expect(repo.commits).toEqual([]);
+    expect(read.code).toBe(0);
+    expect(read.out).toContain('Given by: Ada');
+    expect(repo.commits).toHaveLength(2);
   });
 
   it('runs request add, request list, request close, queue set and queue show from the command line, with the flags in any place', async () => {
@@ -1358,7 +1240,7 @@ describe('the item and track commands in the command line', () => {
     expect(help.out).toMatch(/--now\s+With update: /);
   });
 
-  it('closes a request with --made-by and --decision from the command line, and the output line names the decider', async () => {
+  it('closes a request with --made-by and --decision from the command line, and the output line shows the name', async () => {
     const repo = await boardNode({ board: boardText([], []) });
     const runBoard = async (argv: readonly string[]) => {
       const sink = captureSink();
@@ -1368,42 +1250,33 @@ describe('the item and track commands in the command line', () => {
     await runBoard(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Plan A']);
     const closed = await runBoard(['request', 'close', 'D-1', '--made-by', 'coordinator', '--decision', 'Use plan A']);
     expect(closed.code).toBe(0);
-    expect(closed.out).toBe('Closed D-1: Pick (decided by the coordinator, no owner authority)\n');
+    expect(closed.out).toBe('Closed D-1: Pick (Given by: coordinator)\n');
   });
 
-  it('shows the relayed close and the log of a decision in the help of request, with their flags, and no word of the decide command', async () => {
+  it('shows the close and the log of a decision in the help of request, with their flags', async () => {
     const asked = await run(['request', '--help']);
     expect(asked.code).toBe(0);
-    expect(asked.out).toContain('factory request close ID --relayed [--relayed-by NAME] --decision TEXT [--since STAMP] [--home DIR]');
+    expect(asked.out).toContain('factory request close ID [--decision TEXT [--made-by NAME] [--since TIME]] [--home DIR]');
     expect(asked.out).toContain('factory request update ID [--title TEXT] [--question TEXT] [--kind KIND] [--now | --later] [--option KEY=TEXT]... [--recommend KEY] [--why KEY=TEXT]... [--field LABEL=TEXT]... [--home DIR]');
     expect(asked.out).toContain('factory request rank ID --after ID|--first|--last [--home DIR]');
     expect(asked.out).toContain('factory request doc ID PATH|NAME:PATH|https://... [--home DIR]');
     expect(asked.out).toContain('factory request doc ID TEXT --remove [--home DIR]');
     expect(asked.out.replace(/\s+/g, ' ')).toContain('Each log call adds a new row.');
-    expect(asked.out).toContain('factory request log --title TEXT --made-by WHO --decision TEXT [--home DIR]');
-    expect(asked.out).not.toContain('factory request log --relayed');
-    expect(asked.out).toMatch(/--relayed-by NAME\s+With --relayed: /);
-    expect(asked.out).toMatch(/--relayed\s+With close: /);
-    expect(asked.out.replace(/\s+/g, ' ')).toContain(relayedMarker);
-    expect(asked.out.toLowerCase()).not.toContain('decide');
+    expect(asked.out).toContain('factory request log --title TEXT --decision TEXT [--made-by NAME] [--home DIR]');
+    expect(asked.out).not.toContain('--relayed');
   });
 
-  it('passes the relayed flag and the title of a log to the command from the command line', async () => {
+  it('passes the title and the name of a log to the command from the command line', async () => {
     const repo = await boardNode({ board: boardText([], []) });
     const runBoard = async (argv: readonly string[]) => {
       const sink = captureSink();
       const code = await runCli([...argv, '--home', BOARD_HOME], repo.deps, sink);
       return { code, out: sink.out.join(''), err: sink.errors.join('') };
     };
-    await runBoard(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Plan A']);
-    const relayed = await runBoard(['request', 'close', 'D-1', '--relayed', '--decision', 'Use plan A']);
-    expect(relayed.code).toBe(2);
-    expect(relayed.err).toContain('TMUX_PANE');
-    expect(relayed.err).not.toContain('Use plan A');
-    const logged = await runBoard(['request', 'log', '--title', 'Naming', '--made-by', 'delegate', '--decision', 'Use short names']);
+    const logged = await runBoard(['request', 'log', '--title', 'Naming', '--made-by', 'lead', '--decision', 'Use short names']);
     expect(logged.code).toBe(0);
-    expect(logged.out).toBe('Logged D-2: Naming (decided by the delegate, no owner authority)\n');
-    expect(repo.commits).toHaveLength(2);
+    expect(logged.out).toBe('Logged D-1: Naming (Given by: lead)\n');
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('prints the document of request add and of queue set for the JSON flag', async () => {
@@ -1556,107 +1429,5 @@ describe('the command seam of a recipe', () => {
     expect(new Set(names).size).toBe(names.length);
     expect(names.filter((name) => coreNames.includes(name))).toEqual([]);
     expect(namesOf(commandTable)).toEqual([...coreNames, ...names]);
-  });
-});
-
-describe('the guard values of a command line', () => {
-  /** The guarded node in other letter case: on a volume that tells letter case apart, another folder. */
-  const CASE_HOME = '/h/Guarded';
-  const CONFIG_FILE = `${GUARDED_HOME}/${files.config}`;
-
-  /** A row that prints the install rules guard value for the guarded node and for another home. */
-  const probeRow = (name: string, options: Command['options'], other: string = OTHER_HOME): Command => ({
-    name,
-    summary: 'A row for the test.',
-    usage: `factory ${name}`,
-    options,
-    run: async (_given, deps) => {
-      const text = `${await guardOn(deps, OFF_GUARD, GUARDED_HOME)} ${await guardOn(deps, OFF_GUARD, other)}`;
-      return ok({ lines: [{ level: 'text', text }], json: { schema: 'test/v1' }, warnings: [], failed: false });
-    },
-  });
-  const [software] = recipes;
-  const registry: RecipeRegistry = [{
-    ...software,
-    commands: (host) => [
-      ...(software.commands?.(host) ?? []),
-      probeRow('probe', { [flags.home]: foundHomeOption }),
-      probeRow('probe-plain', {}),
-      probeRow('probe-case', { [flags.home]: foundHomeOption }, CASE_HOME),
-    ],
-  }];
-
-  const runProbe = async (argv: readonly string[], deps: Deps) => {
-    const sink = captureSink();
-    const code = await runCli([...argv], deps, sink, registry);
-    return { code, out: sink.out.join(''), err: sink.errors.join('') };
-  };
-
-  it('keeps the test home of the hook in step with the guarded node', () => {
-    expect(guardProbe.home).toBe(GUARDED_HOME);
-  });
-
-  it.each([
-    ['the home flag', ['--home', GUARDED_HOME], '/w'],
-    ['the nearest config', [], GUARDED_HOME],
-  ])('gives a command that finds its home by %s the values of that home, and every guard on for another home', async (_name, words, cwd) => {
-    expect(await runProbe(['probe', ...words], guardedNode({ cwd }))).toEqual({ code: 0, out: 'false true\n', err: '' });
-  });
-
-  it('gives every guard on to a command with no home flag, and reads no file for it', async () => {
-    const calls: string[] = [];
-    const deps = withFsWatch(guardedNode({ cwd: GUARDED_HOME }), (method) => calls.push(method));
-    expect(await runProbe(['probe-plain'], deps)).toEqual({ code: 0, out: 'true true\n', err: '' });
-    expect(calls).toEqual([]);
-  });
-
-  it.each([
-    ['a new folder by the home flag, run in the node', ['--home', '/h/new'], GUARDED_HOME, 'true true'],
-    ['a new folder inside the node, with no home flag', [], `${GUARDED_HOME}/new`, 'true false'],
-    ['the node by the home flag', ['--home', GUARDED_HOME], '/w', 'false false'],
-  ])('gives init of %s the values of its home, and every guard on for a folder that is not a node yet', async (_name, words, cwd, shown) => {
-    const result = await runProbe(['init', '--name', guardProbe.initName, ...words], guardedNode({ cwd }));
-    expect(result).toEqual({ code: 0, out: `${shown}\n`, err: '' });
-  });
-
-  it.each(PRE_READ_FAULTS)('gives every guard on to the command and prints nothing more with %s', async (_name, fault) => {
-    expect(await runProbe(['probe', '--home', GUARDED_HOME], fault(guardedNode()))).toEqual({ code: 0, out: 'true true\n', err: '' });
-  });
-
-  it.each([
-    ['a shared file that only the full parse refuses', (deps: FakeDeps): Deps => {
-      deps.seed(CONFIG_FILE, `${deps.files.get(CONFIG_FILE) ?? ''}unknown_key: 1\n`);
-      return deps;
-    }],
-    ['a read fault of the node id, for a list entry with another node id', (deps: FakeDeps): Deps => {
-      registerRoot(deps, GUARDED_HOME, OTHER_NODE_ID);
-      return withFirstConfigReadFault(deps);
-    }],
-  ])('gives every guard on when the registration check can not read the node id: %s', async (_name, fault) => {
-    expect(await runProbe(['probe', '--home', GUARDED_HOME], fault(guardedNode()))).toEqual({ code: 0, out: 'true true\n', err: '' });
-  });
-
-  it('gives no effect to a record whose root differs from the home only in letter case', async () => {
-    const deps = guardedNode({ os: 'darwin' });
-    deps.seed(GUARD_STORE, guardStoreText(sampleConfig().core.node.id, CASE_HOME, [OFF_GUARD], deps.now()));
-    expect(await runProbe(['probe', '--home', GUARDED_HOME], deps)).toEqual({ code: 0, out: 'true true\n', err: '' });
-  });
-
-  it('gives every guard on to a home that differs from the home of the command only in letter case', async () => {
-    expect(await runProbe(['probe-case', '--home', GUARDED_HOME], guardedNode({ os: 'darwin' }))).toEqual({ code: 0, out: 'false true\n', err: '' });
-  });
-
-  it('gives the hook the values of the home that FACTORY_HOME names', async () => {
-    const result = await runProbe(['hook', guardProbe.event], guardedNode({ env: { FACTORY_HOME: GUARDED_HOME } }));
-    expect(result.code).toBe(0);
-    expect(result.err).toBe('');
-    expect(JSON.parse(result.out)).toMatchObject({ hookSpecificOutput: { additionalContext: 'false' } });
-  });
-
-  it('gives the hook every guard on, and reads no file for it, with no FACTORY_HOME', async () => {
-    const calls: string[] = [];
-    const result = await runProbe(['hook', guardProbe.event], withFsWatch(guardedNode({ cwd: GUARDED_HOME }), (method) => calls.push(method)));
-    expect(JSON.parse(result.out)).toMatchObject({ hookSpecificOutput: { additionalContext: 'true' } });
-    expect(calls).toEqual([]);
   });
 });

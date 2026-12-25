@@ -16,7 +16,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
-import { childReasons, commands, files, guardIds, reportKeys, reportLimits, schemaIds, values, workerRecord } from '../../src/names.js';
+import { childReasons, commands, files, reportKeys, reportLimits, schemaIds, values, workerRecord } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { checkReport, readNodeFacts, reportDocOf, reportTextOf, type NodeFacts } from '../../src/report/build.js';
@@ -29,9 +29,9 @@ import type { WorkItem, WorkItemPort } from '../../src/workers/work-items.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { EMPTY_WAITING } from '../helpers/board-repo.js';
 import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { sampleBoard, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { knownItem, sampleDisplay } from '../helpers/work-item.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { allSourceFiles, importPathsOf, stripComments } from '../helpers/source-scan.js';
 import { tmuxHandler, type PaneFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -86,7 +86,7 @@ const fixtureOf = async (options: FixtureOptions = {}): Promise<Fixture> => {
     cwd: '/w',
     os: 'darwin',
     env: { PATH: '/bin', XDG_STATE_HOME: '/state' },
-    run: tmux.handler,
+    run: (call) => (call.command === 'ps' ? psPanes()(call) : tmux.handler(call)),
     ...(options.links === undefined ? {} : { links: options.links }),
   });
   seedConfig(deps, HOME, config);
@@ -753,33 +753,28 @@ describe('report builder: faults', () => {
 });
 
 describe('report builder: nothing private reaches the report', () => {
-  it('holds no owner prefix, no proxy, no session value and no approval value', async () => {
+  it('holds no owner name, no proxy and no session value', async () => {
     const base = sampleConfigWithBoard(sampleBoard());
-    const approval = Object.fromEntries(Object.keys(base.core.approval).map((point) => [point, values.approvalModes[1]]));
     const config: FactoryConfig = {
       ...base,
       core: {
         ...base.core,
-        owner: { display: 'SENTINEL-OWNER-NAME', prefix: '[From {owner}, SENTINEL-OWNER-PREFIX]' },
+        owner: { display: 'SENTINEL-OWNER-NAME' },
         session: { ...base.core.session, model: 'SENTINEL-MODEL', proxy: 'sentinel-proxy', statusline: 'SENTINEL-STATUSLINE' },
         proxies: [{ id: 'sentinel-proxy', base_url: 'http://sentinel-host.invalid:9', health: '/health', on_fail: values.onFail[0] }],
         workers: { alpha: { proxy: 'sentinel-proxy' } },
-        approval,
       } as FactoryConfig['core'],
     };
     const fixture = await fixtureOf({ config, workers: [{ id: 'alpha', event: 'PreToolUse', percent: 40 }] });
     const text = reportTextOf(valueOf(reportDocOf(await factsOf(fixture))));
     const forbidden = [
       'SENTINEL-OWNER-NAME',
-      'SENTINEL-OWNER-PREFIX',
       'SENTINEL-MODEL',
       'sentinel-proxy',
       'sentinel-host',
       'SENTINEL-STATUSLINE',
       SESSION,
       '%',
-      values.approvalModes[1],
-      ...Object.keys(approval),
     ];
     for (const word of forbidden) expect(text, word).not.toContain(word);
   });
@@ -1050,17 +1045,6 @@ describe('report: the command', () => {
     const fixture = await fixtureOf({ links: { [LAYOUT.outboxDir]: '/outside/place' } });
     const result = await run(fixture, '--json');
     expect(result.code).toBe(4);
-    expect(fileOf(fixture)).toBeUndefined();
-    expect([...fixture.deps.files.keys()].filter((path) => path.startsWith('/outside'))).toEqual([]);
-  });
-
-  it('still stops with exit 4 for an outbox folder that is a link while the guard task-files is off, because the report stays in its folder', async () => {
-    const off = [guardIds.taskFiles];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
-    const fixture = await fixtureOf({ config, links: { [LAYOUT.outboxDir]: '/outside/place' } });
-    fixture.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, fixture.deps.now()));
-    const result = await run(fixture, '--json');
-    expect(result.code, result.err).toBe(4);
     expect(fileOf(fixture)).toBeUndefined();
     expect([...fixture.deps.files.keys()].filter((path) => path.startsWith('/outside'))).toEqual([]);
   });

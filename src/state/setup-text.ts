@@ -2,67 +2,56 @@ import { relative } from 'node:path';
 import { holdsBlockMarker } from '../blocks/managed.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { requireNoLinks } from '../core/root-paths.js';
-import { ok } from '../core/result.js';
-import { holdsInvisibleFiller } from '../core/setup-acceptance.js';
-import { commandText, maxSetupTextBytes, type CommandText } from '../names.js';
+import { leadsToUserClaudeFolder } from '../core/paths.js';
+import { err, ok, type Result } from '../core/result.js';
+import { commandText, maxSetupTextBytes, setupFaults, type CommandText } from '../names.js';
 import type { SetupTexts } from '../templates/types.js';
 import type { Layout } from './layout.js';
 
-/** A control character other than the line end and the tab. Plain text holds none of them, and no invisible filler. */
-const CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+/** Why a setup file gives no text. Each fault has its words in `setupFaults`. */
+export type SetupFault = keyof typeof setupFaults;
 
-/** The end of a remedy line: the person runs the command that stopped, by name. */
-const again = (command: CommandText): string => `then run "${commandText(command)}" again.`;
+/** The file and its fault as a part of a sentence. `shown` is the path of the file from the factory folder. */
+export const setupFaultText = (shown: string, fault: SetupFault): string => `${shown} ${setupFaults[fault]}`;
+
+/** The text with LF line ends. */
+export const withLineFeeds = (text: string): string => text.replace(/\r\n?/g, '\n');
 
 /**
- * The text of one setup file, or null when the file is absent. The caller gets the text with LF line ends. The read is
- * bounded, the text must be plain text, and it must hold no managed-block marker, because a marker in the body of a
- * block would break the parse of the block. A link in the path is a security stop (exit 4). Any other problem is an
- * error (exit 1) with a remedy line that names `command`.
+ * The text of one setup file with LF line ends, or null when the file is absent. The file can be a link, but not one into the user
+ * settings folder of Claude Code: that is a fault, and nothing is read there. The read is bounded. A text that is not UTF-8 is a
+ * fault. So is a text with a managed-block marker, because a marker in the body of a block would break the parse of the block.
  */
+export const readSetupText = async (deps: Deps, path: string): Promise<Result<string | null, SetupFault>> => {
+  const named = await deps.fs.lstat(path);
+  if (!named.ok) return err('readFailed');
+  if (named.value === null) return ok(null);
+  if (await leadsToUserClaudeFolder(deps, path)) return err('claudeFolder');
+  const info = await deps.fs.statInfo(path);
+  if (!info.ok) return err('readFailed');
+  if (info.value === null) return ok(null);
+  if (info.value.kind !== 'file') return err('readFailed');
+  if (info.value.size > maxSetupTextBytes) return err('tooLarge');
+  const read = await deps.fs.readTextLimited(path, maxSetupTextBytes, 'fatal');
+  if (!read.ok) {
+    // The strict read does not tell a wrong byte from a read that failed. A lenient read of the same file does.
+    const lenient = await deps.fs.readTextLimited(path, maxSetupTextBytes);
+    return err(lenient.ok ? 'notUtf8' : 'readFailed');
+  }
+  return holdsBlockMarker(read.value) ? err('blockMarker') : ok(withLineFeeds(read.value));
+};
+
+/** As `readSetupText`, for a command: a fault is an error (exit 1) that names the file, and a remedy line that names `command`. */
 export const readSetupFile = async (
   deps: Deps,
   layout: Layout,
   path: string,
   command: CommandText,
 ): Promise<CliResult<string | null>> => {
-  const linked = await requireNoLinks(deps, layout.home, [path]);
-  if (!linked.ok) return linked;
+  const read = await readSetupText(deps, path);
+  if (read.ok) return read;
   const shown = relative(layout.home, path);
-  const kind = await deps.fs.stat(path);
-  if (!kind.ok) return kind;
-  if (kind.value === null) return ok(null);
-  if (kind.value !== 'file') return failure(`${shown} is not a file`, `Move it away, ${again(command)}`);
-
-  const read = await deps.fs.readTextLimited(path, maxSetupTextBytes);
-  if (!read.ok) {
-    return read.error.message.includes('larger than')
-      ? failure(`${shown} is larger than ${maxSetupTextBytes} bytes`, `Shorten ${shown}, ${again(command)}`)
-      : read;
-  }
-  return plainSetupText(shown, read.value, command);
-};
-
-/**
- * The text of a setup file from the bytes that were read: plain text with no managed-block marker, with LF line ends.
- * `init` hashes the bytes of a setup file and renders them from one read, so it takes the text from the digest of the
- * file and gives it to this function. `shown` is the path of the file for the message.
- */
-export const plainSetupText = (shown: string, raw: string, command: CommandText): CliResult<string> => {
-  if (CONTROL_CHARACTER.test(raw) || holdsInvisibleFiller(raw)) {
-    return failure(
-      `${shown} is not plain text: it holds a control character or a hidden character`,
-      `Remove the control characters and the hidden characters from ${shown}, ${again(command)}`,
-    );
-  }
-  if (holdsBlockMarker(raw)) {
-    return failure(
-      `${shown} holds a line that starts a managed block`,
-      `Remove the marker lines from ${shown}, ${again(command)}`,
-    );
-  }
-  return ok(raw.replace(/\r\n?/g, '\n'));
+  return failure(setupFaultText(shown, read.error), `Correct ${shown}, then run "${commandText(command)}" again.`);
 };
 
 /** The text for a block: null when the file is absent or holds nothing but white space. */

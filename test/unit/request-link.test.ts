@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
-import { canonicalRequestText } from '../../src/core/request-hash.js';
+import { canonicalRequestText } from '../../src/core/request-text.js';
 import { ok } from '../../src/core/result.js';
 import * as links from '../../src/board/requests.js';
 import type { RequestLinkRules } from '../../src/board/requests.js';
@@ -37,29 +37,15 @@ const answeredText = (fields: unknown): string => {
 };
 
 // These labels and keys are a stored format, not display text.
-describe('the stored approval link format', () => {
+describe('the stored link format', () => {
   it('keeps the four labels and log keys fixed, apart from the decision title key', () => {
-    expect(names.approvalLinkLabels).toEqual({ point: 'link point', item: 'link item', ref: 'link reference', head: 'link head' });
+    expect(names.requestLinkLabels).toEqual({ point: 'link point', item: 'link item', ref: 'link reference', head: 'link head' });
     expect(names.decisionLogKeys).toMatchObject({
       item: 'item',
       point: 'point',
       boardItem: 'board_item',
       ref: 'ref',
       head: 'head',
-    });
-  });
-
-  it('gives a closed set of proof kinds and one fixed reason for each kind', () => {
-    expect(names.schemaIds.decideRead).toBe('factory.decide-read/v1');
-    expect(names.decideProofKinds).toEqual(['record', 'relayed', 'closed', 'open', 'none', 'mismatch', 'error']);
-    expect(names.decideProofReasons).toEqual({
-      record: 'owner store record matches the request text',
-      relayed: 'answer relayed by the coordinator; no owner proof; this read grants no approval',
-      closed: 'request closed; no owner proof',
-      open: 'request is open; no owner proof',
-      none: 'no owner store record; no owner proof',
-      mismatch: 'owner store record does not match the request text; no owner proof',
-      error: 'request proof could not be read; no owner proof',
     });
   });
 });
@@ -98,7 +84,7 @@ describe('the strict request link reader', () => {
   });
 
   it.each([
-    ['point', 'unknown', 'the request link has an invalid approval point'],
+    ['point', 'unknown', 'the request link has an invalid point'],
     ['item', 'D-12', 'the request link has an invalid board item'],
     ['ref', null, 'the request link has no reference text'],
     ['ref', '0', 'the request link has an invalid reference'],
@@ -173,7 +159,7 @@ describe('the link of an answered request', () => {
     [fieldsOf(), LINK],
     [undefined, null],
     [[{ label: 'head', text: LINK.head }, { label: 'reference', text: LINK.ref }], null],
-  ] as const)('reads the link, if any, from the fields inside the hash wrapper: %j', (fields, link) => {
+  ] as const)('reads the link, if any, from the fields inside the text wrapper: %j', (fields, link) => {
     const request = links.answeredRequestOf(answeredText(fields));
     if (!request.ok) throw new Error(request.error.message);
     expect(links.linkOfFields(request.value[names.decisionKeys.fields], RULES)).toEqual(ok(link));
@@ -182,7 +168,7 @@ describe('the link of an answered request', () => {
   it.each([
     [[{ label: LABELS.item, text: LINK.item }]],
     [{}],
-  ] as const)('refuses invalid link fields inside the hash wrapper: %j', (fields) => {
+  ] as const)('refuses invalid link fields inside the text wrapper: %j', (fields) => {
     const request = links.answeredRequestOf(answeredText(fields));
     if (!request.ok) throw new Error(request.error.message);
     expect(links.linkOfFields(request.value[names.decisionKeys.fields], RULES))
@@ -191,10 +177,10 @@ describe('the link of an answered request', () => {
 
   it.each([
     '', '{', 'null', '[]', '{}',
-    JSON.stringify({ tag: names.requestHash.tag, version: names.requestHash.version, request: null }),
-    JSON.stringify({ tag: 'another tag', version: names.requestHash.version, request: {} }),
-    JSON.stringify({ tag: names.requestHash.tag, version: 2, request: {} }),
-    JSON.stringify({ tag: names.requestHash.tag, version: names.requestHash.version, request: {}, extra: true }),
+    JSON.stringify({ tag: names.requestText.tag, version: names.requestText.version, request: null }),
+    JSON.stringify({ tag: 'another tag', version: names.requestText.version, request: {} }),
+    JSON.stringify({ tag: names.requestText.tag, version: 2, request: {} }),
+    JSON.stringify({ tag: names.requestText.tag, version: names.requestText.version, request: {}, extra: true }),
   ])('refuses malformed request text or its wrapper: %j', (text) => {
     expect(links.answeredRequestOf(text)).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });

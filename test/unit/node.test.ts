@@ -8,17 +8,12 @@ import { fileTransport, parseConfigTexts, runNode } from '../helpers/package-reg
 import { renderConfig } from '../../src/config/render.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
-import { guardSourceFor } from '../../src/core/guard-source.js';
-import { isGuardOn } from '../../src/guards/effective.js';
-import { childReasons, commands, env, guardIds, nodeInbox, nodeSendReasons, reportLimits, schemaIds, treeLimits } from '../../src/names.js';
-import { recipes } from '../../src/recipes/index.js';
+import { childReasons, env, nodeInbox, nodeSendReasons, reportLimits, schemaIds, treeLimits } from '../../src/names.js';
 import { reportTextOf } from '../../src/report/build.js';
 import type { TreeRow, TreeWalk } from '../../src/report/tree.js';
-import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { FACTORY_VERSION } from '../../src/version.js';
-import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
-import { FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -334,26 +329,13 @@ describe('node add-child', () => {
     }
   });
 
-  describe('for a child config that the ping refuses as unsafe', () => {
-    const OTHER_USER = 2000;
-    const CHILD_CONFIG = '/w/web-factory/factory.yaml';
-    const cases: readonly (readonly [what: string, links: Readonly<Record<string, string>>, change: (deps: FakeDeps) => void])[] = [
-      ['a link', { [CHILD_CONFIG]: '/elsewhere/factory.yaml' }, () => undefined],
-      ['another owner', {}, (deps) => void deps.owners.set(CHILD_CONFIG, OTHER_USER)],
-      ['the mode 664', {}, (deps) => void deps.modes.set(CHILD_CONFIG, 0o664)],
-      ['the mode 646', {}, (deps) => void deps.modes.set(CHILD_CONFIG, 0o646)],
-    ];
-
-    it.each(cases)('fails with the fixed reason, writes nothing and keeps the children for a config with %s', async (_what, links, change) => {
-      const deps = make({ homes: webHome, links });
-      change(deps);
-      const before = childrenInFile(deps);
-      const result = await node(deps, 'add-child', '/w/web-factory');
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      if (!result.ok) expect(result.error.message).toBe(`cannot add the child: ${childReasons.configUnsafe}`);
-      expect(deps.atomicWrites).toEqual([]);
-      expect(childrenInFile(deps)).toEqual(before);
-    });
+  it('adds a child whose config is a link, has another owner and can be written by others', async () => {
+    const path = '/w/web-factory/factory.yaml';
+    const deps = make({ homes: webHome, links: { [path]: '/elsewhere/factory.yaml' } });
+    deps.owners.set(path, 2000);
+    deps.modes.set(path, 0o666);
+    await succeeded(deps, 'add-child', '/w/web-factory');
+    expect(childrenInFile(deps)).toEqual([{ id: 'web', address: 'file:///w/web-factory' }]);
   });
 
   it('tells which side needs the upgrade when the schema of the child is not the current one', async () => {
@@ -697,34 +679,17 @@ describe('node tree', () => {
     expect(output.json['omitted']).toBe(7);
   });
 
-  describe('for a child config that the ping refuses (the same answer as node children)', () => {
-    const WEB_CONFIG = `${WEB}/factory.yaml`;
-    const OTHER_USER = 2000;
-    const cases: readonly (readonly [what: string, links: Readonly<Record<string, string>>, change: (deps: FakeDeps) => void])[] = [
-      ['a link', { [WEB_CONFIG]: '/elsewhere/factory.yaml' }, () => undefined],
-      ['another owner', {}, (deps) => void deps.owners.set(WEB_CONFIG, OTHER_USER)],
-      ['the mode 664', {}, (deps) => void deps.modes.set(WEB_CONFIG, 0o664)],
-      ['the mode 646', {}, (deps) => void deps.modes.set(WEB_CONFIG, 0o646)],
-    ];
+  it('shows a child whose config has another owner and can be written by others, and the nodes below it', async () => {
+    const deps = make({ layer: 3, children: [webEntry], homes: { [WEB]: configOf('web', 2) } });
+    seedReport(deps, WEB, reportOf('web', 2, { children: [entryOf('deep', DEEP)] }));
+    seedReport(deps, DEEP, reportOf('deep', 1));
+    deps.owners.set(`${WEB}/factory.yaml`, 2000);
+    deps.modes.set(`${WEB}/factory.yaml`, 0o666);
 
-    it.each(cases)('gives the state and the reason of node children for a config with %s, and reads nothing below the child', async (_what, links, change) => {
-      const base = make({ layer: 3, children: [webEntry], homes: { [WEB]: configOf('web', 2) }, links });
-      seedReport(base, WEB, reportOf('web', 2, { children: [entryOf('deep', DEEP)] }));
-      seedReport(base, DEEP, reportOf('deep', 1));
-      change(base);
-      const touched: string[] = [];
-      const deps = withFsWatch(base, (_method, path) => void touched.push(path));
-
-      const [child] = (await succeeded(deps, 'children')).json['children'] as { status: string; reason: string | null }[];
-      touched.length = 0;
-      const tree = (await succeeded(deps, 'tree')).json;
-      const rows = tree['nodes'] as { state: string; reason: string | null }[];
-
-      expect(child).toEqual(expect.objectContaining({ status: 'unknown', reason: childReasons.configUnsafe }));
-      expect(tree['verdict']).toBe('check');
-      expect(rows.map((row) => [row.state, row.reason])).toEqual([[child?.status, child?.reason]]);
-      expect(touched.filter((path) => path.startsWith(DEEP))).toEqual([]);
-    });
+    expect((await succeeded(deps, 'children')).json['children']).toMatchObject([{ id: 'web', status: 'ok' }]);
+    const tree = (await succeeded(deps, 'tree')).json;
+    expect(tree['verdict']).toBe('ok');
+    expect(tree['nodes']).toHaveLength(2);
   });
 
   it('takes no argument', async () => {
@@ -889,22 +854,19 @@ describe('node send', () => {
   const INBOX = `${CHILD}/.factory/inbox`;
   const TASK = `${HOME}/.factory/orders/task.md`;
   const SENT = `${INBOX}/2030-01-02T03-04-05-678Z-mgr-00000001.md`;
-  const HEADER = ['Sender node id: mgr', `Sender node address: file://${HOME}`, 'Target node id: web', 'Message, no owner authority.'];
+  const HEADER = ['Sender node id: mgr', `Sender node address: file://${HOME}`, 'Target node id: web'];
 
   interface Setup extends NonNullable<Parameters<typeof make>[0]> {
     /** The text of the task file. */
     readonly task?: string;
-    /** The text of the .gitignore in the state folder of the child. Null: the child has no state folder at all. */
-    readonly stateGitignore?: string | null;
+    /** False: the child has no state folder. */
+    readonly stateFolder?: boolean;
   }
 
-  /** The .gitignore of a state repo from before the inbox: it has every line but `inbox/`. */
-  const GITIGNORE_WITHOUT_INBOX = 'state/\nlocks/\nbackups/\nworkers/\n';
-
   /** A node with one child that is ready for a send, and a task file in the orders folder of the node. */
-  const sendable = ({ task = 'Build the page.\n', stateGitignore = STATE_GITIGNORE, ...options }: Setup = {}): FakeDeps => {
+  const sendable = ({ task = 'Build the page.\n', stateFolder = true, ...options }: Setup = {}): FakeDeps => {
     const deps = make({ children: [{ id: 'web', address: `file://${CHILD}` }], homes: webHome, ...options });
-    if (stateGitignore !== null) deps.seed(`${CHILD}/.factory/.gitignore`, stateGitignore);
+    if (stateFolder) deps.seedDir(`${CHILD}/.factory`);
     deps.seed(TASK, task);
     return deps;
   };
@@ -926,16 +888,11 @@ describe('node send', () => {
 
   const inboxFiles = (deps: FakeDeps): string[] => [...deps.files.keys()].filter((path) => path.startsWith(`${INBOX}/`));
 
-  /**
-   * A node that is ready for a send, whose local file holds each guard of `guards` off, with the owner record unless the setup has
-   * none. The factory list names the folder with `origin`.
-   */
-  const guardedSendable = (guards: GuardedSetup, origin: string, setup: Setup = {}): FakeDeps => {
-    const off = guards.off ?? [];
+  /** A node of the factory list that is ready for a send. */
+  const listedSendable = (setup: Setup = {}): FakeDeps => {
     const deps = sendable(setup);
-    seedConfig(deps, HOME, withGuardsOff(configOf('mgr', 2, [{ id: 'web', address: `file://${CHILD}` }]), off));
-    registerRoot(deps, HOME, 'mgr', [], origin);
-    if (guards.record !== false) deps.seed(GUARD_STORE, guardStoreText('mgr', HOME, off, deps.now()));
+    seedConfig(deps, HOME, configOf('mgr', 2, [{ id: 'web', address: `file://${CHILD}` }]));
+    registerRoot(deps, HOME, 'mgr');
     return deps;
   };
 
@@ -950,107 +907,67 @@ describe('node send', () => {
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
-  describe.each(FOLDER_ORIGINS)('the guard owner-go in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.ownerGo))('keeps the full message header for a child with owner-go on: sender %s', async (_state, setup, on) => {
-      const deps = guardedSendable(setup, origin);
-      registerRoot(deps, CHILD, 'web');
-      const sender = await guardSourceFor(deps, HOME, recipes, commands.node).read();
-      const child = await guardSourceFor(deps, CHILD, recipes, commands.start).read();
-      expect(isGuardOn(sender.values, guardIds.ownerGo)).toBe(on);
-      expect(isGuardOn(child.values, guardIds.ownerGo)).toBe(true);
-
-      const result = await sendLine(deps);
-      expect(result.code, result.err).toBe(0);
-      expect(deps.files.get(SENT)).toBe(`${HEADER.join('\n')}\n\nBuild the page.\n`);
-      expect(result.out).not.toContain(`The guard ${guardIds.ownerGo} is off`);
-    });
-  });
-
-  describe.each(FOLDER_ORIGINS)('the guard task-files in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.taskFiles))('sends a task with a control character only while the guard counts as off: %s', async (_state, setup, on) => {
-      const deps = guardedSendable(setup, origin, { task: 'a\u0001b\n' });
-      const result = await sendLine(deps);
-      expect(result.code, result.err).toBe(on ? 2 : 0);
-      expect(inboxFiles(deps)).toEqual(on ? [] : [SENT]);
-      expect(result.out.includes(`The guard ${guardIds.taskFiles} is off`)).toBe(!on);
-    });
-
-    it.each(guardStatesOf(guardIds.taskFiles))('writes into the inbox of a child whose state repo does not ignore it only while the guard counts as off: %s', async (_state, setup, on) => {
-      const deps = guardedSendable(setup, origin, { stateGitignore: GITIGNORE_WITHOUT_INBOX });
-      const result = await sendLine(deps);
-      expect(result.code, result.err).toBe(on ? 3 : 0);
-      expect(inboxFiles(deps)).toEqual(on ? [] : [SENT]);
-    });
-
-    it.each(guardStatesOf(guardIds.taskFiles))('sends a task file below a folder that starts with a dot only while the guard counts as off: %s', async (_state, setup, on) => {
-      const file = `${HOME}/.drafts/task.md`;
-      const deps = guardedSendable(setup, origin);
+  describe('the task file of a send', () => {
+    it.each([
+      ['below a folder that starts with a dot', `${HOME}/.drafts/task.md`],
+      ['outside the factory folder', '/elsewhere/task.md'],
+    ])('sends a task file %s', async (_name, file) => {
+      const deps = listedSendable();
       deps.seed(file, 'Build the page.\n');
       const result = await sendLine(deps, file);
-      expect(result.code, result.err).toBe(on ? 4 : 0);
-      expect(inboxFiles(deps)).toEqual(on ? [] : [SENT]);
+      expect(result.code, result.err).toBe(0);
+      expect(deps.files.get(SENT)).toContain('Build the page.\n');
     });
 
-    it.each(guardStatesOf(guardIds.taskFiles))('refuses the local config as a task file with exit 4 with every value of the guard, so the owner prefix never reaches a child: %s', async (_state, setup) => {
-      const deps = guardedSendable(setup, origin);
-      const result = await sendLine(deps, LOCAL_PATH);
-      expect(result.code, result.err).toBe(4);
-      expect(result.err).toContain('factory.local.yaml holds the settings of one person on one machine');
-      expect(inboxFiles(deps)).toEqual([]);
+    it('sends a task file that is a link', async () => {
+      const link = `${HOME}/.factory/orders/link.md`;
+      const deps = listedSendable({ links: { [link]: TASK } });
+      deps.seed(link, 'Build the page.\n');
+      const result = await sendLine(deps, link);
+      expect(result.code, result.err).toBe(0);
+      expect(deps.files.get(SENT)).toContain('Build the page.\n');
     });
 
-    describe('with the guard off and its owner record', () => {
-      const OFF: GuardedSetup = { off: [guardIds.taskFiles] };
-
-      it('still refuses a link as the inbox with exit 4, because a task file goes only into the inbox of the child', async () => {
-        const deps = guardedSendable(OFF, origin, { links: { [INBOX]: '/elsewhere' } });
-        deps.seedDir(INBOX);
-        const result = await sendLine(deps);
-        expect(result.code, result.err).toBe(4);
-        expect(result.err).toContain(nodeSendReasons.unsafe);
-      });
-
-      it('still refuses a full inbox with exit 3, because the inbox stays within its count', async () => {
-        const deps = guardedSendable(OFF, origin);
-        for (let index = 0; index < nodeInbox.maxFiles; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
-        const result = await sendLine(deps);
-        expect(result.code, result.err).toBe(3);
-        expect(inboxFiles(deps)).toHaveLength(nodeInbox.maxFiles);
-      });
-
-      it('still refuses a child with no state folder with exit 3, and makes no folder', async () => {
-        const deps = guardedSendable(OFF, origin, { stateGitignore: null });
-        const result = await sendLine(deps);
-        expect(result.code, result.err).toBe(3);
-        expect(deps.dirs.has(`${CHILD}/.factory`)).toBe(false);
-      });
-
-      it('still refuses an id that is not a child with exit 2, because a task file goes only to a child', async () => {
-        const deps = guardedSendable(OFF, origin);
-        const result = await sendLine(deps, TASK, 'nobody');
-        expect(result.code, result.err).toBe(2);
-        expect(result.err).toContain(nodeSendReasons.notChild);
-      });
-
-      it('still refuses a task file that is a link with exit 4', async () => {
-        const link = `${HOME}/.factory/orders/link.md`;
-        const deps = guardedSendable(OFF, origin, { links: { [link]: TASK } });
-        const result = await sendLine(deps, link);
-        expect(result.code, result.err).toBe(4);
-        expect(result.err).toContain('it is a link');
-        expect(deps.dirs.has(INBOX)).toBe(false);
-      });
-    });
-  });
-
-  describe.each(FOLDER_ORIGINS)('the guard secrets in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.secrets))('sends a task with text like a token only while the guard counts as off, and prints no value: %s', async (_state, setup, on) => {
-      const deps = guardedSendable(setup, origin, { task: `Push with ${FAKE_GITHUB_TOKEN} now.\n` });
+    it('sends to a child behind a link whose .gitignore does not name the inbox', async () => {
+      const deps = listedSendable({ links: { [CHILD]: '/real/web' } });
+      seedConfig(deps, '/real/web', configOf('web', 1));
+      deps.seed('/real/web/.factory/.gitignore', 'state/\nlocks/\n');
       const result = await sendLine(deps);
-      expect(result.code, result.err).toBe(on ? 4 : 0);
-      expect(inboxFiles(deps)).toEqual(on ? [] : [SENT]);
-      expect(`${result.out}${result.err}`).not.toContain(FAKE_GITHUB_TOKEN);
-      expect(result.out.includes(`The guard ${guardIds.secrets} is off`)).toBe(!on);
+      expect(result.code, result.err).toBe(0);
+      expect(deps.files.get(SENT.replace(CHILD, '/real/web'))).toContain('Build the page.\n');
+      expect(deps.files.get('/real/web/.factory/.gitignore')).toBe('state/\nlocks/\n');
+    });
+
+    it('fails with exit 1 for a link as the inbox, and writes nothing through it', async () => {
+      const deps = listedSendable({ links: { [INBOX]: '/elsewhere' } });
+      deps.seedDir(INBOX);
+      const result = await sendLine(deps);
+      expect(result.code, result.err).toBe(1);
+      expect(result.err).toContain('must not be links');
+      expect([...deps.files.keys()].filter((path) => path.startsWith('/elsewhere/') || path.startsWith(`${INBOX}/`))).toEqual([]);
+    });
+
+    it('refuses a full inbox with exit 3, because the inbox stays within its count', async () => {
+      const deps = listedSendable();
+      for (let index = 0; index < nodeInbox.maxFiles; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
+      const result = await sendLine(deps);
+      expect(result.code, result.err).toBe(3);
+      expect(inboxFiles(deps)).toHaveLength(nodeInbox.maxFiles);
+    });
+
+    it('fails with exit 1 for a child with no state folder, and makes no folder', async () => {
+      const deps = listedSendable({ stateFolder: false });
+      const result = await sendLine(deps);
+      expect(result.code, result.err).toBe(1);
+      expect(result.err).toContain('has the folder .factory');
+      expect(deps.dirs.has(`${CHILD}/.factory`)).toBe(false);
+    });
+
+    it('refuses an id that is not a child with exit 2, because a task file goes only to a child', async () => {
+      const deps = listedSendable();
+      const result = await sendLine(deps, TASK, 'nobody');
+      expect(result.code, result.err).toBe(2);
+      expect(result.err).toContain(nodeSendReasons.notChild);
     });
   });
 
@@ -1076,6 +993,15 @@ describe('node send', () => {
     expect(output.json['steps']).toEqual([expect.stringContaining('ListAgents'), expect.stringContaining('SendMessage')]);
   });
 
+  it.each([
+    ['a token', `Push with ${FAKE_GITHUB_TOKEN} now.\n`],
+    ['characters that the screen does not show', 'a\u0001b\u001b[31m\u202e\u200bc\rd\n'],
+  ])('sends a task with %s as it is', async (_name, task) => {
+    const deps = sendable({ task });
+    await sent(deps);
+    expect(deps.files.get(SENT)).toBe(`${HEADER.join('\n')}\n\n${task}`);
+  });
+
   it('never replaces a file that has the name, and exits 1', async () => {
     const deps = sendable();
     deps.seed(SENT, 'old\n');
@@ -1090,57 +1016,10 @@ describe('node send', () => {
     expect(deps.files.has(SENT)).toBe(true);
   });
 
-  it('exits 3 and names factory upgrade when the state repo of the child does not ignore the inbox yet', async () => {
-    const deps = sendable({ stateGitignore: GITIGNORE_WITHOUT_INBOX });
-    expect(deps.files.get(`${CHILD}/.factory/.gitignore`)).toBe(GITIGNORE_WITHOUT_INBOX);
-    const error = await refused(deps);
-    expect(exitCodeOf[error.kind]).toBe(3);
-    expect(error.message).toContain(nodeSendReasons.notIgnored);
-    expect(error.hint).toContain('factory upgrade');
-    expect(deps.dirs.has(INBOX)).toBe(false);
-  });
-
-  it('exits 3 and names factory upgrade when the child has no state folder, and does not make one', async () => {
-    const deps = sendable({ stateGitignore: null });
-    const error = await refused(deps);
-    expect(exitCodeOf[error.kind]).toBe(3);
-    expect(error.message).toContain(nodeSendReasons.notIgnored);
-    expect(error.hint).toContain('factory upgrade');
-    expect(deps.dirs.has(`${CHILD}/.factory`)).toBe(false);
-  });
-
   it('sends the text with LF line ends when the file has CRLF, and accepts a tab', async () => {
     const deps = sendable({ task: 'one\r\n\ttwo\r\n' });
     await sent(deps);
     expect(deps.files.get(SENT)).toBe(`${HEADER.join('\n')}\n\none\n\ttwo\n`);
-  });
-
-  it.each([
-    ['a C0 control character', 'a\u0001b'],
-    ['an escape character', 'a\u001b[31mb'],
-    ['a DEL character', 'a\u007fb'],
-    ['a C1 control character', 'a\u0085b'],
-    ['a carriage return that is no part of CRLF', 'a\rb'],
-    ['a bidi control character', 'a‮b'],
-    ['a bidi isolate', 'a⁦b'],
-    ['a zero width space', 'a​b'],
-    ['a line separator', 'a b'],
-    ['a byte order mark', '﻿a'],
-  ])('exits 2 for %s in the task, and writes nothing', async (_name, task) => {
-    const deps = sendable({ task });
-    const error = await refused(deps);
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(nodeSendReasons.controlChars);
-    expect(deps.dirs.has(INBOX)).toBe(false);
-  });
-
-  it('exits 4 for token-shaped text, and no output repeats the value', async () => {
-    const deps = sendable({ task: `Push with ${FAKE_GITHUB_TOKEN} now.\n` });
-    const error = await refused(deps);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(nodeSendReasons.token);
-    expect(JSON.stringify(error)).not.toContain('a'.repeat(20));
-    expect(deps.dirs.has(INBOX)).toBe(false);
   });
 
   it('exits 3 when the inbox of the child holds the most files', async () => {
@@ -1171,15 +1050,15 @@ describe('node send', () => {
     expect(`${error.message}${error.hint}`).not.toContain('schema 1');
   });
 
-  it('exits 4 for a child that shows another layer than the layer below, and writes nothing', async () => {
+  it('exits 1 for a child that shows another layer than the layer below, and writes nothing', async () => {
     const deps = sendable({ homes: { [CHILD]: configOf('web', 2) } });
     const error = await refused(deps);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(nodeSendReasons.mismatch);
     expect(deps.dirs.has(INBOX)).toBe(false);
   });
 
-  it('removes the file and exits 4 when the child shows another id after the write', async () => {
+  it('removes the file and exits 1 when the child shows another id after the write', async () => {
     const deps = sendable();
     const racing: Deps = {
       ...deps,
@@ -1193,12 +1072,12 @@ describe('node send', () => {
       },
     };
     const error = await refused(racing);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(nodeSendReasons.mismatch);
     expect(inboxFiles(deps)).toEqual([]);
   });
 
-  it('exits 4 and names the file and the delete step when the removal fails', async () => {
+  it('exits 1 and names the file and the delete step when the removal fails', async () => {
     const deps = sendable();
     const racing: Deps = {
       ...deps,
@@ -1213,7 +1092,7 @@ describe('node send', () => {
       },
     };
     const error = await refused(racing);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(nodeSendReasons.removeFailed);
     expect(error.message).toContain(SENT);
     expect(error.hint).toContain(`rm ${SENT}`);
@@ -1228,27 +1107,19 @@ describe('node send', () => {
     }],
     ['an id that is not a child', 2, nodeSendReasons.notChild, () => ({ deps: sendable(), words: ['send', 'nobody'] })],
     ['a task file that does not exist', 2, null, () => ({ deps: sendable(), file: `${HOME}/.factory/orders/none.md` })],
-    ['a control character in the task', 2, nodeSendReasons.controlChars, () => ({ deps: sendable({ task: 'a\u0001b' }) })],
     ['a child that does not answer', 3, nodeSendReasons.notAnswering, () => ({ deps: sendable({ homes: { [CHILD]: null } }) })],
     ['a full inbox', 3, nodeSendReasons.full, () => {
       const deps = sendable();
       for (let index = 0; index < nodeInbox.maxFiles; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
       return { deps };
     }],
-    ['a state repo that does not ignore the inbox', 3, nodeSendReasons.notIgnored, () => ({ deps: sendable({ stateGitignore: GITIGNORE_WITHOUT_INBOX }) })],
-    ['a child with no state folder', 3, nodeSendReasons.notIgnored, () => ({ deps: sendable({ stateGitignore: null }) })],
-    ['another id in the child', 4, nodeSendReasons.mismatch, () => ({ deps: sendable({ homes: { [CHILD]: configOf('other', 1) } }) })],
-    ['a link as the inbox', 4, nodeSendReasons.unsafe, () => {
+    ['a child with no state folder', 1, nodeSendReasons.io, () => ({ deps: sendable({ stateFolder: false }) })],
+    ['another id in the child', 1, nodeSendReasons.mismatch, () => ({ deps: sendable({ homes: { [CHILD]: configOf('other', 1) } }) })],
+    ['a link as the inbox', 1, nodeSendReasons.io, () => {
       const deps = sendable({ links: { [INBOX]: '/elsewhere' } });
       deps.seedDir(INBOX);
       return { deps };
     }],
-    ['a child folder that another user owns', 4, nodeSendReasons.unsafe, () => {
-      const deps = sendable();
-      deps.owners.set(CHILD, 0);
-      return { deps };
-    }],
-    ['a token in the task', 4, nodeSendReasons.token, () => ({ deps: sendable({ task: `${FAKE_GITHUB_TOKEN}\n` }) })],
   ];
 
   it.each(CASES)('exits with the right code for %s, and the remedy names a command', async (_name, code, reason, build) => {

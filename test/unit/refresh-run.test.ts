@@ -1,10 +1,10 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
 import { paneListArgs } from '../../src/launch/tmux.js';
-import { guardIds, guardValues, refreshRunPath, refreshText, refreshWait, type HookEvent } from '../../src/names.js';
+import { refreshRunPath, refreshText, refreshWait, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import {
@@ -14,7 +14,7 @@ import { actCoordinator, actWorker, pollOnce, refreshExitCode, runRefresh } from
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
-import { ownSettingsWithRules, seedOwnHooks, seedUnacceptedSetup, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { startCommandText, tmuxHandler, type PaneFixture, type TmuxFixture } from '../helpers/tmux-fake.js';
 import { coordinatorWordsOf, launchWordsOf } from '../helpers/worker-launch-words.js';
@@ -140,14 +140,14 @@ const make = async (setup: Setup = {}) => {
   };
   deps.seedDir(FILES.stateDir);
   deps.seedDir(`${HOME}/web`);
-  seedOwnHooks(deps, FILES.coordinatorDir, HOME);
+  seedOwnHooks(deps, FILES.coordinatorDir);
   value(await writeCoordinatorSession(deps, HOME, COORDINATOR));
   await hook(deps, COORDINATOR, NODE, 'Stop');
   for (const [id, event] of Object.entries(events)) {
     const session = workerSession.get(id);
     if (session === undefined) throw new Error('fixture has no worker session');
     const workCopy = `${HOME}/work-copies/web/${id}`;
-    seedOwnHooks(deps, workCopy, HOME);
+    seedOwnHooks(deps, workCopy);
     value(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy, branch: `worker/${id}` }));
     value(await writeWorkerSession(deps, HOME, id, session));
     await hook(deps, session, id, event);
@@ -348,14 +348,11 @@ describe('refresh runner', () => {
     expect(lab.deps.terminated).toEqual([]);
   });
 
-  it.each([guardValues.on, guardValues.off])('chooses the same targets and enforces idle with every guard %s', async (guard) => {
+  it('makes the worker that asks the last worker, and stops no worker that is not idle', async () => {
     const lab = await make({ events: { alpha: 'PreToolUse', beta: 'Stop' } });
-    const deps = { ...lab.deps, guards: guardSourceOf({
-      home: HOME, state: null, values: Object.fromEntries(Object.values(guardIds).map((id) => [id, guard])),
-    }) };
     const workerPane = lab.log.panes().find(({ pid }) => pid === WORKER_PID + 1);
     expect(workerPane).toBeDefined();
-    const record = value(await runRefresh({ ...deps, env: { ...deps.env, TMUX_PANE: workerPane?.id } }, lab.request));
+    const record = value(await runRefresh({ ...lab.deps, env: { ...lab.deps.env, TMUX_PANE: workerPane?.id } }, lab.request));
     expect(lab.deps.terminated).toEqual([WORKER_PID + 1, COORDINATOR_PID]);
     expect(record.outcomes.map(({ id }) => id)).toEqual(['beta', 'alpha', NODE]);
   });
@@ -408,14 +405,14 @@ describe('refresh runner', () => {
       ? exited(0, `${args[3]}|4800|0|1|0|0|0|sh\n`) : undefined);
     if (check === 'copy') value(await lab.deps.fs.remove(COPY));
     if (check === 'settings') lab.deps.seed(settingsFileOf(COPY), '{}');
-    if (check === 'role') seedUnacceptedSetup(lab.deps, HOME, 'Text that the owner did not accept.');
+    if (check === 'role') seedFaultySetup(lab.deps, HOME);
     if (check === 'proxy') config = { ...CONFIG, core: { ...CONFIG.core, workers: { alpha: { proxy: 'p' } }, proxies: [
       { id: 'p', base_url: 'http://127.0.0.1:8899', health: '/health', on_fail: 'stop' },
     ] } };
     const record = value(await runRefresh(lab.deps, { ...lab.request, config }));
     const text = {
       binding: ['factory did not start', 'factory refresh'], copy: ['is not a folder', 'factory worker resume alpha'],
-      settings: ['lack the events', 'factory upgrade'], role: ['setup file is not accepted', 'factory init'],
+      settings: ['lack the events', 'factory upgrade'], role: [FAULTY_SETUP_MESSAGE, 'Correct the text of setup/roles/worker.md'],
       proxy: ['does not answer', 'factory refresh'],
     } as const;
     const [warning, remedy] = text[check];
@@ -471,26 +468,31 @@ describe('refresh runner', () => {
     expect(lab.deps.warned).toEqual([]);
   });
 
-  it('records the instruction notice for the worker that loads the file', async () => {
+  it('never stops a worker whose settings turn every hook off, and names the setting and the step that works', async () => {
     const lab = await make();
-    lab.deps.seed(`${FILES.workCopiesDir}/CLAUDE.md`, '# Project instructions');
+    const file = settingsFileOf(COPY);
+    lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
 
     const record = await finish(lab);
 
     expect(record.outcomes).toEqual([
-      { role: 'worker', id: 'alpha', status: 'resumed', notices: [expect.stringContaining('Agent instruction files')] },
+      {
+        role: 'worker', id: 'alpha', status: 'fault',
+        warning: `worker alpha: cannot tell what the session does: disableAllHooks is true in ${file}, so Claude Code runs no hook`,
+        remedy: `Remove disableAllHooks from ${file}. When the worker waits at its prompt, end its pane. Then run "factory worker resume alpha".`,
+      },
       { role: 'coordinator', id: NODE, status: 'resumed' },
     ]);
-    expect(lab.deps.warned).toEqual([]);
+    expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
+    expect(JSON.parse(lab.deps.files.get(file) ?? '{}')).toMatchObject({ disableAllHooks: true });
   });
 
-  it('requires the busy hook even when the setup text guard is off', async () => {
+  it('requires the busy hook', async () => {
     const lab = await make();
-    const settings = ownSettingsWithRules(HOME, COPY);
+    const settings = ownSettingsEntries;
     const { UserPromptSubmit: _, ...hooks } = settings.hooks;
     lab.deps.seed(settingsFileOf(COPY), JSON.stringify({ ...settings, hooks }));
-    const guards = guardSourceOf({ home: HOME, state: null, values: { [guardIds.setupText]: guardValues.off } });
-    const record = value(await runRefresh({ ...lab.deps, guards }, lab.request));
+    const record = value(await runRefresh(lab.deps, lab.request));
     expectFault(record, 'alpha', 'lack the events: UserPromptSubmit', 'factory upgrade');
     expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
   });
@@ -672,6 +674,18 @@ describe('refresh runner', () => {
     expect(lab.deps.terminated).toEqual([]);
     expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null });
     expect(value(await cancelRefreshRun(lab.deps, HOME)).state).toBe('cancelled');
+  });
+
+  it('stops no coordinator whose settings turn every hook off during the action marker write', async () => {
+    const lab = await make({ events: {} });
+    value(await claimed(lab));
+    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
+    const file = settingsFileOf(layoutOf(HOME).coordinatorDir);
+    const deps = afterMarker(lab, async () => { lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true })); });
+    expect(value(await actCoordinator(deps, lab.request))).toMatchObject({
+      status: 'fault', warning: expect.stringContaining(`disableAllHooks is true in ${file}`), remedy: expect.stringContaining('factory reboot'),
+    });
+    expect(lab.deps.terminated).toEqual([]);
   });
 
   it('refuses a coordinator stop if a worker pointer already names its session id', async () => {

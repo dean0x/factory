@@ -10,7 +10,8 @@ import { toolNames } from './tools.js';
  *   service, a resume of a virtual machine) does not move the start of a process that runs.
  * - On macOS and any other platform it is the UTC start second in milliseconds since the epoch. The `ps -o lstart=` call
  *   uses the C locale and UTC. The parser reads that text as UTC.
- * This module never reads the clock. Refresh uses the same `ps` read on all platforms to compare the start with hook timestamps.
+ * This module never reads the clock. Refresh, stop and status use the same `ps` read on all platforms to compare the start with hook
+ * timestamps.
  * Reset and watch use the elapsed time instead (`paneProcessStart`).
  */
 
@@ -85,6 +86,26 @@ const startFromPs = async (deps: Deps, pid: number): Promise<Result<number, stri
 /** The whole start second as Unix milliseconds, from the UTC time that `ps` prints. */
 export const processStartSecondOf = async (deps: Deps, pid: number): Promise<Result<number, string>> =>
   Number.isSafeInteger(pid) && pid > 0 ? startFromPs(deps, pid) : err(unreadable(pid, 'it is not a pid'));
+
+/** One line of the bulk read: the pid, then the start as `ps -o lstart=` prints it. */
+const PID_AND_START = /^ *([1-9][0-9]*) (.*)$/;
+
+/**
+ * The whole start second of each process, by pid, from one `ps` call for all of them. A pid that `ps` does not name, and a line of
+ * another form, have no entry. A `ps` that fails or runs past the limit is an error. With no pid there is no call.
+ */
+export const processStartSecondsOf = async (deps: Deps, pids: readonly number[]): Promise<Result<ReadonlyMap<number, number>, string>> => {
+  const asked = [...new Set(pids)].filter((pid) => Number.isSafeInteger(pid) && pid > 0);
+  if (asked.length === 0) return ok(new Map());
+  const ran = await deps.run(toolNames.ps, ['-o', 'pid=', '-o', 'lstart=', '-p', asked.join(',')], { timeoutMs: processStart.timeoutMs, utc: true });
+  if (!ran.ok) return err(ran.error.message);
+  if (ran.value.exitCode !== 0) return err(`cannot read the start of the processes: ps ended with code ${ran.value.exitCode}`);
+  return ok(new Map(ran.value.stdout.split('\n').flatMap((line): readonly (readonly [number, number])[] => {
+    const [, pid = '', text = ''] = PID_AND_START.exec(line) ?? [];
+    const start = startMsOfLstart(text);
+    return start === null ? [] : [[Number(pid), start]];
+  })));
+};
 
 const startFromStat = async (deps: Deps, pid: number): Promise<Result<number, string>> => {
   const read = await deps.fs.readTextLimited(`/proc/${pid}/stat`, MAX_STAT_BYTES);

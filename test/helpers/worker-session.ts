@@ -4,6 +4,7 @@ import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.j
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { NODE } from './coordinator-pane.js';
 import type { FakeDeps } from './fake-deps.js';
+import { psPanes } from './ps-fake.js';
 import { tmuxHandler } from './tmux-fake.js';
 
 /**
@@ -40,8 +41,8 @@ export const seedWorkerSession = async (deps: FakeDeps, home: string, seed: Work
 };
 
 /**
- * The deps with a running tmux session of the node that holds one live pane for each worker id. A tmux call goes to the fake. Any
- * other program goes to the deps that the caller gave, and the clock and the files stay shared with them.
+ * The deps with a running tmux session of the node that holds one live pane for each worker id. A tmux call goes to the fake. A `ps` call
+ * says that each pane started long ago. Any other program goes to the deps that the caller gave, and the clock and the files stay shared with them.
  */
 export const withWorkerPanes = (deps: FakeDeps, home: string, workerIds: readonly string[]): FakeDeps => {
   const { handler } = tmuxHandler({
@@ -50,7 +51,10 @@ export const withWorkerPanes = (deps: FakeDeps, home: string, workerIds: readonl
   });
   return {
     ...deps,
-    run: async (command, args, options) =>
-      command === toolNames.tmux ? handler({ command, args, cwd: options?.cwd }) : deps.run(command, args, options),
+    run: async (command, args, options) => {
+      const call = { command, args, cwd: options?.cwd };
+      if (command === toolNames.ps) return psPanes()(call);
+      return command === toolNames.tmux ? handler(call) : deps.run(command, args, options);
+    },
   };
 };

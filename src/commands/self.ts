@@ -7,7 +7,6 @@ import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
-import { guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { CoordinatorPane } from '../launch/tmux.js';
 import {
   commandLines,
@@ -17,7 +16,6 @@ import {
   dirs,
   flags,
   flagText,
-  guardIds,
   lastSeen,
   roles,
   schemaIds,
@@ -28,25 +26,23 @@ import {
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf } from '../state/layout.js';
 import { promptStateOf, readOwnCoordinatorSession } from '../workers/last-seen.js';
-import { requireCoordinatorCaller, requireCoordinatorPane } from '../workers/panes.js';
+import { requireCoordinatorPane } from '../workers/panes.js';
 import { requireOwnHooks, requireResumeFile } from '../workers/session-checks.js';
 
 /**
- * `self reset` (design 4.12): the coordinator queues the line `/compact` in its own pane, after it has written its resume notes. The
- * session runs the line after its current turn, so the command has no idle gate: a session that works or waits at its prompt passes.
- * The command types one fixed line into a pane, so it checks everything first, in a fixed order, and a refusal types nothing:
+ * `self reset` (design 4.12): queues the line `/compact` in the pane of the coordinator, after the coordinator has written its resume
+ * notes. The session runs the line after its current turn, so the command has no idle gate: a session that works or waits at its prompt
+ * passes. The command types one fixed line into a pane, so it checks everything first, in a fixed order, and a refusal types nothing:
  *  1. the words of the command line: none (exit 2), in `parseSelfReset`;
- *  2. the caller rule (`requireCoordinatorCaller`): the env of the caller (exit 2), the tmux session (exit 3, exit 4), the
- *     coordinator pane and the caller pane (exit 3, exit 4, exit 2);
+ *  2. the pane that gets the keys (`requireCoordinatorPane`): the tmux session and the coordinator pane (exit 3, exit 4);
  *  3. the hook settings of the coordinator hold every hook event (exit 3, exit 4 for a link);
  *  4. the last-seen line of the coordinator is its own and holds an event, and no dialog waits (exit 3);
  *  5. the resume notes of the node: the folder and the file are plain, and the file has text (exit 3, exit 4);
- *  6. the pane is read again by the caller rule, and it has the same process (exit 3, exit 4, exit 2);
+ *  6. the pane is read again as in step 2, and it has the same process (exit 3, exit 4);
  *  7. `typeLine`: the mode of the pane is read (exit 1 for a failed read, exit 3 for a pane in a mode of tmux), then the capture of the
  *     screen, which is the last read before the keys (exit 3 for a numbered list of choices).
  * A mode or a dialog that opens after its read and before the keys is not seen. The command does not wait for the compact: the output says
- * that the line is queued. While the session-checks guard is off, steps 2 and 6 skip the env and the caller pane, and read only the
- * coordinator pane, which is the target of the keys.
+ * that the line is queued.
  */
 
 /** The command of a reset with its program name, for the words of a usage error. */
@@ -73,26 +69,26 @@ const THEN_AGAIN = `Then run "${BASE_LINE}" again.`;
 
 /** The hook settings of the coordinator hold every hook event. The remedy is `upgrade`, then `reboot`, so the session reads them. */
 const requireCoordinatorHooks = (deps: Deps, home: string): Promise<CliResult<void>> =>
-  requireOwnHooks(deps, { home, folder: layoutOf(home).coordinatorDir, then: commands.reboot });
+  requireOwnHooks(deps, { folder: layoutOf(home).coordinatorDir, then: commands.reboot });
 
 /**
  * The last-seen line of the coordinator: it is valid, it belongs to this node, and it holds an event. The state `busy` and the state
  * `prompt` pass. The state `waits` is a dialog that the keys could answer, so it is exit 3. A line that is absent, not valid, not owned
- * or without an event says nothing about a dialog, so it is exit 3 only while pane safety is on.
+ * or without an event says nothing about a dialog, so it is exit 3.
  */
-const requireLineWithoutDialog = async (deps: Deps, home: string, nodeId: string, paneId: string, checked: boolean): Promise<CliResult<void>> => {
+const requireLineWithoutDialog = async (deps: Deps, home: string, nodeId: string, paneId: string): Promise<CliResult<void>> => {
   const read = await readOwnCoordinatorSession(deps, home, nodeId);
   if (!read.ok) return read;
   const wait = `Wait until the session reports, or look at the pane ${paneId} in tmux. ${THEN_AGAIN}`;
   const found = read.value;
   switch (found.state) {
     case 'absent':
-      return checked ? notReady(`the ${roles.coordinator} has no last-seen line`, wait) : ok(undefined);
+      return notReady(`the ${roles.coordinator} has no last-seen line`, wait);
     case 'invalid':
     case 'not-owned':
-      return checked ? notReady(`cannot use the last-seen line of the ${roles.coordinator}: ${found.reason}`, wait) : ok(undefined);
+      return notReady(`cannot use the last-seen line of the ${roles.coordinator}: ${found.reason}`, wait);
     case 'valid': {
-      if (checked && found.line[lastSeen.keys.event] === null) {
+      if (found.line[lastSeen.keys.event] === null) {
         return notReady(`the last-seen line of the ${roles.coordinator} holds no event`, wait);
       }
       if (promptStateOf(found.line) === 'waits') {
@@ -121,17 +117,11 @@ const requireResumeNotes = async (deps: Deps, home: string, nodeId: string): Pro
   return notes.ok ? ok(undefined) : notes;
 };
 
-/**
- * The coordinator pane that the reset types into, by the caller rule. While the session-checks guard is off, the rule gives no pane,
- * and the pane comes from the read of the coordinator pane alone: that read chooses the target, so it runs with every value.
- */
-const requireTargetPane = async (deps: Deps, request: SelfResetRequest): Promise<CliResult<CoordinatorPane>> => {
-  const caller = await requireCoordinatorCaller(deps, request.home, request.config, commandLines.selfReset);
-  if (!caller.ok) return caller;
-  return caller.value === null ? requireCoordinatorPane(deps, request.home, request.config, commandLines.selfReset) : ok(caller.value);
-};
+/** The coordinator pane that the reset types into. */
+const requireTargetPane = (deps: Deps, { home, config }: SelfResetRequest): Promise<CliResult<CoordinatorPane>> =>
+  requireCoordinatorPane(deps, home, config, commandLines.selfReset);
 
-/** The pane read again right before the keys, by the caller rule: it must still be the coordinator pane, and the same process. */
+/** The pane read again right before the keys: it must still be the coordinator pane, and the same process. */
 const requireSamePane = async (
   deps: Deps,
   request: SelfResetRequest,
@@ -153,23 +143,17 @@ const requireSamePane = async (
 export const selfReset = async (deps: Deps, request: SelfResetRequest): Promise<CliResult<SelfResetOutcome>> => {
   const { home, config } = request;
   const nodeId = config.core.node.id;
-  const caller = await requireTargetPane(deps, request);
-  if (!caller.ok) return caller;
-  const guards = await guardValuesFor(deps, home);
-  const checked = isGuardOn(guards, guardIds.paneSafety);
-  if (checked) {
-    const hooks = await requireCoordinatorHooks(deps, home);
-    if (!hooks.ok) return hooks;
-  }
-  const line = await requireLineWithoutDialog(deps, home, nodeId, caller.value.paneId, checked);
+  const target = await requireTargetPane(deps, request);
+  if (!target.ok) return target;
+  const hooks = await requireCoordinatorHooks(deps, home);
+  if (!hooks.ok) return hooks;
+  const line = await requireLineWithoutDialog(deps, home, nodeId, target.value.paneId);
   if (!line.ok) return line;
-  if (checked) {
-    const notes = await requireResumeNotes(deps, home, nodeId);
-    if (!notes.ok) return notes;
-  }
-  const pane = await requireSamePane(deps, request, caller.value);
+  const notes = await requireResumeNotes(deps, home, nodeId);
+  if (!notes.ok) return notes;
+  const pane = await requireSamePane(deps, request, target.value);
   if (!pane.ok) return pane;
-  const typed = await typeLine(deps, pane.value.paneId, typing.lines.compact, THEN_AGAIN, guards);
+  const typed = await typeLine(deps, pane.value.paneId, typing.lines.compact, THEN_AGAIN);
   if (!typed.ok) return typed;
   return ok({ paneId: pane.value.paneId });
 };

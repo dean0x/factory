@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { durationMinutes, isSlug, slugify } from '../../src/config/primitives.js';
 import { parseYamlText } from '../../src/config/load.js';
+import { ignoredKeysLine } from '../../src/config/ignored.js';
 import { renderConfig } from '../../src/config/render.js';
 import {
-  CONFIG_SCHEMA_VERSION, fixedGuardKeyWarnings, localConfigSchema, localOf, mergeConfig, mixConfigValue, sharedOf, splitConfigValue,
+  CONFIG_SCHEMA_VERSION, localConfigSchema, mixConfigValue, splitConfigValue,
 } from '../../src/config/schema.js';
-import { guardsFor } from '../../src/guards/registry.js';
 import { describeIssues } from '../../src/core/zod.js';
-import { boardKeys, boardLimits, files, guardConfigWords, guardIds, reservedFieldNames, values } from '../../src/names.js';
+import { boardKeys, boardLimits, files, ignoredKeys, reservedFieldNames, values } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { parseProxyUrl } from '../../src/safety/proxy.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
@@ -17,8 +17,6 @@ import { parseMixed, sampleBoard, sampleConfig, sampleFiles, sampleObject } from
 type Raw = Record<string, any>;
 type Mutate = (raw: Raw) => void;
 
-/** The id of an approval point of the sample recipe. */
-const POINT = Object.keys(sampleConfig().core.approval)[0] ?? '';
 
 const check = (mutate: Mutate) => {
   const raw = sampleObject();
@@ -94,147 +92,100 @@ describe('doc folder config', () => {
   });
 });
 
-describe('guard config values', () => {
-  const guards = guardsFor(recipes[0]);
-  const known = guards.filter((guard) => !guard.fixed).map((guard) => guard.id);
+describe('the config keys that have no effect', () => {
+  const CONTENTS: readonly (readonly [string, unknown])[] = [
+    ['known ids', { 'install-rules': 'off', 'clone-rules': 'on' }],
+    ['an unknown id', { 'no-such-guard': 'off' }],
+    ['a wrong value', { 'install-rules': 3 }],
+    ['a list', ['off', { a: 1 }]],
+    ['a text', 'off'],
+    ['null', null],
+  ];
 
-  it('renders the local guard facts as comments without a change to the values', () => {
-    const sample = sampleConfig();
-    const desired = Object.fromEntries(known.map((id) => [id, 'off' as const]));
-    const { local } = renderConfig({ ...sample, core: { ...sample.core, guards: desired } });
-    for (const { id, fixed, harm, keepsSafe } of guards) {
-      if (!fixed) expect(local).toContain(`  ${id}: "off"    # ${harm ? 'H: ' : ''}${keepsSafe}`);
-      else expect(local).not.toContain(`  ${id}:`);
-    }
-    expect(parseYamlText(local)).toMatchObject({ ok: true, value: { guards: desired } });
-  });
-
-  it('loads files with no guard keys as empty maps', () => {
+  it.each(CONTENTS)('loads both files with %s, as if the keys were not there', (_name, value) => {
     const { shared, local } = sampleFiles();
-    delete shared['shared_guards'];
-    delete local['guards'];
-    const parsed = parseConfig(shared, local);
-    expect(parsed.success && parsed.data.core.guards).toEqual({});
-    expect(parsed.success && parsed.data.core.shared_guards).toEqual({});
-    expect(guards.every((guard) => guard.whenMissing === 'on')).toBe(true);
+    const plain = parseConfig(shared, local);
+    const parsed = parseConfig({ ...shared, [ignoredKeys.sharedGuards]: value }, { ...local, [ignoredKeys.guards]: value });
+    if (!plain.success || !parsed.success) throw new Error('the config does not load');
+    expect(parsed.data).toEqual({ ...plain.data, ignored: parsed.data.ignored });
+    expect(parsed.data.ignored).toEqual({ shared: [{ path: [ignoredKeys.sharedGuards], value }], local: [{ path: [ignoredKeys.guards], value }] });
   });
 
-  it.each([guardIds.cloneRules, guardIds.hookRuntime, guardIds.launchCommands])('loads a local and a shared key of the fixed guard %s and gives one warning for each key', (id) => {
+  it.each(CONTENTS)('keeps %s through a render of both files, so an earlier version still reads them', (_name, value) => {
     const { shared, local } = sampleFiles();
-    for (const [parsed, file, key] of [
-      [parseConfig(shared, { ...local, guards: { [id]: 'on' } }), files.localConfig, 'guards'],
-      [parseConfig(shared, { ...local, guards: { [id]: 'off' } }), files.localConfig, 'guards'],
-      [parseConfig({ ...shared, shared_guards: { [id]: 'on' } }, local), files.config, 'shared_guards'],
-    ] as const) {
-      expect(parsed.success).toBe(true);
-      if (!parsed.success) continue;
-      expect(fixedGuardKeyWarnings(parsed.data)).toEqual([guardConfigWords.fixedKey(file, key, id)]);
-    }
-    expect(guardConfigWords.fixedKey(files.localConfig, 'guards', id)).toBe(
-      `factory.local.yaml: guards.${id}: ${id} is a fixed guard with no setting, so factory ignores the value. Run "factory upgrade" to remove the key.`,
-    );
-    expect(fixedGuardKeyWarnings(parsedOf(sampleObject()))).toEqual([]);
+    const parsed = parseConfig({ ...shared, [ignoredKeys.sharedGuards]: value }, { ...local, [ignoredKeys.guards]: value });
+    if (!parsed.success) throw new Error('the config does not load');
+    const texts = renderConfig(parsed.data);
+    const [sharedText, localText] = [parseYamlText(texts.shared), parseYamlText(texts.local)];
+    expect(sharedText).toMatchObject({ ok: true, value: { [ignoredKeys.sharedGuards]: value } });
+    expect(localText).toMatchObject({ ok: true, value: { [ignoredKeys.guards]: value } });
+    expect(sharedText.ok && localText.ok && parseConfig(sharedText.value, localText.value)).toEqual({ success: true, data: parsed.data });
   });
 
-  it.each(['on', 'off'] as const)('accepts local %s for every guard that is not fixed', (value) => {
+  it.each([
+    ['the modes of an earlier version', { merge: 'delegated', release: 'owner' }, '[From {owner}]'],
+    ['a point of an older layout', { land: 'each' }, 7],
+    ['values that no version wrote', ['on'], null],
+  ])('loads approval and owner.prefix with %s as if they were not there, and a render keeps them', (_name, approval, prefix) => {
     const { shared, local } = sampleFiles();
-    const values = Object.fromEntries(known.map((id) => [id, value]));
-    const parsed = parseConfig(shared, { ...local, guards: values });
-    expect(parsed.success && parsed.data.core.guards).toEqual(values);
+    const plain = parseConfig(shared, local);
+    const old = { ...local, approval, owner: { ...(local['owner'] as object), prefix } };
+    const parsed = parseConfig({ ...shared, approval }, old);
+    if (!plain.success || !parsed.success) throw new Error('the config does not load');
+    expect(parsed.data).toEqual({ ...plain.data, ignored: parsed.data.ignored });
+    const texts = renderConfig(parsed.data);
+    expect(parseYamlText(texts.shared)).toMatchObject({ ok: true, value: { approval } });
+    expect(parseYamlText(texts.local)).toMatchObject({ ok: true, value: { approval, owner: { prefix } } });
+    expect(ignoredKeysLine({ shared: [], local: parsed.data.ignored.local }))
+      .toBe('The keys approval in factory.local.yaml and owner.prefix in factory.local.yaml have no effect now. You can delete them.');
   });
 
-  it('accepts shared on for every guard that is not fixed', () => {
-    const values = Object.fromEntries(known.map((id) => [id, 'on']));
-    const parsed = sharedConfigSchema.safeParse({ ...sampleFiles().shared, shared_guards: values });
-    expect(parsed.success && parsed.data.core.shared_guards).toEqual(values);
-  });
-
-  it.each(['not-a-guard', 'retired-fixture-guard'])('refuses local and shared id %s with the list command', (id) => {
+  it('does not refuse one of the keys in the file of the other', () => {
     const { shared, local } = sampleFiles();
-    for (const parsed of [
-      parseConfig(shared, { ...local, guards: { [id]: 'off' } }),
-      parseConfig({ ...shared, shared_guards: { [id]: 'on' } }, local),
-      parseConfig({ ...shared, shared_guards: { [id]: 'off' } }, local),
-    ]) {
-      expect(parsed.success).toBe(false);
-      if (parsed.success) continue;
-      expect(describeIssues(parsed.error)).toContain(id);
-      expect(describeIssues(parsed.error)).toContain('factory guard list');
-    }
+    expect(parseConfig({ ...shared, [ignoredKeys.guards]: {} }, { ...local, [ignoredKeys.sharedGuards]: {} }).success).toBe(true);
   });
 
-  it('refuses shared off with the guard id and the on-only message', () => {
-    const id = known[0] ?? '';
-    const parsed = sharedConfigSchema.safeParse({ ...sampleFiles().shared, shared_guards: { [id]: 'off' } });
-    expect(parsed.success).toBe(false);
-    if (parsed.success) return;
-    expect(describeIssues(parsed.error)).toContain(id);
-    expect(describeIssues(parsed.error)).toContain('factory.yaml can only turn a guard on');
+  it('writes neither key for a config that holds none', () => {
+    const texts = renderConfig(sampleConfig());
+    for (const text of [texts.shared, texts.local]) expect(text).not.toMatch(/guards|approval|prefix/);
   });
 
-  it.each(['on', 'off'] as const)('refuses each local key in the shared file with local guard value %s', (value) => {
+  it('puts each key into its file through split and mix', () => {
+    const raw = { ...sampleObject(), [ignoredKeys.guards]: { a: 'off' }, [ignoredKeys.sharedGuards]: { b: 'on' } };
+    const { shared, local } = splitConfigValue(raw);
+    expect(shared).toMatchObject({ [ignoredKeys.sharedGuards]: { b: 'on' } });
+    expect(shared).not.toHaveProperty(ignoredKeys.guards);
+    expect(local).toMatchObject({ [ignoredKeys.guards]: { a: 'off' } });
+    expect(mixConfigValue(shared, local)).toEqual(raw);
+  });
+
+  it('names only the keys and the files that are there, in one line', () => {
+    const local = { path: [ignoredKeys.guards], value: null } as const;
+    const shared = { path: [ignoredKeys.sharedGuards], value: null } as const;
+    expect(ignoredKeysLine({ shared: [], local: [] })).toBeNull();
+    expect(ignoredKeysLine({ shared: [], local: [local] })).toBe('The key guards in factory.local.yaml has no effect now. You can delete it.');
+    expect(ignoredKeysLine({ shared: [shared], local: [] })).toBe('The key shared_guards in factory.yaml has no effect now. You can delete it.');
+    expect(ignoredKeysLine({ shared: [shared], local: [local] }))
+      .toBe('The keys guards in factory.local.yaml and shared_guards in factory.yaml have no effect now. You can delete them.');
+  });
+});
+
+describe('the local keys in the shared file', () => {
+  it('refuses each local key and names it', () => {
     const { shared, local } = sampleFiles();
-    const entries = [
-      ...Object.entries(local).filter(([key]) => key !== 'schema' && key !== 'session' && key !== 'guards'),
-      ['guards', { [known[0] ?? '']: value }],
+    const entries: readonly (readonly [string, unknown])[] = [
+      ...Object.entries(local).filter(([key]) => key !== 'schema' && key !== 'session'),
       ['session', { ...shared['session'], proxy: 'none' }],
       ['session', { ...shared['session'], statusline: null }],
       ['state', { remote: null }],
     ];
     for (const [key, data] of entries) {
-      const parsed = parseConfig({ ...shared, [String(key)]: data }, { ...local, guards: { [known[0] ?? '']: value } });
-      expect(parsed.success).toBe(false);
+      const parsed = parseConfig({ ...shared, [key]: data }, local);
+      expect(parsed.success, key).toBe(false);
       if (parsed.success) continue;
       expect(parsed.file).toBe(files.config);
       expect(describeIssues(parsed.error)).toContain('is a local key');
-      if (key === 'guards') {
-        expect(describeIssues(parsed.error)).toContain(known[0]);
-        expect(describeIssues(parsed.error)).toContain('factory guard list');
-      }
     }
-    const badMode = parseConfig(
-      { ...shared, session: { ...shared['session'], permission_mode: 'default' } },
-      { ...local, guards: { [known[0] ?? '']: value } },
-    );
-    expect(badMode.success).toBe(false);
-  });
-
-  it('renders only the saved guard values with one comment per guard', () => {
-    const sample = sampleConfig();
-    const saved = { 'install-rules': 'off', 'resume-routines': 'on' } as const;
-    const sharedSaved = { 'approval-merge': 'on' } as const;
-    const config = { ...sample, core: { ...sample.core, guards: saved, shared_guards: sharedSaved } };
-    const rendered = renderConfig(config);
-    const shared = parseYamlText(rendered.shared);
-    const local = parseYamlText(rendered.local);
-    expect(shared.ok && local.ok && parseConfig(shared.value, local.value)).toMatchObject({ success: true, data: config });
-    for (const id of Object.keys(saved)) expect(rendered.local).toMatch(new RegExp(`  ${id}: [^\\n]+ +# `));
-    expect(rendered.shared).toMatch(/  approval-merge: [^\n]+ +# /);
-    expect(local.ok && local.value).toHaveProperty('guards', saved);
-    expect(shared.ok && shared.value).toHaveProperty('shared_guards', sharedSaved);
-  });
-
-  it('writes no guard value for empty parsed maps', () => {
-    const rendered = renderConfig(sampleConfig());
-    const shared = parseYamlText(rendered.shared);
-    const local = parseYamlText(rendered.local);
-    expect(shared.ok && shared.value).not.toHaveProperty('shared_guards');
-    expect(local.ok && local.value).not.toHaveProperty('guards');
-  });
-
-  it('keeps both guard maps through split, mix and parsed projections', () => {
-    const raw = sampleObject();
-    raw['guards'] = Object.fromEntries(known.map((id, index) => [id, index % 2 === 0 ? 'on' : 'off']));
-    raw['shared_guards'] = Object.fromEntries(known.map((id) => [id, 'on']));
-    const { shared, local } = splitConfigValue(raw);
-    expect(mixConfigValue(shared, local)).toEqual(raw);
-    const parsed = parseConfig(shared, local);
-    expect(parsed.success).toBe(true);
-    if (!parsed.success) return;
-    expect(localOf(parsed.data).guards).toEqual(raw['guards']);
-    expect(sharedOf(parsed.data).core.shared_guards).toEqual(raw['shared_guards']);
-    expect(sharedOf(parsed.data).core).not.toHaveProperty('guards');
-    expect(localOf(parsed.data)).not.toHaveProperty('shared_guards');
   });
 });
 
@@ -252,7 +203,7 @@ describe('config schema 2', () => {
 
   it('fills the defaults of the optional keys', () => {
     const raw = sampleObject();
-    for (const key of ['proxies', 'workers', 'children', 'parent', 'approval', 'sources', 'session']) delete raw[key];
+    for (const key of ['proxies', 'workers', 'children', 'parent', 'sources', 'session']) delete raw[key];
     raw['session'] = { permission_mode: 'auto', effort: 'high', model: 'default' };
     const parsed = parseMixed(raw);
     expect(parsed.success).toBe(true);
@@ -265,32 +216,6 @@ describe('config schema 2', () => {
     expect(parsed.data.core.session).toMatchObject({ proxy: 'none', statusline: null });
   });
 
-  it('fills owner for each approval point that the local file does not name, and keeps a named point', () => {
-    const raw = sampleObject();
-    raw['approval'] = { [POINT]: 'delegated' };
-    const modes = parsedOf(raw).core.approval;
-    expect(modes[POINT]).toBe('delegated');
-    const others = Object.entries(modes).filter(([id]) => id !== POINT);
-    expect(others.length).toBeGreaterThan(0);
-    expect(others.every(([, mode]) => mode === 'owner')).toBe(true);
-    expect(Object.keys(modes).sort()).toEqual(recipes[0].approvalPoints.map((point) => point.id).sort());
-  });
-
-  it('refuses an approval point that the recipe does not list, names the key, and puts the issue in the local file', () => {
-    const raw = sampleObject();
-    raw['approval'] = { 'not-a-point': 'owner' };
-    const parsed = parseMixed(raw);
-    expect(parsed.success).toBe(false);
-    if (parsed.success) return;
-    expect(parsed.file).toBe(files.localConfig);
-    expect(describeIssues(parsed.error)).toContain('approval.not-a-point');
-    expect(describeIssues(parsed.error)).toContain(POINT);
-  });
-
-  it('refuses a mode that is not owner or delegated', () => {
-    expect(check((raw) => (raw['approval'][POINT] = 'never'))).toContain(`approval.${POINT}:`);
-  });
-
   it('accepts a full config with proxies, workers, links, a hosted tracker and a numeric load', () => {
     const message = check((raw) => {
       raw['proxies'] = [{ id: 'local', base_url: 'http://127.0.0.1:8787/v1', health: '/health' }];
@@ -300,7 +225,6 @@ describe('config schema 2', () => {
       raw['parent'] = { id: 'acme', address: 'file:///srv/nodes/acme-factory' };
       raw['children'] = [{ id: 'web', address: 'file:///srv/nodes/web-factory' }];
       raw['owner'].github = 'some-login';
-      raw['approval'] = { [POINT]: 'delegated' };
       raw['sources'] = { web: '/srv/code/web' };
       raw['session'].statusline = 'my-status --short';
       hosted(raw, { watch_interval: '2h' });
@@ -311,11 +235,11 @@ describe('config schema 2', () => {
     expect(message).toBeNull();
   });
 
-  it('defaults on_fail to stop', () => {
+  it('defaults on_fail to direct, so a proxy that is down gives a warning', () => {
     const raw = sampleObject();
     raw['proxies'] = [{ id: 'local', base_url: 'http://127.0.0.1:8787', health: '/health' }];
     const parsed = parsedOf(raw);
-    expect(parsed.core.proxies[0]?.on_fail).toBe('stop');
+    expect(parsed.core.proxies[0]?.on_fail).toBe('direct');
   });
 
   describe('strictness', () => {
@@ -376,8 +300,6 @@ describe('config schema 2', () => {
       ['owner.display empty', (raw: Raw) => (raw['owner'].display = ''), 'owner.display:'],
       ['owner.display long', (raw: Raw) => (raw['owner'].display = 'x'.repeat(81)), 'owner.display:'],
       ['owner.github', (raw: Raw) => (raw['owner'].github = '-bad'), 'owner.github:'],
-      ['owner.prefix without {owner}', (raw: Raw) => (raw['owner'].prefix = '[From me]'), 'owner.prefix:'],
-      ['owner.prefix two lines', (raw: Raw) => (raw['owner'].prefix = '{owner}\nx'), 'owner.prefix:'],
       ['permission_mode', (raw: Raw) => (raw['session'].permission_mode = 'bypassPermissions'), 'session.permission_mode:'],
       ['effort', (raw: Raw) => (raw['session'].effort = 'extreme'), 'session.effort:'],
       ['model', (raw: Raw) => (raw['session'].model = ''), 'session.model:'],
@@ -520,11 +442,11 @@ describe('config schema 2', () => {
       expect(message).not.toContain('recipe.projects');
     });
 
-    it('has one entry in the registry for each recipe id that the core accepts, with a parser and a list of approval points', () => {
+    it('has one entry in the registry for each recipe id that the core accepts, with a parser and a list of request points', () => {
       expect(recipes.map((entry) => entry.id)).toEqual([...values.recipes]);
       for (const entry of recipes) {
         expect(typeof entry.schema.safeParse).toBe('function');
-        expect(entry.approvalPoints.length).toBeGreaterThan(0);
+        expect(entry.requestPoints.length).toBeGreaterThan(0);
       }
     });
 
@@ -855,7 +777,6 @@ describe('config schema 2', () => {
         raw['session'].permission_mode = secret;
         raw['node'].id = secret;
         raw['limits'].load_max = secret;
-        raw['approval'][POINT] = secret;
         raw['owner'].github = secret;
       });
       expect(message).not.toBeNull();
@@ -1059,16 +980,6 @@ describe('the board block', () => {
     expect(message).toEqual(expect.stringContaining('Rename the field'));
   });
 
-  it('refuses a reserved name as the name of a field also when the local file holds the board edits guard off', () => {
-    for (const name of reservedFieldNames) {
-      const message = check((raw) => {
-        raw['board'] = sampleBoard();
-        raw['board'].fields[1].name = name;
-        raw['guards'] = { [guardIds.boardEdits]: 'off' };
-      });
-      expect(message, name).toContain('board.fields.1.name:');
-    }
-  });
 
   it('refuses the keys of a merge record, of an unassign mark and of the stage time as the name of a field, and says to rename the field', () => {
     for (const name of [
@@ -1170,7 +1081,7 @@ describe('the shared file and the local file (design 4.4)', () => {
 
   it('keeps the tracker, the project list, the session way of working and the limits in the shared file', () => {
     const raw = sampleFiles().shared;
-    expect(Object.keys(raw).sort()).toEqual(['limits', 'node', 'recipe', 'schema', 'session', 'shared_guards', 'tracker']);
+    expect(Object.keys(raw).sort()).toEqual(['limits', 'node', 'recipe', 'schema', 'session', 'tracker']);
     expect(Object.keys(raw['session']).sort()).toEqual(['agent', 'effort', 'idle_compaction', 'model', 'permission_mode']);
     expect(Object.keys(raw['limits'])).toContain('idle_after');
     expect(
@@ -1219,13 +1130,12 @@ describe('the shared file and the local file (design 4.4)', () => {
   });
 
   it.each([
-    ['owner', 'owner', (raw: Raw) => (raw['owner'] = { display: 'x', prefix: '{owner}' })],
+    ['owner', 'owner', (raw: Raw) => (raw['owner'] = { display: 'x' })],
     ['session.proxy', 'session.proxy', (raw: Raw) => (raw['session'].proxy = 'none')],
     ['session.statusline', 'session.statusline', (raw: Raw) => (raw['session'].statusline = null)],
     ['state.remote', 'state.remote', (raw: Raw) => (raw['state'] = { remote: null })],
     ['proxies', 'proxies', (raw: Raw) => (raw['proxies'] = [])],
     ['workers', 'workers', (raw: Raw) => (raw['workers'] = {})],
-    ['approval', 'approval', (raw: Raw) => (raw['approval'] = {})],
     ['parent', 'parent', (raw: Raw) => (raw['parent'] = null)],
     ['children', 'children', (raw: Raw) => (raw['children'] = [])],
     ['sources', 'sources', (raw: Raw) => (raw['sources'] = {})],
@@ -1292,9 +1202,6 @@ describe('the shared file and the local file (design 4.4)', () => {
     const cells = messageOf(sharedOf((raw) => (raw['cells'] = {})));
     expect(cells).toContain('cells: is from an older layout');
     expect(cells).toContain('factory init');
-    const land = messageOf(sharedOf((raw) => (raw['approval'] = { land: 'each' })));
-    expect(land).toContain('approval.land: is from an older layout');
-    expect(land).not.toContain('is a local key');
   });
 
   it('merges the two files into the config that the commands use', () => {
@@ -1309,13 +1216,6 @@ describe('the shared file and the local file (design 4.4)', () => {
     expect(!badShared.success && badShared.file).toBe(files.config);
     const badLocal = parseConfig(shared, { ...local, parent: { id: 'Bad', address: 'file:///a' } });
     expect(!badLocal.success && badLocal.file).toBe(files.localConfig);
-  });
-
-  it('merges nothing when the local file names a point that the recipe does not list', () => {
-    const shared = sharedConfigSchema.safeParse(sampleFiles().shared);
-    const local = localConfigSchema.safeParse({ ...sampleFiles().local, approval: { nope: 'owner' } });
-    if (!shared.success || !local.success) throw new Error('the sample must parse');
-    expect(mergeConfig(shared.data, local.data).success).toBe(false);
   });
 
   describe('sources: the local source of a project with no URL', () => {

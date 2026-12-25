@@ -131,11 +131,10 @@ describe('the words track and stage', () => {
     expect(text).toContain('A worker is not a track.');
   });
 
-  it('names the stage as the place of a work item on the board, apart from the work cycle and from an approval', () => {
+  it('names the stage as the place of a work item on the board, apart from the work cycle', () => {
     const text = textOf('stage');
     expect(text).toContain('A stage is where a work item is on the board.');
     expect(text).toContain('It is not a step of the work cycle.');
-    expect(text).toContain('It does not prove approval.');
   });
 
   it.each(['track', 'stage'])('holds the same text in the program and in the first part of docs/glossary.md for "%s"', (term) => {
@@ -255,8 +254,6 @@ describe('docs/glossary.md', () => {
       'packet',
       'track',
       'stage',
-      'approval point',
-      'delegated',
       'board',
       'board connector',
       'factory folder',
@@ -268,11 +265,8 @@ describe('docs/glossary.md', () => {
       'share list',
       'received factory',
       'moved factory',
-      'setup acceptance',
       'hash',
       'fixed rules',
-      'approval record',
-      'owner input',
       'security stop',
       'backup file',
       'terminal window',
@@ -280,14 +274,13 @@ describe('docs/glossary.md', () => {
       'worker window',
       'report file',
       'proxy',
-      'relayed answer',
     ];
     expect(words.filter((word) => !core.includes(word))).toEqual([]);
   });
 
   it('teaches the words of the software recipe in the second part', () => {
     const recipe = partEntries(RECIPE_HEADING).map((entry) => entry.term);
-    const words = ['release check', 'release scope', 'merge check', 'merge record', 'merge event file', 'pull request'];
+    const words = ['release check', 'merge check', 'merge record', 'merge event file', 'pull request'];
     expect(words.filter((word) => !recipe.includes(word))).toEqual([]);
   });
 
@@ -297,12 +290,6 @@ describe('docs/glossary.md', () => {
   ])('names the path of the %s', (term, path) => {
     const text = docEntries().find((entry) => entry.term === term)?.text ?? '';
     expect(text).toContain(path);
-  });
-
-  it('says that a relayed answer is an answer of the owner that the coordinator passes on, and never a proof', () => {
-    const text = partEntries(CORE_HEADING).find((entry) => entry.term === 'relayed answer')?.text ?? '';
-    expect(text).toContain('A relayed answer is an answer of the owner that the coordinator passes on.');
-    expect(text).toContain('It is never proof of an answer of the owner.');
   });
 
   it('says that a merge record shows a merged pull request and that the item record command writes it', () => {

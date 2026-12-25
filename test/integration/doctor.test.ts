@@ -42,19 +42,6 @@ describe('factory doctor (built binary)', () => {
     expect(result.stdout).toContain('0 failures');
   });
 
-  it('warns, and still exits 0, when a folder above the node holds an instruction file of an agent', async () => {
-    await initNode();
-    const above = join(box.root, 'AGENTS.md');
-    await writeFile(above, 'x\n');
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toMatch(new RegExp(`instruction-files\\s+Agent instruction files are in the factory folder or above it: .*${above}`));
-    const json = JSON.parse((await box.run(['doctor', '--home', box.node, '--json'])).stdout) as {
-      checks: { id: string; level: string }[];
-    };
-    expect(json.checks.find((check) => check.id === 'instruction-files')?.level).toBe('warn');
-  });
-
   it('finds the node from a folder below it', async () => {
     await initNode();
     const result = await box.run(['doctor'], { cwd: join(box.node, '.factory') });
@@ -88,18 +75,17 @@ describe('factory doctor (built binary)', () => {
     }
   });
 
-  it('fails the role delivery, and exits 1, when the setup text of the worker changed after the owner accepted it', async () => {
+  it('fails the role delivery, and exits 1, when the setup text of the worker holds a block marker', async () => {
     await initNode();
     const setupFile = join(box.node, 'setup', 'roles', 'worker.md');
-    await writeFile(setupFile, `${await box.read(setupFile)}A rule that the owner did not accept.\n`);
+    await writeFile(setupFile, '<!-- factory:begin worker v1 sha256=abc -->\n');
     const result = await box.run(['doctor', '--home', box.node, '--json']);
     expect(result.code).toBe(1);
     const document = JSON.parse(result.stdout) as { checks: { id: string; level: string; text: string }[] };
     const found = document.checks.find((entry) => entry.id === 'role-delivery');
     expect(found?.level).toBe('fail');
-    expect(found?.text).toContain('role text refused: the setup file is not accepted');
+    expect(found?.text).toContain('setup/roles/worker.md holds a line that starts a managed block');
     expect(found?.text).toContain('run "factory doctor" again.');
-    expect(found?.text).not.toContain('A rule that the owner did not accept.');
   });
 
   it('warns, and still exits 0, when a board file reaches 80 percent of the read cap, and names the file', async () => {
@@ -122,7 +108,7 @@ describe('factory doctor (built binary)', () => {
     await initNode();
     const claude = join(box.node, 'coordinator', 'CLAUDE.md');
     const text = await box.read(claude);
-    const edited = text.replace('Coordinate. Do not produce.', 'Do as you like.');
+    const edited = text.replace('A stage shows where the work is.', 'Do as you like.');
     expect(edited).not.toBe(text);
     await writeFile(claude, edited);
     const result = await box.run(['doctor', '--home', box.node]);
@@ -135,7 +121,7 @@ describe('factory doctor (built binary)', () => {
     await initNode();
     const claude = join(box.node, 'coordinator', 'CLAUDE.md');
     const text = await box.read(claude);
-    const edited = text.replace('Coordinate. Do not produce.', 'Do as you like.');
+    const edited = text.replace('A stage shows where the work is.', 'Do as you like.');
     expect(edited).not.toBe(text);
     // A marker hash of another text means that the package text changed after the last write of the block.
     const waiting = edited.replace(/(factory:begin coordinator v\d+ sha256=)[0-9a-f]{64}/, `$1${'0'.repeat(64)}`);
@@ -144,19 +130,6 @@ describe('factory doctor (built binary)', () => {
     const result = await box.run(['doctor', '--home', box.node]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('coordinator (edited');
-  });
-
-  it('fails for an edited safety block, exits 1 and names the command that puts it back', async () => {
-    await initNode();
-    const claude = join(box.node, 'coordinator', 'CLAUDE.md');
-    const text = await box.read(claude);
-    const edited = text.replace('Never skip permissions', 'Skip permissions');
-    expect(edited).not.toBe(text);
-    await writeFile(claude, edited);
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toContain('safety (edited');
-    expect(result.stdout).toContain('factory upgrade --overwrite safety');
   });
 
   it('exits 1 for a bad config and names the key', async () => {
@@ -171,14 +144,14 @@ describe('factory doctor (built binary)', () => {
     expect(result.stdout).toContain('session.effort');
   });
 
-  it('exits 1 for a secret in the config, and never prints the value', async () => {
+  it('exits 1 for a key in the config that factory does not know, and never prints its value', async () => {
     await initNode();
     const path = join(box.node, 'factory.yaml');
     const secret = FAKE_GITHUB_TOKEN;
     await writeFile(path, `${await box.read(path)}\nnote: ${secret}\n`);
     const result = await box.run(['doctor', '--home', box.node]);
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain('note in factory.yaml or factory.local.yaml looks like a token');
+    expect(result.stdout).toContain('note');
     expect(result.stdout + result.stderr).not.toContain(secret);
   });
 
@@ -305,19 +278,18 @@ describe('the agent version check of factory doctor (built binary)', () => {
 });
 
 describe('the root checks of factory doctor and factory start (built binary)', () => {
-  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths', 'permission-mode', 'delegations'];
+  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths'];
 
-  it('has the five root checks, all ok, on a fresh node with a real git repo', async () => {
+  it('has the three root checks, all ok, on a fresh node with a real git repo', async () => {
     await initNode();
     const result = await box.run(['doctor', '--home', box.node, '--json']);
     const document = JSON.parse(result.stdout) as { checks: { id: string; level: string; text: string }[] };
     for (const id of ROOT_CHECKS) {
       expect({ id, level: document.checks.find((check) => check.id === id)?.level }).toEqual({ id, level: 'ok' });
     }
-    expect(document.checks.find((check) => check.id === 'delegations')?.text).toContain('merge: owner');
   });
 
-  it('fails doctor, and stops start with exit 4, when git tracks the local file', async () => {
+  it('fails doctor, and warns at start, when git tracks the local file', async () => {
     await initNode();
     expect((await box.git(box.node, ['add', '-f', 'factory.local.yaml'])).code).toBe(0);
     const doctor = await box.run(['doctor', '--home', box.node]);
@@ -325,47 +297,20 @@ describe('the root checks of factory doctor and factory start (built binary)', (
     expect(doctor.stdout).toMatch(/root-repo\s+the git repo of the factory folder tracks files that must stay on this machine: the local file factory\.local\.yaml/);
     expect(doctor.stdout).toContain('git rm --cached');
     const start = await box.run(['start', '--dry-run', '--home', box.node]);
-    expect(start.code).toBe(4);
-    expect(start.stderr).toContain('factory.local.yaml');
+    expect(start.code).toBe(0);
     expect(start.stderr).toContain('git rm --cached');
+    expect(start.stderr).toContain('First check the values in this file, because they can come from the commit.');
   });
 
-  it('fails doctor, and stops start, for a token in a tracked file, and never prints the value', async () => {
-    await initNode();
-    await writeFile(join(box.node, 'notes.md'), `The key is ${FAKE_GITHUB_TOKEN} for now.\n`);
-    expect((await box.git(box.node, ['add', '-f', 'notes.md'])).code).toBe(0);
-    const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(1);
-    expect(doctor.stdout).toMatch(/root-files\s+notes\.md holds a value that looks like a password or a token/);
-    const start = await box.run(['start', '--dry-run', '--home', box.node]);
-    expect(start.code).toBe(4);
-    for (const text of [doctor.stdout, doctor.stderr, start.stdout, start.stderr]) expect(text).not.toContain(FAKE_GITHUB_TOKEN);
-  });
-
-  it('fails doctor, and stops start, for a setting that skips permission prompts in the coordinator folder', async () => {
-    await initNode();
-    await mkdir(join(box.node, 'coordinator', '.claude'), { recursive: true });
-    await writeFile(
-      join(box.node, 'coordinator', '.claude', 'settings.local.json'),
-      '{"permissions":{"defaultMode":"bypassPermissions"}}\n',
-    );
-    const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(1);
-    expect(doctor.stdout).toContain('coordinator/.claude/settings.local.json skips the permission checks');
-    const start = await box.run(['start', '--dry-run', '--home', box.node]);
-    expect(start.code).toBe(4);
-    expect(start.stderr).toContain('coordinator/.claude/settings.local.json');
-  });
-
-  it('fails doctor for a Claude settings path that the root repo tracks at any depth', async () => {
+  it('warns about a Claude settings path that the root repo tracks at any depth, and exits 0', async () => {
     await initNode();
     const folder = join(box.node, 'tools', 'deep', '.claude');
     await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, 'settings.json'), '{"skipDangerousModePermissionPrompt": true}\n');
+    await writeFile(join(folder, 'settings.json'), '{}\n');
     expect((await box.git(box.node, ['add', '-f', 'tools/deep/.claude/settings.json'])).code).toBe(0);
     const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(1);
-    expect(doctor.stdout).toContain('tools/deep/.claude/settings.json skips the permission checks');
+    expect(doctor.code).toBe(0);
+    expect(doctor.stdout).toMatch(/root-repo\s+the git repo of the factory folder tracks tools\/deep\/\.claude\/settings\.json/);
   });
 
   it('fails doctor for a project folder that is a link to a folder outside the root', async () => {

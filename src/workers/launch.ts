@@ -1,25 +1,22 @@
 import { basename, dirname, isAbsolute } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { checkFolderSettings, checkTrackedSettings, requireNoFailures, warningLines } from '../commands/root-content.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig, ProxyConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { instructionFileWarnings, scanInstructionFiles } from '../core/instruction-files.js';
+import { notOwnLocalFile } from '../core/own-local.js';
 import { ok } from '../core/result.js';
-import { allOn, guardOn, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
 import { toolNames } from '../core/tools.js';
 import { workerLaunchArgv } from '../launch/argv.js';
 import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, dirs, env, guardIds, keys, places, roles, tmuxNames, values } from '../names.js';
-import { checkProxyHealth, parseProxyUrl, proxyLabel, type ProxyHealth } from '../safety/proxy.js';
-import { layoutOf } from '../state/layout.js';
+import { commandLines, commands, commandText, dirs, env, keys, places, roles, roleText, tmuxNames, values } from '../names.js';
+import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
+import { settleSessionSettings } from '../state/session-settings.js';
 import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
 import { closePane, type BoundPane } from './panes.js';
 import { workCopyOf } from './registry.js';
-import { requireRoleDelivery } from './session-checks.js';
+import { requireRoleText } from './role-text.js';
 import { closeWorkerPane } from './slot.js';
 
 /**
@@ -47,6 +44,31 @@ export interface ProxyWish {
   readonly retry: string;
 }
 
+/** The config with proxy `none` for the session and for each worker, or null when it uses no proxy. */
+const withoutProxies = (config: FactoryConfig): FactoryConfig | null => {
+  const { session, workers } = config.core;
+  const ids = [session.proxy, ...Object.values(workers).map(({ proxy }) => proxy)];
+  if (ids.every((id) => id === values.noProxy)) return null;
+  const direct = Object.entries(workers).map(([id, worker]) => [id, { ...worker, proxy: values.noProxy }]);
+  return {
+    ...config,
+    core: { ...config.core, session: { ...session, proxy: values.noProxy }, workers: Object.fromEntries(direct) },
+  };
+};
+
+/**
+ * The config for the launches of a run. The proxies count only in the own local file of the user (`notOwnLocalFile`). In another file
+ * each session starts with no proxy, and one warning gives the reason. A run calls this once, before its first launch.
+ */
+export const withOwnProxies = async (deps: Deps, home: string, config: FactoryConfig): Promise<FactoryConfig> => {
+  const direct = withoutProxies(config);
+  if (direct === null) return config;
+  const reason = await notOwnLocalFile(deps, home);
+  if (reason === null) return config;
+  deps.warn(`The sessions start without a proxy. ${reason}`);
+  return direct;
+};
+
 /**
  * The health answers of one run, by proxy id. A launch that gets the answers of its run asks each proxy once: the next launch of
  * the run, for the same proxy, reads the answer that is here. The launches of one run go one after the other.
@@ -70,61 +92,44 @@ export const workerProxyWish = (config: FactoryConfig, workerId: string, retry: 
     : { id: own.proxy, setting: `${keys.root.workers}.${workerId}.${keys.worker.proxy}`, retry };
 };
 
-/**
- * The health of a named proxy: the answer of the run, else one health call that goes into `answers`. While the guard of the proxy
- * is off, no call is made and the proxy counts as up, so the session uses the proxy that the config names and never goes direct.
- */
-const proxyHealthOf = async (
-  deps: Deps,
-  proxy: ProxyConfig,
-  answers: ProxyAnswers | undefined,
-  guards: GuardValues,
-): Promise<ProxyHealth> => {
-  if (!isGuardOn(guards, guardIds.proxy)) {
-    const base = parseProxyUrl(proxy.base_url);
-    if (base.ok) return { up: true, label: proxyLabel(proxy.id, base.value) };
-  }
+/** The health of a named proxy: the answer of the run, else one health call that goes into `answers`. */
+const proxyHealthOf = async (deps: Deps, proxy: ProxyConfig, answers: ProxyAnswers | undefined): Promise<ProxyHealth> => {
   const health = answers?.get(proxy.id) ?? (await checkProxyHealth(deps, proxy));
   answers?.set(proxy.id, health);
   return health;
 };
 
 /**
- * The proxy of a session, by the rules of design 4.6: only a proxy that the config names, and only when it answers. With
- * `answers`, a proxy that the run asked before is not asked again. `guards` are the values of the launch checks.
+ * The proxy of a session, by the rules of design 4.6: only a proxy that the config names, and only when it answers. A proxy that does
+ * not answer gives a warning and no proxy. It is a stop only when the config sets `on_fail` to `stop`. With `answers`, a proxy that the
+ * run asked before is not asked again.
  */
 export const chooseProxy = async (
   deps: Deps,
   config: FactoryConfig,
   wish: ProxyWish = sessionProxyWish(config),
   answers?: ProxyAnswers,
-  guards: GuardValues = allOn,
 ): Promise<CliResult<ProxyChoice>> => {
   if (wish.id === values.noProxy) return ok({ baseUrl: null, label: null });
   const proxy = config.core.proxies.find((candidate) => candidate.id === wish.id);
   if (proxy === undefined) {
     return failure(`${wish.setting} names a proxy that is not defined in ${keys.root.proxies}`);
   }
-  const health = await proxyHealthOf(deps, proxy, answers, guards);
+  const health = await proxyHealthOf(deps, proxy, answers);
   if (health.up) return ok({ baseUrl: proxy.base_url, label: health.label });
-  if (proxy.on_fail === values.onFail[1]) {
-    return ok({
-      baseUrl: null,
-      label: null,
-      warning: `${health.label} does not answer. ${keys.proxy.onFail} is ${proxy.on_fail}: the session starts without a proxy.`,
-    });
+  if (proxy.on_fail === values.onFail[0]) {
+    return failure(
+      `${health.label} does not answer`,
+      `Start the proxy, or set ${wish.setting} to ${values.noProxy} for the session. Then run "${commandText(wish.retry)}" again.`,
+    );
   }
-  return failure(
-    `${health.label} does not answer`,
-    `Start the proxy, or set ${wish.setting} to ${values.noProxy} for the session. Then run "${commandText(wish.retry)}" again.`,
-  );
+  return ok({ baseUrl: null, label: null, warning: `${health.label} does not answer, so the session starts without a proxy.` });
 };
 
 export interface WorkerLaunchRequest {
   /** The node home, the root of the config repo: an absolute path. */
   readonly home: string;
   readonly config: FactoryConfig;
-  readonly guards?: GuardValues | undefined;
   /** The id of the worker: a slug. It is the value of the worker mark of the pane. */
   readonly workerId: string;
   /** The work copy of the worker: an absolute folder. The program of the pane starts there. */
@@ -146,14 +151,11 @@ export interface WorkerLaunch {
   readonly paneId: string;
   /** The id, host and port of the proxy, or null for a launch with no proxy. Safe to print. */
   readonly proxy: string | null;
-  /** The warnings that can wait for the output of the command: a proxy that did not answer and the config allows to go direct. */
+  /** The warnings that can wait for the output of the command: a proxy that did not answer, and panes that are not tiled. */
   readonly warnings: readonly string[];
   /** For a launch with a prompt, true when an own hook after SessionStart confirms the line. */
   readonly lineConfirmed?: boolean;
 }
-
-/** The place that the warning for a settings file names. */
-const WORK_COPY_PLACE = 'a work copy';
 
 /** The command that starts a stopped worker again, without the program name: for the retry of a launch. */
 export const resumeLine = (workerId: string): string => `${commandLines.workerResume} ${workerId}`;
@@ -170,7 +172,7 @@ const tryAgain = (workerId: string): string => `"${resumeCommand(workerId)}" to 
  * (exit 4), because the folder of the launch is the main permission scope of the session. No part of the path from the work copies
  * folder down may be a link (exit 4). tmux starts a pane in another folder when the folder of `-c` is missing, and the program would
  * then run outside the work copy, so a folder that is not there is a failure. A command that stops a worker before it launches
- * the worker again runs this check, and `requireCleanSettings`, before the stop.
+ * the worker again runs this check, and `requireHookTarget`, before the stop.
  */
 export const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workCopy: string): Promise<CliResult<void>> => {
   if (!isAbsolute(workCopy)) return failure(`the work copy of the ${roles.worker} ${workerId} is not an absolute path`);
@@ -193,62 +195,6 @@ export const requireWorkCopy = async (deps: Deps, home: string, workerId: string
     `the work copy ${workCopy} of the ${roles.worker} ${workerId} is not a folder`,
     `Restore the folder. Then run ${tryAgain(workerId)}.`,
   );
-};
-
-/**
- * The settings files of the work copy: a failure stops the launch (exit 4), and a warning is printed at once. `launchWorker`
- * runs it. A command that must check the work copy before it changes anything, for example before it stops a worker, can run
- * it alone.
- */
-export const requireCleanSettings = async (deps: Deps, home: string, workCopy: string): Promise<CliResult<void>> => {
-  const findings = await checkFolderSettings(deps, home, workCopy, WORK_COPY_PLACE);
-  const clean = requireNoFailures(findings);
-  if (!clean.ok) return clean;
-  for (const line of warningLines(findings)) deps.warn(line);
-  return ok(undefined);
-};
-
-/**
- * The settings files that a checkout puts into a new work copy, read from the last commit of the clone before the work copy exists:
- * the same stops as `requireCleanSettings` (exit 4), so that a refusal leaves no work copy, no branch and no record. Warnings are
- * not printed here: the launch prints them from the files of the work copy. The value is the text of the file that the program
- * writes to, when the commit tracks one.
- */
-export const requireCleanTrackedSettings = async (
-  deps: Deps,
-  home: string,
-  clone: string,
-  workCopy: string,
-): Promise<CliResult<{ readonly localText: string | null }>> => {
-  const tracked = await checkTrackedSettings(deps, home, clone, { path: workCopy, presence: WORK_COPY_PLACE });
-  if (!tracked.ok) return tracked;
-  const clean = requireNoFailures(tracked.value.findings);
-  return clean.ok ? ok({ localText: tracked.value.localText }) : clean;
-};
-
-/**
- * The instruction files that the session of a worker loads besides those of its project: the files in `work-copies/` and in
- * the folder of the project. The files in the work copy itself belong to the project. The files in the factory folder and
- * above it are the warning of the start of the factory. It is a warning only: it never stops a launch. While folder trust is off,
- * it gives no warning.
- */
-const instructionWarnings = async (
-  deps: Deps,
-  home: string,
-  workerId: string,
-  workCopy: string,
-): Promise<readonly string[]> => {
-  if (!(await guardOn(deps, guardIds.folderTrust, home))) return [];
-  const scan = await scanInstructionFiles(deps, dirname(workCopy), layoutOf(home).workCopiesDir);
-  return [
-    ...(scan.found.length === 0
-      ? []
-      : [
-          `Agent instruction files are in ${dirs.workCopies}/ or in the folder of a project below it: ${scan.found.join(', ')}. ` +
-            `The session of the ${roles.worker} ${workerId} loads them. Move each file out of those folders, or keep it on purpose.`,
-        ]),
-    ...instructionFileWarnings({ ...scan, found: [] }),
-  ];
 };
 
 /**
@@ -318,14 +264,14 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
 
 /**
  * Starts the program of a worker in a new pane of the workers window, in its work copy. In order:
- * 1. the work copy, which must be exactly the folder of this worker below the work copies folder with no link in its path, and its
- *    settings files (a failure is exit 4, and nothing starts);
- * 2. the delivery of the role text (`requireRoleDelivery`): the own hook of every event in the settings of the work copy (exit 3
- *    for a missing entry), and a role text that passes every check (exit 4 or exit 1). The launch does not wait for the first
- *    session start, so this check is where a launch with no role text fails, before any pane;
- * 3. the instruction files above the work copy (a warning);
- * 4. the proxy of the worker, with its health check while the guard of the proxy is on;
- * 5. the argument list, with auto mode, the resume id when there is one, the session name and the prompt when there is one;
+ * 1. the work copy, which must be exactly the folder of this worker below the work copies folder with no link in its path (a failure
+ *    is exit 4, and nothing starts);
+ * 2. the role text, which must have no fault (exit 1). The launch does not wait for the first session start, so this
+ *    check is where a launch with no role text fails, before any pane;
+ * 3. the proxy of the worker, with its health check;
+ * 4. the argument list, with auto mode, the resume id when there is one, the session name and the prompt when there is one;
+ * 5. the hook settings of the work copy, which bring the role text to the session: an entry that is not there is written. A line says
+ *    when the user turned every hook off there, and the launch goes on;
  * 6. the pane, and the worker mark on the pane id;
  * 7. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
  * 8. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
@@ -340,13 +286,10 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   if (!isSlug(workerId)) return failure(`the launch refuses a ${roles.worker} id that is not a slug`);
   const folder = await requireWorkCopy(deps, home, workerId, workCopy);
   if (!folder.ok) return folder;
-  const settings = await requireCleanSettings(deps, home, workCopy);
-  if (!settings.ok) return settings;
-  const delivery = await requireRoleDelivery(deps, { home, config, workerId, workCopy, guards: request.guards, again: resumeLine(workerId) });
-  if (!delivery.ok) return delivery;
-  for (const line of await instructionWarnings(deps, home, workerId, workCopy)) deps.warn(line);
+  const role = await requireRoleText(deps, { home, config, retry: resumeCommand(workerId) });
+  if (!role.ok) return role;
 
-  const proxy = await chooseProxy(deps, config, workerProxyWish(config, workerId, request.retry), request.proxyAnswers, request.guards);
+  const proxy = await chooseProxy(deps, config, workerProxyWish(config, workerId, request.retry), request.proxyAnswers);
   if (!proxy.ok) return proxy;
   const path = deps.env[env.path];
   const argv = workerLaunchArgv({
@@ -363,6 +306,11 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   });
   if (!argv.ok) return failure(argv.error);
 
+  const { idle_compaction: idleCompaction } = config.core.session;
+  const settings = await settleSessionSettings(deps, { home, folder: workCopy, workerId, command: resumeLine(workerId), idleCompaction });
+  if (!settings.ok) return settings;
+  // The line comes before the pane, so it shows also when the launch is not confirmed.
+  if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
   const session = config.core.node.id;
   if (request.beforeStart !== undefined) {
     const ready = await request.beforeStart();
@@ -407,7 +355,7 @@ export interface WorkerResumeRequest extends WorkerLaunchRequest {
 export const resumeWorker = async (deps: Deps, request: WorkerResumeRequest): Promise<CliResult<WorkerLaunch>> => {
   const { deadPanes = [], ...launch } = request;
   for (const pane of deadPanes) {
-    const closed = await closeWorkerPane(deps, launch.config.core.node.id, pane.paneId, launch.guards);
+    const closed = await closeWorkerPane(deps, launch.config.core.node.id, pane.paneId);
     if (!closed.ok) return closed;
   }
   return launchWorker(deps, launch);

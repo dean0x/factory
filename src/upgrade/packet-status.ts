@@ -1,7 +1,7 @@
 import { relative } from 'node:path';
 import type { CliError } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { commands, commandText, mergeBlockNames, mergeLimits, overwriteCommand, packetApplyOf, places } from '../names.js';
+import { commands, commandText, mergeBlockNames, mergeLimits, overwriteCommand, packetApplyOf } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import { closesPacket } from './merge-plan.js';
 import { checkBaseFolders, checkPacketFolders, packetBindingOf, packetStateOf, readBase, readPacket, type PacketState, type StoredPacket } from './merge-store.js';
@@ -28,7 +28,7 @@ export interface PacketStatus {
 
 /** The remedy of an edited block with an open packet. */
 export const openPacketRemedy = (block: string): string =>
-  `Write the draft that the packet names, then run "${commandText(packetApplyOf(block))}" in a terminal window outside a ${places.session}.`;
+  `Write the draft that the packet names, then run "${commandText(packetApplyOf(block))}".`;
 
 const faultLine = ({ message, hint }: CliError): string => [`${message}.`, hint].filter(Boolean).join(' ');
 

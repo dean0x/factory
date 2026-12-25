@@ -1,5 +1,5 @@
-import { failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
-import { displayLine, removedByDisplay, type CommandOutput, type OutLine } from '../cli/output.js';
+import { failure, notReady, usageError, type CliResult } from '../cli/errors.js';
+import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import { childTarget } from '../comms/address.js';
 import { probeChildren, type ChildRow } from '../comms/children.js';
 import type { DeliverResult } from '../comms/deliver.js';
@@ -13,17 +13,15 @@ import { locateHomeFolder } from '../core/home.js';
 import { isSameOrInside, realPathOf } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
-import { guardValuesFor, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import {
   address as addressNames,
   commandLines,
   commands,
   commandText,
+  dirs,
   files,
   flags,
   flagText,
-  guardIds,
   maxDisplayWidth,
   maxFileBytes,
   nodeCommands,
@@ -41,7 +39,6 @@ import {
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { walkTree, type TreeRow, type TreeWalk } from '../report/tree.js';
-import { checkFileTokens } from '../safety/secrets.js';
 import { layoutOf } from '../state/layout.js';
 import { readAssignment } from '../workers/assignment.js';
 import { workerHasId } from '../workers/registry.js';
@@ -424,9 +421,9 @@ const sendAgain = (id: string): string => `${commandLines.nodeSend} ${id} ${flag
 const stopped = (id: string, reason: string): string => `cannot send to ${id}: ${reason}`;
 
 /**
- * The refusal for a delivery that did not write. The exit codes: a child that does not answer, a full inbox and a state repo that
- * does not ignore the inbox are exit 3; a mismatch and an unsafe path are exit 4; a fault of the file system is exit 1. Each
- * refusal shows a fixed reason and a remedy that names a command, and never a reason of the ping or any text of the child.
+ * The error for a delivery that did not write. A child that does not answer and a full inbox are exit 3. A mismatch and a fault of
+ * the file system are exit 1. Each error shows a fixed reason and a remedy that names a command, and never a reason of the ping or any
+ * text of the child.
  */
 const refuseDelivery = (result: Exclude<DeliverResult, { readonly kind: 'written' }>, id: string): CliResult<never> => {
   const again = `Then run "${commandText(sendAgain(id))}" again.`;
@@ -436,25 +433,21 @@ const refuseDelivery = (result: Exclude<DeliverResult, { readonly kind: 'written
       return notReady(stopped(id, nodeSendReasons.notAnswering), `Start the child. Run "${children}" to see its state. ${again}`);
     case 'full':
       return notReady(stopped(id, nodeSendReasons.full), `Ask the child to deal with the files in its inbox folder. ${again}`);
-    case 'notIgnored':
-      return notReady(stopped(id, nodeSendReasons.notIgnored), `Run "${commandText(commands.upgrade)}" in the ${places.folder} of the child. ${again}`);
-    case 'unsafe':
-      return safetyRefusal(
-        stopped(id, nodeSendReasons.unsafe),
-        `Replace each link with a real folder or file. Run "chmod go-w PATH" for each path that a group or other users can write. ${again}`,
-      );
     case 'mismatch':
       return result.stranded === null
-        ? safetyRefusal(
+        ? failure(
             stopped(id, nodeSendReasons.mismatch),
             `Run "${children}". Fix the id or the layer in the child, or run "${commandText(commands.node)} ${nodeCommands.removeChild} ${id}" and add the child again.`,
           )
-        : safetyRefusal(
+        : failure(
             `${stopped(id, nodeSendReasons.mismatch)}; ${nodeSendReasons.removeFailed}: ${result.stranded}`,
             `Delete the file with "rm ${shellWord(result.stranded)}". Then run "${children}".`,
           );
     case 'io':
-      return failure(stopped(id, nodeSendReasons.io), `Check the rights and the free space of the ${places.folder} of the child. ${again}`);
+      return failure(
+        stopped(id, nodeSendReasons.io),
+        `Check that the child has the folder ${dirs.state}. This folder and its ${dirs.inbox} folder must not be links. Check the rights and the free space too. ${again}`,
+      );
     default: {
       const unreachable: never = result;
       return unreachable;
@@ -462,36 +455,7 @@ const refuseDelivery = (result: Exclude<DeliverResult, { readonly kind: 'written
   }
 };
 
-/**
- * The text of the task file as the child gets it: CRLF becomes LF. A text that the screen would show in another form (a control
- * character other than the line break and the tab, a bidi or hidden character) is exit 2 while the task-files guard is on in
- * `guards`. A text that looks like a token is exit 4 while the secrets guard is on. No refusal repeats a part of the text.
- */
-const checkedTask = (text: string, id: string, guards: GuardValues): CliResult<string> => {
-  const body = text.replace(/\r\n/g, '\n');
-  const again = `Then run "${commandText(sendAgain(id))}" again.`;
-  if (isGuardOn(guards, guardIds.taskFiles) && removedByDisplay(body)) {
-    return usageError(nodeSendReasons.controlChars, `Remove the character from the task file. ${again}`);
-  }
-  const tokens = checkFileTokens(body, guards, `Remove the token from the task file. ${again}`);
-  return tokens.ok ? ok(body) : tokens;
-};
-
-/** The line of each guard that is off in `guards`, with the checks of a send that it turned off. */
-const SEND_OFF_LINES: readonly (readonly [string, string])[] = [
-  [
-    guardIds.taskFiles,
-    `The guard ${guardIds.taskFiles} is off, so this send did not check the task file for hidden characters or a dot part. ` +
-      'It did not check that the state repo of the child ignores the inbox.',
-  ],
-  [guardIds.secrets, `The guard ${guardIds.secrets} is off, so this send did not check the task for text like a token.`],
-];
-
-/** The lines of a send that name the parts that a guard turned off, so that no line of the send reads as their result. */
-const guardOffLines = (guards: GuardValues): readonly OutLine[] =>
-  SEND_OFF_LINES.filter(([guard]) => !isGuardOn(guards, guard)).map(([, text]) => ({ level: 'text', text }));
-
-const sentOutput = (node: OpenNode, id: string, session: string, file: string, guards: GuardValues): CommandOutput => {
+const sentOutput = (node: OpenNode, id: string, session: string, file: string): CommandOutput => {
   const listCheck = `Check with ${sendTools.listAgents} that exactly one session has the name ${session}.`;
   const sendStep = `Then send one ${sendTools.sendMessage} to ${session} that names the file.`;
   return {
@@ -499,7 +463,6 @@ const sentOutput = (node: OpenNode, id: string, session: string, file: string, g
       { level: 'ok', text: `Wrote the task for ${id} as a new file in its inbox.` },
       { level: 'text', text: `File: ${file}` },
       { level: 'text', text: `Session: ${session}` },
-      ...guardOffLines(guards),
       { level: 'text', text: listCheck },
       { level: 'text', text: sendStep },
     ],
@@ -511,7 +474,7 @@ const sentOutput = (node: OpenNode, id: string, session: string, file: string, g
 
 /**
  * `node send ID --file FILE`: write the task of the file as a new message file in the inbox of a child. The id must be one of the
- * children of the config. The text goes through the checks of `checkedTask`. The delivery does the rest (see `deliverToHome`), and
+ * children of the config. The child gets the text with LF line ends. The delivery does the rest (see `deliverToHome`), and
  * the sender asks the child with the layer below its own. The command writes a message and sends nothing: it prints the name of the
  * session of the child, and the sender checks that name and sends the message with the tools of its own session.
  */
@@ -534,22 +497,18 @@ const runSend = async (
   }
   const session = sessionNames.coordinator(id);
   if (!session.ok) return failure(session.error);
-  const guards = await guardValuesFor(deps, home);
 
   const text = await readAssignment(deps, { home, path: options.file, again: sendAgain(id) });
   if (!text.ok) return text;
-  const body = checkedTask(text.value, id, guards);
-  if (!body.ok) return body;
 
   const delivered = await fileTransport(deps, registry).deliver(child.address, {
     senderId: config.core.node.id,
     senderAddress: `${addressNames.scheme}${home}`,
     targetId: id,
     targetLayer: config.core.node.layer - 1,
-    body: body.value,
-    guards,
+    body: text.value.replace(/\r\n/g, '\n'),
   });
-  return delivered.kind === 'written' ? ok(sentOutput(node.value, id, session.value, delivered.path, guards)) : refuseDelivery(delivered, id);
+  return delivered.kind === 'written' ? ok(sentOutput(node.value, id, session.value, delivered.path)) : refuseDelivery(delivered, id);
 };
 
 export const runNode = async (

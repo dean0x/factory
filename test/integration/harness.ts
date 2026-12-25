@@ -100,7 +100,7 @@ export const writeFakeAgent = async (root: string, name: string, version: string
   return folder;
 };
 
-/** The notice that the yes flag prints: the change of the hook settings, with its target. */
+/** The notice of the change of the hook settings, with its target. */
 const HOOK_NOTICE = /warning: This changes the settings of Claude Code in [^\n]*:\n(?: {2}[^\n]*\n)+/;
 
 /** The text of stderr without the notice of the hook change. */
@@ -108,27 +108,6 @@ export const withoutHookNotice = (stderr: string): string => stderr.replace(HOOK
 
 export const homeTrustWarning = (home: string): string =>
   `warning: Run "claude" once in ${home} and choose "Yes, I trust this folder".\n`;
-
-/** Init has no owner terminal channel in a piped sandbox. */
-export const PREFIX_RECORD_NOTICE = 'warning: No owner prefix record was written. Run "factory guard confirm" in your terminal window to confirm the owner prefix.\n' +
-  'warning: Every guard stays on. Run "factory guard set --all off" to turn the guards off.\n';
-
-/** The exact own rules for the written sandbox paths and their real paths. */
-export const ownDenyRules = async (box: Sandbox, folder: string): Promise<readonly string[]> => {
-  const root = await realpath(box.root);
-  const state = join(box.env['HOME'] ?? '', '.local', 'state', 'factory');
-  const paths = [
-    join(box.node, 'factory.yaml'),
-    join(box.node, 'factory.local.yaml'),
-    join(state, 'owner-records.json'),
-    join(state, 'owner-decisions.json'),
-    join(state, 'guard-records.json'),
-    join(state, 'setup-acceptances.json'),
-    join(state, 'apply-records.json'),
-    join(folder, '.claude', 'settings.local.json'),
-  ];
-  return [...new Set(paths.flatMap((path) => [path, root + path.slice(box.root.length)]))].map((path) => `Edit(/${path})`);
-};
 
 const SANDBOX_PREFIX = 'factory-it-';
 const OWNER_PID = 'owner.pid';
@@ -190,26 +169,6 @@ const isInsideGit = (path: string): boolean => path.split(sep).slice(0, -1).incl
  */
 export const treeOf = async (folder: string): Promise<string[]> =>
   (await readdir(folder, { recursive: true })).filter((path) => !isInsideGit(path)).sort();
-
-/**
- * The places of the state repo that hold a text: its tracked files, its commits and the messages of its commits. A git step that
- * fails stops the test, so an empty list means that git searched each place.
- */
-export const placesInStateRepo = async (box: Sandbox, text: string): Promise<readonly string[]> => {
-  const git = (args: readonly string[]) => box.git(join(box.node, '.factory'), args);
-  const holds = async (revisions: readonly string[]): Promise<boolean> => {
-    const found = await git(['grep', '-q', '-F', '-e', text, ...revisions, '--']);
-    if (found.code !== 0 && found.code !== 1) throw new Error(`git grep failed (${found.code}): ${found.stderr}`);
-    return found.code === 0;
-  };
-  const commits = (await must(git(['rev-list', '--all']), 'git rev-list')).stdout.trim().split('\n');
-  const messages = (await must(git(['log', '--all', '--format=%B']), 'git log')).stdout;
-  return [
-    ...(await holds([]) ? ['tracked files'] : []),
-    ...(await holds(commits) ? ['commits'] : []),
-    ...(messages.includes(text) ? ['messages'] : []),
-  ];
-};
 
 /** A throw-away folder tree with its own HOME and git identity. The real HOME is never used. */
 export const makeSandbox = async (): Promise<Sandbox> => {

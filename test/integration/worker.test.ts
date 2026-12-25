@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFi
 import { join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, makeSandbox, removeOpenSandboxes, ownDenyRules, tmuxSocketOf, treeOf, type RunResult, type Sandbox } from './harness.js';
+import { DIST, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { loadNote, scaled } from './load.js';
 
@@ -154,10 +154,9 @@ const ownGroup = (event: string): Record<string, unknown> => ({
 });
 
 /** The settings of Claude Code that the program writes into a session folder. The command texts are the contract. */
-const ownSettings = async (folder: string): Promise<Record<string, unknown>> => ({
+const ownSettings = (): Record<string, unknown> => ({
   hooks: Object.fromEntries(hookNames.events.map((event) => [event, [ownGroup(event)]])),
   statusLine: { type: 'command', command: 'factory hook statusline' },
-  permissions: { deny: await ownDenyRules(box, folder) },
   idleCompaction: false,
 });
 
@@ -204,7 +203,7 @@ describe.skipIf(!hasTmux)('factory worker new (built binary, separate tmux serve
     expect((await stat(join(box.node, '.factory', 'workers', 'alpha', 'inbox'))).isDirectory()).toBe(true);
 
     // The hook settings are in the work copy, and the clone hides the file from git: the work copy is clean.
-    expect(JSON.parse(await readFile(join(copy, '.claude', 'settings.local.json'), 'utf8'))).toEqual(await ownSettings(copy));
+    expect(JSON.parse(await readFile(join(copy, '.claude', 'settings.local.json'), 'utf8'))).toEqual(ownSettings());
     const exclude = await readFile(join(clone, '.git', 'info', 'exclude'), 'utf8');
     expect(exclude.split('\n').filter((line) => line === EXCLUDE_ENTRY)).toHaveLength(1);
     expect((await box.git(copy, ['status', '--porcelain'])).stdout).toBe('');
@@ -249,7 +248,7 @@ describe.skipIf(!hasTmux)('factory worker new (built binary, separate tmux serve
     expect([...(await snapshotOf(join(home, '.claude'))), ...(await snapshotOf(join(home, '.claude.json')))]).toEqual(before);
     expect(await readFile(join(box.node, 'factory.local.yaml'), 'utf8')).not.toContain('user-line');
     const copy = join(box.node, 'work-copies', 'web', 'alpha');
-    expect(JSON.parse(await readFile(join(copy, '.claude', 'settings.local.json'), 'utf8'))).toEqual(await ownSettings(copy));
+    expect(JSON.parse(await readFile(join(copy, '.claude', 'settings.local.json'), 'utf8'))).toEqual(ownSettings());
   });
 
   it('names the session of a new worker with the id of the node and the id of the worker', async () => {
@@ -313,32 +312,30 @@ describe.skipIf(!hasTmux)('factory worker new (built binary, separate tmux serve
     expect(await workerPanes()).toHaveLength(1);
   });
 
-  it('exits 4 for a tracked settings file that turns off every hook, and makes no work copy, branch or record', async () => {
+  it('exits 1 for a tracked settings file that is no JSON object, and makes no work copy, branch or record', async () => {
     const clone = await startedNode();
     await mkdir(join(clone, '.claude'), { recursive: true });
-    await writeFile(join(clone, '.claude', 'settings.local.json'), '{"disableAllHooks":true}\n');
+    await writeFile(join(clone, '.claude', 'settings.local.json'), '[]\n');
     expect((await box.git(clone, ['add', '-f', '.claude/settings.local.json'])).code).toBe(0);
     expect((await box.git(clone, ['commit', '-q', '-m', 'track the settings'])).code).toBe(0);
     const before = await treeOf(box.node);
 
-    const result = await workerNew('alpha', '--project', 'web', '--yes');
-    expect(result.code, result.stderr).toBe(4);
-    expect(result.stderr).toContain('turns off every hook');
+    const result = await workerNew('alpha', '--project', 'web');
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain('.claude/settings.local.json');
     expect(await treeOf(box.node)).toEqual(before);
     expect((await box.git(clone, ['rev-parse', '--verify', '--quiet', 'refs/heads/worker/alpha'])).code).not.toBe(0);
     expect(await workerPanes()).toHaveLength(1);
   });
 
-  it('exits 2 with no terminal window and no yes flag, and writes nothing', async () => {
-    const clone = await startedNode();
-    const before = await treeOf(box.node);
+  it('writes the settings with no terminal window and no yes flag', async () => {
+    await startedNode();
     const result = await workerNew('alpha', '--project', 'web');
-    expect(result.code).toBe(2);
+    expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain('This changes the settings of Claude Code in ');
-    expect(result.stderr).toContain('factory worker new');
-    expect(await treeOf(box.node)).toEqual(before);
-    expect((await box.git(clone, ['rev-parse', '--verify', '--quiet', 'refs/heads/worker/alpha'])).code).not.toBe(0);
-    expect(await workerPanes()).toHaveLength(1);
+    const file = join(box.node, 'work-copies', 'web', 'alpha', '.claude', 'settings.local.json');
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(ownSettings());
+    expect(await workerPanes()).toHaveLength(2);
   });
 
   it('exits 3 and names factory start when no session of the node runs', async () => {

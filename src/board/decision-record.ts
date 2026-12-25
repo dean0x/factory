@@ -8,9 +8,9 @@ import { stateRel } from '../state/layout.js';
 import type { RequestField, RequestKind } from './contract.js';
 
 /**
- * The profile record of an owner decision (design 4.10): the text of one record file of the decision profile, its path,
+ * The profile record of a decision (design 4.10): the text of one record file of the decision profile, its path,
  * and the new text of the log of the profile. The builder is pure: it writes no file and reads no clock, and the caller commits the
- * texts with the board files. The profile record is a display copy. The proof of an owner answer is only the record in the owner store.
+ * texts with the board files.
  *
  * Every text of the request and the note come from the person or from a stored file, so none of them can change the shape of the
  * record. Each goes into the body as a JSON string after a fixed label. The square brackets and the angle brackets of the text are
@@ -25,7 +25,7 @@ export interface DecisionRecordOption {
   readonly text: string;
   /** True for the option that the asker recommends. */
   readonly rec?: boolean;
-  /** The reason that the asker gives for this option, never a reason of the owner. */
+  /** The reason that the asker gives for this option. */
   readonly why?: string;
 }
 
@@ -34,7 +34,7 @@ export interface DecisionRecordRequest {
   readonly id: string;
   readonly title: string;
   readonly question: string;
-  /** Null when the waiting entry has no kind. The kind grants no authority. */
+  /** Null when the waiting entry has no kind. */
   readonly kind: RequestKind | null;
   /** Ordered context, or null when the waiting entry has no fields. */
   readonly fields: readonly RequestField[] | null;
@@ -47,9 +47,11 @@ export interface DecisionRecordInput {
   readonly request: DecisionRecordRequest;
   /** The key of the chosen option. */
   readonly option: string;
-  /** The time of the record, as the owner store holds it: an ISO time in UTC. */
+  /** The time of the answer: an ISO time in UTC. */
   readonly at: string;
-  /** The reason of the owner, or null when the owner gave none. The caller checked it. */
+  /** Who gave the answer, as the user stated it, or null for no statement. The caller checked it. */
+  readonly givenBy: string | null;
+  /** The reason for the answer, or null for none. The caller checked it. */
   readonly note: string | null;
   /** The text of the log of the profile now, or null when the file is not there. */
   readonly log: string | null;
@@ -78,7 +80,7 @@ export { isUtcTime } from '../state/decision-path.js';
 const ESCAPED = /[[\]<>\u0085\p{Zl}\p{Zp}]/gu;
 
 /** The text as a JSON string literal on one line, with each bracket and each separator of lines as a six-character escape. */
-export const jsonText = (text: string): string =>
+const jsonText = (text: string): string =>
   JSON.stringify(text).replace(ESCAPED, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 /** What the path of a record file comes from: the id and the title of the request, and the time of the record. */
@@ -99,7 +101,7 @@ export const decisionRecordPath = (input: DecisionRecordPathInput): CliResult<st
   return ok(join(stateRel.profileDecisions, decisionRecordFileName(input.at.slice(0, DATE_CHARS), input.id, input.title)));
 };
 
-/** The option text and marks, then the reason of the asker when present. This reason is not the owner note. */
+/** The option text and marks, then the reason of the asker when present. This reason is not the note of the answer. */
 const optionLines = (option: DecisionRecordOption, chosen: string): readonly string[] => [
   `- ${option.key}: ${jsonText(option.text)}${option.rec === true ? ' (recommended)' : ''}${option.key === chosen ? ' (chosen)' : ''}`,
   ...(option.why === undefined ? [] : [`  Why (asker): ${jsonText(option.why)}`]),
@@ -132,15 +134,15 @@ const logWith = (current: string | null, line: string): string => {
 };
 
 /**
- * Build the record of an owner decision: its path, its text and the new text of the log of the profile. The frontmatter has the date,
- * the time, the node id as the context, an empty list of principles and the word that the owner decided. The body has the sections
+ * Build the record of a decision: its path, its text and the new text of the log of the profile. The frontmatter has the date,
+ * the time, the node id as the context, an empty list of principles, and who decided when the user stated a name. The body has the sections
  * of the template in order: the question, the options, the choice, the reason and the consequences. A fault is a failure (exit 1)
  * that repeats no stored text.
  */
 export const buildDecisionRecord = (input: DecisionRecordInput): CliResult<DecisionRecord> => {
   const checked = checkedInput(input);
   if (!checked.ok) return checked;
-  const { request, option, at, note } = input;
+  const { request, option, at, givenBy, note } = input;
   const path = decisionRecordPath({ id: request.id, title: request.title, at });
   if (!path.ok) return path;
 
@@ -151,7 +153,7 @@ export const buildDecisionRecord = (input: DecisionRecordInput): CliResult<Decis
     `time: ${at}`,
     `context: ${input.node}`,
     'principles: []',
-    `decided_by: ${roles.owner}`,
+    ...(givenBy === null ? [] : [`decided_by: ${jsonText(givenBy)}`]),
     '---',
     '',
     '## Question',
@@ -171,7 +173,7 @@ export const buildDecisionRecord = (input: DecisionRecordInput): CliResult<Decis
     '',
     '## Reason',
     '',
-    note === null ? `The ${roles.owner} gave no reason.` : `Note: ${jsonText(note)}`,
+    note === null ? 'No reason is recorded.' : `Note: ${jsonText(note)}`,
     '',
     '## Consequences or follow-ups',
     '',

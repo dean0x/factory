@@ -1,12 +1,8 @@
 import { z } from 'zod';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { ok } from '../core/result.js';
-import { isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
-import { boardKeys, boardLimits, commandLines, commandText, files, flags, flagText, guardIds, issueLimits, itemWords, resultKeys, resultLimits } from '../names.js';
-import type { RecipeBoard } from '../recipes/entry.js';
+import { boardKeys, boardLimits, commandLines, commandText, files, flags, flagText, issueLimits, itemWords, resultKeys, resultLimits } from '../names.js';
 import type { BoardItem, ItemResult, ItemResultPatch } from './contract.js';
-import { stageFlowOf } from './stages.js';
 import { storedTimeOf } from './stored-time.js';
 import { storedLineIssue, visibleLineIssue } from './text.js';
 
@@ -115,8 +111,8 @@ const resultTextParts = [
   [resultKeys.text, resultKeys.text, resultLimits.maxTextChars],
 ] as const;
 
-/** Check the supplied parts before the lock. An unlisted kind is not a stage and is allowed. */
-export const checkResultPatch = (board: RecipeBoard, patch: ItemResultPatch, guards: GuardValues): CliResult<ItemResultPatch> => {
+/** Check the form of the supplied parts before the lock. The kind can be any token: a stage of the recipe or another word. */
+export const checkResultPatch = (patch: ItemResultPatch): CliResult<ItemResultPatch> => {
   if (patch.kind !== undefined && !resultKind.safeParse(patch.kind).success) return usageError('the result kind must be a token');
   for (const [key, name, max] of resultTextParts) {
     const text = patch[key];
@@ -126,27 +122,13 @@ export const checkResultPatch = (board: RecipeBoard, patch: ItemResultPatch, gua
   }
   const at = patch.at === undefined ? undefined : resultTimeOf(patch.at);
   if (at === null) return usageError('the result time must be a UTC time with Z');
-  if (patch.kind !== undefined && isGuardOn(guards, guardIds.boardEdits)) {
-    const flow = stageFlowOf(board, patch.kind);
-    if (flow !== undefined) return usageError(`the result kind ${patch.kind} is set only by the ${flow}`);
-  }
   return ok(at === undefined ? patch : { ...patch, at });
 };
 
 /** Edit the result from the record read under the lock. Undefined means no change. */
-export const resultAfter = (
-  item: BoardItem, patch: ItemResultPatch, now: string, board: RecipeBoard, guards: GuardValues,
-): CliResult<ItemResult | undefined> => {
+export const resultAfter = (item: BoardItem, patch: ItemResultPatch, now: string): CliResult<ItemResult | undefined> => {
   const before = itemResultOf(item.record[boardKeys.result]);
   if (before === null && Object.hasOwn(item.record, boardKeys.result)) return unreadableItemData(item.id, boardKeys.result);
-  if (isGuardOn(guards, guardIds.boardEdits)) {
-    const recorded = Object.hasOwn(item.record, boardKeys.mergedPrHead);
-    if (before === null && recorded) return usageError(`the item ${item.id} records a head but has no result`);
-    if (before !== null && (recorded || stageFlowOf(board, before.kind) !== undefined) &&
-        (patch.kind !== undefined || patch.ref !== undefined || patch.at !== undefined)) {
-      return usageError(`the result of ${item.id} takes only ${flagText(flags.resultVersion)} and ${flagText(flags.text)}`);
-    }
-  }
   const kind = patch.kind ?? before?.kind;
   if (kind === undefined) return usageError(`the first result needs ${flagText(flags.result)} KIND`);
   const ref = patch.ref ?? before?.ref;

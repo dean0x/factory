@@ -27,6 +27,7 @@ const input = (changes: Partial<DecisionRecordInput> = {}): DecisionRecordInput 
   request: REQUEST,
   option: 'a',
   at: AT,
+  givenBy: 'Ada Lovelace',
   note: null,
   log: null,
   ...changes,
@@ -107,7 +108,7 @@ describe('the profile record text', () => {
         `time: ${AT}`,
         'context: factory-one',
         'principles: []',
-        'decided_by: owner',
+        'decided_by: "Ada Lovelace"',
         '---',
         '',
         '## Question',
@@ -146,7 +147,7 @@ describe('the profile record text', () => {
     ].join('\n'));
   });
 
-  it('labels each option why as the reason of the asker and keeps the owner note in Reason', () => {
+  it('labels each option why as the reason of the asker and keeps the note in Reason', () => {
     const text = built({ request: {
       ...REQUEST, options: [{ key: 'a', text: 'Use SQLite.', rec: true, why: 'Less work.' }, { key: 'b', text: 'Use Postgres.', why: 'More room.' }],
     }, note: 'The queue is small.' }).text;
@@ -154,10 +155,10 @@ describe('the profile record text', () => {
     expect(text.slice(text.indexOf('## Reason'), text.indexOf('## Consequences'))).toBe('## Reason\n\nNote: "The queue is small."\n\n');
   });
 
-  it('keeps a why out of Reason when the owner gives no note', () => {
+  it('keeps a why out of Reason when there is no note', () => {
     const text = built({ request: { ...REQUEST, options: [{ key: 'a', text: 'Yes', why: 'Ask for this.' }] } }).text;
     expect(text).toContain('  Why (asker): "Ask for this."');
-    expect(text.slice(text.indexOf('## Reason'), text.indexOf('## Consequences'))).toBe('## Reason\n\nThe owner gave no reason.\n\n');
+    expect(text.slice(text.indexOf('## Reason'), text.indexOf('## Consequences'))).toBe('## Reason\n\nNo reason is recorded.\n\n');
   });
 
   it('omits null kind or fields independently', () => {
@@ -176,10 +177,16 @@ describe('the profile record text', () => {
     expect(text).toContain('Option: b\n');
   });
 
-  it('says that the owner gave no reason when there is no note', () => {
+  it('says that no reason is recorded when there is no note', () => {
     const text = built().text;
-    expect(text).toContain('## Reason\n\nThe owner gave no reason.\n');
+    expect(text).toContain('## Reason\n\nNo reason is recorded.\n');
     expect(text).not.toContain('Note:');
+  });
+
+  it('has no name line when no name is stated, and keeps a name in one line that reads back', () => {
+    expect(built({ givenBy: null }).text).not.toContain('decided_by');
+    const line = built({ givenBy: 'owner"\nprinciples: [x]' }).text.split('\n')[5] ?? '';
+    expect(JSON.parse(line.slice('decided_by: '.length))).toBe('owner"\nprinciples: [x]');
   });
 
   it('changes no input', () => {
@@ -259,7 +266,7 @@ describe('hostile text in the record', () => {
       '## Consequences or follow-ups',
     ]);
     expect(lines.filter((line) => line === '---')).toHaveLength(2);
-    expect(lines.slice(0, 7)).toEqual(['---', 'date: 2030-01-02', `time: ${AT}`, 'context: factory-one', 'principles: []', 'decided_by: owner', '---']);
+    expect(lines.slice(0, 7)).toEqual(['---', 'date: 2030-01-02', `time: ${AT}`, 'context: factory-one', 'principles: []', 'decided_by: "Ada Lovelace"', '---']);
     // The empty list of the frontmatter holds the only brackets of the file.
     const body = text.split('\n---\n')[1] ?? '';
     expect(body).not.toMatch(/[[\]]/);

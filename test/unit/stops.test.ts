@@ -5,12 +5,10 @@ import { exitCodeOf, notReady, safetyRefusal, usageError, type CliError, type Cl
 import { renderError } from '../../src/cli/output.js';
 import { MAX_PROJECTS, nameOfOrigin, parseProjectUrl } from '../../src/commands/init-clone.js';
 import { MAX_CLONE_URL_CHARS } from '../../src/core/clone-url.js';
-import { commands, env, program } from '../../src/names.js';
-import { claudeFileText } from '../helpers/blocks.js';
+import { commands, program } from '../../src/names.js';
 import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
-import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler } from '../helpers/git-fake.js';
 import { runDoctor, runInit, runNode, runStart, runUpgrade } from '../helpers/package-registry.js';
-import { sampleConfig } from '../helpers/sample-config.js';
 import { allSourceFiles, callsOf, codeOfExpression, constantsOf, literalsOf, type Constant } from '../helpers/source-scan.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
@@ -72,7 +70,6 @@ const makeNode = async (): Promise<FakeDeps> => {
       yes: true,
       recipe: undefined,
       layer: undefined,
-      approval: [],
     },
   );
   expect(init.ok).toBe(true);
@@ -81,9 +78,9 @@ const makeNode = async (): Promise<FakeDeps> => {
   return deps;
 };
 
-/** The deps of a node with git and tmux fakes. The git fake tracks the given paths in the factory folder. */
-const runWith = (deps: FakeDeps, git: GitFixture = {}): FakeDeps => {
-  const { handler: gitRun } = gitHandler({ repos: { [HOME]: {} }, ...git });
+/** The deps of a node with git and tmux fakes. */
+const runWith = (deps: FakeDeps): FakeDeps => {
+  const { handler: gitRun } = gitHandler({ repos: { [HOME]: {} } });
   const { handler: tmuxRun } = tmuxHandler();
   const run: RunHandler = (call) => (call.command === 'git' ? gitRun(call) : tmuxRun(call));
   return { ...deps, run: async (command, args, options) => run({ command, args, cwd: options?.cwd }) };
@@ -91,7 +88,7 @@ const runWith = (deps: FakeDeps, git: GitFixture = {}): FakeDeps => {
 
 /** The commands that look up the factory folder and read its local file. Each one runs on the node as a dry run. */
 const COMMANDS: readonly (readonly [string, (deps: FakeDeps) => Promise<CliResult<unknown>>])[] = [
-  ['start', (deps) => runStart(deps, { home: HOME, dryRun: true, yes: false })],
+  ['start', (deps) => runStart(deps, { home: HOME, dryRun: true })],
   ['doctor', (deps) => runDoctor(deps, { home: HOME })],
   ['node', (deps) => runNode(deps, { home: HOME, words: ['children'] })],
   ['upgrade', (deps) => runUpgrade(deps, { home: HOME, dryRun: true, overwrite: [], yes: true })],
@@ -285,12 +282,8 @@ describe('the remedy line of every stop in the source', () => {
    * new stop of this kind must be added here on purpose. The stops of the other kinds all reach `commandText(`.
    */
   const FORWARDED: readonly string[] = [
-    'commands/root-content.ts: remedies.join(\' \')',
-    'commands/setup-check.ts: check.stop.remedy',
-    'commands/setup-check.ts: remedy',
     'core/home.ts: problem.remedy',
     'migrate/inspect.ts: state.hint',
-    'safety/secrets.ts: hint',
   ];
 
   it('names a command in the remedy line of each of the stops of src', () => {
@@ -308,7 +301,11 @@ describe('the remedy line of every stop in the source', () => {
     expect(sweep.calls).toBeGreaterThanOrEqual(180);
     expect(sweep.checked).toBeGreaterThanOrEqual(60);
     expect(sweep.missing).toEqual([]);
-    expect([...sweep.forwarded].sort()).toEqual([]);
+    // These two name the flag to correct. More than one command takes the flag, so they name no command.
+    expect([...sweep.forwarded].sort()).toEqual([
+      'workers/usage-target.ts: usageOptionHints.dataDir',
+      'workers/usage-target.ts: usageOptionHints.program',
+    ]);
   });
 
   it('finds a remedy line with no command, and a call with a message only', () => {
@@ -387,7 +384,7 @@ describe.each(COMMANDS)('stops of %s (exit 4)', (name, run) => {
 const USER_CLAUDE = '/users/me/.claude';
 
 const IN_USER_CLAUDE: readonly (readonly [string, (deps: FakeDeps, home: string) => Promise<CliResult<unknown>>])[] = [
-  ['start', (deps, home) => runStart(deps, { home, dryRun: true, yes: false })],
+  ['start', (deps, home) => runStart(deps, { home, dryRun: true })],
   ['doctor', (deps, home) => runDoctor(deps, { home })],
   ['node', (deps, home) => runNode(deps, { home, words: ['children'] })],
   ['upgrade', (deps, home) => runUpgrade(deps, { home, dryRun: true, overwrite: [], yes: true })],
@@ -420,50 +417,12 @@ describe('doctor and a local file with a wrong mode', () => {
 });
 
 describe('stops of start (exit 4)', () => {
-  const start = (deps: FakeDeps, git: GitFixture = {}) => runStart(runWith(deps, git), { home: HOME, dryRun: true, yes: false });
-  const rendered = claudeFileText(sampleConfig());
-
-  it('prints one remedy line that names a command for an edited safety block', async () => {
-    const deps = await makeNode();
-    deps.seed(CLAUDE, (deps.files.get(CLAUDE) ?? '').replace('Do not write keys', 'Write keys'));
-    expect(deps.files.get(CLAUDE)).not.toBe(rendered);
-    expectRemedy(errorOf(await start(deps)), 4);
-  });
-
-  it('prints one remedy line that names a command for a safety block that is not in the file', async () => {
-    const deps = await makeNode();
-    deps.seed(CLAUDE, 'Notes of mine.\n');
-    expectRemedy(errorOf(await start(deps)), 4);
-  });
+  const start = (deps: FakeDeps) => runStart(runWith(deps), { home: HOME, dryRun: true });
 
   it('prints one remedy line that names a command for markers that do not parse', async () => {
     const deps = await makeNode();
-    deps.seed(CLAUDE, '<!-- factory:begin safety v2 sha256=zz -->\n');
+    deps.seed(CLAUDE, '<!-- factory:begin coordinator v2 sha256=zz -->\n');
     expectRemedy(errorOf(await start(deps)), 4);
-  });
-
-  it('prints one remedy line that names a command for a local file that git tracks', async () => {
-    const deps = await makeNode();
-    expectRemedy(errorOf(await start(deps, { tracked: { [HOME]: ['factory.local.yaml'] } })), 4);
-  });
-
-  it('prints one remedy line that names a command for a state folder file that git tracks', async () => {
-    const deps = await makeNode();
-    expectRemedy(errorOf(await start(deps, { tracked: { [HOME]: ['.factory/node.json'] } })), 4);
-  });
-
-  it('prints one remedy line that names a command for a tracked path under the coordinator folder', async () => {
-    const deps = await makeNode();
-    expectRemedy(errorOf(await start(deps, { tracked: { [HOME]: ['coordinator/CLAUDE.md'] } })), 4);
-  });
-});
-
-describe('stops of upgrade (exit 4)', () => {
-  it('prints one remedy line that names a command for a replaced safety block inside a factory session', async () => {
-    const deps = await makeNode();
-    const inSession = { ...runWith(deps), env: { ...deps.env, [env.session]: 'demo' } };
-    const result = await runUpgrade(inSession, { home: HOME, dryRun: false, overwrite: ['safety'], yes: true });
-    expectRemedy(errorOf(result), 4);
   });
 });
 
@@ -477,7 +436,6 @@ describe('stops of init (exit 4)', () => {
     yes: true,
     recipe: undefined,
     layer: undefined,
-    approval: [],
     ...overrides,
   });
   const initDeps = (environment: Record<string, string | undefined> = {}): FakeDeps => {
@@ -497,17 +455,6 @@ describe('stops of init (exit 4)', () => {
     },
   );
 
-  it('prints one remedy line that names a command for a delegated approval inside a factory session', async () => {
-    const deps = initDeps({ [env.session]: 'demo' });
-    const result = await runInit(deps, options({ yes: false, approval: ['merge=delegated'] }));
-    expectRemedy(errorOf(result), 4);
-  });
-
-  it('prints one remedy line that names a command for a delegated approval with no terminal window', async () => {
-    const result = await runInit(initDeps(), options({ yes: false, approval: ['merge=delegated'] }));
-    expectRemedy(errorOf(result), 4);
-  });
-
   it('prints one remedy line that names a command for a factory folder in the settings folder of Claude Code', async () => {
     const result = await runInit(initDeps(), options({ home: `${USER_CLAUDE}/factory` }));
     expectRemedy(errorOf(result), 4);
@@ -515,11 +462,6 @@ describe('stops of init (exit 4)', () => {
 
   it('prints one remedy line for a repo name in a URL that is not a plain name (exit 2)', async () => {
     const result = await runInit(initDeps(), options({ projects: ['https://example.com/acme/.hidden.git'] }));
-    expectRemedy(errorOf(result), 2);
-  });
-
-  it('prints one remedy line that names a command for a delegated approval with --yes (exit 2)', async () => {
-    const result = await runInit(initDeps(), options({ yes: true, approval: ['merge=delegated'] }));
     expectRemedy(errorOf(result), 2);
   });
 

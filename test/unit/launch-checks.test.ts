@@ -1,0 +1,540 @@
+import { describe, expect, it } from 'vitest';
+import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
+import { exitCodeFor, type CliResult } from '../../src/cli/errors.js';
+import type { CommandOutput } from '../../src/cli/output.js';
+import { runCli } from '../../src/cli/run.js';
+import type { FactoryConfig } from '../../src/config/schema.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
+import { ok } from '../../src/core/result.js';
+import { blockNames, maxFileBytes, stateLock } from '../../src/names.js';
+import { MERGE_GITIGNORE_LINE, SHARE_LIST_PART, STATE_GITIGNORE } from '../../src/state/files.js';
+import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
+import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
+import { writeLastSeen } from '../../src/workers/last-seen.js';
+import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { noSetupTexts } from '../helpers/blocks.js';
+import { createFakeDeps, exited, registerRoot, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
+import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
+import { runReboot, runRestart, runStart, runUpgrade, runWorker } from '../helpers/package-registry.js';
+import { countReadsOf } from '../helpers/read-count.js';
+import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
+import { psPanes } from '../helpers/ps-fake.js';
+import { captureSink } from '../helpers/sink.js';
+import { tmuxHandler } from '../helpers/tmux-fake.js';
+import { startsSessions, withProgram } from '../helpers/worker-program.js';
+
+const HOME = '/w/node';
+const SESSION = '0b9f3c1e-5d2a-4e7b-9c10-a1b2c3d4e5f6';
+const COPY = `${HOME}/work-copies/web/alpha`;
+const launches = ['start', 'reboot', 'restart', 'worker new', 'worker resume'] as const;
+type Launch = (typeof launches)[number];
+const launch = (deps: FakeDeps, command: Launch, dryRun = false): Promise<CliResult<CommandOutput>> => {
+  if (command === 'start') return runStart(deps, { home: HOME, dryRun });
+  if (command === 'reboot') return runReboot(deps, { home: HOME });
+  if (command === 'restart') return runRestart(deps, { home: HOME, words: ['alpha'] });
+  return runWorker(deps, {
+    home: HOME, words: command === 'worker new' ? ['new', 'beta'] : ['resume', 'alpha'],
+    project: 'web', duration: undefined,
+  });
+};
+const must = <T>(result: CliResult<T>): T => {
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+};
+const templates = (config: FactoryConfig) => blockTemplatesFor(blockInputOf(config, noSetupTexts));
+const seedBlocks = (deps: FakeDeps, config: FactoryConfig): void => {
+  const blocks = templates(config);
+  for (const target of ['claudeFile', 'workerFile'] as const) {
+    const path = target === 'claudeFile' ? layoutOf(HOME).claudeMd : layoutOf(HOME).workerMd;
+    deps.seed(path, `${blocks.filter((block) => block.target === target).map((block) => must(renderBlock(block))).join('\n\n')}\n`);
+  }
+};
+const make = async (config = sampleConfig(), running = true) => {
+  const { handler, log } = tmuxHandler({ sessions: running ? { demo: HOME } : {} });
+  const git = gitHandler({ saves: { [layout.stateDir]: {} } });
+  const base = createFakeDeps({
+    cwd: '/w', env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, stdinIsTTY: true, stdoutIsTTY: true,
+    run: (call) => {
+      if (call.command === 'ps') return psPanes()(call);
+      if (call.command !== 'git') return handler(call);
+      if (call.args[0] === '--version') return exited(0, DEFAULT_GIT_VERSION);
+      const command = withoutStateWords(call.args).slice(2).join(' ');
+      if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
+      if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
+      if (command === 'config user.name' || command === 'config user.email') return exited(0, 'Git User\n');
+      if (command.startsWith('worktree add ')) base.seedDir(`${HOME}/work-copies/web/beta`);
+      if (command.startsWith('rev-parse --verify --quiet refs/heads/')) return exited(1);
+      if (command === 'rev-parse --git-common-dir') return exited(0, '.git\n');
+      if (command === 'ls-files -z') return exited(0, '');
+      return call.args[1] === layout.stateDir ? git.handler(call) : exited(0);
+    },
+  });
+  const deps = withProgram(base, log, startsSessions(HOME, { [SESSION]: 'alpha' }));
+  for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
+  seedConfig(deps, HOME, config);
+  seedBlocks(deps, config);
+  deps.seed(layoutOf(HOME).gitignoreFile, SHARE_LIST_PART);
+  deps.seed(layoutOf(HOME).stateGitignoreFile, STATE_GITIGNORE);
+  deps.seedDir(`${HOME}/.factory/.git`);
+  deps.seedDir(`${HOME}/web/.git`);
+  deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify(ownSettingsEntries));
+  deps.seed(`${COPY}/.claude/settings.local.json`, JSON.stringify(ownSettingsEntries));
+  registerRoot(deps, HOME, 'demo');
+  must(await writeWorkerRecord(deps, HOME, { id: 'alpha', project: 'web', workCopy: COPY, branch: 'worker/alpha' }));
+  deps.seed(workerPathsOf(HOME, 'alpha').lastSessionFile, `${SESSION}\n`);
+  must(await writeLastSeen(deps, HOME, SESSION, { kind: 'event', event: 'Stop' }, 'alpha'));
+  deps.warned.splice(0);
+  return { deps, tmux: log, config };
+};
+const templateOf = (config: FactoryConfig, name: string) => {
+  const template = templates(config).find((entry) => entry.name === name);
+  if (template === undefined) throw new Error(`the package has no block ${name}`);
+  return template;
+};
+const fileOf = (config: FactoryConfig, name: string): string =>
+  templateOf(config, name).target === 'claudeFile' ? layoutOf(HOME).claudeMd : layoutOf(HOME).workerMd;
+/** Replace the text of the file of a block. */
+const replaceIn = (deps: FakeDeps, path: string, old: string, next: string): void => {
+  const text = deps.files.get(path) ?? '';
+  expect(text).toContain(old);
+  deps.seed(path, text.replace(old, next));
+};
+/** Add an owner line to a block, and leave its marker as the package wrote it. */
+const editRole = (deps: FakeDeps, config: FactoryConfig, name: string = blockNames.coordinator): void => {
+  const { body } = templateOf(config, name);
+  replaceIn(deps, fileOf(config, name), body, `${body}\nCustom role text.\n`);
+};
+/** Put an intact block of the current version with an older package text in the file, as a package change leaves it. */
+const makeOutOfDate = (deps: FakeDeps, config: FactoryConfig, names: readonly string[]): void => {
+  for (const name of names) {
+    const template = templateOf(config, name);
+    replaceIn(deps, fileOf(config, name), must(renderBlock(template)), must(renderBlock({ ...template, body: `Old ${name} text.\n` })));
+  }
+};
+const expectRefusal = (result: CliResult<CommandOutput>, remedy: string): void => {
+  expect(result.ok).toBe(false);
+  if (result.ok) return;
+  expect(exitCodeFor(result.error)).toBe(4);
+  expect(`${result.error.message} ${result.error.hint}`).toContain(remedy);
+};
+const fileSnapshot = (deps: FakeDeps) => [deps.files.get(layoutOf(HOME).claudeMd), deps.files.get(layoutOf(HOME).workerMd)];
+const paneStarts = (tmux: ReturnType<typeof tmuxHandler>['log']) =>
+  tmux.calls.filter((call) => call.args[0] === 'new-session' || call.args[0] === 'split-window');
+
+const layout = layoutOf(HOME);
+const oldIgnore = STATE_GITIGNORE.replace(`${MERGE_GITIGNORE_LINE}\n`, '');
+const ignoreNotice = 'Added merge/ to .factory/.gitignore, so Git ignores the stored package texts.';
+const makeOldNode = async () => {
+  const { deps, tmux, config } = await make(sampleConfig(), false);
+  const role = templateOf(config, blockNames.coordinator);
+  makeOutOfDate(deps, config, [role.name]);
+  deps.seed(layout.stateGitignoreFile, oldIgnore);
+  return { deps, role, tmux };
+};
+const isIgnoreCommit = (args: readonly string[]): boolean =>
+  args[1] === layout.stateDir && args.includes('update-ref') && args.includes('chore: update the state ignore file');
+const ignoreCommits = (deps: FakeDeps) => deps.calls.filter(({ command, args }) => command === 'git' && isIgnoreCommit(args));
+
+describe.each(launches)('%s with a proxy in a local file that git tracks', (command) => {
+  it('asks no proxy, starts the session without it, and warns once', async () => {
+    const base = sampleConfig();
+    const { deps, tmux } = await make({
+      ...base,
+      core: {
+        ...base.core,
+        session: { ...base.core.session, proxy: 'local' },
+        proxies: [{ id: 'local', base_url: 'http://127.0.0.1:8080', health: '/health', on_fail: 'stop' }],
+      },
+    }, command !== 'start');
+    deps.seedDir(`${HOME}/.git`);
+    const { run } = deps;
+    const asked: string[] = [];
+    const tracking: FakeDeps = Object.assign(deps, {
+      run: ((program, args, options) => {
+        if (args.at(-1) !== ':(top,icase,literal)factory.local.yaml') return run(program, args, options);
+        asked.push(program);
+        return Promise.resolve(exited(0, 'factory.local.yaml\0'));
+      }) satisfies FakeDeps['run'],
+    });
+    must(await launch(tracking, command));
+    expect(asked).toEqual(['git']);
+    expect(deps.fetched).toEqual([]);
+    expect(deps.warned.filter((line) => line.startsWith('The sessions start without a proxy.'))).toHaveLength(1);
+    expect(paneStarts(tmux).length).toBeGreaterThan(0);
+    expect(JSON.stringify(paneStarts(tmux))).not.toContain('ANTHROPIC_BASE_URL=');
+  });
+});
+
+describe('start coordinator render limits', () => {
+  it.each([
+    ['too many bytes', `larger than ${maxFileBytes} bytes`],
+    ['invalid UTF-8', 'the bytes are not valid UTF-8'],
+  ])('refuses a coordinator file with %s', async (fault, reason) => {
+    const { deps, tmux } = await make(sampleConfig(), false);
+    if (fault === 'too many bytes') deps.seed(layout.claudeMd, `${deps.files.get(layout.claudeMd)}\n${'x'.repeat(maxFileBytes)}`);
+    else deps.invalidUtf8.add(layout.claudeMd);
+    const before = fileSnapshot(deps);
+
+    expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
+      kind: 'safety',
+      message: `the block coordinator in coordinator/CLAUDE.md can not be read: cannot read ${layout.claudeMd}: ${reason}`,
+      hint: `Make coordinator/CLAUDE.md a UTF-8 text file of at most ${maxFileBytes} bytes, then run "factory doctor".`,
+    } });
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+
+  it('refuses a coordinator-only render while the state lock is held', async () => {
+    const { deps, tmux } = await makeOldNode();
+    deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE);
+    const lockName = `${layout.locksDir}/${stateLock.name}`;
+    const lockFile = `${lockName}${stateLock.lock.suffix}`;
+    deps.seed(lockFile, 'busy');
+    const before = fileSnapshot(deps);
+
+    expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
+      kind: 'failure',
+      message: `cannot write ${lockName}: another process holds the lock ${lockFile}`,
+      hint: 'Wait for the other process to finish, then run "factory start" again.',
+    } });
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+
+  it('refuses a render that would make the coordinator file too large', async () => {
+    const { deps, tmux } = await makeOldNode();
+    deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE);
+    const text = `${deps.files.get(layout.claudeMd)}\n`;
+    deps.seed(layout.claudeMd, `${text}${'x'.repeat(maxFileBytes - Buffer.byteLength(text))}`);
+    const before = fileSnapshot(deps);
+
+    expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
+      kind: 'failure', message: `coordinator/CLAUDE.md would be larger than ${maxFileBytes} bytes`,
+    } });
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(deps.dirs.has(layout.mergeBasesDir)).toBe(false);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+});
+
+describe('start without the merge ignore rule', () => {
+  it('does not update the ignore file in a dry run that would render a role', async () => {
+    const { deps, tmux } = await makeOldNode();
+    const sink = captureSink();
+    const before = new Map(deps.files);
+    expect(await runCli(['start', '--home', HOME, '--dry-run'], deps, sink)).toBe(0);
+    expect(deps.files).toEqual(before);
+    expect(ignoreCommits(deps)).toEqual([]);
+    expect(deps.warned).not.toContain(ignoreNotice);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+
+  it('adds every line of the shared plan and reports only the count for the other lines', async () => {
+    const { deps } = await makeOldNode();
+    deps.seed(layout.stateGitignoreFile, oldIgnore.replace('reviews/\n', ''));
+    const sink = captureSink();
+    expect(await runCli(['start', '--home', HOME, '--yes', '--json'], deps, sink), sink.errors.join('')).toBe(0);
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+    expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([
+      'Added merge/ and 1 other rule to .factory/.gitignore. Git ignores the stored package texts.',
+    ]);
+    expect(sink.errors.join('')).toBe('');
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ started: true });
+  });
+
+  it('renders the setup text', async () => {
+    const { deps } = await make(sampleConfig(), false);
+    deps.seed(layout.setupCoordinatorFile, 'Second rules.\n');
+    deps.seed(layout.stateGitignoreFile, oldIgnore);
+
+    expect(must(await launch(deps, 'start')).json).toMatchObject({ started: true });
+    expect(deps.files.get(layout.claudeMd)).toContain('Second rules.');
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(oldIgnore);
+    expect(deps.dirs.has(layout.mergeDir)).toBe(false);
+  });
+});
+
+describe('launch checks of the role files', () => {
+  for (const command of launches) {
+    it(`${command} refuses a linked worker role file without a read`, async () => {
+      const { deps, tmux } = await make();
+      const counted = countReadsOf(deps, layoutOf(HOME).workerMd);
+      const linked = { ...counted.deps, fs: { ...counted.deps.fs,
+        lstat: async (path: string) => path === layoutOf(HOME).workerMd
+          ? ok('link' as const) : counted.deps.fs.lstat(path),
+      } };
+      expectRefusal(await launch(linked, command), 'link');
+      expect(counted.count()).toBe(0);
+      expect(paneStarts(tmux)).toEqual([]);
+    });
+  }
+  for (const command of ['start', 'reboot'] as const) {
+    it(`${command} renders intact role blocks that are out of date`, async () => {
+      const { deps, config } = await make(sampleConfig(), false);
+      const current = fileSnapshot(deps);
+      makeOutOfDate(deps, config, [blockNames.coordinator, blockNames.context, blockNames.worker]);
+      must(await launch(deps, command));
+      expect(fileSnapshot(deps)).toEqual(current);
+      expect(deps.warned.filter((line) => line.includes('rendered again'))).toEqual([
+        'The managed blocks coordinator, context, worker were rendered again, because the package or a setting changed the text.',
+      ]);
+    });
+    it(`${command} exits 1 with no pane after a block write fails`, async () => {
+      const config = sampleConfig();
+      const { deps, tmux } = await make(config, false);
+      makeOutOfDate(deps, config, [blockNames.worker]);
+      const result = await launch(withFailingWrites(deps, (path) => path === layoutOf(HOME).workerMd), command);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(exitCodeFor(result.error)).toBe(1);
+      expect(paneStarts(tmux)).toEqual([]);
+    });
+  }
+  it('start commits the ignore rule before it writes the role', async () => {
+    const { deps, role, tmux } = await makeOldNode();
+    const base = `${layout.mergeBasesDir}/${sha256Hex(role.body)}`;
+    const sink = captureSink();
+    const run = deps.run;
+    const checked = { ...deps, run: async (...args: Parameters<FakeDeps['run']>) => {
+      if (args[0] === 'git' && isIgnoreCommit(args[1])) {
+        expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+        expect(deps.files.has(base)).toBe(false);
+        expect(deps.files.get(layout.claudeMd)).not.toContain(must(renderBlock(role)));
+      }
+      return run(...args);
+    } };
+    expect(await runCli(['start', '--home', HOME, '--yes'], checked, sink), sink.errors.join('')).toBe(0);
+    expect(ignoreCommits(deps)).toHaveLength(1);
+    expect(deps.files.get(base)).toBe(role.body);
+    expect(deps.files.get(layout.claudeMd)).toContain(must(renderBlock(role)));
+    expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([ignoreNotice]);
+    expect(paneStarts(tmux).length).toBeGreaterThan(0);
+  });
+
+  it('start leaves the ignore commit when a later block write fails', async () => {
+    const { deps, role, tmux } = await makeOldNode();
+    const before = fileSnapshot(deps);
+    const failed = await launch(withFailingWrites(deps, (path) => path === layout.claudeMd), 'start');
+    expect(failed).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`cannot write ${layout.claudeMd}: disk full`) } });
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+    expect(ignoreCommits(deps)).toHaveLength(1);
+    expect(paneStarts(tmux)).toEqual([]);
+    expect(must(await launch(deps, 'start')).failed).toBe(false);
+    expect(deps.files.get(layout.claudeMd)).toContain(must(renderBlock(role)));
+    expect(ignoreCommits(deps)).toHaveLength(1);
+    expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([ignoreNotice]);
+  });
+
+  it.each(['negation', 'link', 'large', 'invalid UTF-8', 'lock'] as const)(
+    'start leaves every file unchanged after a %s refusal', async (fault) => {
+      const { deps, tmux } = await makeOldNode();
+      const ignore = layout.stateGitignoreFile;
+      const lock = `${layout.locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
+      const lstat = deps.fs.lstat;
+      const checked = { ...deps, fs: { ...deps.fs, lstat: (path: string) =>
+        fault === 'link' && path === ignore ? Promise.resolve(ok('link' as const)) : lstat(path),
+      } };
+      if (fault === 'negation') deps.seed(ignore, `!/merge/\n${oldIgnore}`);
+      if (fault === 'large') deps.seed(ignore, 'x'.repeat(maxFileBytes + 1));
+      if (fault === 'invalid UTF-8') deps.invalidUtf8.add(ignore);
+      if (fault === 'lock') deps.seed(lock, 'busy');
+      const expected = {
+        negation: ['safety', '.factory/.gitignore has a rule on line 1 that includes the merge folder',
+          'Remove that line. Commit the change in .factory, then run "factory start" again.'],
+        link: ['safety', '.factory/.gitignore is a link, so factory does not use it',
+          'Replace the link with a plain file. Commit any change in .factory, then run "factory start" again.'],
+        large: ['failure', `cannot read ${ignore}: larger than ${maxFileBytes} bytes`,
+          'Put back a plain UTF-8 file within the size limit. Commit any change in .factory, then run "factory start" again.'],
+        'invalid UTF-8': ['failure', `cannot read ${ignore}: the bytes are not valid UTF-8`,
+          'Put back a plain UTF-8 file within the size limit. Commit any change in .factory, then run "factory start" again.'],
+        lock: ['failure', `cannot write ${layout.locksDir}/${stateLock.name}: another process holds the lock ${lock}`,
+          'Wait for the other process to finish, then run "factory start" again.'],
+      }[fault];
+      const before = new Map(deps.files);
+      expect(await launch(checked, 'start')).toMatchObject({ ok: false, error: {
+        kind: expected[0], message: expected[1], hint: expected[2],
+      } });
+      expect(deps.files).toEqual(before);
+      expect(ignoreCommits(deps)).toEqual([]);
+      expect(paneStarts(tmux)).toEqual([]);
+    },
+  );
+
+  it('start stops and names upgrade if a base write fails', async () => {
+    const { deps, tmux, config } = await make(sampleConfig(), false);
+    makeOutOfDate(deps, config, [blockNames.coordinator]);
+    const before = fileSnapshot(deps);
+    const failing = withFailingWrites(deps, (file) => file.startsWith(`${layout.mergeBasesDir}/`));
+    const result = await launch(failing, 'start');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(exitCodeFor(result.error)).toBe(1);
+    expect(result.error.message).toContain('disk full');
+    expect(result.error.hint).toContain('factory upgrade');
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+
+  it('start renders role text without a base read', async () => {
+    const { deps, config } = await make(sampleConfig(), false);
+    makeOutOfDate(deps, config, [blockNames.coordinator]);
+    const { mergeBasesDir } = layoutOf(HOME);
+    const role = templateOf(config, blockNames.coordinator);
+    const base = `${mergeBasesDir}/${sha256Hex(role.body)}`;
+    deps.seed(base, role.body);
+    const counted = countReadsOf(deps, base);
+    expect(must(await launch(counted.deps, 'start')).failed).toBe(false);
+    expect(deps.files.get(layoutOf(HOME).claudeMd)).toContain(must(renderBlock(role)));
+    expect(counted.count()).toBe(0);
+  });
+
+  it('start runs after upgrade repairs the base mode', async () => {
+    const { deps, config, tmux } = await make(sampleConfig(), false);
+    makeOutOfDate(deps, config, [blockNames.coordinator]);
+    const { mergeBasesDir } = layoutOf(HOME);
+    const role = templateOf(config, blockNames.coordinator);
+    const path = `${mergeBasesDir}/${sha256Hex(role.body)}`;
+    deps.seed(path, role.body);
+    deps.modes.set(path, 0o644);
+    const counted = countReadsOf(deps, path);
+
+    const first = await launch(counted.deps, 'start');
+    expect(first).toMatchObject({ ok: false, error: { kind: 'safety', hint: 'Run "factory upgrade" to check the merge store.' } });
+    expect(counted.count()).toBe(0);
+    expect(paneStarts(tmux)).toEqual([]);
+    const { stateDir } = layoutOf(HOME);
+    const git = gitHandler({ repos: { [HOME]: {}, [stateDir]: {} },
+      saves: { [stateDir]: {} } });
+    const repair = { ...deps, run: async (command: string, args: readonly string[], options: Parameters<typeof deps.run>[2]) =>
+      command === 'git' ? git.handler({ command, args, ...options, cwd: options?.cwd }) : deps.run(command, args, options) };
+    must(await runUpgrade(repair, { home: HOME, dryRun: false, overwrite: [], yes: true }));
+    expect(deps.modes.get(path)).toBe(0o600);
+    expect(deps.files.get(path)).toBe(role.body);
+    expect(must(await launch(deps, 'start')).failed).toBe(false);
+    expect(paneStarts(tmux)).not.toEqual([]);
+  });
+
+  for (const command of launches) {
+    it(`${command} keeps owner text without a note when the marker hash matches`, async () => {
+      const { deps, config } = await make();
+      editRole(deps, config);
+      const before = fileSnapshot(deps);
+      must(await launch(deps, command));
+      expect(fileSnapshot(deps)).toEqual(before);
+      expect(deps.warned.filter((line) => line.includes(`The block ${blockNames.coordinator} `))).toEqual([]);
+    });
+    it(`${command} refuses a malformed worker role file`, async () => {
+      const { deps, tmux } = await make();
+      deps.seed(layoutOf(HOME).workerMd, '<!-- factory:begin worker broken -->\n');
+      expectRefusal(await launch(deps, command), 'Fix the marker lines in .factory/roles/worker.md, then run "factory doctor".');
+      expect(paneStarts(tmux)).toEqual([]);
+    });
+  }
+  it('start names upgrade when the edited role has a different marker hash', async () => {
+    const { deps, config } = await make();
+    const role = templateOf(config, blockNames.coordinator);
+    editRole(deps, config);
+    replaceIn(deps, layoutOf(HOME).claudeMd, sha256Hex(role.body), sha256Hex(`${role.body}\nOld role text.\n`));
+    const before = fileSnapshot(deps);
+
+    must(await launch(deps, 'start'));
+
+    expect(deps.warned.filter((line) => line.includes('The block coordinator '))).toEqual([
+      'The block coordinator was edited, so it stays. Run "factory upgrade" to check for updates.',
+    ]);
+    expect(fileSnapshot(deps)).toEqual(before);
+  });
+
+  for (const command of ['restart', 'worker new', 'worker resume'] as const) {
+    it(`${command} writes no role block and notes stale text`, async () => {
+      const { deps, config } = await make();
+      makeOutOfDate(deps, config, [blockNames.coordinator, blockNames.worker]);
+      const before = fileSnapshot(deps);
+      must(await launch(deps, command));
+      expect(fileSnapshot(deps)).toEqual(before);
+      expect(deps.warned.filter((line) => line.includes('out of date'))).toEqual([
+        'The managed blocks coordinator, worker are out of date. A command that starts a worker does not render it again. ' +
+          '"factory start" does, and so does "factory reboot" outside the session.',
+      ]);
+    });
+  }
+  it('reboot inside the session writes no role block', async () => {
+    const { deps, tmux, config } = await make();
+    makeOutOfDate(deps, config, [blockNames.coordinator, blockNames.worker]);
+    const before = fileSnapshot(deps);
+    const pane = tmux.panes().find((entry) => entry.session === 'demo');
+    if (pane === undefined) throw new Error('coordinator pane is absent');
+    must(await launch({ ...deps, env: { ...deps.env, TMUX_PANE: pane.id } }, 'reboot'));
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(deps.warned.filter((line) => line.includes('out of date'))).toEqual([
+      'The managed blocks coordinator, worker are out of date. A command that starts a worker does not render it again. ' +
+        '"factory start" does, and so does "factory reboot" outside the session.',
+    ]);
+  });
+  it('start renders manager role blocks that are out of date', async () => {
+    const base = sampleConfig();
+    const config = { ...base, core: { ...base.core, node: { ...base.core.node, layer: 2 } } };
+    const { deps } = await make(config);
+    const current = fileSnapshot(deps);
+    makeOutOfDate(deps, config, [blockNames.manager]);
+    must(await launch(deps, 'start'));
+    expect(fileSnapshot(deps)).toEqual(current);
+    expect(deps.warned.filter((line) => line.includes('rendered again'))).toHaveLength(1);
+  });
+  for (const command of launches) {
+    for (const target of [blockNames.coordinator, blockNames.worker]) {
+      it(`${command} accepts edited ${target} text`, async () => {
+        const { deps, tmux, config } = await make(sampleConfig(), command !== 'start');
+        replaceIn(deps, fileOf(config, target), templateOf(config, target).body, 'Custom role text.\n');
+        const before = fileSnapshot(deps);
+        const result = await launch(deps, command);
+        expect(result.ok ? 0 : exitCodeFor(result.error)).toBe(0);
+        expect(must(result).failed).toBe(false);
+        expect(fileSnapshot(deps)).toEqual(before);
+        expect(paneStarts(tmux).length).toBeGreaterThan(0);
+      });
+    }
+    for (const target of [blockNames.coordinator, blockNames.context, blockNames.worker]) {
+      it(`${command} accepts a removed ${target} block`, async () => {
+        const { deps, tmux, config } = await make(sampleConfig(), command !== 'start');
+        replaceIn(deps, fileOf(config, target), must(renderBlock(templateOf(config, target))), '');
+        const before = fileSnapshot(deps);
+        const result = await launch(deps, command);
+        expect(result.ok ? 0 : exitCodeFor(result.error)).toBe(0);
+        expect(must(result).failed).toBe(false);
+        expect(fileSnapshot(deps)).toEqual(before);
+        expect(deps.warned).toContain(`The block ${target} is missing. Run "factory upgrade --overwrite ${target}" to add it.`);
+        expect(paneStarts(tmux).length).toBeGreaterThan(0);
+      });
+    }
+  }
+  it('start leaves an older role block for upgrade', async () => {
+    const { deps, config } = await make();
+    const template = templateOf(config, blockNames.coordinator);
+    const old = must(renderBlock({ ...template, version: template.version - 1, body: 'Older role text.\n' }));
+    replaceIn(deps, layoutOf(HOME).claudeMd, must(renderBlock(template)), old);
+    const before = fileSnapshot(deps);
+    must(await launch(deps, 'start'));
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(deps.warned).toContain('The block coordinator stays. Run "factory upgrade" to update it.');
+  });
+  it('worker resume refuses a record whose work copy is not the folder of its worker', async () => {
+    const { deps, tmux } = await make();
+    const other = `${HOME}/work-copies/web/gamma`;
+    deps.seed(`${other}/.claude/settings.local.json`, JSON.stringify(ownSettingsEntries));
+    deps.files.delete(workerPathsOf(HOME, 'alpha').recordFile);
+    must(await writeWorkerRecord(deps, HOME, { id: 'alpha', project: 'web', workCopy: other, branch: 'worker/alpha' }));
+    expectRefusal(await launch(deps, 'worker resume'), 'is not the record that factory wrote');
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+  it.each([undefined, JSON.stringify({ hooks: {} })])('worker resume writes the hooks into a work copy that has the settings %s', async (text) => {
+    const { deps, tmux } = await make();
+    const file = `${COPY}/.claude/settings.local.json`;
+    if (text === undefined) deps.files.delete(file);
+    else deps.seed(file, text);
+    const result = await launch(deps, 'worker resume');
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+    expect(JSON.parse(deps.files.get(file) ?? 'null')).toEqual(ownSettingsEntries);
+    expect(paneStarts(tmux)).toHaveLength(1);
+  });
+});

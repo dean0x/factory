@@ -1,6 +1,6 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
-import { commands, commandText, dirs, env, places, privateFile, program } from '../names.js';
+import { commands, commandText, dirs, env, privateFile, program } from '../names.js';
 import type { Deps, PathInfo } from './deps.js';
 import { freeLock, holdsLock, takeLock } from './file-lock.js';
 import { isWrittenInside } from './paths.js';
@@ -9,16 +9,13 @@ import type { FolderLock } from './safe-write.js';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-/** The remedy line of a store file of the user that would lie inside the factory folder. */
-export const STORE_INSIDE_FOLDER_REMEDY = `Set the state folder to a folder outside the ${places.folder}, then run "${commandText(commands.init)}" again.`;
-
 /** The value of an environment variable when it is an absolute path, else undefined. */
 export const absoluteEnv = (environment: Environment, name: string): string | undefined => {
   const value = environment[name];
   return value !== undefined && value !== '' && isAbsolute(value) ? resolve(value) : undefined;
 };
 
-export interface StateFilePlace {
+interface StateFilePlace {
   readonly path: string | null;
   readonly inside: boolean;
 }
@@ -61,7 +58,7 @@ const ioFault = (message: string): Err<PrivateFault> => err({ reason: 'io', mess
 
 /**
  * What the path is, or null when it does not exist. The path must belong to this user, and no group or other user may
- * write it, because the files decide which home a command uses and which approvals count. A platform with no user ids is
+ * write it, because the files decide which home a command uses. A platform with no user ids is
  * not checked.
  */
 const ownInfo = async (deps: Deps, path: string, what: string): Promise<Result<PathInfo | null, PrivateFault>> => {

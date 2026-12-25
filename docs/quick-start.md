@@ -120,9 +120,9 @@ cd ~/work/web
 factory init
 ```
 
-In a terminal window, `factory init` shows the factory folder that it proposes and asks you to confirm. For a project repo, the proposal is a folder beside the repo, for example `~/work/web-factory`. The command clones the project repo into that folder.
+In a terminal window, `factory init` shows the factory folder that it proposes and asks you to confirm. For a project repo, the proposal is a folder beside the repo, for example `~/work/web-factory`. The command clones the project repo into that folder. It also writes the Claude Code settings of the coordinator and prints the change.
 
-The command also asks for the mode of each approval point. Keep the default, `owner`. This mode makes the work wait for you if you turn on the guard for that point. The command shows a change to the Claude Code settings of the coordinator and asks for consent. Read the change, then answer. A new factory starts with the guards off unless they are fixed. Read [Guards](../README.md#guards) to decide which guards to turn on.
+After that, Claude Code can ask if you trust the factory folder. Read the question, then answer in your terminal window.
 
 Place: the factory folder.
 
@@ -144,7 +144,7 @@ cd ~/work/web-factory
 factory start
 ```
 
-`factory start` starts the tmux session of the factory and attaches your terminal window to it. The coordinator is a Claude Code session. It runs in the window `view`. If `init` did not write the hook settings of the coordinator, `start` shows the change and asks.
+`factory start` starts the tmux session of the factory and attaches your terminal window to it. The coordinator is a Claude Code session. It runs in the window `view`.
 
 To see the tmux calls first, run `factory start --dry-run`. It starts no session and changes no file.
 
@@ -176,7 +176,7 @@ The prefix is `Ctrl-b`. Press it, release it, then press the key:
 
 To leave copy mode, press `q` without the prefix.
 
-After `factory start`, your terminal window is inside tmux. Some commands must run outside the factory session. For these, press `Ctrl-b`, then `d`, or open a second terminal window. To come back, run `factory start` again.
+After `factory start`, your terminal window is inside tmux. To type the next commands, press `Ctrl-b`, then `d`, or open a second terminal window. To come back, run `factory start` again.
 
 ## 8. Make the first worker
 
@@ -193,9 +193,9 @@ factory worker new alpha --project web --assignment .factory/orders/assignment-1
 
 `alpha` is the ID of the worker. Choose a short name. `web` is the ID of a project. The list of projects in `factory.yaml` holds the IDs.
 
-The command makes a work copy on the new branch `worker/alpha`, and a pane in the window `workers`. It asks before it writes the Claude Code settings of the work copy. The flag `--yes` gives the yes with no question.
+The command makes a work copy on the new branch `worker/alpha`, and a pane in the window `workers`. It also writes the Claude Code settings of the work copy and prints the change.
 
-You can also ask the coordinator to make the worker. The coordinator has no terminal window to answer the question, so the command needs `--yes`. Inside the factory session, `--yes` counts only when the work copy has no settings file. If the command stops, run it yourself in a terminal window.
+You can also ask the coordinator to make the worker.
 
 ## 9. Status, stop and resume
 
@@ -224,22 +224,22 @@ The command `item add` needs a `board` block in `factory.yaml`. The package hold
 
 ## 10. Dismiss a worker
 
-Dismiss a worker when its work is pushed. Place: the factory folder.
+Dismiss a worker when its work is done and pushed. Place: the factory folder, or ask the coordinator.
 
 ```sh
 factory dismiss alpha
 factory dismiss alpha --yes
 ```
 
-The first command is a dry run. It prints the steps and changes nothing. Read it. It works in the factory session, so the coordinator can run it.
+The first command is a dry run. It prints the steps and changes nothing. Read it.
 
-The second command frees the worker. It ends the pane, removes the work copy and deletes the record. It stops with a line that starts with `STUCK:` when the work is not pushed. The branch `worker/alpha` stays.
+The second command frees the worker. It ends the pane, removes the work copy and deletes the record. The branch `worker/alpha` stays.
 
-The flag `--yes` works only in a terminal window outside the factory session.
+A changed file in the work copy stops the command with a line that starts with `STUCK:`. If the work is not pushed, or an open item names the worker, a line starts with `NEEDS CONSENT:`. The command then asks you before it frees the worker. In a place with no terminal window, add `--force` to agree.
 
 ## 11. Update
 
-**Step 1. Push the work.** Place: the pane of each worker, or ask the coordinator. The reboot in Step 5 stops every worker. Ask each worker to push its work. A dry run of `factory dismiss ID` prints a line that starts with `STUCK:` when the work is not pushed.
+**Step 1. Push the work.** Place: the pane of each worker, or ask the coordinator. The reboot in Step 5 stops every worker. Ask each worker to push its work. A dry run of `factory dismiss ID` prints a line that starts with `NEEDS CONSENT:` when the work is not pushed.
 
 **Step 2. Find the new version.** Place: a terminal window, in any folder.
 
@@ -260,7 +260,7 @@ Line 1 of `factory version` must print the new version.
 
 Claude Code runs `factory hook` from the settings of each session. After the install, the live sessions use the new program for the hook at once.
 
-**Step 4. Upgrade the factory.** Place: a terminal window outside the factory session, in the factory folder.
+**Step 4. Upgrade the factory.** Place: a terminal window, in the factory folder.
 
 ```sh
 factory upgrade --dry-run
@@ -281,7 +281,6 @@ The command stops every worker and starts each one again with its session id. Ou
 
 - **The board pane.** The right pane of the window `view` runs `factory item list --follow`, so it shows the board. If that program ends, the pane stays as it is, and nothing starts it again.
 - **Work items.** `factory status` shows the id of the open item of a worker only when the factory has a `board` block that names a worker field. Without that block, it shows `unknown` as the work item of each worker, and `no` as its idle state. Then `factory dismiss --idle` lists nothing.
-- **Authority of the owner.** A message between sessions carries no authority of the owner. To give a worker the authority of the owner, type in its pane. Start the text with the owner prefix. The prefix is in `factory.local.yaml`.
 - **devflow.** Factory has no devflow setup yet. If you want devflow, install it as a normal Claude Code plugin.
 - **The installed commit.** The command `npm ls --global @dean0x/factory` shows the version only. Line 2 of `factory version` shows the commit of the build. Give both lines in a problem report.
 

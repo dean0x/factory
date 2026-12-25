@@ -6,9 +6,8 @@ import { exitCodeFor, failure } from '../../src/cli/errors.js';
 import { createStyle, renderJson, renderText, renderWarnings, type CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
-import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, commands, env, guardIds, maxFileBytes, mergeLimits, schemaIds, stateLock } from '../../src/names.js';
+import { blockNames, commands, env, maxFileBytes, mergeLimits, schemaIds, stateLock } from '../../src/names.js';
 import { checkReport } from '../../src/report/build.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf, type Layout } from '../../src/state/layout.js';
@@ -19,7 +18,6 @@ import { writeBlockPlans } from '../../src/upgrade/render.js';
 import type { UpgradeSpec } from '../../src/upgrade/spec.js';
 import { createFakeDeps, exited, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, noGitFilters, traceGitLimits, withoutStateWords } from '../helpers/git-fake.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { seedConfig } from '../helpers/sample-config.js';
@@ -55,27 +53,23 @@ const seedBlock = (deps: FakeDeps, file: string, name: string, previous: string,
 
 const specWith = (body: string, at: Layout = layout, name: string = target, version?: number): UpgradeSpec => ({
   ...currentSpec,
-  blocksOf: async (raw, setup, modesOf, guardsOf) => {
-    let node = '';
-    const result = await currentSpec.blocksOf(raw, setup, modesOf, (config) => {
-      node = config.core.node.id;
-      return guardsOf(config);
-    });
-    if (!result.ok || !at.home.endsWith(`/${node}`)) return result;
+  blocksOf: (raw, setup) => {
+    const result = currentSpec.blocksOf(raw, setup);
+    if (!result.ok || !at.home.endsWith(`/${result.value.config.core.node.id}`)) return result;
     return ok({ ...result.value, templates: result.value.templates.map((template) =>
       template.name === name ? { ...template, body, version: version ?? template.version } : template) });
   },
 });
 
 const makeNode = async (terminal = false) => {
-  const git = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` } });
+  const git = gitHandler();
   let run = git.handler;
   const deps = createFakeDeps({ cwd: HOME, env: { [env.stateHome]: '/state' }, run: (call) => run(call), stdinIsTTY: terminal, stdoutIsTTY: terminal });
   const init = await runInit(deps, {
-    home: HOME, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
+    home: HOME, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined,
   });
   expect(init.ok).toBe(true);
-  run = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
+  run = gitHandler({
     saves: { [layout.stateDir]: { files: { 'node.json': read(deps, layout.nodeJson) } } } }).handler;
   return deps;
 };
@@ -127,20 +121,13 @@ const packetId = (deps: FakeDeps): string => {
 const conflicted = base.replace('Line before owner edit.', 'A different package line.');
 const laterRun = (deps: FakeDeps): FakeDeps => ({ ...deps, now: () => new Date(deps.now().getTime() + 1_000) });
 
-const configureGuards = async (deps: FakeDeps, off: readonly string[]) => {
-  const config = valueOf(await loadConfig(deps, HOME));
-  seedConfig(deps, HOME, withGuardsOff(config, off));
-  deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
-  return valueOf(await loadConfig(deps, HOME));
-};
-
 describe('upgrade merge', () => {
   it.each([
     ['terminal', true, false, false],
     ['no terminal', false, false, false],
     ['session', false, true, false],
     ['with yes', false, false, true],
-  ] as const)('merges without consent in a %s', async (_label, terminal, session, yes) => {
+  ] as const)('merges and asks no question: %s', async (_label, terminal, session, yes) => {
     const deps = await editedNode(terminal);
     const output = valueOf(await upgrade({ ...deps, env: { ...deps.env, ...(session ? { [env.session]: '1' } : {}) } }, specWith(incoming), { yes }));
     const block = blockOf(read(deps, layout.claudeMd));
@@ -158,8 +145,8 @@ describe('upgrade merge', () => {
     const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
     const nextContext = `${context.body}\n\nNew context line.`;
     const next = specWith(incoming);
-    const spec: UpgradeSpec = { ...next, blocksOf: async (...args) => {
-      const result = await next.blocksOf(...args);
+    const spec: UpgradeSpec = { ...next, blocksOf: (...args) => {
+      const result = next.blocksOf(...args);
       if (!result.ok) return result;
       return ok({ ...result.value, templates: result.value.templates.map((template) => template.name === context.name
         ? { ...template, body: nextContext } : template) });
@@ -229,8 +216,7 @@ describe('upgrade merge', () => {
     expect(read(deps, layout.stateGitignoreFile).split('\n')).toContain(MERGE_GITIGNORE_LINE);
     expect(commitsOf(deps)).toEqual([]);
     expect(read(deps, packetPath)).not.toContain(outside);
-    expect(read(deps, packetPath)).not.toContain((valueOf(await loadConfig(deps, HOME))).core.owner.prefix);
-    expect(read(deps, packetPath)).not.toContain(blockOf(before, blockNames.safety).sha);
+    expect(read(deps, packetPath)).not.toContain(blockOf(before, blockNames.context).sha);
     expect(deps.modes.get(packetPath)).toBe(0o600);
     expect(deps.modes.get(packetsDir)).toBe(0o700);
     expect(output.warnings).toContainEqual(expect.stringContaining(`block ${target} was edited`));
@@ -238,20 +224,6 @@ describe('upgrade merge', () => {
     for (const hidden of ['Test Owner', binding.inputHash]) expect(JSON.stringify(output)).not.toContain(hidden);
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect(deps.files.has(basePath(next))).toBe(false);
-  });
-
-  it('keeps an edit without a packet if the target body contains the owner prefix', async () => {
-    const deps = await editedNode();
-    const { core } = valueOf(await loadConfig(deps, HOME));
-    const body = `${owner}\n${core.owner.prefix}`;
-    seedBlock(deps, layout.claudeMd, target, base, body);
-    const before = read(deps, layout.claudeMd);
-    const output = valueOf(await upgrade(deps, specWith(conflicted)));
-    expect(output.warnings).toContainEqual(expect.stringContaining('The merge packet cannot hold the owner prefix.'));
-    expect(output.warnings).toContainEqual(expect.stringContaining('factory upgrade --overwrite'));
-    expect(JSON.stringify(output)).not.toContain(core.owner.prefix);
-    expect(deps.files.has(packetPath)).toBe(false);
-    expect(read(deps, layout.claudeMd)).toBe(before);
   });
 
   it('keeps a base that only a packet names, and keeps all bases if the packet is unreadable', async () => {
@@ -281,8 +253,8 @@ describe('upgrade merge', () => {
     deps.seed(layout.claudeMd, replaceBlock(text, block,
       valueOf(renderBlock({ ...block, name: oldName }, block.sha))));
     const next = specWith(conflicted);
-    const spec: UpgradeSpec = { ...next, blocksOf: async (...args) => {
-      const result = await next.blocksOf(...args);
+    const spec: UpgradeSpec = { ...next, blocksOf: (...args) => {
+      const result = next.blocksOf(...args);
       return result.ok ? ok({ ...result.value, renames: [{ from: oldName, to: target }, ...result.value.renames] }) : result;
     } };
     const output = valueOf(await upgrade(deps, spec));
@@ -326,22 +298,15 @@ describe('upgrade merge', () => {
     expect(deps.calls.slice(call).some(({ args }) => args.includes('update-ref'))).toBe(false);
   });
 
-  it.each(['incoming', 'add guard record', 'remove guard record', 'config', 'owner prefix'] as const)('replaces a stale packet after a change to %s', async (change) => {
+  it.each(['incoming', 'config'] as const)('replaces a stale packet after a change to %s', async (change) => {
     const deps = await editedNode();
     const spec = specWith(conflicted);
     const config = valueOf(await loadConfig(deps, HOME));
-    const record = guardStoreText(config.core.node.id, HOME, [], deps.now());
-    if (change === 'remove guard record') deps.seed(GUARD_STORE, record);
     valueOf(await upgrade(deps, spec));
     const id = packetId(deps);
     const draft = join(packetsDir, `${target}-${id}.md`);
     deps.seed(draft, 'My draft.');
-    if (change === 'add guard record') deps.seed(GUARD_STORE, record);
-    if (change === 'remove guard record') deps.files.delete(GUARD_STORE);
     if (change === 'config') seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, display: 'New Owner' } } });
-    if (change === 'owner prefix') {
-      seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: `Note: ${config.core.owner.prefix}` } } });
-    }
     const next = change === 'incoming' ? specWith(`${conflicted}\nMore package text.`) : spec;
     const preview = valueOf(await upgrade(laterRun(deps), next, { dryRun: true }));
     expect(textOf(preview)).toContain('block coordinator: a real run replaces the old merge packet. An old draft goes to the backup folder.');
@@ -409,8 +374,8 @@ describe('upgrade merge', () => {
     const deps = await editedNode();
     const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
     const spec = specWith(context.body, layout, context.name, context.version + 1);
-    const changesBoth: UpgradeSpec = { ...spec, blocksOf: async (...args) => {
-      const result = await spec.blocksOf(...args);
+    const changesBoth: UpgradeSpec = { ...spec, blocksOf: (...args) => {
+      const result = spec.blocksOf(...args);
       return result.ok ? ok({ ...result.value, templates: result.value.templates.map((template) =>
         template.name === target ? { ...template, body: conflicted } : template) }) : result;
     } };
@@ -587,13 +552,13 @@ describe('upgrade merge', () => {
     expect(deps.files.has(packetPath)).toBe(true);
   });
 
-  it.each(['owner text', 'config', 'guard record'])('refuses a packet plan after a change to the %s, before backup or write', async (part) => {
+  it.each(['owner text', 'config', 'shared config comment'])('refuses a packet plan after a change to the %s, before backup or write', async (part) => {
     const deps = await editedNode();
     let changed = new Map<string, string>();
     const output = await upgrade(atLock(deps, () => {
       if (part === 'owner text') seedBlock(deps, layout.claudeMd, target, base, `${owner}\nLater edit.`);
-      if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
-      if (part === 'guard record') deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [], deps.now()));
+      if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  display:.*$/m, '  display: "Another Owner"'));
+      if (part === 'shared config comment') deps.seed(layout.configFile, `${read(deps, layout.configFile)}\n# Keep this note.\n`);
       changed = new Map(deps.files);
     }), specWith(conflicted));
     const error = errorOf(output);
@@ -617,56 +582,6 @@ describe('upgrade merge', () => {
     expect(output.warnings).toContainEqual(expect.stringContaining(bound));
     expect(JSON.stringify(output)).not.toMatch(/x{128}|owner line 0|after update/);
     expect(deps.files).toEqual(before);
-  });
-
-  it('keeps an edit that adds the text of an off guard on a node with no guard record', async () => {
-    const deps = await makeNode();
-    const config = valueOf(await loadConfig(deps, HOME));
-    expect(deps.files.has(GUARD_STORE)).toBe(false);
-    const render = (off: boolean) => blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval,
-      off ? { [guardIds.deleteGuard]: 'off' } : {})).find(({ name }) => name === target)?.body ?? '';
-    const body = render(false);
-    const onLines = new Set(body.split('\n'));
-    const offLine = render(true).split('\n').find((line) => line.trim() !== '' && !onLines.has(line));
-    expect(offLine).toBeDefined();
-    deps.seed(basePath(body), body);
-    seedBlock(deps, layout.claudeMd, target, body, `${offLine}\n\n${body}`);
-    const before = read(deps, layout.claudeMd);
-    const next = `${body}\n\nNew package line.`;
-    const output = valueOf(await upgrade(deps, specWith(next)));
-    expect(output.warnings).toContainEqual(expect.stringContaining(`The merge conflicts with the text of the on guard ${guardIds.deleteGuard}.`));
-    expect(read(deps, layout.claudeMd)).toBe(before);
-    expect(deps.files.has(basePath(next))).toBe(false);
-  });
-
-  it.each([true, false])('keeps an edit that lacks an on guard line (record: %s)', async (hasRecord) => {
-    const deps = await makeNode();
-    const config = hasRecord ? await configureGuards(deps, []) : valueOf(await loadConfig(deps, HOME));
-    expect(deps.files.has(GUARD_STORE)).toBe(hasRecord);
-    const render = (off: boolean) => blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval,
-      off ? { [guardIds.taskFiles]: 'off' } : {})).find(({ name }) => name === target)?.body ?? '';
-    const body = render(false);
-    const offLines = new Set(render(true).split('\n'));
-    const guardLine = body.split('\n').find((line) => line.trim() !== '' && !offLines.has(line));
-    expect(guardLine).toBeDefined();
-    deps.seed(basePath(body), body);
-    seedBlock(deps, layout.claudeMd, target, body, `Local note.\n\n${body.split('\n').filter((line) => line !== guardLine).join('\n')}`);
-    const before = read(deps, layout.claudeMd);
-    const next = `${body}\n\nNew package line.`;
-    const output = valueOf(await upgrade(deps, specWith(next)));
-    expect(output.warnings).toContainEqual(expect.stringContaining(`The merge conflicts with the text of the on guard ${guardIds.taskFiles}.`));
-    expect(output.json).toMatchObject({ changed: true, blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'conflict' })]) });
-    expect(output.json?.['packets']).toEqual([expect.objectContaining({ block: target, action: 'write' })]);
-    expect(read(deps, layout.claudeMd)).toBe(before);
-    expect(deps.files.has(basePath(next))).toBe(false);
-    expect(JSON.stringify(output)).not.toMatch(/Local note|New package line/);
-
-    seedBlock(deps, layout.claudeMd, target, body, `Local note.\n\n${body}`);
-    const complete = valueOf(await upgrade(laterRun(deps), specWith(next)));
-    expect(complete.json).toMatchObject({ changed: true, packets: [expect.objectContaining({ action: 'close' })],
-      blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'merge' })]) });
-    expect(deps.files.has(packetPath)).toBe(false);
-    expect(blockOf(read(deps, layout.claudeMd))).toMatchObject({ body: `Local note.\n\n${next}`, sha: sha256Hex(next) });
   });
 
   it('refuses before the backup when the owner edits the block before the lock', async () => {
@@ -761,25 +676,6 @@ describe('upgrade merge', () => {
     const nextDay = { ...deps, now: () => new Date(deps.now().getTime() + 60_000) };
     valueOf(await upgrade(nextDay, specWith(third)));
     expect(blockOf(read(deps, layout.claudeMd))).toMatchObject({ body: merged.replace('after update', 'after the next update'), sha: sha256Hex(third) });
-  });
-
-  it.each([true, false])('never merges edited safety text (guard on: %s)', async (on) => {
-    const deps = await makeNode();
-    if (!on) await configureGuards(deps, [guardIds.safetyBlock]);
-    const safety = blockOf(read(deps, layout.claudeMd), blockNames.safety);
-    seedBlock(deps, layout.claudeMd, safety.name, safety.body, 'Local safety note.');
-    const before = new Map(deps.files);
-    const result = await upgrade(deps, specWith('New safety text.', layout, safety.name));
-    if (on) {
-      const error = errorOf(result);
-      expect(exitCodeFor(error)).toBe(4);
-      expect(error.message).toContain('block safety was edited');
-      expect(error.hint).toContain('factory upgrade --overwrite safety');
-      expect(JSON.stringify(error)).not.toMatch(/Local safety note|New safety text/);
-    } else {
-      expect(valueOf(result).warnings).toContainEqual(expect.stringContaining('block safety was edited'));
-    }
-    expect(deps.files).toEqual(before);
   });
 
   it('keeps edited worker file text even when a matching base exists', async () => {
@@ -1096,7 +992,7 @@ describe('upgrade merge', () => {
   it('keeps the base that a start render adds before upgrade takes the lock', async () => {
     const deps = await editedNode();
     const config = valueOf(await loadConfig(deps, HOME));
-    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval, {}))
+    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }))
       .filter(({ name }) => name === blockNames.context).map((template) => ({ ...template, body: `${template.body}\nStart render line.` }));
     const changes = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);
     const watched = { ...deps, fs: { ...deps.fs, writeTextExclusive: async (file: string, text: string, mode: number) => {
@@ -1114,7 +1010,7 @@ describe('upgrade merge', () => {
     const deps = await editedNode();
     seedBlock(deps, layout.claudeMd, target, base, base);
     const config = valueOf(await loadConfig(deps, HOME));
-    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval, {}))
+    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }))
       .filter(({ name }) => name === target);
     const changes = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);
     expect(changes).toHaveLength(1);
@@ -1141,21 +1037,17 @@ describe('upgrade merge', () => {
     valueOf(await upgrade(deps, specWith(first)));
     expectRole(`${local}${first}`, first);
 
-    const config = await configureGuards(deps, [guardIds.resumeRoutines]);
     const { handler } = tmuxHandler({ sessions: { demo: HOME } });
     const startDeps = { ...deps, env: { ...deps.env, PATH: '/bin' }, run: (...args: Parameters<Deps['run']>) =>
       args[0] === 'tmux' ? Promise.resolve(handler({ command: args[0], args: args[1], cwd: args[2]?.cwd })) : deps.run(...args) };
     for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
-    expect(valueOf(await runStart(startDeps, { home: HOME, dryRun: false, yes: true })).failed).toBe(false);
+    expect(valueOf(await runStart(startDeps, { home: HOME, dryRun: false })).failed).toBe(false);
     expect(deps.warned).toContain('The block coordinator was edited, so it stays. Run "factory upgrade" to check for updates.');
     expectRole(`${local}${first}`, first);
 
-    const second = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval,
-      { ...allOn, [guardIds.resumeRoutines]: 'off' })).find(({ name }) => name === target);
-    if (second === undefined) throw new Error('coordinator template is absent');
     const nextDay = { ...deps, now: () => new Date(deps.now().getTime() + 60_000) };
     valueOf(await upgrade(nextDay, currentSpec));
-    expectRole(`${local}${second.body}`, second.body);
+    expectRole(`${local}${original.body}`, original.body);
   });
 
   it.each(['saved', 'owner commit', 'filter', 'block ref refused', 'files stay', 'part'] as const)('renders after a new ignore rule: %s', async (outcome) => {
@@ -1167,7 +1059,7 @@ describe('upgrade merge', () => {
       '.gitignore': ignore, 'roles/worker.md': worker,
     } } } });
     const config = valueOf(await loadConfig(deps, HOME));
-    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval, {}))
+    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }))
       .filter(({ name }) => name === blockNames.context || name === blockNames.worker)
       .map((template) => ({ ...template, body: `${template.body}\nStart render line.` }));
     const plans = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);
@@ -1214,8 +1106,8 @@ describe('upgrade merge', () => {
       } });
       expect(read(deps, layout.workerMd)).not.toBe(worker);
     } else if (outcome === 'part') {
-      expect(steps).toHaveLength(44);
-      expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);
+      expect(steps).toHaveLength(43);
+      expect(steps.filter((ms) => ms === 15_000)).toHaveLength(6);
       expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
       expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(225_000);
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('roles/worker.md') } });
@@ -1232,7 +1124,7 @@ describe('upgrade merge', () => {
     deps.seed(layout.stateGitignoreFile, read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, ''));
     expect(valueOf(await upgrade(deps)).json).toMatchObject({ committed: true });
     const config = valueOf(await loadConfig(deps, HOME));
-    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval, {}))
+    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }))
       .filter(({ name }) => name === blockNames.context || name === blockNames.worker)
       .map((template) => ({ ...template, body: `${template.body}\nStart render line.` }));
     const plans = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);

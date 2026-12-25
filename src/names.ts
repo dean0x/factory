@@ -75,7 +75,6 @@ export const commands = {
   packet: 'packet',
   hook: 'hook',
   state: 'state',
-  guard: 'guard',
   version: 'version',
   help: 'help',
 } as const;
@@ -105,7 +104,6 @@ export const terms = [
   'session reset',
   'queue',
   'check',
-  'guard',
   'packet',
   'track',
   'stage',
@@ -162,7 +160,7 @@ export const epicCommands = { add: 'add', update: 'update', list: 'list', remove
 
 /**
  * The subcommands of `request`. `log` records a decision that no request asked for. `doc` adds a path and `update`
- * corrects the other parts, both before the owner answers. `rank` changes only the order of the open requests.
+ * corrects the other parts, both while the request is open. `rank` changes only the order of the open requests.
  */
 export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc', update: 'update', rank: 'rank' } as const;
 
@@ -176,18 +174,17 @@ export const lockCommands = { run: 'run' } as const;
 export const selfCommands = { reset: 'reset' } as const;
 
 /** The subcommands of `state`. */
-export const stateCommands = { guard: 'guard', repair: 'repair' } as const;
+export const stateCommands = { repair: 'repair' } as const;
 
 export const stateRepair = {
   maxRecords: 10_000,
   maxChanged: 100,
   maxTotalBytes: 16 * 1024 * 1024,
+  /** The most answers that a repair names. It counts the rest. */
+  maxShownAnswers: 20,
   list: 'list',
   undo: 'undo',
 } as const;
-
-/** The subcommands of `guard`. */
-export const guardCommands = { list: 'list', set: 'set', confirm: 'confirm' } as const;
 
 export const packetCommands = { apply: 'apply' } as const;
 
@@ -235,12 +232,8 @@ export const commandLines = {
   queueRemove: `${commands.queue} ${queueCommands.remove}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
-  stateGuard: `${commands.state} ${stateCommands.guard}`,
   stateRepair: `${commands.state} ${stateCommands.repair}`,
   stateRepairUndo: `${commands.state} ${stateCommands.repair} --${stateRepair.undo}`,
-  guardList: `${commands.guard} ${guardCommands.list}`,
-  guardSet: `${commands.guard} ${guardCommands.set}`,
-  guardConfirm: `${commands.guard} ${guardCommands.confirm}`,
 } as const;
 
 /** What a remedy line names as the command to run again: a command, or a command with its subcommand. */
@@ -260,11 +253,9 @@ export const flags = {
   project: 'project',
   recipe: 'recipe',
   layer: 'layer',
-  approval: 'approval',
   yes: 'yes',
   idle: 'idle',
-  closed: 'closed',
-  askOwner: 'ask-owner',
+  force: 'force',
   for: 'for',
   clear: 'clear',
   compact: 'compact',
@@ -275,8 +266,6 @@ export const flags = {
   decision: 'decision',
   ref: 'ref',
   head: 'head',
-  relayed: 'relayed',
-  relayedBy: 'relayed-by',
   file: 'file',
   field: 'field',
   title: 'title',
@@ -285,7 +274,6 @@ export const flags = {
   state: 'state',
   stage: 'stage',
   all: 'all',
-  family: 'family',
   follow: 'follow',
   width: 'width',
   usage: 'usage',
@@ -371,8 +359,6 @@ export const files = {
   board: 'board.json',
   waiting: 'waiting.json',
   decisionLog: 'decision-log.json',
-  /** The list of phrases that a worker relay must not match. The owner edits this file in the state folder. */
-  denied: 'denied.json',
   gitignore: '.gitignore',
   ordersKeep: '.gitkeep',
   profileReadme: 'README-format.md',
@@ -381,13 +367,13 @@ export const files = {
   openQuestions: 'open-questions.md',
   roadmapsReadme: 'README.md',
   homeIndex: 'homes.json',
-  /** The approval records of the user. The per-user state folder holds the file, beside the factory list. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   ownerRecords: 'owner-records.json',
-  /** The guard values and owner prefix records of the user, beside the factory list. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   guardRecords: 'guard-records.json',
-  /** The owner decisions of the user: one record for each decision that the owner answered. It has its own lock and its own bounds. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   ownerDecisions: 'owner-decisions.json',
-  /** The setup acceptances of the user. The per-user state folder holds the file, beside the factory list. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   setupAcceptances: 'setup-acceptances.json',
   /** Apply records of the user. The per-user state folder holds the file. */
   applyRecords: 'apply-records.json',
@@ -484,85 +470,23 @@ export const localSettingsFile = `${claudeSettings.prefix}.local${claudeSettings
 export const settingsCommandType = 'command';
 
 /**
- * The keys of a Claude Code settings file that the checks of the root read. The settings page
- * (https://code.claude.com/docs/en/settings) and its reference (https://code.claude.com/docs/en/settings-reference) name
- * `permissions` (with `allow` and `defaultMode`) and `env`. The MCP page (https://code.claude.com/docs/en/mcp) names the
- * two settings that approve the servers of a project: `enableAllProjectMcpServers` (all of them) and
- * `enabledMcpjsonServers` (a list).
+ * The keys of a Claude Code settings file that the hook settings read or write, as the settings reference names them
+ * (https://code.claude.com/docs/en/settings-reference). `deny` is a list in `permissions`.
  */
 export const claudeSettingKeys = {
   permissions: 'permissions',
-  allow: 'allow',
-  defaultMode: 'defaultMode',
-  env: 'env',
+  deny: 'deny',
   hooks: 'hooks',
   statusLine: 'statusLine',
-  /** The setting that turns off every hook of a session, so that the role text never reaches it. */
-  disableAllHooks: 'disableAllHooks',
-  approveAllMcp: 'enableAllProjectMcpServers',
-  approveMcpList: 'enabledMcpjsonServers',
-  /** The setting that tells a session what to do with the input of other sessions: accept it, hold it for approval, or refuse it. */
-  crossSessionInbound: 'crossSessionInbound',
   /** The setting (a boolean) that lets the program compact a session that has had no turn for about one hour. */
   idleCompaction: 'idleCompaction',
+  /** The setting of the user that turns every hook off. The program reads it and never writes it. */
+  disableAllHooks: 'disableAllHooks',
 } as const;
 
-/** The permission mode that accepts file edits with no prompt. A settings file with it gives a warning, not a stop. */
-export const acceptEditsMode = 'acceptEdits';
-
-/** The permission mode that plans first. A session in it holds the input of other sessions for approval. A settings file with it gives a warning. */
-export const planMode = 'plan';
-
-/** The values of `crossSessionInbound` that keep the input of other sessions from reaching a session at once. Any other value gives no warning. */
-export const crossSessionHeldValues = ['hold', 'refuse'] as const;
-
-export type CrossSessionHeldValue = (typeof crossSessionHeldValues)[number];
-
-/** What a warning about a setting says about the reach of the check: user-level settings and a mode set in a pane stay unseen. */
-export const settingsSeenNote = 'This check reads project and local settings only, not user-level settings or a mode set in a pane.';
-
-/** One item of the permission-skip list: a setting at a path with a value, or a text that stands anywhere in the file. */
-export type PermissionSkip =
-  | {
-      readonly kind: 'setting';
-      readonly label: string;
-      readonly path: readonly string[];
-      readonly value: string | boolean;
-    }
-  | { readonly kind: 'text'; readonly label: string; readonly text: string };
-
 /**
- * The permission-skip list (design 4.4): the settings of Claude Code that skip permission prompts. A checked
- * settings file with one of them makes `doctor` fail and `start` exit 4, on every root and also after a setup acceptance.
- * Only a setting that skips permission prompts is on the list: an allow rule is not, because it gives a warning only, and
- * `skipAutoPermissionPrompt` is not, because it hides a notice and skips no prompt.
- *
- * Sources: the permissions page (https://code.claude.com/docs/en/permissions) says that the mode `bypassPermissions` skips
- * the permission prompts and that the flag `--dangerously-skip-permissions` starts it. The settings reference
- * (https://code.claude.com/docs/en/settings-reference) names `permissions.defaultMode` (the default mode) and
- * `skipDangerousModePermissionPrompt` (it skips the dialog before that mode). The setting `dangerouslySkipPermissions` is
- * not in the public settings reference; an earlier check of factory read it, so it stays on the list.
- */
-export const permissionSkipList: readonly PermissionSkip[] = [
-  {
-    kind: 'setting',
-    label: 'permissions.defaultMode set to bypassPermissions',
-    path: [claudeSettingKeys.permissions, claudeSettingKeys.defaultMode],
-    value: 'bypassPermissions',
-  },
-  { kind: 'text', label: 'the text dangerously-skip-permissions', text: 'dangerously-skip-permissions' },
-  {
-    kind: 'setting',
-    label: 'skipDangerousModePermissionPrompt set to true',
-    path: ['skipDangerousModePermissionPrompt'],
-    value: true,
-  },
-  { kind: 'setting', label: 'dangerouslySkipPermissions set to true', path: ['dangerouslySkipPermissions'], value: true },
-];
-
-/**
- * The paths of the instruction files of agents, from the folder that holds them (design 4.3, the instruction-file
- * rule). `doctor`, `start` and `init` look for them in the root and in every folder above it.
+ * The paths of the instruction files of agents, from the folder that holds them. `doctor`, `init` and `start` warn
+ * when the git repo of the factory folder tracks one, because it then goes to every receiver of the folder.
  *
  * Claude Code loads `CLAUDE.md` and `CLAUDE.local.md` from the working folder and from every folder above it, and it
  * loads `.claude/CLAUDE.md` and the files in `.claude/rules/` from a project folder (the memory page,
@@ -588,12 +512,8 @@ export const env = {
   proxyBaseUrl: 'ANTHROPIC_BASE_URL',
   /** The folders where the shell looks for a program. */
   path: 'PATH',
-  /** The start of the name of every variable that the program sets for a session. A settings file may not set one. */
-  factoryPrefix: 'FACTORY_',
   home: 'FACTORY_HOME',
   session: 'FACTORY_SESSION',
-  /** The variable that Claude Code sets for each process that it starts. A non-empty value means that a Claude Code session runs this process. */
-  claudeCode: 'CLAUDECODE',
   /** The inbox folder of a worker. Only the launch of a worker sets it. */
   inbox: 'FACTORY_INBOX',
   /** The id of the tmux pane that a process runs in. tmux sets it for each program that it starts in a pane. */
@@ -640,41 +560,6 @@ export const claudeEnvStrip = {
   scriptName: 'factory-launch',
 } as const;
 
-/**
- * The settings of Claude Code that run a command with no permission prompt: the hooks, the status line and the helpers that
- * give a credential or a header (the settings reference, https://code.claude.com/docs/en/settings-reference). A checked
- * settings file with one of them gives a finding, except for the hook and the status line that the program writes itself.
- */
-export const commandSettingKeys = [
-  claudeSettingKeys.hooks,
-  claudeSettingKeys.statusLine,
-  'apiKeyHelper',
-  'awsAuthRefresh',
-  'awsCredentialExport',
-  'otelHeadersHelper',
-] as const;
-
-/** The command of a hook or of the status line that the program writes: `<program> hook <event>` or `<program> hook statusline`. */
-export const ownHookCommand = new RegExp(`^${program} hook [A-Za-z][A-Za-z-]{0,31}$`);
-
-/**
- * The `env` variables of a settings file that set the proxy or the credential of a session. The launch removes the proxy
- * variable and sets it from the config only (design 4.6), so a checked settings file must not set any of these.
- */
-export const trafficEnvNames = [
-  env.proxyBaseUrl,
-  'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_CUSTOM_HEADERS',
-] as const;
-
-/**
- * The `env` variables of a settings file that set the state folder or the home folder of the user. The hook of a worker finds
- * the factory list in the state folder of the user, so a work copy must not set either of these: the hook would not find the
- * worker, and the worker would get no role text.
- */
-export const stateEnvNames = [env.stateHome, env.userHome] as const;
-
 /** The most bytes that factory reads from one config, state or index file. A larger file is refused. */
 export const maxFileBytes = 1_048_576;
 
@@ -683,24 +568,21 @@ export const maxDocBytes = 10_485_760;
 
 export const docFolderLimits = { maxCount: 10, name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
 
-
 /** The share of `maxFileBytes`, in percent, at which `doctor` warns about the board, the waiting file or the decision log. */
 export const boardWarnPercent = 80;
 
 /**
- * The rules for the source file of an assignment (`worker new --assignment`). The file is read only from the factory folder or from the
- * git work tree of the working folder. No path part below that top starts with `dotMark`, except the orders folder below the factory
- * folder (`ordersParts`, shown as `ordersShown`). The local config of the factory folder is never read. The bytes limit is `maxFileBytes`.
+ * The source file of a task (`worker new --assignment` and `node send --file`). A relative path can name a file of the orders folder of
+ * the factory folder (`ordersParts`, shown as `ordersShown`) from any folder. The bytes limit is `maxFileBytes`.
  */
 export const assignmentSource = {
-  dotMark: '.',
   ordersParts: [dirs.state, dirs.orders],
   ordersShown: `${dirs.state}/${dirs.orders}/`,
   maxBytes: maxFileBytes,
 } as const;
 
 /**
- * The per-user files (design 4.3): the factory list, the approval records and the setup acceptances. Each one is in the
+ * The per-user files (design 4.3), for example the factory list. Each one is in the
  * state folder of the user, outside every factory folder. The folder has mode 0700 and a file has mode 0600. A reader
  * refuses a folder or a file that another user owns or that a group or other users can write.
  */
@@ -720,7 +602,6 @@ export const privateFile = {
   lockWaitMs: 50,
   /** A lock that is older than this was left by a process that ended. The next writer takes it. */
   lockStaleMs: 5_000,
-  ageOnlyPolicy: 'an age-only lock cannot use a liveness policy',
 } as const;
 
 /**
@@ -730,17 +611,16 @@ export const privateFile = {
 export const homeIndex = {
   schema: 1,
   keys: { schema: 'schema', homes: 'homes', home: 'home', id: 'id', projects: 'projects', origin: 'origin' },
-  /** The origin of a root (design 4.3): the root is the owner's own, or it came from another machine or person. */
-  origins: { own: 'own', received: 'received' },
+  /** The origin of a root that `init` made (design 4.3). Version 0.7.0 reads it, and no command of this version does. */
+  ownOrigin: 'own',
   maxHomes: 200,
   maxProjects: 200,
   maxBytes: maxFileBytes,
 } as const;
 
 /**
- * The bounds of the files that a received root tracks. `init` lists at most this many tracked files, and it reads at most
- * this many bytes of one of them. A list over the first bound and a file over the second bound are a stop: the setup
- * acceptance never covers part of a list or part of a file.
+ * The bounds of the files that a root tracks. The root checks list at most this many tracked files, and they read at most
+ * this many bytes of one of them.
  */
 export const trackedFiles = { maxCount: 2_000, maxFileBytes } as const;
 
@@ -807,57 +687,31 @@ export const boardKeys = {
 /** The keys of the waiting file: the top keys, and the id of a waiting item. */
 export const waitingKeys = { intro: 'intro', groups: 'groups', items: 'items', id: 'id' } as const;
 
-/** The fixed option keys of a linked approval request. */
-export const approvalOptions = { go: 'approve', stop: 'stop' } as const;
-
 /** These link labels and their decision log keys are a stored format. Never change their values. */
-export const approvalLinkLabels = { point: 'link point', item: 'link item', ref: 'link reference', head: 'link head' } as const;
+export const requestLinkLabels = { point: 'link point', item: 'link item', ref: 'link reference', head: 'link head' } as const;
 
 /**
  * The keys of the decision log: the list of rows, and the keys of a row. The `item` text of a row starts with the id of a decision.
- * A row that a close of a request writes holds `item`, `decision` and `date`, and `decider` when the coordinator or a delegate made
- * the decision. It never holds `by`, so it is never an owner answer. A row that `decide` writes holds `by` too, and `request`, the
- * canonical text that the hash of the owner record covers. A row is a display copy: only the owner record proves an answer.
+ * Each row holds `item`, `decision` and `date`, and `given_by` only when the user named who gave the answer. A row that `decide`
+ * writes holds also `at`, `request` (the canonical text of the request) and an optional `note`. A row of an earlier version can name
+ * the person in `by` or in `decider`. No command writes these two keys.
  */
 export const decisionLogKeys = {
   rows: 'rows',
   item: 'item',
   decision: 'decision',
   date: 'date',
-  by: 'by',
+  at: 'at',
+  givenBy: 'given_by',
   request: 'request',
-  /** Who decided a request that `request close --made-by` closed: a value of `requestDeciders`. Never the owner, never `by`. */
+  note: 'note',
+  by: 'by',
   decider: 'decider',
-  /**
-   * The mark of a row that `request close --relayed` writes: the coordinator passed on an answer of the owner. The value is
-   * `relayedMarker`. A row with this key holds no `by` key, so it is never an owner answer.
-   */
-  relayed: 'relayed',
-  /** The person or session that passed on the answer of the owner. It is a name for a reader and changes no proof. */
-  relayedBy: 'relayed_by',
-  /**
-   * The mark of an answer of the owner that a caller with no check passed on. A row with this key holds no `by`, `decider` or
-   * `relayed`. It is no proof and settles no approval.
-   */
-  passedOn: 'passed_on',
   point: 'point',
   boardItem: 'board_item',
   ref: 'ref',
   head: 'head',
 } as const;
-
-/** The fixed value of the `relayed` key of a row of the decision log. Only the owner record proves an answer of the owner. */
-export const relayedMarker = 'owner answer, relayed by the coordinator, no owner proof';
-
-/** The fixed text of a row with the key `passed_on`. A read shows this text and not the stored value. */
-export const passedOnMarker = 'owner answer, passed on, caller not checked, no owner proof';
-
-/**
- * The deciders of a request that is not an approval point and that the owner did not answer: the coordinator itself, or a delegate,
- * for example another session that decides for the owner with no owner authority. The owner answers with `decide`, so `owner` is
- * not a value. A row with a decider is a display copy: it is never an owner answer.
- */
-export const requestDeciders = { coordinator: roles.coordinator, delegate: 'delegate' } as const;
 
 /**
  * The forms of the ids. An item id is `B-` and a number. A waiting item and a decision have an id of `D-` and a number. A row of the
@@ -926,12 +780,7 @@ export const itemWords = {
   items: 'items',
   note: 'note',
   reason: 'reason',
-  noteToken: 'the note or close reason looks like a token',
-  issueRef: 'issue reference',
   issueForm: 'an issue reference must look like "#12", "repo#12" or "owner/repo#12"',
-  issueToken: 'the issue reference looks like a token',
-  result: 'item result',
-  resultToken: 'the item result looks like a token',
   track: 'track',
   tracks: 'tracks',
   columns: { id: 'ID', stage: 'STAGE', status: 'STATUS', title: 'TITLE' },
@@ -962,74 +811,31 @@ export const requestWords = {
   optionSeparator: '=',
   optionKeySeparator: ',',
   closedDecision: 'closed with no answer',
-  freeTitle: `Free the ${roles.worker}`,
-  freeWorkerLabel: 'Worker to free',
-  freeProjectLabel: 'Project',
-  freeClosedItemsLabel: 'Closed items',
-  freePushedHeadLabel: 'Pushed head',
-  freeChecksLabel: 'Checks passed',
-  freeCheckedAtLabel: 'Checked at',
-  freeQuestion: 'Check the board. Run the dry run first. The --yes run checks again that the branch is pushed, the copy is clean, no item is open and the worker is not busy. It does not check the closed item or the unassign mark again. Is the worker free?',
-  freeDone: { key: 'done', text: 'The worker is free.' },
-  freeKept: { key: 'kept', text: 'The worker stays.' },
   maxCellChars: 60,
   maxOptionsChars: 30,
 } as const;
 
-/** The words of `decide`: `read` reads one request for owner proof and never records an answer. */
+/** The words of `decide`: `read` shows one request and its answer, and never records an answer. */
 export const decideWords = { read: 'read' } as const;
 
-/** The closed set of proof kinds. Only a matching owner store record proves an answer. */
-export const decideProof = {
-  record: 'record', relayed: 'relayed', closed: 'closed', open: 'open', none: 'none', mismatch: 'mismatch', error: 'error',
-} as const;
-export const decideProofKinds = Object.freeze(Object.values(decideProof));
+/** Where a request stands. */
+export const requestStates = { open: 'open', closed: 'closed', unknown: 'unknown' } as const;
+
+/** What an output says when no one named who gave the answer. */
+export const notStated = 'not stated';
 
 /** The text labels of a decision read. The JSON keys stay independent of these labels. */
 export const decideReadLabels = {
-  id: 'Id', node: 'Node', folder: 'Factory folder', option: 'Option', at: 'At', point: 'Point', item: 'Board item',
-  ref: 'Reference', head: 'Head', decider: 'Decider', title: 'Title', question: 'Question', decision: 'Decision',
-  relayedText: 'Relayed text (not proof)', optionText: 'Option text', requestKind: 'Decision kind',
-  passedOn: 'Passed on', relayedBy: 'Passed on by',
+  title: 'Title', kind: 'Kind', question: 'Question', option: 'Option', answer: 'Answer', givenBy: 'Given by', date: 'Date', note: 'Note',
+  point: 'Point', item: 'Board item', ref: 'Reference', head: 'Head',
 } as const;
 
 export const relayWords = {
-  pointer: (id: string, option: string): string =>
-    `Decision ${id}: ${option}. Read it: ${commandText(`${commands.decide} ${decideWords.read}`)} ${id}`,
-  recordFirst: () => `Use a decision that the ${roles.owner} records with "${commandText(commands.decide)}".`,
-  checkRecord: () => `Run "${commandText(commands.doctor)}" to check the decision record.`,
+  /** The line that a relay types. It holds no text of the request. */
+  pointer: (id: string): string =>
+    `The ${requestWords.request} ${id} is closed. Read the answer: ${commandText(`${commands.decide} ${decideWords.read}`)} ${id}`,
   useDecisionId: () => `Use an id of the form D-1 with "${commandText(commandLines.workerRelay)}".`,
-  missingContext: `the decision record lacks the option text or ${requestWords.kind}`,
-  linked: 'the decision is linked to an approval point',
-  approvalFlow: 'An approval point needs its own approval flow. Use the flow for that point.',
-  missingPrefix: `the ${roles.owner} prefix has no confirmation record`,
-  differentPrefix: `the ${roles.owner} prefix differs from its record`,
-  confirmPrefix: () => `Run "${commandText(commandLines.guardConfirm)}" to confirm the ${roles.owner} prefix.`,
-  commandKind: `the decision is a command ${requestWords.request}`,
-  ownerCommand: (id: string): string =>
-    `Review the decision with "${commandText(`${commands.decide} ${decideWords.read}`)} ${id}". Run any approved command in your own terminal.`,
-  denied: (entry: number): string => `the decision matches denied entry ${entry}`,
-  checkDenied: `Check ${dirs.state}/${files.denied} before you relay the decision.`,
 } as const;
-
-/** Bounds of the denied list that worker relay reads. */
-export const deniedList = { maxEntries: 200, maxChars: 300, maxBytes: 65536 } as const;
-
-/** Fixed verdict reasons. Request text cannot supply a verdict or claim owner proof. */
-export const decideProofReasons: Readonly<Record<(typeof decideProofKinds)[number], string>> = {
-  record: `${roles.owner} store record matches the ${requestWords.request} text`,
-  relayed: `answer relayed by the ${roles.coordinator}; no ${roles.owner} proof; this read grants no approval`,
-  closed: `${requestWords.request} closed; no ${roles.owner} proof`,
-  open: `${requestWords.request} is open; no ${roles.owner} proof`,
-  none: `no ${roles.owner} store record; no ${roles.owner} proof`,
-  mismatch: `${roles.owner} store record does not match the ${requestWords.request} text; no ${roles.owner} proof`,
-  error: `${requestWords.request} proof could not be read; no ${roles.owner} proof`,
-};
-
-/** The request holds the text of each doc entry. It holds no file, no folder place and no page, so the proof covers none of them. */
-export const decideDocContext =
-  `A doc is context. No file text, folder place or web page is part of the ${commands.request} or of the ${roles.owner} proof.`;
-export const decideDocPlaces = `Doc folders on this machine, not part of the ${commands.request} or of the ${roles.owner} proof:`;
 
 /** The words of the output of `queue`. The columns of the owner fields of a row come between the items and the note. */
 export const queueWords = {
@@ -1195,7 +1001,7 @@ export const optionKeys = { key: 'key', text: 'text', rec: 'rec', why: 'why' } a
 
 export const requestFieldKeys = { label: 'label', text: 'text' } as const;
 
-/** A request kind is display data. Every kind needs the same options and owner answer. */
+/** A request kind is display data. */
 export const requestKinds = { decision: 'decision', command: 'command', information: 'information' } as const;
 
 /** The groups of a request. A new request is in `now`, and the asker puts it in `later` with the `later` flag. An update takes both. */
@@ -1203,7 +1009,7 @@ export const requestGroups = { now: 'now', later: 'later' } as const;
 
 /**
  * The limits of the text of a board write. A title, a text, a question and the text of an option are one line each, with at most
- * this many characters. A decision has at most `maxOptions` options. An owner answer note, an item note and a close reason
+ * this many characters. A decision has at most `maxOptions` options. The note of an answer, an item note and a close reason
  * each have one line of at most `maxNoteChars` characters. A link to a file is a relative path of at most `maxDocPathChars` characters.
  */
 export const boardTextLimits = {
@@ -1231,6 +1037,8 @@ export const boardTextLimits = {
   maxWhyChars: 500,
   maxDecisionChars: 2000,
   maxDecisionLines: 40,
+  /** The most characters of the name of the person or session that gave an answer. */
+  maxGivenByChars: 100,
 } as const;
 
 /**
@@ -1240,16 +1048,9 @@ export const boardTextLimits = {
 export const queueLimits = { maxRows: 30, maxRowItems: 30, positionPattern: /^[1-9][0-9]{0,2}$/ } as const;
 
 /**
- * The stop of a board write with a hosted tracker kind. The provider holds the truth of a hosted board, and the local board is a
- * cache of it, so a write goes to the provider first. This version has no provider, so the write stops before the lock, with one line.
- */
-export const hostedBoardLine = (kind: string): string =>
-  `The ${kind} board is not in this version. Hosted boards come in FAC-M3 (provider plugin).`;
-
-/**
  * The names that an owner field can not take: the keys that an item, a queue row, a track or a decision record already
- * holds, and the track and stage keys. A field never replaces a key that the core owns, and never replaces a key that is
- * part of the proof of a decision.
+ * holds, and the track and stage keys. A field never replaces a key that the core owns, and never replaces a key that
+ * a decision holds.
  */
 export const reservedFieldNames: readonly string[] = [
   boardKeys.id,
@@ -1282,15 +1083,6 @@ export const reservedFieldNames: readonly string[] = [
 
 /** The most workers that the list of former workers of one item (`boardKeys.unassignedFrom`) holds. */
 export const markLimits = { maxFormerWorkers: 30 } as const;
-
-/**
- * The refusal of a change of the worker field of an item that already names a worker: the message names the item, and the remedy
- * names the one command that takes a worker off an item.
- */
-export const workerFieldGuard = {
-  message: (id: string): string => `the worker field of ${id} holds a worker`,
-  remedy: (id: string): string => `Run "${commandText(commandLines.itemUnassign)} ${id}" first.`,
-} as const;
 
 /** The time limit of one run of `gh`, in milliseconds. */
 export const ghTimeoutMs = 10_000;
@@ -1329,107 +1121,11 @@ export const rootRepo = {
   noIdentity: 'No git identity: the first commit of the config repo was not made. Set user.name and user.email, then commit there.',
 } as const;
 
-/**
- * The store of the approval records (design 6): the number of its schema, its keys, the two kinds of record and its
- * bounds. A `delegation` record holds the mode of one approval point. A `scope` record is a record of its own kind with
- * its own key, so it never replaces a delegation record.
- */
-export const ownerRecords = {
-  schema: 1,
-  keys: {
-    schema: 'schema',
-    records: 'records',
-    kind: 'kind',
-    node: 'node',
-    root: 'root',
-    point: 'point',
-    mode: 'mode',
-    project: 'project',
-    version: 'version',
-    items: 'items',
-    at: 'at',
-  },
-  kinds: { delegation: 'delegation', scope: 'scope' },
-  /** The store holds at most this many records, and a reader refuses a file over this many bytes. */
-  maxRecords: 200,
-  maxBytes: maxFileBytes,
-  /** The most items in one scope record, and the most characters in one item, one project id or one version. */
-  maxItems: 100,
-  maxTextChars: 200,
-} as const;
-
-/**
- * The owner decisions of the user: the number of the schema, the keys of the file and of a record, and the bounds. One record
- * stands for one decision of one node and one real root. The file has its own lock and its own bounds, apart from the approval
- * records.
- */
-export const ownerDecisions = {
-  schema: 1,
-  keys: {
-    schema: 'schema',
-    records: 'records',
-    node: 'node',
-    root: 'root',
-    id: 'id',
-    option: 'option',
-    hash: 'hash',
-    at: 'at',
-  },
-  /** The file holds at most this many records, and a reader refuses a file over this many bytes. */
-  maxRecords: 1000,
-  maxBytes: maxFileBytes,
-} as const;
-
-/**
- * The hash of a decision request. The canonical text is the JSON of the wrapper `{ tag, version, request }`, with the
- * whole waiting entry in `request`. The hash is SHA-256 of that text as lowercase hex, and `pattern` is its form.
- */
-export const requestHash = {
+/** The wrapper of the canonical text of a request: the JSON of `{ tag, version, request }`, with the whole waiting entry in `request`. */
+export const requestText = {
   tag: 'factory.decision-request',
   version: 1,
   keys: { tag: 'tag', version: 'version', request: 'request' },
-  pattern: /^[0-9a-f]{64}$/,
-} as const;
-
-/**
- * The store of the setup acceptances (design 4.3): the number of its schema, the format version of a manifest, its keys
- * and its bounds. A record holds the manifest of the accepted files and the combined hash. The display bounds are for the
- * accept prompt: a file over `maxDisplayBytes` is never shown in part, and the files past `maxDisplayTotalBytes` in all
- * are not shown either.
- */
-export const setupAcceptance = {
-  schema: 1,
-  formatVersion: 1,
-  keys: {
-    schema: 'schema',
-    acceptances: 'acceptances',
-    root: 'root',
-    node: 'node',
-    file: 'file',
-    version: 'version',
-    manifest: 'manifest',
-    hash: 'hash',
-    reason: 'reason',
-    at: 'at',
-    path: 'path',
-    type: 'type',
-    size: 'size',
-    sha256: 'sha256',
-    blob: 'blob',
-  },
-  fileTypes: ['file', 'link'],
-  maxRecords: 200,
-  maxBytes: 4 * maxFileBytes,
-  /** The most files in one manifest: the most files that a received root can track. */
-  maxManifestFiles: trackedFiles.maxCount,
-  /**
-   * The files of the setup text, as paths below the factory folder. `init` accepts these files alone, and no other file,
-   * without an answer of the owner, and only the text that it wrote itself.
-   */
-  setupTextFiles: [`${dirs.setup}/${files.setupCoordinator}`, `${dirs.setup}/${dirs.roles}/${files.worker}`],
-  maxReasonChars: 200,
-  maxDisplayBytes: 16_384,
-  maxDisplayTotalBytes: 262_144,
 } as const;
 
 /**
@@ -1505,7 +1201,6 @@ export const keys = {
     proxies: 'proxies',
     workers: 'workers',
     limits: 'limits',
-    approval: 'approval',
     tracker: 'tracker',
     recipe: 'recipe',
     parent: 'parent',
@@ -1521,7 +1216,7 @@ export const keys = {
   /** One owner field of the `board` block. */
   boardField: { name: 'name', target: 'target', kind: 'kind', values: 'values', required: 'required' },
   node: { id: 'id', layer: 'layer' },
-  owner: { display: 'display', github: 'github', prefix: 'prefix' },
+  owner: { display: 'display', github: 'github' },
   session: {
     permissionMode: 'permission_mode',
     agent: 'agent',
@@ -2089,10 +1784,7 @@ export const treeLimits = {
  */
 export const childReasons = {
   noReport: 'the child has no report file',
-  reportLink: 'a path of the report file is a link',
   reportWrongKind: 'a path of the report file is not of the kind that it must be',
-  reportOtherOwner: 'the report file belongs to another account',
-  reportWritable: 'a group or other users can write a path of the report file',
   reportTooLarge: 'the report file is larger than the byte cap',
   reportNotJson: 'the report file is not valid JSON',
   reportNewer: 'the report file has a newer schema version than this program reads',
@@ -2100,7 +1792,6 @@ export const childReasons = {
   reportUnreadable: 'the report file could not be read, or it is not valid UTF-8 text',
   addressInvalid: 'the address of the child is not valid',
   otherId: 'the child shows another id than the config lists',
-  configUnsafe: 'the config of the child is a link, belongs to another account, or can be written by a group or by other users',
   configInvalid: `the config of the child is not valid: run "${program} ${commands.doctor}" in that ${places.folder}`,
   cycle: 'the walk saw this folder before',
   duplicateId: 'another folder has the same id',
@@ -2152,9 +1843,8 @@ export const actionTreeKeys = {
 
 export const actionTreeWords = {
   doctorHelp: 'Check this node and its tree of children.',
-  upgradeHelp: 'Upgrade this node and its registered children. Run outside a factory session. Ask no questions.',
+  upgradeHelp: 'Upgrade this node and its registered children. Ask no questions.',
   readableFolder: `Choose a node folder that can be read. Run "${commandText(commands.doctor)} ${flagText(flags.home)} <path>".`,
-  outsideSession: `Run "${commandText(commands.upgrade)} ${flagText(flags.tree)}" in a terminal window outside the factory session.`,
   unregisteredReason: 'The node has no entry in the factory list.',
   unregisteredRemedy: `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} <path>" in a terminal window.`,
 } as const;
@@ -2182,26 +1872,17 @@ export const treeReasons = {
   addressInvalid: childReasons.addressInvalid,
   realpathFailed: 'the real path of the node folder is not known',
   rootOverlap: 'the child folder is the start folder, above it, or inside it',
-  targetLink: 'a path of the node is a link',
   targetWrongKind: 'a path of the node is not of the kind that it must be',
-  targetOtherOwner: 'a path of the node belongs to another account',
-  targetWritable: 'a group or other users can write a path of the node',
   targetUnreadable: 'a path of the node could not be checked',
   configInvalid: childReasons.configInvalid,
   otherId: childReasons.otherId,
   otherLayer: 'the child layer is not one less than the layer of the node that lists it',
-  otherOwner: 'the owner of the child does not match the owner of the first node',
-  otherParent: 'the parent link of the child does not name the node that lists it',
   unregistered: `${actionTreeWords.unregisteredReason} ${actionTreeWords.unregisteredRemedy}`,
   registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
   upgradeFailed: upgradeTreeFailureReason(),
   upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',
-  setupConsent: `Accept the setup files with "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal.`,
-  setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
-  settingsConsent: `Add --${flags.yes} to agree to the Claude settings changes.`,
   notReached: 'the walk could not reach the nodes below this node',
-  sessionRefusal: `${program} ${commands.upgrade} --${flags.tree} cannot run in a factory session`,
   overwriteUsage: `--${flags.overwrite} cannot be used with --${flags.tree}`,
   cycle: childReasons.cycle,
   duplicateId: childReasons.duplicateId,
@@ -2211,21 +1892,22 @@ export const treeReasons = {
 } as const;
 
 /**
- * The rules and the words of `dismiss` (design 4.11). The work of a worker is pushed when, after a fetch of `remote`, the head of its
- * branch is on the branch of the same name of that remote. A line that says that it is not starts with `stuck`. The dry run and the free
- * name at most `maxIgnoredShown` of the ignored files that the removal of a work copy deletes, and a reason names at most `maxFilesNamed` changed
- * files. The dry run also names at most `maxInboxShown` of the inbox files that the removal deletes. The table of `--idle` has the
- * columns `columns`. A refusal and the decision row of `--closed` name at most `maxItemsNamed` item ids.
+ * The rules and the words of `dismiss` (design 4.11). The work of a worker is pushed when, after a fetch of `remote`, its head is on
+ * the branch of the worker or on the default branch of that remote. A line of a reason that stops the free starts with `stuck`. A line
+ * of a reason that needs the consent of the user starts with `consent`. The dry run and the free name at most `maxIgnoredShown` of the
+ * ignored files and at most `maxInboxShown` of the inbox files that the removal deletes, and a reason names at most `maxFilesNamed`
+ * changed files. The table of `--idle` has the columns `columns`.
  */
 export const dismissWords = {
   remote: 'origin',
   stuck: 'STUCK:',
+  consent: 'NEEDS CONSENT:',
+  /** What a line says in the place of a commit id for a work copy with no commit. */
+  noCommit: 'no commit',
   maxIgnoredShown: 20,
   maxFilesNamed: 5,
-  /** The most inbox files that the dry run names. The read takes one name more, to know that the inbox holds more. */
+  /** The most inbox files that a line names. The read takes one name more, to know that the inbox holds more. */
   maxInboxShown: 20,
-  /** The most item ids that a line of the closed path names. The decision text of a board write is at most 500 characters. */
-  maxItemsNamed: 10,
   columns: { id: 'ID', project: 'PROJECT', state: 'STATE', pushed: 'PUSHED', ignored: 'IGNORED' },
   /** What the removal deletes, as the line about a list of files names it. */
   fileKinds: { ignored: 'ignored', inbox: dirs.inbox },
@@ -2241,14 +1923,8 @@ export const dismissWords = {
  */
 export const workCopyGit = { linkPrefix: 'gitdir:', adminFolder: 'worktrees', backPointer: 'gitdir', maxBytes: 4096 } as const;
 
-/** The session folders that get the hook settings: the folder of the coordinator, and the work copy of a worker. */
-export const hookSessions = { coordinator: roles.coordinator, workCopy: 'work-copy' } as const;
-
 /** The names after the timestamp of the old text that a run keeps in the backups folder, and the most entries of each kind that stay. */
-export const keptTexts = { guard: 'delete-guard', settings: 'claude-settings', repair: 'state-repair', maxEntries: 10 } as const;
-
-/** The kind of a session folder that gets the hook settings. */
-export type HookSession = (typeof hookSessions)[keyof typeof hookSessions];
+export const keptTexts = { settings: 'claude-settings', repair: 'state-repair', maxEntries: 10 } as const;
 
 /** The command of a settings entry for an event, for example `factory hook Stop`. */
 export const hookCommandOf = (event: string): string => commandText(`${hookNames.command} ${event}`);
@@ -2338,7 +2014,7 @@ export const workerRecord = {
 /**
  * The hold word of a worker (design 4.11). `worker mark ID parked|on-hold|none` sets it, and the key `hold` of a worker row shows it.
  * `none` removes the file, and it is the word of a worker with no hold word. The file holds one word and a new line, and a reader
- * refuses a file of more bytes than `maxBytes`. A hold word is no approval.
+ * refuses a file of more bytes than `maxBytes`.
  */
 export const workerHold = {
   words: { parked: 'parked', onHold: 'on-hold' },
@@ -2464,8 +2140,6 @@ export const values = {
   loadCpuCount: 'cpu_count',
   variants: ['plain'],
   recipes: ['software'],
-  /** The mode of an approval point of any recipe. The first one is the default: the point waits for the owner. */
-  approvalModes: [roles.owner, 'delegated'],
   trackerLocal: 'local',
   trackerHosted: ['github', 'jira', 'linear'],
   /** Where an owner field lives: on an item, on a queue row, or in the field list of a request. */
@@ -2514,9 +2188,6 @@ export const machineNames = {
   maxCpus: 4_096,
 } as const;
 
-/** The question of `init` about one approval point: it asks this many times, then it stops with a usage error. */
-export const approvalQuestion = { maxAttempts: 3 } as const;
-
 /** The question of `init` about a personal value of a received factory: it asks this many times, then it stops with a usage error. */
 export const ownerQuestion = { maxAttempts: 3, maxNameChars: 80 } as const;
 
@@ -2524,20 +2195,17 @@ export const ownerQuestion = { maxAttempts: 3, maxNameChars: 80 } as const;
 export const address = { scheme: 'file://' } as const;
 
 /**
- * The fixed header of a message file that `node send` writes into the inbox of a child. The file is a message and carries no
- * authority of the owner. The header has four lines, in this order: the id of the sender, the address of the sender, the id
- * of the target, and the note. `messageHeaderLines` builds them, so the order has one owner. The note is plain text, because
- * the text rules of the source treat the word "message" as a name of this one use. The texts of the safety block reach the
- * note through the template value `inboxNotice`, so that no other text of the source holds the word.
+ * The fixed header of a message file that `node send` writes into the inbox of a child. The header has three lines,
+ * in this order: the id of the sender, the address of the sender and the id of the target. `messageHeaderLines` builds them, so the
+ * order has one owner.
  */
 export const messageHeader = {
   senderId: `Sender ${roles.node} id: `,
   senderAddress: `Sender ${roles.node} address: `,
   targetId: `Target ${roles.node} id: `,
-  notice: 'Message, no owner authority.',
 } as const;
 
-/** The four lines of the header of a message file, in the fixed order. */
+/** The three lines of the header of a message file, in the fixed order. */
 export const messageHeaderLines = (parts: {
   readonly senderId: string;
   readonly senderAddress: string;
@@ -2546,7 +2214,6 @@ export const messageHeaderLines = (parts: {
   `${messageHeader.senderId}${parts.senderId}`,
   `${messageHeader.senderAddress}${parts.senderAddress}`,
   `${messageHeader.targetId}${parts.targetId}`,
-  messageHeader.notice,
 ];
 
 /**
@@ -2567,13 +2234,9 @@ export const messageFile = { separator: '-', suffix: '.md', randomBytes: 4 } as 
  */
 export const nodeSendReasons = {
   notChild: `the id is not a child of this ${roles.node}`,
-  controlChars: 'the task text has a control character or a hidden character',
-  token: 'the task text looks like a token',
   notAnswering: 'the child does not answer',
   mismatch: 'the child shows another id or another layer than the config lists',
-  unsafe: 'a folder or a file of the child is a link, has another owner, or can be written by a group or by other users',
   full: 'the inbox of the child is full',
-  notIgnored: 'the state repo of the child does not ignore the inbox folder',
   io: 'the file could not be written',
   removeFailed: 'the file could not be removed',
 } as const;
@@ -2603,29 +2266,22 @@ export const checkIds = {
   tracker: 'tracker',
   idleCompaction: 'idle-compaction',
   children: 'children',
-  secrets: 'secrets',
-  permissionMode: 'permission-mode',
   /** What the root repo tracks and what git ignores. */
   rootRepo: 'root-repo',
   /** The path from the setup text of the workers to their sessions: the hook, the role text, and the work copies. */
   roleDelivery: 'role-delivery',
-  /** The tracked text files of the root: tokens, `file` URLs and user folder paths. */
+  /** The tracked text files of the root: `file` URLs and user folder paths. */
   rootFiles: 'root-files',
   /** The folder of each project: it resolves inside the root and not into a folder that the root keeps. */
   projectPaths: 'project-paths',
-  /** The mode of each approval point and the active delegations. */
-  delegations: 'delegations',
-  /** The guard values, their records and their direct config proxies. */
-  guards: 'guards',
-  instructionFiles: 'instruction-files',
+  /** The config keys that have no effect. */
+  ignoredKeys: 'ignored-keys',
   proxyEnv: 'proxy-env',
   proxy: 'proxy',
   tools: 'tools',
   /** The version of the agent program: the messages between sessions need 2.1.224 or newer. */
   agentVersion: 'agent-version',
   stateRepo: 'state-repo',
-  /** The delete guard of the state repo: a warning when it is off, with the remedy. */
-  stateGuard: 'state-guard',
   /** The size of the board, the waiting file and the decision log against the read cap: a warning from `boardWarnPercent` on. */
   boardSize: 'board-size',
   docFolders: 'doc-folders',
@@ -2644,7 +2300,6 @@ export const doctorMachineCheckIds: ReadonlySet<string> = new Set([
 export const blockNames = {
   coordinator: 'coordinator',
   manager: 'manager',
-  safety: 'safety',
   context: 'context',
   worker: 'worker',
   workerContext: 'worker-context',
@@ -2652,9 +2307,10 @@ export const blockNames = {
   setup: 'setup',
   /** The text of `setup/roles/worker.md`, in the worker file. */
   setupWorker: 'setup-worker',
-  /** The working rules of the coordinator, as a block of its own in the coordinator `CLAUDE.md`. */
-  workRules: 'work-rules',
 } as const;
+
+/** The names of the blocks that an older package made in the coordinator `CLAUDE.md`. `upgrade` removes them. */
+export const retiredBlockNames: readonly string[] = ['safety', 'work-rules'];
 
 /** Record and overwrite names for the plain files that `upgrade` can update. */
 export const templateFileNames = {
@@ -2678,7 +2334,6 @@ export const maxSetupTextBytes = 65_536;
 export const mergeBlockNames: readonly string[] = [
   blockNames.coordinator,
   blockNames.manager,
-  blockNames.workRules,
   blockNames.context,
 ];
 
@@ -2710,101 +2365,73 @@ export const applyRecords = {
 /** The file name form of a stored packet. Its draft is a Markdown file. */
 export const packetFile = { suffix: '.json' } as const;
 
-/** The unit of the size that a refusal of a role text that is too large names. */
-export type RoleSizeUnit = 'bytes' | 'characters';
+const WORKER_SETUP_FILE = setupFileOf(blockNames.setupWorker);
+
+/** The faults of a setup file that a command can not use, as the end of a sentence that starts with the name of the file. */
+export const setupFaults = {
+  readFailed: 'cannot be read',
+  claudeFolder: 'leads into the settings folder of Claude Code, or that folder is not known',
+  notUtf8: 'is not UTF-8 text',
+  blockMarker: 'holds a line that starts a managed block',
+  tooLarge: `is larger than ${maxSetupTextBytes} bytes`,
+} as const;
 
 const ROLE_TEXT_MAX_CHARS = 9_000;
 
-/** The remedy for a work copy whose hook settings hold some own hooks: `upgrade` adds the rest, and `resume` starts the worker again. */
-const upgradeThen = (resume: string): string => `Run "${commandText(commands.upgrade)}", then "${resume}".`;
-
 /**
- * The role text that a session of a worker gets at its start (`hook SessionStart`): the cap, the fixed lines and the
- * fixed reasons. The text is the package worker rules and the text that the owner accepted in the setup folder, and it is
- * never cut: a text above `maxChars`, the source line included, is refused. The hook prints `refusal` when a check fails
- * and one text of `reasons` on its error output, and never text of a file, a path or the text of an error. The messages
- * of the launch, reset and doctor checks use the same reasons, with a remedy line that names the fix.
+ * The role text that a session of a worker gets at its start (`hook SessionStart`): the cap, the fixed lines and the words of
+ * each fault. The text is the package worker rules and the setup text of the worker. It is never cut, because Claude Code cuts a
+ * longer hook output. When the setup file has a fault, the session gets the package rules and `setupFault`. The launch, the reset
+ * and the doctor check name the same faults, with a remedy line that names the fix.
  */
 export const roleText = {
   maxChars: ROLE_TEXT_MAX_CHARS,
   /** The text between two parts of the role text. */
   joiner: '\n\n',
   /** The first line of the role text. */
-  sourceLine: `Source: the ${roles.worker} rules of the ${program} package, and the setup text in ${setupFileOf(blockNames.setupWorker)} that the ${roles.owner} accepted.`,
-  /** The text that a session gets when a check fails. */
-  refusal: `The ${program} role text did not arrive. Do no work. Tell the ${roles.coordinator}.`,
-  /** One reason for each fault, as the hook prints it on its error output. */
-  reasons: {
-    link: 'role text refused: a link is in the path of the setup file',
-    ownerOrMode: 'role text refused: the setup file or its folder has the wrong owner or mode',
-    tooLarge: 'role text refused: the text is larger than the cap',
-    notUtf8: 'role text refused: the setup file is not UTF-8 text',
-    notPlainText: 'role text refused: the setup file is not plain text',
-    blockMarker: 'role text refused: the setup file holds a block marker',
-    notAccepted: 'role text refused: the setup file is not accepted',
-    readFailed: 'role text refused: the setup file cannot be read',
-    configNotUsable: 'role text refused: the config is not usable',
-    /** The input of the hook is not usable, so the hook cannot read the session id. Only the hook gives this reason. */
-    inputNotUsable: 'role text refused: the input of the hook is not usable',
-  },
-  /** The size of a text that is too large and the cap, for the message of a launch, a reset or a check. */
-  tooLargeText: (size: number, unit: RoleSizeUnit): string =>
-    `the role text has ${size} ${unit}, and the cap is ${ROLE_TEXT_MAX_CHARS} characters`,
-  /** The remedy lines. `retry` is the command that the refusal stopped, as a person types it. */
+  sourceLine: `Source: the ${roles.worker} rules of the ${program} package, and the setup text in ${WORKER_SETUP_FILE}.`,
+  /** The last line of a role text whose setup text has a fault. */
+  setupFault: (reason: string): string => `The setup text is missing here: ${reason}.`,
+  configNotUsable: 'no role text: the config is not usable',
+  readFailed: 'no role text: it cannot be read',
+  /** The size of a text that is above the cap. */
+  tooLargeText: (size: number): string => `the role text has ${size} characters, and the cap is ${ROLE_TEXT_MAX_CHARS} characters`,
+  /** The remedy lines. `retry` is the command that stopped, as a person types it. */
   remedies: {
-    path: (retry: string): string =>
-      `Fix the link, the owner or the mode of ${setupFileOf(blockNames.setupWorker)} and of its folders, then run "${retry}" again.`,
-    accept: (retry: string): string =>
-      `Accept ${setupFileOf(blockNames.setupWorker)} in a terminal window outside a ${places.session}: run "${commandText(commands.init)}" for a first acceptance, or "${commandText(commands.upgrade)}" after a change. Then run "${retry}" again.`,
-    shorten: (free: number, retry: string): string =>
-      `Shorten ${setupFileOf(blockNames.setupWorker)} to ${free} characters or fewer, then run "${retry}" again.`,
-    correct: (retry: string): string => `Correct the text of ${setupFileOf(blockNames.setupWorker)}, then run "${retry}" again.`,
+    shorten: (free: number, retry: string): string => `Shorten ${WORKER_SETUP_FILE} to ${free} characters or fewer, then run "${retry}" again.`,
+    correct: (retry: string): string => `Correct the text of ${WORKER_SETUP_FILE}, then run "${retry}" again.`,
     config: (retry: string): string => `Run "${commandText(commands.doctor)}" and fix what it reports, then run "${retry}" again.`,
   },
+  /** The line for a worker whose settings turn every hook off. The hook brings the role text, so the session gets none. */
+  hooksOff: (id: string, file: string): string =>
+    `The ${roles.worker} ${id} gets no role text: ${claudeSettingKeys.disableAllHooks} is true in ${file}.`,
   /**
    * The words of the doctor check of the role delivery (`checkIds.roleDelivery`). The line counts the work copies that hold the
-   * own hook of every event that a launch needs, gives the size of the role text, and names in words where the acceptance of the
-   * setup text is kept. Each finding gives one remedy.
+   * own hook of every event that a launch needs, and gives the size of the role text. Each finding gives one remedy.
    */
   doctor: {
     /** The line of a node that has no worker file: it has no role text to deliver. */
     noWorkerFile: `this layer has no ${roles.worker} file, so no role text is delivered`,
     hooks: (withHooks: number, copies: number): string => `every hook event in ${withHooks} of ${copies} work copies`,
     size: (chars: number): string => `role text ${chars} of ${ROLE_TEXT_MAX_CHARS} characters`,
-    acceptance: `The acceptance of the setup text is recorded in ${files.setupAcceptances}, in the ${program} folder of the state folder of the user.`,
-    /** A work copy whose hook settings lack the own hook of these events: the launch of the worker refuses the same work copy. */
+    /** A work copy whose hook settings lack the own hook of these events. */
     gap: (id: string, events: readonly HookEvent[]): string =>
-      `${id}: the hook settings of the work copy lack the hook of these events: ${events.join(', ')}. The worker does not start until they are in place.`,
+      `${id}: the hook settings of the work copy lack the hook of these events: ${events.join(', ')}.`,
     /** A work copy with a link at the session folder, its `.claude` folder or the hook settings file. */
     linkGap: (id: string, part: 'file' | 'folder'): string => `${id}: the hook settings ${part} of the work copy is a link, and the check does not read it.`,
     /** A work copy whose hook settings the check cannot read. `reason` is the read fault. */
     unreadGap: (id: string, reason: string): string => `${id}: the hook settings of the work copy are not checked (${reason}).`,
     remedies: {
-      /** Some own hooks are there. `upgrade` adds the missing ones. `resume` is the command that starts the worker again. */
-      upgrade: upgradeThen,
-      /** No own hook is there: `upgrade` leaves such a work copy as it is, so only a new worker asks for the hook settings. */
-      recreate: (dismiss: string, create: string): string =>
-        `Run "${dismiss}", then "${create}", and answer yes to the question about the hook settings.`,
-      link: (id: string, resume: string, part: 'file' | 'folder'): string => `Replace the hook settings ${part} of ${id} with a plain ${part}. ${upgradeThen(resume)}`,
+      /** Each start of the worker adds the missing hooks. `resume` is the command that starts the worker again. */
+      resume: (resume: string): string => `The next start of the ${roles.worker} adds them. Stop the ${roles.worker} if it runs, then run "${resume}".`,
+      hooksOn: `Remove that key. The next start of the ${roles.worker} brings the text.`,
+      /** A file that a start can not add the hooks to. */
+      broken: (id: string, resume: string): string => `Fix the hook settings file of ${id}, or move it away. Then run "${resume}".`,
+      link: (id: string, resume: string, part: 'file' | 'folder'): string =>
+        `Replace the hook settings ${part} of ${id} with a plain ${part}. Then run "${resume}".`,
       unread: (id: string): string => `Make the hook settings of ${id} readable, then run "${commandText(commands.doctor)}" again.`,
     },
   },
-  /**
-   * The remedy for a work copy whose hook settings lack an own event, so that its session would get no role text. Each command
-   * stands on its own line. The first two add the own entries and start the worker again. The next two are for a work copy that
-   * never had the hook: only a new worker asks the question about the hook settings. The last line is a sentence, so a text that
-   * a caller adds after it cannot read as part of a command.
-   */
-  hookRemedy: (steps: { readonly again: string; readonly dismiss: string; readonly create: string }): string =>
-    [
-      'Run these commands, one after the other:',
-      commandText(commands.upgrade),
-      steps.again,
-      'If the work copy has no factory hook, the worker gets no role text. Run these commands instead:',
-      steps.dismiss,
-      steps.create,
-      'Answer yes to the question about the hook settings.',
-    ].join('\n'),
 } as const;
 
 /**
@@ -2821,7 +2448,7 @@ export const schema1 = {
  * The names of a FAC-M2 config that the current layout does not use. Only the refusal of that layout reads them: a
  * `factory.yaml` with one of them was made before the split into a shared file and a local file.
  */
-export const schema2 = { workersKey: 'cells', approvalKey: 'land' } as const;
+export const schema2 = { workersKey: 'cells' } as const;
 
 /** Markers of managed blocks: `<!-- factory:begin <name> v<n> sha256=<hex> -->` and `<!-- factory:end <name> -->`. */
 export const marker = { prefix: `${program}:`, begin: 'begin', end: 'end', hash: 'sha256' } as const;
@@ -2874,11 +2501,7 @@ export const schemaIds = {
   decideRead: `${program}.${commands.decide}-read/v1`,
   queue: `${program}.${commands.queue}/v1`,
   queueShow: `${program}.${commands.queue}-show/v1`,
-  stateGuard: `${program}.state-guard/v1`,
   stateRepair: `${program}.state-repair/v1`,
-  guardList: `${program}.guard-list/v1`,
-  guardSet: `${program}.guard-set/v1`,
-  guardConfirm: `${program}.guard-confirm/v1`,
   lock: `${program}.${commands.lock}/v1`,
   version: `${program}.version/v1`,
   error: `${program}.error/v1`,
@@ -2886,13 +2509,6 @@ export const schemaIds = {
   workerRecord: `${program}.worker/v1`,
   activeMachine: `${program}.active-machine/v1`,
 } as const;
-
-/** Placeholders of the prefix that marks input with the authority of the owner. */
-export const prefixPlaceholders = { owner: '{owner}', node: '{node}', date: '{date}' } as const;
-
-export const defaultOwnerPrefix =
-  `[From ${prefixPlaceholders.owner}, typed by ${prefixPlaceholders.node} ` +
-  `at the ${roles.owner}'s explicit instruction, ${prefixPlaceholders.date}]`;
 
 export function capitalize(word: string): string {
   return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
@@ -2903,249 +2519,8 @@ export const usageOptionHints = {
   dataDir: `Set ${flagText(flags.usageDataDir)} to an absolute folder path.`,
 } as const;
 
-/**
- * The ids of the core guards. A guard is one family of checks and rule texts. A recipe adds guards of its own, and its files
- * hold their ids, like the ids of its approval points. No id is the id of an approval point.
- */
-export const guardIds = {
-  approvalDelegation: 'approval-delegation',
-  boardEdits: 'board-edits',
-  settingsCheck: 'settings-check',
-  settingsWrite: 'settings-write',
-  cloneRules: 'clone-rules',
-  contextLimits: 'context-limits',
-  deleteGuard: 'delete-guard',
-  dismiss: 'dismiss',
-  fileLinkSafety: 'file-link-safety',
-  folderTrust: 'folder-trust',
-  gitSafety: 'git-safety',
-  hookRuntime: 'hook-runtime',
-  launchCommands: 'launch-commands',
-  machineLimits: 'machine-limits',
-  taskFiles: 'task-files',
-  sessionChecks: 'session-checks',
-  ownerGo: 'owner-go',
-  paneSafety: 'pane-safety',
-  permissionMode: 'permission-mode',
-  proxy: 'proxy',
-  resumeRoutines: 'resume-routines',
-  rootScan: 'root-scan',
-  safetyBlock: 'safety-block',
-  secrets: 'secrets',
-  setupText: 'setup-text',
-  spend: 'spend',
-  workConduct: 'work-conduct',
-  installRules: 'install-rules',
-} as const;
-
-export const treeGuardLabels = {
-  targetTrust: 'A tree action checks the child address, file kinds, owners and modes before a read. The child and the start folder do not overlap.',
-  listerAgreement: 'A tree child matches the listed id, the layer below the lister and the owner of the start node. A parent link names the lister.',
-  upgradeOutsideSession: `A tree upgrade stops in a factory session before it finds a ${actionTreeKeys.doc.home}, also for a dry run.`,
-} as const;
-
-/** The kinds of a guard or a row of it: a check in code, or a rule in the role text. */
-export const guardKinds = { code: 'code', text: 'text' } as const;
-
-/** The two values of a guard. */
-export const guardValues = { on: 'on', off: 'off' } as const;
-
-/** The key of the guard values: the map in the local file, and the map in the shared file that can only tighten. */
-export const guardKeys = { local: 'guards', shared: 'shared_guards' } as const;
-
-/** The guard config messages and comments. */
-export const guardConfigWords = {
-  sharedOnOnly: `${files.config} can only turn a guard on. Run "${commandText(commandLines.guardList)}".`,
-  localOnly: `is a local key: put it in ${files.localConfig}, not in ${files.config}. Run "${commandText(commandLines.guardList)}".`,
-  localComment: 'The local value of this guard.',
-  sharedComment: 'This guard stays on on every machine.',
-  droppedRetired: (ids: readonly string[]): string => `Removed retired guard ids: ${ids.join(', ')}.`,
-  /** The warning for a key of a fixed guard: the load keeps the key and ignores its value. */
-  fixedKey: (file: string, key: string, id: string): string =>
-    `${file}: ${key}.${id}: ${id} is a fixed guard with no setting, so ${program} ignores the value. Run "${commandText(commands.upgrade)}" to remove the key.`,
-  /** The upgrade line for the keys of fixed guards that the rewrite of one file removes. */
-  droppedFixed: (file: string, paths: readonly string[]): string => `${file}: remove ${paths.join(', ')}, because a fixed guard has no setting.`,
-} as const;
-
-/** The guard store has its own schema, keys and bounds, apart from approval records. */
-export const guardRecords = {
-  schema: 1,
-  keys: {
-    schema: 'schema',
-    records: 'records',
-    node: 'node',
-    root: 'root',
-    id: 'id',
-    value: 'value',
-    values: 'values',
-    prefix: 'prefix',
-    hash: 'hash',
-    at: 'at',
-  },
-  maxRecords: 1_000,
-  warnRecords: 900,
-  maxBytes: maxFileBytes,
-} as const;
-
-/** The words of the guard value command. */
-export const guardSetWords = {
-  summary: 'Set guards in the local file.',
-  argumentsError: `Use "${commandText(commandLines.guardSet)} ID on|off" or "${commandText(commandLines.guardSet)} ${flagText(flags.all)} on|off". Run "${commandText(commandLines.guardList)}" to see the guards.`,
-  badValue: 'The guard value must be on or off.',
-  idWithAll: `Do not name a guard with ${flagText(flags.all)}.`,
-  effectTime: `A code check follows the new value at the next command. The role text changes at the next "${commandText(commands.start)}" or "${commandText(commands.upgrade)}".`,
-  offQuestion: 'Turn these guards off? [y/N] ',
-  declined: 'Nothing changed: the answer was not yes.',
-  changedFile: (file: string): string => `${file} changed after its read. Run the guard command again.`,
-  unsafeFile: (file: string): string => `${file} must be a plain file of this user, with no group or other write access.`,
-  unsafeFileRemedy: `Check the file and its access mode, then run "${commandText(commands.doctor)}".`,
-  unreadableFile: (file: string): string => `${file} cannot be read as bounded UTF-8 text.`,
-  set: (count: number, value: string): string => `Set ${count} guard values to ${value}.`,
-  recordFailedOn: `The local value is on, but the guard record could not be saved. Run "${commandText(commands.doctor)}".`,
-  noJson: (command: string): string => `${commandText(command)} has no ${flagText(flags.json)} output.`,
-  listOnly: (flag: string): string => `${flagText(flag)} applies to ${commandText(commandLines.guardList)} only.`,
-  allHelp: `With list: show every row. With set: set every non-fixed guard.`,
-  commandSummary: 'List, set and confirm guards.',
-  listFlagsHelp: `${flagText(flags.family)} and ${flagText(flags.json)} apply to list only.`,
-  unknownId: (id: string): string => `Unknown guard "${id}". Run "${commandText(commandLines.guardList)}".`,
-} as const;
-
-/** The words of the owner prefix command. */
-export const guardConfirmWords = {
-  summary: 'Confirm the owner prefix for this folder.',
-  argumentsError: `${commandText(commandLines.guardConfirm)} takes no arguments or ${flagText(flags.all)} flag.`,
-  prefixLabel: 'Owner prefix:',
-  differs: 'The owner prefix differs from its saved record.',
-  checkIncomplete: 'The owner prefix check did not complete. Nothing changed.',
-  question: 'Confirm this owner prefix? [y/N] ',
-  confirmed: 'Recorded the owner prefix for this folder.',
-} as const;
-
-/** Guard record checks and their remedies have words of their own. */
-export const guardRecordWords = {
-  priorRecord: `A guard record already exists for this ${roles.node} and folder.`,
-  priorRecordRemedy: `Run "${commandText(commands.init)}" again in a terminal window outside a session to replace the record.`,
-  sessionRefused: `A ${program} session cannot write a guard record.`,
-  claudeRefused: 'A Claude Code session cannot write a guard record.',
-  inputRequired: 'A guard record needs terminal input.',
-  outputRequired: 'A guard record needs terminal output.',
-  channelRemedy: 'Run the guard command in your terminal window, outside a session.',
-  unreadable: 'The guard store cannot be read.',
-  noPlace: 'The guard store has no place: no variable names a state folder.',
-  inside: 'The guard store must be outside the factory and Claude Code folders.',
-  placeRemedy: `Set ${env.stateHome} to another absolute folder, then run "${commandText(commands.doctor)}".`,
-  duplicate: 'The guard store holds two records for one node and factory folder.',
-  caseMismatch: 'The guard record does not name the factory folder in its exact letter case.',
-  caseRemedy:
-    `Run "${commandText(commands.upgrade)}" in your terminal window, outside a session, to write the record again with the exact letter case. ` +
-    `To record the prefix and the guard values again instead, run "${commandText(commandLines.guardConfirm)}" and "${commandText(commandLines.guardSet)}".`,
-  caseRewritten: 'Wrote the guard record again with the exact letter case of the factory folder.',
-  caseNotRewritten: (cause: string): string => `The record was not written again: ${cause}`,
-  recordCap: `The guard store cannot exceed ${guardRecords.maxRecords} records. Run "${commandText(commands.doctor)}".`,
-  byteCap: `The guard store cannot exceed ${guardRecords.maxBytes} bytes. Run "${commandText(commands.doctor)}".`,
-  badPrefix: `The ${keys.root.owner}.${keys.owner.prefix} text must not contain a hidden character.`,
-  adapterRequired: 'The file system has no always-on guard store methods.',
-  badFolder: 'The guard store folder must be a plain folder of this user, with no group or other write access.',
-  badFile: 'The guard store must be a plain file of this user, with no group or other write access.',
-  badOpen: 'The guard store open failed its file checks.',
-  lockBusy: 'Another command holds the guard store lock. Wait until that command ends, then try again.',
-  lockLink: 'The guard store lock is a link. Run factory doctor.',
-  lockLost: 'The guard store lock changed, so no record was written. Run factory doctor.',
-  lockLeft: 'The guard record is saved, but its lock could not be removed. Run factory doctor.',
-  invalidStore: 'The guard store does not match its schema.',
-  readFault: (path: string, reason: string): string => `The guard store ${path} cannot be read: ${reason}. Run "${commandText(commands.doctor)}".`,
-  writeFault: (reason: string): string => `The guard store cannot be changed: ${reason}. Run "${commandText(commands.doctor)}".`,
-  invalidChange: 'The guard change has no valid node, factory folder or value.',
-  unreadableRemedy: `move the file away to turn every guard on and remove the prefix records of every ${roles.node}`,
-  unproved: `Every guard is on: the config, the ${roles.node} id or the factory list entry of the ${places.folder} did not pass its check.`,
-  otherHome: `Every guard is on: the guard values of this command belong to another ${places.folder}.`,
-} as const;
-
-/** Parts of the one-line guard summary at start. */
-export const guardStartWords = {
-  prefix: 'Guards:',
-  off: (count: number): string => `${count} ${guardValues.off}`,
-  harm: (count: number): string => `${count} with ${harmMark}`,
-  directProxy: (key: string): string => `direct proxy ${key}`,
-  unmatched: (id: string): string => `unmatched ${id}`,
-  confirmOff: `Run "${commandText(commandLines.guardSet)} --all ${guardValues.off}" to turn the guards off.`,
-  unmatchedOff: (count: number): string => `${guardStartWords.off(count)} values do not take effect.`,
-  init: (count: number, marked: number): string =>
-    `${guardStartWords.prefix} ${guardStartWords.off(count)}; ${guardStartWords.harm(marked)} ` +
-    `(see "${commandText(commandLines.guardList)}"). Run "${commandText(commandLines.guardSet)} <id> ${guardValues.on}" to turn one on.`,
-  noPrefixRecord: 'owner prefix has no record',
-  prefixMismatch: 'owner prefix differs from its record',
-} as const;
-
-/** Role block refusals for a folder with no guard record. */
-export const guardRoleWords = {
-  offText: (block: string, guard: string): string => `the block ${block} holds the text of the off guard ${guard} without a guard record`,
-  replace: (block: string): string => `Run "${overwriteCommand(block)}" to replace it. It keeps the old text in a backup file.`,
-} as const;
-
-/** The doctor notice for a node whose local file has no guard values. */
-export const guardDoctorWords = {
-  noKey: 'No guards key: every guard is on.',
-  recordCount: (count: number): string => `The guard store holds ${count} of ${guardRecords.maxRecords} records.`,
-  nearCap: 'The guard store is near its record cap.',
-  atCap: 'The guard store is at its record cap.',
-  /** The proxy check with the proxy guard off: a launch sends no health request and always uses the named proxy. */
-  proxyOff: `The guard ${guardIds.proxy} is off, so sessions start with this proxy and no health check.`,
-  /** The line of a check that did not run, because its guard is off. */
-  notChecked: (id: string): string => `not checked: the guard ${id} is off`,
-  /** The line of a check that did not run, because each of its guards is off. */
-  notCheckedBy: (ids: readonly string[]): string => `not checked: the guards ${ids.join(' and ')} are off`,
-  /** The line of a check of which only a part ran, because its guard is off. */
-  partlyChecked: (done: string, skipped: string, id: string): string => `${done}; ${skipped} ${guardDoctorWords.notChecked(id)}`,
-} as const;
-
-/** The names and notice of the Edit rules for files that the program owns. */
-export const guardDenyWords = {
-  edit: 'Edit',
-  missing: 'Own file Edit rules are incomplete.',
-  remedy: `Run "${commandText(commands.upgrade)}" to add the own file Edit rules.`,
-} as const;
-
-/** The mark of a guard, or a row of it, that can harm the machine, the data or the accounts when it is off. */
-export const harmMark = 'H';
-
-/** The default list leaves room for its heading, more line and count line. */
-export const maxGuardListLines = 17;
-
-/** The word for a guard or row that no value changes. It is also the source of a fixed guard in the JSON of `guard list`. */
-const fixedGuardWord = 'fixed';
-
-/**
- * The words of `guard list`: the titles of the columns, the value of a guard that the list can not read, the words of the
- * place of a value, the word for a guard or row that no value changes, the line that tells how many lines the view leaves out,
- * and the line that counts the guards that are off.
- */
-export const guardListWords = {
-  summary: 'Show the guards and what each one keeps safe.',
-  scopeHelp: 'The list omits integrity checks and guards that are not built yet.',
-  allHelp: 'Show every guard or every row of one family.',
-  familyHelp: 'Show the rows of the guard with this id.',
-  argumentsError: `${commandText(commandLines.guardList)} takes no argument.`,
-  unknownFamily: (id: string): string => `${commandText(commandLines.guardList)}: unknown family "${id}".`,
-  columns: { guard: 'GUARD', value: 'VALUE', default: 'DEFAULT', harm: harmMark, setIn: 'SET IN' },
-  familyColumns: { row: 'ROW', kind: 'KIND', harm: harmMark, keepsSafe: 'KEEPS SAFE' },
-  unknown: 'unknown',
-  fixed: fixedGuardWord,
-  sources: {
-    fixed: fixedGuardWord,
-    missing: 'no key',
-    shared: files.config,
-    local: `${files.localConfig} and record`,
-    noRecord: `${files.localConfig} with no record`,
-    unread: `${files.localConfig}, records not read`,
-    notLoaded: 'config not loaded',
-  },
-  moreLine: (count: number): string => `and ${count} more: run with ${flagText(flags.all)} or ${flagText(flags.json)}`,
-  countLine: (off: number, total: number, harm: number): string =>
-    `${off} of ${total} guards are off. ${harm} of them have the mark ${harmMark}.`,
-  unknownCountLine: (total: number): string =>
-    `The off count is unknown for ${total} guards. The off count with the mark ${harmMark} is unknown.`,
-} as const;
+/** The keys of an earlier version in the config files. They have no effect, and they stay in the file. */
+export const ignoredKeys = { guards: 'guards', sharedGuards: 'shared_guards', approval: 'approval', ownerPrefix: 'prefix' } as const;
 
 /**
  * The fixed word of each outcome of `lock run` that the program itself decides. The line of an outcome starts with `lockLine`, which
@@ -3170,45 +2545,10 @@ export const lockNote = (detail: string): string => `${commandText(commandLines.
 export const lockLine = (word: string, detail: string): string => lockNote(`${word}. ${detail}`);
 
 /**
- * The delete guard of the state repo: hooks that git runs before it makes a commit. `init` and `upgrade` write them from the text
- * below into a folder of the git folder of the state repo (never the folder `hooks`), and set the key `core.hooksPath` to that
- * folder. The git folder is not part of the tracked files, so the repo never holds a hook. The folder holds the hook files and
- * nothing else. Every hook file has the same text, which starts `state guard`: `pre-commit` is for `git commit`,
- * `pre-merge-commit` is for the commit of `git merge`, and `pre-applypatch` is for `git am`.
+ * The Git hook that an earlier version wrote into the git folder of the state repo. The hook runs `words` before each commit, so
+ * these words stay as a silent command with exit 0 that no help text shows. `upgrade` removes the setting that names the folder.
  */
-export const stateGuard = {
-  folder: 'factory-guard',
-  hookFiles: ['pre-commit', 'pre-merge-commit', 'pre-applypatch'],
-  hookMode: 0o755,
-  folderMode: 0o755,
-  hooksPathKey: 'core.hooksPath',
-  /** The most entries that an install removes from the guard folder; a folder with more is left alone. */
-  maxEntries: 64,
-  /** The most bytes to read as text from each file in a guard folder plan. */
-  maxPlanFileBytes: 16_384,
-  changed: 'the guard folder changed after the plan',
-  /** The folder of the git folder that git reads hook files from when `core.hooksPath` is not set. */
-  defaultHooksFolder: 'hooks',
-  /** The end of the name of an example file in the default hooks folder: git does not run it. */
-  sampleSuffix: '.sample',
-  /** The most hooks that a warning names; it counts the rest. */
-  maxShownStops: 5,
-  /** The most older commits of board.json that the guard reads back to find the last board that can be read. */
-  historyBound: 100,
-  /**
-   * The most older commits of board.json that the guard reads when the walk back ends at `historyBound` with no board that can be
-   * read: it looks in the commits after the first `historyBound` for the board that a person put back. It counts from the last commit.
-   */
-  restoreBound: 500,
-  /** The word between the folder name and the pid in the name of the copy that an install keeps of an old guard folder. */
-  copyWord: '.old-',
-  interpreter: '#!/bin/sh',
-  comment: `# Written by ${program} from the text of the package. Git does not track this file. Run "${commandText(commands.upgrade)}" to write it again.`,
-  /** The line that a hook prints, with a stop, when the node program or the script that it names is gone. */
-  programMissing: `${program}: the program of the delete guard is not there. Run "${commandText(commands.upgrade)}" to write the guard again.`,
-  /** The remedy of every case of an off guard. */
-  remedy: `Run "${commandText(commands.upgrade)}".`,
-} as const;
+export const oldStateHook = { words: [commands.state, 'guard'], folder: 'factory-guard', configKey: 'core.hooksPath' } as const;
 
 /** A subcommand of `worker` as a person types it, for example `factory worker watch`. */
 const workerCommandText = (subcommand: string): string => commandText(`${commands.worker} ${subcommand}`);
@@ -3258,7 +2598,6 @@ export const templateValues: Readonly<Record<string, string>> = {
   worker: roles.worker,
   owner: roles.owner,
   recipe: roles.recipe,
-  variant: roles.variant,
   childrenKey: keys.root.children,
   ...pathValues,
   profileIndex: files.profileIndex,
@@ -3267,75 +2606,43 @@ export const templateValues: Readonly<Record<string, string>> = {
   openQuestions: files.openQuestions,
   principlesDir: dirs.principles,
   decisionsDir: dirs.decisions,
-  ownerPrefixKey: keyPath(keys.root.owner, keys.owner.prefix),
-  diskLimitKey: keyPath(keys.root.limits, keys.limits.diskFreeMinGb),
-  preparePctKey: keyPath(keys.root.limits, keys.limits.contextPreparePct),
-  maxPctKey: keyPath(keys.root.limits, keys.limits.contextMaxPct),
   inboxEnv: env.inbox,
   resumeFile: files.resume,
-  maxLessons: String(lessonLimits.maxEntries),
-  maxLessonBytes: String(lessonLimits.maxBytes),
   workerNewCommand: `${workerCommandText(workerCommands.new)} <id> ${flagText(flags.project)} P ${flagText(flags.assignment)} FILE`,
   workerWatchCommand: workerCommandText(workerCommands.watch),
   workerListCommand: commandText(commandLines.workerList),
   dismissCommand: commandText(commands.dismiss),
   lastCheckWord: watchWords.lastCheck,
   replacedWord: watchWords.replaced,
-  markerLostWord: watchWords.markerLost,
   paneGoneWord: watchWords.kinds.gone,
-  lineNotValidWord: watchWords.kinds.lineNotValid,
   workerResetCommand: workerCommandText(workerCommands.reset),
   nodeSendCommand: `${commandText(commandLines.nodeSend)} <id> ${flagText(flags.file)} FILE`,
-  inboxNotice: messageHeader.notice,
   selfResetCommand: commandText(`${commands.self} ${selfCommands.reset}`),
-  itemCommand: commandText(commands.item),
-  trackCommand: commandText(commands.track),
-  requestCommand: commandText(commands.request),
-  approvalGoOption: approvalOptions.go,
-  approvalStopOption: approvalOptions.stop,
   decideCommand: commandText(commands.decide),
-  requestApprovalCommand:
-    `${commandText(commandLines.requestAdd)} ${flagText(flags.item)} ID ${flagText(flags.ref)} N ${flagText(flags.head)} HEAD ` +
-    `${flagText(flags.title)} TITLE ${flagText(flags.question)} QUESTION ` +
-    `${flagText(flags.option)} ${approvalOptions.go}${requestWords.optionSeparator}Go ` +
-    `${flagText(flags.option)} ${approvalOptions.stop}${requestWords.optionSeparator}Stop`,
-  requestApprovalRelayCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.relayed)} ${flagText(flags.decision)} ${approvalOptions.go}`,
-  requestCloseCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.madeBy)} ${Object.values(requestDeciders).join('|')} ${flagText(flags.decision)} TEXT`,
-  queueCommand: commandText(commands.queue),
-  lockRunCommand: commandText(commandLines.lockRun),
-  lockPriorityFlag: flagText(flags.priority),
+  requestCloseCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.madeBy)} NAME ${flagText(flags.decision)} TEXT`,
   itemMoveCommand: `${commandText(commandLines.itemMove)} <id> ${flagText(flags.stage)} <stage>`,
   itemRecordCommand: `${commandText(commandLines.itemRecord)} <id> ${flagText(flags.ref)} N`,
-  itemUpdateCommand: commandText(commandLines.itemUpdate),
   itemUnassignCommand: `${commandText(commandLines.itemUnassign)} <id>`,
   itemNoteCommand: `${commandText(commandLines.itemNote)} ID TEXT`,
   itemCloseWithReasonCommand: `${commandText(commandLines.itemClose)} ID ${flagText(flags.reason)} TEXT`,
-  requestRelayCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT`,
-  requestLogCommand: `${commandText(commandLines.requestLog)} ${flagText(flags.madeBy)} ${Object.values(requestDeciders).join('|')} ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT`,
+  requestLogCommand: `${commandText(commandLines.requestLog)} ${flagText(flags.madeBy)} NAME ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT`,
   upgradeCommand: commandText(commands.upgrade),
   mergedPrHeadKey: boardKeys.mergedPrHead,
   unassignedFromKey: boardKeys.unassignedFrom,
   madeByFlag: flagText(flags.madeBy),
-  relayedFlag: flagText(flags.relayed),
   clearFlag: flagText(flags.clear),
   compactFlag: flagText(flags.compact),
   yesFlag: flagText(flags.yes),
   jsonFlag: flagText(flags.json),
-  helpFlag: flagText(flags.help),
   requestWord: requestWords.request,
-  requestsWord: requestWords.requests,
   readyFlag: flagText(flags.ready),
   sinceFlag: flagText(flags.since),
-  closedFlag: flagText(flags.closed),
-  askOwnerFlag: flagText(flags.askOwner),
-  requestAddCommand: commandText(commandLines.requestAdd),
   variantKey: keyPath(keys.root.recipe, keys.recipe.variant),
-  onFailDirect: `${keys.proxy.onFail}: ${values.onFail[1]}`,
   proxyEnv: env.proxyBaseUrl,
 };
 
 /**
- * The values for the texts in the coordinator `CLAUDE.md`: the role block, the safety block and the setup block. The
+ * The values for the texts in the coordinator `CLAUDE.md`: the role block, the context block and the setup block. The
  * coordinator session runs in the coordinator folder, which is one level below the factory folder, so each path is
  * written from that folder: `../factory.yaml`, `../factory.local.yaml` and `../.factory/...`. The texts in the state
  * folder keep the values of `templateValues`.

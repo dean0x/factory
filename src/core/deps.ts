@@ -1,5 +1,4 @@
 import type { CliResult } from '../cli/errors.js';
-import type { GuardSource } from '../guards/types.js';
 
 export type PathKind = 'file' | 'dir' | 'other';
 
@@ -20,14 +19,6 @@ export interface PathInfo {
   readonly mtimeMs: number;
   /** The size of a file in bytes. A link is followed, so the size is the size of the target. */
   readonly size: number;
-}
-
-/** What a read of the whole file gives: its size, the SHA-256 of its bytes as hex, and its text when the file is small. */
-export interface FileDigest {
-  readonly size: number;
-  readonly sha256: string;
-  /** The text of the bytes that the hash covers, or null when the file has more than the limit of the call. */
-  readonly text: string | null;
 }
 
 /**
@@ -76,14 +67,6 @@ export type CheckedOpen =
 export interface Fs {
   readText(path: string): Promise<CliResult<string>>;
   /**
-   * Read the file as a stream, and hash all of its bytes. A link is followed unless the caller asks for `no-follow`.
-   * The text comes from the same bytes as the
-   * hash, so the text that a person sees is the text that the hash covers. A file with more than `textLimit` bytes gives
-   * no text; the size and the hash still cover the whole file. The read stops at `maxBytes` plus one byte: the value is
-   * null for a file with more than `maxBytes` bytes, and the rest stays unread.
-   */
-  digestFile(path: string, textLimit: number, maxBytes: number, access?: 'no-follow'): Promise<CliResult<FileDigest | null>>;
-  /**
    * Read a file as text. It reads at most `maxBytes` plus one byte: a larger file is an error, and the rest stays unread. The
    * decode is `lenient` when the call names none.
    */
@@ -130,9 +113,6 @@ export interface Fs {
    * exist is `absent`. A failure to open the file or to look at the handle is a failure; a failure of the read is `unreadable`.
    */
   openChecked(path: string, request: CheckedOpenRequest): Promise<CliResult<CheckedOpen>>;
-  /** Always-on file cores for the record path. An adapter without these methods cannot use the guard store. */
-  openCheckedCore?: Fs['openChecked'] | undefined;
-  writeTextAtomicCore?: Fs['writeTextAtomic'] | undefined;
   /** Set the permission bits of a file or a folder that exists. */
   chmod(path: string, mode: number): Promise<CliResult<void>>;
   /** The path with every link resolved. The path must exist. */
@@ -338,13 +318,4 @@ export interface Deps {
   readonly programArgv: readonly string[];
   /** The id of the user that runs this process, or null on a platform that has no user ids. */
   readonly uid: number | null;
-  /**
-   * The effective guard values of this command line and the node home that they belong to. `runCli` gives each command that finds
-   * its home with the home flag, and the hook route, its own pre-read. Every other command, and every test deps, has every guard on.
-   * A code site reads a value with `guardOn`.
-   */
-  readonly guards: GuardSource;
 }
-
-/** A copy of the deps with this guard source. */
-export const withGuards = <T extends Deps>(deps: T, guards: GuardSource): T => ({ ...deps, guards });

@@ -5,17 +5,15 @@ import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
-import { guardReadOf } from '../../src/core/guard-source.js';
-import { guardOn } from '../../src/guards/effective.js';
-import { boardKeys, files, guardIds, schemaIds, watchPoll, workerRowKeys, type HookEvent } from '../../src/names.js';
+import { boardKeys, files, schemaIds, watchPoll, workerRowKeys, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { readOwnLastSeen, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeHold } from '../../src/workers/hold.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
-import { FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
 import { runWorker } from '../helpers/package-registry.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
@@ -67,7 +65,7 @@ const pane = (worker: string, change: Partial<PaneFixture> = {}): PaneFixture =>
 
 const make = async (setup: Setup = {}): Promise<Made> => {
   const { handler, log } = tmuxHandler({ sessions: { [NODE]: HOME }, panes: setup.panes ?? [], ...setup.tmux });
-  const deps = createFakeDeps({ cwd: '/w', os: 'darwin', env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: handler, ...(setup.links === undefined ? {} : { links: setup.links }) });
+  const deps = createFakeDeps({ cwd: '/w', os: 'darwin', env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: (call) => (call.command === 'ps' ? psPanes()(call) : handler(call)), ...(setup.links === undefined ? {} : { links: setup.links }) });
   const config = setup.config ?? sampleConfig();
   seedConfig(deps, HOME, config);
   registerRoot(deps, HOME, config.core.node.id);
@@ -95,7 +93,6 @@ const options = (change: Partial<WorkerOptions> = {}): WorkerOptions => ({
   home: HOME,
   words: ['list'],
   project: undefined,
-  yes: false,
   duration: undefined,
   ...change,
 });
@@ -300,60 +297,54 @@ describe('worker list: the mark of the context percent', () => {
   });
 });
 
-describe('worker list: the context limits guard', () => {
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.contextLimits))('keeps context percents and shows PREPARE and MAX only if the guard counts as on: %s', async (_state, setup, on) => {
-      const off = setup.off ?? [];
-      const made = await make({
-        config: withGuardsOff(sampleConfig(), off),
-        workers: [{ id: 'alpha', line: { event: 'Stop', percent: 35 } }, { id: 'beta', line: { event: 'Stop', percent: 45 } }],
-      });
-      registerRoot(made.deps, HOME, NODE, [], origin);
-      if (setup.record !== false) made.deps.seed(GUARD_STORE, guardStoreText(NODE, HOME, off, made.deps.now()));
-      const sink = captureSink();
-      expect(await runCli(['worker', 'list', '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
-      const workers = (JSON.parse(sink.out.join('')) as { readonly workers: readonly JsonWorker[] }).workers;
-      expect(workers.map((worker) => [worker.contextPct, worker.mark])).toEqual(on ? [[35, 'PREPARE'], [45, 'MAX']] : [[35, null], [45, null]]);
-      const table = captureSink();
-      expect(await runCli(['worker', 'list', '--home', HOME], made.deps, table), table.errors.join('')).toBe(0);
-      const text = table.out.join('');
-      expect(text.match(/\b\d+%/g)).toEqual(['35%', '45%']);
-      expect(text.match(/\b(?:PREPARE|MAX)\b/g) ?? []).toEqual(on ? ['PREPARE', 'MAX'] : []);
+describe('worker list: the context limits', () => {
+  it('keeps context percents and shows PREPARE and MAX', async () => {
+    const made = await make({
+      config: sampleConfig(),
+      workers: [{ id: 'alpha', line: { event: 'Stop', percent: 35 } }, { id: 'beta', line: { event: 'Stop', percent: 45 } }],
     });
+    registerRoot(made.deps, HOME, NODE);
+    const sink = captureSink();
+    expect(await runCli(['worker', 'list', '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
+    const workers = (JSON.parse(sink.out.join('')) as { readonly workers: readonly JsonWorker[] }).workers;
+    expect(workers.map((worker) => [worker.contextPct, worker.mark])).toEqual([[35, 'PREPARE'], [45, 'MAX']]);
+    const table = captureSink();
+    expect(await runCli(['worker', 'list', '--home', HOME], made.deps, table), table.errors.join('')).toBe(0);
+    const text = table.out.join('');
+    expect(text.match(/\b\d+%/g)).toEqual(['35%', '45%']);
+    expect(text.match(/\b(?:PREPARE|MAX)\b/g) ?? []).toEqual(['PREPARE', 'MAX']);
   });
 });
 
-describe('worker mark: the guard of file and link safety', () => {
-  /** A node in one state of the guard, with these links, and the list of each file that a removal takes away. */
-  const linkGuardNode = async (setup: GuardedSetup, origin: string, links: Readonly<Record<string, string>>, workers: readonly WorkerSeed[]) => {
-    const off = setup.off ?? [];
-    const made = await make({ config: withGuardsOff(sampleConfig(), off), workers, links });
-    registerRoot(made.deps, HOME, NODE, [], origin);
-    if (setup.record !== false) made.deps.seed(GUARD_STORE, guardStoreText(NODE, HOME, off, made.deps.now()));
+describe('worker mark: a hold file that is a link', () => {
+  /** A node with these links, and the list of each file that a removal takes away. */
+  const linkedNode = async (links: Readonly<Record<string, string>>, workers: readonly WorkerSeed[]) => {
+    const made = await make({ workers, links });
+    registerRoot(made.deps, HOME, NODE);
     const removed: string[] = [];
     const deps: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, removeFile: (path) => (removed.push(path), made.deps.fs.removeFile(path)) } };
     return { deps, removed };
   };
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.fileLinkSafety))('removes a hold file that is a link only while the guard counts as off: %s', async (_state, setup, on) => {
-      const hold = workerPathsOf(HOME, 'alpha').holdFile;
-      const { deps, removed } = await linkGuardNode(setup, origin, { [hold]: '/elsewhere/hold' }, [{ id: 'alpha' }]);
-      const sink = captureSink();
-      expect(await runCli(['worker', 'mark', 'alpha', 'none', '--home', HOME], deps, sink), sink.errors.join('')).toBe(on ? 4 : 0);
-      expect(removed).toEqual(on ? [] : [hold]);
-    });
-    it.each(guardStatesOf(guardIds.fileLinkSafety))('never removes a hold file under a linked folder of the workers or of the worker, with every value: %s', async (_state, setup, on) => {
-      for (const linked of [layoutOf(HOME).workersDir, workerPathsOf(HOME, 'alpha').dir]) {
-        const made = await linkGuardNode(setup, origin, { [linked]: '/elsewhere/folder' }, []);
-        made.deps.seed(workerPathsOf(HOME, 'alpha').holdFile, 'parked\n');
-        const { deps } = await guardReadOf(made.deps, HOME, withGuardsOff(sampleConfig(), setup.off ?? []), 'always');
-        expect(await guardOn(deps, guardIds.fileLinkSafety, HOME)).toBe(on);
-        const result = await writeHold(deps, HOME, 'alpha', 'none');
-        const { removed } = made;
-        expect(result.ok ? 'removed' : result.error.kind, linked).toBe('safety');
-        expect(removed, linked).toEqual([]);
-      }
-    });
+
+  it('removes a hold file that is a link, and leaves its target as it is', async () => {
+    const hold = workerPathsOf(HOME, 'alpha').holdFile;
+    const { deps, removed } = await linkedNode({ [hold]: '/elsewhere/hold' }, [{ id: 'alpha' }]);
+    deps.seed('/elsewhere/hold', 'parked\n');
+    const sink = captureSink();
+    expect(await runCli(['worker', 'mark', 'alpha', 'none', '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
+    expect(removed).toEqual([hold]);
+    expect(deps.files.get('/elsewhere/hold')).toBe('parked\n');
+  });
+
+  it('never removes a hold file under a linked folder of the workers or of the worker', async () => {
+    for (const linked of [layoutOf(HOME).workersDir, workerPathsOf(HOME, 'alpha').dir]) {
+      const made = await linkedNode({ [linked]: '/elsewhere/folder' }, []);
+      made.deps.seed(workerPathsOf(HOME, 'alpha').holdFile, 'parked\n');
+      const result = await writeHold(made.deps, HOME, 'alpha', 'none');
+      const { removed } = made;
+      expect(result.ok ? 'removed' : result.error.kind, linked).toBe('safety');
+      expect(removed, linked).toEqual([]);
+    }
   });
 });
 
@@ -907,14 +898,12 @@ describe('worker mark: the hold word of a worker', () => {
     expect(output.warnings).toEqual(['cannot read the hold word of the worker alpha: larger than 64 bytes']);
   });
 
-  it('stops with a security refusal for a hold file that is a link, for a set and for a clear, and keeps the link', async () => {
-    for (const word of ['parked', 'none']) {
-      const made = await make({ workers: [{ id: 'alpha' }], links: { [holdFile('alpha')]: '/elsewhere/hold' } });
-      const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', word] }));
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.kind).toBe('safety');
-      expect(made.deps.files.has('/elsewhere/hold')).toBe(false);
-    }
+  it('stops with a security refusal for a new hold word when the hold file is a link', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], links: { [holdFile('alpha')]: '/elsewhere/hold' } });
+    const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', 'parked'] }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.kind).toBe('safety');
+    expect(made.deps.files.has('/elsewhere/hold')).toBe(false);
   });
 
   it('refuses a folder of the worker that is a link with exit 2, and writes nothing', async () => {

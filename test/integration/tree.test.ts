@@ -1,4 +1,4 @@
-import { chmod, lstat, readFile, readdir, readlink, realpath, writeFile } from 'node:fs/promises';
+import { chmod, lstat, readFile, readdir, readlink, realpath, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { treeReasons } from '../../src/names.js';
@@ -44,7 +44,7 @@ const snapshot = async () => {
 };
 
 describe('read-only tree commands (built binary)', () => {
-  it('leaves both nodes, the factory list and the guard store intact during doctor', async () => {
+  it('leaves both nodes and the factory list intact during doctor', async () => {
     await chmod(layoutOf(child).localConfigFile, 0o640);
     const before = await snapshot();
     const result = await box.run(['doctor', '--tree', '--home', root, '--json']);
@@ -85,7 +85,23 @@ describe('read-only tree commands (built binary)', () => {
     }
   });
 
-  it('leaves both old nodes, the factory list and the guard store intact during a dry run', async () => {
+  it('upgrades a child behind a link whose owner has another name', async () => {
+    const alias = join(box.root, 'alias');
+    await symlink(child, alias);
+    const local = layoutOf(root).localConfigFile;
+    await writeFile(local, (await readFile(local, 'utf8')).replace(`file://${child}`, `file://${alias}`));
+    const childLocal = layoutOf(child).localConfigFile;
+    await writeFile(childLocal, (await readFile(childLocal, 'utf8')).replace('Test Owner', 'Other Owner'));
+    await writeFile(layoutOf(child).stateGitignoreFile, 'state/\nlocks/\nbackups/\n');
+    const { stateDir } = layoutOf(child);
+    expect((await box.git(stateDir, ['commit', '-q', '-m', 'drop the inbox line', '--', '.gitignore'])).code).toBe(0);
+    const result = await box.run(['upgrade', '--tree', '--home', root, '--json']);
+    expect(result.code, result.stdout).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [{ id: 'parent' }, { id: 'child', home: child, state: 'changed', reason: null }] });
+    expect(await readFile(layoutOf(child).stateGitignoreFile, 'utf8')).toContain('inbox/\n');
+  });
+
+  it('leaves both old nodes and the factory list intact during a dry run', async () => {
     for (const home of [root, child]) await writeFile(layoutOf(home).stateGitignoreFile, 'state/\nlocks/\nbackups/\n');
     await chmod(layoutOf(child).localConfigFile, 0o640);
     const before = await snapshot();

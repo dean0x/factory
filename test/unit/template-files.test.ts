@@ -1,22 +1,30 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { expect, it } from 'vitest';
-import { requireStateRepoCommit } from '../../src/core/git.js';
+import { describe, expect, it } from 'vitest';
+import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
+import { changeStateIndex, requireStateRepoCommit, stateBlobId } from '../../src/core/git.js';
 import { commands, maxFileBytes, mergeLimits } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { BLOCK_NAME_PATTERN } from '../../src/state/schema.js';
 import { templateFiles, type TemplateFile } from '../../src/templates/index.js';
 import { stateFileText } from '../../src/upgrade/apply.js';
-import { planTemplateFiles, templateFileReadyHint, type TemplatePlanOptions } from '../../src/upgrade/template-files.js';
+import { stoppedRunFiles } from '../../src/upgrade/stopped-run.js';
+import { checkTemplateFileBytes, planTemplateFiles, type TemplatePlanOptions } from '../../src/upgrade/template-files.js';
 import { allBlocks } from '../helpers/blocks.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { currentSpec } from '../helpers/package-registry.js';
 
 const pins = {
-  'profile-format': ['2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577'],
-  'roadmaps-readme': ['7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5'],
+  'profile-format': [
+    '2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577',
+    '183bf29150ce30b4563aa6d4d0a06fd1274eb7c92050303e7def3b6eda12d414',
+  ],
+  'roadmaps-readme': [
+    '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',
+    '1801881672fac0bc418bf2b7236080c970c2810dbcd83543b38a8351291c617d',
+  ],
 };
 
 it('uses separate record names for template files and blocks', () => {
@@ -57,7 +65,104 @@ const plan = async (original: string | null, file: TemplateFile = second, option
   return { file: plans[0], templateLines };
 };
 
+it('recovers only package files after a stop, not later edits or a deleted worker block', async () => {
+  const oldNode = '{"blocks":{"safety":1}}';
+  const node = '{"blocks":{}}';
+  const oldWorker = renderBlock({ name: 'worker', version: 1, body: 'Old worker text.' });
+  if (!oldWorker.ok) throw new Error(oldWorker.error.message);
+  const files = { 'node.json': oldNode, 'roles/worker.md': oldWorker.value, [profile.path]: first };
+  const git = gitHandler({ saves: { [layout.stateDir]: { files } } });
+  const deps = createFakeDeps({ run: git.handler });
+  deps.seedDir(join(layout.stateDir, '.git'));
+  deps.seed(layout.nodeJson, node);
+  deps.seed(layout.workerMd, '');
+  deps.seed(path, latest);
+  const { plans } = await planTemplateFiles(deps, layout, [second], local);
+  const recover = () => stoppedRunFiles(deps, layout, node, [], plans);
+  expect(await recover()).toEqual({ ok: true, value: [
+    { path: layout.nodeJson, text: node, expected: node },
+    { path, text: latest, expected: latest },
+  ] });
+  deps.seed(path, edited);
+  deps.seed(layout.nodeJson, '{"blocks":{},"created_with":"later"}');
+  expect(await recover()).toEqual({ ok: true, value: [] });
+});
+
+describe('the worker file of a stopped upgrade', () => {
+  const template = { name: 'worker', version: 2, target: 'workerFile', body: 'New worker text.' } as const;
+  const oldBody = 'Old worker text.';
+  const blockText = (block: { name: string; version: number; body: string }, hash?: string): string => {
+    const rendered = renderBlock(block, hash);
+    if (!rendered.ok) throw new Error(rendered.error.message);
+    return rendered.value;
+  };
+  const packageText = `${blockText(template)}\n`;
+  const nodeState = (keys: object = {}) => JSON.stringify({ blocks: { worker: 2 }, ...keys });
+  /** The commit holds version 1 of the worker block and the record of a retired block. The disk holds the given texts. */
+  const recover = async (worker: string, node = nodeState()) => {
+    const files = {
+      'node.json': '{"blocks":{"worker":1,"safety":1}}',
+      'roles/worker.md': `${blockText({ name: 'worker', version: 1, body: oldBody })}\n`,
+    };
+    const deps = createFakeDeps({ run: gitHandler({ saves: { [layout.stateDir]: { files } } }).handler });
+    deps.seedDir(join(layout.stateDir, '.git'));
+    deps.seed(layout.nodeJson, node);
+    deps.seed(layout.workerMd, worker);
+    return stoppedRunFiles(deps, layout, node, [template], []);
+  };
+  const recovered = (path: string, text: string) => ({ path, text, expected: text });
+
+  it('is in the result when it holds the text of the package', async () => {
+    expect(await recover(packageText)).toEqual({ ok: true, value: [
+      recovered(layout.nodeJson, nodeState()), recovered(layout.workerMd, packageText),
+    ] });
+  });
+
+  it.each([
+    ['an owner line outside the block', `My own line.\n${packageText}`],
+    ['a block body that does not agree with the hash of its marker', `${blockText(template, sha256Hex(oldBody))}\n`],
+  ])('is not in the result with %s', async (_name, worker) => {
+    expect(await recover(worker)).toEqual({ ok: true, value: [recovered(layout.nodeJson, nodeState())] });
+  });
+
+  it('gives no file when another key of the node state changed too', async () => {
+    expect(await recover(packageText, nodeState({ created_with: 'later' }))).toEqual({ ok: true, value: [] });
+  });
+});
+
+it.each([
+  ['is no git repo', false],
+  ['has no commit', true],
+])('recovers no file and does not stop when the state folder %s', async (_name, repo) => {
+  const deps = createFakeDeps({ run: (call) => repo
+    ? gitHandler({ saves: { [layout.stateDir]: {} } }).handler(call)
+    : { ok: true, value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } } });
+  if (repo) deps.seedDir(join(layout.stateDir, '.git'));
+  const node = '{"blocks":{}}';
+  deps.seed(layout.nodeJson, node);
+  expect(await stoppedRunFiles(deps, layout, node, [], [])).toEqual({ ok: true, value: [] });
+});
+
 const fixture = (file: typeof profile) => readFileSync(new URL(`../fixtures/node-0.1.0/.factory/${file.path}`, import.meta.url), 'utf8');
+it('updates the roadmaps README without its Rules section', async () => {
+  const file = templateFiles.find((item) => item.name === roadmaps.name);
+  if (file === undefined) throw new Error('No roadmaps template');
+  const { file: update } = await plan(fixture(roadmaps), file);
+  expect(update).toMatchObject({ action: 'replace', template: { version: 2 } });
+  expect(update).toHaveProperty('text', expect.stringContaining('how we know that each step is done.\n\n## Template\n'));
+});
+
+it('keeps an owner note when it updates the roadmaps README', async () => {
+  const file = templateFiles.find((item) => item.name === roadmaps.name);
+  const released = file?.bases[0];
+  if (file === undefined || released === undefined) throw new Error('No version 1 roadmaps template');
+  const original = `${released}\nSee \`release.md\` for the schedule.\n`;
+  const { file: update } = await plan(original, file, { records: { 'roadmaps-readme': 1 } });
+  expect(update).toMatchObject({ action: 'merge', template: { version: 2 } });
+  expect(update).toHaveProperty('text', expect.stringContaining('how we know that each step is done.\n\n## Template\n'));
+  expect(update).toHaveProperty('text', expect.stringMatching(/See `release\.md` for the schedule\.\n$/));
+});
+
 const oldProfile = fixture(profile);
 const earlyProfile = oldProfile.replace('These are merges, releases and priorities.',
   'These are the approval points of the recipe that the owner did not delegate, and priorities.');
@@ -69,7 +174,9 @@ it.each([
 ])('replaces %s when there is no record', async (_label, name, original) => {
   const file = templateFiles.find((item) => item.name === name);
   if (file === undefined) throw new Error(`No release list for ${name}`);
-  expect((await plan(original, file)).file).toMatchObject({ action: 'replace', original, template: { name, version: 1 } });
+  expect((await plan(original, file)).file).toMatchObject({
+    action: 'replace', original, template: { name, version: 2 },
+  });
 });
 
 it.each([
@@ -91,6 +198,8 @@ it.each([
   const result = await plan(original, second, options);
   if (action === 'replace') {
     expect(result.file).toMatchObject({ action, original, text: latest, template: { version: 2 } });
+  } else if (action === 'current') {
+    expect(result.file).toEqual({ action, template: second, currentText: original });
   } else {
     expect(result.file).toEqual({ action, template: second, ...(line === undefined ? {} : {
       line: { level: line.level, text: expect.stringMatching(line.text), ...(action === 'keep' ? { fullWidth: true } : {}) },
@@ -247,23 +356,36 @@ const diff = `Review the staged edit with "${git} diff --cached -- decision-prof
 const again = ' Then run "factory upgrade" again.';
 
 it.each([
-  [' M decision-profile/README-format.md\0', `${add}.${again}`],
-  [' D decision-profile/README-format.md\0', `${commit}.${again}`],
-  ['MM decision-profile/README-format.md\0', `${diff}${again}`],
-  [' M decision-profile/README-format.md\0 D roadmaps/README.md\0', `${add}. Run "${git} commit -m 'Keep my edit' -- roadmaps/README.md".${again}`],
-  ['M  decision-profile/README-format.md\0', `${add}.${again}`],
-  ['MM decision-profile/README-format.md\0M  unrelated\0', null],
-  ['D  decision-profile/README-format.md\0', null],
-  ['R  decision-profile/README-format.md\0board.md\0', null],
-  [' M decision-profile/README-format.md\0', `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\uFE0F/.factory'],
-] as const)('uses the ready hint for status %j', async (status, hint, stateDir: string = repo) => {
-  const fixture = gitHandler({ status: { [stateDir]: status } });
+  ['an edit', 'edit\n', null, `${add}.${again}`],
+  ['a removed file', null, null, `${commit}.${again}`],
+  ['an edit with another staged edit', 'edit\n', 'staged\n', `${diff}${again}`],
+  ['a staged edit', 'edit\n', 'edit\n', `${add}.${again}`],
+  ['an edit in a folder with a hidden character', 'edit\n', null,
+    `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\uFE0F/.factory'],
+] as const)('names the step that keeps %s', async (_name, disk, staged, hint, stateDir: string = repo) => {
+  const saved = 'committed\n';
+  const fixture = gitHandler({ saves: { [stateDir]: { files: { [profile.path]: saved } } } });
   const deps = createFakeDeps({ cwd: dirname(stateDir), run: fixture.handler });
   deps.seedDir(join(stateDir, '.git'));
-  expect(await requireStateRepoCommit(deps, stateDir, [profile.path, 'roadmaps/README.md'], 'the upgrade', commands.upgrade, {
-    dirtyHint: templateFileReadyHint(stateDir, templateFiles, []),
-  })).toMatchObject({ ok: false, error: { hint: hint ??
-    'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.' } });
+  const layout = layoutOf(dirname(stateDir));
+  const check = async (original: string | null) => {
+    if (original === null) deps.files.delete(join(stateDir, profile.path));
+    else deps.seed(join(stateDir, profile.path), original);
+    const ready = await requireStateRepoCommit(deps, stateDir, [profile.path], commands.upgrade);
+    if (!ready.ok) throw new Error(ready.error.message);
+    const notices: string[] = [];
+    const result = await checkTemplateFileBytes(deps, layout, [{ action: 'replace', template: second, original, text: second.text }],
+      ready.value, [], (notice) => { notices.push(notice); });
+    return { result, notices };
+  };
+  expect(await check(saved)).toEqual({ result: { ok: true, value: undefined }, notices: [] });
+  if (staged !== null) {
+    const id = await stateBlobId(deps, stateDir, staged, true);
+    if (!id.ok) throw new Error(id.error.message);
+    expect(await changeStateIndex(deps, stateDir, new Map([[profile.path, { mode: '100644', id: id.value }]]), null)).toMatchObject({ ok: true });
+  }
+  const message = '.factory/decision-profile/README-format.md has uncommitted changes';
+  expect(await check(disk)).toEqual({ result: { ok: false, error: { kind: 'failure', message, hint } }, notices: [`${message}. ${hint}`] });
 });
 
 it('does not show owner text when the edit limit prevents a merge', async () => {

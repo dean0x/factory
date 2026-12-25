@@ -4,12 +4,10 @@ import { chmod, mkdir, readdir, readFile, realpath, rm, stat, symlink, unlink, w
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
-import { runInTerminal, scriptGate } from './fake-terminal.js';
-import { parseBlocks, renderBlock, replaceBlock, verifyBlock } from '../../src/blocks/managed.js';
+import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
-import { expectShortOutput } from '../helpers/short-output.js';
 import { loadNote, scaled } from './load.js';
 
 const tmuxVersion = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).stdout ?? '';
@@ -144,10 +142,9 @@ const ownGroup = (event: string): Record<string, unknown> => ({
 });
 
 /** The settings of Claude Code that the program writes into the coordinator folder. The command texts are the contract. */
-const ownSettings = async (): Promise<Record<string, unknown>> => ({
+const ownSettings = (): Record<string, unknown> => ({
   hooks: Object.fromEntries(hookNames.events.map((event) => [event, [ownGroup(event)]])),
   statusLine: { type: 'command', command: 'factory hook statusline' },
-  permissions: { deny: await ownDenyRules(box, join(box.node, 'coordinator')) },
   idleCompaction: false,
 });
 
@@ -162,7 +159,7 @@ const STATUS_PAYLOAD = (
 
 /**
  * Make the node with the clones of two work trees. The result is the folders of the clones in the root. `init --yes`
- * writes the settings of Claude Code with the own entries into the coordinator folder, so that `start` asks nothing. With
+ * writes the settings of Claude Code with the own entries into the coordinator folder, so that `start` changes nothing there. With
  * `hookSettings: false` the test removes that settings folder again.
  */
 const initNode = async ({ hookSettings = true }: { hookSettings?: boolean } = {}): Promise<string[]> => {
@@ -259,20 +256,20 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(await box.read(join(state, 'merge', 'bases', role.sha))).toBe(role.body);
   });
 
-  it.each(['node', 'coordinator', 'web'] as const)('refuses an uncommitted ignore file change from the %s folder', async (origin) => {
-    const { ignore, oldIgnore, roleFile, oldText, git, head } = await oldNode();
+  it.each(['node', 'coordinator', 'web'] as const)('adds the ignore line to an ignore file with an edit, from the %s folder', async (origin) => {
+    const { ignore, oldIgnore, roleFile, current, git, head } = await oldNode();
     await writeFile(ignore, `${oldIgnore}# owner text\n`);
     const cwd = origin === 'node' ? box.node : join(box.node, origin);
-    const refused = await box.run(['start', '--yes'], { cwd, env: tmuxEnv });
-    expect(refused.code, refused.stderr).toBe(1);
-    expect(refused.stderr.trim().split('\n').slice(-2)).toEqual([
-      'error: .factory/.gitignore has uncommitted changes',
-      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory start" again.',
-    ]);
-    expect(await box.read(ignore)).toBe(`${oldIgnore}# owner text\n`);
-    expect(await box.read(roleFile)).toBe(oldText);
-    expect(await git('rev-parse', 'HEAD')).toBe(head);
-    expect(await git('diff', '--cached', '--name-only')).toBe('');
+    const started = await box.run(['start', '--yes'], { cwd, env: tmuxEnv });
+    expect(started.code, started.stderr).toBe(0);
+    expect(started.stderr).toContain(ignoreNotice);
+    const text = await box.read(ignore);
+    expect(text).toContain('# owner text\n');
+    expect(text.split('\n')).toContain('merge/');
+    expect(await git('show', 'HEAD:.gitignore')).toBe(text);
+    expect(await box.read(roleFile)).toBe(current);
+    expect(await git('log', '--format=%H', `${head.trim()}..HEAD`, '--', '.gitignore')).toMatch(/^[0-9a-f]+\n$/);
+    expect(await git('status', '--porcelain')).toBe('');
   });
 
   it('starts with an uncommitted ignore edit when merge/ is present, and keeps the edit', async () => {
@@ -291,23 +288,19 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(await git('status', '--porcelain')).toBe(' M .gitignore\n');
   });
 
-  it('leaves unrelated staged work in the index and stops', async () => {
-    const { state, ignore, oldIgnore, roleFile, oldText, git, head } = await oldNode();
+  it('adds the ignore line while another file is staged, and leaves the staged entry as it is', async () => {
+    const { state, ignore, roleFile, current, git, head } = await oldNode();
     await writeFile(join(state, 'mine'), 'staged by the owner\n');
     await git('add', '--', 'mine');
-    const index = await git('ls-files', '--stage');
-    const refused = await startFactory('--yes');
-    expect(refused.code, refused.stderr).toBe(1);
-    expect(refused.stderr.trim().split('\n').slice(-2)).toEqual([
-      'error: .factory has 1 other staged change: mine',
-      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory start" again.',
-    ]);
-    expect(await git('ls-files', '--stage')).toBe(index);
-    expect(await git('rev-parse', 'HEAD')).toBe(head);
-    expect(await box.read(ignore)).toBe(oldIgnore);
-    expect(await box.read(roleFile)).toBe(oldText);
-    await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'owner commit');
-    expect((await startFactory('--yes')).code).toBe(0);
+    const entry = await git('ls-files', '--stage', '--', 'mine');
+    const started = await startFactory('--yes');
+    expect(started.code, started.stderr).toBe(0);
+    expect(await box.read(ignore)).toBe(STATE_GITIGNORE);
+    expect(await box.read(roleFile)).toBe(current);
+    expect(await git('show', 'HEAD:.gitignore')).toBe(STATE_GITIGNORE);
+    expect(await git('log', '--format=', '--name-only', `${head.trim()}..HEAD`, '--', 'mine')).toBe('');
+    expect(await git('ls-files', '--stage', '--', 'mine')).toBe(entry);
+    expect(await git('status', '--porcelain')).toBe('A  mine\n');
   });
 
   it('restores the ignore file, index entry and HEAD after a failed commit', async () => {
@@ -328,40 +321,45 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     await unlink(lock);
     expect((await startFactory('--yes')).code).toBe(0);
   });
-  it.skipIf(scriptGate() !== 'run')('first start replaces intact init blocks with the off text and prints one notice', async () => {
-    const argv = ['--home', box.node];
-    const init = await runInTerminal(box, [process.execPath, DIST, 'init', '--yes', ...argv,
-      '--name', 'demo', '--owner-name', 'Test Owner', '--owner-github', 'test-owner']);
-    expect(init.code, init.screen).toBe(0);
-    const role = join(box.node, 'coordinator', 'CLAUDE.md');
-    const worker = join(box.node, '.factory', 'roles', 'worker.md');
-    const readBlocks = async () => {
-      const parsed = parseBlocks(`${await box.read(role)}\n${await box.read(worker)}`);
-      if (!parsed.ok) throw new Error(parsed.error.message);
-      expect(parsed.value.every((block) => verifyBlock(block) === 'intact')).toBe(true);
-      return parsed.value;
-    };
-    const before = await readBlocks();
-    expect(await box.read(role)).toContain('Never let two workers share a work copy.');
-    const started = await startFactory();
-    expect(started.code, started.stderr).toBe(0);
-    const after = await readBlocks();
-    expect(after.map(({ name, version }) => [name, version])).toEqual(before.map(({ name, version }) => [name, version]));
-    expect(await box.read(role)).not.toContain('Never let two workers share a work copy.');
-    expect(await box.read(role)).toContain('names a trust question');
-    expect(started.stderr.trim()).toBe('warning: Rendered the role blocks again after a guard change or a package change: 30 guards off.');
-    expect(started.stdout.match(/Guards: 30 off; \d+ with H/g)).toHaveLength(1);
-    expectShortOutput(`${started.stderr}${started.stdout}`);
-  }, scaled(60_000));
 
-  it('prints the warning about an instruction file above the root on stderr, and still exits 0', async () => {
+  it('repairs the root .gitignore, keeps the lines of the person, and git ignores the private files again', async () => {
     await initNode();
-    const above = join(box.root, 'GEMINI.md');
-    await writeFile(above, 'x\n');
-    const result = await startFactory('--dry-run');
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('warning: Agent instruction files are in the factory folder or above it: ');
-    expect(result.stderr).toContain(above);
+    const file = join(box.node, '.gitignore');
+    await writeFile(file, '# mine\n!/notes.md\n');
+    const dry = await startFactory('--dry-run');
+    expect(dry.code).toBe(0);
+    expect(dry.stderr).toContain('A real run adds these lines to .gitignore:');
+    expect(await box.read(file)).toBe('# mine\n!/notes.md\n');
+    const result = await startFactory();
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('Added these lines to .gitignore:');
+    expect(result.stderr).not.toContain('git does not ignore');
+    expect((await box.read(file)).endsWith('\n# mine\n!/notes.md\n')).toBe(true);
+    expect((await box.git(box.node, ['check-ignore', 'factory.local.yaml', '.factory/node.json'])).code).toBe(0);
+  });
+
+  it('removes both setup blocks when their setup files have no text, and commits the state files', async () => {
+    await initNode();
+    const [claude, worker, node] = [['coordinator', 'CLAUDE.md'], ['.factory', 'roles', 'worker.md'], ['.factory', 'node.json']]
+      .map((parts) => join(box.node, ...parts)) as [string, string, string];
+    await writeFile(claude, `Mine above.\n\n${await box.read(claude)}\nMine below.\n`);
+    await writeFile(join(box.node, 'setup', 'coordinator.md'), '');
+    await rm(join(box.node, 'setup', 'roles', 'worker.md'));
+    const result = await startFactory();
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('Removed the block setup from coordinator/CLAUDE.md, because setup/coordinator.md has no text.');
+    expect(result.stderr).toContain('Removed the block setup-worker from .factory/roles/worker.md, because setup/roles/worker.md has no text.');
+    const text = await box.read(claude);
+    expect(text).not.toContain('factory:begin setup');
+    expect(text.startsWith('Mine above.\n\n<!-- factory:begin ')).toBe(true);
+    expect(text.endsWith('\nMine below.\n')).toBe(true);
+    expect(await box.read(worker)).not.toContain('factory:begin setup-worker');
+    expect(await box.read(node)).not.toContain('"setup');
+    const state = join(box.node, '.factory');
+    expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
+    const head = (await box.git(state, ['rev-parse', 'HEAD'])).stdout;
+    expect((await startFactory()).stderr).not.toContain('block setup');
+    expect((await box.git(state, ['rev-parse', 'HEAD'])).stdout).toBe(head);
   });
 
   it('starts the session with the view and workers windows and one launch of claude in auto mode', async () => {
@@ -429,56 +427,36 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(paths.stdout.trim().split('\n')).toEqual([folder, folder, folder]);
   });
 
-  it('exits 4 and starts no session when the coordinator folder is missing, because the safety block is missing', async () => {
+  it('exits 4 and starts no session when the coordinator folder is missing', async () => {
     await initNode();
     await rm(join(box.node, 'coordinator'), { recursive: true });
     const result = await startFactory();
     expect(result.code).toBe(4);
-    expect(result.stderr).toContain('the block safety is missing in coordinator/CLAUDE.md');
-    expect(result.stderr).toContain('factory upgrade --overwrite safety');
-    expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
-    expect(existsSync(socket)).toBe(false);
-  });
-
-  it('exits 4 for an edited safety block, and goes on after upgrade --overwrite safety kept the old text in a backup file', async () => {
-    await initNode();
-    const path = join(box.node, 'coordinator', 'CLAUDE.md');
-    const text = await readFile(path, 'utf8');
-    const at = text.indexOf('<!-- factory:begin safety');
-    expect(at).toBeGreaterThan(-1);
-    const edited = `${text.slice(0, at)}${text.slice(at).replace('Never skip permissions', 'Skip permissions')}`;
-    expect(edited).not.toBe(text);
-    await writeFile(path, edited);
-
-    const stopped = await startFactory();
-    expect(stopped.code).toBe(4);
-    expect(stopped.stderr).toContain('factory upgrade --overwrite safety');
+    expect(result.stderr).toContain('the folder coordinator is missing');
+    expect(result.stderr).toContain('factory upgrade --overwrite context');
     expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
     expect(existsSync(socket)).toBe(false);
 
-    const upgraded = await box.run(['upgrade', '--home', box.node, '--overwrite', 'safety']);
-    expect(upgraded.code).toBe(0);
-    expect(await readFile(path, 'utf8')).toBe(text);
-    const saved = (await readdir(join(box.node, '.factory', 'backups'))).filter((name) => name.endsWith('-block-safety.md'));
-    expect(saved).toHaveLength(1);
-    expect(upgraded.stdout).toContain(`Kept the old text of block safety in .factory/backups/${saved[0]}.`);
-    expect(await readFile(join(box.node, '.factory', 'backups', saved[0] ?? '?'), 'utf8')).toContain('Skip permissions');
-
-    const started = await startFactory();
-    expect(started.code).toBe(0);
+    expect((await box.run(['upgrade', '--home', box.node, '--overwrite', 'context'])).code).toBe(0);
+    expect((await startFactory('--yes')).code).toBe(0);
     expect(await waitForLaunch()).toEqual(['launched']);
   });
 
-  it('renders an intact safety block again with a notice on stderr when the prefix changed, and goes on', async () => {
+  it('renders an intact block again with a notice on stderr when its text is out of date, and goes on', async () => {
     await initNode();
-    const local = join(box.node, 'factory.local.yaml');
-    const before = await readFile(local, 'utf8');
-    expect(before).toContain('typed by');
-    await writeFile(local, before.replace('typed by', 'sent by'));
+    const path = join(box.node, 'coordinator', 'CLAUDE.md');
+    const text = await readFile(path, 'utf8');
+    const parsed = parseBlocks(text);
+    const block = parsed.ok ? parsed.value.find(({ name }) => name === 'context') : undefined;
+    expect(block).toBeDefined();
+    if (block === undefined) return;
+    const older = renderBlock({ name: 'context', version: block.version, body: 'Older text of the package.' });
+    if (!older.ok) throw new Error(older.error.message);
+    await writeFile(path, replaceBlock(text, block, older.value));
     const result = await startFactory();
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('Rendered the block safety in coordinator/CLAUDE.md again');
-    expect(await readFile(join(box.node, 'coordinator', 'CLAUDE.md'), 'utf8')).toContain('sent by');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('The managed block context was rendered again');
+    expect(await readFile(path, 'utf8')).toBe(text);
     expect(await waitForLaunch()).toEqual(['launched']);
   });
 
@@ -684,7 +662,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     await symlink(real, linked);
     const home = join(linked, 'factory');
     const init = await box.run(['init', '--yes', '--home', home, '--name', 'demo', '--owner-name', 'Test Owner'], { env: tmuxEnv });
-    expect({ code: init.code, stderr: withoutHookNotice(init.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(home) + PREFIX_RECORD_NOTICE });
+    expect({ code: init.code, stderr: withoutHookNotice(init.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(home) });
 
     const byFlag = await box.run(['start', '--dry-run', '--home', home], { env: tmuxEnv });
     expect({ code: byFlag.code, stderr: byFlag.stderr }).toEqual({ code: 0, stderr: '' });
@@ -705,52 +683,26 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
 });
 
 describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (built binary)', () => {
-  const noSession = async (): Promise<void> => {
-    expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
-    expect(existsSync(socket)).toBe(false);
-  };
-
-  it('exits 2 with no terminal and no --yes, names the change and the target, and writes and starts nothing', async () => {
+  it('writes the settings and starts with no terminal and no --yes, and names the change and the target', async () => {
     await initNode({ hookSettings: false });
-    const before = await treeOf(box.node);
     const result = await startFactory();
-    expect(result.code).toBe(2);
+    expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain(settingsFileOf());
     expect(result.stderr).toContain('factory hook Stop');
     expect(result.stderr).toContain('factory hook statusline');
-    expect(result.stderr).toContain('--yes');
-    expect(await treeOf(box.node)).toEqual(before);
-    await noSession();
-  });
-
-  it('starts with no write and one remedy line for only the idle value without a terminal', async () => {
-    await initNode();
-    const settings = await ownSettings();
-    const text = `${JSON.stringify({ hooks: settings['hooks'], statusLine: settings['statusLine'], permissions: settings['permissions'] })}\n`;
-    await writeFile(settingsFileOf(), text, { mode: 0o600 });
-    const before = await stat(settingsFileOf());
-    const result = await startFactory();
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stderr).toContain(homeTrustWarning(box.node));
-    expect(result.stderr.replace(homeTrustWarning(box.node), '').trim().split('\n')).toHaveLength(1);
-    expect(result.stderr).toContain('Run "factory upgrade" in a terminal window, or add --yes.');
-    expect(await readFile(settingsFileOf(), 'utf8')).toBe(text);
-    expect((await stat(settingsFileOf())).mtimeMs).toBe(before.mtimeMs);
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect(await waitForLaunch()).toEqual(['launched']);
   });
 
-  it('refuses the yes flag for only the idle value inside a factory session without a terminal', async () => {
+  it('writes only the idle value without a terminal', async () => {
     await initNode();
-    const settings = await ownSettings();
-    const text = `${JSON.stringify({ hooks: settings['hooks'], statusLine: settings['statusLine'], permissions: settings['permissions'] })}\n`;
-    await writeFile(settingsFileOf(), text, { mode: 0o600 });
-    const before = await treeOf(box.node);
-    const result = await box.run(['start', '--home', box.node, '--yes'], { env: { ...tmuxEnv, FACTORY_SESSION: 'demo' } });
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('--yes gives no consent inside a factory session');
-    expect(await readFile(settingsFileOf(), 'utf8')).toBe(text);
-    expect(await treeOf(box.node)).toEqual(before);
-    await noSession();
+    const { idleCompaction: _idle, ...others } = ownSettings();
+    await writeFile(settingsFileOf(), `${JSON.stringify(others)}\n`, { mode: 0o600 });
+    const result = await startFactory();
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('idleCompaction: set to false');
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
+    expect(await waitForLaunch()).toEqual(['launched']);
   });
 
   it('writes only the settings file of the coordinator with --yes, and leaves the Claude folder of the test home as it was', async () => {
@@ -767,7 +719,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(result.stderr).toContain('factory hook SessionStart');
     expect(await waitForLaunch()).toEqual(['launched']);
 
-    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(await ownSettings());
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect((await stat(settingsFileOf())).mode & 0o777).toBe(0o600);
     const added = (await treeOf(box.node)).filter((path) => !before.includes(path));
     // The start of a new session also writes the machine id and commits the mark of the active machine in the state folder.
@@ -785,7 +737,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     await writeFile(settingsFileOf(), '{"model":"opus"}\n');
     const result = await startFactory('--yes');
     expect(result.code).toBe(0);
-    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual({ model: 'opus', ...await ownSettings() });
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual({ model: 'opus', ...ownSettings() });
     await waitForLaunch();
   });
 
@@ -802,16 +754,6 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(await treeOf(box.node)).toEqual(before);
   });
 
-  it('exits 2 with --yes inside a factory session, and writes and starts nothing', async () => {
-    await initNode({ hookSettings: false });
-    const before = await treeOf(box.node);
-    const result = await box.run(['start', '--home', box.node, '--yes'], { env: { ...tmuxEnv, FACTORY_SESSION: 'demo' } });
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain(settingsFileOf());
-    expect(await treeOf(box.node)).toEqual(before);
-    await noSession();
-  });
-
   it('shows the change with --dry-run, exits 0, and writes and starts nothing', async () => {
     await initNode({ hookSettings: false });
     const before = await treeOf(box.node);
@@ -819,7 +761,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(result.code).toBe(0);
     expect(result.stdout).toContain(settingsFileOf());
     expect(result.stdout).toContain('factory hook Stop');
-    expect(result.stdout).toContain('A real run asks before it writes this change.');
+    expect(result.stdout).toContain('A real run writes this change.');
     expect(await treeOf(box.node)).toEqual(before);
     expect(existsSync(socket)).toBe(false);
   });
@@ -841,7 +783,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(result.code).toBe(0);
     expect(await waitForLaunch()).toEqual(['launched']);
 
-    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(await ownSettings());
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect((await stat(settingsFileOf())).mode & 0o777).toBe(0o600);
     expect(await readFile(join(box.node, 'factory.local.yaml'), 'utf8')).toContain('statusline: "echo owner-line"');
 
@@ -853,21 +795,23 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(printed).toEqual({ code: 0, stdout: 'demo layer 1  owner-line\n', stderr: '' });
   });
 
-  it('stops with exit 4 for a status line that the program did not write, names the key that keeps it, and changes nothing', async () => {
+  it('replaces a status line that the program did not write, keeps the old file with the same bytes, and names the key that keeps the line', async () => {
     await initNode({ hookSettings: false });
     await mkdir(join(box.node, 'coordinator', '.claude'), { recursive: true });
     const foreign = '{"statusLine":{"type":"command","command":"echo kept"}}\n';
     await writeFile(settingsFileOf(), foreign, { mode: 0o600 });
-    const before = await treeOf(box.node);
 
-    const result = await startFactory('--yes');
-    expect(result.code).toBe(4);
+    const result = await startFactory();
+    expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain('session.statusline');
-    expect(result.stderr).toContain('Remove the setting from coordinator/.claude/settings.local.json');
-    expect(await readFile(settingsFileOf(), 'utf8')).toBe(foreign);
+    const backups = join(box.node, '.factory', 'backups');
+    const kept = (await readdir(backups)).filter((name) => name.endsWith('-claude-settings-coordinator.json'));
+    expect(kept).toHaveLength(1);
+    expect(result.stderr).toContain(kept[0]);
+    expect(await readFile(join(backups, kept[0] ?? ''), 'utf8')).toBe(foreign);
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect((await stat(settingsFileOf())).mode & 0o777).toBe(0o600);
-    expect(await treeOf(box.node)).toEqual(before);
-    await noSession();
+    expect(await waitForLaunch()).toEqual(['launched']);
   });
 });
 
@@ -1098,10 +1042,10 @@ describe.skipIf(!hasTmux)(
       expect((await tmux(['has-session', '-t', '=demo'])).code).toBe(0);
     }, RECOVERY_CASE_MS);
 
-    it('starts no pane for a work copy with a wrong settings file, warns with the file, resumes the other worker and exits 0', async () => {
+    it('starts no pane for a work copy with a settings file that is not JSON, warns with the file, resumes the other worker and exits 0', async () => {
       await killedServer();
       const settings = join(box.node, 'work-copies', 'web', 'beta', '.claude', 'settings.local.json');
-      await writeFile(settings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://other.example' } }));
+      await writeFile(settings, '{ not JSON');
       const again = await startFactory();
       expect(again.code, again.stderr).toBe(0);
       expect(again.stderr).toContain('work-copies/web/beta/.claude/settings.local.json');
@@ -1140,7 +1084,7 @@ describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built 
     expect(JSON.parse(await readFile(markFile, 'utf8'))).toMatchObject({ machine: id });
   }, RECOVERY_CASE_MS);
 
-  it('warns once when the mark names another machine, resumes the workers, exits 0 and marks this machine', async () => {
+  it('takes the mark of another machine with no warning, resumes the workers and exits 0', async () => {
     await killedServer();
     await writeFile(join(stateOf(), 'active-machine.json'), markText(OTHER_MACHINE));
     expect((await box.git(stateOf(), ['add', 'active-machine.json'])).code).toBe(0);
@@ -1148,7 +1092,7 @@ describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built 
 
     const again = await startFactory();
     expect(again.code, again.stderr).toBe(0);
-    expect(again.stderr.split('\n').filter((line) => line.includes(OTHER_MACHINE))).toHaveLength(1);
+    expect(again.stderr).not.toContain(OTHER_MACHINE);
     expect(again.stdout).toContain('Resumed the workers: alpha, beta.');
     const id = (await readFile(join(stateOf(), 'state', 'machine-id'), 'utf8')).trim();
     const mark = JSON.parse(await readFile(join(stateOf(), 'active-machine.json'), 'utf8')) as Record<string, unknown>;
@@ -1169,7 +1113,7 @@ describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built 
 
     const again = await startFactory();
     expect(again.code, again.stderr).toBe(0);
-    expect(again.stderr.split('\n').filter((line) => line.includes(OTHER_MACHINE))).toHaveLength(1);
+    expect(again.stderr).not.toContain(OTHER_MACHINE);
     expect(again.stderr).toContain('"factory worker resume alpha"');
     expect(again.stderr).not.toContain('factory worker resume beta');
     expect(await hasWorkerPane('alpha')).toBe(false);

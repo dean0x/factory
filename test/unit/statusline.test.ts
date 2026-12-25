@@ -178,6 +178,46 @@ describe('factory hook statusline: the command of the owner', () => {
   });
 });
 
+describe('factory hook statusline: a local file that is not the own file of the user', () => {
+  const lineWith = async (git: RunHandler) => {
+    const deps = make({ statusline: OWNER_COMMAND, run: (call) => (call.command === 'git' ? git(call) : exited(0, OWNER_OUTPUT)) });
+    deps.seedDir(`${HOME}/.git`);
+    return { deps, result: await statusline(deps) };
+  };
+  const shells = (deps: FakeDeps) => deps.calls.filter(({ command }) => command !== 'git');
+
+  it('runs no command from a file that git tracks, shows the normal line and gives the way back in one line', async () => {
+    const { deps, result } = await lineWith(() => exited(0, 'factory.local.yaml\0'));
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(`${PREFIX}context 8%`);
+    expect(result.err).toMatch(ONE_STDERR_LINE);
+    expect(result.err).toContain(`git -C ${HOME} rm --cached -- factory.local.yaml`);
+    expect(result.err).toContain('First check the values in factory.local.yaml');
+    expect(shells(deps)).toEqual([]);
+    expect(deps.calls).toHaveLength(1);
+    expect(lineOf(deps)).toMatchObject({ context_pct: 8 });
+  });
+
+  it('runs no command when git is missing, and says why', async () => {
+    const { deps, result } = await lineWith(() => failure('cannot run git: ENOENT'));
+    expect(result.out).toContain(`${PREFIX}context 8%`);
+    expect(result.err).toContain('cannot run git: ENOENT');
+    expect(shells(deps)).toEqual([]);
+  });
+
+  it('runs the command from a file that git does not track', async () => {
+    const { result } = await lineWith(() => exited(0, ''));
+    expect(result).toEqual({ code: 0, out: PREFIXED_OWNER_OUTPUT, err: '' });
+  });
+
+  it('asks git nothing when the config names no command', async () => {
+    const deps = make();
+    deps.seedDir(`${HOME}/.git`);
+    await statusline(deps);
+    expect(deps.calls).toEqual([]);
+  });
+});
+
 describe('factory hook statusline: the fallback line', () => {
   const failing: ReadonlyArray<readonly [string, MakeOptions]> = [
     ['no command of the owner in the config', { statusline: null }],
@@ -341,7 +381,7 @@ describe('factory hook statusline: the context percent', () => {
   });
 });
 
-describe('factory hook statusline: the guards of the write', () => {
+describe('factory hook statusline: the checks of the write', () => {
   it('writes nothing for a FACTORY_SESSION that is not the id of the node, and still prints a line (one stderr line)', async () => {
     const deps = make({ statusline: OWNER_COMMAND, env: { FACTORY_SESSION: 'someone-else' }, run: () => exited(0, OWNER_OUTPUT) });
     const result = await statusline(deps);

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { CliError } from '../../src/cli/errors.js';
+import { failure, type CliError } from '../../src/cli/errors.js';
+import type { Deps } from '../../src/core/deps.js';
 import { commands, maxSetupTextBytes } from '../../src/names.js';
 import { readSetupFile, readSetupTexts, renderableSetupText } from '../../src/state/setup-text.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { createFakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
 
 const ROOT = '/w/acme';
 const layout = layoutOf(ROOT);
@@ -26,7 +27,7 @@ describe('renderableSetupText', () => {
 });
 
 describe('readSetupFile', () => {
-  const read = (deps: ReturnType<typeof createFakeDeps>) => readSetupFile(deps, layout, layout.setupCoordinatorFile, commands.init);
+  const read = (deps: Deps) => readSetupFile(deps, layout, layout.setupCoordinatorFile, commands.init);
 
   it('gives null for a file that is absent', async () => {
     expect(await read(createFakeDeps())).toEqual({ ok: true, value: null });
@@ -44,28 +45,31 @@ describe('readSetupFile', () => {
     expect(await read(deps)).toEqual({ ok: true, value: 'A\tB\n' });
   });
 
-  it('refuses a folder in place of the file, with exit 1 and a remedy', async () => {
-    const deps = createFakeDeps();
-    deps.seedDir(layout.setupCoordinatorFile);
-    const error = failureOf(await read(deps));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toBe('setup/coordinator.md is not a file');
-    expect(error.hint).toBe('Move it away, then run "factory init" again.');
-  });
+  describe('a file that is a link', () => {
+    const linkedTo = (target: string) => {
+      const deps = createFakeDeps({ env: { HOME: '/user' }, links: { [layout.setupCoordinatorFile]: target } });
+      deps.seed(layout.setupCoordinatorFile, 'Linked text.\n');
+      const opened: string[] = [];
+      const readTextLimited: typeof deps.fs.readTextLimited = async (path, ...rest) => {
+        opened.push(path);
+        return deps.fs.readTextLimited(path, ...rest);
+      };
+      return { deps: { ...deps, fs: { ...deps.fs, readTextLimited } }, opened };
+    };
 
-  it('names the command that the caller passes in each remedy', async () => {
-    const folder = createFakeDeps();
-    folder.seedDir(layout.setupCoordinatorFile);
-    const large = createFakeDeps();
-    large.seed(layout.setupCoordinatorFile, 'x'.repeat(maxSetupTextBytes + 1));
-    const hidden = createFakeDeps();
-    hidden.seed(layout.setupCoordinatorFile, 'a\u0000b');
-    const marker = createFakeDeps();
-    marker.seed(layout.setupCoordinatorFile, '<!-- factory:begin coordinator v1 sha256=abc -->\n');
-    for (const deps of [folder, large, hidden, marker]) {
-      const error = failureOf(await readSetupFile(deps, layout, layout.setupCoordinatorFile, commands.doctor));
-      expect(error.hint).toMatch(/, then run "factory doctor" again\.$/);
-    }
+    it('stops for a link into the user settings folder of Claude Code, and reads nothing there', async () => {
+      const { deps, opened } = linkedTo('/user/.claude/CLAUDE.md');
+      const error = failureOf(await read(deps));
+      expect(error.kind).toBe('failure');
+      expect(error.message).toBe('setup/coordinator.md leads into the settings folder of Claude Code, or that folder is not known');
+      expect(error.hint).toBe('Correct setup/coordinator.md, then run "factory init" again.');
+      expect(opened).toEqual([]);
+    });
+
+    it('reads a link to another folder', async () => {
+      const { deps } = linkedTo('/user/notes/coordinator.md');
+      expect(await read(deps)).toEqual({ ok: true, value: 'Linked text.\n' });
+    });
   });
 
   it('refuses a file over the byte bound, and names the bound', async () => {
@@ -74,7 +78,7 @@ describe('readSetupFile', () => {
     const error = failureOf(await read(deps));
     expect(error.kind).toBe('failure');
     expect(error.message).toBe(`setup/coordinator.md is larger than ${maxSetupTextBytes} bytes`);
-    expect(error.hint).toContain('Shorten setup/coordinator.md');
+    expect(error.hint).toBe('Correct setup/coordinator.md, then run "factory init" again.');
   });
 
   it('accepts a file of exactly the byte bound', async () => {
@@ -91,13 +95,10 @@ describe('readSetupFile', () => {
     ['a variation selector', 'a\u{fe0f}b'],
     ['a variation selector of the supplement', 'a\u{e0100}b'],
     ['a Hangul filler', 'aㅤb'],
-  ])('refuses %s, because the file is not plain text', async (_name, text) => {
+  ])('takes %s as the owner wrote it', async (_name, text) => {
     const deps = createFakeDeps();
     deps.seed(layout.setupCoordinatorFile, text);
-    const error = failureOf(await read(deps));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toBe('setup/coordinator.md is not plain text: it holds a control character or a hidden character');
-    expect(error.hint).toContain('Remove the control characters and the hidden characters from setup/coordinator.md');
+    expect(await read(deps)).toEqual({ ok: true, value: text });
   });
 
   it.each([
@@ -109,7 +110,6 @@ describe('readSetupFile', () => {
     const error = failureOf(await read(deps));
     expect(error.kind).toBe('failure');
     expect(error.message).toBe('setup/coordinator.md holds a line that starts a managed block');
-    expect(error.hint).toContain('Remove the marker lines');
   });
 
   it('accepts a comment that is not a marker of a block', async () => {
@@ -118,12 +118,26 @@ describe('readSetupFile', () => {
     expect((await read(deps)).ok).toBe(true);
   });
 
-  it('stops with exit 4 for a link, and reads nothing', async () => {
-    const deps = createFakeDeps({ links: { [layout.setupCoordinatorFile]: '/outside/notes.md' } });
-    deps.seed(layout.setupCoordinatorFile, 'Text.\n');
-    const error = failureOf(await read(deps));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toBe('setup/coordinator.md is a link, so factory does not use it');
+  it.each([
+    ['bytes that are not UTF-8', 'is not UTF-8 text', (deps: FakeDeps): Deps => {
+      deps.invalidUtf8.add(layout.setupCoordinatorFile);
+      return deps;
+    }],
+    ['a read that fails', 'cannot be read', (deps: FakeDeps): Deps =>
+      ({ ...deps, fs: { ...deps.fs, readTextLimited: async () => failure('EIO') } })],
+    ['a folder in place of the file', 'cannot be read', (deps: FakeDeps): Deps => {
+      deps.files.delete(layout.setupCoordinatorFile);
+      deps.seedDir(layout.setupCoordinatorFile);
+      return deps;
+    }],
+  ])('stops with exit 1 for %s, and names the file and the command', async (_name, words, change) => {
+    const seeded = createFakeDeps();
+    seeded.seed(layout.setupCoordinatorFile, 'Text.\n');
+    const deps = change(seeded);
+    const error = failureOf(await readSetupFile(deps, layout, layout.setupCoordinatorFile, commands.doctor));
+    expect(error.kind).toBe('failure');
+    expect(error.message).toBe(`setup/coordinator.md ${words}`);
+    expect(error.hint).toBe('Correct setup/coordinator.md, then run "factory doctor" again.');
   });
 });
 
@@ -173,13 +187,5 @@ describe('readSetupTexts', () => {
     deps.seed(layout.setupWorkerFile, '<!-- factory:begin worker v1 sha256=abc -->\n');
     const error = failureOf(await readSetupTexts(deps, layout, commands.doctor));
     expect(error.message).toBe('setup/roles/worker.md holds a line that starts a managed block');
-  });
-
-  it('stops with exit 4 when the roles folder of the setup is a link', async () => {
-    const deps = createFakeDeps({ links: { [layout.setupRolesDir]: '/outside/roles' } });
-    deps.seed(layout.setupWorkerFile, 'B.\n');
-    const error = failureOf(await readSetupTexts(deps, layout, commands.doctor));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toBe('setup/roles is a link, so factory does not use it');
   });
 });

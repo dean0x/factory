@@ -3,13 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { failure } from '../../src/cli/errors.js';
 import { ok } from '../../src/core/result.js';
-import { files, guardIds, privateFile, stateLock } from '../../src/names.js';
+import { files, privateFile, stateLock } from '../../src/names.js';
 import { LAYOUT } from '../helpers/board-repo.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
 import { exited, type FakeDeps } from '../helpers/fake-deps.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
-import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tokenmeterRun, tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
 import { meterTag, withUsageMeter } from '../helpers/usage-meter.js';
@@ -36,10 +34,7 @@ describe('usage sync after board edits', () => {
     { action: 'close', args: ['item', 'close', 'B-1'], fields: {}, open: [] },
     { action: 'record', args: ['item', 'record', 'B-1', '--ref', '12', '--project', 'web'], fields: {}, open: [] },
   ])('sends the committed source once after $action, outside the state lock', async ({ args, fields, open, action }) => {
-    const off = [guardIds.ownerGo];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
-    const repo = await boardNode({ board: boardText([itemRecord('B-1', fields)]), config });
-    repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, home, off, repo.deps.now()));
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', fields)]) });
     const atSync: { readonly commits: number; readonly locked: boolean }[] = [];
     const meter = withUsageMeter(inPane(repo.deps, '%0'), home, () => {
       atSync.push({ commits: repo.commits.length, locked: repo.deps.files.has(lockPath) });
@@ -47,9 +42,7 @@ describe('usage sync after board edits', () => {
     });
     const deps = { ...meter.runtime, run: (command: string, argv: readonly string[], options?: Parameters<FakeDeps['run']>[2]) => {
       if (action === 'record' && command === 'gh') return Promise.resolve(exited(0, JSON.stringify({
-        number: 12, state: 'MERGED', baseRefName: 'main', headRefName: 'worker/alpha',
-        mergeCommit: { oid: 'a'.repeat(40) }, headRefOid: 'b'.repeat(40), mergedAt: '2030-01-01T12:00:00Z',
-        isCrossRepository: false, url: 'https://github.com/acme/web/pull/12',
+        state: 'MERGED', mergeCommit: { oid: 'a'.repeat(40) }, headRefOid: 'b'.repeat(40), mergedAt: '2030-01-01T12:00:00Z',
       })));
       return meter.runtime.run(command, argv, options);
     } };

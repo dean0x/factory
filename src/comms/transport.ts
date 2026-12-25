@@ -1,11 +1,11 @@
-import { inspectSharedConfig } from '../config/load.js';
+import { readSharedConfig } from '../config/load.js';
 import { CONFIG_SCHEMA_VERSION } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { childReasons, commands, commandText, files, keys, places, program } from '../names.js';
+import { leadsToUserClaudeFolder } from '../core/paths.js';
+import { childReasons, commands, commandText, files, keys, maxFileBytes, places, program } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf } from '../state/layout.js';
 import { checkFileAddress } from './address.js';
-import { configAccessOf } from './config-access.js';
 import { deliverToHome, type DeliverInput, type DeliverResult } from './deliver.js';
 import { readChildReport, type ChildReportRead } from './report-read.js';
 
@@ -35,44 +35,26 @@ const unknown = (reason: string, schema?: number): PingResult =>
 
 const NO_CONFIG = `no ${files.config} found there`;
 const CONFIG_UNREADABLE = `${files.config} could not be read`;
+const CONFIG_TOO_LARGE = `${files.config} is larger than ${maxFileBytes} bytes`;
 
 /**
- * Look at the shared config of the child before any read of its text (`configAccessOf`). The value is the answer that stops the
- * ping, or null when the config may be read. No entry, or an entry that is not a file, gives the answer of a missing config. A link,
- * another owner, and a write bit of a group or of others give the fixed reason of an unsafe config. A fault of the file system gives
- * a fixed reason too. No answer holds the text of the fault.
+ * Read the identity of a node from its shared file. The local file is not read, and no file in the user settings folder of Claude
+ * Code. No answer holds a value of the file or the text of a fault of the file system.
  */
-const configFault = async (deps: Deps, path: string): Promise<PingResult | null> => {
-  const access = await configAccessOf(deps, path);
-  switch (access) {
-    case 'safe':
-      return null;
-    case 'unsafe':
-      return unknown(childReasons.configUnsafe);
-    case 'missing':
-      return unknown(NO_CONFIG);
-    case 'unreadable':
-      return unknown(CONFIG_UNREADABLE);
-    default: {
-      const unreachable: never = access;
-      return unreachable;
-    }
-  }
-};
-
-/** Read the identity of a node at a checked path. Check its shared file before the read. Do not read its local file. */
 export const pingFileHome = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<PingResult> => {
-  const fault = await configFault(deps, layoutOf(home).configFile);
-  if (fault !== null) return fault;
+  const { configFile } = layoutOf(home);
+  if (await leadsToUserClaudeFolder(deps, configFile)) return unknown(CONFIG_UNREADABLE);
+  const info = await deps.fs.statInfo(configFile);
+  if (info.ok && info.value?.kind === 'file' && info.value.size > maxFileBytes) return unknown(CONFIG_TOO_LARGE);
 
-  const state = await inspectSharedConfig(deps, home, registry);
+  const { state, text } = await readSharedConfig(deps, home, registry);
   switch (state.kind) {
     case 'valid':
       return { kind: 'known', id: state.value.core.node.id, layer: state.value.core.node.layer, schema: state.version };
     case 'missing':
       return unknown(NO_CONFIG);
     case 'unparsable':
-      return unknown(`${files.config} does not parse: ${state.message}`);
+      return unknown(text === null ? CONFIG_UNREADABLE : `${files.config} does not parse: ${state.message}`);
     case 'invalid':
       return unknown(childReasons.configInvalid);
     case 'unsafe':

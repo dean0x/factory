@@ -1,41 +1,34 @@
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import type { DecisionAskInput, DecisionLogInput } from '../../src/board/contract.js';
-import { parseWaiting } from '../../src/board/files.js';
-import { freeRequestOf } from '../../src/board/free-request.js';
 import { boardWorkItems } from '../../src/board/work-items.js';
 import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
 import { renderJson, type CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
-import type { DecisionLogPort, RequestPort } from '../../src/commands/board-open.js';
 import { runDismiss, type DismissOptions } from '../../src/commands/dismiss.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
-import { boardKeys, boardTextLimits, dismissWords, files, guardIds, hookNames, requestDeciders, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
+import { boardKeys, dismissWords, files, hookNames, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
-import { installGuard } from '../../src/state/guard.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { withStateLock } from '../../src/state/state-lock.js';
-import { fetchClone, freeWorker, inboxFilesIn, planDismiss, unpushedReasons, type DismissPlan, type FreeRequest } from '../../src/workers/dismiss.js';
+import { checkPushed, fetchClone, freeWorker, inboxFilesIn, planDismiss, type DismissPlan, type FreeRequest } from '../../src/workers/dismiss.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { readPanes } from '../../src/workers/panes.js';
 import { readWorkerRecord, writeWorkerRecord } from '../../src/workers/registry.js';
 import type { WorkItem, WorkItemDisplay, WorkItemPort } from '../../src/workers/work-items.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
-import { EMPTY_LOG, EMPTY_WAITING } from '../helpers/board-repo.js';
 import { countReadsOf } from '../helpers/read-count.js';
-import { createFakeDeps, registerRoot, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
-import { FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
-import { COORDINATOR_PANE, HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
+import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
 import { tmuxHandler, type PaneFixture, type PaneView, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { unknownPort } from '../helpers/unknown-port.js';
 import { busyWith, knownItem, NONE } from '../helpers/work-item.js';
-import { coordinatorWordsOf } from '../helpers/worker-launch-words.js';
 
 const HOUR_MS = 3_600_000;
 const HEAD = 'a'.repeat(40);
@@ -60,6 +53,8 @@ interface Seed {
 }
 
 interface Setup {
+  /** The start of the process of each pane. Default: long before every event. Undefined: the process is gone. */
+  readonly startOf?: (pid: number) => number | undefined;
   readonly home?: string;
   readonly workers?: readonly Seed[];
   readonly git?: GitFixture;
@@ -125,6 +120,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   const run: RunHandler = (call) => {
     if (call.command === 'git' && call.args[2] === 'worktree') events.push('worktree-remove');
     if (call.command === 'git' && call.args[2] === 'fetch') setup.atFetch?.(made);
+    if (call.command === 'ps') return psPanes(setup.startOf)(call);
     return call.command === 'git' ? git.handler(call) : tmux.handler(call);
   };
   const answer = setup.terminal?.answer;
@@ -203,23 +199,14 @@ const portOf = (items: Readonly<Record<string, WorkItem>>): WorkItemPort => ({
   itemsOf: async (_deps, _home, ids) => ok(new Map(ids.flatMap((id) => (items[id] === undefined ? [] : [[id, items[id]] as const])))),
 });
 
-const optionsOf = (change: Partial<DismissOptions>): DismissOptions => ({ home: HOME, words: [], idle: false, yes: false, closed: false, askOwner: false, ...change });
-
-/** A decision log that a test that frees nothing in a session passes: a write of a row is a fault. */
-const noLog: DecisionLogPort = { log: async () => failure('the test gives no decision log') };
-const noRequests: RequestPort = {
-  waiting: async () => failure('the test gives no waiting file'),
-  ask: async () => failure('the test gives no request writer'),
-};
+const optionsOf = (change: Partial<DismissOptions>): DismissOptions => ({ home: HOME, words: [], idle: false, yes: false, force: false, json: false, ...change });
 
 const outputOf = async (
   made: Made,
   change: Partial<DismissOptions> = {},
   port: WorkItemPort = unknownPort,
-  decisions: DecisionLogPort = noLog,
-  requests: RequestPort = noRequests,
 ): Promise<CommandOutput> => {
-  const result = await runDismiss(made.deps, optionsOf(change), recipes, decisions, port, requests);
+  const result = await runDismiss(made.deps, optionsOf(change), recipes, port);
   if (!result.ok) throw new Error(`${result.error.message} ${result.error.hint ?? ''}`);
   return result.value;
 };
@@ -228,10 +215,8 @@ const errorOf = async (
   made: Made,
   change: Partial<DismissOptions> = {},
   port: WorkItemPort = unknownPort,
-  decisions: DecisionLogPort = noLog,
-  requests: RequestPort = noRequests,
 ): Promise<CliError> => {
-  const result = await runDismiss(made.deps, optionsOf(change), recipes, decisions, port, requests);
+  const result = await runDismiss(made.deps, optionsOf(change), recipes, port);
   if (result.ok) throw new Error(`the command did not fail: ${JSON.stringify(result.value.lines)}`);
   return result.error;
 };
@@ -267,9 +252,16 @@ const expectNothingChanged = async (made: Made, ids: readonly string[]): Promise
   for (const id of ids) expect(await recordState(made, id)).toBe('valid');
 };
 
+/** The worker alpha is as it was: its pane, its line, its record and its work copy. */
+const expectKept = async (made: Made): Promise<void> => {
+  await expectNothingChanged(made, ['alpha']);
+  expect(hasPane(made, 'alpha')).toBe(true);
+  expect(lineExists(made, 'alpha')).toBe(true);
+};
+
 /** The title line and the first `count` rows of the table, each cut into its cells. A column is cut at two spaces or more. */
-const rowsOf = (output: CommandOutput, count: number): string[][] =>
-  output.lines.slice(0, count + 1).map((line) => line.text.split(/\s{2,}/));
+const rowsOf = (made: Made, count: number): string[][] =>
+  made.deps.written.join('').split('\n').slice(0, count + 1).map((line) => line.split(/\s{2,}/));
 
 describe('dismiss: the words of the command line', () => {
   it.each<[string, Partial<DismissOptions>]>([
@@ -277,6 +269,7 @@ describe('dismiss: the words of the command line', () => {
     ['two words', { words: ['alpha', 'beta'] }],
     ['--idle with a word', { idle: true, words: ['alpha'] }],
     ['--idle with --yes', { idle: true, yes: true }],
+    ['--idle with --force', { idle: true, force: true }],
   ])('refuses %s as a usage error and runs no program', async (_name, change) => {
     const made = await make({ workers: [{ id: 'alpha' }] });
     const error = await errorOf(made, change);
@@ -451,18 +444,13 @@ describe('dismiss ID: the dry run', () => {
       expect(textOf(output)).not.toContain('inbox');
     });
 
-    it('leaves the yes path as it was: it reads no inbox and names none', async () => {
+    it('names the inbox files that a free deleted', async () => {
       const made = await make({ workers: [{ id: 'alpha' }] });
-      made.deps.seed(`${inboxOf('alpha')}/assignment.md`, 'x');
-      const listed: string[] = [];
-      const spy: Made = {
-        ...made,
-        deps: { ...made.deps, fs: { ...made.deps.fs, listLimited: async (path, limit) => (listed.push(path), made.deps.fs.listLimited(path, limit)) } },
-      };
-      const output = await outputOf(spy, { words: ['alpha'], yes: true });
-      expect(output.failed).toBe(false);
-      expect(textOf(output)).not.toContain('inbox');
-      expect(listed).toEqual([]);
+      made.deps.seed(`${inboxOf('alpha')}/review.md`, 'x');
+      const output = await outputOf(made, { words: ['alpha'], yes: true });
+      expect(textOf(output)).toContain('The removal deleted 1 inbox file: review.md.');
+      expect(output.json).toMatchObject({ freed: true, workers: [expect.objectContaining({ inbox: ['review.md'] })] });
+      expect(made.deps.files.has(`${inboxOf('alpha')}/review.md`)).toBe(false);
     });
   });
 });
@@ -493,10 +481,28 @@ describe('dismiss ID: the work must be pushed', () => {
   };
   /** As `onDefault`, but the head of the worker is not below the default branch. */
   const offDefault: GitFixture = { ...onDefault, ancestors: {} };
-  const cases: readonly (readonly [string, GitFixture, string])[] = [
+  type Case = readonly [string, GitFixture, string];
+  const NO_REMOTE: GitFixture = { remotes: { [cloneOf('web')]: { copies: {} } } };
+  /** Work that the removal of the work copy would lose. */
+  const stops: readonly Case[] = [
     ['a worker with no commit of its own has an untracked file', { ...onDefault, status: { [alpha]: '?? notes/new.md\0' } }, 'notes/new.md'],
     ['a worker with no commit of its own has a changed file', { ...onDefault, status: { [alpha]: ' M src/changed.ts\0' } }, 'src/changed.ts'],
-    ['a worker with no commit of its own sees an entry in the stash', { ...onDefault, stashes: { [cloneOf('web')]: 1 } }, 'stash'],
+    ['a tracked file changed', { status: { [alpha]: ' M src/changed.ts\0' } }, '1 file is changed and not saved in Git: src/changed.ts. Commit it, or delete it yourself.'],
+    [
+      'three files changed',
+      { status: { [alpha]: ' M a.ts\0?? b.ts\0?? c.ts\0' } },
+      '3 files are changed and not saved in Git: a.ts, b.ts, c.ts. Commit them, or delete them yourself.',
+    ],
+    ['a file changed and the work is not pushed', { ...NO_REMOTE, status: { [alpha]: ' M src/changed.ts\0' } }, 'src/changed.ts'],
+    ['the work copy has no commit', { heads: {} }, 'the work copy has no commit'],
+    [
+      'the commits are on no branch',
+      { headBranches: { [alpha]: null }, ...NO_REMOTE },
+      `the commit ${HEAD.slice(0, 12)} is on no branch. Put it on a branch with "git -C ${alpha} switch -c NAME".`,
+    ],
+  ];
+  /** Work that stays on its branch in the clone. */
+  const consents: readonly Case[] = [
     ['the head is on no remote branch of the clone', offDefault, 'is not on the remote'],
     [
       'the remote dropped the branch, and the head is not on the default branch',
@@ -508,40 +514,157 @@ describe('dismiss ID: the work must be pushed', () => {
       { ...offDefault, remotes: { [cloneOf('web')]: { copies: { 'worker/alpha': OLDER, main: OLDER } } } },
       'commits that',
     ],
-    ['the branch is not on the remote', { remotes: { [cloneOf('web')]: { copies: {} } } }, 'is not on the remote'],
+    ['the branch is not on the remote', NO_REMOTE, 'is not on the remote'],
     ['the head has commits that the remote branch lacks', { remotes: { [cloneOf('web')]: { copies: { 'worker/alpha': OLDER } } } }, 'commits that'],
-    ['the work copy has no commit', { heads: {} }, 'the work copy has no commit'],
-    ['a tracked file changed', { status: { [alpha]: ' M src/changed.ts\0' } }, 'src/changed.ts'],
-    ['an untracked file exists', { status: { [alpha]: '?? notes/new.md\0' } }, 'notes/new.md'],
-    ['the stash holds an entry', { stashes: { [cloneOf('web')]: 1 } }, 'stash'],
     [
       'the remote ref is stale: the remote dropped the branch, and the fetch prunes the copy',
       { remotes: { [cloneOf('web')]: { copies: { 'worker/alpha': HEAD }, now: {} } } },
       'is not on the remote',
     ],
+    [
+      'the remote cannot be read, and the old copy of the branch holds the head',
+      { remotes: { [cloneOf('web')]: { copies: { 'worker/alpha': HEAD }, fetchExit: 128 } } },
+      'cannot check the remote: cannot fetch origin',
+    ],
   ];
 
-  it.each(cases)('prints a STUCK line and frees nothing when %s', async (_name, git, reason) => {
-    const made = await make({ workers: [{ id: 'alpha' }], git });
-    const dry = await outputOf(made, { words: ['alpha'] });
-    const dryStuck = dry.lines.filter((line) => line.text.startsWith(dismissWords.stuck));
-    expect(dry.failed).toBe(true);
-    expect(dry.exitCode).toBe(1);
-    expect(dryStuck.map((line) => line.text).join('\n')).toContain(reason);
+  const stuckOf = (output: CommandOutput): string =>
+    output.lines.filter((line) => line.text.startsWith('STUCK:')).map((line) => line.text).join('\n');
 
-    const confirmed = await outputOf(made, { words: ['alpha'], yes: true });
-    expect(confirmed.failed).toBe(true);
-    expect(confirmed.exitCode).toBe(1);
-    expect(confirmed.lines.some((line) => line.text.startsWith(dismissWords.stuck))).toBe(true);
-    await expectNothingChanged(made, ['alpha']);
-    expect(hasPane(made, 'alpha')).toBe(true);
-    expect(lineExists(made, 'alpha')).toBe(true);
+  it.each(stops)('stops with every flag when %s', async (_name, git, reason) => {
+    const made = await make({ workers: [{ id: 'alpha' }], git, terminal: { answer: 'y' } });
+    for (const change of [{}, { yes: true }, { yes: true, force: true }, { yes: true, force: true, json: true }]) {
+      const output = await outputOf(made, { words: ['alpha'], ...change });
+      expect(output.failed).toBe(true);
+      expect(output.exitCode).toBe(1);
+      expect(stuckOf(output)).toContain(reason);
+      expect(textOf(output)).toContain('run "factory dismiss alpha" again');
+      expect(output.json).toMatchObject({ freed: false, workers: [{ id: 'alpha', pushed: false, stuck: [expect.any(String)] }] });
+    }
+    expect(made.deps.prompts).toEqual([]);
+    await expectKept(made);
   });
 
-  it('prints one STUCK line for each reason', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], git: { status: { [alpha]: ' M a.ts\0' }, stashes: { [cloneOf('web')]: 2 } } });
+  it('prints one STUCK line for each stop, and the reasons that need consent', async () => {
+    const git: GitFixture = { ...NO_REMOTE, status: { [alpha]: ' M a.ts\0' }, headBranches: { [alpha]: null } };
+    const made = await make({ workers: [{ id: 'alpha' }], git });
     const output = await outputOf(made, { words: ['alpha'] });
-    expect(output.lines.filter((line) => line.text.startsWith(dismissWords.stuck))).toHaveLength(2);
+    expect(output.lines.filter((line) => line.text.startsWith('STUCK:'))).toHaveLength(2);
+    expect(output.lines.filter((line) => line.text.startsWith('NEEDS CONSENT:'))).toHaveLength(1);
+  });
+
+  it.each(consents)('shows the reason in the dry run and names the exact command when %s', async (_name, git, reason) => {
+    const made = await make({ workers: [{ id: 'alpha' }], git });
+    for (const force of [false, true]) {
+      const output = await outputOf(made, { words: ['alpha'], force });
+      expect(output.failed).toBe(false);
+      expect(textOf(output)).toMatch(/^NEEDS CONSENT: /m);
+      expect(textOf(output)).toContain(reason);
+      expect(textOf(output)).toContain('Nothing changed. Run "factory dismiss alpha --yes --force" to do it.');
+      expect(output.json).toMatchObject({ freed: false, workers: [{ pushed: false, stuck: [], needsConsent: [expect.stringContaining(reason)] }] });
+    }
+    await expectKept(made);
+  });
+
+  it.each(consents)('changes nothing with --yes and no terminal, and names --force, when %s', async (_name, git, reason) => {
+    const made = await make({ workers: [{ id: 'alpha' }], git });
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(true);
+    expect(output.exitCode).toBe(1);
+    expect(stuckOf(output)).toContain(reason);
+    expect(textOf(output)).toContain('factory dismiss alpha --yes --force');
+    await expectKept(made);
+  });
+
+  it('asks nothing with --json, also in a terminal', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: NO_REMOTE, terminal: { answer: 'y' } });
+    const output = await outputOf(made, { words: ['alpha'], yes: true, json: true });
+    expect(output.exitCode).toBe(1);
+    expect(made.deps.prompts).toEqual([]);
+    await expectKept(made);
+  });
+
+  it('asks one question for all reasons in a terminal, and frees the worker for a yes', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: NO_REMOTE, terminal: { answer: 'y' } });
+    const output = await outputOf(made, { words: ['alpha'], yes: true }, portOf({ alpha: busyWith('B-7') }));
+    expect(output.failed).toBe(false);
+    expect(made.deps.prompts).toHaveLength(1);
+    expect(made.deps.prompts[0]).toContain('is not on the remote');
+    expect(made.deps.prompts[0]).toContain('open work: B-7');
+    expect(made.deps.prompts[0]).toMatch(/\[y\/N\] $/);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it.each(['', 'n', 'yess'])('changes nothing for the answer "%s"', async (answer) => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: NO_REMOTE, terminal: { answer } });
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(textOf(output)).toBe('Nothing changed.');
+    expect(output.json).toMatchObject({ freed: false });
+    await expectKept(made);
+  });
+
+  it('ends the pane that the worker got while the user typed the answer', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: NO_REMOTE, terminal: { answer: 'y' } });
+    // The session of the node starts while the question waits.
+    const deps: FakeDeps = {
+      ...made.deps,
+      run: async (command, args, options) =>
+        command === 'tmux' && args.includes('has-session') && made.deps.prompts.length === 0 ? exited(1) : made.deps.run(command, args, options),
+    };
+    const output = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(made.events).toEqual(['terminate', 'worktree-remove']);
+  });
+
+  it.each(consents)('frees the worker with --yes --force and no question, and names the branch that stays, when %s', async (_name, git) => {
+    const made = await make({ workers: [{ id: 'alpha' }], git, terminal: { answer: 'n' } });
+    const output = await outputOf(made, { words: ['alpha'], yes: true, force: true });
+    expect(output.failed).toBe(false);
+    expect(made.deps.prompts).toEqual([]);
+    expect(textOf(output)).toContain(`The branch worker/alpha stays at the commit ${HEAD}.`);
+    expect(textOf(output)).not.toContain('branch -D');
+    expect(made.git.commands().filter((command) => /^(branch (?!--show-current)|update-ref)/.test(command))).toEqual([]);
+    expect(removals(made)).toEqual([`worktree remove -- ${alpha}`]);
+    expect(output.json).toMatchObject({ freed: true, force: true, workers: [{ branch: 'worker/alpha', head: HEAD, pushed: false, stuck: [] }] });
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it('names the branch that HEAD is on when it is not the branch of the worker', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { ...NO_REMOTE, headBranches: { [alpha]: 'feat/page' } } });
+    const output = await outputOf(made, { words: ['alpha'], yes: true, force: true });
+    expect(textOf(output)).toContain(`The branch feat/page stays at the commit ${HEAD}.`);
+  });
+
+  it('does not stop for a HEAD on no branch whose commit another branch holds', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { headBranches: { [alpha]: null }, onBranches: [HEAD] } });
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(textOf(output)).toContain(`The commit ${HEAD} stays on another branch.`);
+  });
+
+  it('gives a warning for an entry of the stash, and frees the worker', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { stashes: { [cloneOf('web')]: 2 } } });
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(dry.failed).toBe(false);
+    expect(dry.warnings).toEqual([expect.stringContaining('the stash of the repo holds 2 entries')]);
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(output.warnings).toEqual([expect.stringContaining('The stash stays in the clone.')]);
+    expect(made.git.commands().filter((command) => command.startsWith('stash'))).not.toContainEqual(expect.stringMatching(/^stash (?!list)/));
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it('gives a warning for a stash that git can not read, and frees the worker', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    const deps: FakeDeps = {
+      ...made.deps,
+      run: async (command, args, options) => (command === 'git' && args.includes('stash') ? exited(128, '', 'fatal: bad object') : made.deps.run(command, args, options)),
+    };
+    const output = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(output.warnings).toEqual([expect.stringContaining(`cannot read the stash of ${cloneOf('web')}`)]);
+    expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
   it('frees a worker that has no commit of its own and was never pushed, because its head is below the default branch of the remote', async () => {
@@ -566,10 +689,10 @@ describe('dismiss ID: the work must be pushed', () => {
   it('names the default branch in the reason when the head is on neither remote branch', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], git: offDefault });
     const output = await outputOf(made, { words: ['alpha'] });
-    const stuck = output.lines.filter((line) => line.text.startsWith(dismissWords.stuck)).map((line) => line.text);
-    expect(stuck).toHaveLength(1);
-    expect(stuck[0]).toContain('worker/alpha is not on the remote origin');
-    expect(stuck[0]).toContain('origin/main');
+    const shown = output.lines.filter((line) => line.text.startsWith('NEEDS CONSENT:')).map((line) => line.text);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toContain('worker/alpha is not on the remote origin');
+    expect(shown[0]).toContain('origin/main');
   });
 
   it('frees a worker with the plain rule when the clone knows no default branch and the branch is on the remote', async () => {
@@ -605,16 +728,6 @@ describe('dismiss ID: the work must be pushed', () => {
     ]);
   });
 
-  it('is a failure, with nothing freed, when the fetch fails', async () => {
-    const made = await make({
-      workers: [{ id: 'alpha' }],
-      git: { remotes: { [cloneOf('web')]: { copies: { 'worker/alpha': HEAD }, fetchExit: 128 } } },
-    });
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain('fetch');
-    await expectNothingChanged(made, ['alpha']);
-  });
 });
 
 describe('dismiss ID --yes: the free', () => {
@@ -707,12 +820,18 @@ describe('dismiss ID --yes: the free', () => {
     expect(lineExists(made, 'beta')).toBe(true);
   });
 
-  it('is a security stop inside a factory session: no program runs and nothing changes', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], env: { FACTORY_SESSION: 'demo' } });
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(error.kind).toBe('safety');
-    expect(error.hint).toContain('outside');
-    expect(made.git.commands()).toEqual([]);
+  it('frees a worker from inside a factory session, in any pane', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], env: { FACTORY_SESSION: 'demo', TMUX_PANE: '%99' } });
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it('never ends its own pane, also with --force', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    const own: FakeDeps = { ...made.deps, env: { ...made.deps.env, FACTORY_SESSION: 'demo', TMUX_PANE: paneOf(made, 'alpha').id } };
+    const error = await errorOf({ ...made, deps: own }, { words: ['alpha'], yes: true, force: true });
+    expect(error.message).toContain('from its own pane');
     await expectNothingChanged(made, ['alpha']);
   });
 
@@ -742,6 +861,8 @@ describe('dismiss ID --yes: the free', () => {
     expect(hint).toContain(`git -C ${cloneOf('web')} worktree unlock ${copyOf('alpha')}`);
     expect(hint).toContain('dismiss alpha" again');
     expect(hint).toContain(`git -C ${cloneOf('web')} worktree remove --force ${copyOf('alpha')}`);
+    expect(hint).toContain('check each submodule for changed files and for commits that are not pushed');
+    expect(hint).not.toContain('its work is pushed');
     expect(hint).toContain(`${lineFile} and ${workerPathsOf(HOME, 'alpha').dir} by hand`);
     expect(removals(made)).toEqual([`worktree remove -- ${copyOf('alpha')}`]);
   });
@@ -764,7 +885,7 @@ describe('dismiss ID --yes: the free', () => {
       ...made.deps,
       fs: { ...made.deps.fs, remove: async (path) => (path === failing ? failure('cannot remove it: EACCES') : made.deps.fs.remove(path)) },
     };
-    const result = await runDismiss(broken, optionsOf({ words: ['alpha'], yes: true }), recipes, noLog, unknownPort, noRequests);
+    const result = await runDismiss(broken, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
     if (result.ok) throw new Error('the free did not fail');
     const { message, hint } = result.error;
     expect(removals(made)).toEqual([`worktree remove -- ${copyOf('alpha')}`]);
@@ -782,34 +903,58 @@ describe('dismiss ID --yes: the free', () => {
 });
 
 describe('dismiss ID: a worker that must not end', () => {
-  it.each<[string, Seed, WorkItem | null]>([
-    ['its session works', { id: 'alpha', event: 'UserPromptSubmit' }, null],
-    ['its state is not known', { id: 'alpha', event: null }, null],
-    ['it has open work', { id: 'alpha' }, busyWith('item 7')],
-  ])('is a failure with a remedy when %s, and nothing ends', async (_name, seed, item) => {
-    const made = await make({ workers: [seed] });
-    const port = item === null ? unknownPort : portOf({ alpha: item });
-    for (const yes of [false, true]) {
-      const error = await errorOf(made, { words: ['alpha'], yes }, port);
-      expect(error.kind).toBe('failure');
-      expect(error.hint).toContain('dismiss alpha');
+  /** A stop: exit 1 in every form of the command, one STUCK line that holds `reason`, and nothing ends. */
+  const expectStops = async (made: Made, ...parts: readonly string[]): Promise<void> => {
+    for (const change of [{}, { yes: true }, { yes: true, force: true }]) {
+      const output = await outputOf(made, { words: ['alpha'], ...change });
+      expect(output.exitCode).toBe(1);
+      const stuck = output.lines.find((line) => line.text.startsWith('STUCK:'))?.text ?? '';
+      for (const part of parts) expect(stuck).toContain(part);
+      expect(textOf(output)).toContain('run "factory dismiss alpha" again');
     }
     await expectNothingChanged(made, ['alpha']);
     expect(hasPane(made, 'alpha')).toBe(true);
+  };
+
+  it('stops for a session that works', async () => {
+    await expectStops(await make({ workers: [{ id: 'alpha', event: 'UserPromptSubmit' }] }), 'busy');
   });
 
-  it('refuses a worker whose session shows a dialog with exit 1, also in the dry run, names its pane, and ends nothing', async () => {
+  it('stops for a session that shows a dialog, and names its pane', async () => {
     const made = await make({ workers: [{ id: 'alpha', event: 'Notification' }] });
-    const pane = paneOf(made, 'alpha');
-    for (const yes of [false, true]) {
-      const error = await errorOf(made, { words: ['alpha'], yes });
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain('dialog');
-      expect(error.hint).toContain(`the pane ${pane.id}`);
-      expect(error.hint).toContain('dismiss alpha');
-    }
+    await expectStops(made, 'dialog', `the pane ${paneOf(made, 'alpha').id}`);
+  });
+
+  it('stops for a session with a state that is not known, and names its pane', async () => {
+    const made = await make({ workers: [{ id: 'alpha', event: null }] });
+    await expectStops(made, 'cannot tell', `the pane ${paneOf(made, 'alpha').id}`);
+  });
+
+  it('needs consent for an open item, and says after the free that the item still names the worker', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    const port = portOf({ alpha: knownItem('B-7', { open: ['B-7', 'B-9'] }) });
+    const stuck = await outputOf(made, { words: ['alpha'], yes: true }, port);
+    expect(stuck.exitCode).toBe(1);
+    expect(textOf(stuck)).toContain('STUCK: the worker alpha has open work: B-7.');
+    expect(textOf(stuck)).toContain('factory dismiss alpha --yes --force');
     await expectNothingChanged(made, ['alpha']);
-    expect(hasPane(made, 'alpha')).toBe(true);
+    const freed = await outputOf(made, { words: ['alpha'], yes: true, force: true }, port);
+    expect(freed.failed).toBe(false);
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ pushed: true, openItems: ['B-7', 'B-9'] }] });
+    for (const item of ['B-7', 'B-9']) {
+      expect(textOf(freed)).toContain(`The item ${item} still names the worker alpha. To change that, run "factory item unassign ${item}".`);
+    }
+  });
+
+  it('does not stop for a work item that is not known, and never shows it as no open work', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    for (const yes of [false, true]) {
+      const output = await outputOf(made, { words: ['alpha'], yes });
+      expect(output.failed).toBe(false);
+      expect(textOf(output)).toContain('The board does not say if the worker alpha has open work.');
+      expect(output.json).toMatchObject({ workers: [{ openItems: null }] });
+    }
+    expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
   it('refuses a worker that turns busy after the first read of its state, ends nothing, and names the command to run again', async () => {
@@ -829,17 +974,6 @@ describe('dismiss ID: a worker that must not end', () => {
     const made = await make({ workers: [{ id: 'alpha', event: 'UserPromptSubmit', pane: false }] });
     const output = await outputOf(made, { words: ['alpha'], yes: true });
     expect(output.failed).toBe(false);
-  });
-
-  it('refuses a worker whose state is not known with exit 1 and a remedy that names its pane', async () => {
-    const made = await make({ workers: [{ id: 'alpha', event: null }] });
-    const pane = paneOf(made, 'alpha');
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.hint).toContain(`the pane ${pane.id}`);
-    expect(error.hint).toContain('dismiss alpha');
-    await expectNothingChanged(made, ['alpha']);
-    expect(hasPane(made, 'alpha')).toBe(true);
   });
 
   it('is a security stop and ends nothing when another folder owns the session of the node, so that session keeps running', async () => {
@@ -876,7 +1010,7 @@ describe('dismiss ID: the path of the work copy', () => {
     // The link appears after the check of the path: lstat still says folder, and the real path leads outside.
     const hidden: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, lstat: async (path) => (path === `${HOME}/work-copies/web` ? ok('dir' as const) : made.deps.fs.lstat(path)) } };
     made.deps.seedDir('/elsewhere/web/alpha');
-    const result = await runDismiss(hidden, optionsOf({ words: ['alpha'], yes: true }), recipes, noLog, unknownPort, noRequests);
+    const result = await runDismiss(hidden, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.kind).toBe('safety');
     expect(made.git.commands()).toEqual([]);
@@ -896,6 +1030,7 @@ describe('dismiss ID: the path of the work copy', () => {
     // The folder of the node is a link: every real path lies below another folder than the path of the record rule.
     const real = (path: string): string => (path.startsWith(HOME) ? `/real/node${path.slice(HOME.length)}` : path);
     const made = await make({ workers: [{ id: 'alpha' }], git: { heads: { [real(copyOf('alpha'))]: HEAD } } });
+    made.deps.seedDir(real(layoutOf(HOME).locksDir));
     const back = (path: string): string => (path.startsWith('/real/node') ? `${HOME}${path.slice('/real/node'.length)}` : path);
     const linked: FakeDeps = {
       ...made.deps,
@@ -909,7 +1044,7 @@ describe('dismiss ID: the path of the work copy', () => {
         readTextLimited: (path, maxBytes) => made.deps.fs.readTextLimited(back(path), maxBytes),
       },
     };
-    const result = await runDismiss(linked, optionsOf({ words: ['alpha'], yes: true }), recipes, noLog, unknownPort, noRequests);
+    const result = await runDismiss(linked, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.failed).toBe(false);
     expect(removals(made)).toEqual([`worktree remove -- ${real(copyOf('alpha'))}`]);
@@ -944,7 +1079,7 @@ describe('dismiss ID: the git link of the work copy', () => {
     const output = await outputOf(made, { words: ['alpha'] });
     expect(output.failed).toBe(false);
     const reads = readsOf(made);
-    expect(reads.map((call) => call.args[8])).toEqual(['rev-parse', 'status', 'status']);
+    expect(reads.map((call) => call.args[8])).toEqual(['rev-parse', 'symbolic-ref', 'status', 'status']);
     for (const call of reads) {
       expect(call.args.slice(2, 8)).toEqual(['-c', FILE_MONITOR_OFF_WORD, '--git-dir', adminOf('alpha'), '--work-tree', alpha]);
     }
@@ -1085,7 +1220,7 @@ describe('dismiss ID: the refusals of the path checks speak the words of dismiss
     const made = await make({ workers: [{ id: 'alpha' }], links: { [`${HOME}/work-copies/web`]: '/elsewhere/web' } });
     const hidden: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, lstat: async (path) => (path === `${HOME}/work-copies/web` ? ok('dir' as const) : made.deps.fs.lstat(path)) } };
     made.deps.seedDir('/elsewhere/web/alpha');
-    const result = await runDismiss(hidden, optionsOf({ words: ['alpha'], yes: true }), recipes, noLog, unknownPort, noRequests);
+    const result = await runDismiss(hidden, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
     if (result.ok) throw new Error('the command did not fail');
     expect(result.error.message).toBe(
       `the work copy ${alpha} of the worker alpha is not a folder of work-copies/<project>/alpha, so dismiss does not free it`,
@@ -1110,7 +1245,7 @@ describe('dismiss --idle', () => {
   it('lists the idle workers with their state and whether the work is pushed, and changes nothing', async () => {
     const made = await idleFleet({ git: { status: { [copyOf('beta')]: ' M b.ts\0' } } });
     const output = await outputOf(made, { idle: true }, portOf(items));
-    const rows = rowsOf(output, 3);
+    const rows = rowsOf(made, 3);
     expect(rows[0]).toEqual(Object.values(dismissWords.columns));
     expect(rows.slice(1)).toEqual([
       ['alpha', 'web', 'at prompt', 'yes', '0'],
@@ -1126,11 +1261,68 @@ describe('dismiss --idle', () => {
     const FILES = ['cache/run.log', 'dist/'];
     const MANY = Array.from({ length: dismissWords.maxIgnoredShown + 4 }, (_, index) => `cache/file-${String(index).padStart(2, '0')}.log`);
 
+    it('keeps both panes when an ignored file changes while the user picks', async () => {
+      const files = ['first.log'];
+      const made = await idleFleet({
+        git: { ignoredFiles: { [copyOf('beta')]: files } },
+        terminal: { answer: 'alpha beta' },
+        atPrompt: () => { files[0] = 'second.log'; },
+      });
+      const error = await errorOf(made, { idle: true }, portOf(items));
+      expect(error.message).toContain('the list of ignored files of the worker beta changed');
+      expect(error.hint).toContain('dismiss --idle');
+      await expectNothingChanged(made, ['alpha', 'beta']);
+    });
+
+    describe('for a worker with no count', () => {
+      /** The work of beta is not pushed at the table, and it is pushed when the user gave the pick. */
+      const pushedLate = (files: readonly string[]): Promise<Made> => {
+        const status: Record<string, string> = { [copyOf('beta')]: ' M b.ts\0' };
+        return idleFleet({
+          git: { status, ignoredFiles: { [copyOf('beta')]: files } },
+          terminal: { answer: 'alpha beta' },
+          atPrompt: () => { delete status[copyOf('beta')]; },
+        });
+      };
+
+      it('stops before the first change when the free deletes a file that the table did not count', async () => {
+        const made = await pushedLate(['first.log']);
+        const error = await errorOf(made, { idle: true }, portOf(items));
+        expect(rowsOf(made, 3)[2]).toEqual(['beta', 'web', 'at prompt', 'no', '-']);
+        expect(exitCodeOf[error.kind]).toBe(1);
+        expect(error.message).toBe('the list of ignored files of the worker beta changed');
+        expect(error.hint).toBe('Run "factory dismiss --idle" again.');
+        await expectNothingChanged(made, ['alpha', 'beta']);
+      });
+
+      it('stops in the same way when the list of the table was not readable', async () => {
+        const fails: Record<string, string> = { [copyOf('beta')]: 'fatal: unable to read the index' };
+        const made = await idleFleet({
+          git: { ignoredFiles: { [copyOf('beta')]: ['first.log'] }, ignoredReadFails: fails },
+          terminal: { answer: 'alpha beta' },
+          atPrompt: () => { delete fails[copyOf('beta')]; },
+        });
+        const error = await errorOf(made, { idle: true }, portOf(items));
+        expect(rowsOf(made, 3)[2]).toEqual(['beta', 'web', 'at prompt', 'yes', '-']);
+        expect(error.message).toBe('the list of ignored files of the worker beta changed');
+        await expectNothingChanged(made, ['alpha', 'beta']);
+      });
+
+      it('frees the worker when there is no ignored file', async () => {
+        const made = await pushedLate([]);
+        const output = await outputOf(made, { idle: true }, portOf(items));
+        expect(rowsOf(made, 3)[2]).toEqual(['beta', 'web', 'at prompt', 'no', '-']);
+        expect(output.failed).toBe(false);
+        expect(await recordState(made, 'alpha')).toBe('absent');
+        expect(await recordState(made, 'beta')).toBe('absent');
+      });
+    });
+
     it('shows the count of the ignored files that the free of each worker deletes', async () => {
       const made = await idleFleet({ git: { ignoredFiles: { [copyOf('alpha')]: FILES } } });
       const output = await outputOf(made, { idle: true }, portOf(items));
-      expect(rowsOf(output, 3)[0]).toEqual(['ID', 'PROJECT', 'STATE', 'PUSHED', 'IGNORED']);
-      expect(rowsOf(output, 3).slice(1).map((row) => [row[0], row[4]])).toEqual([
+      expect(rowsOf(made, 3)[0]).toEqual(['ID', 'PROJECT', 'STATE', 'PUSHED', 'IGNORED']);
+      expect(rowsOf(made, 3).slice(1).map((row) => [row[0], row[4]])).toEqual([
         ['alpha', '2'],
         ['beta', '0'],
         ['gamma', '0'],
@@ -1147,7 +1339,7 @@ describe('dismiss --idle', () => {
     it('says "more than" the cap for a list that reached the cap', async () => {
       const made = await idleFleet({ git: { ignoredFiles: { [copyOf('alpha')]: MANY } } });
       const output = await outputOf(made, { idle: true }, portOf(items));
-      expect(rowsOf(output, 3)[1]).toEqual(['alpha', 'web', 'at prompt', 'yes', `more than ${dismissWords.maxIgnoredShown}`]);
+      expect(rowsOf(made, 3)[1]).toEqual(['alpha', 'web', 'at prompt', 'yes', `more than ${dismissWords.maxIgnoredShown}`]);
       expect(output.json).toMatchObject({
         workers: expect.arrayContaining([expect.objectContaining({ id: 'alpha', ignoredCount: dismissWords.maxIgnoredShown, ignoredMore: true })]),
       });
@@ -1156,7 +1348,7 @@ describe('dismiss --idle', () => {
     it('shows no count for a worker whose work is not pushed, and reads no ignored files of it', async () => {
       const made = await idleFleet({ git: { status: { [copyOf('beta')]: ' M b.ts\0' }, ignoredFiles: { [copyOf('beta')]: FILES } } });
       const output = await outputOf(made, { idle: true }, portOf(items));
-      expect(rowsOf(output, 3)[2]).toEqual(['beta', 'web', 'at prompt', 'no', '-']);
+      expect(rowsOf(made, 3)[2]).toEqual(['beta', 'web', 'at prompt', 'no', '-']);
       expect(output.json).toMatchObject({ workers: expect.arrayContaining([expect.objectContaining({ id: 'beta', ignoredCount: null, ignoredMore: false })]) });
     });
 
@@ -1164,7 +1356,7 @@ describe('dismiss --idle', () => {
       const made = await idleFleet({ git: { ignoredFiles: { [copyOf('beta')]: FILES }, ignoredReadFails: { [copyOf('alpha')]: 'fatal: unable to read the index' } } });
       const output = await outputOf(made, { idle: true }, portOf(items));
       expect(output.failed).toBe(false);
-      expect(rowsOf(output, 3).slice(1)).toEqual([
+      expect(rowsOf(made, 3).slice(1)).toEqual([
         ['alpha', 'web', 'at prompt', 'yes', '-'],
         ['beta', 'web', 'at prompt', 'yes', '2'],
         ['gamma', 'api', 'at prompt', 'yes', '0'],
@@ -1223,12 +1415,82 @@ describe('dismiss --idle', () => {
     expect(fetchedBy(made)).toEqual([cloneOf('api'), cloneOf('web'), cloneOf('web')]);
   });
 
-  it('only lists with no terminal window, and tells the owner how to pick', async () => {
-    const made = await idleFleet();
+  it('lists and changes nothing with a closed standard input, and says how to pick', async () => {
+    const made = await idleFleet({ piped: '' });
     const output = await outputOf(made, { idle: true }, portOf(items));
     expect(output.failed).toBe(false);
-    expect(textOf(output)).toContain('terminal window');
+    expect(made.deps.written.join('')).toMatch(/^alpha\s+web/m);
+    expect(textOf(output)).toContain('Nothing picked. Nothing changed.');
+    expect(textOf(output)).toContain('run "factory dismiss --idle" in a terminal window, or give the ids on its standard input');
     expect(made.deps.prompts).toEqual([]);
+    await expectNothingChanged(made, ['alpha', 'beta', 'gamma']);
+  });
+
+  it('frees the workers that the standard input names, also inside a factory session', async () => {
+    const made = await idleFleet({ piped: 'alpha gamma\n', env: { FACTORY_SESSION: 'demo' } });
+    const output = await outputOf(made, { idle: true }, portOf(items));
+    expect(output.failed).toBe(false);
+    expect(made.deps.prompts).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+    expect(await recordState(made, 'gamma')).toBe('absent');
+    expect(await recordState(made, 'beta')).toBe('valid');
+  });
+
+  it('keeps stdout for the document with --json, and shows the table in the question', async () => {
+    const piped = await idleFleet({ piped: 'alpha' });
+    const output = await outputOf(piped, { idle: true, json: true }, portOf(items));
+    expect(output.json).toMatchObject({ freed: true, picked: ['alpha'] });
+    expect(piped.deps.written).toEqual([]);
+    const asked = await idleFleet({ terminal: { answer: '' } });
+    await outputOf(asked, { idle: true, json: true }, portOf(items));
+    expect(asked.deps.written).toEqual([]);
+    expect(asked.deps.prompts[0]).toMatch(/^alpha\s+web/m);
+  });
+
+  it('prints STUCK with the command for one worker when a picked worker needs consent, and frees the others', async () => {
+    const made = await idleFleet({
+      terminal: { answer: 'alpha gamma' },
+      git: { remotes: { [cloneOf('web')]: { copies: {} }, [cloneOf('api')]: { copies: { 'worker/gamma': HEAD } } }, stashes: { [cloneOf('api')]: 1 } },
+    });
+    const output = await outputOf(made, { idle: true }, portOf(items));
+    expect(output.exitCode).toBe(1);
+    expect(textOf(output)).toMatch(/^STUCK: the branch worker\/alpha is not on the remote/m);
+    expect(textOf(output)).toContain('factory dismiss alpha --yes --force');
+    expect(output.json).toMatchObject({ picked: ['alpha', 'gamma'], stuck: ['alpha'] });
+    expect(output.warnings).toEqual([expect.stringContaining('the stash of the repo holds 1 entry')]);
+    expect(await recordState(made, 'alpha')).toBe('valid');
+    expect(await recordState(made, 'gamma')).toBe('absent');
+  });
+
+  it('lists a worker as pushed, and frees it, when its head is the recorded head of a closed item', async () => {
+    const made = await idleFleet({ terminal: { answer: 'alpha' }, git: { remotes: { [cloneOf('web')]: { copies: {} } } } });
+    const port = portOf({ alpha: knownItem(null, { closed: ['B-1'], mergedPrHeads: [HEAD] }) });
+    const output = await outputOf(made, { idle: true }, port);
+    expect(output.failed).toBe(false);
+    expect(output.json).toMatchObject({ freed: true, workers: [{ id: 'alpha', pushed: true }] });
+  });
+
+  it('refuses the pick of its own pane before the first change, also as the second worker of the pick', async () => {
+    const made = await idleFleet({ terminal: { answer: 'alpha beta' } });
+    const own: FakeDeps = { ...made.deps, env: { ...made.deps.env, FACTORY_SESSION: 'demo', TMUX_PANE: paneOf(made, 'beta').id } };
+    const error = await errorOf({ ...made, deps: own }, { idle: true }, portOf(items));
+    expect(error.message).toContain('from its own pane');
+    await expectNothingChanged(made, ['alpha', 'beta']);
+  });
+
+  it('checks each picked worker again right before its removal', async () => {
+    let reads = 0;
+    const port: WorkItemPort = {
+      itemsOf: async (_deps, _home, ids) => {
+        reads += 1;
+        return ok(new Map(ids.map((id) => [id, reads === 3 ? busyWith('B-9') : NONE] as const)));
+      },
+    };
+    const made = await make({ workers: [{ id: 'alpha' }], terminal: { answer: 'alpha' } });
+    const error = await errorOf(made, { idle: true }, port);
+    expect(error.message).toContain('has new open work: B-9');
+    expect(removals(made)).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('valid');
   });
 
   it('ends only the panes that the owner picks on a terminal window, and frees those workers', async () => {
@@ -1353,7 +1615,7 @@ describe('dismiss --idle', () => {
     it('lists no worker with open work and no worker with an unknown work item, though each is idle', async () => {
       const made = await make({ workers: [...TWO, { id: 'gamma' }] });
       const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE, beta: busyWith('item 3') }));
-      expect(rowsOf(output, 1).slice(1)).toEqual([['alpha', 'web', 'at prompt', 'yes', '0']]);
+      expect(rowsOf(made, 1).slice(1)).toEqual([['alpha', 'web', 'at prompt', 'yes', '0']]);
       expect(output.json).toMatchObject({ workers: [{ id: 'alpha' }] });
     });
 
@@ -1397,26 +1659,6 @@ describe('dismiss --idle', () => {
     });
   });
 
-  it('lists, then stops with exit 4 in a factory session, and asks nothing', async () => {
-    const made = await idleFleet({ terminal: { answer: 'alpha' }, env: { FACTORY_SESSION: 'demo' } });
-    const output = await outputOf(made, { idle: true }, portOf(items));
-    expect(output.failed).toBe(true);
-    expect(output.exitCode).toBe(4);
-    expect(textOf(output)).toContain('alpha');
-    expect(textOf(output)).toContain('outside');
-    expect(made.deps.prompts).toEqual([]);
-    await expectNothingChanged(made, ['alpha', 'beta', 'gamma']);
-  });
-
-  it('stops with exit 4 in a factory session also when no worker is idle, so the exit code does not depend on the list', async () => {
-    const made = await idleFleet({ env: { FACTORY_SESSION: 'demo' } });
-    const output = await outputOf(made, { idle: true });
-    expect(textOf(output)).toContain('No idle');
-    expect(output.failed).toBe(true);
-    expect(output.exitCode).toBe(4);
-    await expectNothingChanged(made, ['alpha', 'beta', 'gamma']);
-  });
-
   it('ends nothing when another folder owns the session of the node, so that session keeps running', async () => {
     const made = await idleFleet({ terminal: { answer: 'alpha' }, tmux: { sessions: { [NODE]: '/other/node' } } });
     const error = await errorOf(made, { idle: true }, portOf(items));
@@ -1446,16 +1688,12 @@ describe('dismiss --idle: the work items come from the board', () => {
     return made;
   };
 
-  /** The ids in the rows of the table, which are the lines after the title line that start with a worker id. */
-  const idsOf = (output: CommandOutput): string[] =>
-    output.lines.slice(1).flatMap((line) => WORKERS.filter((worker) => line.text.startsWith(worker.id)).map((worker) => worker.id));
-
   const BOARD_PORT = boardWorkItems(recipes);
 
   it('lists the workers that the board says have no open work, and not the worker with an item in progress', async () => {
     const made = await withBoard(BOARD);
     const output = await outputOf(made, { idle: true }, BOARD_PORT);
-    expect(idsOf(output)).toEqual(['alpha', 'gamma']);
+    expect(rowsOf(made, 2).slice(1).map(([id]) => id)).toEqual(['alpha', 'gamma']);
     expect(output.warnings).toEqual([]);
     await expectNothingChanged(made, ['alpha', 'beta', 'gamma']);
   });
@@ -1486,16 +1724,16 @@ describe('dismiss --idle: the work items come from the board', () => {
     expect(output.warnings[0]).toContain(files.board);
   });
 
-  it('reads the board file once to list the idle workers, and once more just before the stops', async () => {
+  it('reads the board file once to list the idle workers, once after the pick, and once right before the removal', async () => {
     const listed = await withBoard(BOARD);
     const listReads = countReadsOf(listed.deps, BOARD_FILE);
-    await runDismiss(listReads.deps, optionsOf({ idle: true }), recipes, noLog, BOARD_PORT, noRequests);
+    await runDismiss(listReads.deps, optionsOf({ idle: true }), recipes, BOARD_PORT);
     expect(listReads.count()).toBe(1);
     const picked = await withBoard(BOARD, { terminal: { answer: 'alpha' } });
     const pickReads = countReadsOf(picked.deps, BOARD_FILE);
-    const result = await runDismiss(pickReads.deps, optionsOf({ idle: true }), recipes, noLog, BOARD_PORT, noRequests);
+    const result = await runDismiss(pickReads.deps, optionsOf({ idle: true }), recipes, BOARD_PORT);
     expect(result.ok).toBe(true);
-    expect(pickReads.count()).toBe(2);
+    expect(pickReads.count()).toBe(3);
   });
 
   it('refuses a pick of a worker that got an item in progress while the owner typed, with nothing ended', async () => {
@@ -1528,19 +1766,31 @@ describe('the accepted heads of the pushed test', () => {
     return plan.value;
   };
 
-  const reasonsOf = async (made: Made, accepted?: readonly string[]): Promise<readonly string[]> => {
-    const reasons = await unpushedReasons(made.deps, await planOf(made), accepted);
-    if (!reasons.ok) throw new Error(reasons.error.message);
-    return reasons.value;
+  const reasonsOf = async (made: Made, accepted: readonly string[] = []): Promise<readonly string[]> => {
+    const checked = await checkPushed(made.deps, await planOf(made), { acceptedHeads: accepted });
+    if (!checked.ok) throw new Error(checked.error.message);
+    const { stops, unpushed } = checked.value;
+    return [...stops.map(({ reason }) => reason), ...(unpushed === null ? [] : [unpushed])];
   };
 
-  it('stops a head that is on no remote branch when no head is accepted, as the owner path does', async () => {
+  it('gives a reason for a head that is on no remote branch when no head is accepted', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], git: squashed });
     expect(await reasonsOf(made)).toEqual([expect.stringContaining('is not on the remote')]);
-    const output = await outputOf(made, { words: ['alpha'], yes: true });
-    expect(output.exitCode).toBe(1);
-    expect(output.lines.some((line) => line.text.startsWith(dismissWords.stuck))).toBe(true);
-    await expectNothingChanged(made, ['alpha']);
+  });
+
+  it('dismiss ID frees a squash-merged branch that the remote dropped, with no question, only when its head is the recorded head', async () => {
+    const recorded = (head: string) => portOf({ alpha: knownItem(null, { closed: ['B-1'], mergedPrHeads: [head] }) });
+    const other = await make({ workers: [{ id: 'alpha' }], git: squashed });
+    const stuck = await outputOf(other, { words: ['alpha'], yes: true }, recorded(MERGE));
+    expect(stuck.exitCode).toBe(1);
+    expect(textOf(stuck)).toContain('STUCK: the branch worker/alpha is not on the remote');
+    await expectNothingChanged(other, ['alpha']);
+
+    const same = await make({ workers: [{ id: 'alpha' }], git: squashed, terminal: { answer: 'n' } });
+    const output = await outputOf(same, { words: ['alpha'], yes: true }, recorded(HEAD));
+    expect(output.failed).toBe(false);
+    expect(same.deps.prompts).toEqual([]);
+    expect(await recordState(same, 'alpha')).toBe('absent');
   });
 
   it('passes a head that equals an accepted head', async () => {
@@ -1548,17 +1798,15 @@ describe('the accepted heads of the pushed test', () => {
     expect(await reasonsOf(made, [OLDER, HEAD])).toEqual([]);
   });
 
-  it('stops a head that is not an accepted head, the merge commit included', async () => {
+  it('gives a reason for a head that is not an accepted head, the merge commit included', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], git: squashed });
     expect(await reasonsOf(made, [MERGE])).toEqual([expect.stringContaining('is not on the remote')]);
     expect(await reasonsOf(made, [])).toEqual([expect.stringContaining('is not on the remote')]);
   });
 
-  it('does not clear the clean test: an accepted head with a changed file or a stash entry is still stuck', async () => {
+  it('does not clear the clean test: an accepted head with a changed file is still stuck', async () => {
     const dirty = await make({ workers: [{ id: 'alpha' }], git: { ...squashed, status: { [alpha]: ' M src/changed.ts\0' } } });
     expect(await reasonsOf(dirty, [HEAD])).toEqual([expect.stringContaining('src/changed.ts')]);
-    const stashed = await make({ workers: [{ id: 'alpha' }], git: { ...squashed, stashes: { [cloneOf('web')]: 1 } } });
-    expect(await reasonsOf(stashed, [HEAD])).toEqual([expect.stringContaining('stash')]);
   });
 
   it('does not clear a work copy with no commit', async () => {
@@ -1567,13 +1815,63 @@ describe('the accepted heads of the pushed test', () => {
   });
 });
 
+describe('dismiss: a session whose last event says nothing about it now', () => {
+  const settingsFile = `${copyOf('alpha')}/.claude/settings.local.json`;
+  const turnHooksOff = (made: Made): void => void made.deps.seed(settingsFile, '{"disableAllHooks":true}');
+  const free = portOf({ alpha: NONE });
+  const LATER = Date.parse('2030-01-02T04:00:00.000Z');
+
+  it('ends nothing with every hook off, and names the setting and the step that works', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    turnHooksOff(made);
+    const output = await outputOf(made, { words: ['alpha'], yes: true, force: true }, free);
+    expect(output.exitCode).toBe(1);
+    expect(textOf(output)).toContain(`cannot tell if the worker alpha waits at its prompt or works: disableAllHooks is true in ${settingsFile}`);
+    expect(textOf(output)).toContain('When it waits at its prompt, end that pane.');
+    expect(textOf(output)).not.toContain('next hook event');
+    await expectKept(made);
+  });
+
+  it('ends nothing for an event of an earlier process', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], startOf: () => LATER });
+    const output = await outputOf(made, { words: ['alpha'], yes: true, force: true }, free);
+    expect(output.exitCode).toBe(1);
+    expect(textOf(output)).toContain('cannot tell if the worker alpha waits at its prompt or works');
+    await expectKept(made);
+  });
+
+  it('does not list the worker in the pick step', async () => {
+    const off = await make({ workers: [{ id: 'alpha' }] });
+    expect((await outputOf(off, { idle: true }, free)).json).toMatchObject({ workers: [{ id: 'alpha' }] });
+    turnHooksOff(off);
+    expect((await outputOf(off, { idle: true }, free)).json).toMatchObject({ workers: [] });
+    const old = await make({ workers: [{ id: 'alpha' }], startOf: () => LATER });
+    expect((await outputOf(old, { idle: true }, free)).json).toMatchObject({ workers: [] });
+  });
+
+  it('checks the settings again right before the signal', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], atFetch: turnHooksOff });
+    const error = await errorOf(made, { words: ['alpha'], yes: true }, free);
+    expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.message).toContain(`disableAllHooks is true in ${settingsFile}`);
+    await expectKept(made);
+  });
+
+  it('frees the worker after the step of the remedy: its pane ended', async () => {
+    const made = await make({ workers: [{ id: 'alpha', pane: false }] });
+    turnHooksOff(made);
+    expect((await outputOf(made, { words: ['alpha'], yes: true }, free)).failed).toBe(false);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+});
+
 describe('freeWorker: the check before the removal', () => {
-  const requestOf = async (made: Made, beforeRemoval?: NonNullable<FreeRequest['beforeRemoval']>): Promise<FreeRequest> => {
+  const requestOf = async (made: Made, beforeRemoval: FreeRequest['beforeRemoval']): Promise<FreeRequest> => {
     const plan = await planDismiss(made.deps, HOME, sampleConfig(), { id: 'alpha', project: 'web' });
     if (!plan.ok) throw new Error(plan.error.message);
     const panes = await readPanes(made.deps, NODE, HOME);
     if (!panes.ok) throw new Error(panes.error.message);
-    return { home: HOME, session: NODE, plan: plan.value, panes: panes.value, lineSession: made.sessions.get('alpha') ?? null, ...(beforeRemoval === undefined ? {} : { beforeRemoval }) };
+    return { home: HOME, session: NODE, plan: plan.value, panes: panes.value, lineSession: made.sessions.get('alpha') ?? null, beforeRemoval };
   };
 
   it('runs after the pane ends and before the work copy is removed', async () => {
@@ -1607,583 +1905,161 @@ describe('freeWorker: the check before the removal', () => {
     const freed = await freeWorker(made.deps, await requestOf(made, async () => failure('the board changed', 'Ask the owner.')));
     expect(!freed.ok && freed.error.hint).toBe('Ask the owner.');
   });
-
-  it('runs no check when none is given, so the owner path frees as before', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }] });
-    expect((await freeWorker(made.deps, await requestOf(made))).ok).toBe(true);
-    expect(made.events).toEqual(['terminate', 'worktree-remove']);
-  });
 });
 
-describe('dismiss ID --closed: the in-session free of a finished worker', () => {
+describe('dismiss ID --yes: the check right before the removal', () => {
   const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);
   const BOARD_PORT = boardWorkItems(recipes);
   const alpha = copyOf('alpha');
-  const inbox = workerPathsOf(HOME, 'alpha').inboxDir;
-  const MERGE = 'c'.repeat(40);
-  /** The remote dropped the branch of the worker after a squash merge: only the default branch holds the merge commit. */
-  const squashed: GitFixture = {
-    repos: { [cloneOf('web')]: { originHead: 'origin/main' } },
-    remotes: { [cloneOf('web')]: { copies: { main: MERGE } } },
+  /** The board of a worker that finished: its one item is closed, and it can hold the head of the merged pull request. */
+  const closedBoard = (more: Readonly<Record<string, unknown>> = {}): string => boardText([itemRecord('B-1', { status: 'done', lane: 'alpha', ...more })]);
+
+  /** The machine changes with `change` right after the pane of the worker ended, before the second check. */
+  const changingDeps = (made: Made, change: (made: Made) => void): FakeDeps => ({
+    ...made.deps,
+    terminate: (pid) => {
+      change(made);
+      return made.deps.terminate(pid);
+    },
+  });
+
+  const world = async (setup: Partial<Setup> = {}, board: string | null = closedBoard()): Promise<Made> => {
+    const made = await make({ workers: [{ id: 'alpha' }], config: sampleConfigWithBoard(), ...setup });
+    if (board !== null) made.deps.seed(BOARD_FILE, board);
+    return made;
   };
 
-  /** The board of a worker that finished: its one item is closed. */
-  const CLOSED = boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]);
-  /** The board of a worker that finished: its closed item records `head` as the head of the merged pull request. */
-  const recorded = (head: string): string => boardText([itemRecord('B-1', { status: 'done', lane: 'alpha', [boardKeys.mergedPrHead]: head })]);
-  /** The caller is the coordinator pane of the node: the env of its pane, and the start command that `start` gives it. */
-  const AS_COORDINATOR: Partial<Setup> = {
-    tmux: { coordinatorCommands: { [NODE]: coordinatorWordsOf(HOME, NODE) } },
-    env: { TMUX_PANE: COORDINATOR_PANE, FACTORY_SESSION: NODE },
-  };
-
-  interface Logged {
-    readonly input: DecisionLogInput;
-    /** The steps that changed the machine before the row was written. */
-    readonly eventsBefore: readonly string[];
-  }
-
-  interface World {
-    readonly made: Made;
-    readonly rows: readonly Logged[];
-    readonly log: DecisionLogPort;
-  }
-
-  /**
-   * A node with a board that holds `board`, the worker alpha, and a decision log that keeps its rows. `between` runs when the row is
-   * written: it stands for a change of the machine after the checks and before the removal.
-   */
-  const world = async (change: Partial<Setup> = {}, board: string | null = CLOSED, between?: (made: Made) => void): Promise<World> => {
-    const made = await make({ workers: [{ id: 'alpha' }], config: sampleConfigWithBoard(), ...AS_COORDINATOR, ...change });
-    if (board !== null) made.deps.seed(join(layoutOf(change.home ?? HOME).stateDir, files.board), board);
-    const rows: Logged[] = [];
-    const log: DecisionLogPort = {
-      log: async (_deps, _home, _config, input) => {
-        rows.push({ input, eventsBefore: [...made.events] });
-        between?.(made);
-        return ok('D-7');
-      },
-    };
-    return { made, rows, log };
-  };
-
-  const closedOutput = (given: World, change: Partial<DismissOptions> = {}): Promise<CommandOutput> =>
-    outputOf(given.made, { words: ['alpha'], closed: true, ...change }, BOARD_PORT, given.log);
-  const closedError = (given: World, change: Partial<DismissOptions> = {}): Promise<CliError> =>
-    errorOf(given.made, { words: ['alpha'], closed: true, ...change }, BOARD_PORT, given.log);
-
-  /** The worker is as it was: its pane lives, its copy and its record stay, and no row is written. */
-  const expectKept = async (given: World): Promise<void> => {
-    await expectNothingChanged(given.made, ['alpha']);
-    expect(given.rows).toEqual([]);
-    expect(hasPane(given.made, 'alpha')).toBe(true);
-    expect(lineExists(given.made, 'alpha')).toBe(true);
-  };
-
-  describe('the owner request form', () => {
-    const options = { words: ['alpha'], closed: true, askOwner: true };
-    const stop = 'Tell the owner why, and stop. The owner can check worker state with "factory status".';
-    const waitingOf = (...items: readonly unknown[]) => parseWaiting(JSON.stringify({ intro: '', groups: [], items }));
-    const originalCheckTime = '2030-01-05T10:00:00.000Z';
-    const storedRequest = (project = 'web', closed = ['B-1']) => {
-      const input = freeRequestOf({ id: 'alpha', project, closed, head: OLDER, checkedAt: originalCheckTime });
-      return { ...input, id: 'D-5' };
-    };
-    const askWorld = (waiting = waitingOf(), write: Awaited<ReturnType<RequestPort['ask']>> = ok('D-8')) => {
-      const writes: DecisionAskInput[] = [];
-      const port: RequestPort = {
-        waiting: async () => waiting,
-        ask: async (_deps, _home, _config, input) => {
-          writes.push(input);
-          return write;
-        },
-      };
-      return { port, writes };
-    };
-    const runAsk = (given: World, request: RequestPort, workItems = BOARD_PORT, change: Partial<DismissOptions> = {}) =>
-      runDismiss(given.made.deps, optionsOf({ ...options, ...change }), recipes, given.log, workItems, request);
-    const checkText = (value: string): void => {
-      expect(value).not.toMatch(/factory dismiss|--yes|run .+ again/i);
-    };
-    const expectRefusal = (result: Awaited<ReturnType<typeof runAsk>>, code: number, message: string): void => {
-      expect(result.ok).toBe(false);
-      if (result.ok) return;
-      expect(exitCodeOf[result.error.kind]).toBe(code);
-      expect(result.error.message).toContain(message);
-      expect(result.error.hint).toBe(stop);
-      checkText(`${result.error.message} ${result.error.hint}`);
-    };
-
-    it('opens one request with the checked head and keeps the worker and the decision log', async () => {
-      const board = boardText([itemRecord('B-1', { title: 'Private item title', status: 'done', lane: 'alpha' })]);
-      const given = await world({ git: { ignoredFiles: { [alpha]: ['cache/private.log'] } } }, board);
-      const { port, writes } = askWorld();
-      const before = new Map(given.made.deps.files);
-      const result = await runAsk(given, port);
-      expect(result).toMatchObject({ ok: true, value: { failed: false, json: { closed: true, askOwner: true, freed: false, request: 'D-8', reused: false } } });
-      if (result.ok) {
-        expect(textOf(result.value)).toContain('D-8');
-        expect(textOf(result.value)).toContain(`"factory decide D-8 done --home ${HOME}"`);
-        expect(textOf(result.value)).toContain('Confirm only if the worker is free.');
-        expect(textOf(result.value)).toContain(`"factory decide D-8 kept --home ${HOME}"`);
-        checkText(textOf(result.value));
-      }
-      expect(writes).toEqual([freeRequestOf({ id: 'alpha', project: 'web', closed: ['B-1'], head: HEAD, checkedAt: given.made.deps.now().toISOString() })]);
-      expect(given.made.deps.files).toEqual(before);
-      await expectKept(given);
-    });
-
-    it.each([
-      { name: 'opens a new request', matching: [], request: 'D-8', reused: false, writeCount: 1 },
-      { name: 'reuses the last request', matching: [storedRequest()], request: 'D-5', reused: true, writeCount: 0 },
-    ])('$name after it skips unrelated requests', async ({ matching, request, reused, writeCount }) => {
-      const given = await world();
-      const otherWorker = freeRequestOf({ id: 'beta', project: 'web', closed: ['B-2'], head: OLDER, checkedAt: originalCheckTime });
-      const plain = { title: 'Pick a plan', question: 'Use plan A?', options: [{ key: 'a', text: 'Yes' }] };
-      const waiting = waitingOf({ ...otherWorker, id: 'D-2' }, { ...plain, id: 'D-3' }, { ...plain, id: 'D-4', extra: true }, ...matching);
-      const { port, writes } = askWorld(waiting);
-      expect(await runAsk(given, port)).toMatchObject({ ok: true, value: { json: { request, reused } } });
-      expect(writes).toHaveLength(writeCount);
-      if (!reused) expect(writes[0]?.title).toBe('Free the worker alpha');
-      await expectKept(given);
-    });
-
-    it('reports the original check and the head from the fresh fetch when it reuses a request', async () => {
-      const given = await world();
-      const { port, writes } = askWorld(waitingOf(storedRequest()));
-      const result = await runAsk(given, port);
-      expect(result).toMatchObject({ ok: true, value: { json: { request: 'D-5', reused: true } } });
-      const text = result.ok ? textOf(result.value) : '';
-      expect(text).toContain(`Original check in D-5:\nPushed head: ${OLDER}\nChecked at: ${originalCheckTime}`);
-      expect(text).toContain(`Head checked on this run: ${HEAD}`);
-      expect(given.made.git.commands().filter((command) => command.startsWith('fetch '))).toHaveLength(1);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it('opens a new request if the owner closes the old request during the fetch', async () => {
-      let waiting = waitingOf(storedRequest());
-      const given = await world({ atFetch: () => { waiting = waitingOf(); } });
-      const { port, writes } = askWorld();
-      const result = await runAsk(given, { ...port, waiting: async () => waiting });
-      expect(result).toMatchObject({ ok: true, value: { json: { request: 'D-8', reused: false } } });
-      expect(writes).toEqual([freeRequestOf({ id: 'alpha', project: 'web', closed: ['B-1'], head: HEAD, checkedAt: given.made.deps.now().toISOString() })]);
-      await expectKept(given);
-    });
-
-    it.each([
-      { cause: 'the request no longer matches the closed items', next: waitingOf(storedRequest('web', ['B-2'])), message: 'Close D-5' },
-      { cause: 'the request board read fails', next: failure('the request file is missing'), message: 'cannot read the board: the request file is missing' },
-    ])('stops after the fetch if $cause', async ({ next, message }) => {
-      let waiting = waitingOf(storedRequest());
-      const given = await world({ atFetch: () => { waiting = next; } });
-      const { port, writes } = askWorld();
-      const result = await runAsk(given, { ...port, waiting: async () => waiting });
-      expectRefusal(result, 1, message);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it.each([['other', ['B-1']], ['web', ['B-2']]])('refuses a stale request for project %s and items %j before the fetch', async (project, closed) => {
-      const given = await world();
-      const { port, writes } = askWorld(waitingOf(storedRequest(project, closed)));
-      expectRefusal(await runAsk(given, port), 1, 'Close D-5');
-      expect(given.made.git.commands()).toEqual([]);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it('refuses a stale request when a closed item differs past the display limit', async () => {
-      const given = await world();
-      const shared = Array.from({ length: dismissWords.maxItemsNamed }, (_, i) => `B-${i + 1}`);
-      const { port, writes } = askWorld(waitingOf(storedRequest('web', [...shared, 'B-21'])));
-      const items = knownItem(null, { closed: [...shared, 'B-22'] });
-      expectRefusal(await runAsk(given, port, portOf({ alpha: items })), 1, 'Close D-5');
-      expect(given.made.git.commands()).toEqual([]);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it.each([
-      { change: { extra: true }, message: 'D-5' },
-      { change: { options: [{ key: 'done', text: 'The worker is free.' }] }, message: 'The owner can close D-5.' },
-      { change: { question: 'Stored question' }, message: 'The owner can close D-5.' },
-    ])('refuses a malformed free request before the fetch: $change', async ({ change, message }) => {
-      const given = await world();
-      const { port, writes } = askWorld(waitingOf({ ...storedRequest(), ...change }));
-      expectRefusal(await runAsk(given, port), 1, message);
-      expect(given.made.git.commands()).toEqual([]);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it.each<[string, Partial<Setup>, string, string]>([
-      ['dismiss-endable', { workers: [{ id: 'alpha', event: 'UserPromptSubmit' }] }, CLOSED, 'alpha'],
-      ['dismiss-closed-proof', {}, boardText([itemRecord('B-1', { status: 'doing', [boardKeys.unassignedFrom]: ['alpha'] })]), 'unassign mark'],
-      ['dismiss-endable', {}, boardText([itemRecord('B-1', { status: 'doing', lane: 'alpha' })]), 'open work'],
-      ['dismiss-closed-proof', {}, boardText([]), 'no closed item'],
-      ['dismiss-closed-proof', { git: { heads: {} } }, CLOSED, 'no commit'],
-    ])('names guard %s for setup %j and board %j', async (guard, setup, board, reason) => {
-      const given = await world(setup, board);
-      const { port, writes } = askWorld();
-      const result = await runAsk(given, port);
-      expectRefusal(result, 1, `opened no request: the guard ${guard} is not met:`);
-      expect(!result.ok && result.error.message).toContain(reason);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it('names the unknown work item guard when the board gives no known state', async () => {
-      const given = await world();
-      const { port, writes } = askWorld();
-      const result = await runAsk(given, port, unknownPort);
-      expectRefusal(result, 1, 'opened no request: the guard dismiss-work-item-unknown is not met:');
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it('stops without a guard or a request when it cannot read the work item board', async () => {
-      const given = await world({}, null);
-      const { port, writes } = askWorld();
-      const result = await runAsk(given, port);
-      expectRefusal(result, 1, 'cannot read the board');
-      expect(!result.ok && result.error.message).not.toMatch(/\bdismiss-/);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it('stops without a guard or a request when it cannot read the request board', async () => {
-      const given = await world();
-      const { port, writes } = askWorld(failure('the request file is missing', 'Run the command again.'));
-      const result = await runAsk(given, port);
-      expectRefusal(result, 1, 'cannot read the board: the request file is missing');
-      expect(!result.ok && result.error.message).not.toMatch(/\bdismiss-/);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it('prints the pushed guard and STUCK reasons instead of reusing a request for dirty work', async () => {
-      const given = await world({ git: { status: { [alpha]: ' M src/page.ts\0' } } });
-      const { port, writes } = askWorld(waitingOf(storedRequest()));
-      const result = await runAsk(given, port);
-      expect(result).toMatchObject({ ok: true, value: { failed: true, exitCode: 1 } });
-      if (result.ok) {
-        const text = textOf(result.value);
-        expect(text).toMatch(/guard dismiss-pushed is not met:.*\nSTUCK:.*src\/page\.ts/);
-        expect(text).toContain(stop);
-        expect(text).not.toContain('D-5');
-        checkText(text);
-      }
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it.each<[Partial<Setup>, number, string]>([
-      [{ env: {} }, 2, 'pane of the caller'],
-      [{ tmux: { sessions: {}, panes: [] } }, 3, 'session'],
-      [{ tmux: { sessions: { [NODE]: '/other' } } }, 4, 'session'],
-      [{ links: { [alpha]: '/other/work-copy' } }, 4, 'link'],
-      [{ config: { ...sampleConfigWithBoard(), core: { ...sampleConfigWithBoard().core, tracker: { kind: 'github', items: 'items', decisions: 'decisions', watch_interval: '5m' } } } }, 4, 'github'],
-      [{ git: { remotes: { [cloneOf('web')]: { copies: {}, fetchExit: 128 } } } }, 1, 'fetch'],
-    ])('keeps exit %j for the stop with code %s', async (setup, code, message) => {
-      const given = await world(setup);
-      const { port, writes } = askWorld();
-      expectRefusal(await runAsk(given, port), code, message);
-      if (message !== 'fetch') expect(given.made.git.commands().filter((command) => command.startsWith('fetch '))).toEqual([]);
-      expect(writes).toEqual([]);
-      if (code === 3) await expectNothingChanged(given.made, ['alpha']);
-      else await expectKept(given);
-    });
-
-    it('refuses a request field that exceeds its cap before the fetch', async () => {
-      const given = await world();
-      const { port, writes } = askWorld();
-      const items = knownItem(null, { closed: ['B-' + '1'.repeat(boardTextLimits.maxFieldTextChars)] });
-      expectRefusal(await runAsk(given, port, portOf({ alpha: items })), 1, '500 characters');
-      expect(given.made.git.commands()).toEqual([]);
-      expect(writes).toEqual([]);
-      await expectKept(given);
-    });
-
-    it('refuses a home with a hidden character before the fetch', async () => {
-      const home = HOME + String.fromCodePoint(0x200b);
-      const given = await world({ home, tmux: { coordinatorCommands: { [NODE]: coordinatorWordsOf(home, NODE) } } });
-      const { port, writes } = askWorld();
-      expectRefusal(await runAsk(given, port, BOARD_PORT, { home }), 1, 'a character that the screen does not show');
-      expect(given.made.git.commands()).toEqual([]);
-      expect(writes).toEqual([]);
-      expect(given.made.events).toEqual([]);
-    });
-
-    it('uses the stop remedy after a request write fault', async () => {
-      const given = await world();
-      const { port } = askWorld(waitingOf(), failure('cannot write the request', 'Run the command again.'));
-      expectRefusal(await runAsk(given, port), 1, 'cannot write the request');
-      await expectKept(given);
-    });
-  });
-
-  it('writes one decision row that the coordinator decides, and then frees the worker', async () => {
-    const given = await world({ git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
-    given.made.deps.seed(`${inbox}/review.md`, 'Looks fine.\n');
-    const review = `${layoutOf(HOME).reviewsDir}/B-1.md`;
-    given.made.deps.seed(review, 'Looks fine.\n');
-    const output = await closedOutput(given);
-    expect(output.failed).toBe(false);
-    expect(given.rows).toEqual([
-      {
-        eventsBefore: [],
-        input: {
-          title: 'Free the worker alpha',
-          decider: requestDeciders.coordinator,
-          decision: `Free the worker alpha. Closed items: B-1. Pushed head: ${HEAD}. Ignored files: 1. Inbox files: 1.`,
-        },
-      },
-    ]);
-    expect(given.made.events).toEqual(['terminate', 'worktree-remove']);
-    expect(await recordState(given.made, 'alpha')).toBe('absent');
-    expect(lineExists(given.made, 'alpha')).toBe(false);
-    expect(given.made.deps.files.get(review)).toBe('Looks fine.\n');
-    const text = textOf(output);
-    expect(text).toContain('Logged the decision D-7 to free the worker alpha.');
-    expect(text).toContain(`Removed the work copy ${alpha}.`);
-    expect(text).toContain('The removal deleted 1 ignored file: cache/a.log.');
-    expect(text).toContain('The removal deleted 1 inbox file: review.md.');
-    expect(output.json).toMatchObject({
-      schema: schemaIds.dismiss,
-      closed: true,
-      freed: true,
-      workers: [expect.objectContaining({ id: 'alpha', ended: true, ignored: ['cache/a.log'], inbox: ['review.md'] })],
-    });
-  });
-
-  it('names at most the cap of the closed items in the decision row, and counts the rest', async () => {
-    const ids = Array.from({ length: dismissWords.maxItemsNamed + 2 }, (_, index) => `B-${index + 1}`);
-    const given = await world({}, boardText(ids.map((id) => itemRecord(id, { status: 'done', lane: 'alpha' }))));
-    const output = await closedOutput(given);
-    expect(output.failed).toBe(false);
-    const named = ids.slice(0, dismissWords.maxItemsNamed).join(', ');
-    expect(given.rows.map((row) => row.input.decision)).toEqual([
-      `Free the worker alpha. Closed items: ${named} and 2 more. Pushed head: ${HEAD}. Ignored files: 0. Inbox files: 0.`,
-    ]);
-    expect(await recordState(given.made, 'alpha')).toBe('absent');
-  });
-
-  it('keeps the other workers: their records and panes stay', async () => {
-    const given = await world({ workers: [{ id: 'alpha' }, { id: 'beta' }] });
-    await closedOutput(given);
-    expect(await recordState(given.made, 'beta')).toBe('valid');
-    expect(hasPane(given.made, 'beta')).toBe(true);
-  });
-
-  it.each<[string, string | null, Partial<Setup>]>([
-    ['an item that was assigned and then unassigned', boardText([itemRecord('B-1', { status: 'doing', [boardKeys.unassignedFrom]: ['alpha'] })]), {}],
-    [
-      'an old closed item that was assigned after an unassign',
-      boardText([itemRecord('B-1', { status: 'open', [boardKeys.unassignedFrom]: ['alpha'] }), itemRecord('B-2', { status: 'done', lane: 'alpha' })]),
-      {},
-    ],
-    ['a worker that no item names', boardText([itemRecord('B-1', { status: 'done', lane: 'beta' })]), {}],
-    ['a setup with no worker field', CLOSED, { config: sampleConfig() }],
-    ['a board that cannot be read', null, {}],
-    ['a board that is not JSON', 'not json', {}],
-  ])('%s is refused with exit 4, the owner remedy, and nothing is written or freed', async (_name, board, change) => {
-    const given = await world(change, board);
-    const error = await closedError(given);
-    expect(error.kind).toBe('safety');
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.hint).toContain('dismiss alpha --yes');
-    expect(error.hint).toContain('terminal window');
-    await expectKept(given);
-  });
-
-  it('refuses a worker that still holds an open item, and frees nothing', async () => {
-    const given = await world({}, boardText([itemRecord('B-1', { status: 'doing', lane: 'alpha' }), itemRecord('B-2', { status: 'done', lane: 'alpha' })]));
-    const error = await closedError(given);
+  const expectStopped = async (made: Made, change: (made: Made) => void, reason: string, options: Partial<DismissOptions> = {}): Promise<void> => {
+    const error = await errorOf({ ...made, deps: changingDeps(made, change) }, { words: ['alpha'], yes: true, ...options }, BOARD_PORT);
     expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('open work: B-1');
-    await expectKept(given);
+    expect(error.message).toContain(reason);
+    expect(error.message).toContain('the worker alpha was not freed');
+    expect(error.message).toContain('Done before this fault: ended the pane');
+    expect(removals(made)).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('valid');
+    expect(lineExists(made, 'alpha')).toBe(true);
+  };
+
+  const withOpen = (...ids: readonly string[]): string =>
+    boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' }), ...ids.map((id) => itemRecord(id, { status: 'doing', lane: 'alpha' }))]);
+
+  it('stops when the board gives the worker an open item after the first check, also with --force', async () => {
+    for (const force of [false, true]) {
+      await expectStopped(await world(), ({ deps }) => deps.seed(BOARD_FILE, withOpen('B-2')), 'has new open work: B-2', { force });
+    }
   });
 
-  it('refuses a caller in a worker pane before it reads the board or the work copy', async () => {
-    const given = await world({ env: { TMUX_PANE: '%3', FACTORY_SESSION: NODE } });
-    const reads = countReadsOf(given.made.deps, BOARD_FILE);
-    const result = await runDismiss(reads.deps, optionsOf({ words: ['alpha'], closed: true }), recipes, given.log, BOARD_PORT, noRequests);
-    expect(!result.ok && result.error.kind).toBe('usage');
-    expect(reads.count()).toBe(0);
-    expect(given.made.git.commands()).toEqual([]);
-    await expectKept(given);
+  it('stops for one more open item when the user agreed to free the worker with another open item', async () => {
+    const made = await world({}, withOpen('B-2'));
+    await expectStopped(made, ({ deps }) => deps.seed(BOARD_FILE, withOpen('B-2', 'B-3')), 'has new open work: B-3', { force: true });
   });
 
-  it('is a flag of the command line: it reaches the caller rule, whose remedy names the closed command', async () => {
-    const given = await world({ env: { TMUX_PANE: undefined, FACTORY_SESSION: undefined } });
-    const sink = captureSink();
-    expect(await runCli(['dismiss', 'alpha', '--closed', '--home', HOME], given.made.deps, sink)).toBe(2);
-    expect(sink.errors.join('')).toContain('factory dismiss alpha --closed');
-    expect(given.made.git.commands()).toEqual([]);
+  it('stops when the board cannot be read the second time', async () => {
+    await expectStopped(await world(), ({ deps }) => deps.seed(BOARD_FILE, 'not json'), 'cannot read the board');
   });
 
-  it('refuses a caller outside every session before it reads the board or the work copy', async () => {
-    const given = await world({ env: { TMUX_PANE: undefined, FACTORY_SESSION: undefined } });
-    const error = await closedError(given);
-    expect(error.kind).toBe('usage');
-    expect(given.made.git.commands()).toEqual([]);
-    await expectKept(given);
+  it('stops when the config no longer names the worker field at the second read of the board', async () => {
+    const { worker_field: _field, ...board } = sampleBoard();
+    await expectStopped(await world(), ({ deps }) => seedConfig(deps, HOME, sampleConfigWithBoard(board)),
+      'the board no longer says what work the worker alpha has');
   });
 
-  it.each<[string, Partial<DismissOptions>]>([
-    ['--yes', { yes: true }],
-    ['--idle', { idle: true, words: [] }],
-    ['no id', { words: [] }],
-    ['two ids', { words: ['alpha', 'beta'] }],
-  ])('takes %s as a usage error and runs no program', async (_name, change) => {
-    const given = await world();
-    const error = await closedError(given, change);
-    expect(error.kind).toBe('usage');
-    expect(given.made.git.commands()).toEqual([]);
-    expect(given.made.tmux.commands()).toEqual([]);
-    await expectKept(given);
+  it('frees a worker when the board cannot be read in both checks', async () => {
+    const made = await world({}, 'not json');
+    const output = await outputOf(made, { words: ['alpha'], yes: true }, BOARD_PORT);
+    expect(output.failed).toBe(false);
+    expect(textOf(output)).toContain('The board does not say if the worker alpha has open work.');
+    expect(output.warnings).toEqual([expect.stringContaining(files.board)]);
   });
 
-  it('prints STUCK with the remedy of the closed path for work that is not clean, writes no row and frees nothing', async () => {
-    const given = await world({ git: { status: { [alpha]: ' M src/page.ts\0' } } });
-    const output = await closedOutput(given);
-    expect(output.exitCode).toBe(1);
-    expect(output.failed).toBe(true);
-    expect(output.lines.filter((line) => line.text.startsWith(dismissWords.stuck)).map((line) => line.text).join('\n')).toContain('src/page.ts');
-    expect(textOf(output)).toContain('dismiss alpha --closed');
-    expect(output.json).toMatchObject({ closed: true, freed: false });
-    await expectKept(given);
-  });
-
-  it('frees a squashed branch that the remote dropped only when its head is the recorded head', async () => {
-    const same = await world({ git: squashed }, recorded(HEAD));
-    expect((await closedOutput(same)).failed).toBe(false);
-    expect(same.rows).toHaveLength(1);
-    expect(await recordState(same.made, 'alpha')).toBe('absent');
-
-    const other = await world({ git: squashed }, recorded(MERGE));
-    const stuck = await closedOutput(other);
-    expect(stuck.exitCode).toBe(1);
-    expect(textOf(stuck)).toContain(`${dismissWords.stuck} the branch worker/alpha is not on the remote`);
-    await expectKept(other);
-
-    const none = await world({ git: squashed });
-    expect((await closedOutput(none)).exitCode).toBe(1);
-    await expectKept(none);
-  });
-
-  it('keeps the owner yes path as it was for the same squashed branch', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], git: squashed });
-    const output = await outputOf(made, { words: ['alpha'], yes: true });
-    expect(output.exitCode).toBe(1);
-    expect(textOf(output)).toContain(`${dismissWords.stuck} the branch worker/alpha is not on the remote`);
-    await expectNothingChanged(made, ['alpha']);
-  });
-
-  describe('the check right before the removal', () => {
-    const expectStopped = async (given: World, reason: string): Promise<void> => {
-      const error = await closedError(given);
-      expect(error.kind).toBe('failure');
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain(reason);
-      expect(error.message).toContain('the worker alpha was not freed');
-      expect(error.message).toContain('The decision D-7 stays in the log');
-      expect(given.rows).toHaveLength(1);
-      expect(removals(given.made)).toEqual([]);
-      expect(await recordState(given.made, 'alpha')).toBe('valid');
-      expect(lineExists(given.made, 'alpha')).toBe(true);
-    };
-
-    it('stops when the board gives the worker an open item after the first check', async () => {
-      const given = await world({}, CLOSED, (made) =>
-        made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' }), itemRecord('B-2', { status: 'doing', lane: 'alpha' })])),
-      );
-      await expectStopped(given, 'open work: B-2');
-    });
-
-    it('stops when the board cannot be read the second time', async () => {
-      const given = await world({}, CLOSED, (made) => made.deps.seed(BOARD_FILE, 'not json'));
-      await expectStopped(given, 'cannot read the board');
-    });
-
-    it('stops when the work copy gets a commit that the remote lacks after the first check', async () => {
+  it('stops when the head moves after the first check, also when the remote branch holds the new head, and also with --force', async () => {
+    for (const force of [false, true]) {
       const heads: Record<string, string> = { [alpha]: HEAD };
-      const given = await world({ git: { heads } }, CLOSED, () => {
+      const made = await world({ git: { heads, ancestors: { [HEAD]: [OLDER] } } });
+      const move = (): void => {
         heads[alpha] = OLDER;
-      });
-      await expectStopped(given, `the head of the work copy moved from ${HEAD} to ${OLDER} after the first check`);
-    });
-
-    it('stops when the head moves after the first check to a commit that the copy of the remote branch also holds', async () => {
-      const heads: Record<string, string> = { [alpha]: HEAD };
-      const given = await world({ git: { heads, ancestors: { [HEAD]: [OLDER] } } }, CLOSED, () => {
-        heads[alpha] = OLDER;
-      });
-      await expectStopped(given, `the head of the work copy moved from ${HEAD} to ${OLDER} after the first check`);
-      expect(given.rows[0]?.input.decision).toContain(`Pushed head: ${HEAD}.`);
-    });
-
-    it('stops when the recorded head that cleared the first check leaves the board before the second check', async () => {
-      const given = await world({ git: squashed }, recorded(HEAD), (made) => made.deps.seed(BOARD_FILE, CLOSED));
-      await expectStopped(given, 'the branch worker/alpha is not on the remote');
-      expect(given.rows[0]?.input.decision).toContain(`Pushed head: ${HEAD}.`);
-    });
-
-    it('stops when the work copy gets a changed file after the first check', async () => {
-      const status: Record<string, string> = {};
-      const given = await world({ git: { status } }, CLOSED, () => {
-        status[alpha] = ' M late.ts\0';
-      });
-      await expectStopped(given, 'late.ts');
-    });
-  });
-
-  describe('the head that the pushed test judged', () => {
-    /** The deps in which the head of the work copy moves right after the first read of it: the read of the pushed test. */
-    const movingHead = (made: Made, move: () => void): FakeDeps => {
-      let reads = 0;
-      return {
-        ...made.deps,
-        run: async (command, args, options) => {
-          const result = await made.deps.run(command, args, options);
-          if (command === 'git' && args.includes(alpha) && args.includes('rev-parse') && args.includes('HEAD')) {
-            reads += 1;
-            if (reads === 1) move();
-          }
-          return result;
-        },
       };
-    };
+      await expectStopped(made, move, `the head of the work copy moved from ${HEAD} to ${OLDER} after the first check`, { force });
+    }
+  });
 
-    it('names that head in the row, and stops the free when the head moved after the test, though the new head is pushed too', async () => {
-      const heads: Record<string, string> = { [alpha]: HEAD };
-      const given = await world({ git: { heads, ancestors: { [HEAD]: [OLDER] } } });
-      const moving = movingHead(given.made, () => {
-        heads[alpha] = OLDER;
-      });
-      const result = await runDismiss(moving, optionsOf({ words: ['alpha'], closed: true }), recipes, given.log, BOARD_PORT, noRequests);
-      expect(given.rows.map((row) => row.input.decision)).toEqual([expect.stringContaining(`Pushed head: ${HEAD}.`)]);
-      expect(!result.ok && result.error.message).toContain(`the head of the work copy moved from ${HEAD} to ${OLDER} after the first check`);
-      expect(removals(given.made)).toEqual([]);
-      expect(await recordState(given.made, 'alpha')).toBe('valid');
-    });
+  it('stops when the recorded head that cleared the first check leaves the board before the second check', async () => {
+    const made = await world({ git: { remotes: { [cloneOf('web')]: { copies: {} } } } }, closedBoard({ [boardKeys.mergedPrHead]: HEAD }));
+    await expectStopped(made, ({ deps }) => deps.seed(BOARD_FILE, closedBoard()), 'the branch worker/alpha is not on the remote');
+  });
+
+  it('stops when the work copy gets a changed file after the first check, also with --force', async () => {
+    for (const force of [false, true]) {
+      const status: Record<string, string> = {};
+      const late = (): void => {
+        status[alpha] = ' M late.ts\0';
+      };
+      await expectStopped(await world({ git: { status } }), late, 'late.ts', { force });
+    }
+  });
+
+  it('keeps the work copy if the branch changes at the same head, also with --force', async () => {
+    const headBranches: Record<string, string> = { [alpha]: 'worker/alpha' };
+    const change = (): void => {
+      headBranches[alpha] = 'other';
+    };
+    await expectStopped(await world({ git: { headBranches } }), change, 'the branch of the work copy changed', { force: true });
+  });
+
+  it('keeps a record that now names a worker in another project', async () => {
+    const file = workerPathsOf(HOME, 'alpha').recordFile;
+    await expectStopped(await world(), ({ deps }) => {
+      deps.seed(file, (deps.files.get(file) ?? '').replace(alpha, copyOf('alpha', 'api')).replace('"web"', '"api"'));
+    }, 'the project of the worker changed');
+  });
+
+  it('keeps the record when the session pointer changes after the pane ends', async () => {
+    await expectStopped(await world(), ({ deps }) => {
+      deps.seed(workerPathsOf(HOME, 'alpha').lastSessionFile, `${sessionOf(1)}\n`);
+    }, 'the session of the worker changed');
+  });
+
+  it('keeps an inbox file that arrived after the first check', async () => {
+    const made = await world();
+    const file = `${workerPathsOf(HOME, 'alpha').inboxDir}/late.md`;
+    await expectStopped(made, ({ deps }) => deps.seed(file, 'notes'), 'the list of inbox files changed', { force: true });
+    expect(made.deps.files.get(file)).toBe('notes');
+  });
+
+  it('keeps a new ignored file that the first check did not list', async () => {
+    const files: string[] = [];
+    const made = await world({ git: { ignoredFiles: { [alpha]: files } } });
+    await expectStopped(made, () => files.push('late.log'), 'the list of ignored files changed');
+  });
+
+  it('keeps the work copy if its git folder changes with a valid back link', async () => {
+    const other = adminOf('beta');
+    await expectStopped(await world(), ({ deps }) => {
+      deps.seed(`${alpha}/.git`, `gitdir: ${other}\n`);
+      deps.seed(`${other}/gitdir`, `${alpha}/.git\n`);
+    }, 'the work copy changed');
+  });
+
+  it('stops when HEAD leaves its branch for a commit on no branch after the first check', async () => {
+    const headBranches: Record<string, string | null> = {};
+    const leave = (): void => {
+      headBranches[alpha] = null;
+    };
+    await expectStopped(await world({ git: { headBranches } }), leave, 'is on no branch', { force: true });
   });
 
   describe('the state lock of the free', () => {
     const LOCK_FILE = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
-    const lineFile = (made: Made): string => `${layoutOf(HOME).heartbeatDir}/${made.sessions.get('alpha') ?? ''}`;
     const recordDir = workerPathsOf(HOME, 'alpha').dir;
-    const lockWord = (made: Made): string => (made.deps.files.has(LOCK_FILE) ? 'held' : 'free');
-    /** A board writer: it takes the state lock as `commitBoardChange` does. */
-    const writer = (made: Made) => (): Promise<boolean> => withStateLock(made.deps, layoutOf(HOME), async () => ok(undefined)).then((result) => result.ok);
 
-    /** The deps that note the state of the lock at the read of the board, and before each step that removes something. */
-    const lockTrail = (made: Made, trail: string[]): FakeDeps => {
+    it('holds the lock from the second read of the board to the delete of the record', async () => {
+      const made = await world();
+      const lineFile = `${layoutOf(HOME).heartbeatDir}/${made.sessions.get('alpha') ?? ''}`;
+      const trail: string[] = [];
       const note = (step: string): void => {
-        trail.push(`${step}:${lockWord(made)}`);
+        trail.push(`${step}:${made.deps.files.has(LOCK_FILE) ? 'held' : 'free'}`);
       };
-      return {
+      const deps: FakeDeps = {
         ...made.deps,
         run: (command, args, options) => {
           if (command === 'git' && args.includes('worktree') && args.includes('remove')) note('remove the work copy');
@@ -2196,169 +2072,70 @@ describe('dismiss ID --closed: the in-session free of a finished worker', () => 
             return made.deps.fs.readTextLimited(path, maxBytes, decode);
           },
           remove: (path) => {
-            if (path === lineFile(made)) note('delete the line');
+            if (path === lineFile) note('delete the line');
             if (path === recordDir) note('delete the record');
             return made.deps.fs.remove(path);
           },
         },
       };
-    };
-
-    it('holds the lock from the second read of the board to the delete of the record, and not while the row is written', async () => {
-      const given = await world();
-      const trail: string[] = [];
-      const log: DecisionLogPort = {
-        log: async () => {
-          trail.push(`write the row:${lockWord(given.made)}`);
-          return ok('D-7');
-        },
-      };
-      const result = await runDismiss(lockTrail(given.made, trail), optionsOf({ words: ['alpha'], closed: true }), recipes, log, BOARD_PORT, noRequests);
-      expect(result.ok).toBe(true);
-      const at = trail.indexOf('write the row:free');
-      expect(at).toBeGreaterThan(0);
-      expect(trail.slice(0, at).every((step) => step.endsWith(':free'))).toBe(true);
-      expect(trail.slice(at + 1)).toEqual([
+      const output = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true }, BOARD_PORT);
+      expect(output.failed).toBe(false);
+      expect(trail).toEqual([
+        'read the board:free',
         'read the board:held',
         'remove the work copy:held',
         'delete the line:held',
         'delete the record:held',
       ]);
-      expect(lockWord(given.made)).toBe('free');
+      expect(made.deps.files.has(LOCK_FILE)).toBe(false);
     });
 
     it('makes a board writer wait while the work copy is removed, so no item can name the worker before its record is gone', async () => {
-      const given = await world();
+      const made = await world();
+      const write = (): Promise<boolean> => withStateLock(made.deps, layoutOf(HOME), async () => ok(undefined)).then((result) => result.ok);
       const blocked: boolean[] = [];
-      const competing = writer(given.made);
-      const moving: FakeDeps = {
-        ...given.made.deps,
+      const deps: FakeDeps = {
+        ...made.deps,
         run: async (command, args, options) => {
-          if (command === 'git' && args.includes('worktree') && args.includes('remove')) blocked.push(!(await competing()));
-          return given.made.deps.run(command, args, options);
+          if (command === 'git' && args.includes('worktree') && args.includes('remove')) blocked.push(!(await write()));
+          return made.deps.run(command, args, options);
         },
       };
-      const result = await runDismiss(moving, optionsOf({ words: ['alpha'], closed: true }), recipes, given.log, BOARD_PORT, noRequests);
-      expect(result.ok).toBe(true);
+      await outputOf({ ...made, deps }, { words: ['alpha'], yes: true }, BOARD_PORT);
       expect(blocked).toEqual([true]);
-      expect(await competing()).toBe(true);
+      expect(await write()).toBe(true);
     });
 
-    it('frees nothing more when another process holds the lock: the work copy and the record stay, and the fault names the pane that ended', async () => {
-      const given = await world();
-      given.made.deps.seed(LOCK_FILE, 'another-holder\n');
-      const error = await closedError(given);
+    it('frees nothing more when another process holds the lock, and names the pane that ended', async () => {
+      const made = await world();
+      made.deps.seed(LOCK_FILE, 'another-holder\n');
+      const error = await errorOf(made, { words: ['alpha'], yes: true }, BOARD_PORT);
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain('another process holds the lock');
       expect(error.message).toContain('Done before this fault: ended the pane');
-      expect(error.message).toContain('The decision D-7 stays in the log');
-      expect(removals(given.made)).toEqual([]);
-      expect(await recordState(given.made, 'alpha')).toBe('valid');
-      expect(lineExists(given.made, 'alpha')).toBe(true);
+      expect(removals(made)).toEqual([]);
+      expect(await recordState(made, 'alpha')).toBe('valid');
+      expect(lineExists(made, 'alpha')).toBe(true);
     });
   });
 
-  it('names the owner for a removal that git refuses, and gives the coordinator no unlock, no force and no delete by hand', async () => {
-    const given = await world({ git: { worktreeRemoveFails: { [cloneOf('web')]: 'fatal: cannot remove a locked working tree' } } });
-    const error = await closedError(given);
-    const hint = error.hint ?? '';
-    expect(error.kind).toBe('failure');
-    expect(hint).toContain('The owner runs "factory dismiss alpha --yes" in a terminal window outside a factory session');
-    expect(hint).not.toContain('--force');
-    expect(hint).not.toContain('unlock');
-    expect(hint).not.toContain('by hand');
-    expect(removals(given.made)).toEqual([`worktree remove -- ${alpha}`]);
-    expect(await recordState(given.made, 'alpha')).toBe('valid');
-  });
-
-  it('writes no row and frees nothing when the decision log fails', async () => {
-    const given = await world();
-    const error = await errorOf(given.made, { words: ['alpha'], closed: true }, BOARD_PORT, noLog);
-    expect(error.message).toContain('the test gives no decision log');
-    await expectNothingChanged(given.made, ['alpha']);
-    expect(hasPane(given.made, 'alpha')).toBe(true);
-  });
-
-  describe('display data on the work item is never read', () => {
-    /** Display data that claims the work is done and merged. */
-    const CLAIM: WorkItemDisplay = { title: 'Merged', stage: 'merged', stageAt: '2030-01-02T10:11:12.345Z', status: 'done' };
-    const OPEN = boardText([itemRecord('B-1', { status: 'doing', lane: 'alpha' }), itemRecord('B-2', { status: 'done', lane: 'alpha' })]);
-
-    /** The port of the board with the display data of each known work item set to `display`, or left off when it is null. */
-    const shownAs = (display: WorkItemDisplay | null): WorkItemPort => ({
-      itemsOf: async (deps, home, ids) => {
-        const read = await BOARD_PORT.itemsOf(deps, home, ids);
-        if (!read.ok) return read;
-        const shown = ([id, work]: readonly [string, WorkItem]): [string, WorkItem] => [
-          id,
-          work.state === 'known'
-            ? knownItem(work.item, { closed: work.closed, parked: work.parked, mergedPrHeads: work.mergedPrHeads, ...(display === null ? {} : { display }) })
-            : work,
-        ];
-        return ok(new Map([...read.value].map(shown)));
-      },
-    });
-
-    it.each<[string, WorkItemDisplay | null]>([
-      ['no display data', null],
-      ['display data that claims the work is done', CLAIM],
-    ])('frees a finished worker with the same result and the same row for %s', async (_name, display) => {
-      const plain = await world();
-      const shown = await world();
-      const expected = await outputOf(plain.made, { words: ['alpha'], closed: true }, shownAs(null), plain.log);
-      const output = await outputOf(shown.made, { words: ['alpha'], closed: true }, shownAs(display), shown.log);
-      expect(output.failed).toBe(false);
-      expect({ exitCode: output.exitCode, text: textOf(output), json: output.json }).toEqual({
-        exitCode: expected.exitCode,
-        text: textOf(expected),
-        json: expected.json,
-      });
-      expect(shown.rows).toEqual(plain.rows);
-      expect(shown.made.events).toEqual(plain.made.events);
-    });
-
-    it('refuses a worker with open work the same way when the display data of its item claims that the work is done', async () => {
-      const plain = await world({}, OPEN);
-      const shown = await world({}, OPEN);
-      const expected = await errorOf(plain.made, { words: ['alpha'], closed: true }, shownAs(null), plain.log);
-      const error = await errorOf(shown.made, { words: ['alpha'], closed: true }, shownAs(CLAIM), shown.log);
-      expect(error).toEqual(expected);
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain('open work: B-1');
-      await expectKept(shown);
-    });
-
-    it('refuses a worker with open work in the free of an idle worker, whatever the display data says', async () => {
-      const made = await make({ workers: [{ id: 'alpha' }] });
-      const open = knownItem('item 7', { display: CLAIM });
-      const error = await errorOf(made, { words: ['alpha'], yes: true }, portOf({ alpha: open }));
-      expect(error).toEqual(await errorOf(made, { words: ['alpha'], yes: true }, portOf({ alpha: busyWith('item 7') })));
-      expect(error.message).toContain('open work: item 7');
-      await expectNothingChanged(made, ['alpha']);
-    });
+  it('gives the same result whatever the display data of a work item claims', async () => {
+    const claim: WorkItemDisplay = { title: 'Merged', stage: 'merged', stageAt: '2030-01-02T10:11:12.345Z', status: 'done' };
+    const run = async (work: WorkItem): Promise<CommandOutput> =>
+      outputOf(await make({ workers: [{ id: 'alpha' }] }), { words: ['alpha'], yes: true }, portOf({ alpha: work }));
+    expect(await run(knownItem('B-7', { display: claim }))).toEqual(await run(busyWith('B-7')));
+    expect(await run(knownItem(null, { display: claim }))).toEqual(await run(NONE));
   });
 });
 
-describe('the guards of dismiss', () => {
+describe('the checks of dismiss', () => {
   const alpha = copyOf('alpha');
   const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);
-  const DECISION_LOG = join(layoutOf(HOME).stateDir, files.decisionLog);
-  /** A piece of the line that names the checks that the guard turned off. */
-  const UNCHECKED = 'did not check that the worker can end now';
-  const OFF: GuardedSetup = { off: [guardIds.dismiss] };
-  /** The caller is the coordinator pane of the node: the env of its pane, and the start command that `start` gives it. */
-  const AS_COORDINATOR: Partial<Setup> = {
-    tmux: { coordinatorCommands: { [NODE]: coordinatorWordsOf(HOME, NODE) } },
-    env: { TMUX_PANE: COORDINATOR_PANE, FACTORY_SESSION: NODE },
-  };
-
-  /** The worker alpha on a node whose local file holds each guard of `guards` off, with the owner record unless it has none. */
-  const guardedMake = async (guards: GuardedSetup, origin: string, setup: Setup = {}): Promise<Made> => {
-    const off = guards.off ?? [];
-    const config = withGuardsOff(setup.config ?? sampleConfig(), off);
+  /** The worker alpha on a node of the factory list. */
+  const listedMake = async (setup: Setup = {}): Promise<Made> => {
+    const config = setup.config ?? sampleConfig();
     const made = await make({ workers: [{ id: 'alpha' }], ...setup, config });
-    registerRoot(made.deps, HOME, config.core.node.id, [], origin);
-    if (guards.record !== false) made.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, made.deps.now()));
+    registerRoot(made.deps, HOME, config.core.node.id);
     return made;
   };
 
@@ -2371,110 +2148,38 @@ describe('the guards of dismiss', () => {
 
   const isFreed = async (made: Made): Promise<boolean> => (await recordState(made, 'alpha')) === 'absent';
 
-  it('dismiss ID --closed --ask-owner writes its request while the setup declares a required field for a request', async () => {
-    const { stateDir } = layoutOf(HOME);
-    const waitingFile = join(stateDir, files.waiting);
-    const board = boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]);
-    const sample = sampleBoard();
-    const made = await make({
-      workers: [{ id: 'alpha' }],
-      config: sampleConfigWithBoard({
-        ...sample,
-        fields: [...(sample.fields ?? []), { name: 'risk', target: 'request', kind: 'values', values: ['low', 'high'], required: true }],
-      }),
-      ...AS_COORDINATOR,
-      git: { saves: { [stateDir]: { files: { [files.board]: board, [files.waiting]: EMPTY_WAITING, [files.decisionLog]: EMPTY_LOG } } } },
-    });
-    made.deps.seedDir(join(stateDir, '.git'));
-    expect(await installGuard(made.deps, stateDir, stateDir)).toMatchObject({ ok: true });
-    made.deps.seed(BOARD_FILE, board);
-    made.deps.seed(waitingFile, EMPTY_WAITING);
-    made.deps.seed(DECISION_LOG, EMPTY_LOG);
-
-    // The setup is in force: a request of a person needs the field.
-    const plain = captureSink();
-    expect(await runCli(['request', 'add', '--title', 'New', '--question', 'Go?', '--option', 'a=Yes', '--home', HOME], made.deps, plain)).toBe(2);
-    expect(plain.errors.join('')).toContain('the field risk is required');
-    expect(made.deps.files.get(waitingFile)).toBe(EMPTY_WAITING);
-
-    const result = await runOn(made, ['alpha', '--closed', '--ask-owner']);
-    expect(result.code, result.err).toBe(0);
-    expect(result.out).toContain('Opened D-1 for worker alpha. This run freed nothing.');
-    const { items } = JSON.parse(made.deps.files.get(waitingFile) ?? '') as { items: { id: string; title: string; fields: { label: string }[] }[] };
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ id: 'D-1', title: 'Free the worker alpha' });
-    expect(items[0]?.fields.map(({ label }) => label)).not.toContain('risk');
-    await expectNothingChanged(made, ['alpha']);
-  });
-
-  describe.each(FOLDER_ORIGINS)('the dismiss guard in %s', (_folder, origin) => {
-    it('dismiss ID --closed keeps a former worker if its item is still open', async () => {
-      const { stateDir } = layoutOf(HOME);
-      const board = boardText([itemRecord('B-1', { lane: 'alpha' }), itemRecord('B-2', { status: 'done', lane: 'alpha' })]);
-      const made = await guardedMake({ off: [guardIds.boardEdits] }, origin, {
-        config: sampleConfigWithBoard(), ...AS_COORDINATOR,
-        git: { saves: { [stateDir]: { files: { [files.board]: board } } } },
-      });
-      made.deps.seedDir(join(stateDir, '.git'));
-      expect(await installGuard(made.deps, stateDir, stateDir)).toMatchObject({ ok: true });
-      made.deps.seed(BOARD_FILE, board);
-      made.deps.seed(join(stateDir, files.waiting), EMPTY_WAITING);
-      made.deps.seed(DECISION_LOG, EMPTY_LOG);
-      const update = captureSink();
-      const code = await runCli(['item', 'update', 'B-1', '--field', 'lane=beta', '--home', HOME], made.deps, update);
-      expect(code, update.errors.join('')).toBe(0);
-      expect(made.deps.files.get(BOARD_FILE)).toContain('"lane": "beta"');
-
-      const result = await runOn(made, ['alpha', '--closed']);
-      expect(result.err).toContain('frees nothing: the open items B-1 carry the unassign mark of the worker alpha');
-      expect(result.code).toBe(4);
-      expect(made.deps.files.get(DECISION_LOG)).toBe(EMPTY_LOG);
-      await expectNothingChanged(made, ['alpha']);
-    });
-
-    it.each(guardStatesOf(guardIds.dismiss))('dismiss ID --yes frees a worker whose branch is not on the remote only while the guard counts as off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { git: { remotes: { [cloneOf('web')]: { copies: {} } } } });
+  describe('the checks of a free', () => {
+    it('dismiss ID --yes keeps a worker whose branch is not on the remote', async () => {
+      const made = await listedMake({ git: { remotes: { [cloneOf('web')]: { copies: {} } } } });
       const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.err).toBe(on ? 1 : 0);
-      expect(await isFreed(made)).toBe(!on);
-      expect(result.out.includes(UNCHECKED)).toBe(!on);
+      expect(result.code, result.err).toBe(1);
+      expect(await isFreed(made)).toBe(false);
     });
 
-    it.each(guardStatesOf(guardIds.dismiss))('dismiss ID --yes frees a worker that has open work only while the guard counts as off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { config: sampleConfigWithBoard() });
+    it('dismiss ID --yes keeps a worker that has open work', async () => {
+      const made = await listedMake({ config: sampleConfigWithBoard() });
       made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'doing', lane: 'alpha' })]));
       const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.err).toBe(on ? 1 : 0);
-      expect(await isFreed(made)).toBe(!on);
+      expect(result.code, result.err).toBe(1);
+      expect(await isFreed(made)).toBe(false);
     });
 
-    it.each(guardStatesOf(guardIds.dismiss))('the dry run lists ignored files with each guard value: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
+    it('the dry run lists ignored files', async () => {
+      const made = await listedMake({ git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
       const result = await runOn(made, ['alpha']);
       expect(result.code, result.err).toBe(0);
       expect(result.out).toContain('The removal deletes 1 ignored file: cache/a.log.');
-      expect(result.out.includes(UNCHECKED)).toBe(!on);
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it.each(guardStatesOf(guardIds.dismiss))('dismiss --idle lists the ignored count with each guard value: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { config: sampleConfigWithBoard(), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
+    it('dismiss --idle lists the ignored count', async () => {
+      const made = await listedMake({ config: sampleConfigWithBoard(), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
       made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]));
       const result = await runOn(made, ['--idle', '--json']);
       expect(result.code, result.err).toBe(0);
       const json = JSON.parse(result.out) as { readonly workers: readonly unknown[] };
-      expect(json.workers).toEqual([expect.objectContaining({ id: 'alpha', pushed: on ? true : null, ignoredCount: 1 })]);
+      expect(json.workers).toEqual([expect.objectContaining({ id: 'alpha', pushed: true, ignoredCount: 1 })]);
       await expectNothingChanged(made, ['alpha']);
-    });
-
-    it.each(guardStatesOf(guardIds.dismiss))('dismiss ID --closed frees a worker that no closed item names, and logs no decision, only while the guard counts as off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { config: sampleConfigWithBoard(), ...AS_COORDINATOR });
-      made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'beta' })]));
-      const result = await runOn(made, ['alpha', '--closed']);
-      expect(result.code, result.err).toBe(on ? 4 : 0);
-      expect(await isFreed(made)).toBe(!on);
-      expect(made.deps.files.has(DECISION_LOG)).toBe(false);
-      expect(result.out.includes('logged no decision')).toBe(!on);
     });
   });
 
@@ -2484,36 +2189,12 @@ describe('the guards of dismiss', () => {
   };
   const freeModeSetup = (mode: string): Setup => ({
     config: sampleConfigWithBoard(),
-    ...(mode === '--closed' ? AS_COORDINATOR : {}),
     ...(mode === '--idle' ? { terminal: { answer: 'alpha' } } : {}),
   });
 
-  describe.each(FOLDER_ORIGINS)('the dismiss guard in %s, with the guard off and a matching record', (_folder, origin) => {
-    it('dismiss ID still runs the dry run first: with no yes flag it ends nothing and removes nothing', async () => {
-      const made = await guardedMake(OFF, origin);
-      const result = await runOn(made, ['alpha']);
-      expect(result.code, result.err).toBe(0);
-      expect(result.out).toContain(`Would remove the work copy ${alpha}`);
-      await expectNothingChanged(made, ['alpha']);
-    });
-
-    it('dismiss ID --yes still removes a work copy only with the plain git command and keeps the branch, so git keeps a copy with a changed file', async () => {
-      const made = await guardedMake(OFF, origin, {
-        git: { status: { [alpha]: ' M src/changed.ts\0' }, worktreeRemoveFails: { [cloneOf('web')]: 'fatal: contains modified or untracked files' } },
-      });
-      const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.out).toBe(1);
-      expect(result.err).toContain('contains modified or untracked files');
-      expect(result.err).not.toContain('--force');
-      expect(result.err).toContain('Check the work copy and its remote branch');
-      expect(result.err).not.toContain('its work is pushed');
-      expect(removals(made)).toEqual([`worktree remove -- ${alpha}`]);
-      expect(made.git.commands().filter((command) => /^branch -[dD]\b/.test(command))).toEqual([]);
-      expect(await recordState(made, 'alpha')).toBe('valid');
-    });
-
-    it.each(['--yes', '--closed', '--idle'])('lists the ignored files that a free deletes with %s', async (mode) => {
-      const made = await guardedMake(OFF, origin, {
+  describe('the files that a free deletes', () => {
+    it.each(['--yes', '--idle'])('lists the ignored files that a free deletes with %s', async (mode) => {
+      const made = await listedMake({
         ...freeModeSetup(mode), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } },
       });
       seedClosedItem(made);
@@ -2523,8 +2204,8 @@ describe('the guards of dismiss', () => {
       expect(await isFreed(made)).toBe(true);
     });
 
-    it.each(['dry run', '--yes', '--closed', '--idle'])('stops on a fault of the ignored file list with %s', async (mode) => {
-      const made = await guardedMake(OFF, origin, {
+    it.each(['dry run', '--yes', '--idle'])('stops on a fault of the ignored file list with %s', async (mode) => {
+      const made = await listedMake({
         ...freeModeSetup(mode), git: { ignoredReadFails: { [alpha]: 'fatal: unable to read the index' } },
       });
       seedClosedItem(made);
@@ -2534,22 +2215,8 @@ describe('the guards of dismiss', () => {
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it('dismiss --idle tells the owner to check the work copy and remote branch after git refuses removal', async () => {
-      const made = await guardedMake(OFF, origin, {
-        ...freeModeSetup('--idle'), git: { worktreeRemoveFails: { [cloneOf('web')]: 'fatal: contains modified or untracked files' } },
-      });
-      seedClosedItem(made);
-      const result = await runOn(made, ['--idle']);
-      expect(result.code).toBe(1);
-      expect(result.err).toContain('contains modified or untracked files');
-      expect(result.err).toContain('Check the work copy and its remote branch');
-      expect(result.err).not.toContain('its work is pushed');
-      expect(removals(made)).toEqual([`worktree remove -- ${alpha}`]);
-      expect(await recordState(made, 'alpha')).toBe('valid');
-    });
-
-    it('dismiss ID --yes still stops with exit 4 for a record whose work copy is outside the work copies folder, and nothing changes', async () => {
-      const made = await guardedMake(OFF, origin);
+    it('dismiss ID --yes stops with exit 4 for a record whose work copy is outside the work copies folder, and nothing changes', async () => {
+      const made = await listedMake();
       const file = workerPathsOf(HOME, 'alpha').recordFile;
       made.deps.seed(file, (made.deps.files.get(file) ?? '').replace(alpha, '/elsewhere/alpha'));
       const result = await runOn(made, ['alpha', '--yes']);
@@ -2557,89 +2224,13 @@ describe('the guards of dismiss', () => {
       expect(made.git.commands()).toEqual([]);
       await expectNothingChanged(made, []);
     });
-
-    it('dismiss ID --closed --ask-owner still needs a closed item: the request frees nothing and opens no request without one', async () => {
-      const made = await guardedMake(OFF, origin, { config: sampleConfigWithBoard(), ...AS_COORDINATOR });
-      made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'beta' })]));
-      const result = await runOn(made, ['alpha', '--closed', '--ask-owner']);
-      expect(result.code, result.out).toBe(1);
-      expect(result.err).toContain('dismiss-closed-proof');
-      await expectNothingChanged(made, ['alpha']);
-    });
   });
 
-  /** The env of a factory session that is not the coordinator pane. */
-  const IN_SESSION: Partial<Setup> = { env: { FACTORY_SESSION: NODE } };
-  const SESSION_OFF: GuardedSetup = { off: [guardIds.sessionChecks] };
   /** The board of alpha: its one item is closed, so the idle list holds alpha. */
   const seedClosedItem = (made: Made): void => made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]));
-  /**
-   * The three states of the session-checks guard on a node whose local file also sets the dismiss guard off. A free in a session
-   * with no closed item needs both guards off, so only the state with the matching record lets it go.
-   */
-  const sessionStatesWithDismissOff = guardStatesOf(guardIds.sessionChecks).map(
-    ([state, setup, on]) => [state, { ...setup, off: [...(setup.off ?? []), guardIds.dismiss] }, on] as const,
-  );
-
-  describe.each(FOLDER_ORIGINS)('the session-checks guard in %s', (_folder, origin) => {
-    it.each(sessionStatesWithDismissOff)('dismiss ID --yes in a factory session frees the worker only while the guard counts as off, with the dismiss guard off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, IN_SESSION);
-      const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.err).toBe(on ? 4 : 0);
-      expect(await isFreed(made)).toBe(!on);
-      expect(result.err.includes('gives no consent inside a factory session')).toBe(on);
-    });
-
-    it.each(sessionStatesWithDismissOff)('dismiss --idle in a factory session asks for the pick and frees the pick only while the guard counts as off, with the dismiss guard off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { ...IN_SESSION, config: sampleConfigWithBoard(), terminal: { answer: 'alpha' } });
-      seedClosedItem(made);
-      const result = await runOn(made, ['--idle']);
-      expect(result.code, result.err).toBe(on ? 4 : 0);
-      expect(made.deps.prompts).toHaveLength(on ? 0 : 1);
-      expect(await isFreed(made)).toBe(!on);
-    });
-
-    it('dismiss ID --yes in a factory session still stops with exit 4 while the dismiss guard is on, so a free there keeps the closed item as proof', async () => {
-      const made = await guardedMake(SESSION_OFF, origin, IN_SESSION);
-      const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.err).toBe(4);
-      expect(result.err).toContain('gives no consent inside a factory session');
-      await expectNothingChanged(made, ['alpha']);
-    });
-
-    it('refuses a closed free from a worker pane when the decision row would name the coordinator', async () => {
-      const made = await guardedMake(SESSION_OFF, origin, {
-        ...AS_COORDINATOR, env: { ...AS_COORDINATOR.env, TMUX_PANE: '%99' }, config: sampleConfigWithBoard(),
-      });
-      seedClosedItem(made);
-      const result = await runOn(made, ['alpha', '--closed']);
-      expect(result.code, result.err).toBe(2);
-      expect(result.err).toContain('the caller is in the pane %99');
-      expect(made.deps.files.has(DECISION_LOG)).toBe(false);
-      await expectNothingChanged(made, ['alpha']);
-    });
-
-    it('dismiss --idle in a factory session still stops the pick with exit 4 while the dismiss guard is on, and asks nothing', async () => {
-      const made = await guardedMake(SESSION_OFF, origin, { ...IN_SESSION, config: sampleConfigWithBoard(), terminal: { answer: 'alpha' } });
-      seedClosedItem(made);
-      const result = await runOn(made, ['--idle']);
-      expect(result.code, result.err).toBe(4);
-      expect(made.deps.prompts).toHaveLength(0);
-      await expectNothingChanged(made, ['alpha']);
-    });
-
-    it.each(guardStatesOf(guardIds.sessionChecks))('dismiss --idle with no terminal window takes the pick of a script only while the guard counts as off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { config: sampleConfigWithBoard(), piped: 'alpha\nzeta\n' });
-      seedClosedItem(made);
-      const result = await runOn(made, ['--idle']);
-      expect(result.code, result.err).toBe(0);
-      expect(made.deps.prompts).toHaveLength(0);
-      expect(await isFreed(made)).toBe(!on);
-    });
-  });
 
   it('dismiss --idle shows the list, then stops at the time limit when the input stays open with no bytes', async () => {
-    const made = await guardedMake(SESSION_OFF, FOLDER_ORIGINS[0][1], { config: sampleConfigWithBoard() });
+    const made = await listedMake({ config: sampleConfigWithBoard() });
     seedClosedItem(made);
     const input = new PassThrough();
     const stdin = process.stdin;
@@ -2665,33 +2256,22 @@ describe('the guards of dismiss', () => {
     }
   });
 
-  it.each([
-    ['empty', '', 'no answer was given'],
-    ['over the byte cap', `alpha\n${'é'.repeat(100)}`, 'larger than 200 bytes'],
-  ])('dismiss --idle keeps the worker when piped input is %s', async (_case, piped, message) => {
-    const made = await guardedMake(SESSION_OFF, FOLDER_ORIGINS[0][1], { config: sampleConfigWithBoard(), piped });
+  it('dismiss --idle keeps the worker when piped input is over the byte cap', async () => {
+    const made = await listedMake({ config: sampleConfigWithBoard(), piped: `alpha\n${'é'.repeat(100)}` });
     seedClosedItem(made);
     const result = await runOn(made, ['--idle']);
     expect(result.code).toBe(1);
-    expect(result.err).toContain(message);
+    expect(result.err).toContain('larger than 200 bytes');
     await expectNothingChanged(made, ['alpha']);
   });
 
-  /** Both guards that keep a free out of a session are off, with the matching record. */
-  const SESSION_AND_DISMISS_OFF: GuardedSetup = { off: [guardIds.sessionChecks, guardIds.dismiss] };
-
-  describe.each([
-    { context: 'outside a session with every guard on', guards: {}, caller: {} },
-    { context: 'in a session with both guards off', guards: SESSION_AND_DISMISS_OFF, caller: IN_SESSION },
-  ])('the idle pick $context', ({ guards, caller }) => {
-    const origin = FOLDER_ORIGINS[0][1];
-
+  describe('the idle pick', () => {
     it('keeps a worker that joins the idle list after the owner sees it', async () => {
       const both = (status: string) => boardText([
         itemRecord('B-1', { status: 'done', lane: 'alpha' }), itemRecord('B-2', { status, lane: 'beta' }),
       ]);
-      const made = await guardedMake(guards, origin, {
-        ...caller, workers: [{ id: 'alpha' }, { id: 'beta' }], config: sampleConfigWithBoard(), terminal: { answer: 'beta' },
+      const made = await listedMake({
+        workers: [{ id: 'alpha' }, { id: 'beta' }], config: sampleConfigWithBoard(), terminal: { answer: 'beta' },
         atPrompt: (current) => current.deps.seed(BOARD_FILE, both('done')),
       });
       made.deps.seed(BOARD_FILE, both('doing'));
@@ -2705,8 +2285,8 @@ describe('the guards of dismiss', () => {
       const nextCopy = copyOf('alpha', 'api');
       const nextAdmin = adminOf('alpha', 'api');
       const record = workerPathsOf(HOME, 'alpha').recordFile;
-      const made = await guardedMake(guards, origin, {
-        ...caller, config: withProject(sampleConfigWithBoard(), 'api'), terminal: { answer: 'alpha' },
+      const made = await listedMake({
+        config: withProject(sampleConfigWithBoard(), 'api'), terminal: { answer: 'alpha' },
         git: pushedGit(HOME, [{ id: 'alpha' }, { id: 'alpha', project: 'api' }]),
         atPrompt: ({ deps }) => deps.seed(record, (deps.files.get(record) ?? '').replace(alpha, nextCopy).replace('"web"', '"api"')),
       });
@@ -2720,11 +2300,9 @@ describe('the guards of dismiss', () => {
       expect(await readWorkerRecord(made.deps, HOME, 'alpha')).toMatchObject({ ok: true, value: { record: { project: 'api' } } });
       await expectNothingChanged(made, ['alpha']);
     });
-  });
 
-  describe.each(FOLDER_ORIGINS)('the session-checks guard in %s, with the guard off and a matching record', (_folder, origin) => {
-    it('dismiss --idle still frees only a worker of the idle list: a pick that is not listed frees nothing', async () => {
-      const made = await guardedMake(SESSION_AND_DISMISS_OFF, origin, { ...IN_SESSION, config: sampleConfigWithBoard(), terminal: { answer: 'alpha zeta' } });
+    it('dismiss --idle frees only a worker of the idle list: a pick that is not listed frees nothing', async () => {
+      const made = await listedMake({ config: sampleConfigWithBoard(), terminal: { answer: 'alpha zeta' } });
       seedClosedItem(made);
       const result = await runOn(made, ['--idle']);
       expect(result.code, result.out).toBe(1);
@@ -2732,9 +2310,8 @@ describe('the guards of dismiss', () => {
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it('dismiss --idle still reads and checks each pick again after the answer: a worker that turns busy while the owner types is not freed', async () => {
-      const made = await guardedMake(SESSION_AND_DISMISS_OFF, origin, {
-        ...IN_SESSION,
+    it('dismiss --idle reads and checks each pick again after the answer: a worker that turns busy while the owner types is not freed', async () => {
+      const made = await listedMake({
         config: sampleConfigWithBoard(),
         terminal: { answer: 'alpha' },
         atPrompt: (current) => current.turnBusy('alpha'),

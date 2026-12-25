@@ -1,15 +1,11 @@
-import { withGuards, type Deps } from '../core/deps.js';
-import { guardSourceFor } from '../core/guard-source.js';
-import { allGuardsOn, guardedHomeOf } from '../guards/effective.js';
-import type { GuardSource } from '../guards/types.js';
-import { hasFactoryHome, hookOutputOf, runHook } from '../hooks/hook.js';
+import type { Deps } from '../core/deps.js';
+import { hookOutputOf, runHook } from '../hooks/hook.js';
 import { runStatusline } from '../hooks/statusline.js';
-import { commands, commandText, env, flags, flagShorts, flagText, helpTopics, hookNames, program, schemaIds, stateCommands, type CommandName } from '../names.js';
+import { commands, commandText, flags, flagShorts, flagText, helpTopics, hookNames, oldStateHook, program, schemaIds } from '../names.js';
 import { exitCodeFor, exitCodeOf, failure } from './errors.js';
-import { foundHomeOption } from './home-option.js';
 import { detectStyle, printable, renderError, renderJson, renderText, renderWarnings } from './output.js';
 import { recipes, type RecipeRegistry } from '../recipes/index.js';
-import { commandTableFor, globalOptions, parseFlags, renderCommandHelp, renderHelp, type Command, type Given } from './table.js';
+import { commandTableFor, globalOptions, parseFlags, renderCommandHelp, renderHelp } from './table.js';
 import { wordsOutput } from './words.js';
 
 export interface Sink {
@@ -31,9 +27,8 @@ export const isHookRoute = (argv: readonly string[]): boolean => argv[0] === com
 /**
  * The hook of Claude Code. It never fails the session that runs it, so every path exits 0: the route comes before the
  * check of the platform and before the flags. A refusal or a failure of any kind, a throw included, becomes one line on
- * stderr. The `SessionStart` of a worker prints one JSON object with its role text, or the refusal text when a check of the
- * text fails or the input cannot be used, in one write to stdout, and each problem of the hook is one line on stderr. The checks are: links, owner and
- * mode, size, encoding, plain text, block markers and the acceptance of the owner. Every other event, and every
+ * stderr. The `SessionStart` of a worker prints one JSON object with its role text in one write to stdout, and each problem of the
+ * hook is one line on stderr. Every other event, and every
  * session of the coordinator, prints nothing to stdout. The word `statusline` prints the status line.
  */
 const runHookRoute = async (words: readonly string[], deps: Deps, sink: Sink, registry: RecipeRegistry): Promise<number> => {
@@ -58,22 +53,6 @@ const runHookRoute = async (words: readonly string[], deps: Deps, sink: Sink, re
   return EXIT_OK;
 };
 
-/**
- * The guard source of a command row. A row with the home flag finds its node home, so its pre-read uses that flag in the order of
- * the command. `init` reads the node of its home flag in the same order: a new folder is no node yet, so every guard is on there.
- * Git runs `state guard` in the state folder, so its node home is the folder above it, and a folder with another name keeps every guard
- * on. Every other row has every guard on. The name only fills a remedy line that the pre-read never shows.
- */
-const guardSourceOfRow = (deps: Deps, command: Command, given: Given, registry: RecipeRegistry): GuardSource => {
-  if (command.name === commands.state && given.positionals()[0] === stateCommands.guard) {
-    const home = guardedHomeOf(deps.cwd);
-    return home === null ? allGuardsOn : guardSourceFor(deps, home, registry, commands.state);
-  }
-  if (command.options[flags.home] !== foundHomeOption && command.name !== commands.init) return allGuardsOn;
-  const name: CommandName = Object.values(commands).find((known) => known === command.name) ?? commands.help;
-  return guardSourceFor(deps, given.string(flags.home), registry, name);
-};
-
 /** Run one command line. The registry sets the recipes that the commands accept. The package registry is the default. */
 export const runCli = async (
   argv: readonly string[],
@@ -84,11 +63,8 @@ export const runCli = async (
   const table = commandTableFor(registry);
   const findCommand = (name: string) => table.find((command) => command.name === name);
   const [first, ...rest] = argv;
-  if (isHookRoute(argv)) {
-    // The hook acts on the node that FACTORY_HOME names, so its pre-read uses that home. With no such home it reads nothing.
-    const guards = hasFactoryHome(deps) ? guardSourceFor(deps, deps.env[env.home], registry, commands.hook) : allGuardsOn;
-    return runHookRoute(rest, withGuards(deps, guards), sink, registry);
-  }
+  if (isHookRoute(argv)) return runHookRoute(rest, deps, sink, registry);
+  if (oldStateHook.words.every((word, index) => argv[index] === word)) return EXIT_OK;
   if (deps.platform.os === NATIVE_WINDOWS) {
     // The remedy names the command that the person typed, when the table holds it. The name comes from the table, not from the line.
     const typed = (first === undefined ? undefined : findCommand(first)?.name) ?? commands.help;
@@ -144,7 +120,7 @@ export const runCli = async (
   }
 
   const json = given.bool(flags.json);
-  const result = await command.run(given, withGuards(deps, guardSourceOfRow(deps, command, given, registry)));
+  const result = await command.run(given, deps);
 
   if (!result.ok) {
     // A command with the double dash rule keeps stdout for its child, so a usage error with the JSON flag writes no document there.

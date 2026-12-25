@@ -2,13 +2,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  BLOCK_MARK,
   checkNote,
   chosenOptionOf,
   decideLogRow,
-  proofOf,
   recheckRequest,
-  requestBlockLines,
   requestStateOf,
   requireLogRoom,
   requireOpen,
@@ -17,9 +14,8 @@ import {
 } from '../../src/board/decide.js';
 import { parseDecisionLog, parseWaiting, type DecisionLogDoc, type WaitingDoc } from '../../src/board/files.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
-import { canonicalRequestText, requestHashOf } from '../../src/core/request-hash.js';
-import { ok } from '../../src/core/result.js';
-import { commandLines, commandText, files, maxDisplayWidth, maxFileBytes, relayedMarker, requestDeciders, roles } from '../../src/names.js';
+import { canonicalRequestText } from '../../src/core/request-text.js';
+import { commandLines, commandText, files, maxFileBytes } from '../../src/names.js';
 
 /** Characters that tools and editors turn into other characters, so they are built from their code points. */
 const at = (code: number): string => String.fromCodePoint(code);
@@ -41,6 +37,8 @@ const errorOf = <T>(result: CliResult<T>): CliError => {
 };
 
 type Entry = Record<string, unknown>;
+
+const AT = '2030-01-02T10:11:12.345Z';
 
 const canonicalOf = (stored: Entry): string => {
   const text = canonicalRequestText(stored);
@@ -67,7 +65,7 @@ const logOf = (...rows: readonly Entry[]): DecisionLogDoc => unwrap(parseDecisio
 const strictOf = (changes: Entry = {}): DecideRequest => unwrap(strictRequestOf(waitingOf(entry(changes)), 'D-3'));
 
 describe('the strict read of a request', () => {
-  it('gives the request, its canonical text and its hash, with the stored strings as they are', () => {
+  it('gives the request and its canonical text, with the stored strings as they are', () => {
     const padded = entry({ title: '  Which database?  ' });
     const request = unwrap(strictRequestOf(waitingOf(padded), 'D-3'));
     expect(request.id).toBe('D-3');
@@ -78,12 +76,11 @@ describe('the strict read of a request', () => {
       { key: 'b', text: 'Use Postgres.' },
     ]);
     expect(request.canonical).toBe(canonicalOf(padded));
-    expect(request.hash).toBe(requestHashOf(request.canonical));
   });
 
-  it('hashes the same request to the same value, whatever the order of the keys', () => {
+  it('gives one canonical text, whatever the order of the keys', () => {
     const reordered = { options: entry().options, question: entry().question, title: entry().title, id: 'D-3' };
-    expect(unwrap(strictRequestOf(waitingOf(reordered), 'D-3')).hash).toBe(strictOf().hash);
+    expect(unwrap(strictRequestOf(waitingOf(reordered), 'D-3')).canonical).toBe(strictOf().canonical);
   });
 
   it('accepts one option, nine options and a rec mark of false', () => {
@@ -95,31 +92,30 @@ describe('the strict read of a request', () => {
 
   const OPENED_AT = '2030-01-02T10:11:12.345Z';
 
-  it('keeps the canonical text and the hash of a row of four keys, and gives no open time and no group', () => {
+  it('keeps the canonical text of a row of four keys, and gives no open time and no group', () => {
     const request = strictOf();
     expect(request.openedAt).toBeNull();
     expect(request.group).toBeNull();
     expect(request.canonical).toBe(
       '{"request":{"id":"D-3","options":[{"key":"a","rec":true,"text":"Use SQLite."},{"key":"b","text":"Use Postgres."}],"question":"Which database do we use for the queue?","title":"Which database?"},"tag":"factory.decision-request","version":1}',
     );
-    expect(request.hash).toBe('5dd3bf677d8d1f74b648f6a6d24b92bbf8eb5dfab95f31ae142e544b2b4f0efb');
   });
 
-  it('gives the open time and the group of a row of six keys, and hashes the whole row', () => {
+  it('gives the open time and the group of a row of six keys, and covers the whole row', () => {
     const six = entry({ opened_at: OPENED_AT, group: 'later' });
     const request = unwrap(strictRequestOf(waitingOf(six), 'D-3'));
     expect(request.openedAt).toBe(OPENED_AT);
     expect(request.group).toBe('later');
     expect(request.canonical).toBe(canonicalOf(six));
     expect(request.canonical).toContain(`"opened_at":"${OPENED_AT}"`);
-    expect(request.hash).not.toBe(strictOf().hash);
+    expect(request.canonical).not.toBe(strictOf().canonical);
   });
 
-  it('covers the change time with the hash, and gives null for a row with no such key', () => {
+  it('covers the change time, and gives null for a row with no such key', () => {
     const request = strictOf({ changed_at: OPENED_AT });
     expect(request.changedAt).toBe(OPENED_AT);
     expect(request.canonical).toContain(`"changed_at":"${OPENED_AT}"`);
-    expect(request.hash).not.toBe(strictOf({ changed_at: '2030-01-02T10:11:12.346Z' }).hash);
+    expect(request.canonical).not.toBe(strictOf({ changed_at: '2030-01-02T10:11:12.346Z' }).canonical);
     expect(strictOf().changedAt).toBeNull();
   });
 
@@ -130,10 +126,11 @@ describe('the strict read of a request', () => {
     expect(error.hint).toContain('Restore the entry in waiting.json');
   });
 
-  it('keeps the hash of an open request of version 0.7.0', () => {
+  it('keeps the whole entry of an open request of version 0.7.0', () => {
     const text = readFileSync(join(__dirname, '../fixtures/waiting-0.7.0.json'), 'utf8');
     const request = unwrap(strictRequestOf(unwrap(parseWaiting(text)), 'D-1'));
-    expect(request.hash).toBe('2654bf198013e3d3168708dafb32200eb3b12768e2e15f2ac4fe8219a79835e9');
+    const { items } = JSON.parse(text) as { items: readonly Entry[] };
+    expect(JSON.parse(request.canonical)).toEqual({ tag: 'factory.decision-request', version: 1, request: items.find(({ id }) => id === 'D-1') });
   });
 
   it.each(['now', 'later'])('accepts the group %s alone, and the open time alone', (group) => {
@@ -264,22 +261,21 @@ describe('the strict read of request context', () => {
     expect(strictOf({ kind }).kind).toBe(kind);
   });
 
-  it('keeps ordered fields, docs and each why as stored, and hashes the whole entry', () => {
+  it('keeps ordered fields, docs and each why as stored, and covers the whole entry', () => {
     const stored = entry(CONTEXT);
     const before = JSON.stringify(stored);
     const request = unwrap(strictRequestOf(waitingOf(stored), 'D-3'));
     expect(request).toMatchObject({ kind: 'command', fields: CONTEXT['fields'], docs: CONTEXT['docs'], options: CONTEXT['options'] });
     expect(request.canonical).toBe(canonicalOf(stored));
-    expect(request.hash).toBe(requestHashOf(canonicalOf(stored)));
     expect(JSON.stringify(stored)).toBe(before);
   });
 
-  it('reads a web link and a folder link by the form alone, and hashes the stored text', () => {
+  it('reads a web link and a folder link by the form alone, and covers the stored text', () => {
     const docs = ['guides:plan.md', 'https://example.test/a?b=1#c', 'docs/plan.md'];
     const request = strictOf({ docs });
     expect(request.docs).toEqual(docs);
     expect(request.canonical).toContain('"docs":["guides:plan.md","https://example.test/a?b=1#c","docs/plan.md"]');
-    expect(request.hash).not.toBe(strictOf({ docs: ['guides:plan.md', 'https://example.test/a?b=1#d', 'docs/plan.md'] }).hash);
+    expect(request.canonical).not.toBe(strictOf({ docs: ['guides:plan.md', 'https://example.test/a?b=1#d', 'docs/plan.md'] }).canonical);
   });
 
   it('accepts empty context lists and the exact write caps without a trim', () => {
@@ -348,18 +344,16 @@ describe('the strict read of request context', () => {
     ['fields', { fields: [{ label: 'Cost', text: 'Large' }] }],
     ['docs', { docs: ['docs/other.md'] }],
     ['why', { options: [{ key: 'a', text: 'Use SQLite.', rec: true, why: 'More work.' }, { key: 'b', text: 'Use Postgres.', why: 'More room.' }] }],
-  ] as const)('refuses a changed %s after the prompt', (_key, change) => {
+  ] as const)('refuses a changed %s', (_key, change) => {
     const original = strictOf(CONTEXT);
-    const error = errorOf(recheckRequest(waitingOf(entry({ ...CONTEXT, ...change })), logOf(), 'D-3', original.hash));
+    const error = errorOf(recheckRequest(waitingOf(entry({ ...CONTEXT, ...change })), logOf(), original));
     expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('changed after the prompt');
+    expect(error.message).toContain('changed while this command ran');
   });
 
-  it('keeps all new canonical text in the log row for the owner proof', () => {
-    const request = strictOf(CONTEXT);
-    const row = unwrap(decideLogRow(request, 'a', '2030-01-02'));
+  it('keeps the whole canonical text in the log row', () => {
+    const row = unwrap(decideLogRow(strictOf(CONTEXT), { option: 'a', givenBy: null, note: null, at: AT }));
     expect(row['request']).toBe(canonicalOf(entry(CONTEXT)));
-    expect(requestHashOf(String(row['request']))).toBe(request.hash);
   });
 });
 
@@ -404,88 +398,21 @@ describe('the state of a request', () => {
     expect(unwrap(requestStateOf(waitingOf(entry()), logOf(ROW), 'D-9'))).toEqual({ kind: 'unknown' });
   });
 
-  it('is closed, with the date, for a row that has no by key', () => {
+  it('is closed, with the date, for a plain row', () => {
     expect(unwrap(requestStateOf(waitingOf(), logOf(ROW), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02' });
   });
 
-  it('is closed for a row that has a who key and no by key, because it gives no proof', () => {
-    const row = { ...ROW, who: 'owner' };
-    expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3')).kind).toBe('closed');
+  it.each([
+    ['a name', { given_by: 'Ada' }], ['a decider', { decider: 'delegate' }], ['an unknown decider', { decider: 5 }],
+    ['by and the request text', { by: 'owner', request: 'the text of the row' }], ['a relay mark', { decider: 'coordinator', relayed: 'x' }],
+    ['the passed-on key', { passed_on: 'x', relayed_by: 'session-2' }], ['every key of an earlier version', { by: 'owner', decider: 'x', relayed: 'x', passed_on: 'x' }],
+  ])('is closed, with the date, for a row that has %s', (_name, keys) => {
+    expect(unwrap(requestStateOf(waitingOf(), logOf({ ...ROW, ...keys }), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02' });
   });
 
   it('has a null date for a row with no date text', () => {
     const row = { item: 'D-3: t', decision: 'a', date: 5 };
     expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3'))).toEqual({ kind: 'closed', date: null });
-  });
-
-  it.each(Object.values(requestDeciders))('is closed, with the decider %s, for a row that names the decider and holds no by key', (decider) => {
-    const row = { ...ROW, decider };
-    expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02', decider });
-  });
-
-  it.each(['owner', 'someone', 5, null])('is closed with no decider for a row whose decider %j is no value of the deciders', (decider) => {
-    const row = { ...ROW, decider };
-    expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02' });
-  });
-
-  it('is answered, a candidate only, for a row that has a by key, and gives the date and the request text of the row and no option', () => {
-    const row = { ...ROW, decision: 'zzz-edited', by: 'owner', request: 'the text of the row' };
-    const state = unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3'));
-    expect(state).toEqual({ kind: 'answered', date: '2030-01-02', request: 'the text of the row' });
-    expect(JSON.stringify(state)).not.toContain('zzz-edited');
-  });
-
-  it('is answered for a row with a by key of any value, because the owner store decides', () => {
-    const row = { ...ROW, by: 'someone else' };
-    expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3'))).toEqual({ kind: 'answered', date: '2030-01-02', request: null });
-  });
-
-  it('is closed and relayed for a row that holds the relayed key, with the decider of the row', () => {
-    const row = { ...ROW, decider: requestDeciders.coordinator, relayed: relayedMarker };
-    expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3'))).toEqual({
-      kind: 'closed',
-      date: '2030-01-02',
-      decider: requestDeciders.coordinator,
-      relayed: true,
-    });
-  });
-
-  it.each(['', 7, null, 'any other text'])('is closed and relayed for a row whose relayed key holds %j, because the key is the mark', (relayed) => {
-    const state = unwrap(requestStateOf(waitingOf(), logOf({ ...ROW, relayed }), 'D-3'));
-    expect(state).toEqual({ kind: 'closed', date: '2030-01-02', relayed: true });
-  });
-
-  it('stays a candidate answer for a row that holds the by key and the relayed key, because only the owner store proves an answer', () => {
-    const row = { ...ROW, by: 'owner', relayed: relayedMarker };
-    expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3')).kind).toBe('answered');
-  });
-
-  describe('a row of an answer that a caller with no check passed on', () => {
-    const PASSED_ON = { ...ROW, passed_on: 'owner answer, passed on, caller not checked, no owner proof', relayed_by: 'session-2' };
-
-    it('is closed and passed on, with no decider', () => {
-      expect(unwrap(requestStateOf(waitingOf(), logOf(PASSED_ON), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02', passedOn: true });
-    });
-
-    it.each(['', 7, null, false, 'any other text'])('is passed on when the key holds %j, because the key is the mark', (value) => {
-      expect(unwrap(requestStateOf(waitingOf(), logOf({ ...PASSED_ON, passed_on: value }), 'D-3'))).toMatchObject({ kind: 'closed', passedOn: true });
-    });
-
-    it.each([
-      ['by', { by: 'owner', request: 'the text of the row' }], ['decider', { decider: 'coordinator' }],
-      ['relayed', { relayed: 'owner answer, relayed by the coordinator, no owner proof' }],
-    ])('is refused with exit 1 when it also holds the key %s', (key, mark) => {
-      expect(requestStateOf(waitingOf(), logOf({ ...ROW, ...mark }), 'D-3').ok).toBe(true);
-      const error = errorOf(requestStateOf(waitingOf(), logOf({ ...PASSED_ON, ...mark }), 'D-3'));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toBe(`decision-log.json: D-3 holds the key passed_on and also the key ${key}, so it is no answer`);
-      expect(error.hint).toBe('Add a new request with "factory request add".');
-    });
-
-    it.each(['Passed_On', 'PASSED_ON', 'passed-on', 'passedOn', 'passed on'])('counts the key in the form %s too, and never reads it as absent', (key) => {
-      expect(unwrap(requestStateOf(waitingOf(), logOf({ ...ROW, [key]: 'x' }), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02', passedOn: true });
-      expect(requestStateOf(waitingOf(), logOf({ ...ROW, relayed: 'x', [key]: 'x' }), 'D-3').ok).toBe(false);
-    });
   });
 
   it('exits 1 and names both files for a number that is in the waiting file and in the log', () => {
@@ -501,105 +428,6 @@ describe('the state of a request', () => {
   });
 });
 
-describe('request proof', () => {
-  const rules = { points: [], parseRef: (text: string) => ok(text), parseHead: (text: string) => ok(text) };
-  const record = { node: 'node', root: '/root', id: 'D-3', option: 'b', at: '2030-01-02T03:04:05.678Z' };
-
-  const boundRequest = entry({ kind: 'command' });
-  const boundText = canonicalOf(boundRequest);
-  const stored = ok({ record: { ...record, hash: requestHashOf(boundText) } });
-  const openDocs = ok({ waiting: waitingOf(boundRequest), log: logOf() });
-  const answeredDocsOf = (request: string) => ok({
-    waiting: waitingOf(), log: logOf({ item: 'D-3: Pick', by: 'owner', request }),
-  });
-
-  it.each([['open', openDocs], ['answered', answeredDocsOf(boundText)]] as const)(
-    'gives the chosen option text and stored kind of a %s request', (_state, docs) => {
-      expect(proofOf('D-3', docs, stored, rules)).toMatchObject({
-        kind: 'record', option: 'b', optionText: 'Use Postgres.', requestKind: 'command',
-      });
-    },
-  );
-
-  it.each([['open', openDocs], ['answered', answeredDocsOf(boundText)]] as const)(
-    'keeps proof but gives no display context if the %s request has no chosen key', (_state, docs) => {
-      const unmatched = ok({ record: { ...stored.value.record, option: 'c' } });
-      expect(proofOf('D-3', docs, unmatched, rules)).toMatchObject({
-        kind: 'record', option: 'c', optionText: null, requestKind: null,
-      });
-    },
-  );
-
-  it.each([
-    ['option text', { options: [{ key: 'a', text: 'Use SQLite.', rec: true }, { key: 'b' }] }],
-    ['request kind', { kind: 'unknown' }],
-  ] as const)('keeps proof but gives no display context if the answered %s is invalid', (_field, change) => {
-    const request = canonicalOf({ ...boundRequest, ...change });
-    const matching = ok({ record: { ...record, hash: requestHashOf(request) } });
-    expect(proofOf('D-3', answeredDocsOf(request), matching, rules)).toMatchObject({
-      kind: 'record', option: 'b', optionText: null, requestKind: null,
-    });
-  });
-
-  it('does not infer a kind for an older request with no kind', () => {
-    const request = canonicalOf(entry());
-    const matching = ok({ record: { ...record, hash: requestHashOf(request) } });
-    expect(proofOf('D-3', answeredDocsOf(request), matching, rules)).toMatchObject({
-      kind: 'record', optionText: 'Use Postgres.', requestKind: null,
-    });
-  });
-
-  it('rejects a malformed hash wrapper even when its hash matches the store', () => {
-    const request = '{}';
-    const stored = ok({ record: { ...record, hash: requestHashOf(request) } });
-    const docs = ok({ waiting: waitingOf(), log: logOf({ item: 'D-3: Pick', by: 'owner', request }) });
-    expect(proofOf('D-3', docs, stored, rules)).toMatchObject({ kind: 'error', option: null });
-  });
-
-  it('does not accept request text for a different id', () => {
-    const request = canonicalOf(entry({ id: 'D-4' }));
-    const stored = ok({ record: { ...record, hash: requestHashOf(request) } });
-    const docs = ok({ waiting: waitingOf(), log: logOf({ item: 'D-3: Pick', by: 'owner', request }) });
-    expect(proofOf('D-3', docs, stored, rules)).toMatchObject({ kind: 'error', option: null });
-  });
-
-  it.each([
-    [{ relayed: relayedMarker }, 'relayed', 'coordinator'],
-    [{ decider: requestDeciders.delegate }, 'closed', 'delegate'],
-    [{ decider: 'unknown' }, 'error', null],
-  ] as const)('keeps the row with mark %j separate from owner proof', (mark, kind, decider) => {
-    const request = canonicalOf(entry());
-    const stored = ok({ record: { ...record, hash: requestHashOf(request) } });
-    const docs = ok({ waiting: waitingOf(), log: logOf({ item: 'D-3: Pick', by: 'owner', request, ...mark }) });
-    expect(proofOf('D-3', docs, stored, rules)).toMatchObject({ kind, option: null, decider });
-  });
-
-  it('gives no proof for a row that also holds the passed-on key, with the same store record', () => {
-    const row = { item: 'D-3: Pick', by: 'owner', request: boundText };
-    const docsOf = (extra: Record<string, unknown>) => ok({ waiting: waitingOf(), log: logOf({ ...row, ...extra }) });
-    expect(proofOf('D-3', docsOf({}), stored, rules)).toMatchObject({ kind: 'record', option: 'b' });
-    expect(proofOf('D-3', docsOf({ passed_on: 'x' }), stored, rules)).toMatchObject({ kind: 'error', option: null, decider: null });
-  });
-
-  it('reads a passed-on row as closed with no decider, also when a store record has the same id', () => {
-    const log = logOf({ item: 'D-3: Pick', decision: 'b', passed_on: 'x', relayed_by: 'session-2' });
-    expect(proofOf('D-3', ok({ waiting: waitingOf(), log }), stored, rules)).toMatchObject({
-      kind: 'closed', option: null, decider: null, passedOn: true, relayedBy: 'session-2',
-    });
-  });
-
-  it('gives a relay the same proof with a name, with no name and with a name in a wrong form', () => {
-    const row = { item: 'D-3: Pick', decision: 'approve', decider: 'coordinator', relayed: relayedMarker };
-    const proofWith = (extra: Record<string, unknown>) =>
-      proofOf('D-3', ok({ waiting: waitingOf(), log: logOf({ ...row, ...extra }) }), ok({ record: null }), rules);
-    const plain = proofWith({});
-    expect(plain).toMatchObject({ kind: 'relayed', settled: true, decider: 'coordinator' });
-    expect(plain).not.toHaveProperty('relayedBy');
-    expect(proofWith({ relayed_by: 'session-2' })).toEqual({ ...plain, relayedBy: 'session-2' });
-    for (const name of ['Owner', 'two words', '', 7, null]) expect(proofWith({ relayed_by: name })).toEqual(plain);
-  });
-});
-
 describe('the states that stop decide', () => {
   it('lets an open request go on', () => {
     expect(requireOpen({ kind: 'open' }, 'D-3').ok).toBe(true);
@@ -611,10 +439,11 @@ describe('the states that stop decide', () => {
     expect(error.message).toContain('D-3');
   });
 
-  it('exits 1 for a closed number and names the date', () => {
+  it('exits 2 for a closed number and names the date and the read command', () => {
     const error = errorOf(requireOpen({ kind: 'closed', date: '2030-01-02' }, 'D-3'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('2030-01-02');
+    expect(exitCodeOf[error.kind]).toBe(2);
+    expect(error.message).toBe('request "D-3" is closed ("2030-01-02")');
+    expect(error.hint).toContain('factory decide read D-3');
   });
 
   it('shows a stored date through the echo rule: clean and cut', () => {
@@ -624,37 +453,6 @@ describe('the states that stop decide', () => {
     expect(message).not.toContain('x'.repeat(60));
   });
 
-  it.each(Object.values(requestDeciders))('names the decider %s of a closed number, and says that the decider has no owner authority', (decider) => {
-    const error = errorOf(requireOpen({ kind: 'closed', date: '2030-01-02', decider }, 'D-3'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(`decided by the "${decider}"`);
-    expect(error.message).toContain(`no ${roles.owner} authority`);
-  });
-
-  it('says that the closed number holds an owner answer that the coordinator relayed, with no owner proof, and keeps the remedy to add a new request', () => {
-    const state = { kind: 'closed', date: '2030-01-02', decider: requestDeciders.coordinator, relayed: true } as const;
-    const error = errorOf(requireOpen(state, 'D-3'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(relayedMarker);
-    expect(error.message).toContain('2030-01-02');
-    expect(error.hint).toContain(commandText(commandLines.requestAdd));
-  });
-
-  it('says that a closed number holds a passed-on answer with no owner proof, and names no decider', () => {
-    const error = errorOf(requireOpen({ kind: 'closed', date: '2030-01-02', passedOn: true }, 'D-3'));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toBe('request "D-3" is closed ("2030-01-02"), owner answer, passed on, caller not checked, no owner proof');
-    expect(error.hint).toBe('Add a new request with "factory request add".');
-  });
-
-  it('names no decider for a closed number that holds none', () => {
-    expect(errorOf(requireOpen({ kind: 'closed', date: '2030-01-02' }, 'D-3')).message).not.toContain('decided by');
-  });
-
-  it('gives no pass to an answered row: the store read is the next step', () => {
-    const state = { kind: 'answered', date: '2030-01-02', request: null } as const;
-    expect(exitCodeOf[errorOf(requireOpen(state, 'D-3')).kind]).toBe(1);
-  });
 });
 
 describe('the chosen option', () => {
@@ -676,62 +474,53 @@ describe('the chosen option', () => {
 });
 
 describe('the recheck under the lock', () => {
-  const hashNow = strictOf().hash;
+  const read = strictOf();
 
   it('gives the request again when nothing changed', () => {
-    const request = unwrap(recheckRequest(waitingOf(entry()), logOf(), 'D-3', hashNow));
-    expect(request.hash).toBe(hashNow);
-    expect(request.canonical).toBe(strictOf().canonical);
+    expect(unwrap(recheckRequest(waitingOf(entry()), logOf(), read))).toEqual(read);
   });
 
-  it('exits 1 when the hash is not equal: the request changed after the prompt', () => {
-    const error = errorOf(recheckRequest(waitingOf(entry({ question: 'Another question?' })), logOf(), 'D-3', hashNow));
+  it('exits 1 when the text is not equal', () => {
+    const error = errorOf(recheckRequest(waitingOf(entry({ question: 'Another question?' })), logOf(), read));
     expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('changed after the prompt');
+    expect(error.message).toContain('changed while this command ran');
   });
 
-  it('exits 1 when the group changes after the prompt, because the hash covers the whole row', () => {
+  it('exits 1 when the group changes, because the text covers the whole row', () => {
     const six = { opened_at: '2030-01-02T10:11:12.345Z', group: 'now' };
-    const shown = strictOf(six).hash;
-    expect(unwrap(recheckRequest(waitingOf(entry(six)), logOf(), 'D-3', shown)).hash).toBe(shown);
-    const error = errorOf(recheckRequest(waitingOf(entry({ ...six, group: 'later' })), logOf(), 'D-3', shown));
+    const shown = strictOf(six);
+    expect(unwrap(recheckRequest(waitingOf(entry(six)), logOf(), shown))).toEqual(shown);
+    const error = errorOf(recheckRequest(waitingOf(entry({ ...six, group: 'later' })), logOf(), shown));
     expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('changed after the prompt');
+    expect(error.message).toContain('changed while this command ran');
   });
 
-  it('exits 1 when a moved separator or one more option changes the hash', () => {
+  it('exits 1 when the request has one more option', () => {
     const more = entry({ options: [...(entry()['options'] as unknown[]), { key: 'c', text: 'Use a file.' }] });
-    expect(exitCodeOf[errorOf(recheckRequest(waitingOf(more), logOf(), 'D-3', hashNow)).kind]).toBe(1);
+    expect(exitCodeOf[errorOf(recheckRequest(waitingOf(more), logOf(), read)).kind]).toBe(1);
   });
 
-  it('exits 1 when the request is closed or answered after the prompt', () => {
-    const row = { item: 'D-3: Which database?', decision: 'a', date: '2030-01-02', by: 'owner' };
-    for (const [waiting, log] of [
-      [waitingOf(), logOf()],
-      [waitingOf(), logOf({ item: 'D-3: t', decision: 'closed', date: '2030-01-02' })],
-      [waitingOf(), logOf(row)],
-    ] as const) {
-      const error = errorOf(recheckRequest(waiting, log, 'D-3', hashNow));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain('changed after the prompt');
+  it('exits 2 when the request is gone or closed', () => {
+    for (const log of [logOf(), logOf({ item: 'D-3: t', decision: 'closed', date: '2030-01-02' })]) {
+      expect(exitCodeOf[errorOf(recheckRequest(waitingOf(), log, read)).kind]).toBe(2);
     }
   });
 
   it('exits 1 and names both files when the number is in both', () => {
     const row = { item: 'D-3: Which database?', decision: 'a', date: '2030-01-02' };
-    const error = errorOf(recheckRequest(waitingOf(entry()), logOf(row), 'D-3', hashNow));
+    const error = errorOf(recheckRequest(waitingOf(entry()), logOf(row), read));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(files.decisionLog);
   });
 
   it('runs the strict read again: an entry that breaks a rule exits 1 and names the waiting file', () => {
-    const error = errorOf(recheckRequest(waitingOf(entry({ title: `Which${ZERO_WIDTH_SPACE}?` })), logOf(), 'D-3', hashNow));
+    const error = errorOf(recheckRequest(waitingOf(entry({ title: `Which${ZERO_WIDTH_SPACE}?` })), logOf(), read));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(files.waiting);
   });
 
   it('gives a remedy line that names the decide command', () => {
-    const error = errorOf(recheckRequest(waitingOf(entry({ title: 'Changed' })), logOf(), 'D-3', hashNow));
+    const error = errorOf(recheckRequest(waitingOf(entry({ title: 'Changed' })), logOf(), read));
     expect(error.hint ?? '').toContain(commandText('decide'));
   });
 });
@@ -785,220 +574,31 @@ describe('the note', () => {
   });
 });
 
-describe('the log row of an owner answer', () => {
+describe('the log row of an answer', () => {
   const request = strictOf();
+  const ANSWER = { option: 'b', givenBy: null, note: null, at: AT };
 
-  it('holds item, decision, date, by and request, and no other key', () => {
-    const row = unwrap(decideLogRow(request, 'b', '2030-01-02'));
-    expect(Object.keys(row).sort()).toEqual(['by', 'date', 'decision', 'item', 'request']);
-    expect(row['decision']).toBe('b');
-    expect(row['date']).toBe('2030-01-02');
-    expect(row['by']).toBe('owner');
-    expect(row['item']).toBe('D-3: Which database?');
+  it('holds item, decision, date, at and request, and no other key, when no one stated a name or a note', () => {
+    expect(unwrap(decideLogRow(request, ANSWER))).toEqual({
+      item: 'D-3: Which database?', decision: 'b', date: '2030-01-02', at: AT, request: canonicalOf(entry()),
+    });
   });
 
-  it('puts the canonical text in request exactly as the hash covers it', () => {
-    const row = unwrap(decideLogRow(request, 'a', '2030-01-02'));
-    expect(row['request']).toBe(request.canonical);
-    expect(row['request']).toBe(canonicalOf(entry()));
+  it('adds the name and the note', () => {
+    expect(unwrap(decideLogRow(request, { ...ANSWER, givenBy: 'Ada', note: 'It is small.' }))).toMatchObject({ given_by: 'Ada', note: 'It is small.' });
   });
 
-  it('lets a consumer hash the stored text with no other step and get the hash of the request', () => {
-    const row = unwrap(decideLogRow(request, 'a', '2030-01-02'));
-    expect(requestHashOf(String(row['request']))).toBe(request.hash);
-  });
-
-  it('gives a different hash for a row text that was edited', () => {
-    const row = unwrap(decideLogRow(request, 'a', '2030-01-02'));
-    const edited = String(row['request']).replace('SQLite', 'Oracle');
-    expect(requestHashOf(edited)).not.toBe(request.hash);
-  });
-
-  it('reads back as an answered row with the same request text, through the file readers', () => {
-    const row = unwrap(decideLogRow(request, 'a', '2030-01-02'));
-    const log = logOf(row);
+  it('reads back as a closed row, through the file readers', () => {
+    const log = logOf(unwrap(decideLogRow(request, ANSWER)));
     expect(log.rows[0]?.id).toBe('D-3');
-    expect(unwrap(requestStateOf(waitingOf(), log, 'D-3'))).toEqual({ kind: 'answered', date: '2030-01-02', request: request.canonical });
+    expect(unwrap(requestStateOf(waitingOf(), log, 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02' });
   });
 
   it('exits 1 for an option that the request does not have', () => {
-    expect(exitCodeOf[errorOf(decideLogRow(request, 'zzz', '2030-01-02')).kind]).toBe(1);
+    expect(exitCodeOf[errorOf(decideLogRow(request, { ...ANSWER, option: 'zzz' })).kind]).toBe(1);
   });
 
-  it.each(['2030-1-2', '2030-01-02T10:00:00Z', '', 'today'])('exits 1 for the date %j', (date) => {
-    expect(exitCodeOf[errorOf(decideLogRow(request, 'a', date)).kind]).toBe(1);
-  });
-});
-
-describe('the request block', () => {
-  /** The block lines without the mark, after a check that every line starts with it and stays inside the width. */
-  const blockOf = (...args: Parameters<typeof requestBlockLines>): readonly string[] => {
-    const lines = requestBlockLines(...args);
-    expect(lines.every((line) => line.startsWith(BLOCK_MARK) && line.length <= maxDisplayWidth)).toBe(true);
-    return lines.map((line) => line.slice(BLOCK_MARK.length));
-  };
-
-  const sectionOf = (lines: readonly string[], label: string, next: string): string => {
-    const start = lines.findIndex((line) => line.startsWith(label));
-    const end = lines.findIndex((line, index) => index > start && line.startsWith(next));
-    return lines
-      .slice(start, end === -1 ? undefined : end)
-      .map((line) => line.slice(label.length))
-      .join('');
-  };
-
-  it('shows the number, the title, the question, every option and the note', () => {
-    const lines = blockOf(strictOf(), 'a', 'Cheaper to run.');
-    expect(lines[0]).toBe('Decision D-3');
-    expect(lines).toContain('Title:    Which database?');
-    expect(lines).toContain('Question: Which database do we use for the queue?');
-    expect(lines).toContain('Options:');
-    expect(lines).toContain('  a (recommended) (chosen): Use SQLite.');
-    expect(lines).toContain('  b: Use Postgres.');
-    expect(lines).toContain('Note:     Cheaper to run.');
-  });
-
-  it('shows the open time and the group between the question and the options when the row holds them', () => {
-    const lines = blockOf(strictOf({ opened_at: '2030-01-02T10:11:12.345Z', group: 'later' }), 'a', null);
-    expect(lines).toContain('Opened:   2030-01-02T10:11:12.345Z');
-    expect(lines).toContain('Group:    later');
-    const question = lines.findIndex((line) => line.startsWith('Question:'));
-    expect(lines.slice(question + 1, lines.indexOf('Options:'))).toEqual(['Opened:   2030-01-02T10:11:12.345Z', 'Group:    later']);
-  });
-
-  it('shows the time of the last change after the open time, and shows no such line for a request that never changed', () => {
-    const changed = blockOf(strictOf({ opened_at: '2030-01-02T10:11:12.345Z', changed_at: '2030-01-03T01:02:03.004Z', group: 'later' }), 'a', null);
-    const opened = changed.indexOf('Opened:   2030-01-02T10:11:12.345Z');
-    expect(changed.slice(opened, opened + 3)).toEqual(['Opened:   2030-01-02T10:11:12.345Z', 'Changed:  2030-01-03T01:02:03.004Z', 'Group:    later']);
-    expect(blockOf(strictOf({ opened_at: '2030-01-02T10:11:12.345Z' }), 'a', null).some((line) => line.startsWith('Changed:'))).toBe(false);
-  });
-
-  it('shows the group alone and the open time alone when the row holds one of them', () => {
-    const groupOnly = blockOf(strictOf({ group: 'now' }), 'a', null);
-    expect(groupOnly).toContain('Group:    now');
-    expect(groupOnly.some((line) => line.startsWith('Opened:'))).toBe(false);
-    const openedOnly = blockOf(strictOf({ opened_at: '2030-01-02T10:11:12.345Z' }), 'a', null);
-    expect(openedOnly).toContain('Opened:   2030-01-02T10:11:12.345Z');
-    expect(openedOnly.some((line) => line.startsWith('Group:'))).toBe(false);
-  });
-
-  it('shows neither line for a row of four keys', () => {
-    const lines = blockOf(strictOf(), 'a', null);
-    expect(lines.some((line) => line.startsWith('Opened:') || line.startsWith('Group:'))).toBe(false);
-  });
-
-  it('shows every allowed request and option key with fixed labels and separate context columns', () => {
-    const lines = blockOf(strictOf(CONTEXT), 'a', null);
-    expect(lines).toEqual([
-      'Decision D-3',
-      'Title:    Which database?',
-      'Question: Which database do we use for the queue?',
-      'Opened:   2030-01-02T10:11:12.345Z',
-      'Group:    later',
-      'Kind:     command',
-      'Field:    "Cost": Small',
-      'Field:    "Scope": Queue only',
-      'Doc:      docs/queue.md',
-      'Doc:      docs/cost.md',
-      'A doc is context. No file text, folder place or web page is part of the request or of the owner proof.',
-      'Options:',
-      '  a (recommended) (chosen): Use SQLite.',
-      '    Why (a): Less work.',
-      '  b: Use Postgres.',
-      '    Why (b): More room.',
-    ]);
-    expect(lines.filter((line) => /^  \S/.test(line))).toEqual([
-      '  a (recommended) (chosen): Use SQLite.', '  b: Use Postgres.',
-    ]);
-  });
-
-  it('quotes field labels with the record escape, so label and text separators remain distinct', () => {
-    const fields = [
-      { label: 'A: B', text: 'C' },
-      { label: 'A', text: 'B: C' },
-      { label: '[<"quoted">]', text: 'Plain' },
-    ];
-    const lines = blockOf(strictOf({ fields }), 'a', null);
-    expect(lines.filter((line) => line.startsWith('Field:'))).toEqual([
-      'Field:    "A: B": C',
-      'Field:    "A": B: C',
-      'Field:    "\\u005b\\u003c\\\"quoted\\\"\\u003e\\u005d": Plain',
-    ]);
-  });
-
-  it('wraps fields, doc paths and each why without a cut or an option column', () => {
-    const label = 'l'.repeat(60);
-    const text = 't'.repeat(200);
-    const doc = `docs/${'d'.repeat(192)}.md`;
-    const why = 'w'.repeat(200);
-    const lines = blockOf(strictOf({ fields: [{ label, text }], docs: [doc], options: [{ key: 'a', text: 'Yes', why }] }), 'a', null);
-    expect(sectionOf(lines, 'Field:    ', 'Doc:')).toBe(`${JSON.stringify(label)}: ${text}`);
-    expect(sectionOf(lines, 'Doc:      ', 'A doc')).toBe(doc);
-    expect(sectionOf(lines, '    Why (a): ', 'zzz-no-next')).toBe(why);
-    expect(lines.filter((line) => /^  \S/.test(line))).toEqual(['  a (chosen): Yes']);
-  });
-
-  it('shows no context or doc notice for an old request', () => {
-    const lines = blockOf(strictOf(), 'a', null);
-    expect(lines).toEqual([
-      'Decision D-3', 'Title:    Which database?', 'Question: Which database do we use for the queue?',
-      'Options:', '  a (recommended) (chosen): Use SQLite.', '  b: Use Postgres.',
-    ]);
-  });
-
-  it('marks the chosen option when it is not the recommended one', () => {
-    const lines = blockOf(strictOf(), 'b', null);
-    expect(lines).toContain('  a (recommended): Use SQLite.');
-    expect(lines).toContain('  b (chosen): Use Postgres.');
-  });
-
-  it('shows no note line when there is no note', () => {
-    expect(blockOf(strictOf(), 'a', null).some((line) => line.startsWith('Note:'))).toBe(false);
-  });
-
-  it('wraps a question of 500 characters and cuts no text', () => {
-    const question = Array.from({ length: 500 }, (_, index) => String.fromCharCode(97 + (index % 26))).join('');
-    const lines = blockOf(strictOf({ question }), 'a', null);
-    const shown = lines.slice(lines.findIndex((line) => line.startsWith('Question:')), lines.indexOf('Options:'));
-    expect(shown.length).toBeGreaterThan(1);
-    expect(shown.map((line) => line.slice('Question: '.length)).join('')).toBe(question);
-  });
-
-  it('wraps a title, an option text and a note at the width and cuts no text', () => {
-    const title = 'T'.repeat(100);
-    const text = 'o'.repeat(200);
-    const note = 'n'.repeat(500);
-    const request = strictOf({ title, options: [{ key: 'a', text }, { key: 'b', text: 'short' }] });
-    const lines = blockOf(request, 'a', note);
-    expect(sectionOf(lines, 'Title:    ', 'Question:')).toBe(title);
-    expect(sectionOf(lines, 'Note:     ', 'zzz-no-next')).toBe(note);
-    const first = lines.findIndex((line) => line.startsWith('  a (chosen): '));
-    const second = lines.findIndex((line) => line.startsWith('  b: '));
-    const prefix = '  a (chosen): ';
-    expect(
-      lines
-        .slice(first, second)
-        .map((line) => line.slice(prefix.length))
-        .join(''),
-    ).toBe(text);
-  });
-
-  it('wraps at the width also for the longest option key and both marks', () => {
-    const key = 'k'.repeat(40);
-    const text = 'z'.repeat(200);
-    const request = strictOf({ options: [{ key, text, rec: true }] });
-    const lines = blockOf(request, key, null);
-    expect(lines.join('').split('z').length - 1).toBe(200);
-  });
-
-  it('marks every line, so a text that looks like an option line cannot pass for one in a narrow terminal', () => {
-    const terminalWidth = 80;
-    const fake = '  b (chosen): Use Postgres.';
-    const question = `${'x'.repeat(terminalWidth - BLOCK_MARK.length - 'Question: '.length)}${fake}`;
-    const lines = requestBlockLines(strictOf({ question }), 'a', null);
-    const shown = lines.flatMap((line) => line.match(new RegExp(`.{1,${terminalWidth}}`, 'g')) ?? []);
-    expect(shown).toContain(fake);
-    expect(lines.every((line) => line.startsWith(BLOCK_MARK))).toBe(true);
-    expect(shown.filter((line) => line.startsWith(BLOCK_MARK) && line.includes('(chosen)'))).toEqual([`${BLOCK_MARK}  a (recommended) (chosen): Use SQLite.`]);
+  it.each(['2030-01-02', '2030-01-02T10:00:00Z', '', 'today'])('exits 1 for the time %j', (time) => {
+    expect(exitCodeOf[errorOf(decideLogRow(request, { ...ANSWER, at: time })).kind]).toBe(1);
   });
 });

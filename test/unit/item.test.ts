@@ -4,32 +4,24 @@ import { z } from 'zod';
 import { exitCodeOf, failure, usageError, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { CommandOutput } from '../../src/cli/output.js';
-import { localBoardOf } from '../../src/commands/board-open.js';
 import { runItem, type ItemOptions } from '../../src/commands/item.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
-import { recordGuards } from '../../src/core/guard-records.js';
-import { recordDelegation } from '../../src/core/owner-record.js';
+import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
-import { guardsFor } from '../../src/guards/registry.js';
-import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, program, stateLock } from '../../src/names.js';
+import { boardKeys, boardTextLimits, commands, commandText, env, files as fileNames, maxFileBytes, reservedFieldNames, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
 import { mergeCheck } from '../../src/recipes/software/github-pr.js';
-import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
-import { APPROVAL_ID, APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
+import { REQUEST_LINK, linkedRequest } from '../helpers/linked-request.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
-import { BOARD_PATH, LAYOUT, LOG_PATH, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
+import { BOARD_PATH, LAYOUT, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
 import { exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
-import { HOME, HOOK, STATE } from '../helpers/guard-fixture.js';
-import {
-  FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, seedGuardedHome, withFirstConfigReadFault, withGuardsOff, type GuardedSetup,
-} from '../helpers/guarded-node.js';
+import { HOME, linkAt, STATE } from '../helpers/state-repo.js';
 import { publishBoard, publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
@@ -89,60 +81,44 @@ const expectUntouched = (repo: BoardRepo, board: string): void => {
   expect(repo.deps.files.has(join(LOCKS, `${stateLock.name}${stateLock.lock.suffix}`))).toBe(false);
 };
 
-describe.each(FOLDER_ORIGINS)('item add in %s while the hook of the delete guard is missing', (_folder, origin) => {
-  it.each(guardStatesOf(guardIds.deleteGuard))('stops with exit 4 and no commit only while the delete guard counts as on: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
-    const repo = await boardNode({ board: START, config });
-    registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-    if (setup.record !== false) repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
-    repo.deps.files.delete(HOOK);
-    const sink = captureSink();
-    const code = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], repo.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(repo.commits).toHaveLength(on ? 0 : 1);
-  });
-});
-
-describe.each(FOLDER_ORIGINS)('item add in %s on a board file that lost an item id since the last commit', (_folder, origin) => {
+describe('item add on a state repo with changes of the owner', () => {
   const HEAD = boardText([itemRecord('B-1', { stage: 'ticket' }), itemRecord('B-2', { stage: 'ticket' })], TRACKS);
-  const LOST = boardText([itemRecord('B-2', { stage: 'ticket' })], TRACKS);
+  const EDITED = boardText([itemRecord('B-2', { stage: 'ticket', title: 'My own title' })], TRACKS);
 
-  it.each(guardStatesOf(guardIds.deleteGuard))('stops with exit 4 and no commit only while the delete guard counts as on: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
-    const repo = await boardNode({ board: LOST, head: HEAD, config });
-    registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-    if (setup.record !== false) repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
+  const addWith = async (options: { readonly board: string; readonly status: string }) => {
+    const config = sampleConfigWithBoard();
+    const repo = await boardNode({ board: options.board, head: HEAD, config });
+    registerRoot(repo.deps, HOME, config.core.node.id);
+    const run: FakeDeps['run'] = (command, args, runOptions) => args[1] === STATE && args.includes('--untracked-files=all')
+      ? Promise.resolve(exited(0, options.status)) : repo.deps.run(command, args, runOptions);
     const sink = captureSink();
-    const code = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], repo.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(sink.errors.join('').includes('this change removes the item id B-1')).toBe(on);
-    expect(repo.commits).toHaveLength(on ? 0 : 1);
+    const code = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], { ...repo.deps, run }, sink);
+    return { code, repo, errors: sink.errors.join(''), warned: repo.deps.warned };
+  };
+
+  it('keeps a manual edit of the board in the commit, also without an item of the last commit, and says so once', async () => {
+    const { code, repo, errors, warned } = await addWith({ board: EDITED, status: ' M board.json\0' });
+    expect(code, errors).toBe(0);
+    const items = z.object({ items: z.array(z.object({ title: z.string() })) }).parse(JSON.parse(repo.textOf(fileNames.board) ?? '')).items;
+    expect(items.map(({ title }) => title)).toEqual(['My own title', 'New']);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+    expect(warned.filter((line) => line.includes('earlier changes'))).toEqual([
+      'The commit also holds earlier changes of these files: board.json. Use "git -C .factory show" to see them.',
+    ]);
   });
-});
 
-describe.each(FOLDER_ORIGINS)('item add in %s with the guard of git safety', (_folder, origin) => {
-  const CASES = [
-    ['a staged change of the owner', '--untracked-files=all', exited(0, 'M  owner.json\0'), 1, 'has staged changes: owner.json'],
-    ['a git config that names a program', '--show-scope', exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0'), 4, 'filter.lfs.clean'],
-  ] as const;
+  it('goes on with no such warning when only another file is staged', async () => {
+    const { code, repo, errors, warned } = await addWith({ board: HEAD, status: 'M  owner.json\0' });
+    expect(code, errors).toBe(0);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+    expect(warned.join('')).not.toContain('earlier changes');
+  });
 
-  describe.each(CASES)('on a state repo with %s', (_case, word, answer, code, text) => {
-    it.each(guardStatesOf(guardIds.gitSafety))('stops with no commit only while the guard counts as on: %s', async (_state, setup, on) => {
-      const off = setup.off ?? [];
-      const config = withGuardsOff(sampleConfigWithBoard(), off);
-      const repo = await boardNode({ config });
-      registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-      if (setup.record !== false) repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
-      const run: FakeDeps['run'] = (command, args, options) =>
-        args[1] === STATE && args.includes(word) ? Promise.resolve(answer) : repo.deps.run(command, args, options);
-      const sink = captureSink();
-      const exit = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], { ...repo.deps, run }, sink);
-      expect(exit, sink.errors.join('')).toBe(on ? code : 0);
-      expect(sink.errors.join('').includes(text)).toBe(on);
-      expect(repo.commits).toHaveLength(on ? 0 : 1);
-    });
+  it('stops with exit 1 and no commit when the board has a conflict', async () => {
+    const { code, repo, errors } = await addWith({ board: HEAD, status: 'UU board.json\0' });
+    expect(code).toBe(1);
+    expect(errors).toContain('has an unfinished merge for these paths: board.json');
+    expectUntouched(repo, HEAD);
   });
 });
 
@@ -228,16 +204,22 @@ describe('item update in one edit', () => {
   });
 
   it.each([
-    [board, ['--stage', 'plan-approved'], 4, 'needs the stage time pin'],
-    [board, ['--stage', 'plan-approved', '--since', before], 2, '--since is not for factory item update'],
-    [boardText([itemRecord('B-1', { stage: 'planning' })]), ['--stage', 'building'], 4, 'can not skip plan-review'],
-    [board, ['--stage', 'merged'], 2, 'is set only by'],
-  ] as const)('keeps the title when a move is refused', async (start, args, code, reason) => {
-    const repo = await boardNode({ board: start });
+    [['--stage', 'no-such-stage'], 'unknown stage "no-such-stage"'],
+    [['--state', 'no-such-state'], 'unknown state "no-such-state"'],
+  ] as const)('keeps the title when a move is refused', async (args, reason) => {
+    const repo = await boardNode({ board });
     const sink = captureSink();
-    expect(await runCli(['item', 'update', 'B-1', '--title', 'New', ...args, '--home', HOME], repo.deps, sink)).toBe(code);
+    expect(await runCli(['item', 'update', 'B-1', '--title', 'New', ...args, '--home', HOME], repo.deps, sink)).toBe(2);
     expect(sink.errors.join('')).toContain(reason);
-    expectUntouched(repo, start);
+    expectUntouched(repo, board);
+  });
+
+  it.each(['plan-approved', 'building', 'merged'])('changes the title and moves the item from plan-review to %s in one commit', async (stage) => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { stage: 'plan-review' })], []) });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', '--title', 'New', '--stage', stage, '--home', HOME], repo.deps, sink), sink.errors.join('')).toBe(0);
+    expect(itemIn(repo, 'B-1')).toMatchObject({ title: 'New', stage, [boardKeys.stageAt]: repo.deps.now().toISOString() });
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('adds an item in a declared state and refuses an undeclared state', async () => {
@@ -330,17 +312,15 @@ describe('item: the fields of the setup', () => {
       expect(repo.commits[0]?.message).not.toContain('plan');
     });
 
-    it.each(ACTS)('refuses 201 characters, a line break, a hidden character, an empty text and a token with item %s', async (_name, given) => {
+    it.each(ACTS)('refuses 201 characters, a line break, a hidden character, and an empty text with item %s', async (_name, given) => {
       for (const [text, exit, reason] of [
         ['x '.repeat(100) + 'x', 2, 'the text of the field remark is longer than 200 characters'], ['two\nlines', 2, 'line break'], ['end\n', 2, 'line break'],
         [`a${String.fromCodePoint(0x200b)}b`, 2, 'does not show'], ['  ', 2, 'the text of the field remark is empty'],
-        [FAKE_GITHUB_TOKEN, 4, 'the text of the field remark looks like a token'],
       ] as const) {
         const repo = await boardNode({ board: START, config });
         const error = errorOf(await act(repo, given, text));
         expect(error.message).toContain(reason);
         expect(exitCodeOf[error.kind]).toBe(exit);
-        expect(JSON.stringify(error)).not.toContain(FAKE_GITHUB_TOKEN);
         expectUntouched(repo, START);
       }
     });
@@ -431,34 +411,33 @@ describe('item move with a stage', () => {
     expect(added).toContain(`"stage": "${softwareBoard.stages?.[0]}"`);
   });
 
-  it('refuses a stage that only a flow sets with exit 2, names the flow, and takes no lock', async () => {
+  it('goes through each stage of the recipe, one move at a time, and the plan review holds no item', async () => {
     const repo = await boardNode({ board: START });
-    const touched: string[] = [];
-    const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
-    for (const [stage, flow] of Object.entries(softwareBoard.flowOnly ?? {})) {
-      const error = errorOf(await runItem(watched, { ...BASE, words: ['move', 'B-1'], stage }, recipes));
-      expect(exitCodeOf[error.kind]).toBe(2);
-      expect(error.message).toContain(flow);
-    }
-    expect(touched.filter((path) => path.includes(LOCKS))).toEqual([]);
-    expectUntouched(repo, START);
+    const stages = (softwareBoard.stages ?? []).slice(1);
+    for (const stage of stages) valueOf(await run(repo, { words: ['move', 'B-1'], stage }));
+    expect(itemIn(repo, 'B-1')).toMatchObject({ stage: 'released', [boardKeys.stageAt]: repo.deps.now().toISOString() });
+    expect(repo.commits.map(({ message }) => message)).toEqual(stages.map(() => 'chore: move item B-1'));
   });
 
-  it('names the flow that the recipe data gives, for a recipe that is not the software recipe', async () => {
-    const stage = Object.keys(publishBoard.flowOnly ?? {})[0] ?? '';
-    const base = sampleConfig();
-    const config: FactoryConfig = {
-      ...base,
-      core: { ...base.core, approval: { publish: 'owner', send: 'owner' } },
-      recipe: { id: publishRecipe.id, variant: 'plain', projects: [] },
-      entry: publishRecipe,
-    };
+  it('moves an item from plan-review inside a factory session as in any other shell', async () => {
+    for (const session of [{}, { [env.session]: 'sample-session' }]) {
+      const repo = await boardNode({
+        board: boardText([itemRecord('B-1', { stage: 'plan-review' })]), env: { PATH: '/bin', XDG_STATE_HOME: '/state', CLAUDECODE: '1', ...session },
+      });
+      const sink = captureSink();
+      expect(await runCli(['item', 'move', 'B-1', '--stage', 'plan-approved', '--home', HOME], repo.deps, sink), sink.errors.join('')).toBe(0);
+      expect(sink.out.join('')).toBe('B-1 stage: plan-review -> plan-approved\n');
+      expect(repo.commits).toEqual([{ message: 'chore: move item B-1', staged: [fileNames.board] }]);
+    }
+  });
+
+  it('sets the last stage of a recipe that is not the software recipe', async () => {
+    const stage = publishBoard.stages?.at(-1) ?? '';
+    const config: FactoryConfig = { ...sampleConfig(), recipe: { id: publishRecipe.id, variant: 'plain', projects: [] }, entry: publishRecipe };
     const repo = await boardNode({ board: boardText([itemRecord('B-1', { stage: 'draft' })], []).replace('"merge"', `"${publishBoard.queueKey}"`), config });
-    const error = errorOf(await run(repo, { words: ['move', 'B-1'], stage }, publishRegistry));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(publishBoard.flowOnly?.[stage] ?? 'missing');
-    expect(error.message).not.toContain(softwareBoard.flowOnly?.merged ?? 'missing');
-    expect(repo.commits).toEqual([]);
+    valueOf(await run(repo, { words: ['move', 'B-1'], stage }, publishRegistry));
+    expect(repo.textOf(fileNames.board)).toContain(`"stage": "${stage}"`);
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('keeps the status on a stage move, and keeps the stage on a close', async () => {
@@ -506,94 +485,6 @@ describe('item add and update with a track', () => {
   });
 });
 
-describe('item move: relay an owner move', () => {
-  const STAMP = '2029-12-31T23:59:59.000Z';
-  const DECOY_STAMP = '2029-12-31T23:59:58.000Z';
-  const boardForRelay = (extra: Record<string, unknown> = {}): string => boardText([
-    itemRecord('B-2', { stage: 'plan-review', [boardKeys.stageAt]: DECOY_STAMP }),
-    itemRecord('B-1', { stage: 'plan-review', [boardKeys.stageAt]: STAMP, ...extra }),
-  ]);
-  const relayEnv = { PATH: '/bin', XDG_STATE_HOME: '/state', [env.claudeCode]: '1' };
-  const relay = async (repo: BoardRepo, target: readonly string[] = ['--stage', 'plan-approved'], stamp = STAMP) => {
-    const sink = captureSink();
-    const code = await runCli(['item', 'move', 'B-1', ...target, '--since', stamp, '--home', HOME], repo.deps, sink);
-    return { code, out: sink.out.join(''), err: sink.errors.join('') };
-  };
-
-  it('accepts the exact stage time outside a factory session and labels the commit as a relay, not proof', async () => {
-    const repo = await boardNode({ board: boardForRelay(), env: relayEnv });
-    const result = await relay(repo);
-    expect(result.code, result.err).toBe(0);
-    expect(result.out).toBe('B-1 stage: plan-review -> plan-approved\n');
-    expect(JSON.parse(repo.textOf(fileNames.board) ?? '')).toMatchObject({ items: [
-      { id: 'B-2', stage: 'plan-review', [boardKeys.stageAt]: DECOY_STAMP },
-      { id: 'B-1', stage: 'plan-approved', [boardKeys.stageAt]: repo.deps.now().toISOString() },
-    ] });
-    expect(repo.commits).toEqual([{ message: 'chore: move item B-1 (reported owner move, relayed; not proven)', staged: [fileNames.board] }]);
-    expect(repo.deps.files.has(join('/state', program, fileNames.ownerRecords))).toBe(false);
-  });
-
-  it.each([
-    { name: 'the same time in a different form', extra: {}, stamp: '2029-12-31T23:59:59Z', reason: 'does not match the stored stage time' },
-    { name: 'no stored stage time', extra: { [boardKeys.stageAt]: undefined }, stamp: STAMP, reason: 'has no stored stage time' },
-    { name: 'a pin that matches invalid stored text', extra: { [boardKeys.stageAt]: 'not-a-time' }, stamp: 'not-a-time', reason: 'has no stored stage time' },
-    { name: 'the stage time of another item at plan-review', extra: {}, stamp: DECOY_STAMP, reason: 'does not match the stored stage time' },
-  ])('refuses a relay with $name and changes no file', async ({ extra, stamp, reason }) => {
-    const board = boardForRelay(extra);
-    const repo = await boardNode({ board, env: relayEnv });
-    const result = await relay(repo, ['--stage', 'plan-approved'], stamp);
-    expect(result.code, result.err).toBe(4);
-    expect(result.err).toContain(reason);
-    expect(result.err).toContain("Move it back to planning, or wait for the owner's move.");
-    expectUntouched(repo, board);
-  });
-
-  it.each(['planning', 'plan-approved'])('refuses the relay when the item is at %s', async (stage) => {
-    const board = boardForRelay({ stage });
-    const repo = await boardNode({ board, env: relayEnv });
-    const result = await relay(repo);
-    expect(result.code, result.err).toBe(2);
-    expect(result.err).toContain('a stage time pin applies only to the owner gate move');
-    expect(result.err).toContain('Remove the stage time pin.');
-    expectUntouched(repo, board);
-  });
-
-  it('refuses the relay inside a factory session and changes no file', async () => {
-    const board = boardForRelay();
-    const repo = await boardNode({ board, env: { ...relayEnv, [env.session]: 'sample-session' } });
-    const result = await relay(repo);
-    expect(result.code, result.err).toBe(4);
-    expect(result.err).toBe(
-      'error: a factory session cannot relay an owner move\n' +
-      'Stop here for plan review. Tell the owner. The owner runs "factory item move" from a shell outside a factory session.\n',
-    );
-    expectUntouched(repo, board);
-  });
-
-  it('moves an item to plan-review without a pin inside a factory session', async () => {
-    const board = boardForRelay({ stage: 'planning' });
-    const repo = await boardNode({ board, env: { ...relayEnv, [env.session]: 'sample-session' } });
-    const sink = captureSink();
-    const code = await runCli(['item', 'move', 'B-1', '--stage', 'plan-review', '--home', HOME], repo.deps, sink);
-    expect(code, sink.errors.join('')).toBe(0);
-    expect(repo.commits).toEqual([{ message: 'chore: move item B-1', staged: [fileNames.board] }]);
-  });
-
-  it.each([
-    { name: 'a state', target: ['--state', 'doing'], reason: '--since requires --stage', hint: 'Run "factory item --help".' },
-    { name: 'no stage flag', target: [], reason: '--since requires --stage', hint: 'Run "factory item --help".' },
-    { name: 'a stage other than the approval stage', target: ['--stage', 'planning'], reason: 'only to the owner gate move', hint: 'Remove the stage time pin.' },
-  ])('returns a usage error for a pin with $name', async ({ target, reason, hint }) => {
-    const board = boardForRelay();
-    const repo = await boardNode({ board, env: relayEnv });
-    const result = await relay(repo, target);
-    expect(result.code, result.err).toBe(2);
-    expect(result.err).toContain(reason);
-    expect(result.err).toContain(hint);
-    expectUntouched(repo, board);
-  });
-});
-
 describe('item: the words and the flags are checked before the node is read (exit 2)', () => {
   const BAD: readonly (readonly [string, Partial<ItemOptions>, string, string?])[] = [
     ['no subcommand', { words: [] }, 'needs a subcommand'],
@@ -603,8 +494,6 @@ describe('item: the words and the flags are checked before the node is read (exi
     ['update with no id', { words: ['update'], title: 'x' }, 'the id of an item'],
     ['update with nothing to change', { words: ['update', 'B-1'] }, 'at least one of'],
     ['close with a flag of another subcommand', { words: ['close', 'B-1'], title: 'x' }, '--title is not for'],
-    ['close with a stage time pin', { words: ['close', 'B-1'], since: '2029-12-31T23:59:59.000Z' }, '--since is not for'],
-    ['record with a stage time pin', { words: ['record', 'B-1'], ref: '12', since: '2029-12-31T23:59:59.000Z' }, '--since is not for'],
     ['list with a flag of another subcommand', { words: ['list'], stage: 'ticket' }, '--stage is not for'],
     ['a field with no value separator', { words: ['add'], title: 'New', fields: ['priority'] }, 'NAME=VALUE'],
     ['a field given twice', { words: ['add'], title: 'New', fields: ['priority=P1', 'priority=P2'] }, 'given twice'],
@@ -959,15 +848,23 @@ describe('item doc: link a file to an item', () => {
     expectUntouched(repo, board);
   });
 
-  it.each([
-    ['a part that starts with a dot', 'docs/.hidden/x.md'],
-    ['the local config in capital letters', fileNames.localConfig.toUpperCase()],
-  ])('refuses %s with exit 4 and changes no file', async (_name, path) => {
+  it.each(['.hidden/x.md', 'docs/.hidden/x.md', 'docs/.x.md', 'docs/factory.local.yaml'])('links and shows the file %s', async (path) => {
+    const repo = await withDoc();
+    repo.deps.seed(join(HOME, path), 'x');
+    expect(valueOf(await run(repo, { words: ['doc', 'B-1', path] })).json).toMatchObject({ item: { docs: [path] } });
+    expect(itemIn(repo, 'B-1')['docs']).toEqual([path]);
+  });
+
+  it('refuses the local config in capital letters with exit 4 and changes no file', async () => {
+    const path = fileNames.localConfig.toUpperCase();
     const repo = await withDoc();
     repo.deps.seed(join(HOME, path), 'x');
     const result = await run(repo, { words: ['doc', 'B-1', path] });
     expect(exitOf(result)).toBe(4);
-    expect(errorOf(result).hint).toBe('Link a file whose path has no part that starts with a dot. Do not link the factory.local.yaml of the factory folder. Then run "factory item doc" again with that file.');
+    expect(errorOf(result).message).toBe(
+      'the path "FACTORY.LOCAL.YAML" is refused: factory.local.yaml holds the settings of one person on one machine',
+    );
+    expect(errorOf(result).hint).toBe('Do not link the factory.local.yaml of the factory folder. Run "factory item doc" again with another file.');
     expectUntouched(repo, START);
   });
 
@@ -990,18 +887,18 @@ describe('item doc: link a file to an item', () => {
     expectUntouched(repo, START);
   });
 
-  it('refuses a hosted tracker kind with exit 4 and changes no file', async () => {
+  it('links a doc with a hosted tracker kind', async () => {
     const config = sampleConfigWithBoard();
     const hosted: FactoryConfig = { ...config, core: { ...config.core, tracker: { kind: 'github', items: 'acme/items', decisions: 'acme/decisions', watch_interval: '5m' } } };
     const repo = await withDoc(START, hosted);
-    expect(exitOf(await run(repo, { words: ['doc', 'B-1', DOC] }))).toBe(4);
-    expectUntouched(repo, START);
+    valueOf(await run(repo, { words: ['doc', 'B-1', DOC] }));
+    expect(itemIn(repo, 'B-1')['docs']).toEqual([DOC]);
   });
 });
 
 const NOTE_WRITES = [
-  { what: 'note', options: (text: string, id = 'B-1'): Partial<ItemOptions> => ({ words: ['note', id, text] }), argv: (text: string) => ['note', 'B-1', text], retry: 'factory item note B-1 TEXT' },
-  { what: 'reason', options: (text: string, id = 'B-1'): Partial<ItemOptions> => ({ words: ['close', id], reason: text }), argv: (text: string) => ['close', 'B-1', '--reason', text], retry: 'factory item close B-1 --reason TEXT' },
+  { what: 'note', options: (text: string, id = 'B-1'): Partial<ItemOptions> => ({ words: ['note', id, text] }), argv: (text: string) => ['note', 'B-1', text] },
+  { what: 'reason', options: (text: string, id = 'B-1'): Partial<ItemOptions> => ({ words: ['close', id], reason: text }), argv: (text: string) => ['close', 'B-1', '--reason', text] },
 ] as const;
 
 const beforeLock = (repo: BoardRepo, lockCalls: string[]): BoardRepo => ({
@@ -1045,7 +942,7 @@ describe('item note and close with a reason', () => {
     expect(repo.commits).toEqual([{ message: 'chore: close item B-1', staged: [fileNames.board] }]);
   });
 
-  describe.each(NOTE_WRITES)('the $what text', ({ what, options, argv, retry }) => {
+  describe.each(NOTE_WRITES)('the $what text', ({ what, options, argv }) => {
     it.each([
       ['empty text', '', 'is empty'],
       ['blank text', '   ', 'is empty'],
@@ -1072,44 +969,13 @@ describe('item note and close with a reason', () => {
       expect(itemIn(repo, 'B-1')['notes']).toEqual([{ text, at: repo.deps.now().toISOString() }]);
     });
 
-    it.each(['on', 'off'])('refuses the owner prefix without an echo or a lock when all guards are %s', async (state) => {
+    it('takes a full commit id', async () => {
       const repo = await boardNode({ board: START });
-      const sample = sampleConfigWithBoard();
-      const display = 'Test $& (Owner)';
-      const prefix = '[From {owner}, by {node}, at {date}] ';
-      const config = { ...sample, core: { ...sample.core, owner: { ...sample.core.owner, display, prefix } } };
-      const off = state === 'on' ? [] : guardsFor(config.entry).filter((guard) => !guard.fixed).map((guard) => guard.id);
-      seedGuardedHome(repo.deps, HOME, { off, config });
-      const lockCalls: string[] = [];
-      const sink = captureSink();
-      const text = `Private: [From ${display}, by any node, at any date] `;
-      const code = await runCli(['item', '--home', HOME, ...argv(text)], beforeLock(repo, lockCalls).deps, sink);
-      expect(code).toBe(2);
-      expect(sink.errors.join('')).toContain(`the ${what} must not include the owner prefix`);
-      expect(sink.errors.join('')).toContain('Run "factory item --help".');
-      expect(sink.errors.join('')).not.toContain('Private:');
-      expect(lockCalls).toEqual([]);
-      expectUntouched(repo, START);
-    });
-
-    it.each(guardStatesOf(guardIds.secrets))('checks a full commit id when secrets is %s', async (_state, setup, on) => {
-      const repo = await boardNode({ board: START });
-      seedGuardedHome(repo.deps, HOME, { ...setup, config: sampleConfigWithBoard() });
       const text = 'a1b2c3d4e5'.repeat(4);
-      const lockCalls: string[] = [];
       const sink = captureSink();
-      const code = await runCli(['item', '--home', HOME, ...argv(text)], beforeLock(repo, lockCalls).deps, sink);
-      expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-      if (on) {
-        expect(sink.errors.join('')).toContain('the note or close reason looks like a token');
-        expect(sink.errors.join('')).toContain(`Remove the token from the text. Then run "${retry}" again.`);
-        expect(sink.errors.join('')).not.toContain(text.slice(0, 7));
-        expect(lockCalls).toEqual([]);
-        expectUntouched(repo, START);
-      } else {
-        expect(itemIn(repo, 'B-1')['notes']).toEqual([{ text, at: repo.deps.now().toISOString() }]);
-        expect(repo.commits).toHaveLength(1);
-      }
+      const code = await runCli(['item', '--home', HOME, ...argv(text)], repo.deps, sink);
+      expect(code, sink.errors.join('')).toBe(0);
+      expect(itemIn(repo, 'B-1')['notes']).toEqual([{ text, at: repo.deps.now().toISOString() }]);
     });
 
     it('refuses a bad stored note list and does not change the board', async () => {
@@ -1244,7 +1110,7 @@ describe('item: the keys of the item in the JSON', () => {
   it('keeps out of the docs each stored entry that the name check refuses or that is not text, and keeps the order of the rest', async () => {
     const bidi = String.fromCodePoint(0x202e);
     const docs = ['docs/a.md', '../outside.md', 'docs/.hidden/b.md', `docs/c${bidi}.md`, 7, '', '/etc/passwd', fileNames.localConfig.toUpperCase(), 'docs/d.md'];
-    expect((await jsonItemOf({ docs }))['docs']).toEqual(['docs/a.md', 'docs/d.md']);
+    expect((await jsonItemOf({ docs }))['docs']).toEqual(['docs/a.md', 'docs/.hidden/b.md', 'docs/d.md']);
   });
 
   it.each([
@@ -1353,52 +1219,27 @@ describe('item with a hosted tracker kind', () => {
     return { ...config, core: { ...config.core, tracker: { kind: 'github', items: 'acme/items', decisions: 'acme/decisions', watch_interval: '5m' } } };
   };
 
-  it('refuses a write with exit 4 and one line, names the command to run again, and writes nothing', async () => {
+  it('writes the local board', async () => {
     const repo = await boardNode({ board: START, config: hosted() });
-    const error = errorOf(await run(repo, { words: ['close', 'B-1'] }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('FAC-M3 (provider plugin)');
-    expect(error.message).not.toContain('\n');
-    expect(error.hint).toContain(commandText(commands.item));
-    expectUntouched(repo, START);
+    valueOf(await run(repo, { words: ['close', 'B-1'] }));
+    expect(itemIn(repo, 'B-1')).toMatchObject({ status: 'done' });
+    expect(repo.commits).toHaveLength(1);
   });
 
-  describe.each(NOTE_WRITES)('the $what text', ({ options }) => {
-    it.each([
-      ['valid text', 'Work stopped'],
-      ['a line break', 'Work\nstopped'],
-      ['the owner prefix', "[From Test Owner, typed by this node at the owner's explicit instruction, today]"],
-      ['a full commit id', 'a1b2c3d4e5'.repeat(4)],
-    ])('refuses the hosted kind before the checks of %s', async (_name, text) => {
-      const lockCalls: string[] = [];
-      const repo = beforeLock(await boardNode({ board: START, config: hosted() }), lockCalls);
-      const result = await run(repo, options(text));
-      expect(result).toMatchObject({ ok: false, error: {
-        kind: 'safety', message: expect.stringContaining('FAC-M3 (provider plugin)'),
-        hint: 'Set the tracker kind to local in the config, then run "factory item" again.',
-      } });
-      expect(lockCalls).toEqual([]);
-      expectUntouched(repo, START);
-    });
-
-    it('refuses a bad id before it checks the hosted kind', async () => {
-      const repo = await boardNode({ board: START, config: hosted() });
-      expect(await run(repo, options('Work stopped', 'b-1'))).toEqual({ ok: false, error: {
-        kind: 'usage', message: '"b-1" is not an item id; an item id looks like B-12',
-      } });
-      expectUntouched(repo, START);
-    });
+  it.each(NOTE_WRITES)('stores the $what text, and a bad id is a usage error', async ({ options }) => {
+    const repo = await boardNode({ board: START, config: hosted() });
+    expect(exitOf(await run(repo, options('Work stopped', 'b-1')))).toBe(2);
+    expectUntouched(repo, START);
+    valueOf(await run(repo, options('Work stopped')));
+    expect(itemIn(repo, 'B-1')['notes']).toEqual([{ text: 'Work stopped', at: repo.deps.now().toISOString() }]);
   });
 
   it.each([
-    ['a valid rank', { words: ['rank', 'B-1'], last: true }],
     ['a rank with an id that is not an item id', { words: ['rank', 'b-1'], last: true }],
     ['a rank after an id that is not an item id', { words: ['rank', 'B-1'], after: 'b-2' }],
-  ] as const)('refuses %s with exit 4 before any check of the ids, and writes nothing', async (_name, overrides) => {
+  ] as const)('refuses %s with exit 2, and writes nothing', async (_name, overrides) => {
     const repo = await boardNode({ board: START, config: hosted() });
-    const error = errorOf(await run(repo, overrides));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('FAC-M3 (provider plugin)');
+    expect(exitOf(await run(repo, overrides))).toBe(2);
     expectUntouched(repo, START);
   });
 
@@ -1408,28 +1249,20 @@ describe('item with a hosted tracker kind', () => {
   });
 });
 
-// The merge record, the worker field guard and the release of a worker.
+// The merge record, the worker field and the release of a worker.
 
 const MERGE_SHA = 'a'.repeat(40);
 const HEAD_SHA = 'b'.repeat(40);
 const WORKER = 'alpha';
-const MERGE_LINK = { ...APPROVAL_LINK, ref: '12', head: HEAD_SHA };
-const MERGE_RELAY = approvalRelay(APPROVAL_ID, approvalOptions.go, MERGE_LINK);
-const STORE_PATH = join('/state', program, fileNames.ownerDecisions);
-const waitingOf = (...items: ReturnType<typeof approvalRequest>[]): string => JSON.stringify({ intro: '', groups: [], items });
-const logOf = (...rows: Record<string, unknown>[]): string => JSON.stringify({ rows });
+const MERGE_LINK = { ...REQUEST_LINK, ref: '12', head: HEAD_SHA };
+const waitingOf = (...items: ReturnType<typeof linkedRequest>[]): string => JSON.stringify({ intro: '', groups: [], items });
 
-/** What `gh pr view --json` gives for PR 12 of the sample project, merged into main from the branch of the worker. */
+/** What `gh pr view --json` gives for a merged PR 12 of the sample project. */
 const goodPr = (change: Record<string, unknown> = {}): Record<string, unknown> => ({
-  number: 12,
   state: 'MERGED',
   mergedAt: '2026-11-12T10:00:00Z',
   mergeCommit: { oid: MERGE_SHA },
-  headRefName: branchOf(WORKER),
   headRefOid: HEAD_SHA,
-  baseRefName: 'main',
-  isCrossRepository: false,
-  url: 'https://github.com/acme/web/pull/12',
   ...change,
 });
 
@@ -1485,7 +1318,7 @@ interface MergeWorld {
   readonly gh: Gh;
 }
 
-interface MergeSetup extends Pick<BoardNodeOptions, 'board' | 'config' | 'waiting' | 'decisionLog'> {
+interface MergeSetup extends Pick<BoardNodeOptions, 'board' | 'config' | 'waiting'> {
   /** The answer of gh. Default: the good PR. */
   readonly answer?: RunHandler;
   /** False: the worker has no record. */
@@ -1493,7 +1326,7 @@ interface MergeSetup extends Pick<BoardNodeOptions, 'board' | 'config' | 'waitin
 }
 
 const mergeWorld = async ({ record = true, answer = answering(goodPr()), ...setup }: MergeSetup = {}): Promise<MergeWorld> => {
-  const repo = await boardNode({ board: MERGE_BOARD, decisionLog: logOf(MERGE_RELAY), ...setup });
+  const repo = await boardNode({ board: MERGE_BOARD, ...setup });
   if (record) await recordWorker(repo);
   return { repo, gh: withGh(repo.deps, answer) };
 };
@@ -1535,9 +1368,13 @@ describe('item record with the software recipe: the record of a merge', () => {
     expect(world.repo.commits).toHaveLength(1);
   });
 
-  it('records the merge of an item that names no worker, when the project is given, and does not test the head branch', async () => {
-    const board = boardText([itemRecord('B-1', { status: 'doing', stage: 'review' })], TRACKS);
-    const world = await mergeWorld({ board, record: false, answer: answering(goodPr({ headRefName: 'any-branch' })) });
+  it.each([
+    ['never had a worker', {}],
+    ['names former workers', { unassigned_from: [WORKER, 'beta'] }],
+    ['has a list of former workers that is not a list', { unassigned_from: 'alpha' }],
+  ])('records the merge of an item that %s, when the project is given', async (_name, extra) => {
+    const board = boardText([itemRecord('B-1', { status: 'doing', stage: 'review', ...extra })], TRACKS);
+    const world = await mergeWorld({ board, record: false });
     valueOf(await runMerge(world, { project: 'web' }));
     expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done' });
   });
@@ -1585,16 +1422,11 @@ describe('item record with the software recipe: the record of a merge', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('item record: the guard pr-rules in %s', (_folder, origin) => {
-  const OFF: GuardedSetup = { off: [softwareGuardIds.prRules] };
-
-  /** The merge world on a node whose local file holds each guard of the setup off, with the owner record unless it has none. */
-  const guardedWorld = async (setup: GuardedSetup, answer: RunHandler, config: FactoryConfig = sampleConfigWithBoard()): Promise<MergeWorld> => {
-    const off = setup.off ?? [];
-    const guarded = withGuardsOff(config, off);
-    const world = await mergeWorld({ config: guarded, answer });
-    registerRoot(world.repo.deps, HOME, guarded.core.node.id, [], origin);
-    if (setup.record !== false) world.repo.deps.seed(GUARD_STORE, guardStoreText(guarded.core.node.id, HOME, off, world.repo.deps.now()));
+describe('item record: the checks of the PR, through the command', () => {
+  /** The merge world on a node of the factory list. */
+  const listedWorld = async (answer: RunHandler, config: FactoryConfig = sampleConfigWithBoard()): Promise<MergeWorld> => {
+    const world = await mergeWorld({ config, answer });
+    registerRoot(world.repo.deps, HOME, config.core.node.id);
     return world;
   };
 
@@ -1605,339 +1437,51 @@ describe.each(FOLDER_ORIGINS)('item record: the guard pr-rules in %s', (_folder,
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
-  it.each(guardStatesOf(softwareGuardIds.prRules))('records an open PR with no merge commit only while the guard counts as off: %s', async (_state, setup, on) => {
-    const world = await guardedWorld(setup, answering(goodPr({ state: 'OPEN', mergedAt: null, mergeCommit: null })));
+  it.each(['OPEN', 'CLOSED'])('refuses a PR in the state %s and writes nothing', async (state) => {
+    const world = await listedWorld(answering(goodPr({ state, mergedAt: null, mergeCommit: null })));
     const result = await recordLine(world);
-    expect(result.code, result.err).toBe(on ? 1 : 0);
-    expect(itemIn(world.repo, 'B-1')).toMatchObject(on ? { stage: 'review' } : { stage: 'merged', [boardKeys.mergedPrHead]: HEAD_SHA });
-    expect(result.out.includes('Recorded B-1: PR 12, no merge commit')).toBe(!on);
-    expect(result.out.includes(`The guard ${softwareGuardIds.prRules} is off`)).toBe(!on);
+    expect(result.code, result.err).toBe(1);
+    expect(result.err).toContain('PR 12: the PR is not merged');
+    expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  it.each(guardStatesOf(softwareGuardIds.prRules))('records a PR that merged into another base branch only while the guard counts as off: %s', async (_state, setup, on) => {
-    const world = await guardedWorld(setup, answering(goodPr({ baseRefName: 'release' })));
-    const result = await recordLine(world);
-    expect(result.code, result.err).toBe(on ? 1 : 0);
-    expect(itemIn(world.repo, 'B-1').stage).toBe(on ? 'review' : 'merged');
+  it('records in the session of a worker with no terminal, with an open request on the board', async () => {
+    const world = await listedWorld(answering(goodPr()));
+    const waiting = waitingOf(linkedRequest('D-2', MERGE_LINK));
+    world.repo.deps.seed(WAITING_PATH, waiting);
+    const deps = { ...world.gh.deps, stdinIsTTY: false, stdoutIsTTY: false,
+      env: { ...world.gh.deps.env, [env.session]: `worker-${WORKER}`, [env.tmuxPane]: '%1' } };
+    const result = await recordLine({ ...world, gh: { ...world.gh, deps } });
+    expect(result).toEqual({ code: 0, out: `Recorded B-1: PR 12, merge commit ${MERGE_SHA}\n`, err: '' });
+    expect(world.repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+    expect(world.repo.textOf(fileNames.waiting)).toBe(waiting);
   });
 
-  it.each(guardStatesOf(softwareGuardIds.prRules))('stops before the PR read when the setup has no closed state: %s', async (_state, setup) => {
+  it('records a PR with no merge commit', async () => {
+    const world = await listedWorld(answering(goodPr({ mergeCommit: null })));
+    expect(await recordLine(world)).toEqual({ code: 0, out: 'Recorded B-1: PR 12, no merge commit\n', err: '' });
+  });
+
+  it('writes nothing when the setup has no closed state', async () => {
     const { closed: _closed, ...noClosed } = sampleBoard();
-    const world = await guardedWorld(setup, answering(goodPr()), sampleConfigWithBoard(noClosed));
+    const world = await listedWorld(answering(goodPr()), sampleConfigWithBoard(noClosed));
     const result = await recordLine(world);
     expect(result.code, result.err).toBe(2);
     expect(result.err).toContain('the setup names no closed state');
-    expect(world.gh.calls).toHaveLength(0);
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  describe('with the guard off and its owner record', () => {
-    it.each([
-      ['a PR from another repo', { isCrossRepository: true }],
-      ['a url of another repo', { url: 'https://github.com/other/web/pull/12' }],
-      ['another PR number', { number: 13 }],
-      ['a PR from another head branch', { headRefName: 'other-branch' }],
-      ['a merge commit that is not a full sha', { mergeCommit: { oid: 'abc123' } }],
-    ])('still refuses %s with exit 1, because the record must close only the item of the PR', async (_name, change) => {
-      const world = await guardedWorld(OFF, answering(goodPr(change)));
-      const result = await recordLine(world);
-      expect(result.code, result.err).toBe(1);
-      expectUntouched(world.repo, MERGE_BOARD);
-    });
-
-    it('still refuses an item that is not on the board with exit 2 and runs no gh, because the record changes only a known item', async () => {
-      const world = await guardedWorld(OFF, answering(goodPr()));
-      const result = await recordLine(world, 'B-9');
-      expect(result.code, result.err).toBe(2);
-      expect(world.gh.calls).toEqual([]);
-      expectUntouched(world.repo, MERGE_BOARD);
-    });
-  });
-});
-
-describe('item record: linked approval', () => {
-  const withMergeApprovalOff = async (waiting?: string): Promise<MergeWorld> => {
-    const base = sampleConfigWithBoard();
-    const config: FactoryConfig = { ...base, core: { ...base.core, guards: { 'approval-merge': 'off' } } };
-    const world = await mergeWorld({ config, decisionLog: logOf(), ...(waiting === undefined ? {} : { waiting }) });
-    valueOf(await recordGuards({ ...world.repo.deps, stdinIsTTY: true, stdoutIsTTY: true }, {
-      root: HOME, node: config.core.node.id, change: [{ guard: { id: 'approval-merge', fixed: false }, value: 'off' }],
-    }));
-    return world;
-  };
-
-  it('records a merge with no linked request when the merge approval guard is off', async () => {
-    const world = await withMergeApprovalOff();
-    expect(await runMerge(world)).toMatchObject({ ok: true });
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', [boardKeys.mergedPrHead]: HEAD_SHA });
-  });
-
-  it('refuses an open linked request when the merge approval guard is off', async () => {
-    const world = await withMergeApprovalOff(waitingOf(approvalRequest('D-2', MERGE_LINK)));
-    expect(await runMerge(world)).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' } });
-    expect(world.gh.calls).toEqual([]);
+  it('refuses a merge commit that is not a full sha with exit 1', async () => {
+    const world = await listedWorld(answering(goodPr({ mergeCommit: { oid: 'abc123' } })));
+    const result = await recordLine(world);
+    expect(result.code, result.err).toBe(1);
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  const missingApproval = {
-    ok: false, error: {
-      kind: 'failure',
-      message: 'there is no linked approval request',
-      hint: `Add a linked request with "${commandText(commandLines.requestAdd)}" and the current head of the reference. `
-        + `Answer it with "${commandText(commands.decide)}", or relay a new go with "${commandText(commandLines.requestClose)} --relayed".`,
-    },
-  };
-
-  it('requires a linked approval when only the config turns the merge approval guard off', async () => {
-    const base = sampleConfigWithBoard();
-    const config: FactoryConfig = { ...base, core: { ...base.core, guards: { 'approval-merge': 'off' } } };
-    const world = await mergeWorld({ config, decisionLog: logOf() });
-    expect(await runMerge(world)).toMatchObject(missingApproval);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it('requires a linked approval when only the proof finds that the factory list names another node id', async () => {
-      const off = ['approval-merge'];
-      const config = withGuardsOff(sampleConfigWithBoard(), off);
-      const world = await mergeWorld({ config, decisionLog: logOf() });
-      registerRoot(world.repo.deps, HOME, OTHER_NODE_ID, [], origin);
-      world.repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, world.repo.deps.now()));
-      const sink = captureSink();
-      const code = await runCli(['item', 'record', 'B-1', '--ref', '12', '--home', HOME], withFirstConfigReadFault(world.gh.deps, HOME), sink);
-      expect(code, sink.errors.join('')).toBe(1);
-      expect(sink.errors.join('')).toContain(missingApproval.error.message);
-      expect(world.gh.calls).toEqual([]);
-      expectUntouched(world.repo, MERGE_BOARD);
-    });
-  });
-
-  describe.each(FOLDER_ORIGINS)('the guard owner-go in %s', (_folder, origin) => {
-    /** The merge world on a node whose local file holds each guard of the setup off, with the owner record unless it has none. */
-    const guardedWorld = async (setup: GuardedSetup, waiting?: string): Promise<MergeWorld> => {
-      const off = setup.off ?? [];
-      const config = withGuardsOff(sampleConfigWithBoard(), off);
-      const world = await mergeWorld({ config, decisionLog: logOf(), ...(waiting === undefined ? {} : { waiting }) });
-      registerRoot(world.repo.deps, HOME, config.core.node.id, [], origin);
-      if (setup.record !== false) world.repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, world.repo.deps.now()));
-      return world;
-    };
-
-    /** One run of `item record B-1 --ref 12` as a person types it. */
-    const recordLine = async (world: MergeWorld): Promise<{ readonly code: number; readonly out: string; readonly err: string }> => {
-      const sink = captureSink();
-      const code = await runCli(['item', 'record', 'B-1', '--ref', '12', '--home', HOME], world.gh.deps, sink);
-      return { code, out: sink.out.join(''), err: sink.errors.join('') };
-    };
-
-    it.each(guardStatesOf(guardIds.ownerGo))('records a merge with no linked approval in owner mode only while the guard counts as off: %s', async (_state, setup, on) => {
-      const world = await guardedWorld(setup);
-      const result = await recordLine(world);
-      expect(result.code, result.err).toBe(on ? 1 : 0);
-      expect(itemIn(world.repo, 'B-1').stage).toBe(on ? 'review' : 'merged');
-      expect(result.out.includes('did not check the linked approval requests')).toBe(!on);
-    });
-
-    it.each(guardStatesOf(guardIds.ownerGo))('records a merge while a linked request is still open only while the guard counts as off: %s', async (_state, setup, on) => {
-      const world = await guardedWorld(setup, waitingOf(approvalRequest('D-2', MERGE_LINK)));
-      const result = await recordLine(world);
-      expect(result.code, result.err).toBe(on ? 1 : 0);
-      expect(result.err.includes('request "D-2" is still open')).toBe(on);
-      expect(itemIn(world.repo, 'B-1').stage).toBe(on ? 'review' : 'merged');
-    });
-  });
-
-  it('requires a linked approval after it accepts the project and before it calls gh', async () => {
-    const world = await mergeWorld({ decisionLog: logOf(), record: false });
-    expect(await runMerge(world, { project: 'web' })).toMatchObject(missingApproval);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('accepts a settled owner answer with a matching store record', async () => {
-    const { row, record } = approvalAnswer(approvalRequest(APPROVAL_ID, MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf(row) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [record] }));
-    expect(await runMerge(world)).toMatchObject({ ok: true });
-    expect(world.repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
-  });
-
-  it('exits 1 when the request hash does not match the store', async () => {
-    const { row, record } = approvalAnswer(approvalRequest(APPROVAL_ID, MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf(row) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [{ ...record, hash: '0'.repeat(64) }] }));
-
-    const sink = captureSink();
-    const code = await runCli(['item', 'record', MERGE_LINK.item, '--ref', MERGE_LINK.ref, '--home', HOME], world.gh.deps, sink);
-    expect(code).toBe(1);
-    expect(sink.errors.join('')).toContain(`request "${APPROVAL_ID}" has no settled approval`);
-    expect(sink.errors.join('')).toContain('Add a linked request');
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  const ownerStop = approvalAnswer(approvalRequest('D-2', MERGE_LINK), approvalOptions.stop);
-  const relayAfterStop = approvalRelay('D-3', approvalOptions.go, MERGE_LINK);
-  const stopRefusal = {
-    ok: false, error: {
-      kind: 'failure',
-      message: 'the owner answered stop on request "D-2"',
-      hint: `Add a new linked approval request for the same reference and head. The owner must use "${commandText(commands.decide)}" to save an approve answer in the owner store.`,
-    },
-  };
-
-  it('refuses a relayed approve after an owner stop for the same link', async () => {
-    const world = await mergeWorld({ decisionLog: logOf(ownerStop.row, relayAfterStop) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [ownerStop.record] }));
-
-    expect(await runMerge(world)).toEqual(stopRefusal);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('checks for an owner stop again after gh returns', async () => {
-    const world = await mergeWorld();
-    const gh = withGh(world.repo.deps, () => {
-      world.repo.deps.seed(LOG_PATH, logOf(MERGE_RELAY, ownerStop.row, relayAfterStop));
-      world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [ownerStop.record] }));
-      return exited(0, JSON.stringify(goodPr()));
-    });
-
-    expect(await runMerge({ ...world, gh })).toEqual(stopRefusal);
-    expect(gh.calls).toHaveLength(1);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('lets a later owner approve clear a stop in log order', async () => {
-    const go = approvalAnswer(approvalRequest('D-4', MERGE_LINK));
-    const lastRelay = approvalRelay('D-5', approvalOptions.go, MERGE_LINK);
-    const world = await mergeWorld({ decisionLog: logOf(ownerStop.row, relayAfterStop, { ...go.row, date: '2029-01-02' }, lastRelay) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [{ ...go.record, at: '2029-01-02T03:04:05.678Z' }, ownerStop.record] }));
-
-    expect(await runMerge(world)).toMatchObject({ ok: true });
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', [boardKeys.mergedPrHead]: HEAD_SHA });
-  });
-
-  it('keeps a stop when the owner approve comes first in the log', async () => {
-    const earlierGo = approvalAnswer(approvalRequest(APPROVAL_ID, MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf({ ...earlierGo.row, date: '2031-01-02' }, ownerStop.row, relayAfterStop) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [ownerStop.record, { ...earlierGo.record, at: '2031-01-02T03:04:05.678Z' }] }));
-
-    expect(await runMerge(world)).toEqual(stopRefusal);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('does not let an owner approve with a request hash mismatch clear a stop', async () => {
-    const go = approvalAnswer(approvalRequest('D-4', MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf(ownerStop.row, go.row, relayAfterStop) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [ownerStop.record, { ...go.record, hash: '0'.repeat(64) }] }));
-
-    expect(await runMerge(world)).toEqual(stopRefusal);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it.each([{ ref: '13' }, { head: 'c'.repeat(40) }])('does not block a relayed approve with an owner stop for another reference or head: %j', async (other) => {
-    const stop = approvalAnswer(approvalRequest('D-2', { ...MERGE_LINK, ...other }), approvalOptions.stop);
-    const world = await mergeWorld({ decisionLog: logOf(stop.row, relayAfterStop) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [stop.record] }));
-
-    expect(await runMerge(world)).toMatchObject({ ok: true });
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', [boardKeys.mergedPrHead]: HEAD_SHA });
-  });
-
-  it.each([{ ref: '13' }, { head: 'c'.repeat(40) }])('refuses a settled approval for another reference or head: %j', async (mismatch) => {
-    const world = await mergeWorld({ decisionLog: logOf({ ...MERGE_RELAY, ...mismatch }) });
-    expect(await runMerge(world)).toMatchObject({ ok: false, error: { kind: 'failure', message: `request "${APPROVAL_ID}" does not match the reference and head` } });
-    expect(world.gh.calls).toHaveLength(1);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('checks for an open request again after gh returns', async () => {
-    const world = await mergeWorld();
-    const gh = withGh(world.repo.deps, () => {
-      world.repo.deps.seed(WAITING_PATH, waitingOf(approvalRequest('D-2', MERGE_LINK)));
-      return exited(0, JSON.stringify(goodPr()));
-    });
-    expect(await runMerge({ ...world, gh })).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' } });
-    expect(gh.calls).toHaveLength(1);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  const storeFault = {
-    kind: 'failure', message: `cannot read the owner store for request "${APPROVAL_ID}"`,
-    hint: `Run "${commandText(commands.doctor)}" for diagnostics. Check the state path. Restore access to the owner store.`,
-  };
-  const doctorHint = `Run "${commandText(commands.doctor)}" to check the board files.`;
-
-  it('refuses a linked approval when the owner store has no path', async () => {
-    const world = await mergeWorld({ record: false });
-    const board = localBoardOf({ ...world.repo.deps, env: {} }, HOME, sampleConfigWithBoard(), commands.item);
-    expect(await board.checkApproval(MERGE_LINK.item, { point: MERGE_LINK.point, mode: 'owner' }, MERGE_LINK.ref)).toMatchObject({
-      ok: false, error: storeFault,
-    });
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('asks for a new linked request when the owner store has no record of the answer', async () => {
-    const { row } = approvalAnswer(approvalRequest(APPROVAL_ID, MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf(row) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [] }));
-    expect(await runMerge(world)).toMatchObject({
-      ok: false, error: {
-        kind: 'failure', message: `request "${APPROVAL_ID}" has no settled approval`, hint: expect.stringContaining('Add a linked request'),
-      },
-    });
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it.each([
-    ['waiting file', WAITING_PATH, expect.stringContaining(fileNames.waiting), doctorHint],
-    ['decision log', LOG_PATH, expect.stringContaining(fileNames.decisionLog), doctorHint],
-    ['owner store', STORE_PATH, storeFault.message, storeFault.hint],
-  ])('exits 1 when the %s becomes invalid during the gh call', async (_name, path, message, hint) => {
-    const world = await mergeWorld();
-    const gh = withGh(world.repo.deps, () => {
-      world.repo.deps.seed(path, JSON.stringify({ 'Private request text': true }));
-      return exited(0, JSON.stringify(goodPr()));
-    });
-    const error = errorOf(await runMerge({ ...world, gh }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error).toMatchObject({ message, hint });
-    expect(JSON.stringify(error)).not.toContain('Private request text');
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('refuses an already recorded item when a linked request opens', async () => {
-    const world = await mergeWorld();
-    valueOf(await runMerge(world));
-    const written = world.repo.textOf(fileNames.board);
-    world.repo.deps.seed(WAITING_PATH, waitingOf(approvalRequest('D-2', MERGE_LINK)));
-    expect(await runMerge(world)).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' } });
-    expect(world.gh.calls).toHaveLength(1);
-    expect(world.repo.commits).toHaveLength(1);
-    expect(world.repo.textOf(fileNames.board)).toBe(written);
-  });
-
-  const delegatedConfig = (): FactoryConfig => {
-    const base = sampleConfigWithBoard();
-    return { ...base, core: { ...base.core, approval: { ...base.core.approval, [MERGE_LINK.point]: 'delegated' } } };
-  };
-
-  it.each([false, true])('requires a matching delegation record to skip settled approval: %s', async (backed) => {
-    const world = await mergeWorld({ config: delegatedConfig(), decisionLog: logOf() });
-    if (backed) valueOf(await recordDelegation({ ...world.repo.deps, stdinIsTTY: true }, { root: HOME, node: 'demo', point: MERGE_LINK.point, mode: 'delegated' }));
-    expect(await runMerge(world)).toMatchObject({ ok: backed });
-    expect(world.gh.calls).toHaveLength(backed ? 1 : 0);
-  });
-
-  it('refuses an open linked request in effective delegated mode', async () => {
-    const world = await mergeWorld({ config: delegatedConfig(), waiting: waitingOf(approvalRequest('D-2', MERGE_LINK)) });
-    valueOf(await recordDelegation({ ...world.repo.deps, stdinIsTTY: true }, { root: HOME, node: 'demo', point: MERGE_LINK.point, mode: 'delegated' }));
-    expect(await runMerge(world)).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' } });
+  it('refuses an item that is not on the board with exit 2 and runs no gh, because the record changes only a known item', async () => {
+    const world = await listedWorld(answering(goodPr()));
+    const result = await recordLine(world, 'B-9');
+    expect(result.code, result.err).toBe(2);
     expect(world.gh.calls).toEqual([]);
     expectUntouched(world.repo, MERGE_BOARD);
   });
@@ -1949,10 +1493,6 @@ describe('item record with the software recipe: the check fails closed', () => {
     ['gh exits with an error', { answer: () => exited(1, '', 'not signed in') }, 'gh could not read PR 12'],
     ['the answer of gh is not a PR record', { answer: () => exited(0, 'not json') }, 'not a PR record'],
     ['the PR is not merged', { answer: answering(goodPr({ state: 'OPEN', mergedAt: null, mergeCommit: null })) }, 'the PR is not merged'],
-    ['gh gives another PR', { answer: answering(goodPr({ number: 13 })) }, 'gh gave another PR'],
-    ['the PR merged into another base branch', { answer: answering(goodPr({ baseRefName: 'release' })) }, 'another base branch'],
-    ['the PR comes from another repo', { answer: answering(goodPr({ isCrossRepository: true })) }, 'comes from another repo'],
-    ['the PR comes from the branch of another worker', { answer: answering(goodPr({ headRefName: branchOf('beta') })) }, 'another head branch'],
   ];
 
   it.each(FAULTS)('exits 1 and writes nothing when %s', async (_name, setup, reason) => {
@@ -2012,64 +1552,11 @@ describe('item record with the software recipe: the check fails closed', () => {
     },
   );
 
-  it('keeps the refusal of item move --stage merged', async () => {
+  it('takes item move --stage merged with no call of gh', async () => {
     const world = await mergeWorld();
-    const error = errorOf(await runItem(world.gh.deps, { ...BASE, words: ['move', 'B-1'], stage: 'merged' }, recipes));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-});
-
-describe('item record with the software recipe: an item with no worker that names former workers', () => {
-  const boardOf = (extra: Record<string, unknown>): string =>
-    boardText([itemRecord('B-1', { status: 'doing', stage: 'review', ...extra })], TRACKS);
-
-  const recordFrom = (extra: Record<string, unknown>, headBranch: string) =>
-    mergeWorld({ board: boardOf(extra), record: false, answer: answering(goodPr({ headRefName: headBranch })) });
-
-  it('records a PR that comes from the branch of any one of the former workers', async () => {
-    const world = await recordFrom({ unassigned_from: [WORKER, 'beta'] }, branchOf('beta'));
-    valueOf(await runMerge(world, { project: 'web' }));
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done', [boardKeys.mergedPrHead]: HEAD_SHA });
-  });
-
-  it('exits 1 and writes nothing for a PR from a branch that no former worker has', async () => {
-    const board = boardOf({ unassigned_from: [WORKER] });
-    const world = await mergeWorld({ board, record: false, answer: answering(goodPr({ headRefName: 'any-branch' })) });
-    const error = errorOf(await runMerge(world, { project: 'web' }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('another head branch');
-    expectUntouched(world.repo, board);
-  });
-
-  it.each([
-    ['a stored value that is not a list', 'alpha', 'is not a list of text'],
-    ['a list with a value that is not text', [WORKER, 7], 'is not a list of text'],
-    ['a list of names that are not worker ids', ['Not A Worker Id', ''], 'none has a branch to test'],
-  ])('exits 1, runs no gh and writes nothing for %s', async (_name, former, reason) => {
-    const board = boardOf({ unassigned_from: former });
-    const world = await mergeWorld({ board, record: false });
-    const error = errorOf(await runMerge(world, { project: 'web' }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(reason);
-    expect(error.hint).toContain(commandText(commandLines.itemRecord));
+    valueOf(await runItem(world.gh.deps, { ...BASE, words: ['move', 'B-1'], stage: 'merged' }, recipes));
     expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, board);
-  });
-
-  it('keeps the branch test off when the list of former workers is empty, as for an item that never had a worker', async () => {
-    const world = await recordFrom({ unassigned_from: [] }, 'any-branch');
-    valueOf(await runMerge(world, { project: 'web' }));
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done' });
-  });
-
-  it('tests the branch of the worker, not the branches of the former workers, when the item has a worker again', async () => {
-    const board = boardOf({ lane: 'beta', unassigned_from: [WORKER] });
-    const world = await mergeWorld({ board, record: false, answer: answering(goodPr({ headRefName: branchOf(WORKER) })) });
-    const error = errorOf(await runMerge(world, { project: 'web' }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('another head branch');
-    expectUntouched(world.repo, board);
+    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'doing' });
   });
 });
 
@@ -2077,7 +1564,6 @@ describe('item record with the software recipe: the local checks come before any
   const REFUSED: readonly (readonly [string, Partial<MergeSetup>, Partial<ItemOptions>, number])[] = [
     ['an item that is not on the board', {}, { words: ['record', 'B-9'] }, 2],
     ['an id that is not an item id', {}, { words: ['record', 'not-an-id'] }, 2],
-    ['a setup with no board block', { config: sampleConfig() }, {}, 2],
     ['a project that the config does not list', { record: false }, { project: 'nope' }, 2],
     ['a project that is not the project of the worker', {}, { project: 'other' }, 2],
   ];
@@ -2090,27 +1576,22 @@ describe('item record with the software recipe: the local checks come before any
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  it('stops for a recipe that does not list the stage of its check and runs no gh', async () => {
+  it('writes nothing for a recipe that does not list the stage of its check, and for a setup with no board block', async () => {
     const world = await mergeWorld();
     const bare: RecipeRegistry = [{ ...recipes[0], board: { ...recipes[0].board, stages: ['ticket', 'review'] } }];
     expect(exitOf(await runMerge(world, {}, bare))).toBe(2);
-    expect(world.gh.calls).toEqual([]);
+    expectUntouched(world.repo, MERGE_BOARD);
+    expect(exitOf(await runMerge(await mergeWorld({ config: sampleConfig() }), { project: 'web' }))).toBe(2);
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  it('stops for a hosted tracker kind with exit 4 and runs no gh', async () => {
+  it('records a merge with a hosted tracker kind', async () => {
     const config = sampleConfigWithBoard();
     const hosted: FactoryConfig = { ...config, core: { ...config.core, tracker: { kind: 'github', items: 'acme/items', decisions: 'acme/decisions', watch_interval: '5m' } } };
     const world = await mergeWorld({ config: hosted });
-    const approvalPaths = [WAITING_PATH, LOG_PATH, STORE_PATH];
-    const touched: string[] = [];
-    const deps = withFsWatch(world.gh.deps, (_method, path) => {
-      if (approvalPaths.includes(path)) touched.push(path);
-    });
-    expect(exitOf(await runMerge({ ...world, gh: { ...world.gh, deps } }))).toBe(4);
-    expect(touched).toEqual([]);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
+    valueOf(await runMerge(world));
+    expect(itemIn(world.repo, 'B-1')).toMatchObject({ status: 'done', stage: 'merged' });
+    expect(world.repo.commits).toHaveLength(1);
   });
 
   it('needs the project flag for an item that names no worker with a record, and runs no gh', async () => {
@@ -2122,29 +1603,63 @@ describe('item record with the software recipe: the local checks come before any
   });
 });
 
-describe('item update: the worker field of an item that has a worker', () => {
+describe('item close: a result by hand', () => {
+  const close = async (repo: BoardRepo, ...flags: string[]) => {
+    const sink = captureSink();
+    const code = await runCli(['item', 'close', 'B-1', ...flags, '--home', HOME], repo.deps, sink);
+    return { code, err: sink.errors.join('') };
+  };
+
+  it.each(['merged', 'shipped'])('takes the kind %s', async (kind) => {
+    const repo = await boardNode({ board: START });
+    expect(await close(repo, '--result', kind, '--ref', '12')).toEqual({ code: 0, err: '' });
+    expect(itemIn(repo, 'B-1')).toMatchObject({ status: 'done', result: { kind, ref: '12' } });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it.each([
+    ['a recorded head', { merged_pr_head: 'abcdef1', result: { kind: 'shipped', ref: '12' } }],
+    ['the kind merged', { result: { kind: 'merged', ref: '12' } }],
+  ] as const)('changes each part of the result of an item with %s, and keeps the recorded head', async (_name, stored) => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { status: 'done', ...stored })]) });
+    const flags = ['--result', 'dropped', '--ref', '13', '--at', '2030-01-01T00:00:00Z', '--result-version', 'v1', '--text', 'Released'];
+    expect(await close(repo, ...flags)).toEqual({ code: 0, err: '' });
+    expect(itemIn(repo, 'B-1')['result']).toMatchObject({ kind: 'dropped', ref: '13', version: 'v1', text: 'Released' });
+    expect(itemIn(repo, 'B-1')['merged_pr_head']).toBe('merged_pr_head' in stored ? 'abcdef1' : undefined);
+  });
+
+  it('takes a first result on an item that records a head, and needs its kind', async () => {
+    const board = boardText([itemRecord('B-1', { status: 'done', merged_pr_head: 'abcdef1' })]);
+    const repo = await boardNode({ board });
+    expect((await close(repo, '--ref', '12')).code).toBe(2);
+    expectUntouched(repo, board);
+    expect(await close(repo, '--result', 'shipped', '--ref', '12')).toEqual({ code: 0, err: '' });
+    expect(itemIn(repo, 'B-1')).toMatchObject({ merged_pr_head: 'abcdef1', result: { kind: 'shipped', ref: '12' } });
+  });
+});
+
+describe('item update: the worker field', () => {
   const BOARD = boardText([itemRecord('B-1', { status: 'doing', stage: 'review', lane: WORKER }), itemRecord('B-2')], TRACKS);
 
-  it('refuses a new worker value with exit 2, names the item and the remedy, and changes nothing', async () => {
+  it('changes the worker, and the item keeps the mark of the former worker', async () => {
     const repo = await boardNode({ board: BOARD });
-    const error = errorOf(await run(repo, { words: ['update', 'B-1'], fields: ['lane=beta'] }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('B-1');
-    expect(error.hint).toContain(`${commandText(commands.item)} unassign B-1`);
-    expectUntouched(repo, BOARD);
+    valueOf(await run(repo, { words: ['update', 'B-1'], fields: ['lane=beta'] }));
+    expect(itemIn(repo, 'B-1')).toMatchObject({ lane: 'beta', unassigned_from: [WORKER] });
+    expect(repo.commits).toHaveLength(1);
   });
 
-  it('refuses a clear of the worker field with exit 2 and the remedy, and changes nothing', async () => {
+  it('clears the worker, and the item keeps the mark of the former worker', async () => {
     const repo = await boardNode({ board: BOARD });
-    const error = errorOf(await run(repo, { words: ['update', 'B-1'], fields: ['lane='] }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.hint).toContain(`${commandText(commands.item)} unassign B-1`);
-    expectUntouched(repo, BOARD);
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', '--clear', 'lane', '--home', HOME], repo.deps, sink), sink.errors.join('')).toBe(0);
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('lane');
+    expect(itemIn(repo, 'B-1')).toMatchObject({ unassigned_from: [WORKER] });
+    expect(repo.commits).toHaveLength(1);
   });
 
-  it('still refuses a clear of the worker field of an item with no worker value, and changes nothing', async () => {
+  it.each(['B-1', 'B-2'])('refuses an empty worker value for %s, and changes nothing', async (id) => {
     const repo = await boardNode({ board: BOARD });
-    const error = errorOf(await run(repo, { words: ['update', 'B-2'], fields: ['lane='] }));
+    const error = errorOf(await run(repo, { words: ['update', id], fields: ['lane='] }));
     expect(exitCodeOf[error.kind]).toBe(2);
     expect(error.message).toContain('the field lane takes a token');
     expectUntouched(repo, BOARD);
@@ -2192,33 +1707,24 @@ describe('item unassign: take the worker off an item', () => {
     expectUntouched(repo, BOARD);
   });
 
-  it('exits 2 for a caller outside tmux, and reads no board file', async () => {
+  it.each([
+    ['outside tmux', (deps: FakeDeps) => deps],
+    ['in a pane that is not the pane of the coordinator', (deps: FakeDeps) => inPane(deps, '%1')],
+  ])('takes a worker with no record off its item for a caller %s', async (_name, from) => {
     const repo = await boardNode({ board: BOARD });
-    const touched: string[] = [];
-    const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
-    expect(exitOf(await unassign(watched))).toBe(2);
-    expect(touched.filter((path) => path.includes(BOARD_PATH))).toEqual([]);
-    expectUntouched(repo, BOARD);
+    expect([...repo.deps.files.keys()].filter((path) => path.includes(`/workers/${WORKER}/`))).toEqual([]);
+    valueOf(await unassign(from(repo.deps)));
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('lane');
   });
 
-  it('exits 2 for a caller in a pane that is not the pane of the coordinator, and changes nothing', async () => {
+  it('exits 2 for an id that is not an item id', async () => {
     const repo = await boardNode({ board: BOARD });
-    const error = errorOf(await unassign(inPane(repo.deps, '%1')));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.hint).toContain(`${commandText(commands.item)} unassign B-1`);
-    expectUntouched(repo, BOARD);
-  });
-
-  it('exits 2 for an id that is not an item id, before the caller rule runs a tmux call', async () => {
-    const repo = await boardNode({ board: BOARD });
-    const tmuxCalls: (readonly string[])[] = [];
-    expect(exitOf(await unassign(inPane(repo.deps, '%0', tmuxCalls), 'x\ny'))).toBe(2);
-    expect(tmuxCalls).toEqual([]);
+    expect(exitOf(await unassign(repo.deps, 'x\ny'))).toBe(2);
     expectUntouched(repo, BOARD);
   });
 });
 
-describe('item record with the software recipe: the base branch of a project that names none', () => {
+describe('item record with the software recipe: a project that names no default branch', () => {
   /** A registry whose recipe lets a project leave out its default branch, which the software recipe does not. */
   const loose: RecipeRegistry = [
     {
@@ -2231,27 +1737,22 @@ describe('item record with the software recipe: the base branch of a project tha
     },
   ];
 
-  it('exits 1 and runs no gh when neither the config nor the clone gives a default branch', async () => {
+  it('records the merge', async () => {
     const withoutBranch = Object.fromEntries(Object.entries(sampleConfigWithBoard().recipe.projects[0] ?? {}).filter(([key]) => key !== 'default_branch'));
     const config = sampleConfigWithBoard();
     const world = await mergeWorld({ config: { ...config, recipe: { ...config.recipe, projects: [{ ...withoutBranch, id: 'web', path: 'web' }] } } });
-    const error = errorOf(await runMerge(world, {}, loose));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('names no default branch');
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
+    valueOf(await runMerge(world, {}, loose));
+    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done' });
   });
 });
 
 describe('item record: the record check belongs to the recipe of the node', () => {
   const PROOF_BOARD = boardText([itemRecord('B-1', { status: 'doing', stage: 'proof' })], []).replace('"merge"', `"${publishBoard.queueKey}"`);
-  const PROOF_LOG = logOf(approvalRelay(APPROVAL_ID, approvalOptions.go, { ...APPROVAL_LINK, point: 'publish', ref: '7', head: 'proof-1' }));
 
   const publishConfig = (): FactoryConfig => {
     const base = sampleConfigWithBoard();
     return {
       ...base,
-      core: { ...base.core, approval: { publish: 'owner', send: 'owner' } },
       recipe: { id: publishRecipe.id, variant: 'plain', projects: [{ id: 'web', path: 'web' }] },
       entry: publishRecipe,
     };
@@ -2262,7 +1763,6 @@ describe('item record: the record check belongs to the recipe of the node', () =
 
   /** The record check of the publishing recipe: it reads no GitHub, and it keeps the head `proof-1`. */
   const proofCheck = (verdict: 'pass' | 'fail' = 'pass'): RecordCheck => ({
-    stage: 'approved',
     point: 'publish',
     summary: 'record a signed proof',
     refHelp: 'the number of the proof',
@@ -2284,7 +1784,7 @@ describe('item record: the record check belongs to the recipe of the node', () =
   const recording = (overrides: Partial<ItemOptions> = {}): Partial<ItemOptions> => ({ words: ['record', 'B-1'], ref: '7', project: 'web', ...overrides });
 
   it('is a usage error with no write for a recipe that has no record check', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const touched: string[] = [];
     const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
     const error = errorOf(await runItem(watched, { ...BASE, ...recording() }, publishRegistry));
@@ -2296,7 +1796,7 @@ describe('item record: the record check belongs to the recipe of the node', () =
   });
 
   it('writes the stage and the head that the check of the recipe gives, with the output line of the check, and calls no gh', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const gh = withGh(repo.deps, () => failure('no gh in this recipe'));
     checkCalls.length = 0;
     const text = plainText(valueOf(await runItem(gh.deps, { ...BASE, ...recording() }, registryWith(proofCheck()))));
@@ -2306,12 +1806,12 @@ describe('item record: the record check belongs to the recipe of the node', () =
     expect(repo.commits[0]?.message).toContain('approved');
     expect(repo.commits[0]?.message).toContain('proof 7 signed');
     expect(checkCalls).toHaveLength(1);
-    expect(checkCalls[0]).toMatchObject({ ref: '7', project: { id: 'web' }, cloneDir: join(HOME, 'web'), branches: undefined });
+    expect(checkCalls[0]).toMatchObject({ ref: '7', project: { id: 'web' } });
     expect(gh.calls).toEqual([]);
   });
 
   it('reruns with no second commit and says that the record is made already', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const registry = registryWith(proofCheck());
     valueOf(await runItem(repo.deps, { ...BASE, ...recording() }, registry));
     const again = plainText(valueOf(await runItem(repo.deps, { ...BASE, ...recording() }, registry)));
@@ -2320,14 +1820,14 @@ describe('item record: the record check belongs to the recipe of the node', () =
   });
 
   it('exits 1 with no write when the check fails', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const error = errorOf(await runItem(repo.deps, { ...BASE, ...recording() }, registryWith(proofCheck('fail'))));
     expect(exitCodeOf[error.kind]).toBe(1);
     expectUntouched(repo, PROOF_BOARD);
   });
 
   it('exits 2 for a reference that the recipe refuses, before the item is read and before the check runs', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const touched: string[] = [];
     const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
     checkCalls.length = 0;
@@ -2340,12 +1840,11 @@ describe('item record: the record check belongs to the recipe of the node', () =
     expectUntouched(repo, PROOF_BOARD);
   });
 
-  it('exits 2 with no write when the recipe does not list the stage of its check', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
-    checkCalls.length = 0;
-    const error = errorOf(await runItem(repo.deps, { ...BASE, ...recording() }, registryWith({ ...proofCheck(), stage: 'unlisted' })));
+  it('exits 2 with no write when the recipe does not list the stage that its check gives', async () => {
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
+    const unlisted = async () => ok({ stage: 'unlisted', ref: '7', head: 'proof-1', summary: 'proof 7 signed' } as CheckedRecord);
+    const error = errorOf(await runItem(repo.deps, { ...BASE, ...recording() }, registryWith({ ...proofCheck(), check: unlisted })));
     expect(exitCodeOf[error.kind]).toBe(2);
-    expect(checkCalls).toEqual([]);
     expectUntouched(repo, PROOF_BOARD);
   });
 });
@@ -2386,5 +1885,83 @@ describe('item: the time of the last stage change', () => {
     const at = timeOf(world.repo);
     valueOf(await runMerge(world));
     expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', [boardKeys.stageAt]: at });
+  });
+});
+
+describe('item: the links, the paths and the sizes of a change', () => {
+  const DOC = 'docs/design.md';
+  const runOn = async (deps: Deps, words: readonly string[]): Promise<{ readonly code: number; readonly err: string }> => {
+    const sink = captureSink();
+    const code = await runCli([...words, '--home', HOME], deps, sink);
+    return { code, err: sink.errors.join('') };
+  };
+
+  it.each([
+    ['a path above the factory folder', '../outside.md'],
+    ['a path with a backslash', 'docs\\design.md'],
+    ['a file over the size limit', 'docs/big.md'],
+  ])('item doc refuses %s with exit 2', async (_name, path) => {
+    const repo = await boardNode({ board: START });
+    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
+    expect((await runOn(repo.deps, ['item', 'doc', 'B-1', path])).code).toBe(2);
+    expectUntouched(repo, START);
+  });
+
+  it('item doc refuses the local config and a dot part in a doc folder', async () => {
+    const base = sampleConfigWithBoard();
+    const repo = await boardNode({ board: START, config: { ...base, core: { ...base.core, doc_folders: { guides: '/exports/guides' } } } });
+    for (const path of ['docs/FACTORY.LOCAL.YAML', '.private/notes.md', 'Factory.Local.yaml', 'docs/.private/notes.md']) {
+      repo.deps.seed(`/exports/guides/${path}`, '# Notes');
+      const result = await runOn(repo.deps, ['item', 'doc', 'B-1', `guides:${path}`]);
+      expect(result.code, path).toBe(4);
+      expect(result.err).toContain('the doc folder path has a refused part');
+      expectUntouched(repo, START);
+    }
+  });
+
+  it('item doc stops with exit 4 for the local config, because it is a private file', async () => {
+    const repo = await boardNode({ board: START });
+    expect((await runOn(repo.deps, ['item', 'doc', 'B-1', fileNames.localConfig])).code).toBe(4);
+    expectUntouched(repo, START);
+  });
+
+  it('item doc stops with exit 4 for a doc in a linked folder', async () => {
+    const repo = await boardNode({ board: START });
+    repo.deps.seed(join(HOME, DOC), '# Design\n');
+    expect((await runOn(linkAt(repo.deps, join(HOME, 'docs')), ['item', 'doc', 'B-1', DOC])).code).toBe(4);
+    expectUntouched(repo, START);
+  });
+
+  it('item add stops with exit 4 for a board file that is a link', async () => {
+    const repo = await boardNode({ board: START });
+    expect((await runOn(linkAt(repo.deps, BOARD_PATH), ['item', 'add', '--title', 'New', '--field', 'priority=P1'])).code).toBe(4);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('item update stops with exit 1 when the new board text is over the size cap of a board file', async () => {
+    const item = (pad: string) => boardText([itemRecord('B-1', { stage: 'ticket', notes: pad })], []);
+    const board = item('x'.repeat(maxFileBytes - 8 - Buffer.byteLength(item(''), 'utf8')));
+    const repo = await boardNode({ board });
+    const result = await runOn(repo.deps, ['item', 'update', 'B-1', '--title', 'A title that makes the board text too large']);
+    expect(result.code, result.err).toBe(1);
+    expect(result.err).toContain(String(maxFileBytes));
+    expectUntouched(repo, board);
+  });
+
+  it('item update refuses an empty worker value with exit 2', async () => {
+    const board = boardText([itemRecord('B-1', { stage: 'ticket', lane: 'alpha' })], []);
+    const repo = await boardNode({ board });
+    expect((await runOn(repo.deps, ['item', 'update', 'B-1', '--field', 'lane='])).code).toBe(2);
+    expectUntouched(repo, board);
+  });
+
+  it('item move stops with exit 1 and makes no change if the config has a reserved field name', async () => {
+    const board = sampleBoard();
+    const field = { name: reservedFieldNames[0] ?? '', target: 'item', kind: 'token', required: false } as const;
+    const repo = await boardNode({ board: START, config: sampleConfigWithBoard({ ...board, fields: [...(board.fields ?? []), field] }) });
+    const result = await runOn(repo.deps, ['item', 'move', 'B-1', '--stage', 'building']);
+    expect(result.code, result.err).toBe(1);
+    expect(result.err).toContain('board.fields.4.name');
+    expectUntouched(repo, START);
   });
 });

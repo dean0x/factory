@@ -1,9 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { allOn } from '../../src/guards/effective.js';
 import { recipes } from '../../src/recipes/index.js';
-import { linesFor } from '../../src/templates/fill.js';
 import { softwareWordList } from '../../src/recipes/software/words.js';
 import { OLD_WORD_LIST } from '../helpers/old-words.js';
 import { softwareWordsIn } from '../helpers/software-words.js';
@@ -42,15 +40,6 @@ const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
     join('commands', 'upgrade.ts'),
     ['../upgrade/merge-plan.js', '../upgrade/merge-store.js', 'Old merge bases could not be removed:  .'],
   ],
-  [
-    join('guards', 'content-rows.ts'),
-    [
-      'safety-block-no-merge',
-      'The safety block is never a merge base or a merge target',
-      'src/upgrade/merge-store.ts',
-      'src/upgrade/merge-plan.ts',
-    ],
-  ],
   ['names.ts', ['merge', 'skip-merge', 'has an unfinished merge', 'cannot read the merge state', 'Finish the merge. ']],
 ]);
 
@@ -71,7 +60,6 @@ describe('the word list of the software recipe', () => {
       'pull request',
       'release',
       'release check',
-      'release scope',
       'CI log',
       'PR',
       'CI',
@@ -94,7 +82,6 @@ describe('the word list of the software recipe', () => {
       'the RELEASE',
       'released',
       'release check',
-      'the release scope',
       'the CI log',
       'ci logs',
       'a PR',
@@ -132,7 +119,7 @@ describe('no software word in the core', () => {
   it('scans the names file, the glossary, the state files and the templates', () => {
     const scanned = [...literalsByFile.keys()];
     expect(scanned).toEqual(
-      expect.arrayContaining(['names.ts', 'glossary.ts', 'state/files.ts', 'templates/safety.ts', 'templates/index.ts', 'core/result.ts']),
+      expect.arrayContaining(['names.ts', 'glossary.ts', 'state/files.ts', 'templates/context.ts', 'templates/index.ts', 'core/result.ts']),
     );
     expect(scanned.filter((path) => path.startsWith(`recipes${sep}`))).toEqual([]);
   });
@@ -190,10 +177,9 @@ describe('no software word in the core', () => {
     expect(part.flatMap((line) => softwareWordsIn(line).map((word) => `"${word}" in "${line.slice(0, 60)}"`))).toEqual([]);
   });
 
-  it('holds the words in the recipe: its glossary, its safety lines and its project key', () => {
+  it('holds the words in the recipe: its glossary and its project key', () => {
     const entry = recipes.find((candidate) => candidate.id === 'software');
     expect(entry?.glossary.flatMap((word) => softwareWordsIn(`${word.term} ${word.text}`)).length).toBeGreaterThan(0);
-    expect(linesFor(entry?.safetyLines ?? [], allOn).flatMap(softwareWordsIn).length).toBeGreaterThan(0);
     expect(entry?.projectKeys).toEqual(['merge_method']);
     expect(entry?.initProjectKeys).toEqual(['url', 'repo', 'default_branch', 'gate']);
   });
@@ -220,7 +206,7 @@ describe('no import of a recipe folder from the core', () => {
       "import { a } from '../recipes/software/words.js';",
       "export { b } from '../recipes/software/config';",
       "const c = await import('../recipes/other/recipe.js');",
-      "import '../recipes/software/approval.js';",
+      "import '../recipes/software/request-points.js';",
       "import { d } from '../recipes/index.js';",
       "import { e } from '../config/schema.js';",
       "import { f } from 'zod';",
@@ -229,7 +215,7 @@ describe('no import of a recipe folder from the core', () => {
       join('recipes', 'software', 'words.js'),
       join('recipes', 'software', 'config'),
       join('recipes', 'other', 'recipe.js'),
-      join('recipes', 'software', 'approval.js'),
+      join('recipes', 'software', 'request-points.js'),
     ]);
   });
 });

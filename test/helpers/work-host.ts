@@ -1,10 +1,8 @@
 import { failure } from '../../src/cli/errors.js';
 import { ok } from '../../src/core/result.js';
-import { allOn } from '../../src/guards/effective.js';
 import type { WorkHost } from '../../src/recipes/entry.js';
 
-type Step = Exclude<keyof WorkHost, 'guards'>;
-export type WorkHostCall = { [K in Step]: readonly [K, ...Parameters<WorkHost[K]>] }[Step];
+export type WorkHostCall = { [K in keyof WorkHost]: readonly [K, ...Parameters<WorkHost[K]>] }[keyof WorkHost];
 
 export interface FakeWorkHost {
   readonly work: WorkHost;
@@ -17,11 +15,6 @@ export const fakeWorkHost = (overrides: Partial<WorkHost> = {}): FakeWorkHost =>
   return {
     calls,
     work: {
-      guards: overrides.guards ?? allOn,
-      caller: async () => {
-        calls.push(['caller']);
-        return overrides.caller?.() ?? ok(undefined);
-      },
       project: (id) => {
         calls.push(['project', id]);
         return overrides.project?.(id) ?? failure('the test gives no project');
@@ -33,10 +26,6 @@ export const fakeWorkHost = (overrides: Partial<WorkHost> = {}): FakeWorkHost =>
       facts: async (target) => {
         calls.push(['facts', target]);
         return overrides.facts?.(target) ?? failure('the test gives no work facts');
-      },
-      approval: async (target) => {
-        calls.push(['approval', target]);
-        return overrides.approval?.(target) ?? failure('the test gives no approval proof');
       },
       record: async (target) => {
         calls.push(['record', target]);

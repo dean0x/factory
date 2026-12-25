@@ -2,11 +2,11 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { boardRepo, type BoardRepo, type BoardRepoOptions } from './board-repo.js';
 import { registerRoot } from './fake-deps.js';
-import { HOME } from './guard-fixture.js';
+import { HOME } from './state-repo.js';
 import { sampleConfigWithBoard, seedConfig } from './sample-config.js';
 
 /**
- * A fake node for the tests of the board commands: the state repo of `boardRepo` (guard on, board files in the work tree), a config
+ * A fake node for the tests of the board commands: the state repo of `boardRepo` (board files in the work tree), a config
  * with the sample `board` block, and the node in the factory list, so a command finds it with `--home`.
  */
 

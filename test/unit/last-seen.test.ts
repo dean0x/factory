@@ -676,7 +676,6 @@ describe('readLastSeen', () => {
         ...deps.fs,
         readText: async (path) => (reads.push(path), deps.fs.readText(path)),
         readTextLimited: async (path, max) => (reads.push(path), deps.fs.readTextLimited(path, max)),
-        digestFile: async (path, text, max) => (reads.push(path), deps.fs.digestFile(path, text, max)),
       },
     };
     await readValue(watched);

@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { constants, createReadStream, fstatSync, realpathSync, type Stats } from 'node:fs';
 import {
   chmod,
@@ -26,9 +26,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { failure, type CliResult } from '../cli/errors.js';
 import { renderWarnings } from '../cli/output.js';
-import { allGuardsOn } from '../guards/effective.js';
 import { hookNames, maxDisplayWidth } from '../names.js';
-import { checkedFaultCore, checkedFaultOf } from './access.js';
+import { checkedFaultOf } from './access.js';
 import { isSameOrInside } from './paths.js';
 import { ok } from './result.js';
 import {
@@ -38,7 +37,6 @@ import {
   type CheckedOpen,
   type CheckedOpenRequest,
   type Deps,
-  type FileDigest,
   type Fs,
   type LinkInfo,
   type LinkKind,
@@ -70,7 +68,7 @@ const errorCode = (cause: unknown): string => {
   return 'error';
 };
 
-const guard = async <T>(action: string, path: string, work: () => Promise<T>): Promise<CliResult<T>> => {
+const attempt = async <T>(action: string, path: string, work: () => Promise<T>): Promise<CliResult<T>> => {
   try {
     return ok(await work());
   } catch (cause) {
@@ -107,25 +105,6 @@ const decodeStrict = (path: string, bytes: Buffer): CliResult<string> => {
 };
 
 /**
- * Hash every byte of the file as a stream, or give null when the file holds more than `maxBytes`. At most `maxBytes` plus
- * one byte is read. The bytes stay in memory only while the file is within `textLimit`.
- */
-const digestBytes = async (stream: Readable, textLimit: number, maxBytes: number): Promise<FileDigest | null> => {
-  const hash = createHash('sha256');
-  const kept: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    const bytes = chunk as Buffer;
-    hash.update(bytes);
-    size += bytes.length;
-    if (size <= textLimit) kept.push(bytes);
-    else kept.length = 0;
-  }
-  if (size > maxBytes) return null;
-  return { size, sha256: hash.digest('hex'), text: size <= textLimit ? Buffer.concat(kept).toString('utf8') : null };
-};
-
-/**
  * The text of the input, or null when it holds more than `maxBytes`. At most `maxBytes` plus one byte is kept, and the
  * rest of an input that is too large stays unread: the stream is closed. When the input is not whole after `timeoutMs`
  * milliseconds, the stream is closed and the read fails with the code ETIMEDOUT. The timer ends with the read.
@@ -156,7 +135,7 @@ const readStdin = async (maxBytes: number): Promise<CliResult<string>> => {
     return failure(`cannot read stdin: ${maxBytes} is not a number of bytes`);
   }
   if (stdinIsTerminal()) return ok('');
-  const text = await guard('read', 'stdin', () => readStreamBounded(process.stdin, maxBytes, hookNames.stdinTimeoutMs));
+  const text = await attempt('read', 'stdin', () => readStreamBounded(process.stdin, maxBytes, hookNames.stdinTimeoutMs));
   if (!text.ok) return text;
   return text.value === null ? failure(`cannot read stdin: larger than ${maxBytes} bytes`) : ok(text.value);
 };
@@ -265,10 +244,10 @@ const readHandleBounded = async (handle: FileHandle, maxBytes: number): Promise<
 
 /** Check the open file by its own facts, and read it when it passes and the request has a cap. The handle stays open for the caller. */
 const checkOpenFile = async (
-  handle: FileHandle, path: string, request: CheckedOpenRequest, faultOf: typeof checkedFaultCore,
+  handle: FileHandle, path: string, request: CheckedOpenRequest,
 ): Promise<CheckedOpen> => {
   const info = infoOf(await handle.stat());
-  const fault = faultOf(request, info);
+  const fault = checkedFaultOf(request, info);
   if (fault !== null) return { state: 'refused', fault, info, bytes: 0 };
   if (request.maxBytes === null) return { state: 'opened', info, text: null, bytes: 0 };
   const read = await readHandleBounded(handle, request.maxBytes);
@@ -280,9 +259,7 @@ const checkOpenFile = async (
   return text.ok ? { state: 'opened', info, text: text.value, bytes: read.size } : { state: 'unreadable', info, bytes: read.size };
 };
 
-const openCheckedCore = async (
-  path: string, request: CheckedOpenRequest, faultOf: typeof checkedFaultCore = checkedFaultCore,
-): Promise<CliResult<CheckedOpen>> => {
+const openChecked = async (path: string, request: CheckedOpenRequest): Promise<CliResult<CheckedOpen>> => {
   const { maxBytes } = request;
   if (maxBytes !== null && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
     return failure(`cannot read ${path}: the cap ${maxBytes} is not a whole number, 0 or more`);
@@ -296,16 +273,13 @@ const openCheckedCore = async (
     return MISSING_CODES.includes(code) ? ok({ state: 'absent' }) : failure(`cannot open ${path}: ${code}`);
   }
   try {
-    return ok(await checkOpenFile(handle, path, request, faultOf));
+    return ok(await checkOpenFile(handle, path, request));
   } catch (cause) {
     return failure(`cannot read ${path}: ${errorCode(cause)}`);
   } finally {
     await handle.close().catch(() => undefined);
   }
 };
-
-const openChecked = (path: string, request: CheckedOpenRequest): Promise<CliResult<CheckedOpen>> =>
-  openCheckedCore(path, request, checkedFaultOf);
 
 const linkKind = async (path: string): Promise<CliResult<LinkKind | null>> => {
   try {
@@ -317,7 +291,7 @@ const linkKind = async (path: string): Promise<CliResult<LinkKind | null>> => {
 };
 
 /** The path with its links resolved. */
-const resolved = (path: string): Promise<CliResult<string>> => guard('resolve', path, () => realpath(path));
+const resolved = (path: string): Promise<CliResult<string>> => attempt('resolve', path, () => realpath(path));
 
 /** The path in the form that is compared: macOS has a file system that ignores the case of letters. */
 const comparablePath = (path: string): string => (process.platform === 'darwin' ? path.toLowerCase() : path);
@@ -327,7 +301,7 @@ const comparablePath = (path: string): string => (process.platform === 'darwin' 
  * last part of the path is a link, also a link whose target does not exist, or when that path is not inside the real
  * path of `within`. The write uses the path that this check returns.
  */
-const checkedTargetCore = async (path: string, within: string): Promise<CliResult<string>> => {
+const checkedTarget = async (path: string, within: string): Promise<CliResult<string>> => {
   const kind = await linkKind(path);
   if (!kind.ok) return kind;
   if (kind.value === 'link') return failure(`cannot write ${path}: it is a link`);
@@ -341,18 +315,14 @@ const checkedTargetCore = async (path: string, within: string): Promise<CliResul
   return ok(target);
 };
 
-const checkedTarget = (path: string, within: string): Promise<CliResult<string>> => checkedTargetCore(path, within);
-
 /**
  * Write beside the target, then rename. The target is never a link, and it is inside the folder that the caller names.
  * The temporary file is new, has a name that others cannot guess, and has its final mode from the start.
  */
-const writeAtomicCore = async (
-  path: string, text: string, within: string, mode: number | undefined, targetOf: typeof checkedTargetCore = checkedTargetCore,
-): Promise<CliResult<void>> => {
-  const target = await targetOf(path, within);
+const writeAtomic = async (path: string, text: string, within: string, mode: number | undefined): Promise<CliResult<void>> => {
+  const target = await checkedTarget(path, within);
   if (!target.ok) return target;
-  return guard('write', path, async () => {
+  return attempt('write', path, async () => {
     const temporary = `${target.value}.tmp-${process.pid}-${randomBytes(TEMPORARY_SUFFIX_BYTES).toString('hex')}`;
     try {
       const info = await stat(target.value).catch(() => null);
@@ -366,9 +336,6 @@ const writeAtomicCore = async (
     }
   });
 };
-
-const writeAtomic = (path: string, text: string, within: string, mode: number | undefined): Promise<CliResult<void>> =>
-  writeAtomicCore(path, text, within, mode, checkedTarget);
 
 /**
  * Remove the file at `path` after a failed write, but only when the path still holds the file that the write created
@@ -450,27 +417,16 @@ const makeOneFolder = async (path: string, mode: number | undefined): Promise<vo
 };
 
 const nodeFs: Fs = {
-  readText: (path) => guard('read', path, () => readFile(path, 'utf8')),
+  readText: (path) => attempt('read', path, () => readFile(path, 'utf8')),
   readTextLimited: async (path, maxBytes, decode = 'lenient') => {
-    const bytes = await guard('read', path, () => readBounded(path, maxBytes));
+    const bytes = await attempt('read', path, () => readBounded(path, maxBytes));
     if (!bytes.ok) return bytes;
     if (bytes.value === null) return failure(`cannot read ${path}: larger than ${maxBytes} bytes`);
     return decode === 'fatal' ? decodeStrict(path, bytes.value) : ok(bytes.value.toString('utf8'));
   },
-  digestFile: (path, textLimit, maxBytes, access) => guard('read', path, async () => {
-    const range = { start: 0, end: maxBytes };
-    if (access !== 'no-follow') return digestBytes(createReadStream(path, range), textLimit, maxBytes);
-    const handle = await open(path, CHECKED_OPEN_FLAGS);
-    try {
-      if (!(await handle.stat()).isFile()) return null;
-      return await digestBytes(handle.createReadStream({ ...range, autoClose: false }), textLimit, maxBytes);
-    } finally {
-      await handle.close();
-    }
-  }),
-  writeText: (path, text) => guard('write', path, () => writeFile(path, text, 'utf8')),
-  writeTextExclusive: (path, text, mode, sync) => guard('write', path, () => createExclusive(path, text, mode, sync)),
-  syncDirectory: (path) => guard('sync', path, () => syncDirectory(path)),
+  writeText: (path, text) => attempt('write', path, () => writeFile(path, text, 'utf8')),
+  writeTextExclusive: (path, text, mode, sync) => attempt('write', path, () => createExclusive(path, text, mode, sync)),
+  syncDirectory: (path) => attempt('sync', path, () => syncDirectory(path)),
   writeTextAtomic: (path, text, within, mode) => writeAtomic(path, text, within, mode),
   stat: async (path) => {
     const info = await statInfo(path);
@@ -479,22 +435,20 @@ const nodeFs: Fs = {
   statInfo,
   lstatInfo,
   openChecked,
-  openCheckedCore: (path, request) => openCheckedCore(path, request),
-  writeTextAtomicCore: (path, text, within, mode) => writeAtomicCore(path, text, within, mode),
   lstat: linkKind,
-  chmod: (path, mode) => guard('change the mode of', path, () => chmod(path, mode)),
+  chmod: (path, mode) => attempt('change the mode of', path, () => chmod(path, mode)),
   realpath: resolved,
   mkdir: (path, mode) =>
-    guard('create', path, async () => void (await mkdir(path, mode === undefined ? { recursive: true } : { recursive: true, mode }))),
-  mkdirOne: (path, mode) => guard('create', path, () => makeOneFolder(path, mode)),
-  list: (path) => guard('list', path, async () => (await readdir(path)).sort()),
+    attempt('create', path, async () => void (await mkdir(path, mode === undefined ? { recursive: true } : { recursive: true, mode }))),
+  mkdirOne: (path, mode) => attempt('create', path, () => makeOneFolder(path, mode)),
+  list: (path) => attempt('list', path, async () => (await readdir(path)).sort()),
   listLimited: async (path, limit) => {
     if (!Number.isInteger(limit) || limit < 0) return failure(`cannot list ${path}: the limit ${limit} is not a whole number, 0 or more`);
-    return guard('list', path, () => readNames(path, limit));
+    return attempt('list', path, () => readNames(path, limit));
   },
-  rename: (from, to) => guard('rename', from, () => rename(from, to)),
-  remove: (path) => guard('remove', path, () => rm(path, { recursive: true, force: true })),
-  removeFile: (path) => guard('remove', path, () => rm(path, { force: true })),
+  rename: (from, to) => attempt('rename', from, () => rename(from, to)),
+  remove: (path) => attempt('remove', path, () => rm(path, { recursive: true, force: true })),
+  removeFile: (path) => attempt('remove', path, () => rm(path, { force: true })),
   removeEmptyDir: async (path) => {
     try {
       await rmdir(path);
@@ -503,7 +457,7 @@ const nodeFs: Fs = {
       return errorCode(cause) === 'ENOENT' ? ok(undefined) : failure(`cannot remove ${path}: ${errorCode(cause)}`);
     }
   },
-  copyTree: (from, to, skip) => guard('copy', from, () => copyEntry(from, to, skip, 0)),
+  copyTree: (from, to, skip) => attempt('copy', from, () => copyEntry(from, to, skip, 0)),
 };
 
 const GIT_REPO_ENV = [
@@ -733,12 +687,10 @@ const MAX_PID = 2_147_483_647;
 const FIRST_SIGNALLED_PID = 2;
 
 /** The pid must be a whole number that names one process other than init, and not the process of this program. */
-const checkedPidCore = (pid: number, ownPid: number): CliResult<number> =>
-  Number.isSafeInteger(pid) && pid >= FIRST_SIGNALLED_PID && pid <= MAX_PID && pid !== ownPid
+const checkedPid = (pid: number): CliResult<number> =>
+  Number.isSafeInteger(pid) && pid >= FIRST_SIGNALLED_PID && pid <= MAX_PID && pid !== process.pid
     ? ok(pid)
     : failure(`cannot signal the process ${String(pid)}: it is not the pid of one other process`);
-
-const checkedPid = (pid: number): CliResult<number> => checkedPidCore(pid, process.pid);
 
 /** The signal of a call: TERM ends the process, and 0 only asks whether the process exists. */
 type ProcessSignal = 'SIGTERM' | 0;
@@ -784,7 +736,7 @@ const isZombie = (pid: number): boolean => {
 };
 
 const processRuns = (pid: number): CliResult<boolean> => {
-  const checked = checkedPidCore(pid, process.pid);
+  const checked = checkedPid(pid);
   if (!checked.ok) return checked;
   const signalled = signalProcess(checked.value, 0);
   return signalled.ok && signalled.value ? ok(!isZombie(checked.value)) : signalled;
@@ -904,5 +856,4 @@ export const createNodeDeps = (): Deps => ({
   pid: process.pid,
   programArgv: programArgvOf(process.execPath, process.argv[1]),
   uid: typeof process.getuid === 'function' ? process.getuid() : null,
-  guards: allGuardsOn,
 });

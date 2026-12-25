@@ -5,9 +5,7 @@ import { requireStateRepoCommit } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
-import { guardValuesFor, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
-import { activeMachine, commands, commandText, files, guardIds, places, schemaIds, type CommandName } from '../names.js';
+import { activeMachine, commands, commandText, files, schemaIds, type CommandName } from '../names.js';
 import { readCheckedFile } from '../workers/registry.js';
 import { layoutOf, type Layout } from './layout.js';
 import { parseJsonText } from './load.js';
@@ -17,8 +15,9 @@ import { withStateLock } from './state-lock.js';
 /**
  * The mark of the active machine (design 4.3). `start` writes it when it starts the session, and it names the machine that runs
  * the factory now: a UUID that this machine made once (`machineIdOf`) and the time. The state repo tracks the mark, so a machine
- * that pulls the state can see which machine ran last. A mark of another machine, or a mark that can not be written, is a warning
- * and stops no command. The one exception is a git that can not list its config scopes (see `claimActiveMachine`).
+ * that pulls the state can see which machine ran last. `start` replaces a mark of another machine. A mark that can not be
+ * written is a warning and stops no command. The one exception is a git that can not list its config scopes (see
+ * `claimActiveMachine`).
  */
 
 const keys = activeMachine.keys;
@@ -55,8 +54,6 @@ export type MarkRead =
 /** What `claimActiveMachine` did: `claimed` is true when the mark names this machine and the state repo holds the commit. */
 export interface ClaimOutcome {
   readonly claimed: boolean;
-  /** The mark of another machine that the claim found, or null. */
-  readonly other: ActiveMark | null;
 }
 
 /** What `clearActiveMark` did: it removed the mark of this machine, there was none, or the mark names another machine. */
@@ -159,14 +156,6 @@ export const markNamesThisMachine = async (deps: Deps, home: string): Promise<bo
 const markTextOf = (machine: string, at: Date): string =>
   `${JSON.stringify({ [keys.schema]: schemaIds.activeMachine, [keys.machine]: machine, [keys.at]: at.toISOString() })}\n`;
 
-/** The way out for a person when a mark names another machine. */
-const STOP_OTHER_MACHINE = `Run "${commandText(commands.shutdown)}" in this ${places.folder} on that machine.`;
-
-/** The warning for a mark that names another machine. */
-const otherMachineWarning = (other: ActiveMark): string =>
-  `The state shows another machine as the active one: ${other.machine}, since ${other.at}. ` +
-  `Two machines that run one ${places.folder} can write the same branches. ${STOP_OTHER_MACHINE}`;
-
 /** The warning for a mark that is not written: the reason, and the remedy of the error when it has one. */
 const notMarked = (reason: string, hint?: string): string =>
   `${asSentence(`The mark of the active machine is not written: ${reason}`)}${hint === undefined ? '' : ` ${hint}`}`;
@@ -176,66 +165,60 @@ const notMarkedBy = (error: CliError): string => notMarked(error.message, error.
 /**
  * The part of the claim that runs inside the state lock: the read of the mark, the ready check, the write and the commit. The
  * mark is read under the lock, so the text that a failed commit puts back is the text that was there when this run took the lock.
- * The warning about another machine follows the guard of board edits in `guards`. The claim itself writes the mark of this machine
- * with every value.
  */
-const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: string, guards: GuardValues, checkLock: CheckLock): Promise<CliResult<ClaimOutcome>> => {
+const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: string, checkLock: CheckLock): Promise<CliResult<ClaimOutcome>> => {
   const read = await readActiveMark(deps, home);
   if (!read.ok) {
     deps.warn(notMarkedBy(read.error));
-    return ok({ claimed: false, other: null });
+    return ok({ claimed: false });
   }
-  const other = read.value.state === 'valid' && read.value.mark.machine !== machine ? read.value.mark : null;
-  if (other !== null && isGuardOn(guards, guardIds.boardEdits)) deps.warn(otherMachineWarning(other));
   if (read.value.state === 'invalid') {
     if (read.value.text === null) {
       deps.warn(notMarked(`${layout.activeMachineFile} can not be replaced: ${read.value.reason}`));
-      return ok({ claimed: false, other });
+      return ok({ claimed: false });
     }
     deps.warn(`The mark ${layout.activeMachineFile} is not valid (${read.value.reason}).`);
   }
 
-  const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.activeMachine], 'this command', commands.start);
+  const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.activeMachine], commands.start);
   if (!ready.ok) {
     // A git that can not list its config scopes is too old for the commands: this one fault stops the command. Every other fault is a warning.
     if (hasCode(ready.error, gitConfigUnreadable)) return ready;
     deps.warn(notMarkedBy(ready.error));
-    return ok({ claimed: false, other });
+    return ok({ claimed: false });
   }
   const previous = read.value.state === 'absent' ? null : read.value.text;
   const saved = await saveState(deps, {
     stateDir: layout.stateDir, ready: ready.value, command: commands.start, message: activeMachine.commitMessages.set,
     files: [{ path: files.activeMachine, expected: previous, text: markTextOf(machine, deps.now()) }],
   }, checkLock);
-  if (saved.kind === 'saved') return ok({ claimed: true, other });
+  if (saved.kind === 'saved') return ok({ claimed: true });
   const fact = saved.kind === 'stays'
     ? `The new mark is in ${files.activeMachine} on disk. The save has no confirmed commit.`
     : saved.kind === 'part' ? `Check the mark in ${files.activeMachine} on disk.` : 'The mark of the active machine is not written.';
   deps.warn([fact, asSentence(saved.error.message), saved.error.hint].filter(Boolean).join(' '));
-  return ok({ claimed: false, other });
+  return ok({ claimed: false });
 };
 
 /**
- * Mark this machine as the active one: write the mark with the id of this machine and the time, and commit that file only. A
- * mark of another machine is a warning, printed before the write while the guard of board edits is on, and the mark is replaced all
- * the same. The guard values are read before the lock. One fault stops the
- * caller (exit 1): a git that can not list its config scopes, which needs git 2.26. Every other fault is a warning, and the value
- * tells what happened. The call holds the state lock from the read of the mark to the commit; a lock that another writer holds for
- * the whole wait is a warning, and the call writes nothing. The state repo must be ready for the commit (a git repo with an
- * identity, no staged change, no change of the owner in the file of the mark), else the call writes nothing. A failed save keeps owner edits.
+ * Mark this machine as the active one: write the mark with the id of this machine and the time, and commit that file only. It
+ * replaces a mark of another machine. One fault stops the caller (exit 1): a git that can not list its config scopes, which
+ * needs git 2.26. Every other fault is a warning, and the value tells what happened. The call holds the state lock from the read
+ * of the mark to the commit; a lock that another writer holds for the whole wait is a warning, and the call writes nothing. The
+ * state repo must be ready for the commit (a git repo with an identity and no unfinished merge), else the call writes nothing. A
+ * failed save keeps owner edits.
  */
 export const claimActiveMachine = async (deps: Deps, home: string): Promise<CliResult<ClaimOutcome>> => {
   const layout = layoutOf(home);
   const id = await machineIdOf(deps, home);
   if (!id.ok) {
     deps.warn(notMarkedBy(id.error));
-    return ok({ claimed: false, other: null });
+    return ok({ claimed: false });
   }
-  const guards = await guardValuesFor(deps, home);
-  const claimed = await withStateLock(deps, layout, (checkLock) => claimLocked(deps, home, layout, id.value, guards, checkLock));
+  const claimed = await withStateLock(deps, layout, (checkLock) => claimLocked(deps, home, layout, id.value, checkLock));
   if (claimed.ok || hasCode(claimed.error, gitConfigUnreadable)) return claimed;
   deps.warn(notMarkedBy(claimed.error));
-  return ok({ claimed: false, other: null });
+  return ok({ claimed: false });
 };
 
 const clearLocked = async (
@@ -251,7 +234,7 @@ const clearLocked = async (
     if (!id.ok) return id;
     if (read.value.mark.machine !== id.value) return ok('other');
   }
-  const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.activeMachine], 'this command', command);
+  const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.activeMachine], command);
   if (!ready.ok) return ready;
   const saved = await saveState(deps, {
     stateDir: layout.stateDir, ready: ready.value, command, message: activeMachine.commitMessages.clear,

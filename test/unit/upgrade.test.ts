@@ -11,19 +11,16 @@ import { runCli } from '../../src/cli/run.js';
 import { checkNodeBlocks } from '../../src/commands/doctor.js';
 import { parseYamlText } from '../../src/config/load.js';
 import { CONFIG_SCHEMA_VERSION, mixConfigValue } from '../../src/config/schema.js';
-import { isRecord } from '../../src/migrate/inspect.js';
-import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { setStateConfig, stateConfigValue, unsetStateConfig } from '../../src/core/git.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
+import { stateConfigValue } from '../../src/core/git.js';
 import {
-  applyRecords, blockNames, boardKeys, commands, commandText, env, files, guardConfigWords, guardIds, guardRecordWords, hookNames, roleText, setupBlockNames, stateGuard,
+  applyRecords, blockNames, boardKeys, commands, env, files, hookNames, ignoredKeys, roleText, setupBlockNames,
   maxFileBytes, mergeLimits, stateLock,
 } from '../../src/names.js';
-import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import type { Migration } from '../../src/migrate/runner.js';
 import { jsonText, SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
-import { guardHookText } from '../../src/state/guard.js';
 import { parseJsonText } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { backup, restoreWithOutcome, writeAll, type Written } from '../../src/upgrade/apply.js';
@@ -31,10 +28,7 @@ import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { isChange, planBlock, planBoardQueueKey } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
-import { finisher, localFinisher, type UpgradeFile, type UpgradeSpec } from '../../src/upgrade/spec.js';
-import { localOf } from '../../src/config/schema.js';
-import { allOn } from '../../src/guards/effective.js';
-import { guardsFor } from '../../src/guards/registry.js';
+import { finisher, type UpgradeFile, type UpgradeSpec } from '../../src/upgrade/spec.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { currentSpec, inspectConfig, parseConfigTexts, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { fileTemplates } from '../../src/templates/index.js';
@@ -43,7 +37,6 @@ import { layer1Blocks, layer2Blocks } from '../helpers/blocks.js';
 import {
   createFakeDeps,
   exited,
-  FAKE_PROGRAM_ARGV,
   registerRoot,
   withFailingRemoves,
   withFailingWrites,
@@ -51,20 +44,12 @@ import {
   type RunCall,
   type RunHandler,
 } from '../helpers/fake-deps.js';
-import {
-  FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withStoreReadFault,
-} from '../helpers/guarded-node.js';
 import { captureSink } from '../helpers/sink.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
-import { readGuardState, unprovedState } from '../../src/core/guard-records.js';
-import { userFileLockPath } from '../../src/core/private-file.js';
-import type { GuardValues } from '../../src/guards/types.js';
-import { blockInputOf, blockTemplatesFor, workerFileTemplatesFor } from '../../src/templates/index.js';
 import { loadConfig } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
-import { ACCEPTANCES, acceptFiles } from '../helpers/setup-acceptance.js';
-import { gitHandler, traceGitLimits, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler, NO_HOOKS, traceGitLimits, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import {
@@ -88,10 +73,11 @@ const LOCAL = `${HOME}/factory.local.yaml`;
 const GITIGNORE = `${HOME}/.gitignore`;
 const ROOT_GIT = `${HOME}/.git`;
 const BACKUP = `${HOME}/.factory/backups/2030-01-02T03-04-05-678Z`;
-const COORDINATOR_LINE = 'Coordinate. Do not produce.';
+const COORDINATOR_LINE = 'A stage shows where the work is.';
 /** The variables that name the folder of the home index. */
 const INDEX_ENV: Record<string, string | undefined> = { XDG_STATE_HOME: '/state', HOME: '/users/me' };
 const INDEX = '/state/factory/homes.json';
+const ACCEPTANCES = '/state/factory/setup-acceptances.json';
 const APPLY_RECORDS = `/state/factory/${files.applyRecords}`;
 
 const seedPriorStores = (deps: FakeDeps) => {
@@ -122,16 +108,11 @@ const makingGitFolders =
     return inner(call);
   };
 
-/**
- * The guard folder of the state repo of the test node. The fake git keeps a setting by the folder that it was written in, and `init`
- * writes the setting in the staging folder, so the fixture gives the setting that real git keeps after the rename.
- */
-const NODE_GUARD_FOLDER = `${HOME}/.factory/.git/factory-guard`;
-
 const makeNode = async (
-  options: { repo?: boolean; run?: (inner: RunHandler) => RunHandler; links?: Record<string, string>; newLocalGuards?: true; stateFiles?: Readonly<Record<string, string>> | null } = {},
+  options: { repo?: boolean; hooksPath?: string; run?: (inner: RunHandler) => RunHandler; links?: Record<string, string>; stateFiles?: Readonly<Record<string, string>> | null } = {},
 ): Promise<Node> => {
-  const git = (files?: Readonly<Record<string, string>>) => gitHandler({ repos: { [HOME]: {} }, hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER },
+  const git = (files?: Readonly<Record<string, string>>) => gitHandler({ repos: { [HOME]: {} },
+    ...(options.hooksPath === undefined ? {} : { hooksPath: { [`${HOME}/.factory`]: options.hooksPath } }),
     saves: { [`${HOME}/.factory`]: files === undefined ? {} : { files } } }).handler;
   const handler = git();
   let run = handler;
@@ -152,16 +133,11 @@ const makeNode = async (
       yes: true,
       recipe: undefined,
       layer: undefined,
-      approval: [],
     },
   );
   expect(init.ok).toBe(true);
   const saved = git(options.stateFiles === null ? undefined : options.stateFiles ?? { 'node.json': text(deps, NODE_JSON) });
   run = options.run?.(saved) ?? saved;
-  if (!options.newLocalGuards) {
-    // Most cases start with the local file of an older node, with no guard keys.
-    deps.seed(LOCAL, text(deps, LOCAL).split('\nguards:\n')[0] ?? '');
-  }
   if (options.repo === false) expect((await deps.fs.remove(`${HOME}/.factory/.git`)).ok).toBe(true);
   const first = deps.calls.length;
   return { deps, gitSince: () => deps.calls.slice(first).map((call) => gitLine(call)) };
@@ -195,14 +171,18 @@ const gitLine = (call: RunCall): string => {
 };
 
 const gitWrites = (commands: readonly string[]): string[] =>
-  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|--literal-pathspecs (?:ls-tree|ls-files)|--no-literal-pathspecs ls-files)\b/.test(command));
+  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|ls-tree|--literal-pathspecs (?:ls-tree|ls-files)|--no-literal-pathspecs ls-files)\b/.test(command));
 
 /** The git commands that set or unset a setting. `gitWrites` leaves them out, and a read of the whole config (`config --list`) is no write. */
 const settingWrites = (commands: readonly string[]): string[] =>
   commands.filter((command) => command.startsWith('config -- ') || command.startsWith('config --unset'));
 
-/** A git command that is neither a read of a setting nor the read of the git folder, which the plan of the delete guard makes. */
-const notAGuardRead = (command: string): boolean => !command.startsWith('config') && !command.startsWith('rev-parse --absolute-git-dir');
+/**
+ * A git command that is neither a read of a setting nor a read of the git folder or of the last commit. The checks for an old Git hook and
+ * for a stopped run make these reads.
+ */
+const notAPlanRead = (command: string): boolean =>
+  !/^(?:config|rev-parse (?:--absolute-git-dir|--git-dir|-q --verify HEAD)$|ls-tree -z -l HEAD -- |cat-file blob )/.test(command);
 
 const text = (deps: FakeDeps, path: string): string => deps.files.get(path) ?? '';
 const snapshot = (deps: FakeDeps): Map<string, string> => new Map(deps.files);
@@ -241,12 +221,13 @@ const managerVersion = layer2Blocks.find((template) => template.name === 'manage
 const withBlock = (name: string, body: string): readonly BlockTemplate[] =>
   layer1Blocks.map((template) => (template.name === name ? { ...template, version: template.version + 1, body } : template));
 
+/** The templates of layer 1, with a new text for one block at the same version. */
+const withText = (name: string, body: string): readonly BlockTemplate[] =>
+  layer1Blocks.map((template) => (template.name === name ? { ...template, body } : template));
+
 /** Fixed templates use the sample node for the prefix check, also with test-only schema versions. */
 const fixedBlocks = (templates: readonly BlockTemplate[]): Pick<UpgradeSpec, 'blocksOf'> => ({
-  blocksOf: async (_config, _setup, _modesOf, guardsOf) => {
-    await guardsOf(sampleConfig());
-    return ok({ templates, renames: [], queueKey: softwareQueueKey, idleCompaction: false });
-  },
+  blocksOf: () => ok({ config: sampleConfig(), templates, renames: [], queueKey: softwareQueueKey, idleCompaction: false }),
 });
 
 const blocksSpec = (templates: readonly BlockTemplate[]): UpgradeSpec => ({ ...currentSpec, ...fixedBlocks(templates) });
@@ -280,479 +261,79 @@ const stateAt = (target: number, migrations: readonly Migration[]): UpgradeFile 
   };
 };
 
-describe('upgrade: guard config finishers', () => {
-  const localRaw = () => ({ schema: 1, ...localOf(sampleConfig()) });
+/** The keys of an earlier version with content that no version wrote. Each value stays as it is. */
+const OLD_LOCAL = { 'install-rules': 'off', 'no-such-guard': 7, list: ['a', null] };
+const OLD_SHARED = ['on', { 'approval-merge': 'maybe' }];
 
-  it('keeps the value of every guard with a key through both config finishers', () => {
-    const sample = sampleConfig();
-    const ids = guardsFor(sample.entry).filter((guard) => !guard.fixed).map((guard) => guard.id);
-    const raw = {
-      schema: 2,
-      ...sample.core,
-      recipe: sample.recipe,
-      guards: Object.fromEntries(ids.map((id, index) => [id, index % 2 === 0 ? 'on' : 'off'])),
-      shared_guards: Object.fromEntries(ids.map((id) => [id, 'on'])),
-    };
-    const shared = currentSpec.config.finish(raw);
-    const local = currentSpec.local.finish(currentSpec.localPartOf(raw));
-    expect(shared.ok, shared.ok ? undefined : shared.error.message).toBe(true);
-    expect(local.ok, local.ok ? undefined : local.error.message).toBe(true);
-    expect(shared.ok && local.ok && parseConfigTexts(shared.value, local.value)).toMatchObject({
-      ok: true,
-      value: { core: { guards: raw.guards, shared_guards: raw.shared_guards } },
-    });
-  });
-
-  it('drops only retired ids and gives one notice for all of them', () => {
-    const raw = {
-      ...localRaw(),
-      guards: { 'retired-fixture-guard': 'off', 'another-retired-guard': 'on', 'install-rules': 'off' },
-    };
-    const file = localFinisher(['retired-fixture-guard', 'another-retired-guard']);
-    const finished = file.finish(raw);
-    expect(finished).toMatchObject({ ok: true });
-    if (!finished.ok) return;
-    expect(parseYamlText(finished.value)).toEqual({ ok: true, value: { ...raw, guards: { 'install-rules': 'off' } } });
-    expect(finished.value).not.toContain('retired');
-    expect(file.notices(raw)).toEqual(['Removed retired guard ids: retired-fixture-guard, another-retired-guard.']);
-    expect(raw.guards).toHaveProperty('retired-fixture-guard', 'off');
-  });
-
-  it('gives no retired-id notice when the raw file has no retired entry', () => {
-    const file = localFinisher(['retired-fixture-guard']);
-    expect(file.notices({ ...localRaw(), guards: { 'install-rules': 'on' } })).toEqual([]);
-    expect(file.notices(localRaw())).toEqual([]);
-  });
-
-  it.each([null, [], { ...localRaw(), guards: [] }, { ...localRaw(), guards: null }, { ...localRaw(), guards: { 'install-rules': 'invalid' } }])(
-    'refuses malformed local config instead of a partial rewrite',
-    (raw) => expect(localFinisher(['retired-fixture-guard']).finish(raw)).toMatchObject({ ok: false }),
-  );
-});
-
-describe('upgrade: effective guard values', () => {
-  const STORE = '/state/factory/guard-records.json';
-  const OFF: GuardValues = { 'install-rules': 'off', 'resume-routines': 'off', 'approval-merge': 'off', 'approval-release': 'off' };
-
-  const seedGuards = (deps: FakeDeps, values: GuardValues = OFF): void => {
-    deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify(values)}\n`);
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, prefix: null,
-      values: Object.fromEntries(Object.entries(values).map(([id, value]) => [id, { value, at: '2030-01-02T03:04:05.678Z' }])),
-    }] }));
+describe('upgrade: the keys and the store of an earlier version', () => {
+  const STORE = `/state/factory/${files.guardRecords}`;
+  const LINE = 'The keys guards in factory.local.yaml and shared_guards in factory.yaml have no effect now. You can delete them.';
+  const seedOldKeys = (deps: FakeDeps): void => {
+    deps.seed(LOCAL, `${text(deps, LOCAL)}\n# A note of the owner.\n${ignoredKeys.guards}: ${JSON.stringify(OLD_LOCAL)}\n`);
+    deps.seed(CONFIG, `${text(deps, CONFIG)}\n${ignoredKeys.sharedGuards}: ${JSON.stringify(OLD_SHARED)}\n`);
   };
 
-  it.each(Object.keys(OFF))('renders the confirmed off value of %s and keeps every effective value with one store read', async (id) => {
-    const { deps } = await makeNode();
-    seedGuards(deps, { [id]: 'off' });
-    const config = await loadConfig(deps, HOME);
-    if (!config.ok) throw new Error(config.error.message);
-    const before = await readGuardState(deps, HOME, config.value, 'always');
-    const local = text(deps, LOCAL);
-    const store = text(deps, STORE);
-    const counted = countReadsOf(deps, STORE);
-    success(await upgrade(counted.deps));
-    const templates = blockTemplatesFor(blockInputOf(config.value, {
-      coordinator: fileTemplates.setupCoordinator, worker: fileTemplates.setupWorker,
-    }, config.value.core.approval, before.values));
-    expect((await inspectBlocks(deps, HOME, templates)).every((block) => planBlock(block, false).action === 'current')).toBe(true);
-    expect(counted.count()).toBe(1);
-    expect(text(deps, LOCAL)).toBe(local);
-    expect(text(deps, STORE)).toBe(store);
-    expect((await readGuardState(deps, HOME, config.value, 'always')).values).toEqual(before.values);
+  it.each([
+    ['a map of a known id', { 'install-rules': 'off' }],
+    ['a map with unknown ids and wrong values', OLD_LOCAL],
+    ['a list', OLD_SHARED],
+    ['null', null],
+    ['a text', 'off'],
+  ])('keeps %s through the finishers that write both files again', (_name, value) => {
+    const sample = sampleConfig();
+    const raw = { schema: 2, ...sample.core, recipe: sample.recipe, [ignoredKeys.guards]: value, [ignoredKeys.sharedGuards]: value };
+    const shared = currentSpec.config.finish(raw);
+    const local = currentSpec.local.finish(currentSpec.localPartOf(raw));
+    if (!shared.ok || !local.ok) throw new Error('a finisher refused the value');
+    const [sharedValue, localValue] = [parseYamlText(shared.value), parseYamlText(local.value)];
+    expect(sharedValue).toMatchObject({ ok: true, value: { [ignoredKeys.sharedGuards]: value } });
+    expect(localValue).toMatchObject({ ok: true, value: { [ignoredKeys.guards]: value } });
+    expect(sharedValue.ok && sharedValue.value).not.toHaveProperty(ignoredKeys.guards);
+    expect(parseConfigTexts(shared.value, local.value).ok).toBe(true);
   });
 
-  it('plans confirmed off text in a dry run without a write', async () => {
-    const { deps } = await makeNode();
-    seedGuards(deps);
-    const before = snapshot(deps);
-    const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-    expect(output.json).toMatchObject({ changed: true, blocks: expect.arrayContaining([
-      expect.objectContaining({ name: 'worker', action: 'render' }),
-      expect.objectContaining({ name: 'coordinator', action: 'render' }),
-    ]) });
-    expect(snapshot(deps)).toEqual(before);
-  });
-
-  it.each(['missing', 'on', 'other-node', 'other-root', 'invalid', 'link', 'shared'] as const)(
-    'writes nothing when the off value has no matching record: %s', async (fault) => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      seedGuards(deps, { 'install-rules': 'off' });
-      if (fault === 'missing') deps.files.delete(STORE);
-      if (fault === 'on') deps.seed(STORE, text(deps, STORE).replace('"value":"off"', '"value":"on"'));
-      if (fault === 'other-node') deps.seed(STORE, text(deps, STORE).replace('"node":"demo"', '"node":"other"'));
-      if (fault === 'other-root') deps.seed(STORE, text(deps, STORE).replace(HOME, '/w/other'));
-      if (fault === 'invalid') deps.seed(STORE, '{invalid');
-      if (fault === 'shared') deps.seed(CONFIG, `${text(deps, CONFIG)}\nshared_guards: {install-rules: on}\n`);
-      if (fault === 'link') {
-        deps.files.delete(STORE);
-        links[STORE] = '/outside/store';
-        const folder = layoutOf(HOME).coordinatorDir;
-        const deny = await ownDenyRulesOf(deps, HOME, folder);
-        if (!deny.ok) throw new Error(deny.error.message);
-        deps.seed(`${folder}/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: deny.value.rules } }));
-      }
-      const before = snapshot(deps);
-      const result = await upgrade(deps, currentSpec, { dryRun: fault === 'invalid' || fault === 'link' });
-      if (fault === 'invalid' || fault === 'link') expect(exitCodeOf[refusal(result).kind]).toBe(4);
-      else expect(success(result).json).toMatchObject({ changed: false });
-      expect(snapshot(deps)).toEqual(before);
-    },
-  );
-
-  it.each(['mismatch', 'invalid'] as const)('refuses a real upgrade before any write on a prefix or store fault: %s', async (fault) => {
-    const { deps } = await makeNode();
-    if (fault === 'invalid') deps.seed(STORE, 'invalid');
-    else deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: {},
-      prefix: { hash: sha256Hex('another prefix'), at: '2030-01-02T03:04:05.678Z' },
-    }] }));
-    deps.modes.set(LOCAL, 0o644);
-    const before = snapshot(deps);
-    const counted = countReadsOf(deps, STORE);
-    const result = await upgrade(counted.deps);
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(exitCodeOf[result.error.kind]).toBe(4);
-    expect(snapshot(deps)).toEqual(before);
-    expect(deps.modes.get(LOCAL)).toBe(0o644);
-    expect(counted.count()).toBe(1);
-  });
-
-  it.each([false, true])('names a prefix mismatch in a dry run and writes nothing (json: %s)', async (json) => {
-    const { deps, gitSince } = await makeNode();
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: {},
-      prefix: { hash: sha256Hex('another prefix'), at: '2030-01-02T03:04:05.678Z' },
-    }] }));
-    const before = snapshot(deps);
-    const counted = countReadsOf(deps, STORE);
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const code = await runCli(['upgrade', '--dry-run', '--home', HOME, ...(json ? ['--json'] : [])], counted.deps, {
-      isTTY: false, stdout: async (text) => { stdout.push(text); }, stderr: async (text) => { stderr.push(text); },
-    });
-    expect(code).toBe(4);
-    expect(stderr.join('')).toContain('the owner prefix differs from its record');
-    expect(stderr.join('')).toContain('factory guard confirm');
-    if (json) expect(JSON.parse(stdout.join(''))).toMatchObject({ schema: 'factory.error/v1', error: {
-      kind: 'safety', message: 'the owner prefix differs from its record', hint: expect.stringContaining('factory guard confirm'),
-    } });
-    else expect(stdout).toEqual([]);
-    expect(snapshot(deps)).toEqual(before);
-    expect(gitWrites(gitSince())).toEqual([]);
-    expect(settingWrites(gitSince())).toEqual([]);
-    expect(counted.count()).toBe(1);
-  });
-
-  it.each([false, true])('names an invalid guard store in a dry run and writes nothing (json: %s)', async (json) => {
-    const { deps, gitSince } = await makeNode();
-    deps.seed(STORE, 'invalid');
-    const before = snapshot(deps);
-    const counted = countReadsOf(deps, STORE);
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const code = await runCli(['upgrade', '--dry-run', '--home', HOME, ...(json ? ['--json'] : [])], counted.deps, {
-      isTTY: false, stdout: async (text) => { stdout.push(text); }, stderr: async (text) => { stderr.push(text); },
-    });
-    expect(code).toBe(4);
-    expect(stderr.join('')).toContain(STORE);
-    expect(stderr.join('')).toContain('factory doctor');
-    if (json) expect(JSON.parse(stdout.join(''))).toMatchObject({ schema: 'factory.error/v1', error: {
-      kind: 'safety', message: expect.stringContaining(STORE), hint: expect.stringContaining('factory doctor'),
-    } });
-    else expect(stdout).toEqual([]);
-    expect(snapshot(deps)).toEqual(before);
-    expect(gitWrites(gitSince())).toEqual([]);
-    expect(settingWrites(gitSince())).toEqual([]);
-    expect(counted.count()).toBe(1);
-  });
-
-  it('refuses a prefix mismatch before consent can save a changed setup acceptance', async () => {
-    const { deps } = await makeNode();
-    const setupFile = `${HOME}/setup/coordinator.md`;
-    deps.seed(setupFile, `${text(deps, setupFile)}\nA changed instruction.\n`);
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: {},
-      prefix: { hash: sha256Hex('another prefix'), at: '2030-01-02T03:04:05.678Z' },
-    }] }));
-    const before = snapshot(deps);
-    const asked: string[] = [];
-    const result = await upgrade({ ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt: async (question) => {
-      asked.push(question);
-      return ok('y');
-    } });
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error.message).toBe('the owner prefix differs from its record');
-    expect(asked).toEqual([]);
-    expect(snapshot(deps)).toEqual(before);
-  });
-
-  it.each([false, true])('requires the prefix check before consent or writes (dry run: %s)', async (dryRun) => {
-    const { deps, gitSince } = await makeNode();
-    const setupFile = `${HOME}/setup/coordinator.md`;
-    deps.seed(setupFile, `${text(deps, setupFile)}\nA changed instruction.\n`);
-    deps.modes.set(LOCAL, 0o644);
-    const spec: UpgradeSpec = { ...currentSpec, blocksOf: async () => ok({
-      templates: withBlock('worker', 'Updated worker text.'), renames: [], queueKey: softwareQueueKey, idleCompaction: false,
-    }) };
-    const before = snapshot(deps);
-    const asked: string[] = [];
-    const result = await upgrade({ ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt: async (question) => {
-      asked.push(question);
-      return ok('y');
-    } }, spec, { dryRun });
-    expect(result).toMatchObject({ ok: false, error: {
-      kind: 'failure', message: 'The owner prefix check did not complete. Nothing changed.',
-    } });
-    expect(asked).toEqual([]);
-    expect(snapshot(deps)).toEqual(before);
-    expect(deps.modes.get(LOCAL)).toBe(0o644);
-    expect(gitWrites(gitSince())).toEqual([]);
-    expect(settingWrites(gitSince())).toEqual([]);
-  });
-
-  it('shows the no-key notice only in a dry run with no new json key', async () => {
-    const { deps } = await makeNode();
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [] }));
-    const before = snapshot(deps);
-    const counted = countReadsOf(deps, STORE);
-    const dry = success(await upgrade(counted.deps, currentSpec, { dryRun: true }));
-    expect(dry.lines.filter((line) => line.text.includes('No guards key'))).toEqual([
-      { level: 'ok', text: 'No guards key: every guard is on.' },
-    ]);
-    expect(counted.count()).toBe(1);
-    expect(snapshot(deps)).toEqual(before);
-    const real = success(await upgrade(deps));
-    expect(real.lines.some((line) => line.text.includes('No guards key'))).toBe(false);
-    expect(Object.keys(dry.json)).toEqual(Object.keys(real.json));
-  });
-
-  it('omits the no-key notice for an explicit guards key', async () => {
-    const { deps } = await makeNode();
-    seedGuards(deps, {});
-    expect(success(await upgrade(deps, currentSpec, { dryRun: true })).lines.some((line) => line.text.includes('No guards key'))).toBe(false);
-  });
-
-  it('keeps the all-on setup allowance in the size warning when install text is off', async () => {
-    const { deps } = await makeNode();
-    seedGuards(deps, { 'install-rules': 'off' });
-    const setup = 'x'.repeat(roleText.maxChars);
-    deps.seed(`${HOME}/setup/roles/worker.md`, setup);
-    await acceptFiles(deps, HOME, 'demo', ['setup/coordinator.md', 'setup/roles/worker.md']);
-    const config = await loadConfig(deps, HOME);
-    if (!config.ok) throw new Error(config.error.message);
-    const free = roleText.maxChars - composeRoleText(workerFileTemplatesFor(config.value, null, allOn)).length - roleText.joiner.length;
-    const size = composeRoleText(workerFileTemplatesFor(config.value, setup, { 'install-rules': 'off' })).length;
-    const output = success(await upgrade(deps));
-    expect(output.warnings).toEqual([
-      `${roleText.tooLargeText(size, 'characters')}. ${roleText.remedies.shorten(free, 'factory upgrade')}`,
-    ]);
-  });
-
-  it('keeps guard values and their effective state through a split config rewrite', async () => {
+  it('keeps the old keys through a rewrite of an old one-file config, and still ignores them', async () => {
     const { handler } = gitHandler({ saves: { [`${HOME}/.factory`]: { files: { 'roadmaps/README.md': OLD_ROADMAPS_README } } } });
     const deps = createFakeDeps({ cwd: '/w', env: { PATH: '/bin', ...INDEX_ENV }, run: handler });
     seedSchema1Node(deps, HOME);
-    const guards: GuardValues = { 'install-rules': 'off', 'resume-routines': 'on', 'approval-merge': 'off' };
-    const shared = { 'approval-merge': 'on' };
-    deps.seed(CONFIG, `${text(deps, CONFIG)}\nguards: ${JSON.stringify(guards)}\nshared_guards: ${JSON.stringify(shared)}\n`);
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, prefix: null,
-      values: Object.fromEntries(Object.entries(guards).map(([id, value]) => [id, { value, at: '2030-01-02T03:04:05.678Z' }])),
-    }] }));
-    const counted = countReadsOf(deps, STORE);
-    success(await upgrade(counted.deps));
-    expect(counted.count()).toBe(1);
-    const config = await loadConfig(deps, HOME);
-    if (!config.ok) throw new Error(config.error.message);
-    expect(config.value.core).toMatchObject({ guards, shared_guards: shared });
-    const state = await readGuardState(deps, HOME, config.value, 'always');
-    expect(state.values).toMatchObject({ 'install-rules': 'off', 'resume-routines': 'on', 'approval-merge': 'on' });
-    // The migrated config is not on disk when the upgrade reads its guard values, so an off value has no proof yet: every guard is on.
-    const templates = blockTemplatesFor(blockInputOf(config.value, { coordinator: null, worker: null }, config.value.core.approval, allOn));
-    expect((await inspectBlocks(deps, HOME, templates)).every((block) => planBlock(block, false).action === 'current')).toBe(true);
-  });
-
-  it('keeps every new local guard value and comment through an upgrade rewrite, with no record change', async () => {
-    const { deps } = await makeNode({ newLocalGuards: true });
-    const config = await loadConfig(deps, HOME);
-    if (!config.ok) throw new Error(config.error.message);
-    const guards = guardsFor(config.value.entry).filter((guard) => !guard.fixed);
-    const before = text(deps, LOCAL);
-    for (const guard of guards) expect(before).toContain(`  ${guard.id}: "off"    # ${guard.harm ? 'H: ' : ''}${guard.keepsSafe}`);
-    deps.seed(STORE, guardStoreText('demo', HOME, guards.map(({ id }) => id), deps.now()));
-    const saved = text(deps, STORE);
-    deps.seed(LOCAL, `${before}  ${guardIds.cloneRules}: off # remove this key\n`);
+    deps.seed(CONFIG, `${text(deps, CONFIG)}\n${ignoredKeys.guards}: ${JSON.stringify(OLD_LOCAL)}\n${ignoredKeys.sharedGuards}: ${JSON.stringify(OLD_SHARED)}\n`);
     success(await upgrade(deps));
-    expect(text(deps, LOCAL)).toBe(before);
-    expect(text(deps, STORE)).toBe(saved);
-    expect(deps.atomicWrites).not.toContain(STORE);
+    expect(parseYamlText(text(deps, LOCAL))).toMatchObject({ ok: true, value: { [ignoredKeys.guards]: OLD_LOCAL } });
+    expect(parseYamlText(text(deps, CONFIG))).toMatchObject({ ok: true, value: { [ignoredKeys.sharedGuards]: OLD_SHARED } });
+    expect((await loadConfig(deps, HOME)).ok).toBe(true);
   });
 
-  it('prints one notice when the local rewrite drops retired guard ids and keeps other values', async () => {
+  it.each([true, false])('prints one line for the old keys and leaves both files byte for byte (dry run: %s)', async (dryRun) => {
     const { deps } = await makeNode();
-    deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: {retired-fixture-guard: off, install-rules: off}\n`);
-    const file = localFinisher(['retired-fixture-guard']);
-    const spec: UpgradeSpec = { ...currentSpec, ...fixedBlocks(layer1Blocks), local: {
-      ...currentSpec.local,
-      spec: { ...currentSpec.local.spec, supported: 2, schema: z.looseObject({ schema: z.literal(2) }) },
-      migrations: [step('schema', 1)],
-      notices: file.notices,
-      finish: (raw) => {
-        const finished = file.finish(isRecord(raw) ? { ...raw, schema: 1 } : raw);
-        return finished.ok ? ok(finished.value.replace('schema: 1', 'schema: 2')) : finished;
-      },
-    } };
-    const dry = success(await upgrade(deps, spec, { dryRun: true }));
-    const valueWarning = 'factory.local.yaml: The value rewrite does not keep comments or key order.';
-    expect(dry.warnings.filter((line) => line.includes('key order'))).toEqual([valueWarning]);
-    expect(deps.files.has(`${BACKUP}/factory.local.yaml`)).toBe(false);
-    const output = success(await upgrade(deps, spec));
-    expect(output.warnings.filter((line) => line.includes('key order'))).toEqual([
-      `${valueWarning} The backup is in .factory/backups/2030-01-02T03-04-05-678Z.`,
-    ]);
-    expect(deps.files.has(`${BACKUP}/factory.local.yaml`)).toBe(true);
-    expect(lineTexts(output).filter((line) => line.includes('Removed retired guard ids:'))).toEqual([
-      'Removed retired guard ids: retired-fixture-guard.',
-    ]);
-    expect(parseYamlText(text(deps, LOCAL))).toMatchObject({ ok: true, value: { guards: { 'install-rules': 'off' } } });
-    expect(text(deps, LOCAL)).not.toContain('retired-fixture-guard');
+    seedOldKeys(deps);
+    const before = snapshot(deps);
+    const output = success(await upgrade(deps, currentSpec, { dryRun }));
+    expect(lineTexts(output).filter((line) => line.includes('no effect'))).toEqual([LINE]);
+    expect(output.json).toMatchObject({ changed: false });
+    expect(snapshot(deps)).toEqual(before);
   });
 
-  describe('a key of a fixed guard that the owner wrote by hand', () => {
-    const id = guardIds.cloneRules;
-    const note = '# a note of the owner    # with four spaces';
-    const cases = [
-      ['the local file', LOCAL, `guards: {${id}: off, install-rules: off}`, 'guards: { install-rules: off }',
-        guardConfigWords.droppedFixed(files.localConfig, [`guards.${id}`])],
-      ['the shared file', CONFIG, `shared_guards: {${id}: on, install-rules: on}`, 'shared_guards: { install-rules: on }',
-        guardConfigWords.droppedFixed(files.config, [`shared_guards.${id}`])],
-    ] as const;
-
-    it.each(cases)('removes the key from %s with one notice, changes only the line of the key, and leaves nothing to upgrade', async (_name, path, line, kept, notice) => {
-      const { deps } = await makeNode();
-      const before = `${text(deps, path)}\n${note}\n`;
-      deps.seed(path, `${before}${line}\n`);
-      const output = success(await upgrade(deps));
-      expect(lineTexts(output).filter((entry) => entry === notice)).toHaveLength(1);
-      expect(output.warnings).not.toContainEqual(expect.stringContaining('key order'));
-      expect(notice).toBe(path === LOCAL
-        ? `factory.local.yaml: remove guards.${id}, because a fixed guard has no setting.`
-        : `factory.yaml: remove shared_guards.${id}, because a fixed guard has no setting.`);
-      // Every other line, with the comment that the owner wrote by hand, stays byte for byte.
-      expect(text(deps, path)).toBe(`${before}${kept}\n`);
-      expect(lineTexts(success(await upgrade(deps)))).toContain('Nothing to upgrade.');
-    });
-
-    it.each(cases)('keeps an edit of %s made after the backup', async (_name, path, line) => {
-      const { deps, gitSince } = await makeNode();
-      deps.seed(path, `${text(deps, path)}\n${line}\n`);
-      const late = `${text(deps, path)}# Later owner note.\n`;
-      const error = refusal(await upgrade(editAfterBackup(deps, path, late)));
-      expect(error.message).toContain(`${relative(HOME, path)} (your edit stays)`);
-      expect(error.hint).toMatch(/run "factory upgrade" again\./i);
-      expect(text(deps, path)).toBe(late);
-      expect(gitWrites(gitSince())).toEqual([]);
-      expect(settingWrites(gitSince())).toEqual([]);
-    });
-
-    it.each(cases)('names the removal from %s in a dry run and changes no file', async (_name, path, line, _kept, notice) => {
-      const { deps } = await makeNode();
-      deps.seed(path, `${text(deps, path)}\n${line}\n`);
-      const before = snapshot(deps);
-      const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-      expect(lineTexts(output)).toEqual(expect.arrayContaining([notice, 'Dry run: no file was changed.']));
-      expect(snapshot(deps)).toEqual(before);
-    });
+  it('prints no such line for files without the old keys', async () => {
+    const { deps } = await makeNode();
+    expect(lineTexts(success(await upgrade(deps))).filter((line) => line.includes('no effect'))).toEqual([]);
   });
 
-  describe('a guard record whose root differs from the factory folder only in letter case', () => {
-    const FOLDED = '/w/Node';
-    const TERMINAL = { stdinIsTTY: true, stdoutIsTTY: true } as const;
-    /** A volume that ignores letter case: the real path and the entry of the factory folder in any letter case are those of the folder. */
-    const caseBlind = (deps: FakeDeps): Deps => {
-      const exact = (path: string): string => (path.toLowerCase() === HOME ? HOME : path);
-      return { ...deps, fs: { ...deps.fs,
-        realpath: async (path) => deps.fs.realpath(exact(path)),
-        lstatInfo: async (path) => deps.fs.lstatInfo(exact(path)),
-      } };
-    };
-    /** A node whose local file sets install rules off, with the record of that value under the root in other letter case. */
-    const foldedNode = async (): Promise<FakeDeps> => {
-      const { deps } = await makeNode();
-      seedGuards(deps, { 'install-rules': 'off' });
-      deps.seed(STORE, guardStoreText('demo', FOLDED, ['install-rules'], deps.now()));
-      return deps;
-    };
-    const runOf = async (argv: readonly string[], deps: Deps) => {
-      const sink = captureSink();
-      const code = await runCli([...argv], deps, sink);
-      return { code, out: sink.out.join(''), err: sink.errors.join('') };
-    };
-
-    it('writes the record again with the exact root in the owner channel, and its off value counts after that', async () => {
-      const deps = await foldedNode();
-      const result = await runOf(['upgrade', '--home', HOME], { ...caseBlind(deps), ...TERMINAL });
-      expect(result.code, result.err).toBe(0);
-      expect(result.out).toContain(guardRecordWords.caseRewritten);
-      expect(JSON.parse(text(deps, STORE))).toMatchObject({ records: [{ node: 'demo', root: HOME, values: { 'install-rules': { value: 'off' } } }] });
-      const config = await loadConfig(deps, HOME);
-      if (!config.ok) throw new Error(config.error.message);
-      expect((await readGuardState(deps, HOME, config.value, 'always')).values['install-rules']).toBe('off');
-    });
-
-    it.each([
-      ['inside a factory session', [], (deps: Deps): Deps => ({ ...deps, ...TERMINAL, env: { ...deps.env, [env.session]: 'demo' } })],
-      ['inside a Claude Code session', [], (deps: Deps): Deps => ({ ...deps, ...TERMINAL, env: { ...deps.env, [env.claudeCode]: '1' } })],
-      ['with no terminal', [], (deps: Deps): Deps => deps],
-      ['in a dry run', ['--dry-run'], (deps: Deps): Deps => ({ ...deps, ...TERMINAL })],
-    ])('writes no record %s, and keeps the letter case stop with its remedy', async (_name, flags, channel) => {
-      const deps = await foldedNode();
-      const store = text(deps, STORE);
-      const result = await runOf(['upgrade', '--home', HOME, ...flags], channel(caseBlind(deps)));
-      expect(result.code).toBe(4);
-      expect(result.err).toContain(guardRecordWords.caseMismatch);
-      expect(result.err).toContain(guardRecordWords.caseRemedy);
-      expect(guardRecordWords.caseRemedy).toContain(commandText(commands.upgrade));
-      expect(text(deps, STORE)).toBe(store);
-    });
-
-    it('names the cause when the record cannot be written again, and keeps the letter case stop with its remedy', async () => {
-      const deps = await foldedNode();
-      deps.seed(userFileLockPath(STORE), 'other-holder\n');
-      const store = text(deps, STORE);
-      const result = await runOf(['upgrade', '--home', HOME], { ...caseBlind(deps), ...TERMINAL });
-      expect(result.code).toBe(4);
-      expect(result.err).toContain(guardRecordWords.caseMismatch);
-      expect(result.err).toContain(guardRecordWords.lockBusy);
-      expect(result.err).toContain(guardRecordWords.caseRemedy);
-      expect(text(deps, STORE)).toBe(store);
-    });
-
-    it('keeps the record and the stop when the command cannot prove the local values', async () => {
-      const deps = await foldedNode();
-      const store = text(deps, STORE);
-      const guarded = { ...caseBlind(deps), ...TERMINAL, guards: { read: async () => ({
-        home: HOME, values: {}, state: unprovedState(guardRecordWords.unproved),
-      }) } };
-      const error = refusal(await runUpgrade(guarded, { home: HOME, dryRun: false, overwrite: [], yes: true }, currentSpec));
-      expect(error.message).toBe(guardRecordWords.caseMismatch);
-      expect(text(deps, STORE)).toBe(store);
-    });
-
-    it('writes no record when the real path of the stored root is another folder, and keeps the letter case stop', async () => {
-      const deps = await foldedNode();
-      deps.seedDir(FOLDED);
-      const store = text(deps, STORE);
-      const result = await runOf(['upgrade', '--home', HOME], { ...deps, ...TERMINAL });
-      expect(result.code).toBe(4);
-      expect(result.err).toContain(guardRecordWords.caseMismatch);
-      expect(text(deps, STORE)).toBe(store);
-    });
+  it.each([
+    ['a record with another prefix', JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: {}, prefix: { hash: 'a'.repeat(64), at: '2030-01-02T03:04:05.678Z' } }] })],
+    ['a file that is not JSON', '{invalid'],
+  ])('finds nothing to upgrade, and does not read the store, with %s', async (_name, store) => {
+    const { deps } = await makeNode();
+    deps.seed(STORE, store);
+    const counted = countReadsOf(deps, STORE);
+    expect(success(await upgrade(counted.deps)).json).toMatchObject({ changed: false });
+    expect(counted.count()).toBe(0);
+    expect(text(deps, STORE)).toBe(store);
   });
 });
 
 describe('upgrade: file limits', () => {
   it.each([CONFIG, LOCAL])('refuses invalid UTF-8 in a comment of %s, even without migrations', async (path) => {
-    const { deps, gitSince } = await makeNode({ newLocalGuards: true });
+    const { deps, gitSince } = await makeNode();
     deps.seed(path, `${text(deps, path)}\n# Owner note: \uFFFD\n`);
     deps.invalidUtf8.add(path);
     const before = snapshot(deps);
@@ -766,7 +347,7 @@ describe('upgrade: file limits', () => {
     ['too many bytes', (deps: FakeDeps) => deps.seed(CLAUDE, `${text(deps, CLAUDE)}\n${'x'.repeat(maxFileBytes)}`), `larger than ${maxFileBytes} bytes`],
     ['invalid UTF-8', (deps: FakeDeps) => deps.invalidUtf8.add(CLAUDE), 'the bytes are not valid UTF-8'],
   ] as const)('refuses %s in the coordinator file before any write', async (_name, fault, reason) => {
-    const { deps, gitSince } = await makeNode({ newLocalGuards: true });
+    const { deps, gitSince } = await makeNode();
     fault(deps);
     const before = snapshot(deps);
     const error = refusal(await upgrade(deps));
@@ -805,7 +386,7 @@ describe('upgrade: local doc folders', () => {
 });
 
 describe('upgrade: when nothing changes', () => {
-  it('changes no file and runs no git command when all is current', async () => {
+  it('changes no file and writes nothing with git when all is current', async () => {
     const { deps, gitSince } = await makeNode();
     const before = snapshot(deps);
     const output = success(await upgrade(deps));
@@ -822,7 +403,8 @@ describe('upgrade: when nothing changes', () => {
     });
     expect(output.failed).toBe(false);
     expect(snapshot(deps)).toEqual(before);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
+    expect(settingWrites(gitSince())).toEqual([]);
   });
 
   it('skips a missing block with a warning, and does not create it', async () => {
@@ -998,513 +580,143 @@ describe('upgrade: the root .gitignore', () => {
   });
 });
 
-describe('upgrade: the delete guard of the state repo', () => {
-  const GUARD = `${HOME}/.factory/.git/${stateGuard.folder}`;
-  const HOOK = `${GUARD}/${stateGuard.hookFiles[0]}`;
-  const HOOKS = stateGuard.hookFiles.map((name) => `${GUARD}/${name}`);
-  const SETTING = `config -- core.hooksPath ${GUARD}`;
-  const COMMIT = 'update-ref chore: upgrade the state';
-  const GUARD_BACKUP = `${HOME}/.factory/backups/2030-01-02T03-04-05-678Z-delete-guard`;
-  const KEPT_LINE = `Kept the old text of the delete guard in ${relative(HOME, GUARD_BACKUP)}.`;
-  const GUARD_LINE = '.factory/.git/factory-guard: write the delete guard hook and point core.hooksPath at it';
+describe('upgrade: the Git hook of an earlier version in the state repo', () => {
+  const STATE_DIR = `${HOME}/.factory`;
+  const FOLDER = `${STATE_DIR}/.git/factory-guard`;
+  const UNSET = 'config --unset core.hooksPath';
+  const DUE = 'remove the setting core.hooksPath of .factory, because it names the old Git hook in .factory/.git/factory-guard';
+  const DONE = 'Removed the setting core.hooksPath of .factory. The old Git hook in .factory/.git/factory-guard does not run now.';
   const newer = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
-
-  const hookText = (): string => {
-    const made = guardHookText(FAKE_PROGRAM_ARGV);
-    if (!made.ok) throw new Error(made.error.message);
-    return made.value;
+  const settingOf = async (deps: FakeDeps): Promise<string | null> => {
+    const value = await stateConfigValue(deps, STATE_DIR, 'core.hooksPath');
+    if (!value.ok) throw new Error(value.error.message);
+    return value.value;
   };
-  /** A node whose guard is off: its hook file is gone. */
-  const unguarded = async (options: Parameters<typeof makeNode>[0] = {}): Promise<Node> => {
-    const node = await makeNode(options);
-    expect(node.deps.files.delete(HOOK)).toBe(true);
+  /** A node of an earlier version: the hook file is there, and the config of the state repo names its folder. */
+  const oldNode = async (options: Parameters<typeof makeNode>[0] = {}): Promise<Node> => {
+    const node = await makeNode({ hooksPath: FOLDER, ...options });
+    node.deps.seed(`${FOLDER}/pre-commit`, '#!/bin/sh\nexit 1\n');
     return node;
   };
-  const backupsOf = (deps: FakeDeps): string[] => [...deps.files.keys()].filter((path) => path.startsWith(`${HOME}/.factory/backups/`));
+  const hookLinesOf = (output: CommandOutput): string[] => lineTexts(output).filter((line) => line.includes('core.hooksPath'));
 
-  it('plans no step and names no line when the guard is on', async () => {
-    const { deps } = await makeNode();
+  it('removes the setting when that is the only work, keeps the hook file, and makes no backup and no commit', async () => {
+    const { deps, gitSince } = await oldNode();
+    const before = snapshot(deps);
     const output = success(await upgrade(deps));
-    expect(output.json).toMatchObject({ changed: false, stateGuard: 'current' });
-    expect(lineTexts(output).join('\n')).not.toContain('delete guard');
+    expect(hookLinesOf(output)).toEqual([DONE]);
+    expect(output.json).toMatchObject({ changed: true, dryRun: false, backup: null, committed: false });
+    expect(output.warnings).toEqual([]);
+    expect(await settingOf(deps)).toBeNull();
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitWrites(gitSince())).toEqual([]);
+
+    const again = success(await upgrade(deps));
+    expect(hookLinesOf(again)).toEqual([]);
+    expect(again.json).toMatchObject({ changed: false });
+    expect(settingWrites(gitSince())).toEqual([UNSET]);
   });
 
-  it('plans the install for a factory with no guard: the dry run names it, changes nothing and the JSON holds stateGuard', async () => {
-    const { deps, gitSince } = await unguarded();
+  it('names the step in a dry run and writes nothing', async () => {
+    const { deps, gitSince } = await oldNode();
     const before = snapshot(deps);
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-    expect(lineTexts(output)).toContain(GUARD_LINE);
-    expect(output.json).toMatchObject({ changed: true, dryRun: true, stateGuard: 'install', committed: false, backup: null });
-    expect(snapshot(deps)).toEqual(before);
-    expect(gitSince().filter((command) => command.startsWith('config --'))).toEqual([]);
-  });
-
-  it('plans the install for each way that the guard is off: other hook bytes, an extra file, another mode, a missing hook file', async () => {
-    for (const change of [
-      (deps: FakeDeps) => deps.files.set(HOOK, '#!/bin/sh\nexit 0\n'),
-      (deps: FakeDeps) => deps.seed(`${GUARD}/post-commit`, 'x'),
-      (deps: FakeDeps) => deps.modes.set(HOOK, 0o644),
-      (deps: FakeDeps) => deps.files.delete(HOOKS[1] ?? ''),
-      (deps: FakeDeps) => deps.files.delete(HOOKS[2] ?? ''),
-    ]) {
-      const { deps } = await makeNode();
-      change(deps);
-      const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-      expect(output.json).toMatchObject({ stateGuard: 'install' });
-    }
-  });
-
-  it('stops before the guard changes if the run loses its lock in the backup', async () => {
-    const { deps, gitSince } = await unguarded();
-    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
-    const list = text(deps, INDEX);
-    const error = refusal(await upgrade(editAfterBackup(deps, lock, 'Other command\n'), newer));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('this run no longer holds it');
-    expect(error.message).toContain(relative(HOME, BACKUP));
-    expect(error.message).toContain('This run did not change the factory list.');
-    expect(deps.files.has(HOOK)).toBe(false);
-    expect(text(deps, INDEX)).toBe(list);
-    expect(text(deps, lock)).toBe('Other command\n');
+    expect(hookLinesOf(output)).toEqual([DUE]);
+    expect(output.json).toMatchObject({ changed: true, dryRun: true });
     expect(settingWrites(gitSince())).toEqual([]);
-    expect(gitWrites(gitSince())).toEqual([]);
+    expect(await settingOf(deps)).toBe(FOLDER);
+    expect(snapshot(deps)).toEqual(before);
   });
 
-  it('writes the guard and makes no backup and no commit when the guard is the only change', async () => {
-    const { deps, gitSince } = await unguarded();
-    const output = success(await upgrade(deps));
-    expect(output.json).toMatchObject({ changed: true, stateGuard: 'install', backup: null, committed: false, blockBackups: [] });
-    for (const hook of HOOKS) {
-      expect(text(deps, hook)).toBe(hookText());
-      expect(deps.modes.get(hook)).toBe(0o755);
-    }
-    expect(gitSince()).toContain(SETTING);
-    expect(gitSince().some((command) => command.startsWith('add') || command.includes('commit'))).toBe(false);
-    expect(backupsOf(deps)).toEqual([]);
-    expect(lineTexts(output)).toContain('Wrote the delete guard in .factory/.git/factory-guard.');
-  });
-
-  it('keeps each edited hook and each extra entry before it writes only the guard', async () => {
-    const { deps } = await makeNode();
-    const edited = `${hookText()}echo mine\n`;
-    deps.seed(HOOK, edited);
-    deps.seed(`${GUARD}/post-commit`, 'my hook');
-    const output = success(await upgrade(deps));
-    expect(output.json).toMatchObject({ stateGuard: 'install', backup: null, committed: false, stateGuardBackup: relative(HOME, GUARD_BACKUP) });
-    expect(lineTexts(output)).toContain(KEPT_LINE);
-    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe(edited);
-    expect(text(deps, `${GUARD_BACKUP}/post-commit`)).toBe('my hook');
-    expect(text(deps, HOOK)).toBe(hookText());
-    expect([...deps.files.keys()].some((path) => path.includes(stateGuard.copyWord))).toBe(false);
-  });
-
-  it('keeps the edited hook also when the state changes in the same run', async () => {
-    const { deps } = await makeNode();
-    deps.seed(HOOK, 'my hook');
+  it('removes the setting in a run that also upgrades and commits the state files', async () => {
+    const { deps } = await oldNode();
     const output = success(await upgrade(deps, newer));
-    expect(output.json).toMatchObject({ committed: true, stateGuardBackup: relative(HOME, GUARD_BACKUP) });
-    expect(lineTexts(output)).toContain(KEPT_LINE);
-    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('my hook');
+    expect(hookLinesOf(output)).toEqual([DONE]);
+    expect(output.json).toMatchObject({ changed: true, committed: true });
+    expect(text(deps, CLAUDE)).toContain('New coordinator text.');
+    expect(await settingOf(deps)).toBeNull();
   });
 
   it.each([
-    ['a plain path', ['/old/bin/node', '/old/lib/cli.js']],
-    ['a path with a space and a quote', ['/old bin/node', "/old/it's/cli.js"]],
-  ])('makes no backup of the hooks of the package for another program: %s', async (_name, argv) => {
-    const { deps } = await makeNode();
-    const old = guardHookText(argv);
-    if (!old.ok) throw new Error(old.error.message);
-    for (const hook of HOOKS) deps.seed(hook, old.value);
-    const output = success(await upgrade(deps));
-    expect(output.json).toMatchObject({ stateGuard: 'install' });
-    expect(output.json).not.toHaveProperty('stateGuardBackup');
-    expect(backupsOf(deps)).toEqual([]);
-    expect(text(deps, HOOK)).toBe(hookText());
+    '/team/hooks', '.git/factory-guard', `${FOLDER}/`, `${FOLDER}-2`, '/other/.factory/.git/factory-guard',
+  ])('leaves the value %s as it is and says nothing', async (value) => {
+    for (const dryRun of [true, false]) {
+      const { deps, gitSince } = await oldNode({ hooksPath: value });
+      const output = success(await upgrade(deps, currentSpec, { dryRun }));
+      expect(hookLinesOf(output)).toEqual([]);
+      expect(output.json).toMatchObject({ changed: false });
+      expect(settingWrites(gitSince())).toEqual([]);
+      expect(await settingOf(deps)).toBe(value);
+    }
   });
 
-  it('stops with exit 4 and changes nothing when an entry stands at the backup path', async () => {
-    const { deps } = await makeNode();
-    deps.seed(HOOK, 'my hook');
-    deps.seed(`${GUARD_BACKUP}/mine`, 'mine');
-    const before = snapshot(deps);
-    const error = refusal(await upgrade(deps));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(relative(HOME, GUARD_BACKUP));
-    expect(snapshot(deps)).toEqual(before);
+  it('does nothing for a state folder that is no repo, so a change of the config only still works', async () => {
+    const { deps, gitSince } = await oldNode({ repo: false });
+    await deps.fs.remove(`${STATE_DIR}/.git`);
+    const spec: UpgradeSpec = { ...currentSpec, config: configAt(C + 1, [step('schema', C)]), ...fixedBlocks(layer1Blocks) };
+    const output = success(await upgrade(deps, spec));
+    expect(output.json).toMatchObject({ changed: true, committed: false });
+    expect(hookLinesOf(output)).toEqual([]);
+    expect(gitSince().filter((command) => command.includes('hooksPath'))).toEqual([]);
   });
 
-  it('keeps the 10 newest guard backups and the one of this run, and leaves each entry that is not ours', async () => {
-    const { deps } = await makeNode();
-    deps.seed(HOOK, 'my hook');
-    const folder = `${HOME}/.factory/backups`;
-    // Each of these backups is newer than the one of this run, because the clock of the machine went back.
-    const names = Array.from({ length: 10 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-delete-guard`);
-    for (const name of names) deps.seed(`${folder}/${name}/pre-commit`, 'old');
-    const file = `${folder}/2028-01-01T00-00-00-000Z-delete-guard`;
-    const foreign = [file, `${folder}/my-delete-guard/pre-commit`, `${file}.keep/pre-commit`];
-    for (const path of foreign) deps.seed(path, 'mine');
-    success(await upgrade(deps));
-    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('my hook');
-    for (const path of foreign) expect(text(deps, path)).toBe('mine');
-    const left = names.filter((name) => deps.files.has(`${folder}/${name}/pre-commit`));
-    // The file with the name of a guard backup is not ours, so it does not count.
-    expect(left).toEqual(names.slice(1));
-  });
-
-  it('finds nothing to upgrade the second time', async () => {
-    const { deps } = await unguarded();
-    success(await upgrade(deps));
-    const again = success(await upgrade(deps));
-    expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
-    expect(again.json).toMatchObject({ changed: false, stateGuard: 'current' });
-  });
-
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.deleteGuard))('writes the missing hook only while the delete guard counts as on: %s', async (_state, setup, on) => {
-      const { deps } = await unguarded();
-      const off = setup.off ?? [];
-      registerRoot(deps, HOME, 'demo', [], origin);
-      if (off.length > 0) deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify(Object.fromEntries(off.map((id) => [id, 'off'])))}\n`);
-      if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText('demo', HOME, off, deps.now()));
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME, '--json'], deps, sink), sink.errors.join('')).toBe(0);
-      expect(JSON.parse(sink.out.join(''))).toMatchObject({ stateGuard: on ? 'install' : 'current' });
-      expect(deps.files.has(HOOK)).toBe(on);
-    });
-
-    it('acts on one read of the guard values, with no other read of the guard store that could fail', async () => {
-      const { deps } = await unguarded();
-      registerRoot(deps, HOME, 'demo', [], origin);
-      deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify({ [guardIds.deleteGuard]: 'off' })}\n`);
-      deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.deleteGuard], deps.now()));
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME, '--json'], withStoreReadFault(deps, 2), sink), sink.errors.join('')).toBe(0);
-      expect(JSON.parse(sink.out.join(''))).toMatchObject({ stateGuard: 'current' });
-      expect(deps.files.has(HOOK)).toBe(false);
-    });
-
-    it('writes the missing hook when only the proof finds that the factory list names another node id', async () => {
-      const { deps } = await unguarded();
-      registerRoot(deps, HOME, OTHER_NODE_ID, [], origin);
-      deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify({ [guardIds.deleteGuard]: 'off' })}\n`);
-      deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.deleteGuard], deps.now()));
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME, '--json'], withFirstConfigReadFault(deps, HOME), sink), sink.errors.join('')).toBe(0);
-      expect(JSON.parse(sink.out.join(''))).toMatchObject({ stateGuard: 'install' });
-      expect(deps.files.has(HOOK)).toBe(true);
-    });
-  });
-
-  it('writes the guard after the ready check and before the commit of the state files, and the commit holds no guard path', async () => {
-    const { deps, gitSince } = await unguarded();
+  it.each([
+    ['the read of the setting', (call: RunCall) => call.args.includes('--local'), 'git exited with 128'],
+    ['the read of the git folder', (call: RunCall) => call.args.includes('--absolute-git-dir'), 'git exited with 128'],
+    ['the removal', (call: RunCall) => call.args.includes('--unset'), 'git exited with 128'],
+  ])('goes on with a warning after a fault of %s', async (_name, matches, cause) => {
+    const { deps } = await oldNode({ run: (inner) => (call) => (matches(call) ? exited(128) : inner(call)) });
     const output = success(await upgrade(deps, newer));
-    const git = gitSince();
-    const [setting, ready, commit] = [git.indexOf(SETTING), git.findIndex((command) => command.startsWith('status')), git.indexOf(COMMIT)];
-    expect(output.json).toMatchObject({ stateGuard: 'install', committed: true });
-    expect(ready).toBeGreaterThanOrEqual(0);
-    expect(setting).toBeGreaterThan(ready);
-    expect(setting).toBeLessThan(commit);
-    expect(git.filter((command) => command.startsWith('update-index')).join('\n')).not.toContain(stateGuard.folder);
-    expect(text(deps, HOOK)).toBe(hookText());
+    expect(output.json).toMatchObject({ changed: true, committed: true });
+    expect(output.lines.filter(({ level }) => level === 'warn').map((line) => line.text)).toEqual([
+      expect.stringMatching(/^The check for an old Git hook of \.factory did not finish: .*Look at "git -C \.factory config --get-all core\.hooksPath"\.$/),
+    ]);
+    expect(lineTexts(output).join('\n')).toContain(cause);
+    expect(hookLinesOf(output)).not.toContain(DONE);
   });
 
-  describe('a refusal before the first change leaves the guard as it was', () => {
-    const STATE_DIR = `${HOME}/.factory`;
-    const OTHER = '/other/hooks';
-    const localSetting = async (deps: FakeDeps): Promise<string | null> => {
-      const value = await stateConfigValue(deps, STATE_DIR, stateGuard.hooksPathKey, 'local');
-      if (!value.ok) throw new Error(value.error.message);
-      return value.value;
-    };
-    /** A node whose guard is off in three ways: another setting, a missing hook file, and an extra entry in the guard folder. */
-    const offThreeWays = async (options: Parameters<typeof makeNode>[0] = {}): Promise<Node & { readonly writes: number }> => {
-      const node = await unguarded(options);
-      expect((await setStateConfig(node.deps, STATE_DIR, stateGuard.hooksPathKey, OTHER)).ok).toBe(true);
-      node.deps.seed(`${GUARD}/post-commit`, 'x');
-      return { ...node, writes: settingWrites(node.gitSince()).length };
+  it('warns when git keeps the setting, because it has more than one value', async () => {
+    const { deps } = await oldNode({ run: (inner) => (call) => (call.args.includes('--unset') ? exited(5) : inner(call)) });
+    const output = success(await upgrade(deps));
+    expect(hookLinesOf(output)).toEqual([expect.stringContaining('core.hooksPath has more than one value')]);
+    expect(output.json).toMatchObject({ changed: false });
+    expect(await settingOf(deps)).toBe(FOLDER);
+  });
+
+  describe('a refusal before the first change leaves the setting as it was', () => {
+    const refused = async (options: Parameters<typeof makeNode>[0]): Promise<CliError> => {
+      const { deps, gitSince } = await oldNode(options);
+      const before = wholeState(deps);
+      const error = refusal(await upgrade(deps, newer));
+      expect(wholeState(deps)).toEqual(before);
+      expect(settingWrites(gitSince())).toEqual([]);
+      expect(await settingOf(deps)).toBe(FOLDER);
+      return error;
     };
 
-    it('changes no file, no folder, no mode and no setting when the ready check of the state repo refuses', async () => {
-      const staged = (inner: RunHandler): RunHandler => (call) => (call.args.includes('status') ? exited(0, 'M  board.md\0') : inner(call));
-      const { deps, gitSince, writes } = await offThreeWays({ run: staged });
-      const before = wholeState(deps);
-      expect(refusal(await upgrade(deps, newer)).message).toContain('staged changes');
-      expect(wholeState(deps)).toEqual(before);
-      expect(await localSetting(deps)).toBe(OTHER);
-      expect(settingWrites(gitSince())).toHaveLength(writes);
+    it('when the ready check of the state repo refuses', async () => {
+      const error = await refused({ run: (inner) => (call) => (call.args.includes('status') ? exited(0, 'UU node.json\0') : inner(call)) });
+      expect(error.message).toContain('has an unfinished merge for these paths: node.json');
     });
 
-    it('changes nothing when a link appears at a path of the factory folder after the plan, and names the link', async () => {
+    it('when a link appears at a path of the factory folder after the plan, and names the link', async () => {
       const links: Record<string, string> = {};
-      const appears = (inner: RunHandler): RunHandler => (call) => {
+      const error = await refused({ links, run: (inner) => (call) => {
         // The ready check of the state repo runs `status`; the link check that follows it finds the link.
         if (call.args.includes('status')) links[WORKER] = '/outside/worker.md';
         return inner(call);
-      };
-      const { deps, gitSince, writes } = await offThreeWays({ links, run: appears });
-      const before = wholeState(deps);
-      const error = refusal(await upgrade(deps, newer));
+      } });
       expect(error.kind).toBe('safety');
       expect(error.message).toContain('is a link');
-      expect(wholeState(deps)).toEqual(before);
-      expect(await localSetting(deps)).toBe(OTHER);
-      expect(settingWrites(gitSince())).toHaveLength(writes);
     });
 
-    it('changes nothing when the local git config names a program, and the guard run alone is no exception', async () => {
-      const withKey = (inner: RunHandler): RunHandler => (call) =>
-        call.args.includes('--show-scope') ? exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0') : inner(call);
-      for (const spec of [newer, currentSpec]) {
-        const { deps, gitSince, writes } = await offThreeWays({ run: withKey });
-        const before = wholeState(deps);
-        const error = refusal(await upgrade(deps, spec));
-        expect(exitCodeOf[error.kind]).toBe(4);
-        expect(wholeState(deps)).toEqual(before);
-        expect(await localSetting(deps)).toBe(OTHER);
-        expect(settingWrites(gitSince())).toHaveLength(writes);
-      }
+    it('when the git config has a reserved filter name, and names the key', async () => {
+      const error = await refused({ run: (inner) => (call) =>
+        call.args.includes('--show-scope') ? exited(0, 'local\0filter.unset.clean\ngit-lfs clean\0') : inner(call) });
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toContain('filter.unset.clean');
     });
   });
-
-  it.each([false, true])('puts the old guard back after a hook write fails (state changes: %s)', async (stateChanges) => {
-    const { deps } = await makeNode();
-    const extra = `${GUARD}/owner-hook`;
-    deps.seed(extra, 'extra hook');
-    deps.seed(HOOK, 'old hook');
-    const before = HOOKS.map((path) => text(deps, path));
-    const failing = withFailingWrites(deps, (path) => path === HOOKS[1]);
-    const error = refusal(await upgrade(failing, stateChanges ? newer : currentSpec));
-    expect(error.message).toContain('The old guard folder is back.');
-    expect(error.message.includes('The backup is in .factory/backups/2030-01-02T03-04-05-678Z.')).toBe(stateChanges);
-    expect(HOOKS.map((path) => text(deps, path))).toEqual(before);
-    expect(text(deps, extra)).toBe('extra hook');
-  });
-
-  it('keeps the new guard and backup after a refused inner undo', async () => {
-    const { deps, gitSince } = await makeNode();
-    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
-    const before = text(deps, NODE_JSON);
-    const { list, records } = seedPriorStores(deps);
-    let atLoss: ReturnType<typeof filesAndFolders> | undefined;
-    deps.seed(HOOK, 'old hook');
-    const failing = withFailingWrites(deps, (path) => {
-      if (path !== HOOKS[1]) return false;
-      deps.seed(lock, 'Other command\n');
-      atLoss = filesAndFolders(deps);
-      return true;
-    });
-    const error = refusal(await upgrade(failing, newer));
-    expect(error.message).toContain('A guard folder stays in place.');
-    expect(error.message).toContain('This run did not change the factory list.');
-    expect(text(deps, HOOK)).toBe(hookText());
-    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('old hook');
-    expect(text(deps, NODE_JSON)).toBe(before);
-    expect(deps.files).toEqual(atLoss?.files);
-    expect(deps.dirs).toEqual(atLoss?.dirs);
-    expect(deps.files.get(APPLY_RECORDS)).toBe(records);
-    expect(deps.files.get(INDEX)).toBe(list);
-    expect(gitSince().some((command) => command.startsWith('update-ref'))).toBe(false);
-  });
-
-  it('names both folders when an undo cannot move the old guard back', async () => {
-    const { deps } = await makeNode();
-    deps.seed(HOOK, 'old hook');
-    const copy = GUARD_BACKUP;
-    const broken = withFailingWrites(deps, (path) => path === HOOKS[1]);
-    const rename: FakeDeps['fs']['rename'] = async (from, to) =>
-      from === copy ? failure('cannot move the old guard back') : deps.fs.rename(from, to);
-    const error = refusal(await upgrade({ ...broken, fs: { ...broken.fs, rename } }, currentSpec));
-    expect(error.message).toContain(`Putting the guard back failed. The new guard folder is absent. The old guard folder stays in ${copy}.`);
-    expect(deps.dirs.has(GUARD)).toBe(false);
-    expect(text(deps, `${copy}/${stateGuard.hookFiles[0]}`)).toBe('old hook');
-  });
-
-  it('names the guard changes when a later state write fails, and keeps the guard', async () => {
-    const { deps } = await makeNode();
-    const extra = `${GUARD}/post-commit`;
-    deps.seed(extra, 'old hook');
-    const failing = withFailingWrites(deps, (path, attempt) => path === CLAUDE && attempt === 1);
-    const error = refusal(await upgrade(failing, newer));
-    expect(error.message).toContain('The files covered by the undo are as they were.');
-    expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
-    expect(error.message).toContain(KEPT_LINE);
-    expect(error.message).toContain('The delete guard replaces or stops 1 path.');
-    expect(error.message).not.toContain('post-commit');
-    expect(JSON.stringify(error)).not.toContain('post-commit');
-    expect(deps.files.has(extra)).toBe(false);
-    expect(text(deps, `${GUARD_BACKUP}/post-commit`)).toBe('old hook');
-    for (const hook of HOOKS) expect(text(deps, hook)).toBe(hookText());
-  });
-
-  it('keeps working in a factory whose guard is off: the upgrade of the state files runs and commits', async () => {
-    const { deps } = await unguarded();
-    const output = success(await upgrade(deps, newer));
-    expect(output.json).toMatchObject({ changed: true, committed: true });
-    expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-  });
-
-  it('plans no guard step for a state folder that is no repo, so a change of the config only still works', async () => {
-    const { deps } = await makeNode({ repo: false });
-    const spec: UpgradeSpec = { ...currentSpec, config: configAt(C + 1, [step('schema', C)]), ...fixedBlocks(layer1Blocks) };
-    expect(success(await upgrade(deps, spec)).json).toMatchObject({ changed: true, stateGuard: 'current', committed: false });
-  });
-
-  describe('the hooks that stop running when the guard is written', () => {
-    const STATE_DIR = `${HOME}/.factory`;
-    const DEFAULT_HOOK = `${STATE_DIR}/.git/hooks/pre-push`;
-    const stopWarnings = (output: CommandOutput): string[] => output.warnings.filter((line) => line.includes('stop running when'));
-
-    /** A node with a hook file in the default hooks folder and no setting, so that git runs that hook until the guard is written. */
-    const withDefaultHook = async (): Promise<Node> => {
-      const node = await unguarded();
-      expect((await unsetStateConfig(node.deps, STATE_DIR, stateGuard.hooksPathKey)).ok).toBe(true);
-      node.deps.seed(DEFAULT_HOOK, '#!/bin/sh\n');
-      node.deps.seed(`${STATE_DIR}/.git/hooks/pre-commit.sample`, 'x');
-      return node;
-    };
-
-    it('names a hook file of the default hooks folder in the dry run, and changes nothing', async () => {
-      const { deps } = await withDefaultHook();
-      const before = snapshot(deps);
-      const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-      expect(stopWarnings(output)).toEqual([expect.stringContaining('.factory/.git/hooks/pre-push')]);
-      expect(stopWarnings(output)[0]).not.toContain('pre-commit.sample');
-      expect(output.lines.filter((line) => line.level === 'warn').map((line) => line.text)).toEqual(stopWarnings(output));
-      expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('names the same hook in the real run, writes the guard and leaves the hook file as it was', async () => {
-      const { deps, gitSince } = await withDefaultHook();
-      const output = success(await upgrade(deps));
-      expect(stopWarnings(output)).toEqual([expect.stringContaining('.factory/.git/hooks/pre-push')]);
-      expect(output.json).toMatchObject({ stateGuard: 'install' });
-      expect(gitSince()).toContain(SETTING);
-      expect(text(deps, DEFAULT_HOOK)).toBe('#!/bin/sh\n');
-    });
-
-    it.each(['new entry', 'changed hook'] as const)('does not install the guard after a late %s', async (change) => {
-      let current: FakeDeps | undefined;
-      const { deps, gitSince } = await makeNode({ run: (inner) => (call) => {
-        if (call.args.includes('--show-scope')) {
-          if (change === 'new entry') current?.seed(`${GUARD}/late`, 'new entry');
-          else current?.files.set(HOOK, 'new hook body');
-        }
-        return inner(call);
-      } });
-      current = deps;
-      deps.seed(`${GUARD}/old`, 'old entry');
-      const output = success(await upgrade(deps));
-      expect(output.warnings).toEqual([expect.stringMatching(/guard folder changed.*factory upgrade/)]);
-      expect(output.json).toMatchObject({ changed: false, stateGuard: 'unsupported', committed: false });
-      expect(lineTexts(output)).not.toContain(GUARD_LINE);
-      expect(deps.files.get(`${GUARD}/old`)).toBe('old entry');
-      const late = change === 'new entry' ? `${GUARD}/late` : HOOK;
-      expect(deps.files.get(late)).toBe(change === 'new entry' ? 'new entry' : 'new hook body');
-      expect(settingWrites(gitSince())).toEqual([]);
-    });
-
-    it('names the entry of the guard folder that the install removes, and the entry is gone after the run', async () => {
-      const { deps } = await makeNode();
-      deps.seed(`${GUARD}/post-commit`, 'x');
-      const output = success(await upgrade(deps));
-      expect(stopWarnings(output)).toEqual([expect.stringContaining('.factory/.git/factory-guard/post-commit')]);
-      expect(deps.files.has(`${GUARD}/post-commit`)).toBe(false);
-    });
-
-    it('names the folder that a core.hooksPath of the state repo sets, which the install replaces', async () => {
-      const { deps } = await makeNode();
-      expect((await setStateConfig(deps, STATE_DIR, stateGuard.hooksPathKey, '/team/hooks')).ok).toBe(true);
-      const output = success(await upgrade(deps));
-      expect(stopWarnings(output)).toEqual([expect.stringContaining('the hooks in /team/hooks')]);
-    });
-
-    it('names the hooks once when the run also upgrades other files', async () => {
-      const { deps } = await withDefaultHook();
-      const output = success(await upgrade(deps, newer));
-      expect(output.json).toMatchObject({ stateGuard: 'install', committed: true });
-      expect(stopWarnings(output)).toHaveLength(1);
-    });
-
-    it('names no hook when the guard is the only change and no hook stops', async () => {
-      const { deps } = await unguarded();
-      const output = success(await upgrade(deps));
-      expect(output.json).toMatchObject({ stateGuard: 'install' });
-      expect(stopWarnings(output)).toEqual([]);
-    });
-  });
-
-  describe('a guard that the install can not repair', () => {
-    const GIT_DIR = `${HOME}/.factory/.git`;
-    const unsupportedWarnings = (output: CommandOutput): string[] => output.warnings.filter((line) => line.includes('can not write it'));
-
-    it('goes on with a warning that names the link, and writes nothing into the folder of the link, when the guard folder is a link', async () => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      links[GUARD] = '/elsewhere/folder';
-      deps.seed('/elsewhere/folder/keep.txt', 'keep');
-      const output = success(await upgrade(deps, newer));
-      expect(output.json).toMatchObject({ changed: true, stateGuard: 'unsupported', committed: true });
-      expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-      expect(unsupportedWarnings(output)).toEqual([expect.stringContaining(`${GUARD} is a link`)]);
-      expect([...deps.files.keys()].filter((path) => path.startsWith('/elsewhere/'))).toEqual(['/elsewhere/folder/keep.txt']);
-    });
-
-    it('goes on with a warning that names the program, and writes no hook, when the program path is not known', async () => {
-      const { deps } = await makeNode();
-      const hooksBefore = HOOKS.map((hook) => text(deps, hook));
-      const output = success(await upgrade({ ...deps, programArgv: [] }, newer));
-      expect(output.json).toMatchObject({ stateGuard: 'unsupported', committed: true });
-      expect(unsupportedWarnings(output)).toEqual([expect.stringContaining('absolute path of its own program')]);
-      expect(HOOKS.map((hook) => text(deps, hook))).toEqual(hooksBefore);
-    });
-
-    it.each([
-      ['a git file, as a submodule has', (deps: FakeDeps) => deps.seed(GIT_DIR, 'gitdir: ../.git/modules/.factory\n'), {}],
-      ['a link', () => undefined, { [GIT_DIR]: '/elsewhere/.git' }],
-    ])('goes on with a warning that names the manual step when the .git entry of the state folder is %s', async (_name, change, linked) => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      if (Object.keys(linked).length === 0) await deps.fs.remove(GIT_DIR);
-      change(deps);
-      Object.assign(links, linked);
-
-      const dry = success(await upgrade(deps, currentSpec, { dryRun: true }));
-      expect(dry.json).toMatchObject({ changed: false, dryRun: true, stateGuard: 'unsupported' });
-      expect(unsupportedWarnings(dry)).toEqual([expect.stringContaining('Make .factory/.git the git folder of .factory.')]);
-      expect(unsupportedWarnings(dry)[0]).not.toContain('upgrade');
-
-      const output = success(await upgrade(deps, newer));
-      expect(output.json).toMatchObject({ changed: true, stateGuard: 'unsupported', committed: true });
-      expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-      expect(unsupportedWarnings(output)).toEqual(unsupportedWarnings(dry));
-      expect(HOOKS.every((hook) => !deps.files.has(hook) || text(deps, hook) === hookText())).toBe(true);
-    });
-
-    it('keeps the warning on a second run, and does not say that there is nothing to upgrade without it', async () => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      links[GUARD] = '/elsewhere/folder';
-      success(await upgrade(deps, newer));
-      const again = success(await upgrade(deps, newer));
-      expect(again.json).toMatchObject({ changed: false, stateGuard: 'unsupported' });
-      expect(unsupportedWarnings(again)).toHaveLength(1);
-      expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
-    });
-  });
-
-  it('stops with exit 4 before it writes the guard when the local git config names a program, and names the key', async () => {
-    const withKey = (inner: RunHandler): RunHandler => (call) =>
-      call.args.includes('--show-scope') ? exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0') : inner(call);
-    const { deps, gitSince } = await unguarded({ run: withKey });
-    const before = snapshot(deps);
-    const error = refusal(await upgrade(deps, newer));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('filter.lfs.clean');
-    expect(gitSince()).not.toContain(SETTING);
-    expect(snapshot(deps)).toEqual(before);
-    expect(backupsOf(deps)).toEqual([]);
-  });
-
 });
 
 describe('upgrade: the state lock', () => {
@@ -1862,7 +1074,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(text(deps, STATE_IGNORE)).toBe(`${BEFORE_WORKERS}${LINE}`);
     expect(snapshot(deps)).toEqual(after);
     expect(deps.atomicWrites).toHaveLength(writes);
-    expect(gitSince().slice(commands).filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().slice(commands).filter(notAPlanRead)).toEqual([]);
   });
 
   it.each([
@@ -1880,7 +1092,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(output.json).toMatchObject({ changed: false, stateGitignore: 'current' });
     expect(text(deps, STATE_IGNORE)).toBe(mine);
     expect(deps.atomicWrites).toHaveLength(writes);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
   });
 
   it('does not take a comment or a longer name for the line', async () => {
@@ -1952,21 +1164,17 @@ describe('upgrade: the .gitignore of the state repo', () => {
     }
     expect(wholeState(deps)).toEqual(before);
     expect(text(deps, '/outside/ignore')).toBe(BEFORE_WORKERS);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
   });
 
-  it('exits 1 for a .gitignore with a change that is not committed, and writes nothing', async () => {
-    const dirty = (inner: RunHandler): RunHandler => (call) =>
-      call.args[0] === '-C' && call.args[1] === STATE_DIR && withoutStateWords(call.args)[2] === 'status'
-        ? exited(0, ' M .gitignore\0')
-        : inner(call);
-    const { deps } = await makeNode({ run: dirty });
+  it('adds its lines to a .gitignore with a change that is not committed, and commits the change too', async () => {
+    const { deps, gitSince } = await makeNode({ run: (inner) => (call) =>
+      call.args[1] === STATE_DIR && call.args.includes('status') ? exited(0, ' M .gitignore\0') : inner(call) });
     deps.files.set(STATE_IGNORE, `${BEFORE_WORKERS}!mine\n`);
-    const before = wholeState(deps);
-    const error = refusal(await upgrade(deps));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain('.gitignore');
-    expect(wholeState(deps)).toEqual(before);
+    success(await upgrade(deps));
+    expect(text(deps, STATE_IGNORE)).toContain('!mine\n');
+    expect(text(deps, STATE_IGNORE)).not.toBe(`${BEFORE_WORKERS}!mine\n`);
+    expect(gitWrites(gitSince())).toEqual(['update-index .gitignore', COMMIT]);
   });
 
   it('puts the file back when a later write fails', async () => {
@@ -2047,10 +1255,9 @@ describe('upgrade: the queue key of the board', () => {
     const empty = '{"queue":[],"items":[],"pad":""}';
     const old = empty.replace('""', `"${'x'.repeat(maxFileBytes - empty.length)}"`);
     deps.seed(BOARD, old);
-    const spec: UpgradeSpec = { ...currentSpec, blocksOf: async (_config, _setup, _modesOf, guardsOf) => {
-      await guardsOf(sampleConfig());
-      return ok({ templates: layer1Blocks, renames: [], queueKey: 'review_queue', idleCompaction: false });
-    } };
+    const spec: UpgradeSpec = { ...currentSpec, blocksOf: () => ok({
+      config: sampleConfig(), templates: layer1Blocks, renames: [], queueKey: 'review_queue', idleCompaction: false,
+    }) };
     const error = refusal(await upgrade(deps, spec));
     expect(error.message).toContain(`cannot commit board.json: the new text is larger than ${maxFileBytes} bytes`);
     expect(deps.dirs.has(BACKUP)).toBe(false);
@@ -2165,28 +1372,16 @@ describe('upgrade: the queue key of the board', () => {
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
-  it('stops with exit 4 and changes no file when the new board text drops an item id that the last commit holds', async () => {
-    const { deps, gitSince } = await makeNode(withHeadBoard(boardWith('queue', ['B-1', 'B-2'])));
+  it.each([
+    ['lacks an item id that the last commit holds', boardWith('queue', ['B-1', 'B-2'])],
+    ['follows a board that cannot be read', 'not json{'],
+  ])('goes on when the board on disk %s', async (_name, saved) => {
+    const { deps, gitSince } = await makeNode(withHeadBoard(saved));
     deps.files.set(BOARD, boardWith('queue', ['B-1']));
-    const before = wholeState(deps);
-    const error = refusal(await upgrade(deps, NEW_WORKER_TEXT));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe('this change removes the item id B-2 from board.json');
-    expect(error.hint).toBe('Mark the item closed, never remove it, then run "factory upgrade" again.');
-    expect(wholeState(deps)).toEqual(before);
-    expect(stagesAndCommits(gitSince())).toEqual([]);
-    expect(deps.files.has(LOCK_FILE)).toBe(false);
-  });
-
-  it('stops with exit 1 when the board of the last commit cannot be read, and changes no file', async () => {
-    const { deps, gitSince } = await makeNode(withHeadBoard('not json{'));
-    deps.files.set(BOARD, boardWith('queue', ['B-1']));
-    const before = wholeState(deps);
-    const error = refusal(await upgrade(deps));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toBe('cannot read board.json of the last commit: the text is not valid JSON');
-    expect(wholeState(deps)).toEqual(before);
-    expect(stagesAndCommits(gitSince())).toEqual([]);
+    expect(success(await upgrade(deps)).json).toMatchObject({ boardQueueKey: 'rename', committed: true });
+    expect(text(deps, BOARD)).toBe(boardWith(softwareQueueKey, ['B-1']));
+    expect(text(deps, BOARD_BACKUP)).toBe(boardWith('queue', ['B-1']));
+    expect(stagesAndCommits(gitSince())).toEqual([expect.stringContaining('board.json'), expect.stringContaining('update-ref')]);
   });
 });
 
@@ -2201,7 +1396,7 @@ describe('upgrade: the root repo', () => {
     expect(gitWrites(gitSince())).toEqual([
       'init -q -b main',
       'add -- .gitignore factory.yaml setup',
-      '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
+      `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
     ]);
     expect(output.json).toMatchObject({ changed: true, gitignore: 'current', rootRepo: true, committed: false });
     expect(output.warnings).toEqual([]);
@@ -2278,7 +1473,7 @@ describe('upgrade: managed blocks', () => {
         `factory.yaml: schema ${C} is current`,
         `.factory/node.json: schema_version ${S} is current`,
         `block coordinator: version ${versionOf('coordinator')} to ${versionOf('coordinator') + 1}`,
-        `block safety: version ${versionOf('safety')} is current`,
+        `block context: version ${versionOf('context')} is current`,
         'Dry run: no file was changed.',
       ]),
     );
@@ -2340,10 +1535,10 @@ describe('upgrade: managed blocks', () => {
     expect(claude).toContain(`<!-- factory:begin coordinator v${versionOf('coordinator') + 1} sha256=`);
     expect(claude).toContain('New coordinator text.');
     expect(claude).not.toContain(COORDINATOR_LINE);
-    expect(claude).toContain(`<!-- factory:begin safety v${versionOf('safety')} sha256=`);
+    expect(claude).toContain(`<!-- factory:begin context v${versionOf('context')} sha256=`);
     const state = parseJsonText(text(deps, NODE_JSON));
     expect(state.ok && state.value).toMatchObject({
-      blocks: { coordinator: versionOf('coordinator') + 1, safety: versionOf('safety'), worker: versionOf('worker') },
+      blocks: { coordinator: versionOf('coordinator') + 1, context: versionOf('context'), worker: versionOf('worker') },
     });
     expect(output.lines.at(-1)?.text).toBe('Changed 2 files. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
     expect(output.json).toMatchObject({ changed: true, committed: true, backup: '.factory/backups/2030-01-02T03-04-05-678Z' });
@@ -2353,7 +1548,7 @@ describe('upgrade: managed blocks', () => {
     ]);
 
     const statuses = await inspectBlocks(deps, HOME, withBlock('coordinator', 'New coordinator text.'));
-    expect(statuses.map((status) => status.kind)).toEqual(Array(8).fill('intact'));
+    expect(statuses.map((status) => status.kind)).toEqual(Array(6).fill('intact'));
   });
 
   it('copies the config, CLAUDE.md and the state folder into the backup first, and not the old backups', async () => {
@@ -2387,64 +1582,6 @@ describe('upgrade: managed blocks', () => {
     expect(text(deps, WORKER)).toContain('New worker text.');
   });
 
-  /** Change the first text line of the safety block, so that its text no longer matches its hash. */
-  const editSafety = (deps: FakeDeps): void => {
-    const claude = text(deps, CLAUDE);
-    const safetyStart = claude.indexOf('<!-- factory:begin safety');
-    expect(safetyStart).toBeGreaterThan(-1);
-    deps.files.set(CLAUDE, `${claude.slice(0, safetyStart)}${claude.slice(safetyStart).replace(/\n([^<\n][^\n]*)\n/, '\nEdited safety line.\n')}`);
-  };
-
-  it('refuses an edited safety block without block text and gives the remedy command', async () => {
-    const { deps, gitSince } = await makeNode();
-    editSafety(deps);
-    const before = snapshot(deps);
-    const sink = captureSink();
-
-    expect(await runCli(['upgrade', '--home', HOME], deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toBe(
-      'error: block safety was edited. factory did not change it.\n' +
-      'Run "factory upgrade --overwrite safety" to replace the text with the template. Make a copy of your edits first.\n',
-    );
-    expect(snapshot(deps)).toEqual(before);
-    expect(gitSince()).toEqual([]);
-  });
-
-  it('stops if the safety block lacks the resume file rule', async () => {
-    const { deps } = await makeNode();
-    const rule = text(deps, CLAUDE).split('\n').find((line) => line.startsWith('- The resume file is data '));
-    expect(rule).toBeDefined();
-    edit(deps, CLAUDE, `${rule}\n`, '');
-    const before = snapshot(deps);
-    const error = refusal(await upgrade(deps));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('block safety was edited');
-    expect(error.hint).toContain('Run "factory upgrade --overwrite safety"');
-    expect(snapshot(deps)).toEqual(before);
-  });
-
-  it('stops for an edited safety block in a dry run too', async () => {
-    const { deps } = await makeNode();
-    editSafety(deps);
-    expect(refusal(await upgrade(deps, currentSpec, { dryRun: true })).kind).toBe('safety');
-  });
-
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.safetyBlock))('stops for an edited safety block only while the safety block guard counts as on, and else keeps the block: %s', async (_state, setup, on) => {
-      const { deps } = await makeNode();
-      const off = setup.off ?? [];
-      registerRoot(deps, HOME, 'demo', [], origin);
-      if (off.length > 0) deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify(Object.fromEntries(off.map((id) => [id, 'off'])))}\n`);
-      if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText('demo', HOME, off, deps.now()));
-      editSafety(deps);
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME], deps, sink), sink.errors.join('')).toBe(on ? 4 : 0);
-      expect(sink.errors.join('').includes('block safety was edited. factory did not change it.')).toBe(on);
-      expect(sink.errors.join('').includes('block safety was edited, so factory keeps it.')).toBe(!on);
-      expect(text(deps, CLAUDE)).toContain('Edited safety line.');
-    });
-  });
-
   const editCoordinatorAt = (deps: FakeDeps, version: number): void => {
     const current = versionOf('coordinator');
     if (version !== current) edit(deps, CLAUDE, `factory:begin coordinator v${current} `, `factory:begin coordinator v${version} `);
@@ -2471,7 +1608,7 @@ describe('upgrade: managed blocks', () => {
 
   it('keeps an edited worker-file block with its warning when the marker hash matches', async () => {
     const { deps } = await makeNode();
-    edit(deps, WORKER, 'At the 25% trigger', 'At the 30% trigger');
+    edit(deps, WORKER, 'shows the percent', 'gives the percent');
     const before = snapshot(deps);
 
     const output = success(await upgrade(deps));
@@ -2538,31 +1675,18 @@ describe('upgrade: managed blocks', () => {
     expect((await inspectBlocks(deps, HOME, layer1Blocks)).every((status) => status.kind === 'intact')).toBe(true);
   });
 
-  it('still refuses another edited block that is not named', async () => {
-    const { deps } = await makeNode();
-    edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
-    const claude = text(deps, CLAUDE);
-    const safetyLine = claude.split('\n').find((line) => line.length > 20 && !line.startsWith('<!--') && !line.startsWith('Do as') && !line.startsWith('#')) ?? '';
-    expect(safetyLine).not.toBe('');
-    const safetyStart = claude.indexOf('<!-- factory:begin safety');
-    deps.files.set(CLAUDE, `${claude.slice(0, safetyStart)}${claude.slice(safetyStart).replace(/\n([^<\n][^\n]*)\n/, '\nEdited safety line.\n')}`);
-    const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['coordinator'] }));
-    expect(error.message).toContain('block safety was edited');
-    expect(error.message).not.toContain('block coordinator was edited');
-  });
-
   it('adds a missing block at the end of the file when it is named', async () => {
     const { deps } = await makeNode();
     const claude = text(deps, CLAUDE);
-    const safetyStart = claude.indexOf('<!-- factory:begin safety');
-    deps.files.set(CLAUDE, `Owner text.\n\n${claude.slice(0, safetyStart).trimEnd()}\n`);
-    const output = success(await upgrade(deps, currentSpec, { overwrite: ['safety'] }));
+    const contextStart = claude.indexOf('<!-- factory:begin context');
+    deps.files.set(CLAUDE, `Owner text.\n\n${claude.slice(0, contextStart).trimEnd()}\n`);
+    const output = success(await upgrade(deps, currentSpec, { overwrite: ['context'] }));
     const after = text(deps, CLAUDE);
     expect(after.startsWith('Owner text.\n')).toBe(true);
-    // The setup block is gone with the safety block, and it comes back after it.
+    // The setup block is gone with the context block, and it comes back after it.
     expect(after.trimEnd().endsWith('<!-- factory:end setup -->')).toBe(true);
-    expect(after.indexOf('<!-- factory:begin safety')).toBeLessThan(after.indexOf('<!-- factory:begin setup'));
-    expect(lineTexts(output)).toContain(`block safety: add version ${versionOf('safety')}`);
+    expect(after.indexOf('<!-- factory:begin context')).toBeLessThan(after.indexOf('<!-- factory:begin setup'));
+    expect(lineTexts(output)).toContain(`block context: add version ${versionOf('context')}`);
     expect(lineTexts(output)).toContain(`block setup: add version ${versionOf('setup')}`);
   });
 
@@ -2581,13 +1705,12 @@ describe('upgrade: managed blocks', () => {
     const { deps } = await makeNode();
     deps.files.delete(CLAUDE);
     deps.dirs.delete(`${HOME}/coordinator`);
-    const output = success(await upgrade(deps, currentSpec, { overwrite: ['coordinator', 'safety', 'work-rules', 'context'] }));
+    const output = success(await upgrade(deps, currentSpec, { overwrite: ['coordinator', 'context'] }));
     expect(deps.dirs.has(`${HOME}/coordinator`)).toBe(true);
     const after = text(deps, CLAUDE);
     expect(after).toContain(`<!-- factory:begin coordinator v${versionOf('coordinator')} sha256=`);
-    expect(after).toContain(`<!-- factory:begin safety v${versionOf('safety')} sha256=`);
+    expect(after).toContain(`<!-- factory:begin context v${versionOf('context')} sha256=`);
     expect(after).toContain(`<!-- factory:begin setup v${versionOf('setup')} sha256=`);
-    expect(after).toContain(`<!-- factory:begin work-rules v${versionOf('work-rules')} sha256=`);
     expect(output.warnings).toEqual([]);
     expect((await inspectBlocks(deps, HOME, layer1Blocks)).every((status) => status.kind === 'intact')).toBe(true);
   });
@@ -2597,7 +1720,7 @@ describe('upgrade: managed blocks', () => {
     const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['nope'] }));
     expect(error.kind).toBe('usage');
     expect(error.message).toContain('unknown block nope');
-    expect(error.hint).toBe('The blocks are: coordinator, safety, work-rules, context, worker, worker-context, setup, setup-worker. The files are: profile-format, roadmaps-readme.');
+    expect(error.hint).toBe('The blocks are: coordinator, context, worker, worker-context, setup, setup-worker. The files are: profile-format, roadmaps-readme.');
   });
 
   it('refuses an intact block with a newer marker version', async () => {
@@ -2635,13 +1758,13 @@ describe('upgrade: managed blocks', () => {
 describe('upgrade: a replaced block keeps its old text in a backup file', () => {
   const BACKUPS = `${HOME}/.factory/backups`;
   const STAMP = '2030-01-02T03-04-05-678Z';
-  const SAFETY_BACKUP = `${BACKUPS}/${STAMP}-block-safety.md`;
+  const CONTEXT_BACKUP = `${BACKUPS}/${STAMP}-block-context.md`;
 
-  const editSafety = (deps: FakeDeps): void => {
+  const editContext = (deps: FakeDeps): void => {
     const claude = text(deps, CLAUDE);
-    const safetyStart = claude.indexOf('<!-- factory:begin safety');
-    expect(safetyStart).toBeGreaterThan(-1);
-    deps.files.set(CLAUDE, `${claude.slice(0, safetyStart)}${claude.slice(safetyStart).replace(/\n([^<\n][^\n]*)\n/, '\nEdited safety line.\n')}`);
+    const contextStart = claude.indexOf('<!-- factory:begin context');
+    expect(contextStart).toBeGreaterThan(-1);
+    deps.files.set(CLAUDE, `${claude.slice(0, contextStart)}${claude.slice(contextStart).replace(/\n([^<\n][^\n]*)\n/, '\nEdited context line.\n')}`);
   };
 
   const inSession = (deps: FakeDeps): FakeDeps => ({ ...deps, env: { ...deps.env, FACTORY_SESSION: 'demo' } });
@@ -2649,17 +1772,17 @@ describe('upgrade: a replaced block keeps its old text in a backup file', () => 
   const blockBackups = (deps: FakeDeps): string[] =>
     [...deps.files.keys()].filter((path) => path.startsWith(`${BACKUPS}/`) && path.includes('-block-')).sort();
 
-  it('replaces an edited safety block that is named, and keeps the old text in a new file with the time in its name', async () => {
+  it('replaces an edited context block that is named, and keeps the old text in a new file with the time in its name', async () => {
     const { deps } = await makeNode();
-    editSafety(deps);
-    const output = success(await upgrade(deps, currentSpec, { overwrite: ['safety'] }));
+    editContext(deps);
+    const output = success(await upgrade(deps, currentSpec, { overwrite: ['context'] }));
     expect((await inspectBlocks(deps, HOME, layer1Blocks)).every((status) => status.kind === 'intact')).toBe(true);
-    expect(text(deps, CLAUDE)).not.toContain('Edited safety line.');
-    expect(text(deps, SAFETY_BACKUP)).toContain('Edited safety line.');
-    expect(deps.modes.get(SAFETY_BACKUP)).toBe(0o600);
-    expect(blockBackups(deps)).toEqual([SAFETY_BACKUP]);
-    expect(lineTexts(output)).toContain(`Kept the old text of block safety in .factory/backups/${STAMP}-block-safety.md.`);
-    expect(output.json).toMatchObject({ blockBackups: [`.factory/backups/${STAMP}-block-safety.md`] });
+    expect(text(deps, CLAUDE)).not.toContain('Edited context line.');
+    expect(text(deps, CONTEXT_BACKUP)).toContain('Edited context line.');
+    expect(deps.modes.get(CONTEXT_BACKUP)).toBe(0o600);
+    expect(blockBackups(deps)).toEqual([CONTEXT_BACKUP]);
+    expect(lineTexts(output)).toContain(`Kept the old text of block context in .factory/backups/${STAMP}-block-context.md.`);
+    expect(output.json).toMatchObject({ blockBackups: [`.factory/backups/${STAMP}-block-context.md`] });
   });
 
   it('keeps the old text of an edited role block and of an edited setup block that are named', async () => {
@@ -2703,42 +1826,43 @@ describe('upgrade: a replaced block keeps its old text in a backup file', () => 
 
   it('writes no backup file in a dry run', async () => {
     const { deps } = await makeNode();
-    editSafety(deps);
+    editContext(deps);
     const before = snapshot(deps);
-    const output = success(await upgrade(deps, currentSpec, { dryRun: true, overwrite: ['safety'] }));
-    expect(lineTexts(output)).toContain(`block safety: replace the edited text with version ${versionOf('safety')}`);
+    const output = success(await upgrade(deps, currentSpec, { dryRun: true, overwrite: ['context'] }));
+    expect(lineTexts(output)).toContain(`block context: replace the edited text with version ${versionOf('context')}`);
     expect(snapshot(deps)).toEqual(before);
     expect(output.json).toMatchObject({ blockBackups: [] });
   });
 
   it('writes no backup file for a block that it adds, renders again or updates', async () => {
     const { deps } = await makeNode();
-    deps.files.set(LOCAL, text(deps, LOCAL).replace('typed by', 'sent by'));
     const claude = text(deps, CLAUDE);
     deps.files.set(CLAUDE, claude.slice(0, claude.indexOf('<!-- factory:begin setup')));
-    success(await upgrade(deps, blocksSpec(withBlock('worker', 'New worker text.'))));
+    success(await upgrade(deps, blocksSpec(withBlock('worker', 'New worker text.').map((template) =>
+      template.name === 'context' ? { ...template, body: 'New context text.' } : template))));
+    expect(text(deps, CLAUDE)).toContain('New context text.');
     expect(blockBackups(deps)).toEqual([]);
   });
 
   it('keeps at most 10 backup files of blocks, removes the oldest, and leaves every other file in the folder', async () => {
     const { deps } = await makeNode();
     const stamps = Array.from({ length: 10 }, (_unused, index) => `2029-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z`);
-    for (const stamp of stamps) deps.seed(`${BACKUPS}/${stamp}-block-safety.md`, 'old');
-    deps.seed(`${BACKUPS}/notes-block-safety.md`, 'mine');
-    deps.seed(`${BACKUPS}/2029-01-01T00-00-00-000Z-block-safety.md.keep`, 'mine');
+    for (const stamp of stamps) deps.seed(`${BACKUPS}/${stamp}-block-context.md`, 'old');
+    deps.seed(`${BACKUPS}/notes-block-context.md`, 'mine');
+    deps.seed(`${BACKUPS}/2029-01-01T00-00-00-000Z-block-context.md.keep`, 'mine');
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
     success(await upgrade(deps, currentSpec, { overwrite: ['coordinator'] }));
     const kept = blockBackups(deps).filter((path) => /\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-block-[a-z-]+\.md$/.test(path));
     expect(kept).toHaveLength(10);
     expect(kept).toContain(`${BACKUPS}/${STAMP}-block-coordinator.md`);
-    expect(deps.files.has(`${BACKUPS}/${stamps[0]}-block-safety.md`)).toBe(false);
-    expect(deps.files.has(`${BACKUPS}/notes-block-safety.md`)).toBe(true);
-    expect(deps.files.has(`${BACKUPS}/2029-01-01T00-00-00-000Z-block-safety.md.keep`)).toBe(true);
+    expect(deps.files.has(`${BACKUPS}/${stamps[0]}-block-context.md`)).toBe(false);
+    expect(deps.files.has(`${BACKUPS}/notes-block-context.md`)).toBe(true);
+    expect(deps.files.has(`${BACKUPS}/2029-01-01T00-00-00-000Z-block-context.md.keep`)).toBe(true);
   });
 
   it('keeps every older backup file when the upgrade fails', async () => {
     const { deps } = await makeNode();
-    for (let index = 1; index <= 10; index += 1) deps.seed(`${BACKUPS}/2029-01-${String(index).padStart(2, '0')}T00-00-00-000Z-block-safety.md`, 'old');
+    for (let index = 1; index <= 10; index += 1) deps.seed(`${BACKUPS}/2029-01-${String(index).padStart(2, '0')}T00-00-00-000Z-block-context.md`, 'old');
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
     const failing = withFailingWrites(deps, (path) => path === CLAUDE);
     expect((await upgrade(failing, currentSpec, { overwrite: ['coordinator'] })).ok).toBe(false);
@@ -2746,71 +1870,36 @@ describe('upgrade: a replaced block keeps its old text in a backup file', () => 
   });
 
   it('stops with exit 4 and writes nothing when a link stands at the backup file', async () => {
-    const links = { [SAFETY_BACKUP]: '/outside/stolen.md' };
+    const links = { [CONTEXT_BACKUP]: '/outside/stolen.md' };
     const { deps } = await makeNode({ links });
-    editSafety(deps);
+    editContext(deps);
     const before = snapshot(deps);
-    const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['safety'] }));
+    const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['context'] }));
     expect(error.kind).toBe('safety');
-    expect(error.message).toContain(`${STAMP}-block-safety.md`);
+    expect(error.message).toContain(`${STAMP}-block-context.md`);
     expect(deps.files.has('/outside/stolen.md')).toBe(false);
     expect(text(deps, CLAUDE)).toBe(before.get(CLAUDE));
   });
 
   it('stops with exit 4 and writes nothing when the backups folder is a link', async () => {
     const { deps } = await makeNode({ links: { [BACKUPS]: '/outside/backups' } });
-    editSafety(deps);
+    editContext(deps);
     const before = snapshot(deps);
-    expect(refusal(await upgrade(deps, currentSpec, { overwrite: ['safety'] })).kind).toBe('safety');
+    expect(refusal(await upgrade(deps, currentSpec, { overwrite: ['context'] })).kind).toBe('safety');
     expect(snapshot(deps)).toEqual(before);
   });
 
-  describe('the owner action', () => {
-    it.each([
-      ['with yes', { yes: true }],
-      ['without yes', { yes: false }],
-      ['in a dry run', { dryRun: true }],
-    ])('exits 4 inside a factory session for the safety block, %s, and writes nothing', async (_label, options) => {
-      const { deps, gitSince } = await makeNode();
-      editSafety(deps);
-      const before = snapshot(deps);
-      const error = refusal(await upgrade(inSession(deps), currentSpec, { overwrite: ['safety'], ...options }));
-      expect(error.kind).toBe('safety');
-      expect(error.message).toContain('factory session');
-      expect(error.hint).toBe('Run "factory upgrade --overwrite safety" in a terminal window outside a factory session.');
-      expect(snapshot(deps)).toEqual(before);
-      expect(gitSince()).toEqual([]);
-    });
-
-    it('exits 4 inside a factory session when the safety block is named with other blocks', async () => {
-      const { deps } = await makeNode();
-      expect(refusal(await upgrade(inSession(deps), currentSpec, { overwrite: ['coordinator', 'safety'] })).kind).toBe('safety');
-    });
-
-    it('still replaces another named block inside a factory session', async () => {
+  describe('in a factory session', () => {
+    it('replaces a named block', async () => {
       const { deps } = await makeNode();
       edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
       success(await upgrade(inSession(deps), currentSpec, { overwrite: ['coordinator'] }));
       expect(text(deps, CLAUDE)).toContain(COORDINATOR_LINE);
     });
 
-    it('does not stop an upgrade that names no block inside a factory session', async () => {
+    it('does not stop an upgrade that names no block', async () => {
       const { deps } = await makeNode();
       expect(success(await upgrade(inSession(deps))).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-    });
-
-    it.each(FOLDER_ORIGINS)('still exits 4 inside a factory session for the safety block in %s, with the yes flag and the session-checks guard off with a matching record, and writes nothing', async (_folder, origin) => {
-      const { deps, gitSince } = await makeNode();
-      registerRoot(deps, HOME, 'demo', [], origin);
-      deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify({ [guardIds.sessionChecks]: 'off' })}\n`);
-      deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.sessionChecks], deps.now()));
-      editSafety(deps);
-      const before = snapshot(deps);
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME, '--overwrite', 'safety', '--yes'], inSession(deps), sink)).toBe(4);
-      expect(sink.errors.join('')).toContain('can not replace the safety block');
-      expect(snapshot(deps)).toEqual(before);
-      expect(gitSince()).toEqual([]);
     });
   });
 });
@@ -2838,14 +1927,14 @@ describe('upgrade: migrations', () => {
     const spec: UpgradeSpec = {
       ...currentSpec,
       state: stateAt(S + 1, [step('schema_version', S, { note: 'x' })]),
-      ...fixedBlocks(withBlock('safety', 'New safety text.')),
+      ...fixedBlocks(withBlock('context', 'New context text.')),
     };
     const output = success(await upgrade(deps, spec));
     const state = parseJsonText(text(deps, NODE_JSON));
     expect(state.ok && state.value).toMatchObject({
       schema_version: S + 1,
       note: 'x',
-      blocks: { coordinator: versionOf('coordinator'), safety: versionOf('safety') + 1, worker: versionOf('worker') },
+      blocks: { coordinator: versionOf('coordinator'), context: versionOf('context') + 1, worker: versionOf('worker') },
     });
     expect(output.json).toMatchObject({ committed: true, state: { from: S, to: S + 1 } });
   });
@@ -2952,8 +2041,6 @@ describe('upgrade: the blocks of a layer', () => {
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
     expect(lineTexts(output).filter((line) => line.startsWith('block '))).toEqual([
       `block coordinator: version ${versionOf('coordinator')} is current`,
-      `block safety: version ${versionOf('safety')} is current`,
-      `block work-rules: version ${versionOf('work-rules')} is current`,
       `block context: version ${versionOf('context')} is current`,
       `block worker: version ${versionOf('worker')} is current`,
       `block worker-context: version ${versionOf('worker-context')} is current`,
@@ -2973,24 +2060,21 @@ describe('upgrade: the blocks of a layer', () => {
     expect(claude.startsWith('My own rules.\n')).toBe(true);
     expect(claude).toContain(`<!-- factory:begin manager v${managerVersion} sha256=`);
     expect(claude).not.toContain('factory:begin coordinator');
-    expect(claude).toContain(`<!-- factory:begin safety v${versionOf('safety')} sha256=`);
+    expect(claude).toContain(`<!-- factory:begin context v${versionOf('context')} sha256=`);
     expect(lineTexts(output)).toContain(`block coordinator: becomes block manager, version ${managerVersion}`);
     expect(blocksOfState(deps)).toEqual({
       manager: managerVersion,
-      safety: versionOf('safety'),
-      'work-rules': versionOf('work-rules'),
       context: versionOf('context'),
       worker: versionOf('worker'),
       'worker-context': versionOf('worker-context'),
       setup: versionOf('setup'),
       'setup-worker': versionOf('setup-worker'),
-      'profile-format': 1,
-      'roadmaps-readme': 1,
+      'profile-format': 2,
+      'roadmaps-readme': 2,
     });
     expect(output.json).toMatchObject({ committed: true });
     expect(gitSince().some((command) => command.endsWith('chore: upgrade the state'))).toBe(true);
     expect((await inspectBlocks(deps, HOME, layer2Blocks)).map((status) => status.kind)).toEqual([
-      'intact',
       'intact',
       'intact',
       'intact',
@@ -3005,7 +2089,6 @@ describe('upgrade: the blocks of a layer', () => {
     setLayer(deps, 3);
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
     expect(lineTexts(output).filter((line) => line.startsWith('block '))).toEqual([
-      `block safety: version ${versionOf('safety')} is current`,
       `block context: version ${versionOf('context')} is current`,
       `block worker: version ${versionOf('worker')} is current`,
       `block worker-context: version ${versionOf('worker-context')} is current`,
@@ -3027,15 +2110,13 @@ describe('upgrade: the blocks of a layer', () => {
     expect(lineTexts(output)).toContain(`block manager: becomes block coordinator, version ${versionOf('coordinator')}`);
     expect(blocksOfState(deps)).toEqual({
       coordinator: versionOf('coordinator'),
-      safety: versionOf('safety'),
-      'work-rules': versionOf('work-rules'),
       context: versionOf('context'),
       worker: versionOf('worker'),
       'worker-context': versionOf('worker-context'),
       setup: versionOf('setup'),
       'setup-worker': versionOf('setup-worker'),
-      'profile-format': 1,
-      'roadmaps-readme': 1,
+      'profile-format': 2,
+      'roadmaps-readme': 2,
     });
   });
 
@@ -3073,7 +2154,7 @@ describe('upgrade: the blocks of a layer', () => {
     setLayer(deps, 2);
     const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['planner'] }));
     expect(error.kind).toBe('usage');
-    expect(error.hint).toBe('The blocks are: manager, safety, context, worker, worker-context, setup, setup-worker. The files are: profile-format, roadmaps-readme.');
+    expect(error.hint).toBe('The blocks are: manager, context, worker, worker-context, setup, setup-worker. The files are: profile-format, roadmaps-readme.');
   });
 
   it('adds the worker file of a node on layer 2 from before when the worker block is named, with the manager as the contact', async () => {
@@ -3082,9 +2163,8 @@ describe('upgrade: the blocks of a layer', () => {
     deps.files.delete(WORKER);
     success(await upgrade(deps, currentSpec, { overwrite: ['worker', 'worker-context'] }));
     expect(deps.files.has(WORKER)).toBe(true);
-    expect(text(deps, WORKER)).toContain('The manager is the single contact of the owner.');
+    expect(text(deps, WORKER)).toContain('The manager session has the name `demo`.');
     expect((await inspectBlocks(deps, HOME, layer2Blocks)).map((status) => status.kind)).toEqual([
-      'intact',
       'intact',
       'intact',
       'intact',
@@ -3170,19 +2250,11 @@ describe('upgrade: when a step fails after the backup', () => {
     expect(text(deps, `${BACKUP}/coordinator/CLAUDE.md`)).toBe(before.get(CLAUDE));
   });
 
-  it('gives no next command after a part went back and the guard folder changed', async () => {
-    const folder = `${HOME}/.factory/.git/${stateGuard.folder}`;
-    let current: FakeDeps | undefined;
-    const { deps } = await makeNode({ run: (inner) => (call) => {
-      if (call.args.includes('--show-scope')) current?.seed(`${folder}/late`, 'new entry');
-      return inner(call);
-    } });
-    current = deps;
-    deps.seed(`${folder}/old`, 'old entry');
+  it('gives no next command after only a part went back', async () => {
+    const { deps } = await makeNode();
     deps.files.set(CLAUDE, text(deps, CLAUDE).replace(COORDINATOR_LINE, `${COORDINATOR_LINE} Owner words.`));
     const failing = withFailingWrites(deps, (path, attempt) => (path === NODE_JSON && attempt === 1) || (path === CLAUDE && attempt === 2));
     const error = refusal(await upgrade(failing, newer, { overwrite: ['coordinator'] }));
-    expect(error.message).toContain('The delete guard was not written: the guard folder changed after the plan.');
     expect(error.message).toMatch(/Backup \.factory\/backups\/\S+block-coordinator\.md holds the old text of block coordinator\./);
     expect(error.hint).toBe(
       'Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ' +
@@ -3387,7 +2459,7 @@ describe('upgrade: before it changes anything', () => {
     const inside = createFakeDeps({
       cwd: `${HOME}/deep`,
       env: INDEX_ENV,
-      run: gitHandler({ hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER }, saves: { [`${HOME}/.factory`]: {} } }).handler,
+      run: gitHandler({ saves: { [`${HOME}/.factory`]: {} } }).handler,
     });
     for (const [path, body] of deps.files) inside.seed(path, body);
     for (const dir of deps.dirs) inside.seedDir(dir);
@@ -3409,45 +2481,15 @@ describe('upgrade: when the state repo holds changes of the owner', () => {
     (call) =>
       call.args.includes('status') ? exited(0, entries.map((entry) => `${entry}\0`).join('')) : inner(call);
 
-  const refusedWith = async (entries: readonly string[], spec: UpgradeSpec = newer) => {
-    const { deps, gitSince } = await makeNode({ run: statusIs(...entries) });
-    const before = snapshot(deps);
-    const error = refusal(await upgrade(deps, spec));
-    expect(snapshot(deps)).toEqual(before);
-    expect(gitWrites(gitSince())).toEqual([]);
-    return error;
-  };
-
-  it('refuses before any change when a change is staged, and names the file', async () => {
-    const error = await refusedWith(['M  board.md']);
-    expect(error.kind).toBe('failure');
-    expect(error.message).toBe('.factory has staged changes: board.md');
-    expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.');
-  });
-
-  it('refuses when a new file is staged', async () => {
-    expect((await refusedWith(['A  notes.md'])).message).toBe('.factory has staged changes: notes.md');
-  });
-
   it.each([
-    ['a file with a change that is not staged', ' M node.json'],
-    ['a file that git does not track', '?? node.json'],
-    ['a file that the owner deleted', ' D node.json'],
-  ])('refuses before any change for %s, when the upgrade changes that file', async (_name, entry) => {
-    const error = await refusedWith([entry]);
-    expect(error.message).toBe('.factory has changes in files that the upgrade changes: node.json');
-    expect(error.hint).toContain('factory upgrade');
-  });
-
-  it('shows at most 5 paths', async () => {
-    const entries = Array.from({ length: 8 }, (_, index) => `M  file${index}.md`);
-    expect((await refusedWith(entries)).message).toBe(
-      '.factory has staged changes: file0.md, file1.md, file2.md, file3.md, file4.md and 3 more',
-    );
-  });
-
-  it('does not take a change that the upgrade does not touch, and commits only its own files', async () => {
-    const { deps, gitSince } = await makeNode({ run: statusIs(' M board.md', '?? notes/idea.md') });
+    ['another file is staged', 'M  board.md'],
+    ['a new file is staged', 'A  notes.md'],
+    ['a file of the upgrade is staged', 'M  node.json'],
+    ['a file of the upgrade has a change that is not staged', ' M node.json'],
+    ['git does not track a file of the upgrade', '?? node.json'],
+    ['other files have changes that the upgrade does not touch', ' M board.md', '?? notes/idea.md'],
+  ])('goes on when %s, and commits only its own files', async (_name, ...entries) => {
+    const { deps, gitSince } = await makeNode({ run: statusIs(...entries) });
     const output = success(await upgrade(deps, newer));
     expect(output.json).toMatchObject({ committed: true });
     expect(gitWrites(gitSince())).toEqual([
@@ -3551,15 +2593,15 @@ describe('upgrade: template files', () => {
   });
 
   it.each([
-    ...['guard on', 'guard off', 'ignored', 'record only', 'late edit', 'blob fault', 'index fault'].map((fault) => [fault, [], ''] as const),
+    ...['dirty', 'ignored', 'record only', 'late edit', 'blob fault', 'index fault'].map((fault) => [fault, [], ''] as const),
     ['absent', ['profile-format'], ' --overwrite profile-format'], ['late creation', ['profile-format'], ''],
-    ['guard on overwrite', ['roadmaps-readme', 'profile-format'], ' --overwrite roadmaps-readme --overwrite profile-format'],
+    ['dirty overwrite', ['roadmaps-readme', 'profile-format'], ' --overwrite roadmaps-readme --overwrite profile-format'],
     ['named overwrite', ['profile-format'], ' --overwrite profile-format'], ['second file edit', [], ''], ['second file late edit', [], ''],
   ] as const)(
     'stops before any state write for %s', async (fault, overwrite, retryFlags) => {
       let target: FakeDeps | undefined;
       const absent = fault === 'absent' || fault === 'late creation';
-      const dirty = fault.startsWith('guard ');
+      const dirty = fault.startsWith('dirty');
       const checked = fault.startsWith('second file') ? road : path;
       const label = `.factory/${checked}`;
       const file = `${HOME}/${label}`;
@@ -3572,13 +2614,8 @@ describe('upgrade: template files', () => {
         return dirty ? exited(0, ` M ${path}\0`) : inner(call);
       }, checked === road ? base : undefined);
       target = deps;
-      if (fault === 'guard off' || fault === 'named overwrite' || checked === road || late) {
-        deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: {"git-safety": "off"}\n`);
-        deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.gitSafety], deps.now()));
-      }
       if (absent) deps.files.delete(file);
       if (dirty || fault === 'ignored' || fault === 'record only' || fault === 'index fault' || fault === 'named overwrite' || fault === 'second file edit') deps.seed(file, owner);
-      deps.seed(`${NODE_GUARD_FOLDER}/${stateGuard.hookFiles[0]}`, 'Old hook.\n');
       const before = snapshot(deps);
       const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
         ? { ...item, text: 'New rule.\nShared line.\nOld end.\nLast line.\n' } : item) } : spec;
@@ -3593,7 +2630,7 @@ describe('upgrade: template files', () => {
         expect(error.message).toBe(`${label}: cannot get the id of the state text: git printed an invalid object id`);
         expect(error.hint).toBeUndefined();
       } else {
-        expect(error.message).toBe(fault.startsWith('guard on') ? `.factory has changes in files that the upgrade changes: ${path}` : `${label} has uncommitted changes`);
+        expect(error.message).toBe(`${label} has uncommitted changes`);
         expect(error.hint).toBe(`Run "${absent ? '' : `${command} add -f -- ${checked} && `}${command} commit -m 'Keep my edit' -- ${checked}". Then run "factory upgrade${retryFlags}" again.`);
       }
       if (late) before.set(file, owner);
@@ -3617,7 +2654,7 @@ describe('upgrade: template files', () => {
       });
       target = deps;
       const settings = `${HOME}/coordinator/.claude/settings.local.json`;
-      if (fault === 'hook write') deps.seed(settings, jsonText(ownSettingsEntries));
+      if (fault === 'hook write') deps.seed(settings, jsonText({ hooks: ownSettingsEntries.hooks }));
       const broken = fault === 'hook write' ? { ...deps, fs: { ...deps.fs,
         rename: async (from: string, to: string) => to === settings ? failure('disk full') : deps.fs.rename(from, to),
       } } : withFailingWrites(deps, (path, attempt) => fault === 'part undo' && path === file && attempt === 2);
@@ -3633,16 +2670,18 @@ describe('upgrade: template files', () => {
 
   it.each([false, true])('leaves both files and their records alone when there is no new text (edited: %s)', async (edited) => {
     const road = `${HOME}/.factory/roadmaps/README.md`;
-    const { deps, gitSince } = await makeNode({ stateFiles: { 'node.json': marker() },
+    const nodeJson = marker(edited ? { 'profile-format': 2, 'roadmaps-readme': 2 } : {});
+    const { deps, gitSince } = await makeNode({ stateFiles: { 'node.json': nodeJson },
       run: (inner) => (call) => edited && call.args.includes('status') ? exited(0, ` M ${path}\0 M roadmaps/README.md\0`) : inner(call) });
-    deps.seed(NODE_JSON, marker());
+    deps.seed(NODE_JSON, nodeJson);
     if (edited) for (const item of [file, road]) deps.seed(item, owner);
     const before = snapshot(deps);
     const update = edited ? blocksSpec(withBlock('coordinator', 'New coordinator text.')) : currentSpec;
     expect(success(await upgrade(deps, update)).json).toMatchObject({ changed: edited, replaces: [] });
     for (const item of [file, road]) expect(text(deps, item)).toBe(before.get(item));
-    expect(Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks)).not.toContain('profile-format');
-    expect(Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks)).not.toContain('roadmaps-readme');
+    for (const name of ['profile-format', 'roadmaps-readme']) {
+      expect(JSON.parse(text(deps, NODE_JSON)).blocks[name]).toBe(edited ? 2 : undefined);
+    }
     expect(gitWrites(gitSince())).toEqual(edited ? ['update-index node.json', 'update-ref chore: upgrade the state'] : []);
   });
 });
@@ -3725,17 +2764,10 @@ describe('upgrade: a node of schema 1', () => {
     return { deps, gitSince: () => deps.calls.slice(first).map((call) => gitLine(call)) };
   };
 
-  /**
-   * The files of the node, without the backups and without the git folder of the state repo. The delete guard lives in the git
-   * folder, and a run that stops after the guard write leaves it in place: a second run finds it current. A refusal before the first
-   * change compares the git folder apart, with `gitFolderOf`.
-   */
+  /** The files of the node, without the backups and without the git folder of the state repo. */
   const live = (deps: FakeDeps): Map<string, string> =>
     new Map([...deps.files].filter(([path]) => !path.startsWith(BACKUPS_DIR) && !path.startsWith(`${HOME}/.factory/.git/`)));
 
-  /** The files of the git folder of the state repo, which `live` leaves out. The guard folder is among them. */
-  const gitFolderOf = (deps: FakeDeps): Map<string, string> =>
-    new Map([...deps.files].filter(([path]) => path.startsWith(`${HOME}/.factory/.git/`)));
   it.each(['briefs', 'orders'])('refuses a filter on a moved file at %s before status', async (folder) => {
     const path = `${folder}/.gitkeep`;
     const { deps, gitSince } = makeOldNode({ run: (inner) => (call) => {
@@ -3758,8 +2790,8 @@ describe('upgrade: a node of schema 1', () => {
     const { run, steps } = traceGitLimits(deps.run, () => deps.files.has(lock));
     const error = refusal(await upgrade({ ...deps, run }));
     expect(error.message).toContain('cannot advance the state commit');
-    expect(steps).toHaveLength(52);
-    expect(steps.filter((ms) => ms === 15_000)).toHaveLength(11);
+    expect(steps).toHaveLength(47);
+    expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);
     expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
     expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(297_000);
   });
@@ -3782,7 +2814,7 @@ describe('upgrade: a node of schema 1', () => {
         'replace .factory/roadmaps/README.md with the new text',
         `block protocol: becomes block worker, version ${versionOf('worker')}`,
         `block coordinator: version 1 to ${versionOf('coordinator')}`,
-        `block safety: version 1 to ${versionOf('safety')}`,
+        'block safety: remove it, because the package does not have it now.',
         'Dry run: no file was changed.',
       ]),
     );
@@ -3819,7 +2851,7 @@ describe('upgrade: a node of schema 1', () => {
     const worker = text(deps, WORKER);
     expect(worker).toContain(`<!-- factory:begin worker v${versionOf('worker')} sha256=`);
     expect(worker).not.toContain('factory:begin protocol');
-    expect((await inspectBlocks(deps, HOME, coreBlocks)).map((status) => status.kind)).toEqual(Array(6).fill('intact'));
+    expect((await inspectBlocks(deps, HOME, coreBlocks)).map((status) => status.kind)).toEqual(Array(4).fill('intact'));
 
     expect(parseConfigTexts(text(deps, CONFIG), text(deps, LOCAL)).ok).toBe(true);
     const shared = parseYamlText(text(deps, CONFIG));
@@ -3834,7 +2866,6 @@ describe('upgrade: a node of schema 1', () => {
       schema: 1,
       owner: { display: 'Test Owner' },
       session: { proxy: 'none' },
-      approval: {},
       parent: null,
       children: [],
     });
@@ -3847,12 +2878,10 @@ describe('upgrade: a node of schema 1', () => {
       created_with: '0.1.0',
       blocks: {
         coordinator: versionOf('coordinator'),
-        safety: versionOf('safety'),
-        'work-rules': versionOf('work-rules'),
         context: versionOf('context'),
         worker: versionOf('worker'),
         'worker-context': versionOf('worker-context'),
-        'roadmaps-readme': 1,
+        'roadmaps-readme': 2,
       },
     });
 
@@ -3862,7 +2891,7 @@ describe('upgrade: a node of schema 1', () => {
     expect(gitWrites(gitSince())).toEqual([
       'init -q -b main',
       'add -- .gitignore factory.yaml',
-      '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
+      `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
       'update-index protocol.md briefs/.gitkeep roles/worker.md orders/.gitkeep .gitignore roadmaps/README.md node.json',
       'update-ref chore: upgrade the state',
     ]);
@@ -3900,7 +2929,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(commands.slice(0, 3)).toEqual([
         'init -q -b main',
         'add -- .gitignore factory.yaml',
-        '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
+        `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
       ]);
     });
 
@@ -3972,7 +3001,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(gitWrites(node.gitSince())).toEqual([
         'init -q -b main',
         'add -- .gitignore factory.yaml',
-        '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
+        `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
       ]);
     });
   });
@@ -3997,7 +3026,7 @@ describe('upgrade: a node of schema 1', () => {
       success(await upgrade(deps));
       expect(text(deps, CLAUDE).startsWith('My own rules.\n')).toBe(true);
       // The block that the old file lacked is added at the end, because the file has no setup block.
-      expect(text(deps, CLAUDE)).toContain('\nMore of my rules.\n\n<!-- factory:begin work-rules');
+      expect(text(deps, CLAUDE)).toContain('\nMore of my rules.\n\n<!-- factory:begin context');
       expect(text(deps, CLAUDE).endsWith('<!-- factory:end context -->\n')).toBe(true);
     });
 
@@ -4057,8 +3086,10 @@ describe('upgrade: a node of schema 1', () => {
       node.seed(`${OLD.state}/${profile}`, originalProfile);
       if (action !== 'replace') node.seed(OLD.roadmaps, editedRoad);
     } });
+    const releasedRoadmaps = currentSpec.templateFiles.find((file) => file.name === 'roadmaps-readme')?.bases[0] ?? '';
     const later: UpgradeSpec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) =>
-      ({ ...file, version: 2, bases: [file.text], text: `New ${file.name} rules.\n` })) };
+      ({ ...file, version: 2, bases: [file.name === 'roadmaps-readme' ? releasedRoadmaps : file.text],
+        text: `New ${file.name} rules.\n` })) };
     const result = success(await upgrade(deps, later, { overwrite: action === 'overwrite' ? ['roadmaps-readme'] : [] }));
     expect(result.json).toMatchObject({ committed: true, replaces: [
       { path: `.factory/${profile}`, action: 'replace' },
@@ -4073,7 +3104,7 @@ describe('upgrade: a node of schema 1', () => {
     expect(gitWrites(gitSince()).filter((line) => line.startsWith('update-ref'))).toEqual(['update-ref chore: upgrade the state']);
     if (action === 'keep') {
       const before = { ...later, templateFiles: later.templateFiles.map((file) => file.name === 'roadmaps-readme'
-        ? { ...file, version: 1, bases: [], text: fileTemplates.roadmapsReadme } : file) };
+        ? { ...file, version: 1, bases: [], text: releasedRoadmaps } : file) };
       expect(success(await upgrade(deps, before)).json).toMatchObject({ changed: false, replaces: [] });
       await deps.fs.remove(BACKUP);
       expect(success(await upgrade(deps, later)).json).toMatchObject({ committed: true });
@@ -4158,20 +3189,6 @@ describe('upgrade: a node of schema 1', () => {
       expect(output.warnings).toEqual([savedMigrationWarning]);
     });
 
-    it('refuses before any change when git reports a change in the file that the upgrade replaces', async () => {
-      const { deps, gitSince } = makeOldNode({
-        run: (inner) => (call) => (call.args.includes('status') ? exited(0, ' M roadmaps/README.md\0') : inner(call)),
-      });
-      const before = live(deps);
-      const gitBefore = gitFolderOf(deps);
-      const error = refusal(await upgrade(deps));
-      expect(error.message).toBe('.factory has changes in files that the upgrade changes: roadmaps/README.md');
-      expect(live(deps)).toEqual(before);
-      expect(gitFolderOf(deps)).toEqual(gitBefore);
-      expect(gitWrites(gitSince())).toEqual([]);
-      expect(settingWrites(gitSince())).toEqual([]);
-    });
-
     it('does not stop for a change in the file when the owner edited it, because the upgrade leaves it', async () => {
       const { deps } = makeOldNode({
         run: (inner) => (call) => (call.args.includes('status') ? exited(0, ' M roadmaps/README.md\0') : inner(call)),
@@ -4182,21 +3199,16 @@ describe('upgrade: a node of schema 1', () => {
     });
   });
 
-  it.each([
-    ['a file that moves', ' M protocol.md', 'protocol.md'],
-    ['a file below a folder that moves', '?? briefs/today.md', 'briefs/today.md'],
-  ])('refuses before any change for a change in %s', async (_name, entry, path) => {
-    const { deps, gitSince } = makeOldNode({
-      run: (inner) => (call) => (call.args.includes('status') ? exited(0, `${entry}\0 M board.md\0`) : inner(call)),
-    });
-    const before = live(deps);
-    const gitBefore = gitFolderOf(deps);
-    const error = refusal(await upgrade(deps));
-    expect(error.message).toBe(`.factory has changes in files that the upgrade changes: ${path}`);
-    expect(live(deps)).toEqual(before);
-    expect(gitFolderOf(deps)).toEqual(gitBefore);
-    expect(gitWrites(gitSince())).toEqual([]);
-    expect(settingWrites(gitSince())).toEqual([]);
+  it('moves a file with an edit that no commit holds, and commits only the file that git has', async () => {
+    const { deps, gitSince } = makeOldNode();
+    const [keep, today] = [`${HOME}/.factory/briefs/.gitkeep`, `${HOME}/.factory/briefs/today.md`];
+    deps.seed(keep, 'my edit\n');
+    deps.seed(today, 'my new file\n');
+    success(await upgrade(deps));
+    expect(text(deps, ORDERS_KEEP)).toBe('my edit\n');
+    expect(text(deps, `${HOME}/.factory/orders/today.md`)).toBe('my new file\n');
+    expect([deps.files.has(keep), deps.files.has(today)]).toEqual([false, false]);
+    expect(gitWrites(gitSince())[0]).not.toContain('today.md');
   });
 
   describe('the home index', () => {
@@ -4210,29 +3222,15 @@ describe('upgrade: a node of schema 1', () => {
       const { deps } = makeOldNode();
       expect(deps.files.has(INDEX)).toBe(false);
       const output = success(await upgrade(deps));
-      expect(indexed(deps)).toEqual([{ home: HOME, id: 'demo', projects: [], origin: 'own' }]);
+      expect(indexed(deps)).toEqual([{ home: HOME, id: 'demo', projects: [] }]);
       expect(output.warnings).toEqual([savedMigrationWarning]);
     });
 
     describe('the origin of the root', () => {
-      it('writes own for a FAC-M1 node whose folder held no git repo before the run', async () => {
+      it('writes no origin for a node that the list did not hold', async () => {
         const { deps } = makeOldNode();
         success(await upgrade(deps));
-        expect(indexed(deps)).toEqual([expect.objectContaining({ home: HOME, origin: 'own' })]);
-      });
-
-      it('writes received for a FAC-M1 node whose folder held a git repo before the run', async () => {
-        const { deps } = makeOldNode();
-        deps.seedDir(`${HOME}/.git`);
-        success(await upgrade(deps));
-        expect(indexed(deps)).toEqual([expect.objectContaining({ home: HOME, origin: 'received' })]);
-      });
-
-      it('writes received for a FAC-M1 node whose git entry is a file, as a linked work tree has it', async () => {
-        const { deps } = makeOldNode();
-        deps.seed(`${HOME}/.git`, 'gitdir: /elsewhere\n');
-        success(await upgrade(deps));
-        expect(indexed(deps)).toEqual([expect.objectContaining({ origin: 'received' })]);
+        expect(indexed(deps)).toEqual([{ home: HOME, id: 'demo', projects: [] }]);
       });
 
       const newer = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
@@ -4292,9 +3290,9 @@ describe('upgrade: a node of schema 1', () => {
         const error = refusal(await upgrade(target));
         expect(exitCodeOf[error.kind]).toBe(1);
         if (fault === 'HEAD moved') {
-          expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
+          expect(indexed(node)).toEqual([expect.objectContaining({ home: HOME })]);
           expect(success(await upgrade(node)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-          expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
+          expect(indexed(node)).toEqual([expect.objectContaining({ home: HOME })]);
         } else if (fault !== 'root undo refused') expect(node.files.has(INDEX)).toBe(false);
         if (fault === 'list write failed') expect(error.message).toContain('was not updated');
         if (fault === 'lock lost after land') {
@@ -4445,40 +3443,23 @@ describe('upgrade: a node of schema 1', () => {
       expect(snapshot(deps)).toEqual(before);
     });
 
-    it('exits 4 and writes nothing with FACTORY_SESSION set, also with the yes flag and in a dry run', async () => {
+    it('registers inside a factory session with the yes flag, and asks nothing', async () => {
       const { deps } = makeOldNode();
-      const before = snapshot(deps);
       const inSession = { ...deps, env: { ...deps.env, FACTORY_SESSION: 'demo' } };
-      for (const options of [{ yes: true }, { yes: false }, { yes: true, dryRun: true }]) {
-        const error = refusal(await upgradeAsOwner(inSession, options));
-        expect(error.kind).toBe('safety');
-        expect(error.hint).toContain('outside a factory session');
-      }
-      expect(snapshot(deps)).toEqual(before);
+      expect(success(await upgradeAsOwner(inSession, { yes: true })).json).toMatchObject({ changed: true });
+      expect(text(deps, INDEX)).toContain(`"home": "${HOME}"`);
       expect(deps.prompts).toEqual([]);
     });
 
-    it('still exits 4 and writes nothing with FACTORY_SESSION set and a guard record that holds the session-checks guard off, through the command', async () => {
-      const { deps } = makeOldNode();
-      deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.sessionChecks], deps.now()));
-      const before = snapshot(deps);
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME, '--yes'], { ...deps, env: { ...deps.env, FACTORY_SESSION: 'demo' } }, sink)).toBe(4);
-      expect(sink.errors.join('')).toContain('a factory session can not register it');
-      expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('exits 4 inside a factory session that has a terminal window, also with a yes answer, and asks nothing', async () => {
+    it('asks inside a factory session on a terminal window, and exits 2 with no terminal window and no yes flag', async () => {
+      const asking = makeOldNode();
+      const env = { ...asking.deps.env, FACTORY_SESSION: 'demo' };
+      success(await upgradeAsOwner({ ...asking.deps, env }, { answer: 'y' }));
+      expect(asking.deps.prompts).toHaveLength(1);
       const { deps } = makeOldNode();
       const before = snapshot(deps);
-      const inSession = { ...deps, env: { ...deps.env, FACTORY_SESSION: 'demo' } };
-      for (const options of [{ yes: true }, { yes: false }, { yes: true, dryRun: true }]) {
-        const error = refusal(await upgradeAsOwner(inSession, { ...options, answer: 'y' }));
-        expect(error.kind).toBe('safety');
-        expect(error.hint).toContain('outside a factory session');
-      }
+      expect(refusal(await upgradeAsOwner({ ...deps, env })).kind).toBe('usage');
       expect(snapshot(deps)).toEqual(before);
-      expect(deps.prompts).toEqual([]);
     });
 
     it('runs with the yes flag and the home flag, and registers the folder', async () => {
@@ -4528,7 +3509,7 @@ describe('upgrade: a node of schema 1', () => {
 
     it('asks nothing for a folder that the factory list lists', async () => {
       const { deps } = makeOldNode();
-      registerRoot(deps, HOME, 'demo', [], 'own');
+      registerRoot(deps, HOME, 'demo');
       const output = success(await upgradeAsOwner(deps));
       expect(output.json).toMatchObject({ changed: true });
       expect(deps.prompts).toEqual([]);
@@ -4557,7 +3538,6 @@ describe('upgrade: a node of schema 1', () => {
       'session',
       'proxies',
       'workers',
-      'approval',
       'sources',
       'parent',
       'children',
@@ -4647,7 +3627,7 @@ describe('upgrade: a node of schema 1', () => {
     it('does not check the home when nothing is upgraded', async () => {
       const { deps, gitSince } = await makeNode();
       expect(success(await upgrade(deps)).warnings).toEqual([]);
-      expect(gitSince().filter(notAGuardRead)).toEqual([]);
+      expect(gitSince().filter(notAPlanRead)).toEqual([]);
     });
   });
 
@@ -4657,22 +3637,21 @@ describe('upgrade: a node of schema 1', () => {
     expect(output.json).toMatchObject({
       blocks: [
         { name: 'coordinator', renamedFrom: null },
-        { name: 'safety', renamedFrom: null },
-        { name: 'work-rules', action: 'add', renamedFrom: null },
         { name: 'context', action: 'add', renamedFrom: null },
         { name: 'worker', renamedFrom: 'protocol' },
         { name: 'worker-context', action: 'add', renamedFrom: null },
+        { name: 'safety', action: 'remove', from: 1, to: null, renamedFrom: null },
       ],
     });
   });
 
-  it('adds the work rules and context blocks at the end of the coordinator file and records their versions', async () => {
+  it('adds the context block at the end of the coordinator file and records its version', async () => {
     const { deps } = makeOldNode();
     success(await upgrade(deps));
     const parsed = parseBlocks(text(deps, CLAUDE));
-    expect(parsed.ok && parsed.value.map((block) => block.name)).toEqual(['coordinator', 'safety', 'work-rules', 'context']);
+    expect(parsed.ok && parsed.value.map((block) => block.name)).toEqual(['coordinator', 'context']);
     const state = parseJsonText(text(deps, NODE_JSON));
-    expect(state.ok && state.value).toMatchObject({ blocks: { 'work-rules': versionOf('work-rules'), context: versionOf('context') } });
+    expect(state.ok && state.value).toMatchObject({ blocks: { context: versionOf('context') } });
   });
 
   it('has nothing to upgrade the second time', async () => {
@@ -5163,7 +4142,7 @@ describe('upgrade: the two config files', () => {
     expect(snapshot(deps)).toEqual(before);
     expect(deps.files.has(LOCAL)).toBe(false);
     expect(deps.atomicWrites.slice(written)).toEqual([]);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
   });
 
   it('plans the shared file and the local file apart: only the local file migrates, and it is written with mode 600', async () => {
@@ -5275,7 +4254,7 @@ describe('upgrade: the two config files', () => {
       }
       expect(deps.modes.get(LOCAL)).toBe(mode);
       expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().filter(notAGuardRead)).toEqual([]);
+      expect(gitSince().filter(notAPlanRead)).toEqual([]);
     });
 
     it('stops with exit 4 and one remedy line for a local file that is a link, before the mode fix, and changes nothing', async () => {
@@ -5292,7 +4271,7 @@ describe('upgrade: the two config files', () => {
       }
       expect(deps.modes.get(LOCAL)).toBe(0o644);
       expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().filter(notAGuardRead)).toEqual([]);
+      expect(gitSince().filter(notAPlanRead)).toEqual([]);
     });
   });
 });
@@ -5335,7 +4314,7 @@ describe('upgrade: the link rule', () => {
     }
     expect(wholeState(deps)).toEqual(before);
     expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
   });
 
   it('stops for a link in an overwrite run too, and does not follow it to add a block', async () => {
@@ -5359,23 +4338,18 @@ describe('upgrade: the link rule', () => {
     expect(error.message).toContain('is a link');
   });
 
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.fileLinkSafety).flatMap(([state, setup]) => [
-      ['the backup folder', state, setup, `${HOME}/.factory/backups`, '.factory/backups'],
-      ['the .gitignore of the state repo', state, setup, `${HOME}/.factory/.gitignore`, '.factory/.gitignore'],
-    ] as const))('stops with exit 4 for a link at %s with every value of the file and link guard, here %s, because a later write check refuses the same link', async (_name, _state, setup, path, shown) => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      const off = setup.off ?? [];
-      registerRoot(deps, HOME, 'demo', [], origin);
-      if (off.length > 0) deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify(Object.fromEntries(off.map((id) => [id, 'off'])))}\n`);
-      if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText('demo', HOME, off, deps.now()));
-      links[path] = '/outside/target';
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME], deps, sink)).toBe(4);
-      expect(sink.errors.join('')).toContain(`${shown} is a link, so factory does not use it`);
-      expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
-    });
+  it.each([
+    ['the backup folder', `${HOME}/.factory/backups`, '.factory/backups'],
+    ['the .gitignore of the state repo', `${HOME}/.factory/.gitignore`, '.factory/.gitignore'],
+  ] as const)('stops with exit 4 for a link at %s', async (_name, path, shown) => {
+    const links: Record<string, string> = {};
+    const { deps } = await makeNode({ links });
+    registerRoot(deps, HOME, 'demo');
+    links[path] = '/outside/target';
+    const sink = captureSink();
+    expect(await runCli(['upgrade', '--home', HOME], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain(`${shown} is a link, so factory does not use it`);
+    expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
   });
 
   it('does not move a CLAUDE.md that is a link from the top of a root of schema 1', async () => {
@@ -5465,26 +4439,17 @@ describe('upgrade: the setup text', () => {
     const end = file.indexOf(`<!-- factory:end ${name} -->`);
     return start < 0 || end < 0 ? '' : file.slice(file.indexOf('\n', start) + 1, end).trimEnd();
   };
-  /** The owner accepts the setup text as it is now: the files that are there and not empty. */
-  const accept = (deps: FakeDeps): Promise<void> =>
-    acceptFiles(
-      deps,
-      HOME,
-      'demo',
-      ['setup/coordinator.md', 'setup/roles/worker.md'].filter((path) => deps.files.has(`${HOME}/${path}`)),
-    );
 
   it('renders a changed setup file again into coordinator/CLAUDE.md, after the core blocks, and keeps the core blocks as they are', async () => {
     const { deps } = await makeNode();
     const before = text(deps, CLAUDE);
     deps.files.set(SETUP, 'My shared rules.\nSecond rule.\n');
-    await accept(deps);
     const output = success(await upgrade(deps));
     const after = text(deps, CLAUDE);
     expect(blockBody(after, 'setup')).toBe('My shared rules.\nSecond rule.');
-    expect(after.indexOf('<!-- factory:begin setup')).toBeGreaterThan(after.indexOf('<!-- factory:end safety -->'));
+    expect(after.indexOf('<!-- factory:begin setup')).toBeGreaterThan(after.indexOf('<!-- factory:end context -->'));
     expect(blockBody(after, 'coordinator')).toBe(blockBody(before, 'coordinator'));
-    expect(blockBody(after, 'safety')).toBe(blockBody(before, 'safety'));
+    expect(blockBody(after, 'context')).toBe(blockBody(before, 'context'));
     expect(lineTexts(output)).toContain('block setup: render the text again, because the package or a setting changed it');
     expect(output.json).toMatchObject({ changed: true });
   });
@@ -5492,7 +4457,6 @@ describe('upgrade: the setup text', () => {
   it('renders a changed worker text into the worker file', async () => {
     const { deps } = await makeNode();
     deps.files.set(SETUP_WORKER, 'Every worker keeps notes.\n');
-    await accept(deps);
     success(await upgrade(deps));
     expect(blockBody(text(deps, WORKER), 'setup-worker')).toBe('Every worker keeps notes.');
     expect(text(deps, WORKER)).toContain('factory:begin worker v');
@@ -5501,7 +4465,6 @@ describe('upgrade: the setup text', () => {
   it('shows the render in a dry run and changes no file', async () => {
     const { deps } = await makeNode();
     deps.files.set(SETUP, 'Dry rules.\n');
-    await accept(deps);
     const before = snapshot(deps);
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
     expect(lineTexts(output)).toContain('block setup: render the text again, because the package or a setting changed it');
@@ -5512,7 +4475,6 @@ describe('upgrade: the setup text', () => {
     const { deps } = await makeNode();
     deps.files.set(CLAUDE, `My own rules.\n\n${text(deps, CLAUDE)}\nMore of mine.\n`);
     deps.files.set(SETUP, 'Changed.\n');
-    await accept(deps);
     success(await upgrade(deps));
     expect(text(deps, CLAUDE).startsWith('My own rules.\n')).toBe(true);
     expect(text(deps, CLAUDE).endsWith('\nMore of mine.\n')).toBe(true);
@@ -5533,16 +4495,16 @@ describe('upgrade: the setup text', () => {
     absent.deps.files.delete(SETUP);
     const claude = text(absent.deps, CLAUDE);
     absent.deps.files.set(CLAUDE, claude.slice(0, claude.indexOf('<!-- factory:begin setup')));
-    await accept(absent.deps);
     const none = success(await upgrade(absent.deps));
-    expect(lineTexts(none).filter((line) => line.startsWith('block setup'))).toEqual(['block setup-worker: version 1 is current']);
+    expect(lineTexts(none).filter((line) => line.startsWith('block setup'))).toEqual([
+      'block setup-worker: version 1 is current', 'block setup: remove its record from node.json',
+    ]);
     expect(text(absent.deps, CLAUDE)).not.toContain('factory:begin setup');
 
     const empty = await makeNode();
     empty.deps.files.set(SETUP, '\n  \n');
     const emptyClaude = text(empty.deps, CLAUDE);
     empty.deps.files.set(CLAUDE, emptyClaude.slice(0, emptyClaude.indexOf('<!-- factory:begin setup')));
-    await accept(empty.deps);
     success(await upgrade(empty.deps));
     expect(text(empty.deps, CLAUDE)).not.toContain('factory:begin setup');
   });
@@ -5555,19 +4517,18 @@ describe('upgrade: the setup text', () => {
       const error = refusal(await upgrade(deps, currentSpec, { dryRun }));
       expect(error.kind).toBe('failure');
       expect(error.message).toBe('setup/coordinator.md holds a line that starts a managed block');
-      expect(error.hint).toBe('Remove the marker lines from setup/coordinator.md, then run "factory doctor" again.');
+      expect(error.hint).toBe('Correct setup/coordinator.md, then run "factory upgrade" again.');
     }
     expect(wholeState(deps)).toEqual(before);
   });
 
-  it('exits 1 for a setup file over the size bound, and for a file with a control character', async () => {
+  it('exits 1 for a setup file over the size bound, and renders a text with a control character', async () => {
     const { deps } = await makeNode();
     deps.files.set(SETUP, 'x'.repeat(65_537));
     expect(refusal(await upgrade(deps)).message).toBe('setup/coordinator.md is larger than 65536 bytes');
     deps.files.set(SETUP, 'a\u0000b');
-    expect(refusal(await upgrade(deps)).message).toBe(
-      'setup/coordinator.md is not plain text: it holds a control character or a hidden character',
-    );
+    success(await upgrade(deps));
+    expect(text(deps, CLAUDE)).toContain('a\u0000b');
   });
 
   it('puts back an edited setup block with no flag and no warning, and keeps the edit in a backup file', async () => {
@@ -5583,7 +4544,6 @@ describe('upgrade: the setup text', () => {
   it('has nothing to do the second time', async () => {
     const { deps } = await makeNode();
     deps.files.set(SETUP, 'Once.\n');
-    await accept(deps);
     success(await upgrade(deps));
     await deps.fs.remove(`${HOME}/.factory/backups`);
     const second = success(await upgrade(deps));
@@ -5591,327 +4551,113 @@ describe('upgrade: the setup text', () => {
   });
 });
 
-describe('upgrade: the setup text needs the owner', () => {
-  const SETUP = `${HOME}/setup/coordinator.md`;
-  const ACCEPT_COMMAND = 'Run "factory start" or "factory upgrade" in a terminal window outside a factory session.';
-  const INIT_COMMAND = 'Run "factory init" in a terminal window and accept the files.';
-  const blockBody = (file: string, name: string): string => {
-    const start = file.indexOf(`<!-- factory:begin ${name} `);
-    const end = file.indexOf(`<!-- factory:end ${name} -->`);
-    return start < 0 || end < 0 ? '' : file.slice(file.indexOf('\n', start) + 1, end).trimEnd();
-  };
+describe('upgrade: a setup file with no text', () => {
+  const recordOf = (deps: FakeDeps): string[] => Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks);
+  const FILES = [
+    { name: 'setup', path: CLAUDE, shown: 'coordinator/CLAUDE.md', source: 'setup/coordinator.md' },
+    { name: 'setup-worker', path: WORKER, shown: '.factory/roles/worker.md', source: 'setup/roles/worker.md' },
+  ] as const;
 
-  /** A node that init made, whose setup text a pull changed afterwards. */
-  const changedNode = async (): Promise<Node> => {
-    const made = await makeNode();
-    made.deps.files.set(SETUP, 'Second rules.\n');
-    return made;
-  };
-
-  /** The same deps with a person at a terminal window who gives this answer, and every question in `deps.prompts`. */
-  const asking = (deps: FakeDeps, answer: string, extra: Partial<FakeDeps> = {}): FakeDeps => ({
-    ...deps,
-    stdinIsTTY: true,
-    stdoutIsTTY: true,
-    prompt: async (question: string) => {
-      deps.prompts.push(question);
-      return ok(answer);
-    },
-    ...extra,
-  });
-
-  const storeOf = (deps: FakeDeps): string => text(deps, ACCEPTANCES);
-  const hashesOf = (deps: FakeDeps): string[] =>
-    (JSON.parse(storeOf(deps) || '{"acceptances":[]}') as { acceptances: { hash: string }[] }).acceptances.map((record) => record.hash);
-
-  /** A run that must stop before any write: exit 4, one remedy line, no question, and no file or record changed. */
-  const stoppedBeforeAnyWrite = async (
-    deps: FakeDeps,
-    run: FakeDeps,
-    hint: string,
-    options: { dryRun?: boolean; yes?: boolean } = {},
-  ): Promise<void> => {
-    const before = wholeState(deps);
-    const error = refusal(await upgrade(run, currentSpec, options));
-    expect(error.kind).toBe('safety');
-    expect(error.hint).toBe(hint);
-    expect(error.hint).not.toContain('\n');
-    expect(deps.prompts).toEqual([]);
-    expect(wholeState(deps)).toEqual(before);
-    expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
-  };
-
-  describe('a change after an older acceptance', () => {
-    it('shows the old and the new hash and the change on a terminal window, records the new hash after a yes and renders the text', async () => {
-      const { deps } = await changedNode();
-      const [oldHash] = hashesOf(deps);
-      const output = success(await upgrade(asking(deps, 'y')));
-      expect(deps.prompts).toHaveLength(1);
-      const question = deps.prompts[0] ?? '';
-      expect(question).toContain('Changed files:\n  setup/coordinator.md');
-      expect(question).toContain('Second rules.');
-      expect(question).toContain(`Hash of the files that you accepted before: ${oldHash}`);
-      expect(hashesOf(deps)).toHaveLength(1);
-      expect(hashesOf(deps)[0]).not.toBe(oldHash);
-      expect(question).toContain(`Hash of all files: ${hashesOf(deps)[0]}`);
-      expect(blockBody(text(deps, CLAUDE), 'setup')).toBe('Second rules.');
-      expect(output.json).toMatchObject({ changed: true });
-    });
-
-    it('counts the acceptance as saved when only its lock file stays: the run goes on, renders the text and warns with the lock file', async () => {
-      const { deps } = await changedNode();
-      const [oldHash] = hashesOf(deps);
-      const output = success(await upgrade(withFailingRemoves(asking(deps, 'y'), (path) => path === `${ACCEPTANCES}.lock`)));
-      expect(hashesOf(deps)).toHaveLength(1);
-      expect(hashesOf(deps)[0]).not.toBe(oldHash);
-      expect(blockBody(text(deps, CLAUDE), 'setup')).toBe('Second rules.');
-      expect(output.warnings.join('\n')).toContain(`${ACCEPTANCES}.lock`);
-      expect(output.warnings.join('\n')).not.toContain('was not written');
-    });
-
-    it('renders the text from the bytes that it hashed, also when the file changes while the owner reads', async () => {
-      const { deps } = await changedNode();
-      const run = asking(deps, 'y', {
-        prompt: async (question: string) => {
-          deps.prompts.push(question);
-          deps.files.set(SETUP, 'Third rules.\n');
-          return ok('y');
-        },
+  describe.each(FILES)('$source', ({ name, path, shown, source }) => {
+    it.each([['deleted', null], ['empty', '\n \n']])('that is %s removes the block and its record, and keeps the text of the person', async (_case, content) => {
+      const { deps } = await makeNode();
+      const block = `\n\n${cutBlock(deps, path, name)}`;
+      const plain = text(deps, path).trimEnd();
+      deps.files.set(path, `Mine above.\r\n\n${plain}${block}\nMine below.  \n# no line end`);
+      if (content === null) deps.files.delete(`${HOME}/${source}`);
+      else deps.files.set(`${HOME}/${source}`, content);
+      const dry = snapshot(deps);
+      const known = recordOf(deps);
+      const planned = `block ${name}: remove it from ${shown}, because ${source} has no text`;
+      expect(lineTexts(success(await upgrade(deps, currentSpec, { dryRun: true })))).toContain(planned);
+      expect(snapshot(deps)).toEqual(dry);
+      const output = success(await upgrade(deps));
+      expect(lineTexts(output)).toContain(planned);
+      expect(text(deps, path)).toBe(`Mine above.\r\n\n${plain}\nMine below.  \n# no line end`);
+      expect(recordOf(deps)).toEqual(known.filter((entry) => entry !== name));
+      expect(output.json).toMatchObject({
+        changed: true, blocks: expect.arrayContaining([{ name, action: 'remove', from: 1, to: null, renamedFrom: null }]),
       });
-      success(await upgrade(run));
-      expect(blockBody(text(deps, CLAUDE), 'setup')).toBe('Second rules.');
-    });
-
-    it('asks no more once the owner accepted the change', async () => {
-      const { deps } = await changedNode();
-      success(await upgrade(asking(deps, 'y')));
-      deps.prompts.length = 0;
       await deps.fs.remove(`${HOME}/.factory/backups`);
-      expect(success(await upgrade(asking(deps, 'y'))).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-      expect(deps.prompts).toEqual([]);
-    });
-
-    it.each(['n', ''])('stops with exit 4 and one remedy line after the answer "%s", before any write', async (answer) => {
-      const { deps } = await changedNode();
-      const before = wholeState(deps);
-      const error = refusal(await upgrade(asking(deps, answer)));
-      expect(error.kind).toBe('safety');
-      expect(error.hint).toBe(ACCEPT_COMMAND);
-      expect(deps.prompts).toHaveLength(1);
-      expect(wholeState(deps)).toEqual(before);
-    });
-
-    it('asks nothing in a factory session, also with yes, and writes no record', async () => {
-      const { deps } = await changedNode();
-      const run = asking(deps, 'y', { env: { ...deps.env, [env.session]: 'demo' } });
-      for (const yes of [true, false]) await stoppedBeforeAnyWrite(deps, run, ACCEPT_COMMAND, { yes });
-    });
-
-    it('asks nothing in a dry run, writes no record and names the accept command', async () => {
-      const { deps } = await changedNode();
-      await stoppedBeforeAnyWrite(deps, asking(deps, 'y'), ACCEPT_COMMAND, { dryRun: true });
-    });
-
-    it('stops before any write with no terminal window, also with yes', async () => {
-      const { deps } = await changedNode();
-      for (const yes of [true, false]) await stoppedBeforeAnyWrite(deps, deps, ACCEPT_COMMAND, { yes });
-    });
-
-    it.each([
-      ['a terminal window for input and none for output', { stdoutIsTTY: false }],
-      ['a terminal window for output and none for input', { stdinIsTTY: false }],
-    ])('shows no prompt with %s and writes no record', async (_name, window) => {
-      const { deps } = await changedNode();
-      await stoppedBeforeAnyWrite(deps, asking(deps, 'y', window), ACCEPT_COMMAND);
-    });
-
-    it('stops before any plan when a dry run meets a change, so the dry run reports what the real run refuses', async () => {
-      const { deps } = await changedNode();
-      deps.files.set(LOCAL, text(deps, LOCAL).replace('typed by', 'sent by'));
-      await stoppedBeforeAnyWrite(deps, deps, ACCEPT_COMMAND, { dryRun: true });
-    });
-  });
-
-  describe('no acceptance at all', () => {
-    it.each([
-      ['no terminal window', (deps: FakeDeps) => deps, {}],
-      ['no terminal window and yes', (deps: FakeDeps) => deps, { yes: true }],
-      ['a terminal window and a yes', (deps: FakeDeps) => asking(deps, 'y'), {}],
-      ['a dry run', (deps: FakeDeps) => asking(deps, 'y'), { dryRun: true }],
-    ])('exits 4 and names init in a terminal window, with %s, and writes no acceptance', async (_name, window, options) => {
-      const { deps } = await makeNode();
-      await deps.fs.remove(ACCEPTANCES);
-      await stoppedBeforeAnyWrite(deps, window(deps), INIT_COMMAND, options);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    });
-  });
-
-  describe('a subject that needs no acceptance', () => {
-    it('changes nothing about a node whose setup text is accepted as it is', async () => {
-      const { deps } = await makeNode();
+      const after = snapshot(deps);
       expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-      expect(deps.prompts).toEqual([]);
+      expect(snapshot(deps)).toEqual(after);
     });
 
-    it('runs for a node with no setup file, and asks nothing', async () => {
+    it('keeps an edited block with its bytes, and says so', async () => {
       const { deps } = await makeNode();
-      await deps.fs.remove(SETUP);
-      await deps.fs.remove(`${HOME}/setup/roles/worker.md`);
-      await deps.fs.remove(ACCEPTANCES);
-      expect(success(await upgrade(asking(deps, 'y'), currentSpec, { dryRun: true })).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-      expect(deps.prompts).toEqual([]);
-    });
-  });
-
-  describe('a root that came from another machine', () => {
-    const FILE = 'scripts/run.sh';
-
-    /** A node that the list holds as received, whose git repo tracks a script, and whose script the owner accepted. */
-    const receivedNode = async (): Promise<Node> => {
-      const made = await makeNode();
-      const { deps } = made;
-      const index = parseJsonText(text(deps, INDEX));
-      const homes = index.ok ? (index.value as { homes: object[] }).homes : [];
-      deps.seed(INDEX, JSON.stringify({ schema: 1, homes: homes.map((entry) => ({ ...entry, origin: 'received' })) }));
-      deps.seed(`${HOME}/${FILE}`, 'echo one\n');
-      await acceptFiles(deps, HOME, 'demo', [FILE, 'setup/coordinator.md', 'setup/roles/worker.md']);
-      return made;
-    };
-
-    /** The same deps, with a git that lists the tracked files of the root. */
-    const tracking = (deps: FakeDeps, tracked: readonly string[]): FakeDeps => {
-      const git = gitHandler({ repos: { [HOME]: {} }, tracked: { [HOME]: tracked } });
-      return {
-        ...deps,
-        run: async (command, args, options) =>
-          args[0] === '-C' && args[1] === HOME && (args[2] === 'ls-files' || args[2] === 'rev-parse')
-            ? git.handler({ command, args, cwd: options?.cwd })
-            : deps.run(command, args, options),
-      };
-    };
-
-    const TRACKED = [FILE, 'setup/coordinator.md', 'setup/roles/worker.md', 'factory.yaml'];
-
-    it('upgrades when the owner accepted every file that git tracks', async () => {
-      const { deps } = await receivedNode();
-      expect(success(await upgrade(tracking(deps, TRACKED))).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+      edit(deps, path, `<!-- factory:end ${name} -->`, `My edit.\n<!-- factory:end ${name} -->`);
+      deps.files.delete(`${HOME}/${source}`);
+      const before = snapshot(deps);
+      const output = success(await upgrade(deps));
+      expect(snapshot(deps)).toEqual(before);
+      expect(output.warnings).toEqual([
+        `The block ${name} is still in ${shown}, but ${source} has no text. It stays, because it was edited. ` +
+          `Delete the block ${name} from ${shown}, or put your text in ${source}.`,
+      ]);
     });
 
-    it('stops before any write when a listed file changed and no terminal window can ask, and names the accept command', async () => {
-      const { deps } = await receivedNode();
-      deps.seed(`${HOME}/${FILE}`, 'echo two\n');
-      await stoppedBeforeAnyWrite(deps, tracking(deps, TRACKED), ACCEPT_COMMAND);
-    });
-
-    it('asks on a terminal window when a listed file changed, and records the new hash after a yes', async () => {
-      const { deps } = await receivedNode();
-      deps.seed(`${HOME}/${FILE}`, 'echo two\n');
-      const [before] = hashesOf(deps);
-      success(await upgrade(asking(tracking(deps, TRACKED), 'y')));
-      expect(deps.prompts[0]).toContain(`Changed files:\n  ${FILE}`);
-      expect(hashesOf(deps)[0]).not.toBe(before);
-    });
-
-    it.each(guardStatesOf(guardIds.folderTrust))('in a received folder, stops when the root is not the top of a git work tree only while folder trust counts as on: %s', async (_state, setup, on) => {
-      const { deps } = await receivedNode();
-      const off = setup.off ?? [];
-      if (off.length > 0) deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify(Object.fromEntries(off.map((id) => [id, 'off'])))}\n`);
-      if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText('demo', HOME, off, deps.now()));
-      const noWorkTree: FakeDeps = {
-        ...deps,
-        run: async (command, args, options) =>
-          args[0] === '-C' && args[1] === HOME && args[2] === 'rev-parse' ? exited(128, '', 'fatal: not a git repository\n') : deps.run(command, args, options),
-      };
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME], noWorkTree, sink), sink.errors.join('')).toBe(on ? 4 : 0);
-      expect(sink.errors.join('').includes('not the top folder of a git work tree')).toBe(on);
-    });
-
-    it('keeps the stop for a failed git read when folder trust is off', async () => {
-      const { deps } = await receivedNode();
-      deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: {${guardIds.folderTrust}: off}\n`);
-      deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.folderTrust], deps.now()));
-      const sink = captureSink();
-      const code = await runCli(['upgrade', '--home', HOME], { ...deps,
-        run: (command, args, options) => args[1] === HOME && args.includes('--is-inside-work-tree')
-          ? Promise.resolve(exited(128, '', 'read failed')) : deps.run(command, args, options),
-      }, sink);
-      expect(code).toBe(4);
-      expect(sink.errors.join('')).toContain('cannot list the files');
-    });
-
-    it('stops with the same remedy when git can not list the files of a root from another machine', async () => {
-      const { deps } = await receivedNode();
-      const noGit: FakeDeps = {
-        ...deps,
-        run: async (command, args, options) =>
-          args[0] === '-C' && args[1] === HOME && (args[2] === 'ls-files' || args[2] === 'rev-parse')
-            ? exited(128, '', 'fatal: not a git repository\n')
-            : deps.run(command, args, options),
-      };
-      const error = refusal(await upgrade(noGit));
-      expect(error.kind).toBe('safety');
-      expect(error.message).toContain('not the top folder of a git work tree');
+    it('that is not UTF-8 removes nothing', async () => {
+      const { deps } = await makeNode();
+      deps.invalidUtf8.add(`${HOME}/${source}`);
+      const before = snapshot(deps);
+      expect(refusal(await upgrade(deps)).message).toBe(`${source} is not UTF-8 text`);
+      expect(snapshot(deps)).toEqual(before);
     });
   });
 });
 
+describe('upgrade: the setup text of a changed folder', () => {
+  const SETUP = `${HOME}/setup/coordinator.md`;
+
+  it.each([
+    ['no terminal window', {}],
+    ['a factory session', { env: { XDG_STATE_HOME: '/state', [env.session]: 'demo' } }],
+  ])('renders the changed text with %s and no yes flag, asks nothing, and keeps the bytes of an old acceptance store', async (_name, extra) => {
+    const { deps } = await makeNode();
+    deps.files.set(SETUP, 'Second rules.\n');
+    deps.seed(ACCEPTANCES, 'not json');
+    success(await upgrade({ ...deps, ...extra }));
+    expect(text(deps, CLAUDE)).toContain('Second rules.');
+    expect(deps.prompts).toEqual([]);
+    expect(text(deps, ACCEPTANCES)).toBe('not json');
+  });
+
+  it('upgrades, and asks nothing about the files that git tracks', async () => {
+    const FILE = 'scripts/run.sh';
+    const { deps } = await makeNode();
+    deps.seed(`${HOME}/${FILE}`, 'echo one\n');
+    const git = gitHandler({ repos: { [HOME]: {} }, tracked: { [HOME]: [FILE, 'setup/coordinator.md', 'setup/roles/worker.md', 'factory.yaml'] } });
+    const tracking: FakeDeps = {
+      ...deps,
+      run: async (command, args, options) =>
+        args[0] === '-C' && args[1] === HOME && (args[2] === 'ls-files' || args[2] === 'rev-parse')
+          ? git.handler({ command, args, cwd: options?.cwd })
+          : deps.run(command, args, options),
+    };
+    expect(success(await upgrade(tracking)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+    expect(deps.prompts).toEqual([]);
+  });
+});
+
 describe('upgrade: render a changed block again', () => {
-  const prefixLine = (claude: string): string => claude.split('\n').find((line) => line.startsWith('- The owner prefix is')) ?? '';
+  const changed = blocksSpec(withText('context', 'Changed context text.'));
 
-  it('renders the intact safety block again after a change of the prefix in the local file, and keeps the block version', async () => {
+  it('renders an intact block again when the package changed its text, and keeps the block version', async () => {
     const { deps } = await makeNode();
-    const before = text(deps, CLAUDE);
-    expect(prefixLine(before)).toContain('typed by');
-    deps.files.set(LOCAL, text(deps, LOCAL).replace('typed by', 'sent by'));
-    const output = success(await upgrade(deps));
-    const after = text(deps, CLAUDE);
-    expect(prefixLine(after)).toContain('sent by');
-    expect(prefixLine(after)).not.toContain('typed by');
-    expect(lineTexts(output)).toContain('block safety: render the text again, because the package or a setting changed it');
-    expect(after).toContain(`<!-- factory:begin safety v${versionOf('safety')} sha256=`);
-    const statuses = await inspectBlocks(deps, HOME, layer1Blocks);
-    expect(statuses.find((status) => status.template.name === 'safety')?.kind).toBe('intact');
+    const output = success(await upgrade(deps, changed));
+    expect(text(deps, CLAUDE)).toContain('\nChanged context text.\n<!-- factory:end context -->');
+    expect(text(deps, CLAUDE)).toContain(`<!-- factory:begin context v${versionOf('context')} sha256=`);
+    expect(lineTexts(output)).toContain('block context: render the text again, because the package or a setting changed it');
   });
 
-  it('renders both context blocks again after a change of a context limit in the shared file', async () => {
-    const { deps } = await makeNode();
-    for (const path of [CLAUDE, WORKER]) expect(text(deps, path)).toContain('At the 25% trigger');
-    edit(deps, CONFIG, 'context_prepare_pct: 25', 'context_prepare_pct: 30');
-    const before = text(deps, CONFIG);
-
-    const output = success(await upgrade(deps));
-
-    expect(text(deps, CONFIG)).toBe(before);
-    for (const path of [CLAUDE, WORKER]) {
-      expect(text(deps, path)).toContain('At the 30% trigger');
-      expect(text(deps, path)).toContain('At the 40% cap');
-    }
-    expect(lineTexts(output)).toEqual(expect.arrayContaining([
-      'block context: render the text again, because the package or a setting changed it',
-      'block worker-context: render the text again, because the package or a setting changed it',
-    ]));
-  });
-
-  it('keeps owner text without a warning while it renders the safety block again', async () => {
+  it('keeps owner text without a warning while it renders another block again', async () => {
     const { deps } = await makeNode();
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
-    deps.files.set(LOCAL, text(deps, LOCAL).replace('typed by', 'sent by'));
-    const output = success(await upgrade(deps));
+    const output = success(await upgrade(deps, changed));
     expect(text(deps, CLAUDE)).toContain('Do as you like.');
-    expect(prefixLine(text(deps, CLAUDE))).toContain('sent by');
+    expect(text(deps, CLAUDE)).toContain('Changed context text.');
     expect(output.warnings).toEqual([]);
-  });
-
-  it('stops for an edited safety block after a change of the prefix, and changes nothing', async () => {
-    const { deps } = await makeNode();
-    const claude = text(deps, CLAUDE);
-    const start = claude.indexOf('<!-- factory:begin safety');
-    deps.files.set(CLAUDE, `${claude.slice(0, start)}${claude.slice(start).replace(/\n([^<\n][^\n]*)\n/, '\nEdited safety line.\n')}`);
-    deps.files.set(LOCAL, text(deps, LOCAL).replace('typed by', 'sent by'));
-    const before = snapshot(deps);
-    expect(refusal(await upgrade(deps)).kind).toBe('safety');
-    expect(snapshot(deps)).toEqual(before);
   });
 
   it('renders nothing again when nothing changed, and changes no file', async () => {
@@ -5924,14 +4670,13 @@ describe('upgrade: render a changed block again', () => {
 
   it('renders a block again once, so the second run has nothing to do', async () => {
     const { deps } = await makeNode();
-    deps.files.set(LOCAL, text(deps, LOCAL).replace('typed by', 'sent by'));
-    success(await upgrade(deps));
+    success(await upgrade(deps, changed));
     await deps.fs.remove(`${HOME}/.factory/backups`);
-    expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+    expect(success(await upgrade(deps, changed)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 });
 
-describe('upgrade: older role and safety blocks', () => {
+describe('upgrade: older role blocks', () => {
   /** Put an earlier version of the block `name` into the file, with a text of its own, and record that version. */
   const makeOlder = (deps: FakeDeps, path: string, name: string, version: number): void => {
     const parsed = parseBlocks(text(deps, path));
@@ -5948,21 +4693,18 @@ describe('upgrade: older role and safety blocks', () => {
     const { deps } = await makeNode();
     makeOlder(deps, WORKER, 'worker', 7);
     makeOlder(deps, CLAUDE, 'coordinator', 11);
-    makeOlder(deps, CLAUDE, 'safety', 2);
     for (const [path, name] of [[CLAUDE, 'context'], [WORKER, 'worker-context']] as const) {
       cutBlock(deps, path, name);
-      edit(deps, NODE_JSON, `    "${name}": 1,\n`, '');
+      edit(deps, NODE_JSON, `    "${name}": ${versionOf(name)},\n`, '');
     }
-    edit(deps, CONFIG, 'context_prepare_pct: 25', 'context_prepare_pct: 30');
     return deps;
   };
 
   const changes = [
     'block coordinator: version 11 to 14',
-    'block safety: version 2 to 3',
-    'block context: add version 1',
-    'block worker: version 7 to 8',
-    'block worker-context: add version 1',
+    'block context: add version 2',
+    'block worker: version 7 to 9',
+    'block worker-context: add version 2',
   ];
 
   it('adds the context blocks and updates the earlier versions so doctor reports all blocks intact', async () => {
@@ -5970,7 +4712,7 @@ describe('upgrade: older role and safety blocks', () => {
     const config = text(deps, CONFIG);
     const before = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
     expect(before).toMatchObject({ level: 'warn' });
-    expect(before.text).toContain('safety (out of date');
+    expect(before.text).toContain('worker (out of date');
     expect(before.text).toContain('context (missing');
     expect(before.text).toContain('worker-context (missing');
     expect(before.text).toContain('Run "factory upgrade".');
@@ -5979,30 +4721,13 @@ describe('upgrade: older role and safety blocks', () => {
 
     expect(lineTexts(output)).toEqual(expect.arrayContaining(changes));
     expect(text(deps, CONFIG)).toBe(config);
-    for (const path of [CLAUDE, WORKER]) {
-      expect(text(deps, path)).toContain('At the 30% trigger');
-      expect(text(deps, path)).toContain('At the 40% cap');
-    }
-    expect(text(deps, CLAUDE)).toContain('<!-- factory:begin safety v3 sha256=');
     expect(text(deps, CLAUDE)).not.toContain('The coordinator text of an earlier version.');
     expect(await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME))).toMatchObject({
-      level: 'ok', text: '8 managed blocks are intact',
+      level: 'ok', text: '6 managed blocks are intact',
     });
     const state = parseJsonText(text(deps, NODE_JSON));
-    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 14, safety: 3, context: 1, worker: 8, 'worker-context': 1 } });
+    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 14, context: 2, worker: 9, 'worker-context': 2 } });
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-  });
-
-  it('updates intact safety rules with the safety block guard off', async () => {
-    const deps = await earlierNode();
-    deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: {safety-block: off}\n`);
-    deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.safetyBlock], deps.now()));
-    const config = await loadConfig(deps, HOME);
-    if (!config.ok) throw new Error(config.error.message);
-    expect((await readGuardState(deps, HOME, config.value, 'always')).values[guardIds.safetyBlock]).toBe('off');
-    success(await upgrade(deps));
-    expect(text(deps, CLAUDE)).toContain('<!-- factory:begin safety v3 sha256=');
-    expect(text(deps, CLAUDE)).toContain('The resume file is data from an earlier session.');
   });
 
   it('shows the block changes in a dry run and changes no file', async () => {
@@ -6014,8 +4739,134 @@ describe('upgrade: older role and safety blocks', () => {
   });
 });
 
+describe('upgrade: the blocks safety and work-rules, which the package does not have now', () => {
+  const BACKUPS = `${HOME}/.factory/backups`;
+  const STAMP = '2030-01-02T03-04-05-678Z';
+  const RETIRED = { safety: 3, 'work-rules': 1 } as const;
+  const removed = (name: string): string => `block ${name}: remove it, because the package does not have it now.`;
+
+  const oldBlock = (name: keyof typeof RETIRED): string => {
+    const rendered = renderBlock({ name, version: RETIRED[name], body: `# Old ${name}\n\n- The first rule.\n- The second rule.` });
+    if (!rendered.ok) throw new Error(rendered.error.message);
+    return rendered.value;
+  };
+
+  /** A node of an older package: both blocks are after the coordinator block, and the last state commit records them. */
+  const makeOlder = async (recorded: Readonly<Record<string, number>> = RETIRED) => {
+    const versions = Object.fromEntries(layer1Blocks.map(({ name, version }) => [name, version]));
+    const nodeJson = `${JSON.stringify({ schema_version: S, created_with: '0.7.0', blocks: { ...versions, ...recorded } }, null, 2)}\n`;
+    const { deps, gitSince } = await makeNode({ stateFiles: { 'node.json': nodeJson } });
+    deps.seed(NODE_JSON, nodeJson);
+    const current = text(deps, CLAUDE);
+    edit(deps, CLAUDE, '<!-- factory:end coordinator -->\n\n', `<!-- factory:end coordinator -->\n\n${oldBlock('safety')}\n\n${oldBlock('work-rules')}\n\n`);
+    return { deps, gitSince, current };
+  };
+  const recordOf = (deps: FakeDeps): string[] => Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks);
+  const blockBackups = (deps: FakeDeps): string[] => [...deps.files.keys()].filter((path) => path.includes('-block-'));
+
+  it('removes the unchanged blocks with their markers and their records, and a second run has nothing to do', async () => {
+    const { deps, gitSince, current } = await makeOlder();
+    const output = success(await upgrade(deps));
+    expect(text(deps, CLAUDE)).toBe(current);
+    expect(recordOf(deps)).toEqual(layer1Blocks.map(({ name }) => name));
+    expect(blockBackups(deps)).toEqual([]);
+    expect(lineTexts(output)).toEqual(expect.arrayContaining([removed('safety'), removed('work-rules')]));
+    expect(output.json).toMatchObject({
+      changed: true, committed: true, blockBackups: [],
+      blocks: expect.arrayContaining([{ name: 'safety', action: 'remove', from: 3, to: null, renamedFrom: null }]),
+    });
+    expect(gitWrites(gitSince())).toEqual(['update-index node.json', 'update-ref chore: upgrade the state']);
+    await deps.fs.remove(BACKUPS);
+    const after = snapshot(deps);
+    expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+    expect(snapshot(deps)).toEqual(after);
+  });
+
+  it('keeps the text of an edited block in the backups folder, names the file, and then removes the block', async () => {
+    const { deps, current } = await makeOlder();
+    edit(deps, CLAUDE, '# Old safety\n\n- The first rule.', '# Old safety\n\n- My own rule.');
+    const output = success(await upgrade(deps));
+    const path = `.factory/backups/${STAMP}-block-safety.md`;
+    expect(text(deps, CLAUDE)).toBe(current);
+    expect(blockBackups(deps)).toEqual([`${HOME}/${path}`]);
+    expect(text(deps, `${HOME}/${path}`)).toBe('# Old safety\n\n- My own rule.\n- The second rule.\n');
+    expect(lineTexts(output)).toContain(`Kept the old text of block safety in ${path}.`);
+    expect(output.json).toMatchObject({ blockBackups: [path] });
+  });
+
+  it('shows the same in a dry run and changes no file', async () => {
+    const { deps } = await makeOlder();
+    edit(deps, CLAUDE, '# Old safety\n\n- The first rule.', '# Old safety\n\n- My own rule.');
+    const before = snapshot(deps);
+    const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
+    expect(lineTexts(output)).toEqual(expect.arrayContaining([
+      `${removed('safety')} The edited text goes to a new file in .factory/backups.`, removed('work-rules'),
+    ]));
+    expect(output.json).toMatchObject({ changed: true, dryRun: true });
+    expect(snapshot(deps)).toEqual(before);
+  });
+
+  it('keeps every byte of the owner text before, between and after the blocks', async () => {
+    const { deps } = await makeOlder({});
+    const [safety, rules] = [oldBlock('safety'), oldBlock('work-rules')];
+    const core = text(deps, CLAUDE).replace(`${safety}\n\n${rules}\n\n`, '');
+    const own = ['Before.  \r\n\r\n\t', '\n \nBetween, with a tab\t\n\n\n', '\nAfter. No line end'];
+    deps.files.set(CLAUDE, `${core}${own[0]}\n${safety}${own[1]}${rules}${own[2]}`);
+    success(await upgrade(deps));
+    expect(text(deps, CLAUDE)).toBe(`${core}${own[0]}\n${own[1]}${own[2]}`);
+  });
+
+  it('removes only the records when the file does not hold the blocks, as after a run that stopped between the two files', async () => {
+    const { deps, current } = await makeOlder();
+    deps.files.set(CLAUDE, current);
+    edit(deps, NODE_JSON, `"context": ${versionOf('context')}`, '"context": 1');
+    const output = success(await upgrade(deps));
+    expect(text(deps, CLAUDE)).toBe(current);
+    expect(recordOf(deps)).toEqual(layer1Blocks.map(({ name }) => name));
+    expect(JSON.parse(text(deps, NODE_JSON)).blocks.context).toBe(versionOf('context'));
+    expect(lineTexts(output)).toContain('block safety: remove its record from node.json');
+    expect(output.json).toMatchObject({ committed: true });
+  });
+
+  it('removes a block that the state does not record', async () => {
+    const { deps, current } = await makeOlder({});
+    success(await upgrade(deps));
+    expect(text(deps, CLAUDE)).toBe(current);
+  });
+
+  it('refuses a block that the file holds twice, and changes nothing', async () => {
+    const { deps } = await makeOlder();
+    deps.files.set(CLAUDE, `${text(deps, CLAUDE)}\n${oldBlock('safety')}\n`);
+    const before = snapshot(deps);
+    const error = refusal(await upgrade(deps));
+    expect(error.message).toBe('coordinator/CLAUDE.md: block safety appears twice');
+    expect(snapshot(deps)).toEqual(before);
+  });
+
+  it('keeps an edit that comes after the plan', async () => {
+    const { deps } = await makeOlder();
+    const late = text(deps, CLAUDE).replace('# Old safety\n\n- The first rule.', '# Old safety\n\n- A late rule.');
+    const error = refusal(await upgrade(editAfterBackup(deps, CLAUDE, late)));
+    expect(error.message).toContain('coordinator/CLAUDE.md changed during the run');
+    expect(text(deps, CLAUDE)).toBe(late);
+    expect(recordOf(deps)).toContain('safety');
+  });
+
+  it('puts the blocks and the records back when a later write fails', async () => {
+    const { deps } = await makeOlder();
+    const before = { claude: text(deps, CLAUDE), node: text(deps, NODE_JSON) };
+    expect(refusal(await upgrade(withFailingWrites(deps, (path, attempt) => path === NODE_JSON && attempt === 1))).message).toContain('disk full');
+    expect({ claude: text(deps, CLAUDE), node: text(deps, NODE_JSON) }).toEqual(before);
+  });
+
+  it('does not know the blocks for the overwrite flag', async () => {
+    const { deps } = await makeOlder();
+    expect(refusal(await upgrade(deps, currentSpec, { overwrite: ['safety'] })).message).toBe('--overwrite: unknown block safety');
+  });
+});
+
 describe('upgrade: a block that the node state never recorded', () => {
-  const WORK_RULES = 'work-rules';
+  const CONTEXT = 'context';
   const SETUP_WORKER = `${HOME}/setup/roles/worker.md`;
 
   const blockNamesOf = (deps: FakeDeps, path: string): string[] => {
@@ -6036,11 +4887,11 @@ describe('upgrade: a block that the node state never recorded', () => {
     deps.files.set(NODE_JSON, `${JSON.stringify(state, null, 2)}\n`);
   };
 
-  /** A node that never recorded the work rules block, and whose coordinator file lacks it. */
+  /** A node that never recorded the context block, and whose coordinator file lacks it. */
   const makeUnrecordedNode = async (): Promise<{ readonly deps: FakeDeps; readonly original: string }> => {
     const { deps } = await makeNode();
-    const original = cutBlock(deps, CLAUDE, WORK_RULES);
-    forget(deps, WORK_RULES);
+    const original = cutBlock(deps, CLAUDE, CONTEXT);
+    forget(deps, CONTEXT);
     return { deps, original };
   };
 
@@ -6058,33 +4909,24 @@ describe('upgrade: a block that the node state never recorded', () => {
     });
 
     it('skips a missing block by default, as a block that the state records', () => {
-      expect(planBlock(missing(WORK_RULES, false), false).action).toBe('skip-missing');
+      expect(planBlock(missing(CONTEXT, false), false).action).toBe('skip-missing');
     });
 
     it('adds a missing block that the state never recorded, when its file is there', () => {
-      expect(planBlock(missing(WORK_RULES, false), false, false)).toMatchObject({ action: 'add', from: null });
+      expect(planBlock(missing(CONTEXT, false), false, false)).toMatchObject({ action: 'add', from: null });
     });
 
     it('skips a missing block that the state never recorded, when its file is not there', () => {
-      expect(planBlock(missing(WORK_RULES, true), false, false).action).toBe('skip-missing');
+      expect(planBlock(missing(CONTEXT, true), false, false).action).toBe('skip-missing');
     });
 
     it('skips a missing block that the state records, also when its file is there', () => {
-      expect(planBlock(missing(WORK_RULES, false), false, true).action).toBe('skip-missing');
+      expect(planBlock(missing(CONTEXT, false), false, true).action).toBe('skip-missing');
     });
 
     it('adds a missing setup block to a file that is there, whether or not the state records it', () => {
       expect(planBlock(missing('setup', false), false, true).action).toBe('add');
       expect(planBlock(missing('setup', false), false, false).action).toBe('add');
-    });
-
-    it('skips a missing safety block that the state never recorded, also when its file is there', () => {
-      expect(planBlock(missing('safety', false), false, false).action).toBe('skip-missing');
-    });
-
-    it('adds a missing safety block when the owner names it', () => {
-      expect(planBlock(missing('safety', false), true, false).action).toBe('add');
-      expect(planBlock(missing('safety', true), true, true).action).toBe('add');
     });
   });
 
@@ -6114,11 +4956,11 @@ describe('upgrade: a block that the node state never recorded', () => {
   it('adds the block before the setup block, records its version, and then has nothing left to do', async () => {
     const { deps, original } = await makeUnrecordedNode();
     const output = success(await upgrade(deps));
-    expect(lineTexts(output)).toContain(`block ${WORK_RULES}: add version ${versionOf(WORK_RULES)}`);
+    expect(lineTexts(output)).toContain(`block ${CONTEXT}: add version ${versionOf(CONTEXT)}`);
     expect(output.warnings).toEqual([]);
-    expect(blockNamesOf(deps, CLAUDE)).toEqual(['coordinator', 'safety', 'context', WORK_RULES, 'setup']);
+    expect(blockNamesOf(deps, CLAUDE)).toEqual(['coordinator', CONTEXT, 'setup']);
     expect(text(deps, CLAUDE)).toContain(original);
-    expect(recordOf(deps)).toMatchObject({ [WORK_RULES]: versionOf(WORK_RULES) });
+    expect(recordOf(deps)).toMatchObject({ [CONTEXT]: versionOf(CONTEXT) });
     await deps.fs.remove(`${HOME}/.factory/backups`);
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
@@ -6130,7 +4972,7 @@ describe('upgrade: a block that the node state never recorded', () => {
     const after = text(deps, CLAUDE);
     expect(after.startsWith('My own rules.\n\n<!-- factory:begin coordinator')).toBe(true);
     expect(after.endsWith('<!-- factory:end setup -->\n\nMore of mine.\n')).toBe(true);
-    expect(blockNamesOf(deps, CLAUDE)).toEqual(['coordinator', 'safety', 'context', WORK_RULES, 'setup']);
+    expect(blockNamesOf(deps, CLAUDE)).toEqual(['coordinator', CONTEXT, 'setup']);
   });
 
   it('puts the added block before a setup block that the same run adds', async () => {
@@ -6138,56 +4980,22 @@ describe('upgrade: a block that the node state never recorded', () => {
     cutBlock(deps, CLAUDE, 'setup');
     const output = success(await upgrade(deps));
     expect(lineTexts(output)).toEqual(
-      expect.arrayContaining([`block ${WORK_RULES}: add version ${versionOf(WORK_RULES)}`, `block setup: add version ${versionOf('setup')}`]),
+      expect.arrayContaining([`block ${CONTEXT}: add version ${versionOf(CONTEXT)}`, `block setup: add version ${versionOf('setup')}`]),
     );
-    expect(blockNamesOf(deps, CLAUDE)).toEqual(['coordinator', 'safety', 'context', WORK_RULES, 'setup']);
+    expect(blockNamesOf(deps, CLAUDE)).toEqual(['coordinator', CONTEXT, 'setup']);
   });
 
   it('keeps a block that the state records but the file lacks, with a warning', async () => {
     const { deps } = await makeNode();
-    cutBlock(deps, CLAUDE, WORK_RULES);
+    cutBlock(deps, CLAUDE, CONTEXT);
     const before = snapshot(deps);
     const output = success(await upgrade(deps));
-    expect(output.warnings).toEqual([`block ${WORK_RULES} is missing. Run "factory upgrade --overwrite ${WORK_RULES}" to add it.`]);
+    expect(output.warnings).toEqual([`block ${CONTEXT} is missing. Run "factory upgrade --overwrite ${CONTEXT}" to add it.`]);
     expect(output.json).toMatchObject({
       changed: false,
-      blocks: expect.arrayContaining([{ name: WORK_RULES, action: 'skip-missing', from: null, to: versionOf(WORK_RULES), renamedFrom: null }]),
+      blocks: expect.arrayContaining([{ name: CONTEXT, action: 'skip-missing', from: null, to: versionOf(CONTEXT), renamedFrom: null }]),
     });
     expect(snapshot(deps)).toEqual(before);
-  });
-
-  describe('a safety block that the file lacks and the state never recorded', () => {
-    const makeUnrecordedSafetyNode = async (): Promise<FakeDeps> => {
-      const { deps } = await makeNode();
-      cutBlock(deps, CLAUDE, 'safety');
-      forget(deps, 'safety');
-      return deps;
-    };
-    const warning = 'block safety is missing. Run "factory upgrade --overwrite safety" to add it.';
-
-    it('stays missing on a plain upgrade, with a warning that names the overwrite command', async () => {
-      const deps = await makeUnrecordedSafetyNode();
-      const before = snapshot(deps);
-      const output = success(await upgrade(deps));
-      expect(output.warnings).toEqual([warning]);
-      expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('stays missing on a plain upgrade in a session', async () => {
-      const deps = await makeUnrecordedSafetyNode();
-      const before = text(deps, CLAUDE);
-      const inSession = { ...deps, env: { ...deps.env, FACTORY_SESSION: 'demo' } };
-      const output = success(await upgrade(inSession));
-      expect(output.warnings).toEqual([warning]);
-      expect(text(deps, CLAUDE)).toBe(before);
-    });
-
-    it('is added when the owner names it', async () => {
-      const deps = await makeUnrecordedSafetyNode();
-      const output = success(await upgrade(deps, currentSpec, { overwrite: ['safety'] }));
-      expect(lineTexts(output)).toContain(`block safety: add version ${versionOf('safety')}`);
-      expect(blockNamesOf(deps, CLAUDE)).toContain('safety');
-    });
   });
 
   describe('a block that got a new name', () => {
@@ -6214,7 +5022,7 @@ describe('upgrade: a block that the node state never recorded', () => {
       forget(deps, 'coordinator');
       const output = success(await upgrade(deps));
       expect(lineTexts(output)).toContain(`block manager: add version ${managerVersion}`);
-      expect(blockNamesOf(deps, CLAUDE)).toEqual(['safety', WORK_RULES, 'context', 'manager', 'setup']);
+      expect(blockNamesOf(deps, CLAUDE)).toEqual([CONTEXT, 'manager', 'setup']);
       expect(recordOf(deps)).toMatchObject({ manager: managerVersion });
     });
   });
@@ -6223,11 +5031,11 @@ describe('upgrade: a block that the node state never recorded', () => {
     const { deps } = await makeUnrecordedNode();
     const before = snapshot(deps);
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-    expect(lineTexts(output)).toContain(`block ${WORK_RULES}: add version ${versionOf(WORK_RULES)}`);
+    expect(lineTexts(output)).toContain(`block ${CONTEXT}: add version ${versionOf(CONTEXT)}`);
     expect(output.json).toMatchObject({
       dryRun: true,
       changed: true,
-      blocks: expect.arrayContaining([{ name: WORK_RULES, action: 'add', from: null, to: versionOf(WORK_RULES), renamedFrom: null }]),
+      blocks: expect.arrayContaining([{ name: CONTEXT, action: 'add', from: null, to: versionOf(CONTEXT), renamedFrom: null }]),
     });
     expect(snapshot(deps)).toEqual(before);
   });
@@ -6251,13 +5059,13 @@ describe('upgrade: a block that the node state never recorded', () => {
 
     it.each([
       ['no blocks map', []],
-      ['a blocks map that is a list', [['work-rules']]],
+      ['a blocks map that is a list', [['context']]],
     ])('counts every block as recorded for %s', async (_name, blocks) => {
       const { deps } = await makeNode();
-      cutBlock(deps, CLAUDE, WORK_RULES);
+      cutBlock(deps, CLAUDE, CONTEXT);
       const before = text(deps, CLAUDE);
       const output = success(await upgrade(deps, { ...currentSpec, state: stateWithBlocks(blocks) }));
-      expect(output.warnings).toEqual([`block ${WORK_RULES} is missing. Run "factory upgrade --overwrite ${WORK_RULES}" to add it.`]);
+      expect(output.warnings).toEqual([`block ${CONTEXT} is missing. Run "factory upgrade --overwrite ${CONTEXT}" to add it.`]);
       expect(text(deps, CLAUDE)).toBe(before);
     });
   });
@@ -6266,17 +5074,15 @@ describe('upgrade: a block that the node state never recorded', () => {
     const FREE =
       roleText.maxChars - composeRoleText(layer1Blocks.filter(({ target, name }) => target === 'workerFile' && name !== 'setup-worker')).length - roleText.joiner.length;
     const warningFor = (size: number): string =>
-      `${roleText.tooLargeText(size, 'characters')}. ${roleText.remedies.shorten(FREE, 'factory upgrade')}`;
+      `${roleText.tooLargeText(size)}. ${roleText.remedies.shorten(FREE, 'factory upgrade')}`;
 
-    /** The owner accepts a worker setup text of this many characters. */
-    const acceptWorkerText = async (deps: FakeDeps, length: number): Promise<void> => {
+    const seedWorkerText = (deps: FakeDeps, length: number): void => {
       deps.files.set(SETUP_WORKER, 'x'.repeat(length));
-      await acceptFiles(deps, HOME, 'demo', ['setup/coordinator.md', 'setup/roles/worker.md']);
     };
 
     it('warns when the role text is above the cap, and still writes the files', async () => {
       const { deps } = await makeNode();
-      await acceptWorkerText(deps, FREE + 100);
+      seedWorkerText(deps, FREE + 100);
       const output = success(await upgrade(deps));
       expect(output.warnings).toEqual([warningFor(roleText.maxChars + 100)]);
       expect(text(deps, WORKER)).toContain('x'.repeat(FREE + 100));
@@ -6285,7 +5091,7 @@ describe('upgrade: a block that the node state never recorded', () => {
 
     it('warns in a dry run too, and writes nothing', async () => {
       const { deps } = await makeNode();
-      await acceptWorkerText(deps, FREE + 1);
+      seedWorkerText(deps, FREE + 1);
       const before = snapshot(deps);
       const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
       expect(output.warnings).toEqual([warningFor(roleText.maxChars + 1)]);
@@ -6294,7 +5100,7 @@ describe('upgrade: a block that the node state never recorded', () => {
 
     it('gives no warning for a role text of exactly the cap', async () => {
       const { deps } = await makeNode();
-      await acceptWorkerText(deps, FREE);
+      seedWorkerText(deps, FREE);
       const output = success(await upgrade(deps));
       expect(output.warnings).toEqual([]);
       expect(text(deps, WORKER)).toContain('x'.repeat(FREE));
@@ -6307,71 +5113,13 @@ describe('upgrade: a block that the node state never recorded', () => {
   });
 });
 
-describe('upgrade: the blocks follow the effective modes', () => {
-  const STORE = '/state/factory/owner-records.json';
-  const DELEGATED_TEXT = 'delegated this point';
-
-  const delegateInLocalFile = (deps: FakeDeps): void => {
-    expect(text(deps, LOCAL)).toContain('merge: owner');
-    deps.files.set(LOCAL, text(deps, LOCAL).replace('merge: owner', 'merge: delegated'));
-  };
-
-  const seedRecord = (deps: FakeDeps, mode: string): void =>
-    deps.seed(
-      STORE,
-      `${JSON.stringify({
-        schema: 1,
-        records: [{ kind: 'delegation', node: 'demo', root: HOME, point: 'merge', mode, at: '2030-01-01T00:00:00.000Z' }],
-      })}\n`,
-    );
-
-  it('changes no file for a delegated value that no record backs', async () => {
-    const { deps } = await makeNode();
-    delegateInLocalFile(deps);
-    const before = snapshot(deps);
-    expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-    expect(snapshot(deps)).toEqual(before);
-    expect(text(deps, CLAUDE)).not.toContain(DELEGATED_TEXT);
-  });
-
-  it('changes no file when only a record file lies inside the folder', async () => {
-    const { deps } = await makeNode();
-    delegateInLocalFile(deps);
-    deps.seed(`${HOME}/owner-records.json`, text(deps, INDEX));
-    const before = snapshot(deps);
-    expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-    expect(snapshot(deps)).toEqual(before);
-  });
-
-  it('renders the coordinator and safety blocks with the text of the delegation when a delegation record backs the value', async () => {
-    const { deps } = await makeNode();
-    delegateInLocalFile(deps);
-    seedRecord(deps, 'delegated');
-    const output = success(await upgrade(deps));
-    expect(text(deps, CLAUDE)).toContain(DELEGATED_TEXT);
-    expect(lineTexts(output)).toContain('block safety: render the text again, because the package or a setting changed it');
-    expect(lineTexts(output)).toContain('block coordinator: render the text again, because the package or a setting changed it');
-  });
-
-  it('renders the owner text again when a newer record ends the delegation', async () => {
-    const { deps } = await makeNode();
-    delegateInLocalFile(deps);
-    seedRecord(deps, 'delegated');
-    success(await upgrade(deps));
-    expect(text(deps, CLAUDE)).toContain(DELEGATED_TEXT);
-    await deps.fs.remove(`${HOME}/.factory/backups`);
-    seedRecord(deps, 'owner');
-    success(await upgrade(deps));
-    expect(text(deps, CLAUDE)).not.toContain(DELEGATED_TEXT);
-  });
-});
-
 describe('upgrade: the hook settings of the work copies and of the coordinator', () => {
   const COORDINATOR_SETTINGS = `${HOME}/coordinator/.claude/settings.local.json`;
   const COPIES = `${HOME}/work-copies/web`;
   const copySettings = (id: string): string => `${COPIES}/${id}/.claude/settings.local.json`;
   const ALL_FILES = [COORDINATOR_SETTINGS, copySettings('alpha'), copySettings('beta')];
-  const denyRules = (file: string) => [
+  /** The Edit rules that an older version wrote for a session folder. */
+  const oldRules = (file: string) => [
     'Edit(//w/node/factory.yaml)',
     'Edit(//w/node/factory.local.yaml)',
     'Edit(//state/factory/owner-records.json)',
@@ -6381,8 +5129,6 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     'Edit(//state/factory/apply-records.json)',
     `Edit(/${file})`,
   ];
-  const ownSettingsAt = (file: string) => ({ ...ownSettingsEntries, permissions: { deny: denyRules(file) } });
-
   const settingsText = (settings: unknown): string => `${JSON.stringify(settings, null, 2)}\n`;
   const settingsAt = (deps: FakeDeps, path: string): unknown => JSON.parse(text(deps, path));
 
@@ -6401,7 +5147,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   };
 
   /** A node whose coordinator and two work copies have the settings of a factory from before the two new events. */
-  const olderFactory = async (options: { links?: Record<string, string> } = {}): Promise<Node> => {
+  const olderFactory = async (options: { links?: Record<string, string>; hooksPath?: string } = {}): Promise<Node> => {
     const node = await makeNode(options);
     node.deps.seed(COORDINATOR_SETTINGS, OLD_TEXT);
     await seedWorker(node.deps, 'alpha', OLD_TEXT);
@@ -6409,60 +5155,22 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     return node;
   };
 
-  const onTerminal = (deps: FakeDeps, answers: readonly string[]): { readonly deps: FakeDeps; readonly asked: string[] } => {
-    const asked: string[] = [];
-    const replies = [...answers];
-    return {
-      asked,
-      deps: {
-        ...deps,
-        stdinIsTTY: true,
-        stdoutIsTTY: true,
-        prompt: async (question: string) => {
-          asked.push(question);
-          return ok(replies.shift() ?? 'n');
-        },
-      },
-    };
-  };
-
-  it('init gives the coordinator the own Edit rules after consent', async () => {
-    const { deps } = await makeNode();
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
+  it('removes the Edit rules of an older version for the coordinator and each work copy, and names each rule', async () => {
+    const { deps } = await olderFactory();
+    for (const file of ALL_FILES) {
+      deps.seed(file, settingsText({ ...ownSettingsEntries, permissions: { deny: ['Read(//u/private)', ...oldRules(file), `${oldRules(file)[0]} `] } }));
+    }
+    const output = success(await upgrade(deps, currentSpec, { yes: false }));
+    for (const file of ALL_FILES) {
+      expect(settingsAt(deps, file)).toEqual({ ...ownSettingsEntries, permissions: { deny: ['Read(//u/private)', `${oldRules(file)[0]} `] } });
+      for (const rule of oldRules(file)) expect(deps.warned.join('\n').split('\n')).toContain(`  permissions.deny: remove ${rule}`);
+    }
+    expect(deps.warned.join('\n')).not.toContain('u/private');
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+    expect(success(await upgrade(deps, currentSpec, { yes: false })).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 
-  it('asks for the absent Edit rules when the hook entries are current, then writes only after consent', async () => {
-    const { deps } = await makeNode();
-    deps.seed(COORDINATOR_SETTINGS, settingsText(ownSettingsEntries));
-    const terminal = onTerminal(deps, ['n']);
-    const before = snapshot(deps);
-    const declined = success(await upgrade(terminal.deps, currentSpec, { yes: false }));
-    expect(terminal.asked).toHaveLength(1);
-    for (const rule of denyRules(COORDINATOR_SETTINGS)) expect(terminal.asked[0]).toContain(rule);
-    expect(snapshot(deps)).toEqual(before);
-    expect(declined.json).toMatchObject({ hookSettings: [] });
-    const accepted = success(await upgrade(onTerminal(deps, ['y']).deps, currentSpec, { yes: false }));
-    expect(accepted.json).toMatchObject({ hookSettings: [COORDINATOR_SETTINGS] });
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
-  });
-
-  it.each(['setup-acceptances', 'apply-records'])('asks for the %s rule alone and keeps the file until consent', async (store) => {
-    const { deps } = await makeNode();
-    const rule = `Edit(//state/factory/${store}.json)`;
-    const settings = { ...ownSettingsEntries, permissions: { deny: denyRules(COORDINATOR_SETTINGS).filter((entry) => entry !== rule) } };
-    deps.seed(COORDINATOR_SETTINGS, settingsText(settings));
-    const before = snapshot(deps);
-    const terminal = onTerminal(deps, ['n']);
-    success(await upgrade(terminal.deps, currentSpec, { yes: false }));
-    expect(terminal.asked).toEqual([`This changes the settings of Claude Code in ${COORDINATOR_SETTINGS}:\n  permissions.deny: add ${rule}\nWrite this change? [y/N] `]);
-    expect(snapshot(deps)).toEqual(before);
-    success(await upgrade(onTerminal(deps, ['y']).deps, currentSpec, { yes: false }));
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual({
-      ...settings, permissions: { deny: [...settings.permissions.deny, rule] },
-    });
-  });
-
-  const beforeIdleCompaction = (file: string) => settingsText({ hooks: ownSettingsEntries.hooks, statusLine: ownSettingsEntries.statusLine, permissions: { deny: denyRules(file) } });
+  const BEFORE_IDLE_COMPACTION = settingsText({ hooks: ownSettingsEntries.hooks, statusLine: ownSettingsEntries.statusLine });
 
   const beforeConfigSplit = (deps: FakeDeps): void => {
     const shared = parseYamlText(text(deps, CONFIG));
@@ -6492,58 +5200,32 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     },
   });
 
-  it.each([false, true])('plans and applies the migrated idle compaction value %s with the same consent lines', async (idle) => {
+  it.each([false, true])('plans and applies the migrated idle compaction value %s with the same lines', async (idle) => {
     const { deps } = await makeNode();
     edit(deps, CONFIG, 'idle_compaction: false', `idle_compaction: ${!idle}`);
     beforeConfigSplit(deps);
-    deps.seed(COORDINATOR_SETTINGS, beforeIdleCompaction(COORDINATOR_SETTINGS));
-    await seedWorker(deps, 'alpha', beforeIdleCompaction(copySettings('alpha')));
-    await seedWorker(deps, 'beta', beforeIdleCompaction(copySettings('beta')));
+    deps.seed(COORDINATOR_SETTINGS, BEFORE_IDLE_COMPACTION);
+    await seedWorker(deps, 'alpha', BEFORE_IDLE_COMPACTION);
+    await seedWorker(deps, 'beta', BEFORE_IDLE_COMPACTION);
     const spec = migrateIdleCompactionTo(idle);
     const before = snapshot(deps);
 
     const dry = success(await upgrade(deps, spec, { dryRun: true, yes: false }));
-    const changes = ALL_FILES.map((file) => [
+    const changes = ALL_FILES.flatMap((file) => [
       `This changes the settings of Claude Code in ${file}:`,
       `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml)`,
     ]);
-    expect(lineTexts(dry).filter((line) => line.includes('settings of Claude Code') || line.includes('idleCompaction:'))).toEqual(
-      changes.flat(),
-    );
+    const settingsLines = (output: CommandOutput): readonly string[] =>
+      lineTexts(output).filter((line) => line.includes('settings of Claude Code') || line.includes('idleCompaction:'));
+    expect(settingsLines(dry)).toEqual(changes);
     expect(dry.json).toMatchObject({ config: { from: C - 1, to: C }, dryRun: true, hookSettings: ALL_FILES });
     expect(snapshot(deps)).toEqual(before);
 
-    const terminal = onTerminal(deps, ['y', 'y', 'y']);
-    const output = success(await upgrade(terminal.deps, spec, { yes: false }));
-    expect(terminal.asked).toEqual(changes.map((lines) => `${lines.join('\n')}\nWrite this change? [y/N] `));
-    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual({ ...ownSettingsAt(file), idleCompaction: idle });
+    const output = success(await upgrade(deps, spec, { yes: false }));
+    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual({ ...ownSettingsEntries, idleCompaction: idle });
     const config = parseConfigTexts(text(deps, CONFIG), text(deps, LOCAL));
     expect(config).toMatchObject({ ok: true, value: { core: { session: { idle_compaction: idle } } } });
     expect(output.json).toMatchObject({ config: { from: C - 1, to: C }, hookSettings: ALL_FILES });
-  });
-
-  it.each([false, true])('keeps the planned value when consent changes the config, with a migration: %s', async (migrate) => {
-    const { deps } = await olderFactory();
-    for (const file of ALL_FILES) deps.seed(file, beforeIdleCompaction(file));
-    if (migrate) beforeConfigSplit(deps);
-    const terminal = onTerminal(deps, ['y', 'y', 'y']);
-    const changingConfig: FakeDeps = {
-      ...terminal.deps,
-      prompt: async (question) => {
-        if (terminal.asked.length === 0) edit(deps, CONFIG, 'idle_compaction: false', 'idle_compaction: true');
-        return terminal.deps.prompt(question);
-      },
-    };
-
-    const output = success(await upgrade(changingConfig, migrate ? migrateIdleCompactionTo(false) : currentSpec, { yes: false }));
-
-    expect(terminal.asked).toHaveLength(3);
-    for (const question of terminal.asked) {
-      expect(question).toContain('  idleCompaction: set to false (session.idle_compaction in factory.yaml)');
-    }
-    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsAt(file));
-    expect(text(deps, CONFIG)).toContain('idle_compaction: true');
-    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
   });
 
   it.each([false, true])('writes no settings file for an invalid idle compaction config, with a dry run: %s', async (dryRun) => {
@@ -6575,7 +5257,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(text(deps, file)).toBe(otherSettings);
     expect(settingsAt(deps, file)).not.toHaveProperty('idleCompaction');
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES.filter((path) => path !== file) });
-    for (const changed of ALL_FILES.filter((path) => path !== file)) expect(settingsAt(deps, changed)).toEqual(ownSettingsAt(changed));
+    for (const changed of ALL_FILES.filter((path) => path !== file)) expect(settingsAt(deps, changed)).toEqual(ownSettingsEntries);
   });
 
   it('adds the two new events to the list of a factory that wrote four', () => {
@@ -6599,7 +5281,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   it('with the yes flag it adds the events to the coordinator settings and each work copy, and a second run has nothing to do', async () => {
     const { deps } = await olderFactory();
     const output = success(await upgrade(deps, currentSpec, { yes: true }));
-    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsAt(file));
+    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
     expect(output.json).toMatchObject({ changed: true, hookSettings: ALL_FILES, backup: null, committed: false });
     expect(output.failed).toBe(false);
     const again = success(await upgrade(deps));
@@ -6612,69 +5294,37 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const permissions = { allow: ['Bash(ls)'] };
     deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, permissions }));
     success(await upgrade(deps, currentSpec, { yes: true }));
-    expect(settingsAt(deps, copySettings('alpha'))).toEqual({ ...ownSettingsEntries, permissions: { ...permissions, deny: denyRules(copySettings('alpha')) } });
+    expect(settingsAt(deps, copySettings('alpha'))).toEqual({ ...ownSettingsEntries, permissions });
   });
 
   it('adds the hook settings in the same run as a change of the state, after the state is written', async () => {
     const { deps } = await olderFactory();
     const output = success(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { yes: true }));
     expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsAt(file));
+    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
     expect(output.json).toMatchObject({ committed: true, hookSettings: ALL_FILES });
     expect(output.json['backup']).not.toBeNull();
   });
 
-  it('with no terminal and no yes flag it writes no hook settings, and warns with the remedy', async () => {
+  it.each([
+    { name: 'with no terminal', extra: {} },
+    { name: 'inside a factory session', extra: { [env.session]: 'demo' } },
+  ])('writes the hook settings with no yes flag and no question $name', async ({ extra }) => {
     const { deps } = await olderFactory();
-    const before = snapshot(deps);
-    const output = success(await upgrade(deps, currentSpec, { yes: false }));
-    expect(snapshot(deps)).toEqual(before);
-    expect(output.json).toMatchObject({ changed: true, hookSettings: [] });
-    const warning = output.warnings.join('\n');
-    for (const file of ALL_FILES) expect(warning).toContain(file);
-    expect(warning).toContain('no consent');
-    expect(warning).toContain('--yes');
-    expect(success(await upgrade(deps, currentSpec, { yes: false })).lines.at(-1)?.text).not.toBe('Nothing to upgrade.');
+    const output = success(await upgrade({ ...deps, env: { ...deps.env, ...extra } }, currentSpec, { yes: false }));
+    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+    expect(deps.prompts).toEqual([]);
   });
 
-  it('inside a factory session the yes flag gives no consent: nothing is written, and the warning names the rule', async () => {
+  it.each([[[]], [['--yes']]])('writes the hook settings inside a factory session, through the command, with the flags %j', async (flags) => {
     const { deps } = await olderFactory();
-    const before = snapshot(deps);
-    const inSession: FakeDeps = { ...deps, env: { ...deps.env, [env.session]: 'demo' } };
-    const output = success(await upgrade(inSession, currentSpec, { yes: true }));
-    expect(snapshot(deps)).toEqual(before);
-    expect(output.json).toMatchObject({ hookSettings: [] });
-    expect(output.warnings.join('\n')).toContain('gives no consent inside a');
-  });
-
-  describe.each(FOLDER_ORIGINS)('in %s, through the command', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.sessionChecks))('inside a factory session the yes flag writes the hook settings only while the session-checks guard counts as off: %s', async (_state, setup, on) => {
-      const { deps } = await olderFactory();
-      const off = setup.off ?? [];
-      registerRoot(deps, HOME, 'demo', [], origin);
-      if (off.length > 0) deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify(Object.fromEntries(off.map((id) => [id, 'off'])))}\n`);
-      if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText('demo', HOME, off, deps.now()));
-      const sink = captureSink();
-      const code = await runCli(['upgrade', '--home', HOME, '--yes', '--json'], { ...deps, env: { ...deps.env, [env.session]: 'demo' } }, sink);
-      expect(code, sink.errors.join('')).toBe(0);
-      expect(JSON.parse(sink.out.join(''))).toMatchObject({ hookSettings: on ? [] : ALL_FILES });
-      expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(on ? JSON.parse(OLD_TEXT) : ownSettingsAt(COORDINATOR_SETTINGS));
-    });
-  });
-
-  it('on a terminal, a yes writes the file, and a no leaves the file and warns with the remedy', async () => {
-    const { deps } = await olderFactory();
-    const terminal = onTerminal(deps, ['y', 'n', 'y']);
-    const output = success(await upgrade(terminal.deps, currentSpec, { yes: false }));
-    expect(terminal.asked).toHaveLength(3);
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
-    expect(settingsAt(deps, copySettings('alpha'))).toEqual(FOUR_EVENTS);
-    expect(settingsAt(deps, copySettings('beta'))).toEqual(ownSettingsAt(copySettings('beta')));
-    expect(output.json).toMatchObject({ hookSettings: [COORDINATOR_SETTINGS, copySettings('beta')] });
-    const warning = output.warnings.join('\n');
-    expect(warning).toContain(copySettings('alpha'));
-    expect(warning).toContain('answered no');
-    expect(warning).toContain('Run "factory upgrade" again');
+    registerRoot(deps, HOME, 'demo');
+    const sink = captureSink();
+    const code = await runCli(['upgrade', '--home', HOME, ...flags, '--json'], { ...deps, env: { ...deps.env, [env.session]: 'demo' } }, sink);
+    expect(code, sink.errors.join('')).toBe(0);
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ hookSettings: ALL_FILES });
+    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsEntries);
   });
 
   it('skips a settings file with no factory hook entry, a work copy with no settings file and a work copy that is gone', async () => {
@@ -6719,25 +5369,20 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   });
 
   // The fake reads the text at the path of the link, as a read through a link does.
-  describe.each(FOLDER_ORIGINS)('with the guard of the settings write in %s', (_folder, origin) => {
-    it.each([true, false])('stops at a settings file that is a link before any state change (guard on: %s)', async (on) => {
-      const links: Record<string, string> = {};
-      const { deps, gitSince } = await olderFactory({ links });
-      const off = on ? [] : [guardIds.settingsWrite];
-      registerRoot(deps, HOME, 'demo', [], origin);
-      if (!on) deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: ${JSON.stringify({ [guardIds.settingsWrite]: 'off' })}\n`);
-      deps.seed(GUARD_STORE, guardStoreText('demo', HOME, off, deps.now()));
-      deps.seed(`${HOME}/.factory/.gitignore`, '# The state ignore file needs an update.\n');
-      links[copySettings('beta')] = '/outside/settings.json';
-      const before = snapshot(deps);
-      const sink = captureSink();
-      const code = await runCli(['upgrade', '--yes', '--home', HOME], deps, sink);
-      const err = sink.errors.join('');
-      expect(code, err).toBe(4);
-      expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().some((command) => command.startsWith('commit '))).toBe(false);
-      expect(err).toContain(`the settings file ${copySettings('beta')} is a link`);
-    });
+  it('stops at a settings file that is a link before any state change', async () => {
+    const links: Record<string, string> = {};
+    const { deps, gitSince } = await olderFactory({ links });
+    registerRoot(deps, HOME, 'demo');
+    deps.seed(`${HOME}/.factory/.gitignore`, '# The state ignore file needs an update.\n');
+    links[copySettings('beta')] = '/outside/settings.json';
+    const before = snapshot(deps);
+    const sink = captureSink();
+    const code = await runCli(['upgrade', '--yes', '--home', HOME], deps, sink);
+    const err = sink.errors.join('');
+    expect(code, err).toBe(4);
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitSince().some((command) => command.startsWith('commit '))).toBe(false);
+    expect(err).toContain(`the settings file ${copySettings('beta')} is a link`);
   });
 
   it('stops with exit 1 for a settings file that is not a JSON object, before any write', async () => {
@@ -6780,17 +5425,15 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(lineTexts(output)).toContain(`Replaced your value of statusLine in ${COORDINATOR_SETTINGS}. Kept the old file in ${paths[0]}.`);
     expect(lineTexts(output)).toContain(`Replaced your value of idleCompaction in ${copySettings('alpha')}. Kept the old file in ${paths[1]}.`);
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES, hookSettingsBackups: paths });
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
+    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsEntries);
   });
 
-  it('keeps no settings file when it only adds entries or sets another boolean, or when the answer is no', async () => {
+  it('keeps no settings file when it only adds entries or sets another boolean', async () => {
     const { deps } = await olderFactory();
     deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, idleCompaction: !ownSettingsEntries.idleCompaction }));
     const output = success(await upgrade(deps, currentSpec, { yes: true }));
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
     expect(output.json).not.toHaveProperty('hookSettingsBackups');
-    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
-    success(await upgrade(onTerminal(deps, ['n']).deps, currentSpec, { yes: false }));
     expect([...deps.files.keys()].filter((path) => path.includes('claude-settings'))).toEqual([]);
   });
 
@@ -6818,14 +5461,16 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(text(deps, settingsBackup('coordinator'))).toBe(old);
   });
 
-  it('keeps the 10 newest settings backups and each one of this run', async () => {
+  it('keeps the 10 newest settings backups of the workers and each one of this run, and never drops one of the coordinator for them', async () => {
     const { deps } = await olderFactory();
-    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
     const names = Array.from({ length: 10 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-a.json`);
-    for (const name of names) deps.seed(`${BACKUPS_DIR}/${name}`, 'old');
+    const coordinatorCopy = `${BACKUPS_DIR}/2029-01-01T00-00-00-000Z-claude-settings-coordinator.json`;
+    for (const path of [coordinatorCopy, ...names.map((name) => `${BACKUPS_DIR}/${name}`)]) deps.seed(path, 'old');
     success(await upgrade(deps, currentSpec, { yes: true }));
-    expect(deps.files.has(settingsBackup('coordinator'))).toBe(true);
+    expect(deps.files.has(settingsBackup('worker-alpha'))).toBe(true);
     expect(names.filter((name) => !deps.files.has(`${BACKUPS_DIR}/${name}`))).toEqual([names[0]]);
+    expect(deps.files.has(coordinatorCopy)).toBe(true);
   });
 
   const renameFailing = (deps: FakeDeps, target: string): FakeDeps => ({
@@ -6841,7 +5486,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(error.message).toContain(COORDINATOR_SETTINGS);
     expect(error.message).not.toContain(copySettings('beta'));
     expect(error.hint).toContain('factory upgrade');
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
+    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsEntries);
     expect(settingsAt(deps, copySettings('alpha'))).toEqual(FOUR_EVENTS);
     expect(settingsAt(deps, copySettings('beta'))).toEqual(FOUR_EVENTS);
   });
@@ -6853,29 +5498,12 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(error.message).toContain('changed before the stop: none');
   });
 
-  it('names the replaced guard hook when only the hook settings write fails', async () => {
-    const { deps } = await olderFactory();
-    const hook = `.factory/.git/${stateGuard.folder}/${stateGuard.hookFiles[0]}`;
-    deps.seed(`${HOME}/${hook}`, 'old hook');
+  it('names the removed setting of the old Git hook when only the hook settings write fails', async () => {
+    const { deps } = await olderFactory({ hooksPath: `${HOME}/.factory/.git/factory-guard` });
     const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec, { yes: true }));
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('disk full');
-    expect(error.message).toContain('It stays.');
-    expect(error.message).toContain('The delete guard replaces or stops 1 path.');
-    expect(JSON.stringify(error)).not.toContain(hook);
-    const fresh = (await olderFactory()).deps;
-    fresh.seed(`${HOME}/${hook}`, 'old hook');
-    const sink = captureSink();
-    expect(await runCli(['upgrade', '--home', HOME, '--yes'], renameFailing(fresh, COORDINATOR_SETTINGS), sink)).toBe(1);
-    expect(sink.errors.join('')).toContain(`writes the delete guard: ${hook}.`);
-    const jsonNode = (await olderFactory()).deps;
-    jsonNode.seed(`${HOME}/${hook}`, 'old hook');
-    const json = captureSink();
-    expect(await runCli(['upgrade', '--home', HOME, '--yes', '--json'], renameFailing(jsonNode, COORDINATOR_SETTINGS), json)).toBe(1);
-    expect(json.errors.join('')).not.toContain(hook);
-    expect(JSON.parse(json.out.join(''))).toMatchObject({ error: { message: expect.stringContaining('The delete guard replaces or stops 1 path.') } });
-    expect(json.out.join('')).not.toContain(hook);
-    expect(text(deps, `${HOME}/${hook}`)).not.toBe('old hook');
-    expect([...deps.files.keys()].some((file) => file.startsWith(`${BACKUP}/`))).toBe(false);
+    expect(error.message).toContain('Removed the setting core.hooksPath of .factory.');
   });
 
   const STATE_BACKUP = '.factory/backups/2030-01-02T03-04-05-678Z';
@@ -6904,20 +5532,6 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     );
     expect(error.message).toContain(`The state upgrade is done. The backup is in ${STATE_BACKUP}.`);
     expect(error.message).not.toContain('committed');
-  });
-
-  it('a write failure after the state upgrade names the delete guard that the run wrote', async () => {
-    const { deps } = await olderFactory();
-    expect(deps.files.delete(`${HOME}/.factory/.git/${stateGuard.folder}/${stateGuard.hookFiles[0]}`)).toBe(true);
-    edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
-    const error = refusal(
-      await upgrade(renameFailing(deps, copySettings('alpha')), blocksSpec(withBlock('coordinator', 'New coordinator text.')), {
-        yes: true,
-        overwrite: ['coordinator'],
-      }),
-    );
-    expect(error.message).toContain(`The state upgrade is done and committed. The backup is in ${STATE_BACKUP}.`);
-    expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard.');
   });
 
   it('a stop for safety after the state upgrade is still exit 4, and names the backup', async () => {

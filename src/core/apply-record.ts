@@ -2,7 +2,7 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { absolutePath } from '../config/primitives.js';
-import { applyRecords, commandText, dirs, env, files, mergeBlockNames, packetApplyOf, places } from '../names.js';
+import { applyRecords, commandText, dirs, env, files, mergeBlockNames, packetApplyOf, places, retiredBlockNames } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { isSameOrInsideFolder } from './paths.js';
@@ -15,7 +15,8 @@ const recordSchema = z.strictObject({
   [applyRecords.atKey]: z.iso.datetime(),
   root: absolutePath,
   target: z.literal(`${dirs.coordinator}/${files.claudeMd}`),
-  block: z.string().refine((name) => mergeBlockNames.includes(name)),
+  // A record of an older package can name a retired block, and it stays readable.
+  block: z.string().refine((name) => mergeBlockNames.includes(name) || retiredBlockNames.includes(name)),
   from: z.number().int().positive(),
   to: z.number().int().positive(),
   baseHash: hash.nullable(),

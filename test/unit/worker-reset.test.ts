@@ -7,8 +7,7 @@ import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-s
 import type { RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { launchArgv } from '../../src/launch/argv.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
-import { guardIds, guardValues, maxFileBytes, resetConfirm, roleText, schemaIds, tmuxNames, type HookEvent, type ResetKind } from '../../src/names.js';
+import { maxFileBytes, resetConfirm, roleText, schemaIds, type HookEvent, type ResetKind } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { parseReset, resetOutput, resetWorker, type ResetOutcome } from '../../src/workers/reset.js';
@@ -16,8 +15,8 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { summonWorker } from '../../src/workers/slot.js';
 import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
-import { FOLDER_ORIGINS, guardStatesOf, seedGuardedHome } from '../helpers/guarded-node.js';
-import { seedAcceptedSetup, seedUnacceptedSetup, SETUP_WORKER } from '../helpers/role-delivery.js';
+import { seedListedNode } from '../helpers/listed-node.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedSetupText, SETUP_WORKER } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -270,16 +269,19 @@ describe('the words of the command line (refusal 1)', () => {
   });
 });
 
-describe('the caller rule refuses before the worker is read (refusals 2 to 4)', () => {
+describe('the caller and the tmux session (refusals 2 to 4)', () => {
   it.each([
-    ['no TMUX_PANE', { TMUX_PANE: undefined }],
-    ['a TMUX_PANE that is no pane id', { TMUX_PANE: 'coordinator' }],
-    ['the session word of a worker', { FACTORY_SESSION: WORKER }],
-  ])('a caller with %s is exit 2, and no tmux call runs', async (_name, env) => {
+    ['outside tmux', { TMUX_PANE: undefined, FACTORY_SESSION: undefined }],
+    ['in the pane of another worker', { TMUX_PANE: '%9', FACTORY_SESSION: 'beta' }],
+  ])('a caller %s resets the worker', async (_name, env) => {
     const world = await make({ env });
-    const before = world.deps.calls.length;
-    expect(codeOf(await refused(world, 'in the pane of the coordinator'))).toBe(2);
-    expect(world.deps.calls).toHaveLength(before);
+    valueOf(await world.reset('compact', withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact')))));
+    expect(world.tmux.typed()).toEqual(keysOf('/compact'));
+  });
+
+  it('a coordinator pane that ended does not stop the reset', async () => {
+    const world = await make({ tmux: { endedCoordinators: [NODE] } });
+    valueOf(await world.reset('compact', withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact')))));
   });
 
   it('a tmux session that does not run is exit 3, and the remedy is the start command', async () => {
@@ -291,29 +293,6 @@ describe('the caller rule refuses before the worker is read (refusals 2 to 4)', 
   it('a tmux session of another factory folder is exit 4, and the remedy names the shutdown command', async () => {
     const world = await make({ tmux: { sessions: { [NODE]: '/other/node' } }, panes: [] });
     expect(codeOf(await refused(world, 'factory shutdown'))).toBe(4);
-  });
-
-  it('a tmux session with no pane of the coordinator is exit 3, and the remedy is the start command', async () => {
-    const world = await make();
-    world.serverCall(['set-option', '-p', '-u', '-t', COORDINATOR_PANE, tmuxNames.optionNode]);
-    const error = await refused(world, 'factory start');
-    expect(codeOf(error)).toBe(3);
-    expect(error.message).toContain('has no pane of the coordinator');
-  });
-
-  it('a coordinator pane that ended is exit 3, and the remedy is the start command', async () => {
-    const error = await refused(await make({ tmux: { endedCoordinators: [NODE] } }), 'factory start');
-    expect(codeOf(error)).toBe(3);
-  });
-
-  it('a coordinator pane with a start command that is not the launch of the coordinator is exit 4, and the remedy is to look at the pane', async () => {
-    expect(
-      codeOf(await refused(await make({ tmux: { coordinatorCommands: { [NODE]: ['sleep', '3000'] } } }), 'Look at the pane in tmux')),
-    ).toBe(4);
-  });
-
-  it('a caller in another pane of the session is exit 2, and the remedy names the pane of the coordinator', async () => {
-    expect(codeOf(await refused(await make({ env: { TMUX_PANE: '%1' } }), 'in the pane %0'))).toBe(2);
   });
 });
 
@@ -403,18 +382,20 @@ describe('the process, the settings and the push (refusals 9 to 12)', () => {
     expect(error.hint).toContain('factory restart alpha');
   });
 
-  it('a settings file newer than the pane process is exit 3, and the remedy is the restart command', async () => {
+  it('work copy settings that turn every hook off are exit 3, though the last event is a stop, and nothing is typed', async () => {
     const world = await make();
-    world.deps.mtimes.set(SETTINGS_FILE, START + SECOND);
-    const error = await refused(world, 'factory restart alpha');
+    world.deps.seed(SETTINGS_FILE, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    const error = await refused(world, 'factory worker resume alpha');
     expect(codeOf(error)).toBe(3);
-    expect(error.hint).toContain('permission rule');
+    expect(error.message).toContain(`disableAllHooks is true in ${SETTINGS_FILE}`);
+    expectNothingTyped(world);
   });
 
-  it('a settings file that changed at the very start of the pane process is refused too: it must be strictly earlier', async () => {
+  it('a settings file newer than the pane process does not stop the reset', async () => {
     const world = await make();
-    world.deps.mtimes.set(SETTINGS_FILE, START);
-    expect(codeOf(await refused(world, 'factory restart alpha'))).toBe(3);
+    world.deps.mtimes.set(SETTINGS_FILE, NOW);
+    valueOf(await world.reset('compact', withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact')))));
+    expect(world.tmux.typed()).toEqual(keysOf('/compact'));
   });
 
   it('work that is not pushed is exit 1, and the refusal gives the reason', async () => {
@@ -444,51 +425,43 @@ describe('the process, the settings and the push (refusals 9 to 12)', () => {
 
 describe('the role text of the worker is checked before the push and before the keys', () => {
   const KINDS = ['clear', 'compact'] as const;
-  const SETUP_FILE = `${HOME}/${SETUP_WORKER}`;
   const againOf = (kind: ResetKind): string => `run "factory worker reset ${WORKER} --${kind}" again.`;
 
-  it.each(KINDS)('a setup text that the owner did not accept is exit 4 for a %s, and the remedy runs the reset again', async (kind) => {
+  it.each(KINDS)('a setup file with a fault is exit 1 for a %s, and the remedy runs the reset again', async (kind) => {
     const world = await make();
-    seedUnacceptedSetup(world.deps, HOME, 'Write tests first.\n');
-    const error = await refused(world, 'Accept', kind);
-    expect(codeOf(error)).toBe(4);
-    expect(error.message).toBe(roleText.reasons.notAccepted);
+    seedFaultySetup(world.deps, HOME);
+    const error = await refused(world, 'Correct', kind);
+    expect(codeOf(error)).toBe(1);
+    expect(error.message).toBe(FAULTY_SETUP_MESSAGE);
     expect(error.hint).toContain(againOf(kind));
   });
 
   it('a text above the cap is exit 1, and the refusal names its size and the cap', async () => {
     const world = await make();
-    seedAcceptedSetup(world.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+    seedSetupText(world.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
     const error = await refused(world, 'Shorten');
     expect(codeOf(error)).toBe(1);
     expect(error.message).toMatch(/^the role text has \d+ characters, and the cap is 9000 characters$/);
     expect(error.hint).toContain(againOf('clear'));
   });
 
-  it('a setup file that is a link is exit 4', async () => {
-    const world = await make({ links: { [SETUP_FILE]: '/elsewhere/worker.md' } });
-    const error = await refused(world, 'Fix the link');
-    expect(codeOf(error)).toBe(4);
-    expect(error.message).toBe(roleText.reasons.link);
-  });
-
   it('prints no text of the setup file', async () => {
     const world = await make();
-    seedUnacceptedSetup(world.deps, HOME, 'SECRET-LINE\n');
+    seedFaultySetup(world.deps, HOME, 'SECRET-LINE');
     expect(JSON.stringify(errorOf(await world.reset()))).not.toContain('SECRET-LINE');
   });
 
   it('refuses before the fetch of the push check', async () => {
     const gitCalls: string[] = [];
     const world = await make({ atGit: (call) => void gitCalls.push(call.args.join(' ')) });
-    seedUnacceptedSetup(world.deps, HOME, 'Write tests first.\n');
-    await refused(world, 'Accept');
+    seedFaultySetup(world.deps, HOME);
+    await refused(world, 'Correct');
     expect(gitCalls).toEqual([]);
   });
 
-  it('passes a setup text that the owner accepted, and types the line', async () => {
+  it('passes a setup text with no fault, and types the line', async () => {
     const world = await make();
-    seedAcceptedSetup(world.deps, HOME, 'Write tests first.\n');
+    seedSetupText(world.deps, HOME, 'Write tests first.\n');
     valueOf(await world.reset('clear', withProgram(world.deps, world.tmux, atWait(1, writesLine('SessionStart', NEW_SESSION, true)))));
     expect(world.tmux.typed().map((key) => key.text)).toContain('/clear');
   });
@@ -732,45 +705,34 @@ describe('the capture (refusal 18)', () => {
   });
 });
 
-describe('the hook settings checks and the guard of setup and role text', () => {
-  /** The world deps with the guard values of one read for the node: the given guard off. */
-  const withOff = (deps: FakeDeps, id: string): FakeDeps => ({ ...deps, guards: guardSourceOf({ home: HOME, values: { [id]: guardValues.off }, state: null }) });
+describe('the checks of the hook settings', () => {
   const noEvent = Object.fromEntries(Object.entries(ownSettingsEntries.hooks).filter(([name]) => name !== 'PreToolUse'));
 
-  it('keeps the coordinator hook check independent of the worker role text', async () => {
+  it('checks the hooks of the coordinator folder', async () => {
     const world = await make();
     world.deps.seed(hookSettingsPlaceOf(layoutOf(HOME).coordinatorDir).file, JSON.stringify({ hooks: noEvent }));
-    const error = errorOf(await selfReset(withOff(world.deps, guardIds.setupText), { home: HOME, config: sampleConfig() }));
+    const error = errorOf(await selfReset(world.deps, { home: HOME, config: sampleConfig() }));
     expect(codeOf(error)).toBe(3);
     expect(error.message).toContain('PreToolUse');
     expectNothingTyped(world);
   });
 
-  it.each([
-    ['settings that lack a hook event', 'PreToolUse', (world: World) => world.deps.seed(SETTINGS_FILE, JSON.stringify({ hooks: noEvent }))],
-    ['settings that changed after the session started', 'changed after the session started', (world: World) => world.deps.mtimes.set(SETTINGS_FILE, NOW)],
-  ] as const)('stops for %s only while the guard is on, and else types the line', async (_name, refusal, change) => {
-    const on = await make();
-    change(on);
-    expect(textOf(errorOf(await on.reset()))).toContain(refusal);
-    const off = await make();
-    change(off);
-    valueOf(await off.reset('compact', withProgram(withOff(off.deps, guardIds.setupText), off.tmux, atWait(1, writesLine('PreCompact')))));
-    expect(off.tmux.typed()).toEqual(keysOf('/compact'));
+  it('stops for settings that lack a hook event', async () => {
+    const world = await make();
+    world.deps.seed(SETTINGS_FILE, JSON.stringify({ hooks: noEvent }));
+    expect(textOf(errorOf(await world.reset()))).toContain('PreToolUse');
+    expectNothingTyped(world);
   });
 });
 
-describe('the guard of the pane safety', () => {
-  const withPaneSafetyOff = (deps: FakeDeps): FakeDeps => ({
-    ...deps, guards: guardSourceOf({ home: HOME, values: { [guardIds.paneSafety]: guardValues.off }, state: null }),
-  });
-  const compactOff = (world: World): Promise<CliResult<ResetOutcome>> =>
-    world.reset('compact', withProgram(withPaneSafetyOff(world.deps), world.tmux, atWait(1, writesLine('PreCompact'))));
+describe('the state of the pane and the notes', () => {
+  const compact = (world: World): Promise<CliResult<ResetOutcome>> =>
+    world.reset('compact', withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact'))));
   const summoned = async (world: World): Promise<void> => {
     valueOf(await summonWorker(world.deps, { home: HOME, session: NODE, workerId: WORKER, minutes: 15 }));
   };
-  type OffCase = readonly [name: string, refusal: string, setup: Setup, change: (world: World) => unknown];
-  const offCases: readonly OffCase[] = [
+  type StopCase = readonly [name: string, refusal: string, setup: Setup, change: (world: World) => unknown];
+  const stopCases: readonly StopCase[] = [
     ['a pane that a summon shows in the view window', 'factory layout', {}, summoned],
     ['work that is not pushed', 'is not pushed', { git: { status: { [COPY]: ' M a.ts\0' } } }, () => undefined],
     ['no resume notes', RESUME_FILE, {}, (world: World) => void world.deps.files.delete(RESUME_FILE)],
@@ -779,71 +741,53 @@ describe('the guard of the pane safety', () => {
     ['a pane in a mode of tmux', 'is in a mode of tmux', { tmux: { panesInMode: [PANE] } }, () => undefined],
   ];
 
-  it.each(offCases)('stops for %s only while the guard is on, and else types the line', async (_name, refusal, setup, change) => {
-    const on = await make(setup);
-    await change(on);
-    expect(textOf(errorOf(await on.reset('compact')))).toContain(refusal);
-    const off = await make(setup);
-    await change(off);
-    valueOf(await compactOff(off));
-    expect(off.tmux.typed()).toHaveLength(3);
+  it.each(stopCases)('stops for %s', async (_name, refusal, setup, change) => {
+    const world = await make(setup);
+    await change(world);
+    expect(textOf(errorOf(await world.reset('compact')))).toContain(refusal);
+    expectNothingTyped(world);
   });
 
   it.each([
     ['a dialog in the last-seen line', 'waits for an answer', 1, {}, (world: World) => world.deps.seed(lineFile(SESSION), lineText('Notification', NOW - MINUTE))],
     ['a numbered list of choices on the screen', 'shows a numbered list of choices', 3, { screen: DIALOG_SCREEN }, () => undefined],
-  ] as const)('stops for %s and types no keys with either guard value', async (_name, reason, code, setup, change) => {
-    const on = await make(setup);
-    const off = await make(setup);
-    change(on);
-    change(off);
-    const onResult = await on.reset('compact');
-    const offResult = await compactOff(off);
-    expectNothingTyped(on);
-    expectNothingTyped(off);
-    for (const result of [onResult, offResult]) {
-      const error = errorOf(result);
-      expect(codeOf(error)).toBe(code);
-      expect(error.message).toContain(reason);
-      expect(error.hint).toContain('answer the dialog');
-    }
-  });
-
-  it('reads no resume notes while the guard is off, and the output names no age of the notes', async () => {
-    const world = await make();
-    const outcome = valueOf(await compactOff(world));
-    expect(outcome.resumeAgeMs).toBeNull();
-    expect(resetOutput(outcome).lines.map((line) => line.text).join('\n')).not.toContain('resume notes');
-    expect(resetOutput(outcome).json).toMatchObject({ resumeAgeSeconds: null });
+  ] as const)('stops for %s and types no keys', async (_name, reason, code, setup, change) => {
+    const world = await make(setup);
+    change(world);
+    const error = errorOf(await world.reset('compact'));
+    expectNothingTyped(world);
+    expect(codeOf(error)).toBe(code);
+    expect(error.message).toContain(reason);
+    expect(error.hint).toContain('answer the dialog');
   });
 
   it.each([
     ['a pane whose start command changes after the checks', 4, (nth: number, stdout: string) => (nth === 1 ? stdout : withStartCommand(stdout, 'sleep 300'))],
     ['a pane whose process id changes after the checks', 3, (nth: number, stdout: string) => (nth === 1 ? stdout : withPid(stdout, 4778))],
-  ] as const)('refuses %s also while the guard is off', async (_name, code, rewriteBind) => {
+  ] as const)('refuses %s', async (_name, code, rewriteBind) => {
     const world = await make({ rewriteBind });
-    expect(codeOf(errorOf(await compactOff(world)))).toBe(code);
+    expect(codeOf(errorOf(await compact(world)))).toBe(code);
     expectNothingTyped(world);
   });
 
-  it('refuses a line of another session marker also while the guard is off', async () => {
+  it('refuses a line of another session marker', async () => {
     const world = await make();
     world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, 'beta'));
-    expect(codeOf(errorOf(await compactOff(world)))).toBe(3);
+    expect(codeOf(errorOf(await compact(world)))).toBe(3);
     expectNothingTyped(world);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('worker reset in %s: the guard of the pane safety through the command', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.paneSafety))('exits 3 and types no key for a pane in a mode of tmux only while the guard counts as on, and else types the line, with the guard %s', async (_state, setup, on) => {
+describe('worker reset: a pane in a mode of tmux', () => {
+  it('exits 3 and types no key for a pane in a mode of tmux', async () => {
     const world = await make({ tmux: { panesInMode: [PANE] } });
-    seedGuardedHome(world.deps, HOME, { ...setup, origin });
+    seedListedNode(world.deps, HOME);
     const sink = captureSink();
     const deps = withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact')));
     const code = await runCli(['worker', 'reset', WORKER, '--compact', '--home', HOME], deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 3 : 0);
-    expect(sink.errors.join('').includes(`the pane ${PANE} is in a mode of tmux`)).toBe(on);
-    expect(world.tmux.typed()).toEqual(on ? [] : keysOf('/compact'));
+    expect(code, sink.errors.join('')).toBe(3);
+    expect(sink.errors.join('').includes(`the pane ${PANE} is in a mode of tmux`)).toBe(true);
+    expect(world.tmux.typed()).toEqual([]);
   });
 });
 
@@ -866,11 +810,8 @@ describe('the order of the checks', () => {
     world.setPs(exited(0, `${ETIME}\n`));
     expect(await next()).toContain('PreToolUse');
     world.deps.seed(SETTINGS_FILE, JSON.stringify(ownSettingsEntries));
-    world.deps.mtimes.set(SETTINGS_FILE, NOW);
-    expect(await next()).toContain('changed after the session started');
-    world.deps.mtimes.set(SETTINGS_FILE, NOW - HOUR);
-    seedUnacceptedSetup(world.deps, HOME, 'Write tests first.\n');
-    expect(await next()).toContain(roleText.reasons.notAccepted);
+    seedFaultySetup(world.deps, HOME);
+    expect(await next()).toContain(FAULTY_SETUP_MESSAGE);
     world.deps.files.delete(`${HOME}/${SETUP_WORKER}`);
     expect(await next()).toContain('is not pushed');
     world.setGit({});

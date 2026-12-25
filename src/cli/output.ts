@@ -120,12 +120,6 @@ export const renderWarnings = (warnings: readonly string[]): string =>
   warnings.map((warning) => `warning: ${printable(warning)}\n`).join('');
 
 /**
- * The characters that show as nothing and that no control or format class holds: the variation selectors, the Hangul
- * fillers and the Mongolian free variation selectors.
- */
-export const INVISIBLE_FILLER = /[\u{115f}\u{1160}\u{180b}-\u{180d}\u{180f}\u{3164}\u{fe00}-\u{fe0f}\u{ffa0}\u{e0100}-\u{e01ef}]/u;
-
-/**
  * Every control character, apart from the characters in `kept` (a regex class body), every character that only formats text,
  * every line or paragraph separator, every default ignorable code point (the fillers, the combining grapheme joiner and the code
  * points that Unicode reserves to be ignored, assigned or not) and every lone surrogate, which the screen shows as nothing or as a
@@ -145,11 +139,8 @@ const escapeOf = (character: string): string => {
   return code <= 0xff ? `\\x${code.toString(16).padStart(2, '0')}` : `\\u{${code.toString(16)}}`;
 };
 
-/** The always-on escape core for text that an owner must see in full. */
-export const visibleTextCore = (value: string): string => value.replace(HIDDEN_CHARACTERS, escapeOf);
-
 /** The text with each control character shown as an escape, so that the screen shows the text of the bytes. */
-export const visibleText = (value: string): string => visibleTextCore(value);
+export const visibleText = (value: string): string => value.replace(HIDDEN_CHARACTERS, escapeOf);
 
 /** Show a value on one line without treating its tabs or line breaks as layout. */
 export const visibleLine = (value: string): string => visibleText(value).replaceAll('\n', '\\n').replaceAll('\t', '\\t');
@@ -161,13 +152,11 @@ const LINE_BREAKS_AND_TABS = /[\n\r\t]/g;
  * characters (control, bidi, format, invisible and lone surrogate) are removed, and the line is cut to `width` characters. A pair of code
  * units that make one character is never cut in half.
  */
-export const displayLineCore = (text: string, width: number = maxDisplayWidth): string => {
+export const displayLine = (text: string, width: number = maxDisplayWidth): string => {
   const clean = text.replace(LINE_BREAKS_AND_TABS, ' ').replace(HIDDEN_CHARACTERS, '');
   const cut = clean.slice(0, Math.max(0, width));
   return cut.length < clean.length && /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
 };
-
-export const displayLine = (text: string, width: number = maxDisplayWidth): string => displayLineCore(text, width);
 
 /**
  * The same rule as HIDDEN_CHARACTERS, as a copy with no global flag. A global regex keeps `lastIndex` between two calls of `.test`,

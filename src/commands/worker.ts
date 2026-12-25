@@ -6,16 +6,8 @@ import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js'
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import { durationMinutes, isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
-import {
-  declinedHookText,
-  ensureHookSettings,
-  ownDenyRulesOf,
-  requireHookConsent,
-  type HookConsentRequest,
-} from '../core/claude-settings.js';
+import { requireCheckoutSettings } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
-import { isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { addWorkTree, branchExists, isWorkTreeRoot } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -30,12 +22,9 @@ import {
   files,
   flags,
   flagText,
-  guardIds,
   homeTrustWords,
-  hookSessions,
   lastSeen,
   maxEchoChars,
-  places,
   program,
   roles,
   schemaIds,
@@ -46,13 +35,12 @@ import {
   workerRecord,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { checkFileTokens } from '../safety/secrets.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { dismissLine } from '../workers/dismiss.js';
 import { readAssignment } from '../workers/assignment.js';
 import { ensureCloneExclude } from '../workers/exclude.js';
 import { holdOf, markWords, writeHold } from '../workers/hold.js';
-import { launchWorker, requireCleanTrackedSettings, resumeLine, resumeWorker } from '../workers/launch.js';
+import { launchWorker, resumeLine, resumeWorker } from '../workers/launch.js';
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
@@ -75,15 +63,13 @@ export interface WorkerOptions extends UsageTargetOptions {
   readonly home: string | undefined;
   /** The id of the project of a new worker. */
   readonly project: string | undefined;
-  /** True when the person gave the yes flag. It is the consent to the change of the hook settings. */
-  readonly yes: boolean;
   /** The text of the time flag of a summon, `<n>m` or `<n>h`. Undefined: the default time. */
   readonly duration: string | undefined;
   /** True when the person gave the clear flag. Only a reset reads it. Absent: false. */
   readonly clear?: boolean;
   /** True when the person gave the compact flag. Only a reset reads it. Absent: false. */
   readonly compact?: boolean;
-  /** The exact id of a recorded decision. Only `relay` reads it. */
+  /** The exact id of a closed request. Only `relay` reads it. */
   readonly decision?: string | undefined;
   /** The path of the assignment file of a new worker. Only `new` reads it. Absent: the worker has no assignment. */
   readonly assignment?: string | undefined;
@@ -100,25 +86,12 @@ const needsUsage = (what: string): CliResult<never> =>
 
 const text = (line: string): OutLine => ({ level: 'text', text: line });
 
-/** The line of a copied assignment while the task-files guard is off: the place check of the file did not run. */
-const UNPLACED_LINE = text(
-  `The guard ${guardIds.taskFiles} is off, so the check of the assignment file did not look for a dot part.`,
-);
-
 /** The same error with this remedy line. */
 const withHint = (error: CliError, hint: string): CliError => ({ ...error, hint });
 
 /** The command that a person types for the new worker of a project, with its two words that the person chooses. */
 const newLine = (id: string, project: string): string =>
   `${commandText(commandLines.workerNew)} ${id} ${flagText(flags.project)} ${project}`;
-
-/** The request for the consent to the hook settings of a work copy. */
-const hookRequestOf = async (deps: Deps, home: string, workCopy: string, yes: boolean, idleCompaction: boolean): Promise<CliResult<HookConsentRequest>> => {
-  const deny = await ownDenyRulesOf(deps, home, workCopy);
-  return deny.ok
-    ? ok({ folder: workCopy, home, session: hookSessions.workCopy, yes, command: commandLines.workerNew, idleCompaction, deny: { rules: deny.value.rules, add: true } })
-    : deny;
-};
 
 /** Where a new worker lives, and what it is called. */
 interface NewWorkerPlan {
@@ -244,16 +217,14 @@ const removeCopyAndBranch = (plan: NewWorkerPlan): string => {
  */
 const removeByHand = (plan: NewWorkerPlan, home: string): string =>
   `After its branch is pushed, ${program} can remove it: run "${commandText(dismissLine(plan.id))}" to see the steps, ` +
-  `then add ${flagText(flags.yes)} in a terminal window outside a ${places.session}. ` +
-  `The ${roles.coordinator} may instead run "${commandText(`${dismissLine(plan.id)} ${flagText(flags.closed)}`)}" in its ${places.session}, ` +
-  `only when an item of the ${roles.worker} is closed and its branch is pushed. ` +
+  `then add ${flagText(flags.yes)}. ` +
   `To remove the ${roles.worker} by hand, run ${removeCopyAndBranch(plan)}. ` +
   `Then delete the folder ${shellWord(workerPathsOf(home, plan.id).dir)}.`;
 
 /**
  * The error of a step after the work copy, the branch and the record exist. Nothing is undone, and the remedy names the steps that
  * remove the worker by hand. `skipsSetup` is true for a step that ends before the launch: `worker resume` starts the worker then,
- * but it does not make the exclude entry or the hook settings that the failed run did not reach.
+ * but it does not make the exclude entry that the failed run did not reach.
  */
 const keptCopy = (error: CliError, plan: NewWorkerPlan, home: string, skipsSetup: boolean): CliError =>
   withHintParts(error, [
@@ -261,7 +232,7 @@ const keptCopy = (error: CliError, plan: NewWorkerPlan, home: string, skipsSetup
     ...(skipsSetup
       ? [
           `To start the ${roles.worker}, run "${commandText(resumeLine(plan.id))}". ` +
-            'That command does not make the exclude entry or the hook settings again.',
+            'That command does not make the exclude entry again.',
         ]
       : []),
     removeByHand(plan, home),
@@ -311,16 +282,14 @@ const gitKeptHint = (error: CliError, plan: NewWorkerPlan): CliError =>
   ]);
 
 /**
- * The steps that write, in order, after every check and the consent of the hook settings:
+ * The steps that write, in order, after every check:
  * 1. the work copy, a new work tree of the clone on a new branch;
  * 2. the record of the worker, before the launch, so the hook of the session can write its last-seen line;
  * 3. the copy of the assignment text into the inbox folder of the worker, when the person gave a file (`assignment` is the text that the
  *    source check read);
  * 4. the exclude entry of the clone for the settings file of the work copy;
- * 5. the settings file of the work copy, with the question for the consent when a terminal window can ask;
- * 6. the warning about the machine, which never stops the command, while the guard of the machine limits is on;
- * 7. the launch, which checks the settings files of the work copy and the delivery of the role text before it starts the pane: a
- *    work copy with no own hook (a no to the question) is refused there, and the work copy, the branch and the record stay.
+ * 5. the warning about the machine, which never stops the command;
+ * 6. the launch, which checks the role text and writes the settings file of the work copy before it starts the pane.
  * A failure after step 1 keeps what exists and names the steps that remove the worker by hand.
  */
 const makeWorker = async (
@@ -328,9 +297,7 @@ const makeWorker = async (
   home: string,
   config: FactoryConfig,
   plan: NewWorkerPlan,
-  hookRequest: HookConsentRequest,
   assignment: string | null,
-  guards: GuardValues,
 ): Promise<CliResult<{ readonly paneId: string; readonly proxy: string | null; readonly warnings: readonly string[] }>> => {
   const { id, project, clone, workCopy, branch } = plan;
   const made = await addWorkTree(deps, clone, branch, workCopy);
@@ -346,21 +313,14 @@ const makeWorker = async (
   }
   const exclude = await ensureCloneExclude(deps, clone);
   if (!exclude.ok) return { ...exclude, error: keptCopy(exclude.error, plan, home, true) };
-  const hook = await ensureHookSettings(deps, { ...hookRequest, dryRun: false });
-  if (!hook.ok) return { ...hook, error: keptCopy(hook.error, plan, home, true) };
-  if (hook.value.kind === 'declined') {
-    deps.warn(declinedHookText(hook.value, commandLines.workerNew, hookSessions.workCopy));
-  }
-  if (isGuardOn(guards, guardIds.machineLimits)) {
-    for (const line of machineWarnings(await gatherMachine(deps, home, config.core.limits))) deps.warn(line);
-  }
-  const launched = await launchWorker(deps, { home, config, guards, workerId: id, workCopy, retry: resumeLine(id) });
+  for (const line of machineWarnings(await gatherMachine(deps, home, config.core.limits))) deps.warn(line);
+  const launched = await launchWorker(deps, { home, config, workerId: id, workCopy, retry: resumeLine(id) });
   if (!launched.ok) return { ...launched, error: keptCopy(launched.error, plan, home, false) };
   return ok(launched.value);
 };
 
 const runNew = async (
-  base: Deps,
+  deps: Deps,
   options: WorkerOptions,
   args: readonly string[],
   registry: RecipeRegistry,
@@ -377,13 +337,12 @@ const runNew = async (
     );
   }
 
-  const located = await locateNode(base, options, registry);
+  const located = await locateNode(deps, options, registry);
   if (!located.ok) return located;
   const home = located.value;
-  const prepared = await prepareLaunch(base, home, registry, commandText(commandLines.workerNew));
+  const prepared = await prepareLaunch(deps, home, registry, commandText(commandLines.workerNew));
   if (!prepared.ok) return prepared;
-  // Every later step acts on the guard values of the launch checks.
-  const { config, notes, deps } = prepared.value;
+  const { config, notes } = prepared.value;
 
   const plan = await planNew(deps, home, config, id, options.project);
   if (!plan.ok) return plan;
@@ -391,24 +350,17 @@ const runNew = async (
   const again = assignmentAgain(id, options.project);
   const assignment = options.assignment === undefined ? ok(null) : await readAssignment(deps, { home, path: options.assignment, again });
   if (!assignment.ok) return assignment;
-  if (assignment.value !== null) {
-    const tokens = checkFileTokens(assignment.value, prepared.value.guards.values, `Remove the token from the assignment file. Then run "${commandText(again)}" again.`);
-    if (!tokens.ok) return tokens;
-  }
-  // Every refusal about the settings comes before the first write. The new branch starts at the last commit of the clone, so the
-  // files that git puts into the work copy are known now: the settings checks and the consent run on them.
-  // The question itself comes after the work copy exists, when a terminal can ask.
-  const tracked = await requireCleanTrackedSettings(deps, home, plan.value.clone, plan.value.workCopy);
-  if (!tracked.ok) return tracked;
+  // Every refusal about the settings file comes before the first write. The new branch starts at the last commit of the clone, so
+  // the file that git puts into the work copy is known now.
+  const settings = await requireCheckoutSettings(deps, plan.value.clone, {
+    home, folder: plan.value.workCopy, command: commandLines.workerNew, idleCompaction: config.core.session.idle_compaction,
+  });
+  if (!settings.ok) return settings;
   // A role text that no session could get stops the command here, so that no work copy, no branch and no record are made for it.
-  const role = await requireRoleText(deps, { home, config, guards: prepared.value.guards.values, retry: newLine(id, options.project) });
+  const role = await requireRoleText(deps, { home, config, retry: newLine(id, options.project) });
   if (!role.ok) return role;
-  const request = await hookRequestOf(deps, home, plan.value.workCopy, options.yes, config.core.session.idle_compaction);
-  if (!request.ok) return request;
-  const consent = await requireHookConsent(deps, request.value, tracked.value.localText);
-  if (!consent.ok) return consent;
 
-  const made = await makeWorker(deps, home, config, plan.value, request.value, assignment.value, prepared.value.guards.values);
+  const made = await makeWorker(deps, home, config, plan.value, assignment.value);
   if (!made.ok) return made;
   await syncUsageAfterChange(deps, home, config, target);
   const { workCopy, branch, project } = plan.value;
@@ -422,7 +374,6 @@ const runNew = async (
         homeTrustWords.remedy(home, config.core.session.agent),
       ].join(' ')),
       ...(copy === null ? [] : [text(`Copied the assignment to ${relative(home, copy)}.`)]),
-      ...(copy === null || isGuardOn(prepared.value.guards.values, guardIds.taskFiles) ? [] : [UNPLACED_LINE]),
     ],
     json: {
       schema: schemaIds.workerNew,
@@ -519,35 +470,16 @@ type ResumeChoice =
   | { readonly kind: 'resume'; readonly sessionId: string }
   | { readonly kind: 'new'; readonly warning: string };
 
-/** The stop of a resume while a pane of the worker runs (exit 2). `what` names the worker or its session. */
-const runsAlready = (live: readonly BoundPane[], id: string, what: string): CliResult<never> => {
-  const ids = live.map((pane) => pane.paneId);
-  return usageError(
-    `${what} runs already in the ${ids.length === 1 ? 'pane' : 'panes'} ${ids.join(', ')}`,
-    `To end it, run "${commandText(commandLines.workerStop)} ${id}". Then run "${commandText(resumeLine(id))}" again.`,
-  );
-};
-
 /**
  * The session that a resume continues. A program in a worker pane can write the pointer to its own last session, so the pointer
  * counts only when the line belongs to this worker (`readOwnLastSeen`): the session of the coordinator and the session of another
- * worker never pass. A live pane of the worker writes the pointer of the worker, so with a live pane the session is the one of
- * that pane: a resume of it is a stop (exit 2), because two panes then hold one session. Any other state starts a new
- * conversation, with a warning that says that the earlier one is NOT resumed.
+ * worker never pass. The caller stops first when a pane of the worker runs (`requireNoLivePane`), so no live pane holds the session.
+ * Any other state starts a new conversation, with a warning that says that the earlier one is NOT resumed.
  */
-const chooseSession = async (
-  deps: Deps,
-  home: string,
-  id: string,
-  live: readonly BoundPane[],
-): Promise<CliResult<ResumeChoice>> => {
+const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ResumeChoice>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
-  if (seen.value.state === 'valid') {
-    const sessionId = seen.value.line[lastSeen.keys.sessionId];
-    if (live.length > 0) return runsAlready(live, id, `the session ${sessionId} of the ${roles.worker} ${id}`);
-    return ok({ kind: 'resume', sessionId });
-  }
+  if (seen.value.state === 'valid') return ok({ kind: 'resume', sessionId: seen.value.line[lastSeen.keys.sessionId] });
   const cause =
     seen.value.why === 'no-line'
       ? 'no valid last-seen line'
@@ -561,24 +493,29 @@ const chooseSession = async (
 };
 
 /** A pane of the worker whose program runs is a stop of the resume (exit 2): the worker runs already. */
-const requireNoLivePane = (panes: readonly BoundPane[], id: string): CliResult<void> =>
-  panes.length === 0 ? ok(undefined) : runsAlready(panes, id, `the ${roles.worker} ${id}`);
+const requireNoLivePane = (panes: readonly BoundPane[], id: string): CliResult<void> => {
+  if (panes.length === 0) return ok(undefined);
+  const ids = panes.map((pane) => pane.paneId);
+  return usageError(
+    `the ${roles.worker} ${id} runs already in the ${ids.length === 1 ? 'pane' : 'panes'} ${ids.join(', ')}`,
+    `To end it, run "${commandText(commandLines.workerStop)} ${id}". Then run "${commandText(resumeLine(id))}" again.`,
+  );
+};
 
 /**
  * `worker resume ID`: starts the program of a stopped worker again, in a new pane, with the earlier conversation when it is
  * the one of this worker. In order:
- * 1. the checks of `worker new` (the root, the tools and the tmux session): a failing root check is exit 4 and changes nothing;
+ * 1. the checks of `worker new` (the root, the tools and the tmux session): a project folder outside the root is exit 4 and changes nothing;
  * 2. the record must exist (exit 2). Each pane that carries the mark of the worker is read and bound to the worker
  *    (`readWorkerPanes`): a pane that the launch of the worker did not make is a stop (exit 4), and it is not taken for the
- *    pane of the worker that runs. While pane safety is on, a pane of the worker that runs is a stop (exit 2);
- * 3. the session to resume. No valid line, or a line that does not belong to the worker, gives no `--resume` and one warning.
- *    A session to resume while a pane of the worker runs is a stop (exit 2) with every guard value;
+ *    pane of the worker that runs. A pane of the worker that runs is a stop (exit 2);
+ * 3. the session to resume. No valid line, or a line that does not belong to the worker, gives no `--resume` and one warning;
  * 4. `resumeWorker` closes the old panes of the worker whose programs ended, by their ids (a pane that a summon left in the slot
- *    goes back first, and the board comes back into the slot), then launches by the same path as `worker new` (it checks the
- *    settings files of the work copy).
+ *    goes back first, and the board comes back into the slot), then launches by the same path as `worker new` (it writes the hook
+ *    settings of the work copy).
  */
 const runResume = async (
-  base: Deps,
+  deps: Deps,
   options: WorkerOptions,
   args: readonly string[],
   registry: RecipeRegistry,
@@ -587,13 +524,12 @@ const runResume = async (
   if (args.length !== 1 || id === undefined) {
     return needsUsage(`${workerCommands.resume} takes one argument: the id of the ${roles.worker}`);
   }
-  const located = await locateNode(base, options, registry);
+  const located = await locateNode(deps, options, registry);
   if (!located.ok) return located;
   const home = located.value;
-  const prepared = await prepareLaunch(base, home, registry, commandText(resumeLine(id)));
+  const prepared = await prepareLaunch(deps, home, registry, commandText(resumeLine(id)));
   if (!prepared.ok) return prepared;
-  // Every later step acts on the guard values of the launch checks.
-  const { config, notes, deps } = prepared.value;
+  const { config, notes } = prepared.value;
 
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerResume));
   if (!record.ok) return record;
@@ -604,9 +540,9 @@ const runResume = async (
     again: resumeLine(id),
   });
   if (!panes.ok) return panes;
-  const running = isGuardOn(prepared.value.guards.values, guardIds.paneSafety) ? requireNoLivePane(panes.value.live, id) : ok(undefined);
+  const running = requireNoLivePane(panes.value.live, id);
   if (!running.ok) return running;
-  const chosen = await chooseSession(deps, home, id, panes.value.live);
+  const chosen = await chooseSession(deps, home, id);
   if (!chosen.ok) return chosen;
 
   const launched = await resumeWorker(deps, {
@@ -615,7 +551,6 @@ const runResume = async (
     workerId: id,
     workCopy: record.value.workCopy,
     retry: resumeLine(id),
-    guards: prepared.value.guards.values,
     deadPanes: panes.value.dead,
     ...(chosen.value.kind === 'resume' ? { resumeId: chosen.value.sessionId } : {}),
   });
@@ -704,7 +639,7 @@ const runSummon = async (
 
 /**
  * `worker reset ID --clear|--compact`: the words of the command line (exit 2), then the factory folder and its config, then
- * `resetWorker`, which does the caller rule and every other check before it types.
+ * `resetWorker`, which does every check before it types.
  */
 const runReset = async (
   deps: Deps,
@@ -724,7 +659,7 @@ const runReset = async (
   return reset.ok ? ok(resetOutput(reset.value)) : reset;
 };
 
-/** Check the relay words before any read. Use the local board of the target node for the decision proof. */
+/** Check the relay words before any read. The local board of the target node tells if the request is closed. */
 const runRelay = async (
   deps: Deps,
   options: WorkerOptions,
@@ -746,7 +681,7 @@ const runRelay = async (
   if (!loaded.ok) return loaded;
   const config = loaded.value;
   const connector = localBoardOf(deps, home, config, commands.worker);
-  const relayed = await relayWorker(deps, { home, config, workerId, id }, (decision) => connector.decisionRead(decision));
+  const relayed = await relayWorker(deps, { home, config, workerId, id }, (request) => connector.requestState(request));
   return relayed.ok ? ok(relayOutput(relayed.value)) : relayed;
 };
 
@@ -792,7 +727,7 @@ const runWatch = async (
 /**
  * `worker mark ID parked|on-hold|none`: sets the hold word of the worker, or clears it with `none` (`writeHold`). The words are
  * checked first (exit 2), then the node, then the record of the worker (`requireRecord`). It writes only the hold file of the worker.
- * A hold word is no approval.
+ * No check of factory reads a hold word.
  */
 const runMark = async (
   deps: Deps,

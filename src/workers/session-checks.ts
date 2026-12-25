@@ -1,21 +1,17 @@
-import { basename, dirname } from 'node:path';
 import { notReady, safetyRefusal, type CliResult } from '../cli/errors.js';
-import type { FactoryConfig } from '../config/schema.js';
-import { holdsAnyOwnCommand, hookSettingsPlaceOf, missingDenyRules, missingHookEvents, ownDenyRulesOf } from '../core/claude-settings.js';
+import { holdsAnyOwnCommand, hookSettingsPlaceOf, missingHookEvents, turnsHooksOff } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
+import { processStartSecondOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
-import { guardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { toolNames } from '../core/tools.js';
 import { isRecord } from '../migrate/inspect.js';
-import { claudeSettingKeys, commandLines, commands, commandText, flags, flagText, guardDenyWords, guardIds, hookNames, maxFileBytes, paneElapsed, roleText, type HookEvent } from '../names.js';
+import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
 import { parseJsonText } from '../state/load.js';
-import { readCheckedFile, type NamedPath } from './registry.js';
-import { requireRoleText } from './role-text.js';
+import type { OwnSessionRead } from './last-seen.js';
+import { readCheckedFile, readWorkerRecord, type NamedPath } from './registry.js';
 
 /**
- * The checks that `worker reset` and `self reset` share before they type a line into a session pane, and the check of the role text
- * delivery that a launch, a restart and a reboot run before any pane starts (`requireRoleDelivery`). Each check stands alone and
+ * The checks that `worker reset` and `self reset` share before they type a line into a session pane. Each check stands alone and
  * returns a `CliResult`: a session that is not ready is exit 3, and a link where a plain file must be is exit 4. A command that
  * names `again` gets it back in the remedy line, as the command to run again after the fix (without the program name).
  */
@@ -55,18 +51,26 @@ export const paneProcessStart = async (deps: Deps, pid: number, again: string): 
   return elapsed === null ? unreadable() : ok(now - elapsed);
 };
 
+/** Why an event from before the start of the process says nothing about the session. */
+const LINE_NOT_LATER = 'the last-seen line is not later than the start of the session';
+
+/** True when the event is later than the start. The inclusive boundary also takes the start itself. A text that is no time is not later. */
+export const isLineAfterStart = (eventAt: string, start: number, boundary: 'strict' | 'inclusive'): boolean => {
+  const at = Date.parse(eventAt);
+  return Number.isFinite(at) && (at > start || (boundary === 'inclusive' && at === start));
+};
+
 /**
  * Compare the last-seen time with the process start. Reset and watch use a strict bound on the elapsed-time estimate.
- * Refresh uses the first millisecond of the start second from `ps`. A report in that second counts, but an earlier second does not.
- * Refuse an invalid timestamp in either case (exit 3).
+ * Refresh, stop and status use the first millisecond of the start second from `ps`. A report in that second counts, but an earlier
+ * second does not. Refuse an invalid timestamp in either case (exit 3).
  */
 export const requireLineAfterStart = (
   eventAt: string, start: number, again: string, boundary: 'strict' | 'inclusive' = 'strict',
 ): CliResult<void> => {
-  const at = Date.parse(eventAt);
-  if (Number.isFinite(at) && (at > start || (boundary === 'inclusive' && at === start))) return ok(undefined);
+  if (isLineAfterStart(eventAt, start, boundary)) return ok(undefined);
   return notReady(
-    'the last-seen line is not later than the start of the session',
+    LINE_NOT_LATER,
     `Wait until the session reports, or look at the pane in tmux. Then run "${commandText(again)}" again.`,
   );
 };
@@ -111,18 +115,12 @@ export const requireResumeFile = async (deps: Deps, request: ResumeFileRequest):
 };
 
 export interface SettingsRequest {
-  readonly home: string;
   /** The session folder: the work copy of a worker, or the coordinator folder. */
   readonly folder: string;
   /** The command that starts the session again, without the program name: for example `restart alpha` or `reboot`. */
   readonly then: string;
-  /** The remedy line for a missing hook event. Absent: run `upgrade`, then the command in `then`. */
-  readonly remedy?: string;
-}
-
-export interface SettingsAgeRequest extends SettingsRequest {
-  /** When the process of the session started, in milliseconds since the epoch (`paneProcessStart`). */
-  readonly start: number;
+  /** The id of the worker of the folder. Absent for the coordinator folder. */
+  readonly worker?: string;
 }
 
 /** Check the session folder, its `.claude` folder and the hook settings file, in that order. Do not check parent folders. */
@@ -135,7 +133,8 @@ const settingsPartsOf = (folder: string): { readonly folders: readonly NamedPath
 };
 
 /**
- * The hook events that lack the own command and the idle value of a parsed settings file. An absent file has no own hook.
+ * The hook events that lack the own command, the idle value, and the key that turns every hook off, of a parsed settings file.
+ * An absent file has no own hook.
  * A file that does not parse, exceeds the limit or has the wrong kind has its own state.
  * A link at the session folder, its `.claude` folder or the file stops the read. Parent folders are not checked.
  */
@@ -143,13 +142,10 @@ export type HookSettingsRead =
   | {
       readonly state: 'plain';
       readonly file: string;
-      /** True when the file is not there. */
-      readonly fileAbsent: boolean;
       readonly missing: readonly HookEvent[];
-      readonly missingDeny: readonly string[];
-      readonly skipped: readonly string[];
       readonly idleCompaction: boolean | null;
       readonly hasOwnHook: boolean;
+      readonly hooksOff: boolean;
     }
   | { readonly state: 'not-parsed'; readonly file: string }
   | { readonly state: 'link'; readonly file: string; readonly reason: string; readonly part: 'file' | 'folder' };
@@ -159,20 +155,15 @@ export type HookSettingsRead =
  * event needs one (`missingHookEvents`). Refuse a link at the session folder, its `.claude` folder or the file.
  * Parent folders are not checked. The read changes nothing.
  */
-export const readHookSettings = async (deps: Deps, home: string, folder: string): Promise<CliResult<HookSettingsRead>> => {
+export const readHookSettings = async (deps: Deps, folder: string): Promise<CliResult<HookSettingsRead>> => {
   const { folders, file } = settingsPartsOf(folder);
   const read = await readCheckedFile(deps, folders, file, maxFileBytes);
   if (!read.ok) return read;
   const found = read.value;
-  const deny = await ownDenyRulesOf(deps, home, folder);
-  if (!deny.ok) return deny;
   if (found.state === 'invalid' && found.cause === 'link') return ok({ state: 'link', file: file.path, reason: found.reason, part: found.part });
   if (found.state === 'invalid') return ok({ state: 'not-parsed', file: file.path });
   if (found.state === 'absent') {
-    return ok({
-      state: 'plain', file: file.path, fileAbsent: true, missing: hookNames.events, missingDeny: deny.value.rules, skipped: deny.value.skipped,
-      idleCompaction: null, hasOwnHook: false,
-    });
+    return ok({ state: 'plain', file: file.path, missing: hookNames.events, idleCompaction: null, hasOwnHook: false, hooksOff: false });
   }
   const json = parseJsonText(found.text);
   if (!json.ok || !isRecord(json.value)) return ok({ state: 'not-parsed', file: file.path });
@@ -185,22 +176,66 @@ export const readHookSettings = async (deps: Deps, home: string, folder: string)
   return ok({
     state: 'plain',
     file: file.path,
-    fileAbsent: false,
     missing: missingHookEvents(settings),
-    missingDeny: missingDenyRules(settings, deny.value.rules),
-    skipped: deny.value.skipped,
     idleCompaction: typeof idle === 'boolean' ? idle : null,
     hasOwnHook: holdsAnyOwnCommand(settings),
+    hooksOff: turnsHooksOff(settings),
   });
 };
 
+/** Why no hook event comes from a session with this settings file. */
+export const hooksOffReason = (file: string): string =>
+  `${claudeSettingKeys.disableAllHooks} is true in ${file}, so Claude Code runs no hook`;
+
+/** The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system only. */
+export const hooksOffFileOf = async (deps: Deps, folder: string): Promise<CliResult<string | null>> => {
+  const read = await readHookSettings(deps, folder);
+  if (!read.ok) return read;
+  return ok(read.value.state === 'plain' && read.value.hooksOff ? read.value.file : null);
+};
+
+/** What the last-seen line says about the program that runs now in the pane of a worker. */
+export type LiveSessionRead =
+  | OwnSessionRead
+  /** The event is not from the process of the pane, or the start of that process is not known. */
+  | { readonly state: 'unknown'; readonly why: 'not-current'; readonly reason: string }
+  /** The settings file turns every hook off, so the last event says nothing about the work after it. */
+  | { readonly state: 'unknown'; readonly why: 'hooks-off'; readonly reason: string; readonly file: string };
+
+export interface LiveSessionRequest {
+  readonly home: string;
+  readonly workerId: string;
+  /** The process of the live pane of the worker. */
+  readonly pid: number;
+  /** The first millisecond of the start second of the process, when the caller read it. */
+  readonly startMs?: number;
+}
+
 /**
- * The hook settings file of the session folder must hold the own command of every hook event of the fixed list (`readHookSettings`).
- * A missing required event is exit 3. A link is exit 4. A file that does not parse stops every caller. A file that is not there is
- * exit 3 also when the events are not required: a session with no hook gets no role text and no refusal text.
+ * The last-seen line of a worker with a live pane, as a fact about the session that runs now. The state is unknown when the settings
+ * of the work copy turn every hook off, and when the event is older than the start second of the process. A worker with no valid
+ * record has no known work copy, so only the time counts. The failure is a fault of the file system only.
  */
-export const requireOwnHooks = async (deps: Deps, request: SettingsRequest, eventsRequired = true): Promise<CliResult<void>> => {
-  const settings = await readHookSettings(deps, request.home, request.folder);
+export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
+  const record = await readWorkerRecord(deps, request.home, request.workerId);
+  if (!record.ok) return record;
+  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, record.value.record.workCopy) : ok(null);
+  if (!file.ok) return file;
+  if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });
+  const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;
+  if (eventAt === null) return ok(seen);
+  const start = request.startMs === undefined ? await processStartSecondOf(deps, request.pid) : ok(request.startMs);
+  if (!start.ok) return ok({ state: 'unknown', why: 'not-current', reason: start.error });
+  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen : { state: 'unknown', why: 'not-current', reason: LINE_NOT_LATER });
+};
+
+/**
+ * The hook settings file of the session folder must hold the own command of every hook event of the fixed list, and must not turn
+ * every hook off (`readHookSettings`). The caller sees what the session does through these events. A missing event, the key that
+ * turns every hook off, a file that is not there and a file that does not parse are exit 3. A link is exit 4.
+ */
+export const requireOwnHooks = async (deps: Deps, request: SettingsRequest): Promise<CliResult<void>> => {
+  const settings = await readHookSettings(deps, request.folder);
   if (!settings.ok) return settings;
   const found = settings.value;
   if (found.state === 'link') {
@@ -209,75 +244,19 @@ export const requireOwnHooks = async (deps: Deps, request: SettingsRequest, even
       `Replace the link with a plain ${found.part}. Run "${commandText(commands.upgrade)}", then "${commandText(request.then)}".`,
     );
   }
-  const missing = found.state === 'not-parsed' ? hookNames.events : found.missing;
-  if (found.state === 'plain' && !found.fileAbsent && (missing.length === 0 || !eventsRequired)) {
-    if (found.missingDeny.length > 0) deps.warn(`${guardDenyWords.missing} ${guardDenyWords.remedy}`);
-    return ok(undefined);
+  if (found.state === 'plain' && found.hooksOff) {
+    const start = request.worker === undefined
+      ? `Then run "${commandText(commands.reboot)}" outside the tmux session.`
+      : `When the ${roles.worker} waits at its prompt, end its pane. Then run "${commandText(commandLines.workerResume)} ${request.worker}".`;
+    return notReady(
+      `cannot tell what the session does: ${hooksOffReason(found.file)}`,
+      `Remove ${claudeSettingKeys.disableAllHooks} from ${found.file}. ${start}`,
+    );
   }
+  const missing = found.state === 'not-parsed' ? hookNames.events : found.missing;
+  if (missing.length === 0) return ok(undefined);
   return notReady(
     `the hook settings ${found.file} lack the events: ${missing.join(', ')}`,
-    request.remedy ?? `Run "${commandText(commands.upgrade)}", then "${commandText(request.then)}".`,
-  );
-};
-
-/** Only a worker takes its role text from the hook. The coordinator has its own reset checks. */
-export const requireWorkerHooks = async (deps: Deps, request: SettingsRequest): Promise<CliResult<void>> =>
-  requireOwnHooks(deps, request, await guardOn(deps, guardIds.setupText, request.home));
-
-export interface RoleDeliveryRequest {
-  /** The node home, the root of the config repo: an absolute path. */
-  readonly home: string;
-  readonly config: FactoryConfig;
-  readonly guards?: GuardValues | undefined;
-  readonly workerId: string;
-  /** The work copy of the worker: `work-copies/<project>/<id>` of the node home, which the caller has checked. */
-  readonly workCopy: string;
-  /** The command that starts the worker again after a fix, without the program name: for example `worker resume alpha` or `reboot`. */
-  readonly again: string;
-}
-
-/**
- * The commands that give a worker a new work copy with the hook settings: dismiss the worker, then make it again for its project. Only
- * `worker new` asks the question about the hook settings. Each command is without the program name, as `commandText` takes it.
- */
-export const startOverCommands = (workerId: string, project: string): { readonly dismiss: string; readonly create: string } => ({
-  dismiss: `${commandText(commands.dismiss)} ${workerId}`,
-  create: `${commandText(commandLines.workerNew)} ${workerId} ${flagText(flags.project)} ${project}`,
-});
-
-/**
- * A worker that starts must get its role text at its session start. Two things must hold before any pane starts and before any
- * worker stops, and the first fault is the answer: the hook settings of the work copy hold the own command of every hook event
- * (`requireOwnHooks`: exit 3 for a missing entry, exit 4 for a link), and the role text passes every check (`requireRoleText`).
- * The remedy of a missing entry names each command on its own line, for the fix and for a work copy that never had the hook.
- * Nothing is written, and no session is asked: the launch does not wait for the first session start, so this check is the point
- * where a launch fails closed.
- */
-export const requireRoleDelivery = async (deps: Deps, request: RoleDeliveryRequest): Promise<CliResult<void>> => {
-  const { home, config, workerId, workCopy, again } = request;
-  const remedy = roleText.hookRemedy({ again: commandText(again), ...startOverCommands(workerId, basename(dirname(workCopy))) });
-  const hooks = await requireWorkerHooks(deps, { home, folder: workCopy, then: again, remedy });
-  if (!hooks.ok) return hooks;
-  return requireRoleText(deps, { home, config, guards: request.guards, retry: commandText(again) });
-};
-
-/**
- * The hook settings file must be older than the process of the session: a session reads its settings once, at its start, so a file
- * that changed since then is not what the session runs with. The check accepts a window of about one second where it passes a
- * file that changed just after the start, because `ps` gives whole seconds. It protects the upgrade of the settings, and it is no
- * security boundary: the line check and the capture of the pane stay as gates. A file that is missing is exit 3. While the guard of
- * setup and role text is off, the age is not checked.
- */
-export const requireSettingsOlderThan = async (deps: Deps, request: SettingsAgeRequest): Promise<CliResult<void>> => {
-  if (!(await guardOn(deps, guardIds.setupText, request.home))) return ok(undefined);
-  const { file } = settingsPartsOf(request.folder);
-  const info = await deps.fs.statInfo(file.path);
-  if (!info.ok) return info;
-  const restart = `Run "${commandText(request.then)}" so that the session reads the settings.`;
-  if (info.value === null) return notReady(`cannot read ${file.path}: it is missing`, restart);
-  if (info.value.mtimeMs < request.start) return ok(undefined);
-  return notReady(
-    `the hook settings ${file.path} changed after the session started`,
-    `${restart} A permission rule that Claude Code saved in that file also changes it.`,
+    `Run "${commandText(commands.upgrade)}", then "${commandText(request.then)}".`,
   );
 };

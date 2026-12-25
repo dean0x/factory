@@ -1,13 +1,10 @@
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { boardWorkItems } from '../board/work-items.js';
-import { boardDecisionLog, boardRequests } from '../commands/board-open.js';
 import { runBoard } from '../commands/board.js';
 import { runDecideRead } from '../commands/decide-read.js';
 import { runDecide } from '../commands/decide.js';
 import { runDismiss } from '../commands/dismiss.js';
 import { runDoctor } from '../commands/doctor.js';
-import { runGuardList } from '../commands/guard-list.js';
-import { runGuardConfirm, runGuardSet } from '../commands/guard-set.js';
 import { runHook, startEvent } from '../hooks/hook.js';
 import { runInit } from '../commands/init.js';
 import { runItem } from '../commands/item.js';
@@ -36,9 +33,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import {
   actionTreeWords,
-  approvalOptions,
   assignmentSource,
-  boardLimits,
   boardTextLimits,
   boardWords,
   commandLines,
@@ -52,9 +47,6 @@ import {
   flags,
   flagShorts,
   flagText,
-  guardCommands,
-  guardListWords,
-  guardSetWords,
   helpTopics,
   hookNames,
   itemCommands,
@@ -67,9 +59,7 @@ import {
   epicLimits,
   queueCommands,
   queueLimits,
-  relayedMarker,
   requestCommands,
-  requestDeciders,
   requestGroups,
   requestKinds,
   requestRowKeys,
@@ -81,7 +71,6 @@ import {
   trackLimits,
   typing,
   usageNames,
-  values,
   workerCommands,
   workerHold,
 } from '../names.js';
@@ -193,8 +182,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     usage:
       `${commandText(commands.init)} [${flagText(flags.home)} DIR] [${flagText(flags.yes)}] ` +
       `[${flagText(flags.name)} ID] [${flagText(flags.ownerName)} NAME] [${flagText(flags.ownerGithub)} LOGIN] ` +
-      `[${flagText(flags.project)} PATH|URL]... [${flagText(flags.layer)} N] [${flagText(flags.recipe)} ID] ` +
-      `[${flagText(flags.approval)} POINT=${values.approvalModes.join('|')}]...`,
+      `[${flagText(flags.project)} PATH|URL]... [${flagText(flags.layer)} N] [${flagText(flags.recipe)} ID]`,
     options: {
       [flags.home]: {
         type: 'string',
@@ -206,10 +194,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.yes]: {
         type: 'boolean',
         description:
-          `Use the proposed ${places.folder}. Ask no question. Every approval point is ${values.approvalModes[0]}. ` +
-          `Agree to the change of the Claude Code settings of the ${roles.coordinator} (the hook and the status line). ` +
-          `With no terminal window and no ${flagText(flags.yes)}, the command stops before it writes a file. ` +
-          `Inside a ${places.session}, the flag gives no consent for these settings.`,
+          `Use the proposed ${places.folder}, and register a ${places.folder} that is there already. Ask no question. ` +
+          `With no terminal window, each of the two needs the flag.`,
       },
       [flags.name]: {
         type: 'string',
@@ -246,15 +232,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `The ${roles.recipe} for the kind of work. One of: ${recipeIds(registry).join(', ')}. ` +
           `Default: ${registry[0].id}.`,
       },
-      [flags.approval]: {
-        type: 'string',
-        multiple: true,
-        placeholder: 'POINT=MODE',
-        description:
-          `The mode of one approval point of the ${roles.recipe}: ${values.approvalModes.join(' or ')}. ` +
-          `Default: ${values.approvalModes[0]}. In a terminal window, ${commands.init} asks for each point that no flag names. ` +
-          `Repeat the flag for more points. ${values.approvalModes[1]} needs a terminal window outside a ${places.session}, and no ${flagText(flags.yes)}.`,
-      },
     },
     run: (given, deps) =>
       runInit(
@@ -268,7 +245,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           yes: given.bool(flags.yes),
           recipe: given.string(flags.recipe),
           layer: given.string(flags.layer),
-          approval: given.strings(flags.approval),
           json: given.bool(flags.json),
         },
         registry,
@@ -277,7 +253,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.start,
     summary: `Start the session of the ${roles.node} in tmux, or attach to it.`,
-    usage: `${commandText(commands.start)} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}] [${flagText(flags.yes)}]`,
+    usage: `${commandText(commands.start)} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}]`,
     options: {
       [flags.home]: foundHomeOption,
       [flags.dryRun]: {
@@ -286,14 +262,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Agree to the change of the Claude Code settings of the ${roles.coordinator} (the hook and the status line), with no question. ` +
-          `Not allowed inside a ${places.session}.`,
+        description: 'No effect. The command asks no question about the Claude Code settings.',
       },
     },
     run: (given, deps) =>
       runStart(deps, {
-        home: given.string(flags.home), dryRun: given.bool(flags.dryRun), yes: given.bool(flags.yes), json: given.bool(flags.json),
+        home: given.string(flags.home), dryRun: given.bool(flags.dryRun), json: given.bool(flags.json),
       }, registry),
   },
   {
@@ -407,13 +381,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.dismiss,
     summary:
-      `End a ${roles.worker} and free its work copy, when its work is pushed. It changes nothing until ${flagText(flags.yes)}. ` +
-      `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss. ` +
-      `With ${flagText(flags.closed)}, the ${roles.coordinator} frees a finished ${roles.worker} in its ${places.session}.`,
+      `End a ${roles.worker} and free its work copy. Its branch stays. It changes nothing until ${flagText(flags.yes)}. ` +
+      `Changed files stop it. Work that is not pushed and an open item need your consent. ` +
+      `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss.`,
     usage: [
-      `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)}]`,
-      `${commandText(commands.dismiss)} ID ${flagText(flags.closed)} [${flagText(flags.home)} DIR]`,
-      `${commandText(commands.dismiss)} ID ${flagText(flags.closed)} ${flagText(flags.askOwner)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)} [${flagText(flags.force)}]]`,
       `${commandText(commands.dismiss)} ${flagText(flags.idle)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
@@ -421,21 +393,17 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.home]: foundHomeOption,
       [flags.idle]: {
         type: 'boolean',
-        description: `List the idle ${roles.worker}s, and let you pick in a terminal window. The pick step stops inside a ${places.session}.`,
+        description: `List the idle ${roles.worker}s, and pick in a terminal window or on the standard input.`,
       },
       [flags.yes]: {
         type: 'boolean',
-        description: `Free the ${roles.worker}: end its pane, remove its work copy, and delete its record. Not allowed inside a ${places.session}.`,
-      },
-      [flags.closed]: {
-        type: 'boolean',
         description:
-          `Free the ${roles.worker} in the pane of the ${roles.coordinator}, only when an item of the ${roles.worker} is closed, no other item names it, ` +
-          `its branch is pushed and its work copy is clean. It logs one decision first. Every other case is a step of the ${roles.owner}.`,
+          `Free the ${roles.worker}: end its pane, remove its work copy, and delete its record. ` +
+          `It asks one question in a terminal window when a reason needs your consent.`,
       },
-      [flags.askOwner]: {
+      [flags.force]: {
         type: 'boolean',
-        description: `With ${flagText(flags.closed)}: check the ${roles.worker} and open a ${requestWords.request} for the ${roles.owner}. Free nothing.`,
+        description: `With ${flagText(flags.yes)}: free the ${roles.worker} with no question, also when its work is not pushed or an item is open.`,
       },
     },
     run: (given, deps) =>
@@ -446,13 +414,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           words: given.positionals(),
           idle: given.bool(flags.idle),
           yes: given.bool(flags.yes),
-          closed: given.bool(flags.closed),
-          askOwner: given.bool(flags.askOwner),
+          force: given.bool(flags.force),
+          json: given.bool(flags.json),
         },
         registry,
-        boardDecisionLog,
         boardWorkItems(registry),
-        boardRequests,
       ),
   },
   {
@@ -473,44 +439,18 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'FILE',
         description:
           `With ${nodeCommands.send}: write the text of FILE as a new file in the inbox folder of the child. ` +
-          `FILE is in ${assignmentSource.ordersShown} of the ${places.folder}, or in the git work tree of the working folder. ` +
-          `The new file carries no authority of the ${roles.owner}.`,
+          `A relative path that starts with ${assignmentSource.ordersShown} and has no ".." part names that folder of the ${places.folder}, from any folder. ` +
+          `FILE is a plain text file of at most 1 MiB.`,
       },
     },
     run: (given, deps) =>
       runNode(deps, { home: given.string(flags.home), words: given.positionals(), file: given.string(flags.file) }, registry),
   },
   {
-    name: commands.guard,
-    summary: `${guardSetWords.commandSummary} ${guardListWords.scopeHelp} ${guardSetWords.listFlagsHelp}`,
-    usage: [
-      `${commandText(commandLines.guardList)} [${flagText(flags.all)}] [${flagText(flags.family)} NAME] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.guardSet)} ID on|off [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.guardSet)} ${flagText(flags.all)} on|off [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.guardConfirm)} [${flagText(flags.home)} DIR]`,
-    ].join(`\n${' '.repeat('Usage: '.length)}`),
-    positionals: true,
-    options: {
-      [flags.home]: foundHomeOption,
-      [flags.all]: { type: 'boolean', description: guardSetWords.allHelp },
-      [flags.family]: { type: 'string', placeholder: 'NAME', description: guardListWords.familyHelp },
-    },
-    run: (given, deps) => {
-      const words = given.positionals();
-      const options = { home: given.string(flags.home), words: words.slice(1), all: given.bool(flags.all), json: given.bool(flags.json), family: given.string(flags.family) };
-      if (words[0] === guardCommands.set) return runGuardSet(deps, options, registry);
-      if (words[0] === guardCommands.confirm) return runGuardConfirm(deps, options, registry);
-      if (words.length !== 1 || words[0] !== guardCommands.list) {
-        return Promise.resolve(usageError(guardListWords.argumentsError));
-      }
-      return runGuardList(deps, { home: given.string(flags.home), all: given.bool(flags.all), family: given.string(flags.family) }, registry);
-    },
-  },
-  {
     name: commands.worker,
-    summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Relay recorded decisions to them.`,
+    summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Point them to a closed ${requestWords.request}.`,
     usage: [
-      `${commandText(commandLines.workerNew)} ID ${flagText(flags.project)} PROJECT [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR] [${flagText(flags.yes)}]`,
+      `${commandText(commandLines.workerNew)} ID ${flagText(flags.project)} PROJECT [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerStop)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerResume)} ID [${flagText(flags.home)} DIR]`,
@@ -534,9 +474,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'FILE',
         description:
           `With ${workerCommands.new}: copy the text of FILE into the inbox folder of the new ${roles.worker}, as its assignment. ` +
-          `FILE is in ${assignmentSource.ordersShown} of the ${places.folder}, or in the git work tree of the working folder. ` +
           `A relative path that starts with ${assignmentSource.ordersShown} and has no ".." part names that folder of the ${places.folder}, from any folder. ` +
-          `It is a plain text file of at most 1 MiB, and no other part of its path starts with a dot.`,
+          `FILE is a plain text file of at most 1 MiB.`,
       },
       [flags.ready]: {
         type: 'string',
@@ -562,9 +501,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Agree to the change of the Claude Code settings of the work copy (the hook and the status line), with no question. ` +
-          `Not allowed inside a ${places.session}, unless the work copy has no settings file.`,
+        description: 'No effect. The command asks no question about the Claude Code settings.',
       },
       [flags.clear]: {
         type: 'boolean',
@@ -581,7 +518,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.decision]: {
         type: 'string',
         placeholder: 'D-n',
-        description: `With ${workerCommands.relay}: relay a recorded decision of the ${roles.owner}.`,
+        description: `With ${workerCommands.relay}: the closed ${requestWords.request} that the ${roles.worker} must read.`,
       },
     },
     run: (given, deps) =>
@@ -592,7 +529,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           home: given.string(flags.home),
           words: given.positionals(),
           project: given.string(flags.project),
-          yes: given.bool(flags.yes),
           duration: given.string(flags.for),
           clear: given.bool(flags.clear),
           compact: given.bool(flags.compact),
@@ -607,8 +543,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.self,
     summary:
-      `Queue ${typing.lines.compact} in the pane of the ${roles.coordinator}. Only the ${roles.coordinator} runs it, ` +
-      `from inside its own pane, after it wrote its resume notes.`,
+      `Queue ${typing.lines.compact} in the pane of the ${roles.coordinator}. The ${roles.coordinator} runs it ` +
+      `after it wrote its resume notes.`,
     usage: `${commandText(commandLines.selfReset)} [${flagText(flags.home)} DIR]`,
     positionals: true,
     options: { [flags.home]: foundHomeOption },
@@ -675,10 +611,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.yes]: {
         type: 'boolean',
         description:
-          `Agree with no question to two changes: the registration of a ${places.folder} that the ${places.list} does not list ` +
-          `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1), and the new hook events in the Claude Code settings ` +
-          `of the work copies and of the ${roles.coordinator}. With ${flagText(flags.tree)}, agree only to the settings changes. ` +
-          `Not allowed inside a ${places.session}.`,
+          `Agree with no question to the registration of a ${places.folder} that the ${places.list} does not list ` +
+          `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1). ` +
+          `No effect with ${flagText(flags.tree)}.`,
       },
     },
     run: (given, deps) =>
@@ -697,18 +632,19 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.packet,
     summary: 'Review and apply the draft of a packet.',
-    usage: `${commandText(packetApplyOf('<block>'))} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}]`,
+    usage: `${commandText(packetApplyOf('<block>'))} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}] [${flagText(flags.yes)}]`,
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,
       [flags.dryRun]: { type: 'boolean', description: 'Show what would change. Change no file.' },
+      [flags.yes]: { type: 'boolean', description: 'Apply the draft with no question. A run with no terminal window needs it.' },
     },
     run: async (given, deps) => {
       const [action, block, extra] = given.positionals();
       if (action !== packetCommands.apply || block === undefined || extra !== undefined) {
         return usageError(`expected ${commandText(packetApplyOf('<block>'))}`);
       }
-      return runPacketApply(deps, { block, home: given.string(flags.home), dryRun: given.bool(flags.dryRun), json: given.bool(flags.json) }, registry);
+      return runPacketApply(deps, { block, home: given.string(flags.home), dryRun: given.bool(flags.dryRun), yes: given.bool(flags.yes), json: given.bool(flags.json) }, registry);
     },
   },
   {
@@ -718,9 +654,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.id)} ID] [${flagText(flags.state)} STATE] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.state)} STATE] [${flagText(flags.stage)} STAGE] [${flagText(flags.clear)} NAME]... [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemMove)} ID ${flagText(flags.state)} STATE|${flagText(flags.stage)} STAGE [${flagText(flags.home)} DIR]`,
-      ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
-        `${commandText(commandLines.itemMove)} ID ${flagText(flags.stage)} ${board.ownerGate.next} ${flagText(flags.since)} STAMP [${flagText(flags.home)} DIR]`,
-      ]),
       `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.result)} KIND] [${flagText(flags.ref)} REF] [${flagText(flags.resultVersion)} V] [${flagText(flags.at)} TIME] [${flagText(flags.text)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
@@ -803,7 +736,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'NAME=VALUE',
         description:
           `With ${itemCommands.add} and ${itemCommands.update}: set a field of the ${roles.owner} on the item. The setup declares the fields and their values. ` +
-          `Repeat the flag for more fields. The ${roles.worker} field of an item that names a ${roles.worker} changes only through ${itemCommands.unassign}.`,
+          `Repeat the flag for more fields. To take the ${roles.worker} off an item, use ${itemCommands.unassign}, or ${itemCommands.update} with ${flagText(flags.clear)} and the ${roles.worker} field.`,
       },
       [flags.ref]: {
         type: 'string',
@@ -842,15 +775,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'STAGE',
         description:
-          `With ${itemCommands.move} and ${itemCommands.update}: set the stage of the item. The ${roles.recipe} lists the stages. ` +
-          `A stage that only a flow sets is refused. Use ${itemCommands.move} for the ${roles.owner} gate move.`,
-      },
-      [flags.since]: {
-        type: 'string',
-        placeholder: 'STAMP',
-        description:
-          `With ${itemCommands.move}: the exact stored stage time for the ${roles.owner} gate move. ` +
-          `Run outside a ${places.session}. This relays an ${roles.owner} move and does not prove it.`,
+          `With ${itemCommands.move} and ${itemCommands.update}: set the stage of the item. The ${roles.recipe} lists the stages.`,
       },
       [flags.after]: {
         type: 'string',
@@ -897,7 +822,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           fields: given.strings(flags.field),
           state: given.string(flags.state),
           stage: given.string(flags.stage),
-          since: given.string(flags.since),
           all: given.bool(flags.all),
           follow: given.bool(flags.follow),
           ref: given.string(flags.ref),
@@ -969,14 +893,13 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.request,
     summary:
-      `Add a ${requestWords.request} for the ${roles.owner}, list the open ${requestWords.requests}, close a ${requestWords.request} with no answer or with a decision that the ${requestDeciders.coordinator} or a ${requestDeciders.delegate} made, ` +
-      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, add or remove a doc of an open ${requestWords.request}, correct one, or move one in the list.`,
+      `Add a ${requestWords.request} for the ${roles.owner}, list the open ${requestWords.requests}, close a ${requestWords.request} with no answer or with a decision, ` +
+      `log a decision that no ${requestWords.request} asked for, add or remove a doc of an open ${requestWords.request}, correct one, or move one in the list.`,
     usage: [
       `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} DOC]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestList)} [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestClose)} ID [${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} [${flagText(flags.relayedBy)} NAME] ${flagText(flags.decision)} TEXT [${flagText(flags.since)} STAMP] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestLog)} ${flagText(flags.title)} TEXT ${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestClose)} ID [${flagText(flags.decision)} TEXT [${flagText(flags.madeBy)} NAME] [${flagText(flags.since)} TIME]] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestLog)} ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT [${flagText(flags.madeBy)} NAME] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestDoc)} ID PATH|NAME:PATH|https://... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestDoc)} ID TEXT ${flagText(flags.remove)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.question)} TEXT] [${flagText(flags.kind)} KIND] [${flagText(flags.now)} | ${flagText(flags.later)}] [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.home)} DIR]`,
@@ -1015,7 +938,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'KIND',
         description:
           `With ${requestCommands.add} and ${requestCommands.update}: ${Object.values(requestKinds).join('|')}. The default of ${requestCommands.add} is ${requestKinds.decision}. ` +
-          `Use 1 to ${boardTextLimits.maxOptions} options. An information ${requestWords.request} can have no options. If it has none, close it without an answer.`,
+          `Use 1 to ${boardTextLimits.maxOptions} options. An information ${requestWords.request} can have no options.`,
       },
       [flags.field]: {
         type: 'string',
@@ -1044,9 +967,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         description:
           `With ${requestCommands.add}: link a doc, not its text. Repeat at most ${boardTextLimits.maxRequestDocs} times with no repeated doc. ` +
           `Use a relative path inside the ${program} folder, NAME:PATH for a file of a folder in ${keys.root.docFolders}, or an https address. ` +
-          `Use no dot part, no link and no ${files.localConfig}. The token check reads each file. ` +
-          `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID DOC in the pane of the ${roles.coordinator}. ` +
-          `The ${requestCommands.doc} command needs a place for the ${roles.owner} store. A repeated ${requestCommands.doc} action makes no commit.`,
+          `Use no dot part, no link and no ${files.localConfig}. ` +
+          `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID DOC. A repeated ${requestCommands.doc} action makes no commit.`,
       },
       [flags.remove]: {
         type: 'boolean',
@@ -1067,8 +989,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'ID',
         description:
           `With ${requestCommands.add}: link the ${requestWords.request} to this open board item. ` +
-          `Use ${flagText(flags.item)}, ${flagText(flags.ref)} and ${flagText(flags.head)} together. ` +
-          `Use exactly the option keys ${approvalOptions.go} and ${approvalOptions.stop}.`,
+          `Use ${flagText(flags.item)}, ${flagText(flags.ref)} and ${flagText(flags.head)} together.`,
       },
       [flags.ref]: {
         type: 'string',
@@ -1082,45 +1003,25 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.madeBy]: {
         type: 'string',
-        placeholder: 'WHO',
+        placeholder: 'NAME',
         description:
-          `With ${requestCommands.close} and ${requestCommands.log}: who made the decision, ${Object.values(requestDeciders).join(' or ')}. ` +
-          `Use it only for a ${requestWords.request} that is not an approval point. ` +
-          `A ${requestDeciders.delegate} is another session, for example an orchestrating agent, that makes the decision for the ${roles.owner}. ` +
-          `The row of the log names who made it, and it has no ${roles.owner} authority. It is never an answer of the ${roles.owner}. ` +
-          `${flagText(flags.relayed)} takes no ${flagText(flags.madeBy)}.`,
+          `With ${requestCommands.close} and ${requestCommands.log}: who gave the answer. ` +
+          `One line of at most ${boardTextLimits.maxGivenByChars} characters. Without it, the row says nothing about who gave the answer.`,
       },
       [flags.decision]: {
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${flagText(flags.madeBy)}, or with ${flagText(flags.relayed)} on ${requestCommands.close}: ` +
-          `the decision. Use at most ${boardTextLimits.maxDecisionChars} characters and ${boardTextLimits.maxDecisionLines} lines. ` +
-          `Type the decision as it is, with no prefix. For a linked relay, give the exact option key.`,
-      },
-      [flags.relayed]: {
-        type: 'boolean',
-        description:
-          `With ${requestCommands.close}: pass on an answer that the ${roles.owner} gave to you, the ${requestDeciders.coordinator}. ` +
-          `Run it only in the pane of the ${requestDeciders.coordinator}. It needs ${flagText(flags.decision)}. ` +
-          `The row of the log names the ${requestDeciders.coordinator} and says: ${relayedMarker}. ` +
-          `It is never an answer of the ${roles.owner}, and the ${requestWords.request} can not get one afterwards.`,
-      },
-      [flags.relayedBy]: {
-        type: 'string',
-        placeholder: 'NAME',
-        description:
-          `With ${flagText(flags.relayed)}: the person or the session that passed the answer of the ${roles.owner} on to you. ` +
-          `It is one word of at most ${boardLimits.maxTokenChars} letters, digits, dots, hyphens and underscores, and not ${roles.owner}, ${requestDeciders.coordinator} or ${requestDeciders.delegate}. ` +
-          `The row of the log keeps the name. It is no proof and changes no rule.`,
+          `With ${requestCommands.close} and ${requestCommands.log}: ` +
+          `the decision. Use at most ${boardTextLimits.maxDecisionChars} characters and ${boardTextLimits.maxDecisionLines} lines.`,
       },
       [flags.since]: {
         type: 'string',
-        placeholder: 'STAMP',
+        placeholder: 'TIME',
         description:
-          `With ${requestCommands.close} and ${flagText(flags.relayed)}: the time of the ${requestWords.request} text that the ${roles.owner} answered. ` +
+          `With ${requestCommands.close} and ${flagText(flags.decision)}: the time of the ${requestWords.request} text that the answer is for. ` +
           `Copy "${requestRowKeys.changedAt}" from "${commandText(commandLines.requestList)} ${flagText(flags.json)}", or "${requestRowKeys.openedAt}" if the ${requestWords.request} never changed. ` +
-          `A ${requestWords.request} that changed needs it. If the ${requestWords.request} changed after that time, the relay stops.`,
+          `If the ${requestWords.request} changed after that time, the close stops.`,
       },
       [flags.after]: {
         type: 'string',
@@ -1150,10 +1051,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           docs: given.strings(flags.doc),
           options: given.strings(flags.option),
           recommend: given.string(flags.recommend),
-          decider: given.string(flags.madeBy),
+          madeBy: given.string(flags.madeBy),
           decision: given.string(flags.decision),
-          relayed: given.bool(flags.relayed),
-          relayedBy: given.string(flags.relayedBy),
           later: given.bool(flags.later),
           now: given.bool(flags.now),
           since: given.string(flags.since),
@@ -1170,31 +1069,48 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.decide,
-    summary: `Record the answer of the ${roles.owner} in your own terminal window, or read one ${requestWords.request} in any session.`,
+    summary: `Record the answer to an open ${requestWords.request}, or read one ${requestWords.request}.`,
     usage: [
-      `${commandText(commands.decide)} ID OPTION [${flagText(flags.note)} TEXT] [${flagText(flags.home)} DIR]`,
+      `${commandText(commands.decide)} ID OPTION [${flagText(flags.madeBy)} NAME] [${flagText(flags.note)} TEXT] [${flagText(flags.since)} TIME] [${flagText(flags.home)} DIR]`,
       `${commandText(`${commands.decide} ${decideWords.read}`)} ID [${flagText(flags.json)}] [${flagText(flags.home)} DIR]`,
-    ].join(`\n${' '.repeat('Usage: '.length)}`) + `\n\nRead exit codes: 0 for a matching record, 1 for no ${roles.owner} proof, 2 for usage, 4 for a stop.`,
+    ].join(`\n${' '.repeat('Usage: '.length)}`) + `\n\nRead exit codes: 0 for a closed ${requestWords.request}, 1 for an open one, 2 for usage or an unknown id.`,
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,
       [flags.note]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `The reason for the answer. One line of 1 to ${boardTextLimits.maxNoteChars} characters. It goes into the profile record only.`,
+        description: `The reason for the answer. One line of 1 to ${boardTextLimits.maxNoteChars} characters.`,
+      },
+      [flags.madeBy]: {
+        type: 'string',
+        placeholder: 'NAME',
+        description:
+          `Who gave the answer. One line of at most ${boardTextLimits.maxGivenByChars} characters. ` +
+          `Without it, the row says nothing about who gave the answer.`,
+      },
+      [flags.since]: {
+        type: 'string',
+        placeholder: 'TIME',
+        description:
+          `The time of the ${requestWords.request} text that the answer is for, as "${commandText(commandLines.requestList)} ${flagText(flags.json)}" shows it. ` +
+          `If the ${requestWords.request} changed after that time, the command stops.`,
       },
     },
     run: (given, deps) => {
       const words = given.positionals();
       const home = given.string(flags.home);
-      const note = given.string(flags.note);
-      if (words[0] === decideWords.read) return runDecideRead(deps, { home, words: words.slice(1), note }, registry);
-      return runDecide(deps, { home, words, note, json: given.bool(flags.json) }, registry);
+      const [note, givenBy, since] = [flags.note, flags.madeBy, flags.since].map((flag) => given.string(flag));
+      if (words[0] === decideWords.read) {
+        const answerFlags = [flags.note, flags.madeBy, flags.since].filter((flag) => given.string(flag) !== undefined);
+        return runDecideRead(deps, { home, words: words.slice(1), answerFlags }, registry);
+      }
+      return runDecide(deps, { home, words, givenBy, note, since }, registry);
     },
   },
   {
     name: commands.queue,
-    summary: 'Add, change, remove or show the rows of the queue. The queue is the order of finished work that waits for an approval point.',
+    summary: 'Add, change, remove or show the rows of the queue. The queue is the order of finished work that waits for its next step.',
     usage: [
       `${commandText(commandLines.queueSet)} NAME [${flagText(flags.item)} ID]... [${flagText(flags.note)} TEXT] [${flagText(flags.releaseGroup)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.position)} N] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.queueShow)} [${flagText(flags.home)} DIR]`,
@@ -1262,7 +1178,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     options: {
       [flags.priority]: {
         type: 'boolean',
-        description: `Go before the runs that wait. Only one run can hold the priority, so use it only when the ${roles.coordinator} says so.`,
+        description: 'Go before the runs that wait. Only one run can hold the priority.',
       },
     },
     run: (given, deps) =>
@@ -1276,9 +1192,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   hookCommandFor(registry),
   {
     name: commands.state,
-    summary: 'List or undo board file changes, or check a state commit for Git.',
-    usage: [commandText(commandLines.stateGuard),
-      `${commandText(commandLines.stateRepair)} [${flagText(flags.undo)}] [${flagText(flags.home)} DIR] [${flagText(flags.json)}]`].join('\n       '),
+    summary: 'List or undo changes of the board files.',
+    usage: `${commandText(commandLines.stateRepair)} [${flagText(flags.undo)}] [${flagText(flags.home)} DIR] [${flagText(flags.json)}]`,
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,

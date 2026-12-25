@@ -1,17 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, removedByDisplay } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
 import { isPlainPath } from '../core/git.js';
-import { dotRuleReason, localConfigReason, type NameCompare, type PlaceRule } from '../core/place-rule.js';
 import { projectFolderKey } from '../core/project-path.js';
-import { ok, type Err } from '../core/result.js';
-import { allOn, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
+import { ok } from '../core/result.js';
+import { shellWord } from '../core/shell-word.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
-  approvalLinkLabels,
   boardIds,
   boardKeys,
   boardLimits,
@@ -24,25 +21,20 @@ import {
   files,
   flags,
   flagText,
-  guardIds,
   markLimits,
   maxBoardNumber,
   maxEchoChars,
   optionKeys,
   places,
   queueLimits,
-  relayedMarker,
-  requestDeciders,
   requestGroups,
   requestFieldKeys,
   requestKinds,
-  requestRowKeys,
+  requestLinkLabels,
   requestWords,
   roles,
   trackLimits,
   waitingKeys,
-  workerFieldGuard,
-  type CommandText,
 } from '../names.js';
 import type { CheckedRecord, RecipeBoard } from '../recipes/entry.js';
 import type {
@@ -61,7 +53,6 @@ import type {
   QueueRowInput,
   QueueRowSet,
   RequestClosed,
-  RequestDecider,
   RequestGroup,
   RequestKind,
   RequestField,
@@ -73,14 +64,13 @@ import type {
 } from './contract.js';
 import { checkRequestFields, declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
 import { linkEntryOf, type DocEntry } from './doc-entry.js';
-import type { DocCommand } from './doc-folders.js';
+import type { DocCommand, RequestDocCommand } from './doc-folders.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
-import { isReservedFreeForm } from './free-request.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { boardJsonText } from './json.js';
-import { approvalLinkRemedy, hasNoInformationOptions, linkOfFields, optionKeysOf, requestEntryRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
-import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
+import { checkSince, checkUnchangedSince, linkOfFields, requestEntryRemedy, requestInBothFiles, requestLinkRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
+import { firstStageOf, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
 import { storedTimeOf } from './stored-time.js';
 import { holdsBreak, lineIssue, shown, visibleLineIssue } from './text.js';
@@ -225,22 +215,22 @@ export interface ItemChanges {
   readonly clear: readonly string[];
   readonly state: string | undefined;
   readonly stage: string | undefined;
-  /** Defer an empty worker value until the locked read can give the correct remedy. */
-  readonly emptyWorker: Err<CliError> | undefined;
 }
 
 export const hasItemMove = (changes: ItemChanges): boolean => changes.state !== undefined || changes.stage !== undefined;
 
-type CheckItemText = (what: string, text: string) => CliResult<void>;
+/** The text shows as one line with no hidden character, else a usage error (exit 2). */
+export const checkBoardText = (what: string, text: string): CliResult<void> => {
+  const issue = visibleLineIssue(text);
+  return issue === null ? ok(undefined) : usageError(`the ${what} ${issue}`);
+};
 
-const clearKeysOf = (
-  setup: BoardSetup, patch: ItemPatch, inputs: readonly FieldInput[], checkText: CheckItemText,
-): CliResult<readonly string[]> => {
+const clearKeysOf = (setup: BoardSetup, patch: ItemPatch, inputs: readonly FieldInput[]): CliResult<readonly string[]> => {
   const declared = declaredFields(setup.config, itemTarget);
   const core = [boardKeys.epic, boardKeys.track];
   const keys = new Set<string>();
   for (const name of patch.clear ?? []) {
-    const safe = checkText('field name to clear', name);
+    const safe = checkBoardText('field name to clear', name);
     if (!safe.ok) return safe;
     const field = declared.find((entry) => entry.name === name);
     const key = core.find((entry) => entry === name) ?? field?.name;
@@ -256,11 +246,7 @@ const clearKeysOf = (
 };
 
 /** Check the parts of an item update that do not need a board read. */
-export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, checkText: CheckItemText): CliResult<ItemChanges> => {
-  const workerField = setup.config?.worker_field;
-  if (workerField !== undefined && patch.clear?.includes(workerField)) {
-    return usageError(`can not clear the ${roles.worker} field`, workerFieldGuard.remedy(id));
-  }
+export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemChanges> => {
   const title = optionalLineOf('title', patch.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
   const text = optionalLineOf('text', patch.text, boardTextLimits.maxTextChars);
@@ -268,20 +254,17 @@ export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, chec
   const given = itemFieldsOf(setup, patch);
   if (!given.ok) return given;
   const inputs = given.value;
-  const clear = clearKeysOf(setup, patch, inputs, checkText);
+  const clear = clearKeysOf(setup, patch, inputs);
   if (!clear.ok) return clear;
   for (const [what, value] of [[flags.state, patch.state], [flags.stage, patch.stage]] as const) {
     if (value === undefined) continue;
-    const safe = checkText(what, value);
+    const safe = checkBoardText(what, value);
     if (!safe.ok) return safe;
   }
-  const emptied = inputs.filter((input) => input.name === workerField && input.value === '');
-  const held = emptied.length === 1 && inputs.filter((input) => input.name === workerField).length === 1;
-  const fields = resolveFields(setup.config, itemTarget, held ? inputs.filter((input) => !emptied.includes(input)) : inputs, { complete: false });
+  const fields = resolveFields(setup.config, itemTarget, inputs, { complete: false });
   if (!fields.ok) return fields;
   const issues = checkIssues(patch.issues, patch.removeIssues);
   if (!issues.ok) return issues;
-  const refusal = held ? resolveFields(setup.config, itemTarget, emptied, { complete: false }) : undefined;
   return ok({
     issues: issues.value,
     title: title.value,
@@ -293,26 +276,19 @@ export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, chec
     clear: clear.value,
     state: patch.state,
     stage: patch.stage,
-    emptyWorker: refusal === undefined || refusal.ok ? undefined : refusal,
   });
 };
 
-/**
- * A move to a state of the setup, or to a stage that a command may set (a stage that only a flow sets is a usage error while the guard
- * of board edits is on in `guards`). The key is the key of the item that the move sets: its status, or its stage.
- */
-export type CheckedMove =
-  | { readonly key: typeof boardKeys.status; readonly value: string }
-  | { readonly key: typeof boardKeys.stage; readonly value: string; readonly board: RecipeBoard; readonly since?: string | undefined };
+/** A move to a state of the setup, or to a stage of the recipe. The key is the key of the item that the move sets: its status, or its stage. */
+export interface CheckedMove {
+  readonly key: typeof boardKeys.status | typeof boardKeys.stage;
+  readonly value: string;
+}
 
-const isStageMove = (move: ItemMove) => 'stage' in move;
-
-export const hasMovePin = (move: ItemMove): boolean => isStageMove(move) && move.since !== undefined;
-
-export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues = allOn): CliResult<CheckedMove> => {
-  if (isStageMove(move)) {
-    const stage = requireSettableStage(setup.recipe, move.stage, guards);
-    return stage.ok ? ok({ key: boardKeys.stage, value: stage.value, board: setup.recipe, since: move.since }) : stage;
+export const checkMove = (setup: BoardSetup, move: ItemMove): CliResult<CheckedMove> => {
+  if ('stage' in move) {
+    const stage = requireStage(setup.recipe, move.stage);
+    return stage.ok ? ok({ key: boardKeys.stage, value: stage.value }) : stage;
   }
   const state = requireState(setup, move.state);
   return state.ok ? ok({ key: boardKeys.status, value: state.value }) : state;
@@ -320,7 +296,7 @@ export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues
 
 /**
  * The input check of a rank, before the lock: a target id has the form of an item id, and an item does not go after itself. The
- * check of the subject id is the caller's. No guard setting covers these checks.
+ * check of the subject id is the caller's.
  */
 export const checkRankPlace = (id: string, place: ItemPlace): CliResult<ItemPlace> => checkPlaceOf(commands.item, checkItemId, id, place);
 
@@ -401,14 +377,14 @@ const requestKindOf = (value: string | undefined): CliResult<RequestKind> => {
   }
 };
 
-const LINK_LABELS: ReadonlySet<string> = new Set(Object.values(approvalLinkLabels));
+const LINK_LABELS: ReadonlySet<string> = new Set(Object.values(requestLinkLabels));
 
 const requestFieldsOf = (input: readonly RequestField[], link: RequestLink | undefined): CliResult<readonly RequestField[]> => {
   const linkFields: readonly RequestField[] = link === undefined ? [] : [
-    { label: approvalLinkLabels.point, text: link.point },
-    { label: approvalLinkLabels.item, text: link.item },
-    { label: approvalLinkLabels.ref, text: link.ref },
-    { label: approvalLinkLabels.head, text: link.head },
+    { label: requestLinkLabels.point, text: link.point },
+    { label: requestLinkLabels.item, text: link.item },
+    { label: requestLinkLabels.ref, text: link.ref },
+    { label: requestLinkLabels.head, text: link.head },
   ];
   if (input.length + linkFields.length > boardTextLimits.maxRequestFields) {
     return usageError(`a ${requestWords.request} holds at most ${boardTextLimits.maxRequestFields} fields`);
@@ -520,18 +496,21 @@ export const checkRequestPatch = (patch: RequestPatch): CliResult<CheckedRequest
 /**
  * Why a path can not be linked. A `form` fault is a path that is no plain path of the factory folder (a usage error, exit 2). A
  * `place` fault is a plain path that the place rule refuses (a security stop, exit 4). The reason is a phrase for a message
- * ("the path ... <reason>"). It holds no more of the path than one part, cut to the width of an echo.
+ * ("the path ... <reason>"). It holds no text of the path.
  */
-export interface DocPathIssue {
+interface DocPathIssue {
   readonly kind: 'form' | 'place';
   readonly reason: string;
 }
 
-/** The doc place rule compares a name with a fixed name in any letter case, on every platform. */
-const sameDocName: NameCompare = (a, b) => projectFolderKey(a) === projectFolderKey(b);
-
-/** The place rule of a doc path: the names start at the top of the factory folder, with no exception for the orders folder. */
-const docPlaceRule: PlaceRule = { atFactoryTop: true, ordersException: false, sameName: sameDocName };
+/**
+ * The reason that a path names the local config at the top of the factory folder, or null. The local config holds the personal values
+ * of the owner, so no doc link names it, in any letter case and on every platform.
+ */
+const localConfigReason = (path: string): string | null =>
+  projectFolderKey(path) === projectFolderKey(files.localConfig)
+    ? `${files.localConfig} holds the settings of one person on one machine`
+    : null;
 
 const plainPathFault = (path: string): string | null => {
   if (path === '') return 'is empty';
@@ -544,46 +523,55 @@ const plainPathFault = (path: string): string | null => {
 /**
  * The one name check of the doc rule, or null for a path that passes. It reads the path text and no file. The write (`checkDocPath`)
  * and every view of a stored path call it, so they agree on each path. The checks run in this order: a plain path with no hidden
- * character, then the place rule. The place rule refuses the local config at the top of the factory folder, in any letter case, and
- * a part that starts with a dot. It has no exception for the orders folder. The dot part of the place rule follows the guard of board
- * edits in `guards`. The plain path check runs with every value, because it keeps a doc inside the factory folder and bounds the text
- * of a path. The refusal of the local config runs with every value too, because that file holds the owner prefix and a doc link can
- * show it to a worker.
+ * character, then the place rule. The plain path check keeps a doc inside the factory folder and bounds the text of a path. The place
+ * rule refuses the local config at the top of the factory folder, in any letter case, because that file holds the personal values of
+ * one person and a doc link can show it to a worker.
  */
-export const docPathIssue = (path: string, guards: GuardValues = allOn): DocPathIssue | null => {
+const docPathIssue = (path: string): DocPathIssue | null => {
   const fault = plainPathFault(path);
   if (fault !== null) return { kind: 'form', reason: fault };
-  const names = path.split('/');
-  const place = localConfigReason(names, docPlaceRule) ?? (isGuardOn(guards, guardIds.boardEdits) ? dotRuleReason(names, docPlaceRule) : null);
-  return place === null ? null : { kind: 'place', reason: `is refused: ${displayLine(place, maxEchoChars)}` };
+  const place = localConfigReason(path);
+  return place === null ? null : { kind: 'place', reason: `is refused: ${place}` };
 };
 
-export const checkDocPath = (path: string, again: CommandText, guards: GuardValues = allOn): CliResult<string> => {
-  const issue = docPathIssue(path, guards);
+/**
+ * The name check of a doc of a request: the doc rule, and no part that starts with a dot. factory 0.7.0 reads a request strictly and
+ * refuses such a part, so a stored one would stop each answer to that request there.
+ */
+const requestDocPathIssue = (path: string): DocPathIssue | null => {
+  const issue = docPathIssue(path);
+  if (issue !== null) return issue;
+  return path.split('/').some((part) => part.startsWith('.'))
+    ? { kind: 'form', reason: `has a part that starts with a dot, and a ${requestWords.request} does not take one` }
+    : null;
+};
+
+const checkDocPath = (path: string, command: DocCommand): CliResult<string> => {
+  const issue = command === commandLines.itemDoc ? docPathIssue(path) : requestDocPathIssue(path);
   if (issue === null) return ok(path);
   const message = `the path ${shown(path)} ${issue.reason}`;
   return issue.kind === 'form'
     ? usageError(message)
     : safetyRefusal(
         message,
-        `Link a file whose path has no part that starts with a dot. Do not link the ${files.localConfig} of the ${places.folder}. Then run "${commandText(again)}" again with that file.`,
+        `Do not link the ${files.localConfig} of the ${places.folder}. Run "${commandText(command)}" again with another file.`,
       );
 };
 
 /** Read a typed doc entry without opening a page or a file: a web link, a folder link or a path of the factory folder. */
-export const docEntryOf = (text: string, guards: GuardValues = allOn, command: DocCommand = commandLines.itemDoc): CliResult<DocEntry> => {
+export const docEntryOf = (text: string, command: DocCommand): CliResult<DocEntry> => {
   const link = linkEntryOf(text, command);
   if (link !== null) return link;
-  const path = checkDocPath(text, command, guards);
+  const path = checkDocPath(text, command);
   return path.ok ? ok({ kind: 'factory-path', text }) : path;
 };
 
 /**
  * The form of a doc that a request can hold. A plain factory path passes first, because an old request can hold a file name with a
- * colon, such as `guide:plan.md`. The check reads the text only, with every guard on, so it needs no config and gives one answer.
+ * colon, such as `guide:plan.md`. The check reads the text only, so it needs no config and gives one answer.
  */
-export const checkStoredDoc = (text: string, command: DocCommand): CliResult<DocEntry> =>
-  docPathIssue(text) === null ? ok({ kind: 'factory-path', text }) : docEntryOf(text, allOn, command);
+export const checkStoredDoc = (text: string, command: RequestDocCommand): CliResult<DocEntry> =>
+  requestDocPathIssue(text) === null ? ok({ kind: 'factory-path', text }) : docEntryOf(text, command);
 
 /** A request id of the form `D-n`. The form check comes first, because the id goes into the text of a commit. */
 export const checkRequestId = (id: string): CliResult<string> =>
@@ -727,32 +715,24 @@ export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<E
   return ok({ top: withItems(doc, [...doc.items.map((entry) => entry.record), Object.fromEntries(entries)]), value: id.value });
 };
 
-/**
- * Apply field changes to the record from the locked read. Only unassign removes a worker.
- * With the board guard off, a replacement keeps the mark of the former worker.
- */
+/** Apply field changes to the record from the locked read. A worker that a change replaces or clears stays in the list of former workers. */
 const changeItemFields = (
   doc: BoardDoc,
   item: BoardItem,
   changes: ItemChanges,
   workerField: string | undefined,
-  guards: GuardValues,
 ): CliResult<Stored | null> => {
   const { id, record } = item;
-  const hasWorker = workerField !== undefined && Object.hasOwn(record, workerField);
-  const worker = hasWorker ? record[workerField] : undefined;
-  const replacesWorker = hasWorker && Object.hasOwn(changes.fields, workerField) && changes.fields[workerField] !== worker;
-  if (hasWorker && (replacesWorker || changes.emptyWorker !== undefined) && isGuardOn(guards, guardIds.boardEdits)) {
-    return usageError(workerFieldGuard.message(id), workerFieldGuard.remedy(id));
-  }
-  if (changes.emptyWorker !== undefined) return changes.emptyWorker;
   const parent = checkParentIn(doc, id, changes.parent);
   if (!parent.ok) return parent;
   if (changes.track !== undefined) {
     const track = requireTrack(doc, changes.track);
     if (!track.ok) return track;
   }
-  const marked = replacesWorker && typeof worker === 'string' ? markFormerWorker(record, id, worker, commandLines.itemUpdate) : ok(record);
+  const worker = workerField === undefined ? undefined : record[workerField];
+  const losesWorker = workerField !== undefined &&
+    (changes.clear.includes(workerField) || (Object.hasOwn(changes.fields, workerField) && changes.fields[workerField] !== worker));
+  const marked = losesWorker && typeof worker === 'string' ? markFormerWorker(record, id, worker, commandLines.itemUpdate) : ok(record);
   if (!marked.ok) return marked;
   const entries: [string, unknown][] = [];
   if (changes.title !== undefined) entries.push([boardKeys.title, changes.title]);
@@ -775,29 +755,23 @@ const changeItemFields = (
 };
 
 /** Set one part of a record. Only a stage change sets a new stage time. */
-const moveItemRecord = (item: BoardItem, move: CheckedMove, at: string): CliResult<{
-  readonly record: Stored | null; readonly moved: ItemMoved;
-}> => {
+const moveItemRecord = (item: BoardItem, move: CheckedMove, at: string): { readonly record: Stored | null; readonly moved: ItemMoved } => {
   const { id, status, stage, record } = item;
-  if (move.key === boardKeys.stage) {
-    const gate = checkGateMove(move.board, stage, move.value, move.since, record[boardKeys.stageAt]);
-    if (!gate.ok) return gate;
-  }
   const from = move.key === boardKeys.status ? status : stage;
   const moved: ItemMoved = { id, from, to: move.value, changed: from !== move.value };
-  if (!moved.changed) return ok({ record: null, moved });
+  if (!moved.changed) return { record: null, moved };
   const entries: (readonly [string, unknown])[] = [[move.key, move.value]];
   if (move.key === boardKeys.stage) entries.push([boardKeys.stageAt, at]);
-  return ok({ record: withKeys(record, entries).record, moved });
+  return { record: withKeys(record, entries).record, moved };
 };
 
 /** Apply fields, state and stage to one locked record. A refusal discards all changes. */
 export const changeItemIn = (
-  doc: BoardDoc, id: string, changes: ItemChanges, setup: BoardSetup, at: string, guards: GuardValues = allOn,
+  doc: BoardDoc, id: string, changes: ItemChanges, setup: BoardSetup, at: string,
 ): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const fields = changeItemFields(doc, found.value, changes, setup.config?.worker_field, guards);
+  const fields = changeItemFields(doc, found.value, changes, setup.config?.worker_field);
   if (!fields.ok) return fields;
   const moves: readonly ItemMove[] = [
     ...(changes.state === undefined ? [] : [{ state: changes.state }]),
@@ -805,11 +779,9 @@ export const changeItemIn = (
   ];
   let record = fields.value;
   for (const move of moves) {
-    const checked = checkMove(setup, move, guards);
+    const checked = checkMove(setup, move);
     if (!checked.ok) return checked;
-    const next = moveItemRecord({ ...found.value, record: record ?? found.value.record }, checked.value, at);
-    if (!next.ok) return next;
-    record = next.value.record ?? record;
+    record = moveItemRecord({ ...found.value, record: record ?? found.value.record }, checked.value, at).record ?? record;
   }
   return ok({ top: record === null ? null : withItem(doc, id, record), value: id });
 };
@@ -817,9 +789,7 @@ export const changeItemIn = (
 export const moveItemIn = (doc: BoardDoc, id: string, move: CheckedMove, at: string): CliResult<Edit<ItemMoved>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const next = moveItemRecord(found.value, move, at);
-  if (!next.ok) return next;
-  const { record, moved } = next.value;
+  const { record, moved } = moveItemRecord(found.value, move, at);
   return ok({ top: record === null ? null : withItem(doc, id, record), value: moved });
 };
 
@@ -853,7 +823,7 @@ const rankIndexIn = (doc: BoardDoc, others: readonly BoardItem[], place: ItemPla
 /**
  * The check of a new board order: the same number of items, the same ids, and each record of the new list is the same object as a
  * record of the old list, so no record is rebuilt, changed, lost or doubled. A mismatch is a failure (exit 1), and nothing is
- * written. No guard setting covers this check.
+ * written.
  */
 export const checkSameItems = (
   before: readonly WaitingItem[], after: readonly WaitingItem[], what: string = boardKeys.items, file: string = files.board,
@@ -932,20 +902,18 @@ export const closeItemIn = (doc: BoardDoc, id: string, close: {
   readonly reason: string | undefined;
   readonly result: ItemResultPatch | undefined;
   readonly at: string;
-  readonly recipe: RecipeBoard;
-  readonly guards: GuardValues;
 }): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
   const { record, status } = found.value;
-  const { closed, reason, result, at, recipe, guards } = close;
+  const { closed, reason, result, at } = close;
   if (reason !== undefined && status === closed) return usageError(`the item ${id} is closed already`, `Run "${noteCommand(id)}" to add a note.`);
   const noted = reason === undefined ? ok(record)
     : withNote(record, id, { text: reason, at }, commandLines.itemClose);
   if (!noted.ok) return noted;
   const entries: [string, unknown][] = [[boardKeys.status, closed]];
   if (result !== undefined) {
-    const applied = resultAfter(found.value, result, at, recipe, guards);
+    const applied = resultAfter(found.value, result, at);
     if (!applied.ok) return applied;
     if (applied.value !== undefined) entries.push([boardKeys.result, applied.value]);
   }
@@ -954,10 +922,10 @@ export const closeItemIn = (doc: BoardDoc, id: string, close: {
 };
 
 /**
- * The stage and the closed state that a record sets: the stage of the record check must be in the recipe (also one that only a flow
- * sets), and the setup must name a closed state.
+ * The stage and the closed state that a record sets: the stage of the record check must be in the recipe, and the setup must name
+ * a closed state.
  */
-export const checkRecordSetup = (
+const checkRecordSetup = (
   setup: BoardSetup,
   recordStage: string,
 ): CliResult<{ readonly stage: string; readonly closed: string }> => {
@@ -965,12 +933,6 @@ export const checkRecordSetup = (
   if (!stage.ok) return stage;
   const closed = checkClose(setup);
   return closed.ok ? ok({ stage: stage.value, closed: closed.value }) : closed;
-};
-
-/** The setup check for a record that passed, before the lock: the stage of the record must be in the recipe, and the setup must name a closed state. */
-export const checkRecorded = (setup: BoardSetup, checked: CheckedRecord): CliResult<void> => {
-  const target = checkRecordSetup(setup, checked.stage);
-  return target.ok ? ok(undefined) : target;
 };
 
 /** The message of the commit that records a passed check: the item, the stage and the summary of the check. */
@@ -1000,28 +962,19 @@ const queueWithout = (doc: BoardDoc, id: string): { readonly rows: readonly Stor
   return { rows, changed };
 };
 
-/** Give the reason for a head conflict, or null. If the item already has this head, do not check other items. */
-export const headConflictIn = (items: readonly Pick<BoardItem, typeof boardKeys.id | 'record'>[], id: string, head: string): string | null => {
-  const record = items.find((item) => item.id === id)?.record;
-  if (record !== undefined) {
-    if (record[boardKeys.mergedPrHead] === head) return null;
-    if (Object.hasOwn(record, boardKeys.mergedPrHead)) return `${id} records another head already`;
-  }
-  const holder = items.find((other) => other.id !== id && other.record[boardKeys.mergedPrHead] === head);
-  return holder === undefined ? null : `the item ${holder.id} records the head of this check already`;
-};
+/** The reason that the item can not record the head, or null: an item keeps the first head that it records. */
+export const headConflictOf = ({ id, record }: Pick<BoardItem, typeof boardKeys.id | 'record'>, head: string): string | null =>
+  Object.hasOwn(record, boardKeys.mergedPrHead) && record[boardKeys.mergedPrHead] !== head ? `${id} records another head already` : null;
 
 /**
- * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage, also
- * one that only a flow sets), the closed state and the head of the check. The id leaves each queue row that lists it.
+ * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage), the
+ * closed state and the head of the check. The id leaves each queue row that lists it.
  * When the board changes, an item with no result gets the stage, reference and time as its result. A stored result stays as it is.
  *
  * `workerName` is the worker that the check bound to the item (null for none). The item must still hold exactly that worker in the
  * worker field, else the check read another item than the one that is on the board now: exit 1, nothing changes. An item that
- * records another head is exit 1 too, and so is an item whose check gives a head that another item records already: a later guard
- * trusts the recorded head, so one head belongs to one item. This test reads the board under the lock, so it holds against a race.
+ * records another head is exit 1 too. Two items can record the same head, because one change can end the work of both.
  * An item that holds the stage, the state and the head already, and that no queue row lists, is a rerun: the edit gives no top object.
- * A rerun of an item that records the head is not tested against the other items, so it stays a success.
  *
  * The item gets `at`, the exact time of the record, as the time of its stage (`boardKeys.stageAt`) only when the stored stage differs
  * from the stage of the check. An item that holds the stage already keeps its stored time, so a rerun changes nothing.
@@ -1038,9 +991,7 @@ export const recordCheckedIn = (
   if (!target.ok) return target;
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const { record, stage } = found.value;
-  const gate = checkGateHeld(setup.recipe, stage);
-  if (!gate.ok) return gate;
+  const { record } = found.value;
   const workerField = setup.config?.worker_field;
   const holds = workerField !== undefined && Object.hasOwn(record, workerField) ? record[workerField] : null;
   if (holds !== workerName) {
@@ -1049,14 +1000,8 @@ export const recordCheckedIn = (
       `Run "${commandText(commandLines.itemRecord)} ${id} ${flagText(flags.ref)} ${displayLine(checked.ref, maxEchoChars)}" again.`,
     );
   }
-  const conflict = headConflictIn(doc.items, id, checked.head);
-  if (conflict !== null) {
-    if (Object.hasOwn(record, boardKeys.mergedPrHead)) return failure(conflict);
-    return failure(
-      conflict,
-      `Check the item and the reference, then run "${commandText(commandLines.itemRecord)} ${id} ${flagText(flags.ref)} ${displayLine(checked.ref, maxEchoChars)}" again.`,
-    );
-  }
+  const conflict = headConflictOf({ id, record }, checked.head);
+  if (conflict !== null) return failure(conflict);
   const entries: (readonly [string, unknown])[] = [
     [boardKeys.status, target.value.closed],
     [boardKeys.stage, target.value.stage],
@@ -1104,8 +1049,8 @@ const markFormerWorker = (record: Stored, id: string, worker: string, command: s
 /**
  * Take the worker off an item: delete the worker key and add the worker to the list of former workers of the item, once. The state,
  * the stage and every other key stay. A worker field that does not hold text is a usage error (exit 2), and so is a list of former
- * workers that is full and does not name the worker (`markLimits.maxFormerWorkers`): the edit then stops, so the worker field
- * stays guarded. A stored list that is not a list of text is a failure (exit 1). The value is the former worker.
+ * workers that is full and does not name the worker (`markLimits.maxFormerWorkers`): the edit then stops, and the worker
+ * field stays as it is. A stored list that is not a list of text is a failure (exit 1). The value is the former worker.
  */
 export const unassignIn = (doc: BoardDoc, id: string, workerField: string): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);
@@ -1178,18 +1123,17 @@ export const removeTrackIn = (doc: BoardDoc, id: string, closed: string | undefi
 };
 
 /**
- * Add a decision to the waiting file. Its id is the number after the highest `D-n` of the waiting file, of the decision log and of
- * the decision records of the owner (`storeIds`), counted on the texts that were read under the lock. The row holds the time of the
+ * Add a decision to the waiting file. Its id is the number after the highest `D-n` of the waiting file and of the decision log,
+ * counted on the texts that were read under the lock. The row holds the time of the
  * add (`at`, an exact `toISOString()` time) and the group. The value is the id.
  */
 export const askIn = (
   waiting: WaitingDoc,
   log: DecisionLogDoc,
   decision: CheckedDecision,
-  storeIds: readonly string[],
   at: string,
 ): CliResult<Edit<string> & { readonly top: Stored }> => {
-  const id = nextId('D-', [...waiting.items.map((entry) => entry.id), ...log.rows.map((row) => row.id), ...storeIds]);
+  const id = nextId('D-', [...waiting.items.map((entry) => entry.id), ...log.rows.map((row) => row.id)]);
   if (!id.ok) return id;
   const stored = {
     [waitingKeys.id]: id.value,
@@ -1330,22 +1274,11 @@ const requestIssueOf = (record: Stored, link: RequestLink | null): string | null
 const ownFieldsIssue = (record: Stored, config: BoardConfig | undefined): CliResult<void> =>
   checkRequestFields(config, (record[decisionKeys.fields] ?? []) as readonly RequestField[]);
 
-/** True for the form that only `dismiss` opens. The view of the owner builds commands from it, so no update makes or changes one. */
-const holdsReservedForm = (record: Stored): boolean => {
-  const title = record[decisionKeys.title];
-  const fields = record[decisionKeys.fields];
-  const labels = Array.isArray(fields) ? fields.flatMap((field: unknown) => {
-    const label = isRecord(field) ? field[requestFieldKeys.label] : undefined;
-    return typeof label === 'string' ? [{ label, text: '' }] : [];
-  }) : [];
-  return isReservedFreeForm(typeof title === 'string' ? title : '', labels);
-};
-
 /**
  * Correct an open request. Each given part replaces the stored part, and every other key keeps its value and its place. The whole new
  * entry must pass the rules of a new request, and the setup rules (`config`) of its own fields. A fault of a part that was not given is a
  * failure (exit 1) that names the part.
- * A linked approval request keeps its kind, its options and its link fields as they are stored. Equal content gives no top object.
+ * A linked request keeps its link fields as they are stored. Equal content gives no top object.
  */
 export const updateRequestIn = (
   waiting: WaitingDoc, id: string, patch: CheckedRequestPatch, at: string, rules: RequestLinkRules | undefined, config: BoardConfig | undefined,
@@ -1353,15 +1286,8 @@ export const updateRequestIn = (
   const found = requestAt(waiting, id);
   if (!found.ok) return found;
   const { record } = found.value;
-  if (holdsReservedForm(record)) return usageError(`${requestWords.request} ${id} is a ${roles.worker} free ${requestWords.request}, so it does not change`);
   const link = linkOfFields(record[decisionKeys.fields], rules);
-  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, approvalLinkRemedy);
-  if (link.value !== null && (patch.options !== undefined || patch.kind !== undefined)) {
-    return usageError(
-      `${requestWords.request} ${id} is linked to an approval, so its options and its ${requestWords.kind} do not change`,
-      `Close it with "${commandText(commandLines.requestClose)} ${id}" and add a new linked ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`,
-    );
-  }
+  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, requestLinkRemedy);
   const storedFields = record[decisionKeys.fields];
   const linkFields: readonly unknown[] = link.value !== null && Array.isArray(storedFields) ? storedFields.filter(isLinkField) : [];
   if (patch.fields !== undefined && linkFields.length + patch.fields.length > boardTextLimits.maxRequestFields) {
@@ -1377,9 +1303,6 @@ export const updateRequestIn = (
   const given: Stored = { ...patch, ...(patch.fields === undefined ? {} : { [decisionKeys.fields]: [...linkFields, ...patch.fields] }) };
   const edits = Object.entries(given).filter(([key, value]) => !isDeepStrictEqual(record[key], value));
   const next = withKeys(record, edits).record;
-  if (holdsReservedForm(next)) {
-    return usageError(`the title or field label is reserved for a ${roles.worker} free ${requestWords.request}`);
-  }
   const formIssue = requestIssueOf(next, link.value);
   const own = formIssue === null ? ownFieldsIssue(next, config) : ok(undefined);
   if (!own.ok && patch.fields !== undefined) return own;
@@ -1413,7 +1336,7 @@ export interface RequestCloseEdit {
 
 /**
  * The new top objects of the waiting file and of the decision log when a request leaves the waiting file and a row takes its place at
- * the end of the log. Every other entry of both files stays as it is. A close and an answer of the owner both use it.
+ * the end of the log. Every other entry of both files stays as it is. A close and an answer both use it.
  */
 export const settleRequestIn = (
   waiting: WaitingDoc,
@@ -1427,34 +1350,13 @@ export const settleRequestIn = (
 
 declare const checkedSettlementMark: unique symbol;
 
-/** A settlement with a known decider and bounded decision text. */
+/** A settlement with a checked name and bounded decision text. */
 export type CheckedSettlement = RequestSettlement & { readonly [checkedSettlementMark]: true };
 
-const DECIDERS: readonly string[] = Object.values(requestDeciders);
+/** The name of who gave an answer: one visible line. A fault is a usage error (exit 2). */
+export const checkGivenBy = (name: string): CliResult<string> => shownLineOf(`name of ${flagText(flags.madeBy)}`, name, boardTextLimits.maxGivenByChars);
 
-/** True for a value that is a decider of `requestDeciders`. Any other value is not a decider. */
-export const isDecider = (value: unknown): value is RequestDecider => typeof value === 'string' && DECIDERS.includes(value);
-
-const NOT_RELAYERS: readonly string[] = [roles.owner, ...DECIDERS];
-
-/**
- * True for a name that a relay can store: a token that is not the owner or a decider in any letter case. The name tells a reader who
- * passed on the answer. It is no check of that person and changes no proof.
- */
-export const isRelayerName = (value: unknown): value is string =>
-  typeof value === 'string' && boardLimits.tokenPattern.test(value) && !NOT_RELAYERS.includes(value.toLowerCase());
-
-/** Check the name of a new relay. The refusal never repeats the typed name. */
-export const checkRelayerName = (name: string): CliResult<void> =>
-  isRelayerName(name)
-    ? ok(undefined)
-    : usageError(`${flagText(flags.relayedBy)} takes a token of at most ${boardLimits.maxTokenChars} letters, digits, dots, hyphens and underscores, and not ${NOT_RELAYERS.slice(0, -1).join(', ')} or ${NOT_RELAYERS.at(-1) ?? ''}`);
-
-/**
- * The checked form of a settlement: the decider is a value of `requestDeciders`, so the owner is never one, and the decision text is
- * limited separately from item text and owner notes. A relayed settlement has the coordinator as its decider, and its text stays
- * exact for a later comparison to an option key. A fault is a usage error (exit 2).
- */
+/** Why a decision text can not be stored, or null. The limit is not the limit of an item text or of a note. */
 const decisionTextIssue = (text: string): string | null => {
   const { maxDecisionChars, maxDecisionLines } = boardTextLimits;
   if (text.length > maxDecisionChars) return `is longer than ${maxDecisionChars} characters`;
@@ -1463,25 +1365,18 @@ const decisionTextIssue = (text: string): string | null => {
   return text.trim() === '' ? 'is empty' : null;
 };
 
-const settle = (settlement: RequestSettlement): CliResult<CheckedSettlement> => {
-  if (!isDecider(settlement.decider)) return usageError(`the decider must be ${DECIDERS.join(' or ')}`);
-  if (settlement.relayed === true && settlement.decider !== requestDeciders.coordinator) {
-    return usageError(`a relayed answer names the ${requestDeciders.coordinator} as its decider`);
-  }
-  if (settlement.relayedBy !== undefined) {
-    const named = checkRelayerName(settlement.relayedBy);
-    if (!named.ok) return named;
-  }
-  const issue = decisionTextIssue(settlement.decision);
+/** The checked form of a settlement. A fault is a usage error (exit 2). */
+const settle = ({ decision, givenBy, since }: RequestSettlement): CliResult<CheckedSettlement> => {
+  const name = givenBy === undefined ? ok(undefined) : checkGivenBy(givenBy);
+  if (!name.ok) return name;
+  const issue = decisionTextIssue(decision);
   if (issue !== null) return usageError(`the ${decisionLogKeys.decision} ${issue}`);
+  const pin = since === undefined ? ok(undefined) : checkSince(since);
+  if (!pin.ok) return pin;
   return ok({
-    decider: settlement.decider,
-    decision: settlement.decision,
-    ...(settlement.relayed === true ? {
-      relayed: true,
-      ...(settlement.relayedBy === undefined ? {} : { relayedBy: settlement.relayedBy }),
-      ...(settlement.since === undefined ? {} : { since: settlement.since }),
-    } : {}),
+    decision,
+    ...(name.value === undefined ? {} : { givenBy: name.value }),
+    ...(since === undefined ? {} : { since }),
   } as CheckedSettlement);
 };
 
@@ -1495,13 +1390,12 @@ export interface CheckedLogEntry {
   readonly settlement: CheckedSettlement;
 }
 
-/**
- * A logged decision: a one-line title, and a decision with a decider that is never the owner. A fault is a usage error (exit 2).
- */
+/** A logged decision: a one-line title and a decision. A fault is a usage error (exit 2). */
 export const checkLogEntry = (input: DecisionLogInput): CliResult<CheckedLogEntry> => {
   const title = lineOf('title', input.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
-  const settlement = settle({ decider: input.decider, decision: input.decision });
+  const { decision, givenBy } = input;
+  const settlement = settle({ decision, ...(givenBy === undefined ? {} : { givenBy }) });
   return settlement.ok ? ok({ title: title.value, settlement: settlement.value }) : settlement;
 };
 
@@ -1511,49 +1405,37 @@ interface CheckedClose {
   readonly settlement: CheckedSettlement | undefined;
 }
 
-const READ_AGAIN = `Run "${commandText(commandLines.requestList)} ${flagText(flags.json)}" and read the ${requestWords.request} again. ` +
-  `If the ${roles.owner} answered this text, give its "${requestRowKeys.changedAt}" to ${flagText(flags.since)}, or its "${requestRowKeys.openedAt}" if it never changed.`;
+/** The command that closes the request with the same decision and a new pin. A text of more than one line stands as the word `TEXT`. */
+const closeAgainLine = (id: string, { decision, givenBy }: CheckedSettlement, since: string): string => [
+  commandText(commandLines.requestClose), id,
+  flagText(flags.decision), decision.includes('\n') ? 'TEXT' : shellWord(decision),
+  ...(givenBy === undefined ? [] : [flagText(flags.madeBy), shellWord(givenBy)]),
+  flagText(flags.since), since,
+].join(' ');
 
-/**
- * A relay passes on an answer to one version of the request. `since` must be the stored time of the text that the owner answered. A
- * request that never changed has one version, so its relay needs no time. Compare the stored text, not a row of the list.
- */
-const relayVersionFault = (id: string, record: Stored, since: string | undefined): Err<CliError> | null => {
-  if (since === undefined && !Object.hasOwn(record, decisionKeys.changedAt)) return null;
-  const version = requestVersionOf(id, record);
-  if (!version.ok) return version;
-  if (since === undefined) return usageError(`${requestWords.request} ${id} changed after it was added, so a relay needs ${flagText(flags.since)} STAMP`, READ_AGAIN);
-  if (version.value === null) return failure(`${requestWords.request} ${id} holds no time`, `Run "${commandText(commandLines.requestClose)} ${id} ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT" with no ${flagText(flags.since)}.`);
-  return version.value === since ? null : failure(`${requestWords.request} ${id} is not the version of ${flagText(flags.since)} ${shown(since)}`, READ_AGAIN);
-};
-
-/** Check the stored request under the lock. Only a linked relay needs a point in scope and a stored option key. */
+/** Check the stored request under the lock. */
 export const checkRequestClose = (
   waiting: WaitingDoc,
   log: DecisionLogDoc,
   id: string,
   settlement: CheckedSettlement | undefined,
-  relayScope: readonly string[],
   rules: RequestLinkRules | undefined,
 ): CliResult<CheckedClose> => {
   const found = waiting.items.find((entry) => entry.id === id);
   if (found === undefined) return usageError(`${files.waiting} has no ${requestWords.request} ${shown(id)}`);
-  if (log.rows.some((row) => row.id === id)) return failure(`${files.decisionLog}: the id ${id} is used already`);
+  if (log.rows.some((row) => row.id === id)) return requestInBothFiles(id);
   if (settlement !== undefined) {
     const issue = requestPartLimitIssue(found.record);
     if (issue !== null) return usageError(`${requestWords.request} ${id}: ${issue}`);
-    if (settlement.relayed === true && hasNoInformationOptions(found.record[decisionKeys.kind], found.record[decisionKeys.options])) {
-      return usageError(`${requestWords.request} ${id} has nothing to decide`);
+    if (settlement.since !== undefined) {
+      const version = requestVersionOf(id, found.record);
+      if (!version.ok) return version;
+      const same = checkUnchangedSince(id, version.value, settlement.since, (since) => closeAgainLine(id, settlement, since));
+      if (!same.ok) return same;
     }
-    const versionFault = settlement.relayed === true ? relayVersionFault(id, found.record, settlement.since) : null;
-    if (versionFault !== null) return versionFault;
   }
   const link = linkOfFields(found.record[decisionKeys.fields], rules);
-  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, approvalLinkRemedy);
-  if (link.value !== null && settlement?.relayed === true) {
-    if (!relayScope.includes(link.value.point)) return usageError(`the approval point of ${id} does not allow a relay`);
-    if (!optionKeysOf(found).includes(settlement.decision)) return usageError(`the relayed decision for ${id} must be an option key of the ${requestWords.request}`);
-  }
+  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, requestLinkRemedy);
   return ok({ entry: found, link: link.value, settlement });
 };
 
@@ -1579,16 +1461,11 @@ export const rankRequestIn = (waiting: WaitingDoc, id: string, place: ItemPlace)
   });
 };
 
-/** The keys of a relay in a row of the log: the fixed marker, and the name of who passed on the answer when it is given. */
-const relayKeysOf = (settlement: CheckedSettlement | undefined): Stored =>
-  settlement?.relayed === true
-    ? {
-        [decisionLogKeys.relayed]: relayedMarker,
-        ...(settlement.relayedBy === undefined ? {} : { [decisionLogKeys.relayedBy]: settlement.relayedBy }),
-      }
-    : {};
+/** The key that says who gave an answer. A row with no statement has no such key. */
+const givenByKeyOf = (settlement: CheckedSettlement | undefined): Stored =>
+  settlement?.givenBy === undefined ? {} : { [decisionLogKeys.givenBy]: settlement.givenBy };
 
-/** Move the checked request to the log. Copy its link, if present. The row never holds the owner key `by`. */
+/** Move the checked request to the log. Copy its link, if present. */
 export const closeRequestIn = (
   waiting: WaitingDoc,
   log: DecisionLogDoc,
@@ -1601,8 +1478,7 @@ export const closeRequestIn = (
     [decisionLogKeys.item]: title === null ? id : `${id}: ${title.trim()}`,
     [decisionLogKeys.decision]: settlement?.decision ?? requestWords.closedDecision,
     [decisionLogKeys.date]: date,
-    ...(settlement === undefined ? {} : { [decisionLogKeys.decider]: settlement.decider }),
-    ...relayKeysOf(settlement),
+    ...givenByKeyOf(settlement),
     ...(link === null ? {} : {
       [decisionLogKeys.point]: link.point,
       [decisionLogKeys.boardItem]: link.item,
@@ -1610,14 +1486,13 @@ export const closeRequestIn = (
       [decisionLogKeys.head]: link.head,
     }),
   };
-  return { ...settleRequestIn(waiting, log, id, row), closed: { id, title, decider: settlement?.decider ?? null } };
+  return { ...settleRequestIn(waiting, log, id, row), closed: { id, title } };
 };
 
 /**
  * Add a row to the decision log for a decision that no request asked for. The id is the number after the highest `D-n` of the waiting
- * file, of the decision log and of the decision records of the owner (`storeIds`), as `askIn` counts. The row holds the id and the
- * title in its `item` text, the decision, the date and the decider. It holds no owner key, and the waiting file gets no entry.
- * The value is the new id.
+ * file and of the decision log, as `askIn` counts. The row holds the id and the title in its `item` text, the decision, the date, and
+ * who made it when the user stated a name. The waiting file gets no entry. The value is the new id.
  */
 export const logDecisionIn = (
   waiting: WaitingDoc,
@@ -1625,15 +1500,14 @@ export const logDecisionIn = (
   settlement: CheckedSettlement,
   title: string,
   date: string,
-  storeIds: readonly string[],
 ): CliResult<Edit<string> & { readonly top: Stored }> => {
-  const id = nextId('D-', [...waiting.items.map((entry) => entry.id), ...log.rows.map((row) => row.id), ...storeIds]);
+  const id = nextId('D-', [...waiting.items.map((entry) => entry.id), ...log.rows.map((row) => row.id)]);
   if (!id.ok) return id;
   const row = {
     [decisionLogKeys.item]: `${id.value}: ${title}`,
     [decisionLogKeys.decision]: settlement.decision,
     [decisionLogKeys.date]: date,
-    [decisionLogKeys.decider]: settlement.decider,
+    ...givenByKeyOf(settlement),
   };
   return ok({ top: { ...log.top, [decisionLogKeys.rows]: [...listAt(log.top, decisionLogKeys.rows), row] }, value: id.value });
 };

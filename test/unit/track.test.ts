@@ -7,7 +7,7 @@ import { recipes } from '../../src/recipes/index.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
 
@@ -214,14 +214,12 @@ describe('track: a track name from the board file is one line', () => {
 });
 
 describe('track with a hosted tracker kind', () => {
-  it('refuses a track add with exit 4 and writes nothing, and track list still works', async () => {
+  it('adds and lists a track of the local board', async () => {
     const base = sampleConfigWithBoard();
     const config = { ...base, core: { ...base.core, tracker: { kind: 'jira' as const, items: 'ACME', decisions: 'ACME-DEC', watch_interval: '5m' } } };
     const repo = await boardNode({ config });
-    const error = errorOf(await run(repo, ADD));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('FAC-M3 (provider plugin)');
-    expect(repo.commits).toEqual([]);
-    expect(linesOf(await run(repo, { words: ['list'] }))).toEqual(['No tracks yet.']);
+    valueOf(await run(repo, ADD));
+    expect(repo.commits).toHaveLength(1);
+    expect(linesOf(await run(repo, { words: ['list'] })).join('\n')).toContain(ADD.name);
   });
 });

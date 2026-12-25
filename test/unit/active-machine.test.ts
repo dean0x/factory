@@ -190,7 +190,7 @@ describe('the mark of the active machine: the claim', () => {
   it('writes the id of this machine and the time, and commits only the file of the mark', async () => {
     const deps = make();
     const outcome = await claim(deps);
-    expect(outcome).toEqual({ claimed: true, other: null });
+    expect(outcome).toEqual({ claimed: true });
     expect(markOf(deps)).toEqual({ machine: FIRST_ID, at: NOW });
     expect(deps.warned).toEqual([]);
     const writes = writesOf(deps);
@@ -212,20 +212,16 @@ describe('the mark of the active machine: the claim', () => {
     deps.seed(LAYOUT.machineIdFile, `${FIRST_ID}\n`);
     deps.seed(LAYOUT.activeMachineFile, markText(FIRST_ID, OTHER_AT));
     const outcome = await claim(deps);
-    expect(outcome).toEqual({ claimed: true, other: null });
+    expect(outcome).toEqual({ claimed: true });
     expect(deps.warned).toEqual([]);
     expect(markOf(deps)).toEqual({ machine: FIRST_ID, at: NOW });
   });
 
-  it('warns once, with the other machine and its time, when the mark names another machine, and then takes the mark', async () => {
+  it('takes the mark with no warning when it names another machine', async () => {
     const deps = make();
     deps.seed(LAYOUT.activeMachineFile, markText(OTHER_ID, OTHER_AT));
-    const outcome = await claim(deps);
-    expect(outcome).toEqual({ claimed: true, other: { machine: OTHER_ID, at: OTHER_AT } });
-    expect(deps.warned).toHaveLength(1);
-    expect(deps.warned[0]).toContain(OTHER_ID);
-    expect(deps.warned[0]).toContain(OTHER_AT);
-    expect(deps.warned[0]).toContain('Run "factory shutdown" in this factory folder on that machine.');
+    expect(await claim(deps)).toEqual({ claimed: true });
+    expect(deps.warned).toEqual([]);
     expect(markOf(deps)).toEqual({ machine: FIRST_ID, at: NOW });
   });
 
@@ -233,7 +229,7 @@ describe('the mark of the active machine: the claim', () => {
     const deps = make();
     deps.seed(LAYOUT.activeMachineFile, 'not json');
     const outcome = await claim(deps);
-    expect(outcome).toEqual({ claimed: true, other: null });
+    expect(outcome).toEqual({ claimed: true });
     expect(deps.warned).toHaveLength(1);
     expect(deps.warned[0]).toContain(files.activeMachine);
     expect(markOf(deps)?.machine).toBe(FIRST_ID);
@@ -262,8 +258,7 @@ describe('the mark of the active machine: the claim', () => {
   it.each([
     ['the state folder is no git repo', { repo: false }, 'is not a git repository'],
     ['git has no identity', { identity: false }, 'git has no user.name and user.email'],
-    ['the index holds a staged change', { status: 'M  board.json\0' }, 'staged changes'],
-    ['the owner changed the file of the mark', { status: ` M ${files.activeMachine}\0` }, files.activeMachine],
+    ['the file of the mark has a conflict', { status: `UU ${files.activeMachine}\0` }, 'has an unfinished merge'],
   ] satisfies readonly (readonly [string, Setup, string])[])(
     'warns, and writes and commits nothing, when %s',
     async (_name, setup, reason) => {
@@ -277,6 +272,13 @@ describe('the mark of the active machine: the claim', () => {
     },
   );
 
+  it.each(['M  board.json', ` M ${files.activeMachine}`, `M  ${files.activeMachine}`])('claims the mark, with no warning, on the status %j', async (status) => {
+    const deps = make({ status: `${status}\0` });
+    expect(await claim(deps)).toEqual({ claimed: true });
+    expect(deps.warned).toEqual([]);
+    expect(deps.saved()?.landedPaths).toEqual([[files.activeMachine]]);
+  });
+
   it('ends the warning with the command that tries again, which claims the mark also while the session runs', async () => {
     const deps = make({ identity: false });
     await claim(deps);
@@ -284,13 +286,11 @@ describe('the mark of the active machine: the claim', () => {
     expect(deps.warned[0]).toContain('Set both with "git config --global", then run "factory start" again.');
   });
 
-  it('still warns about another machine when it can not commit the mark', async () => {
+  it('keeps the mark of another machine, and gives the reason only, when it can not commit the mark', async () => {
     const deps = make({ identity: false });
     deps.seed(LAYOUT.activeMachineFile, markText(OTHER_ID, OTHER_AT));
-    const outcome = await claim(deps);
-    expect(outcome.other).toEqual({ machine: OTHER_ID, at: OTHER_AT });
-    expect(deps.warned).toHaveLength(2);
-    expect(deps.warned[0]).toContain(OTHER_ID);
+    expect(await claim(deps)).toEqual({ claimed: false });
+    expect(deps.warned).toEqual([expect.stringContaining('git has no user.name and user.email')]);
     expect(deps.files.get(LAYOUT.activeMachineFile)).toBe(markText(OTHER_ID, OTHER_AT));
   });
 
@@ -316,7 +316,7 @@ describe('the mark of the active machine: the claim', () => {
     const deps = make();
     deps.seed(LAYOUT.machineIdFile, 'not an id\n');
     const outcome = await claim(deps);
-    expect(outcome).toEqual({ claimed: false, other: null });
+    expect(outcome).toEqual({ claimed: false });
     expect(deps.warned).toHaveLength(1);
     expect(deps.warned[0]).toContain(files.machineId);
     expect(writesOf(deps)).toEqual([]);
@@ -335,7 +335,7 @@ describe('the mark of the active machine: the claim', () => {
   it('warns, and writes nothing, when the config list fails for another reason than an unknown option', async () => {
     const deps = make({ configListExit: 128 });
     const outcome = await claim(deps);
-    expect(outcome).toEqual({ claimed: false, other: null });
+    expect(outcome).toEqual({ claimed: false });
     expect(deps.warned).toHaveLength(1);
     expect(deps.warned[0]).toContain('git exited with 128');
     expect(deps.warned[0]).not.toContain('git 2.26');
@@ -373,31 +373,6 @@ describe('the mark of the active machine: who it names', () => {
     const deps = withMark(markText(FIRST_ID, OTHER_AT));
     deps.seed(LAYOUT.machineIdFile, 'not an id\n');
     expect(await markNamesThisMachine(deps, HOME)).toBe(false);
-  });
-});
-
-describe('the mark of the active machine in a state repo whose delete guard is off', () => {
-  /** The git reads that tell a guard that is on from a guard that is off. The ready check of the state repo makes none of them. */
-  const guardReadsOf = (deps: FakeDeps): string[] =>
-    deps.calls
-      .filter((call) => call.command === 'git')
-      .map((call) => withoutStateWords(call.args).slice(2).join(' '))
-      .filter((command) => command.includes('core.hooksPath') || command.startsWith('rev-parse --absolute-git-dir'));
-
-  it('claims the mark and commits it, and reads no state of the guard', async () => {
-    const deps = make();
-    expect(deps.files.has(`${STATE}/.git/factory-guard/pre-commit`)).toBe(false);
-    expect(await claim(deps)).toEqual({ claimed: true, other: null });
-    expect(writesOf(deps)).toHaveLength(2);
-    expect(guardReadsOf(deps)).toEqual([]);
-  });
-
-  it('clears the mark and commits the removal, and reads no state of the guard', async () => {
-    const deps = make({ mark: markText(FIRST_ID, OTHER_AT) });
-    deps.seed(LAYOUT.machineIdFile, `${FIRST_ID}\n`);
-    expect(await clearActiveMark(deps, HOME, commands.start)).toEqual({ ok: true, value: 'cleared' });
-    expect(writesOf(deps)).toHaveLength(2);
-    expect(guardReadsOf(deps)).toEqual([]);
   });
 });
 

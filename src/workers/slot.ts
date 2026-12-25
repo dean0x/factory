@@ -3,8 +3,6 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { toolNames } from '../core/tools.js';
-import { allOn, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import {
   joinPaneArgs,
   parseSlotList,
@@ -20,7 +18,7 @@ import {
   type SummonMark,
 } from '../launch/tmux.js';
 import { requireSession, tmuxCall, tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, guardIds, program, roles, summonLimits, tmuxNames } from '../names.js';
+import { commandLines, commands, commandText, program, roles, summonLimits, tmuxNames } from '../names.js';
 import { clearMarkText, closePane, readPanes, requireBoundPane, type BoundPane } from './panes.js';
 
 /**
@@ -355,7 +353,7 @@ export const boardJoinHint = (state: SlotState, outcome: RestoreOutcome): string
  * another pane, or no summon mark, changes nothing. Slot marks that cannot be read, or that factory did not write, change nothing
  * too: the slot is never changed on marks that factory can not trust, and `layout` and `summon` name the fault of the marks.
  */
-export const releaseSlot = async (deps: Deps, session: string, pane: string): Promise<CliResult<void>> => {
+const releaseSlot = async (deps: Deps, session: string, pane: string): Promise<CliResult<void>> => {
   const rows = await readSlotRows(deps, session);
   const state = rows.ok ? slotStateOf(rows.value) : rows;
   if (!state.ok || state.value.summon?.pane !== pane) return ok(undefined);
@@ -363,17 +361,8 @@ export const releaseSlot = async (deps: Deps, session: string, pane: string): Pr
   return restored.ok ? ok(undefined) : restored;
 };
 
-/**
- * Closes a pane of a worker by its id (`closePane`), after `releaseSlot`: a pane is never closed while a summon holds it in the slot.
- * `guards` are the values of the caller: while pane safety is off, the pane closes with no release of the slot.
- */
-export const closeWorkerPane = async (
-  deps: Deps,
-  session: string,
-  pane: string,
-  guards: GuardValues = allOn,
-): Promise<CliResult<'closed' | 'gone'>> => {
-  if (!isGuardOn(guards, guardIds.paneSafety)) return closePane(deps, pane);
+/** Closes a pane of a worker by its id (`closePane`), after `releaseSlot`: a pane is never closed while a summon holds it in the slot. */
+export const closeWorkerPane = async (deps: Deps, session: string, pane: string): Promise<CliResult<'closed' | 'gone'>> => {
   const released = await releaseSlot(deps, session, pane);
   return released.ok ? closePane(deps, pane) : released;
 };

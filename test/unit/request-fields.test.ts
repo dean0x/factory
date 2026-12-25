@@ -1,19 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { requestBlockLines, strictRequestOf } from '../../src/board/decide.js';
+import { strictRequestOf } from '../../src/board/decide.js';
 import { checkRequestFields } from '../../src/board/fields.js';
 import { parseWaiting } from '../../src/board/files.js';
-import { freeRequestOf } from '../../src/board/free-request.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
-import { boardRequests } from '../../src/commands/board-open.js';
 import { runRequest, type RequestOptions } from '../../src/commands/request.js';
 import type { BoardConfig, BoardField, FactoryConfig } from '../../src/config/schema.js';
 import { files as fileNames } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { boardNode } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 type Entry = Record<string, unknown>;
@@ -41,7 +38,7 @@ const nodeWith = (config = OWNED, entry: Entry = ENTRY): Promise<BoardRepo> => b
 
 const BASE: RequestOptions = {
   home: HOME, words: ['add'], title: 'New', question: 'Go?', kind: undefined, fields: [], whys: [], docs: [], options: ['a=Yes'],
-  recommend: undefined, decider: undefined, decision: undefined, relayed: false, later: false,
+  recommend: undefined, madeBy: undefined, decision: undefined, later: false,
 };
 
 type Act = (repo: BoardRepo, fields: readonly string[]) => Promise<CliResult<CommandOutput>>;
@@ -125,18 +122,16 @@ describe('the own fields of a request', () => {
     expect(valid.commits).toHaveLength(1);
   });
 
-  it('counts 200 characters and refuses a break, a hidden character and a token in a text field', async () => {
+  it('counts 200 characters and refuses a break and a hidden character in a text field', async () => {
     for (const [, act] of ACTS) {
       const repo = await nodeWith();
       valueOf(await act(repo, ['risk=low', `remark=${'x y '.repeat(50)}`.trimEnd().padEnd('remark='.length + 200, 'z')]));
       expect(repo.commits).toHaveLength(1);
       for (const [text, exit, reason] of [
         ['two\nlines', 2, 'line break'], ['end\n', 2, 'line break'], [`a${String.fromCodePoint(0x200b)}b`, 2, 'does not show'],
-        [FAKE_GITHUB_TOKEN, 4, 'looks like a token'],
       ] as const) {
         const other = await nodeWith();
-        const error = await expectRefusal(other, () => act(other, ['risk=low', `remark=${text}`]), exit, reason);
-        expect(JSON.stringify(error)).not.toContain(FAKE_GITHUB_TOKEN);
+        await expectRefusal(other, () => act(other, ['risk=low', `remark=${text}`]), exit, reason);
       }
     }
   });
@@ -150,13 +145,7 @@ describe('the own fields of a request', () => {
     expect(checkRequestFields(board, [{ label: 'risk', text: 'low' }, { label: 'remark', text: 'end' }]).ok).toBe(true);
   });
 
-  it('refuses the owner prefix in a text field of a new request', async () => {
-    const owner = { ...OWNED.core.owner, display: 'Ada', prefix: '[From {owner}, by {node}, {date}]' };
-    const repo = await nodeWith({ ...OWNED, core: { ...OWNED.core, owner } });
-    await expectRefusal(repo, () => add(repo, ['risk=low', 'remark=[From  Ada, by any, today] yes']), 2, 'must not include the owner prefix');
-  });
-
-  it('keeps the top keys of a request when a field has the name options or kind, and the hash and the view hold its text', async () => {
+  it('keeps the top keys of a request when a field has the name options or kind, and the canonical text holds its text', async () => {
     const repo = await nodeWith();
     valueOf(await add(repo, ['risk=low', 'options=None left', 'kind=Rare']));
     const written = writtenOf(repo);
@@ -164,24 +153,5 @@ describe('the own fields of a request', () => {
     expect(Object.keys(written)).toEqual(['id', 'title', 'question', 'options', 'opened_at', 'group', 'kind', 'fields']);
     const request = valueOf(strictRequestOf(valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? '')), 'D-2'));
     expect(request.canonical).toContain('"fields":[{"label":"risk","text":"low"},{"label":"options","text":"None left"},{"label":"kind","text":"Rare"}]');
-    expect(requestBlockLines(request, 'a', null)).toEqual(expect.arrayContaining(['> Kind:     decision', '> Field:    "options": None left', '> Field:    "kind": Rare']));
-  });
-});
-
-describe('the worker request of dismiss', () => {
-  const input = freeRequestOf({ id: 'alpha', project: 'two words', closed: ['B-1'], head: 'a'.repeat(40), checkedAt: '2030-01-02T03:04:05.678Z' });
-
-  it('needs no field that the setup declares, also when a field has the name of one of its labels', async () => {
-    const config = configWith(RISK, { name: 'Project', target: 'request', kind: 'token', required: true });
-    const repo = await nodeWith(config);
-    expect(valueOf(await boardRequests.ask(repo.deps, HOME, config, input))).toBe('D-2');
-    expect(writtenOf(repo)['fields']).toEqual(input.fields);
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  it('is the only request with no check of the own fields', async () => {
-    const repo = await nodeWith();
-    const { title: _title, fields: _fields, ...plain } = input;
-    await expectRefusal(repo, () => boardRequests.ask(repo.deps, HOME, OWNED, { ...plain, title: 'Other' }), 2, 'the field risk is required');
   });
 });

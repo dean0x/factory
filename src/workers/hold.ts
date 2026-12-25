@@ -3,15 +3,14 @@ import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { LINK_REMEDY, writeInFolder } from '../core/safe-write.js';
-import { guardOn } from '../guards/effective.js';
-import { files, guardIds, roles, workerHold, workerRecord } from '../names.js';
+import { files, roles, workerHold, workerRecord } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { readWorkerFile } from './registry.js';
 
 /**
  * The hold word of a worker (design 4.11): `parked` or `on-hold` in the file `hold-word` of the folder of the worker, or `none` with no
- * file. Only `worker mark` writes the file. The rows of `worker list --json` and `status --json` read it. A hold word is no approval:
- * no check of factory reads it.
+ * file. Only `worker mark` writes the file. The rows of `worker list --json` and `status --json` read it.
+ * No check of factory reads a hold word.
  */
 
 export type HoldWord = (typeof workerHold.words)[keyof typeof workerHold.words];
@@ -52,8 +51,8 @@ export const readHold = async (deps: Deps, home: string, id: string): Promise<Ho
 
 /**
  * The workers folder and the folder of the worker, checked at the time of the removal of the hold file. A link at either one is a
- * security stop (exit 4) with every guard value, so the removal never acts outside the factory folder. A folder that is not there
- * gives false: there is no hold file. Any other kind is a failure.
+ * security stop (exit 4), so the removal never acts outside the factory folder. A folder that is not there gives false: there is no
+ * hold file. Any other kind is a failure.
  */
 const requireHoldFolders = async (deps: Deps, home: string, id: string): Promise<CliResult<boolean>> => {
   const paths = workerPathsOf(home, id);
@@ -68,10 +67,8 @@ const requireHoldFolders = async (deps: Deps, home: string, id: string): Promise
 };
 
 /**
- * Remove the hold file of a worker, after the folder checks of `requireHoldFolders`. A hold file that is a link is a security stop,
- * so the change of the file stays visible. A file that is not there has no hold file already. A folder at the path of the file is a
- * failure. While the guard of file and link safety is off, a link at the hold file does not stop the removal: the removal takes away
- * the link, never its target. The value is read only when a link is found.
+ * Remove the hold file of a worker, after the folder checks of `requireHoldFolders`. A hold file that is a link is removed, never its
+ * target. A file that is not there has no hold file already. A folder at the path of the file is a failure.
  */
 const clearHold = async (deps: Deps, home: string, id: string): Promise<CliResult<void>> => {
   const folders = await requireHoldFolders(deps, home, id);
@@ -80,9 +77,6 @@ const clearHold = async (deps: Deps, home: string, id: string): Promise<CliResul
   const paths = workerPathsOf(home, id);
   const file = await deps.fs.lstat(paths.holdFile);
   if (!file.ok) return file;
-  if (file.value === 'link' && (await guardOn(deps, guardIds.fileLinkSafety, home))) {
-    return safetyRefusal(`cannot remove ${paths.holdFile}: it is a link`, LINK_REMEDY);
-  }
   if (file.value === 'dir') return failure(`cannot remove ${paths.holdFile}: it is a folder`);
   return file.value === null ? ok(undefined) : deps.fs.removeFile(paths.holdFile);
 };

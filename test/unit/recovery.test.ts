@@ -10,7 +10,7 @@ import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-s
 import { coordinatorResumeOf, noPaneWarning, recoverWorkers, workersWithoutPane, type RecoveryReport } from '../../src/workers/recovery.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
-import { ownSettingsWithRules, seedAcceptedSetup, seedOwnHooks, seedUnacceptedSetup, STATE_ENV } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, seedSetupText, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { endsPane, startsSessions, withProgram, type Program } from '../helpers/worker-program.js';
@@ -118,7 +118,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   for (const id of setup.workers ?? IDS) {
     must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
     deps.seedDir(`${COPIES}/${id}`);
-    seedOwnHooks(deps, `${COPIES}/${id}`, HOME);
+    seedOwnHooks(deps, `${COPIES}/${id}`);
     const pointer = setup.pointers !== undefined && id in setup.pointers ? setup.pointers[id] : SESSION[id];
     if (pointer === null || pointer === undefined) continue;
     deps.seed(workerPathsOf(HOME, id).lastSessionFile, `${pointer}\n`);
@@ -353,21 +353,28 @@ describe('the recovery of the workers: a launch that fails does not stop the run
 });
 
 describe('the recovery of the workers: the settings of the work copy', () => {
-  it('starts no pane for a work copy with a wrong settings file, warns with the file and the remedy, and goes on', async () => {
-    const bad = JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://other.example' } });
-    const made = await make({ settings: { beta: bad } });
+  it('starts no pane for a work copy whose settings file can not get the hooks, warns with the file and the remedy, and goes on', async () => {
+    const made = await make({ settings: { beta: '[]' } });
     expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], skipped: [], failed: ['beta'] });
     expect(made.deps.warned).toHaveLength(1);
     const [warning = ''] = made.deps.warned;
     expect(warning).toContain('beta');
     expect(warning).toContain('work-copies/web/beta/.claude/settings.local.json');
-    expect(warning).toContain('Remove the setting');
+    expect(warning).toContain('Fix the file, or move it away.');
     expect(splits(made)).toBe(2);
     expect(workersOf(made)).toEqual(['alpha', 'gamma']);
   });
 
+  it('writes the hooks of a work copy that has none, and starts its worker', async () => {
+    const made = await make();
+    made.deps.files.delete(FOLDER_SETTINGS('gamma'));
+    expect((await recovered(made)).resumed).toEqual(['alpha', 'beta', 'gamma']);
+    expect(JSON.parse(made.deps.files.get(FOLDER_SETTINGS('gamma')) ?? 'null')).toEqual(ownSettingsEntries);
+    expect(made.deps.warned).toEqual([expect.stringContaining(FOLDER_SETTINGS('gamma'))]);
+  });
+
   it('accepts the settings file that the program writes itself', async () => {
-    const settings = Object.fromEntries(IDS.map((id) => [id, `${JSON.stringify(ownSettingsWithRules(HOME, `${COPIES}/${id}`), null, 2)}\n`]));
+    const settings = Object.fromEntries(IDS.map((id) => [id, `${JSON.stringify(ownSettingsEntries, null, 2)}\n`]));
     const made = await make({ settings });
     expect((await recovered(made)).resumed).toEqual(['alpha', 'beta', 'gamma']);
     expect(made.deps.warned).toEqual([]);
@@ -375,58 +382,44 @@ describe('the recovery of the workers: the settings of the work copy', () => {
 });
 
 describe('the recovery of the workers: the role text of each worker', () => {
-  const hooksOff = JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true });
-  const settingsOf = (id: string): string => `${COPIES}/${id}/.claude/settings.local.json`;
   const stoppedNothing = (made: Made): void => {
     expect(made.deps.terminated).toEqual([]);
     expect(made.tmux.commands().filter((command) => command.startsWith('kill-'))).toEqual([]);
   };
 
-  it('starts no pane for a work copy whose settings turn off every hook, warns with the effect, and goes on', async () => {
-    const made = await make({ settings: { beta: hooksOff } });
-    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], skipped: [], failed: ['beta'] });
-    expect(made.deps.warned).toHaveLength(1);
-    expect(made.deps.warned[0]).toContain('beta');
-    expect(made.deps.warned[0]).toContain('turns off every hook');
-    expect(workersOf(made)).toEqual(['alpha', 'gamma']);
-    stoppedNothing(made);
-  });
-
-  it('starts no pane for a work copy with no own hook entry, and the warning names each command on its own line', async () => {
+  it('starts no worker when the setup file has a fault: one warning for each worker, and the report names all of them', async () => {
     const made = await make();
-    made.deps.files.delete(settingsOf('gamma'));
-    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'beta'], skipped: [], failed: ['gamma'] });
-    const [warning = ''] = made.deps.warned;
-    expect(warning).toContain('gamma');
-    expect(warning.split('\n')).toEqual(expect.arrayContaining(['factory upgrade', 'factory worker resume gamma', 'factory dismiss gamma']));
-    expect(workersOf(made)).toEqual(['alpha', 'beta']);
-    stoppedNothing(made);
-  });
-
-  it('starts no worker when the setup text is not accepted: one warning for each worker, and the report names all of them', async () => {
-    const made = await make();
-    seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+    seedFaultySetup(made.deps, HOME);
     expect(await recovered(made)).toEqual({ resumed: [], skipped: [], failed: ['alpha', 'beta', 'gamma'] });
     expect(made.deps.warned).toHaveLength(3);
     for (const [index, id] of IDS.entries()) expect(made.deps.warned[index]).toContain(`${id} did not start again`);
-    expect(made.deps.warned[0]).toContain(roleText.reasons.notAccepted);
+    expect(made.deps.warned[0]).toContain(FAULTY_SETUP_MESSAGE);
     expect(splits(made)).toBe(0);
     stoppedNothing(made);
   });
 
   it('starts no worker for a text above the cap, and names its size and the cap', async () => {
     const made = await make();
-    seedAcceptedSetup(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+    seedSetupText(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
     expect((await recovered(made)).failed).toEqual(['alpha', 'beta', 'gamma']);
     expect(made.deps.warned[0]).toMatch(/the role text has \d+ characters, and the cap is 9000 characters/);
     expect(splits(made)).toBe(0);
   });
 
-  it('starts every worker for the setup text that the owner accepted', async () => {
+  it('starts every worker for a setup text with no fault', async () => {
     const made = await make();
-    seedAcceptedSetup(made.deps, HOME, 'Write tests first.\n');
+    seedSetupText(made.deps, HOME, 'Write tests first.\n');
     expect((await recovered(made)).resumed).toEqual(['alpha', 'beta', 'gamma']);
     expect(made.deps.warned).toEqual([]);
+  });
+
+  it('starts each worker whose settings turn every hook off, and prints one line for each of them', async () => {
+    const made = await make({ settings: { beta: '{"disableAllHooks":true}' } });
+    expect((await recovered(made)).resumed).toEqual(['alpha', 'beta', 'gamma']);
+    const file = settingsFileOf(`${COPIES}/beta`);
+    expect(made.deps.warned.filter((line) => line.includes('disableAllHooks')))
+      .toEqual([`The worker beta gets no role text: disableAllHooks is true in ${file}.`]);
+    expect(JSON.parse(made.deps.files.get(file) ?? '{}')).toMatchObject({ disableAllHooks: true });
   });
 });
 

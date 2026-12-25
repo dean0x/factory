@@ -105,10 +105,9 @@ describe('config migration, schema 1 to 2', () => {
     });
   });
 
-  it('adds a local tracker and no parent, and no approval: the local file names the modes', () => {
+  it('adds a local tracker and no parent', () => {
     const migrated = valueOf(migrateConfig(schema1Doc()));
     expect(migrated.tracker).toEqual({ kind: 'local' });
-    expect(migrated).not.toHaveProperty('approval');
     expect(migrated.parent).toBeNull();
     expect(migrated.schema).toBe(2);
   });
@@ -261,7 +260,7 @@ describe('file steps', () => {
 
   it('recognizes the roadmap README of version 0.1.0', () => {
     const file = templateFiles.find(({ name }) => name === 'roadmaps-readme');
-    expect(file).toMatchObject({ path: 'roadmaps/README.md', oldHashes: [sha256Hex(OLD_ROADMAPS_README)] });
+    expect(file).toMatchObject({ path: 'roadmaps/README.md', oldHashes: expect.arrayContaining([sha256Hex(OLD_ROADMAPS_README)]) });
     expect(file?.text).not.toBe(OLD_ROADMAPS_README);
   });
 

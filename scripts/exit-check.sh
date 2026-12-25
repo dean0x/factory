@@ -211,7 +211,7 @@ old_words="(^|[^[:alnum:]_])(${old_alternatives})(${old_endings})?([^[:alnum:]_]
 scan "an old word" "$old_words"
 # The words of the scanned rows of the plain-words table, as whole words. The list is the same as JARGON_ERE in
 # test/helpers/plain-words.ts, and a unit test keeps them equal.
-jargon_words="changeovers?|work orders?|heartbeats?|bench windows?|outbox(es)?|adapters?|home index(es)?|registered roots?|state markers?|root rules?|allow[ -]lists?|owner records?|owner channels?|core blocks?|trust steps?|permission[ -]skip lists?|token-like values?"
+jargon_words="changeovers?|work orders?|heartbeats?|bench windows?|outbox(es)?|adapters?|home index(es)?|registered roots?|state markers?|root rules?|allow[ -]lists?|core blocks?|trust steps?|token-like values?"
 jargon_pattern="(^|[^[:alnum:]_])(${jargon_words})([^[:alnum:]_]|\$)"
 # The state .gitignore names the folder of the event file by its name on disk, as a line of its own. That line is allowed.
 # The names test treats the name on disk in the same way. A help text or a role file that holds the word still fails.

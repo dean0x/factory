@@ -3,22 +3,19 @@ import {
   appendBlocks,
   insertBlocksBefore,
   parseBlocks,
+  removeBlock,
   renderBlock,
   replaceBlock,
   sha256Hex,
   verifyBlock,
 } from '../../src/blocks/managed.js';
-import { inspectBlocks, isAddedAsNewBlock, safetyStateOf, type BlockStatus } from '../../src/blocks/status.js';
-import { allOn } from '../../src/guards/effective.js';
+import { inspectBlocks, isAddedAsNewBlock, type BlockStatus } from '../../src/blocks/status.js';
 import { checkBlocks } from '../../src/commands/doctor.js';
-import { requireSafetyBlock } from '../../src/commands/launch-checks.js';
-import { unprovedState } from '../../src/core/guard-records.js';
+import { renderRoleBlocks } from '../../src/commands/launch-checks.js';
 import { blockNames, maxFileBytes } from '../../src/names.js';
 import { blockFileTexts } from '../../src/upgrade/apply.js';
 import { planBlock, refusalOf } from '../../src/upgrade/plan.js';
-import { blockInputOf, safetyTemplateFor } from '../../src/templates/index.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
-import { noSetupTexts, softwareOwnerModes } from '../helpers/blocks.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 
@@ -30,9 +27,9 @@ const rendered = (name: string, version: number, body: string): string => {
 
 describe('renderBlock', () => {
   it('writes the begin marker with the version and the hash of the body, then the end marker', () => {
-    const text = rendered('safety', 2, 'line one\nline two');
+    const text = rendered('context', 2, 'line one\nline two');
     expect(text).toBe(
-      `<!-- factory:begin safety v2 sha256=${sha256Hex('line one\nline two')} -->\nline one\nline two\n<!-- factory:end safety -->`,
+      `<!-- factory:begin context v2 sha256=${sha256Hex('line one\nline two')} -->\nline one\nline two\n<!-- factory:end context -->`,
     );
   });
 
@@ -221,6 +218,35 @@ describe('insertBlocksBefore', () => {
   });
 });
 
+describe('removeBlock', () => {
+  const [a, b, c] = [rendered('a', 1, 'x'), rendered('b', 1, 'y'), rendered('c', 1, 'z')];
+
+  const without = (text: string, name: string): string => {
+    const parsed = parseBlocks(text);
+    const target = parsed.ok ? parsed.value.find((block) => block.name === name) : undefined;
+    if (!parsed.ok || target === undefined) throw new Error(`the text has no block ${name}`);
+    return removeBlock(text, parsed.value, target);
+  };
+
+  it.each([
+    ['the first block', 'a', `${b}\n\n${c}\n`],
+    ['a block between two blocks', 'b', `${a}\n\n${c}\n`],
+    ['the last block', 'c', `${a}\n\n${b}\n`],
+  ])('removes %s with the empty line that keeps it apart', (_place, name, expected) => {
+    expect(without(`${a}\n\n${b}\n\n${c}\n`, name)).toBe(expected);
+  });
+
+  it('gives the same result in a file with CRLF line ends', () => {
+    const crlf = (text: string): string => text.replace(/\n/g, '\r\n');
+    expect(without(crlf(`${a}\n\n${b}\n\n${c}\n`), 'b')).toBe(crlf(`${a}\n\n${c}\n`));
+  });
+
+  it('keeps every byte of the text around the block', () => {
+    expect(without(`${a}\nMine. \n\n\n${b}\n\t\n Also mine\n${c}`, 'b')).toBe(`${a}\nMine. \n\n\n\n\t\n Also mine\n${c}`);
+    expect(without(`\n${b}`, 'b')).toBe('\n');
+  });
+});
+
 describe('block file limits', () => {
   const home = '/w/node';
   const path = `${home}/coordinator/CLAUDE.md`;
@@ -240,8 +266,8 @@ describe('block file limits', () => {
     expect(refusalOf(statuses.map((status) => planBlock(status, true)))).toMatchObject({
       ok: false, error: { message: expect.stringContaining(path) },
     });
-    expect(checkBlocks(statuses)).toMatchObject({ level: 'warn', text: expect.stringContaining(`coordinator (malformed, in ${path})`) });
-    const launch = await requireSafetyBlock(deps, home, sampleConfig(), unprovedState(''), true);
+    expect(checkBlocks(statuses)).toMatchObject({ level: 'fail', text: expect.stringContaining(`coordinator (malformed, in ${path})`) });
+    const launch = await renderRoleBlocks(deps, home, sampleConfig(), true);
     expect(launch).toMatchObject({ ok: false, error: { message: expect.stringContaining(reason), hint: expect.stringContaining('factory doctor') } });
     expect(deps.files.get(path)).toBe(text);
   });
@@ -263,61 +289,8 @@ describe('block file limits', () => {
   });
 });
 
-describe('safetyStateOf', () => {
-  const HOME = '/w/node';
-  const CLAUDE = `${HOME}/coordinator/CLAUDE.md`;
-  const config = sampleConfig();
-  const safety = safetyTemplateFor(config, softwareOwnerModes, allOn);
-  const stateWith = async (text: string | null, template = safety) => {
-    const deps = createFakeDeps();
-    if (text !== null) deps.seed(CLAUDE, text);
-    const [status] = await inspectBlocks(deps, HOME, [template]);
-    if (status === undefined) throw new Error('no status');
-    return safetyStateOf(status);
-  };
-
-  it('is built from the config, the modes and the prefix, and does not depend on the setup texts', () => {
-    const blocks = blockInputOf(config, noSetupTexts, softwareOwnerModes, allOn);
-    expect(safety.name).toBe(blockNames.safety);
-    expect(safety.target).toBe('claudeFile');
-    expect(safety.body).toContain(blocks.ownerPrefix);
-  });
-
-  it('is equal for an intact block with the rendered text', async () => {
-    expect(await stateWith(`${rendered(safety.name, safety.version, safety.body)}\n`)).toBe('equal');
-  });
-
-  it('is different for an intact block whose hash matches another text', async () => {
-    expect(await stateWith(`${rendered(safety.name, safety.version, `${safety.body}\nAn extra rule.`)}\n`)).toBe('different');
-  });
-
-  it('is different for an intact block after a change of the owner prefix', async () => {
-    const other = safetyTemplateFor({ ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: '[From {owner}, other]' } } }, softwareOwnerModes, allOn);
-    expect(await stateWith(`${rendered(safety.name, safety.version, safety.body)}\n`, other)).toBe('different');
-  });
-
-  it('is edited when the text does not match the hash of its marker', async () => {
-    const text = rendered(safety.name, safety.version, safety.body).replace('Never skip permissions', 'Skip permissions');
-    expect(text).not.toContain('Never skip permissions');
-    expect(await stateWith(`${text}\n`)).toBe('edited');
-  });
-
-  it('is missing when the file holds no safety block', async () => {
-    expect(await stateWith(`${rendered('coordinator', 1, 'Text.')}\n`)).toBe('missing');
-  });
-
-  it('is missing when the file is not there', async () => {
-    expect(await stateWith(null)).toBe('missing');
-  });
-
-  it('is malformed when the markers of the file are broken', async () => {
-    expect(await stateWith('<!-- factory:begin safety v2 sha256=zz -->\n')).toBe('malformed');
-  });
-});
-
 describe('isAddedAsNewBlock', () => {
-  const safety = safetyTemplateFor(sampleConfig(), softwareOwnerModes, allOn);
-  const rules = { ...safety, name: 'work-rules' };
+  const rules: BlockTemplate = { name: 'context', version: 1, target: 'claudeFile', body: 'Text.' };
   const FILE = '/w/node/coordinator/CLAUDE.md';
   const missing = (template: BlockTemplate, fileAbsent: boolean): BlockStatus => ({ kind: 'missing', template, file: FILE, fileAbsent });
 
@@ -333,13 +306,8 @@ describe('isAddedAsNewBlock', () => {
     expect(isAddedAsNewBlock(missing(rules, true), false)).toBe(false);
   });
 
-  it('is false for the safety block, whether or not the state records it', () => {
-    expect(isAddedAsNewBlock(missing(safety, false), false)).toBe(false);
-    expect(isAddedAsNewBlock(missing(safety, false), true)).toBe(false);
-  });
-
   it('is false for a block that the file holds', () => {
-    const block = parseBlocks(`${rendered('work-rules', 1, 'Text.')}\n`);
+    const block = parseBlocks(`${rendered('context', 1, 'Text.')}\n`);
     if (!block.ok || block.value[0] === undefined) throw new Error('no block');
     expect(isAddedAsNewBlock({ kind: 'intact', template: rules, file: FILE, block: block.value[0] }, false)).toBe(false);
   });

@@ -5,7 +5,8 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
-import { launchConfirm, refreshText, roleText, statuslineKeyPath, type HookEvent } from '../../src/names.js';
+import { launchConfirm, refreshText, roleText, type HookEvent } from '../../src/names.js';
+import { layoutOf } from '../../src/state/layout.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import {
   launchWorker,
@@ -16,7 +17,7 @@ import {
   type WorkerResumeRequest,
 } from '../../src/workers/launch.js';
 import { createFakeDeps, exited, type FakeDeps, type FetchHandler, type RunCall } from '../helpers/fake-deps.js';
-import { ownSettingsWithRules, seedAcceptedSetup, seedOwnHooks, seedUnacceptedSetup, STATE_ENV } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, seedSetupText, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { tmuxHandler, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { atWait, endsPane, startsSession, withProgram, type Program } from '../helpers/worker-program.js';
@@ -94,7 +95,7 @@ const make = (setup: Setup = {}): Made => {
   });
   for (const folder of setup.work ?? [COPY]) {
     base.seedDir(folder);
-    seedOwnHooks(base, folder, HOME);
+    seedOwnHooks(base, folder);
   }
   const deps: FakeDeps = {
     ...base,
@@ -473,12 +474,12 @@ describe('the launch of a worker: the proxy', () => {
     expect(made.events).toEqual(['fetch']);
   });
 
-  it('starts with no proxy and returns a warning when the proxy does not answer and the config says direct', async () => {
+  it('starts with no proxy and returns a warning when the proxy does not answer and the config does not say stop', async () => {
     const made = make({ fetch: silent });
     const outcome = await launched(made, { proxy: null }, { config: configWith({ session: 'local', onFail: 'direct' }) });
     expect(outcome.proxy).toBeNull();
     expect(outcome.warnings).toEqual([
-      'local (127.0.0.1:8080) does not answer. on_fail is direct: the session starts without a proxy.',
+      'local (127.0.0.1:8080) does not answer, so the session starts without a proxy.',
     ]);
   });
 
@@ -533,295 +534,152 @@ describe('the launch of a worker: the proxy', () => {
 });
 
 describe('the launch of a worker: the settings of the work copy', () => {
-  const put = (made: Made, text: string): void => made.deps.seed(SETTINGS_FILE, text);
-
-  it.each([
-    ['a skip setting', JSON.stringify({ permissions: { defaultMode: 'bypassPermissions' } }), 'skips the permission checks'],
-    ['a prompt skip setting', JSON.stringify({ skipDangerousModePermissionPrompt: true }), 'skips the permission checks'],
-    ['a FACTORY_ key in env', JSON.stringify({ env: { FACTORY_SESSION: 'other' } }), 'FACTORY_'],
-    ['a proxy in env', JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://other.example' } }), 'ANTHROPIC_BASE_URL'],
-  ])('stops with exit 4 for a settings file with %s, and starts nothing', async (_name, text, reason) => {
-    const made = make();
-    put(made, text);
-    const error = await failed(made, { config: configWith({ session: 'local' }) });
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('work-copies/web/alpha/.claude/settings.local.json');
-    expect(error.message).toContain(reason);
-    expect(error.hint).toContain('Remove the setting');
-    expect(error.hint).not.toContain(statuslineKeyPath);
-    expect(made.events).toEqual([]);
-    expect(made.deps.fetched).toEqual([]);
+  const stored = (made: Made): unknown => JSON.parse(made.deps.files.get(SETTINGS_FILE) ?? 'null');
+  const nothingStarted = (made: Made): void => {
+    expect(made.events.filter((event) => event.startsWith('tmux'))).toEqual([]);
     expect(panesOf(made)).toBe(START_PANES);
-  });
+  };
 
-  it('stops with exit 4 for a status line that the program did not write, names the way to keep it, and starts nothing', async () => {
+  it('writes the hooks into a work copy with no settings file before the pane starts, and shows the change', async () => {
     const made = make();
-    put(made, JSON.stringify({ statusLine: { type: 'command', command: 'echo kept' } }));
-    const error = await failed(made, { config: configWith({ session: 'local' }) });
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('work-copies/web/alpha/.claude/settings.local.json');
-    expect(error.hint).toContain('Remove the setting');
-    expect(error.hint).toContain(statuslineKeyPath);
-    expect(made.events).toEqual([]);
-    expect(made.deps.fetched).toEqual([]);
-    expect(panesOf(made)).toBe(START_PANES);
-  });
-
-  it('stops with exit 4 for a settings file that can not be read, and starts nothing', async () => {
-    const made = make();
-    put(made, '{}');
-    const read = made.deps.fs.readTextLimited;
+    made.deps.files.delete(SETTINGS_FILE);
+    let atSplit: string | undefined;
     const deps: FakeDeps = {
       ...made.deps,
-      fs: { ...made.deps.fs, readTextLimited: async (path, max) => (path === SETTINGS_FILE ? failure(`cannot read ${path}: EACCES`) : read(path, max)) },
+      run: async (command, args, options) => {
+        if (args[0] === 'split-window') atSplit = made.deps.files.get(SETTINGS_FILE);
+        return made.deps.run(command, args, options);
+      },
     };
-    const error = await failed({ ...made, deps });
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('did not read');
-    expect(made.events).toEqual([]);
+    await launched({ ...made, deps }, { proxy: null });
+    expect(JSON.parse(atSplit ?? 'null')).toEqual(ownSettingsEntries);
+    expect(made.deps.warned).toEqual([expect.stringContaining(`This changes the settings of Claude Code in ${SETTINGS_FILE}`)]);
   });
 
-  it('stops with exit 4 for a settings file that is a link, and starts nothing', async () => {
-    const made = make({ links: { [SETTINGS_FILE]: '/elsewhere/settings.json' } });
-    put(made, '{}');
+  it('writes the hooks for the resume of a worker with no settings file', async () => {
+    const made = make();
+    made.deps.files.delete(SETTINGS_FILE);
+    const result = await resumeWorker(made.deps, { ...request(), resumeId: UUID });
+    expect(result.ok).toBe(true);
+    expect(stored(made)).toEqual(ownSettingsEntries);
+  });
+
+  it('adds the one hook that lacks, and keeps the other keys of the user', async () => {
+    const made = make();
+    const { SessionStart: _start, ...others } = ownSettingsEntries.hooks;
+    const mine = { model: 'sonnet', permissions: { allow: ['Bash'], deny: ['Read(//u/private)'] } };
+    made.deps.seed(SETTINGS_FILE, JSON.stringify({ ...mine, ...ownSettingsEntries, hooks: others }));
+    await launched(made, { proxy: null });
+    expect(stored(made)).toEqual({ ...mine, ...ownSettingsEntries });
+  });
+
+  it('keeps the bytes of a file with another status line in the backups folder, and one line names the backup', async () => {
+    const made = make();
+    const old = '{ "statusLine": { "type": "command", "command": "echo kept" } }\n';
+    made.deps.seed(SETTINGS_FILE, old);
+    await launched(made, { proxy: null });
+    const { backupsDir } = layoutOf(HOME);
+    const backups = [...made.deps.files.keys()].filter((path) => path.startsWith(`${backupsDir}/`));
+    expect(backups).toHaveLength(1);
+    expect(made.deps.files.get(backups[0] ?? '')).toBe(old);
+    expect(made.deps.warned.filter((line) => line.includes((backups[0] ?? '').slice(HOME.length + 1)))).toHaveLength(1);
+    expect(stored(made)).toEqual(ownSettingsEntries);
+  });
+
+  it('writes nothing and shows nothing when the entries are in place', async () => {
+    const made = make();
+    const before = made.deps.files.get(SETTINGS_FILE);
+    await launched(made, { proxy: null });
+    expect(made.deps.warned).toEqual([]);
+    expect(made.deps.files.get(SETTINGS_FILE)).toBe(before);
+  });
+
+  it('stops with exit 1 for a file that is not a JSON object, keeps its bytes and starts nothing', async () => {
+    const made = make();
+    made.deps.seed(SETTINGS_FILE, '[]');
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('a link');
-    expect(made.events).toEqual([]);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain(SETTINGS_FILE);
+    expect(error.hint).toContain('"factory worker resume alpha"');
+    expect(made.deps.files.get(SETTINGS_FILE)).toBe('[]');
+    nothingStarted(made);
   });
 
-  it('stops with exit 4 for a settings folder that is a link, and starts nothing', async () => {
-    const made = make({ links: { [`${COPY}/.claude`]: '/elsewhere/claude' } });
-    made.deps.seedDir('/elsewhere/claude');
+  it.each([
+    ['settings file', SETTINGS_FILE],
+    ['settings folder', `${COPY}/.claude`],
+  ])('stops with exit 4 for a %s that is a link, and starts nothing', async (_name, path) => {
+    const made = make({ links: { [path]: '/elsewhere/claude' } });
     const error = await failed(made);
     expect(exitCodeOf[error.kind]).toBe(4);
     expect(error.message).toContain('is a link');
-    expect(made.events).toEqual([]);
+    nothingStarted(made);
   });
 
-  it('makes the settings check before the proxy request and before any tmux call', async () => {
+  it('writes nothing when the proxy of the worker does not answer', async () => {
     const made = make({ fetch: silent });
-    put(made, JSON.stringify({ permissions: { defaultMode: 'bypassPermissions' } }));
-    const error = await failed(made, { config: configWith({ session: 'local' }) });
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(made.events).toEqual([]);
-  });
-
-  it('stops once, and starts nothing, when several settings are wrong', async () => {
-    const made = make();
-    put(made, JSON.stringify({ permissions: { defaultMode: 'bypassPermissions' }, env: { FACTORY_HOME: '/x', ANTHROPIC_BASE_URL: 'http://o.example' } }));
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(made.events).toEqual([]);
-  });
-
-  it('goes on after a warning, prints the warning at once, and keeps the launch', async () => {
-    const made = make();
-    put(made, JSON.stringify({ ...ownSettingsWithRules(HOME, COPY), model: 'sonnet' }));
-    await launched(made, { proxy: null });
-    expect(made.deps.warned).toHaveLength(1);
-    expect(made.deps.warned[0]).toContain('is a settings file in a work copy');
-    expect(made.events).toEqual(['warn', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
-  });
-
-  it('gives no warning for the settings file that the program writes itself', async () => {
-    const made = make();
-    put(made, `${JSON.stringify(ownSettingsWithRules(HOME, COPY), null, 2)}\n`);
-    await launched(made, { proxy: null });
-    expect(made.deps.warned).toEqual([]);
+    made.deps.files.delete(SETTINGS_FILE);
+    await failed(made, { config: configWith({ session: 'local' }) });
+    expect(made.deps.files.has(SETTINGS_FILE)).toBe(false);
+    nothingStarted(made);
   });
 });
 
-
 describe('the launch of a worker: the role text of the session', () => {
-  const PROJECT_SETTINGS = `${COPY}/.claude/settings.json`;
-  const HOOKS_OFF = JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true });
   const nothingStarted = (made: Made): void => {
     expect(made.events).toEqual([]);
     expect(made.deps.fetched).toEqual([]);
     expect(panesOf(made)).toBe(START_PANES);
   };
 
-  it('starts the worker for a node with no setup text for the worker, and for the setup text that the owner accepted', async () => {
+  it('starts the worker for a node with no setup text for the worker, and for a node with a setup text', async () => {
     await launched(make(), { proxy: null });
-    const accepted = make();
-    seedAcceptedSetup(accepted.deps, HOME, 'Write tests first.\n');
-    await launched(accepted, { proxy: null });
+    const withText = make();
+    seedSetupText(withText.deps, HOME, 'Write tests first.\n');
+    await launched(withText, { proxy: null });
   });
 
-  describe('a work copy whose settings turn off every hook', () => {
-    it('stops with exit 4 for the local settings file, names the effect, and starts nothing', async () => {
+  describe('a setup file with a fault', () => {
+    it('stops with exit 1 for a line that starts a block, names the file, and starts nothing', async () => {
       const made = make();
-      made.deps.seed(SETTINGS_FILE, HOOKS_OFF);
+      seedFaultySetup(made.deps, HOME);
       const error = await failed(made);
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.message).toContain('turns off every hook');
-      expect(error.message).toContain('no role text');
-      nothingStarted(made);
-    });
-
-    it('stops with exit 4 for the project settings file, and starts nothing', async () => {
-      const made = make();
-      made.deps.seed(PROJECT_SETTINGS, JSON.stringify({ disableAllHooks: true }));
-      const error = await failed(made);
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.message).toContain(PROJECT_SETTINGS.replace(`${HOME}/`, ''));
-      nothingStarted(made);
-    });
-
-    it('stops a resume with the same refusal, and starts nothing', async () => {
-      const made = make();
-      made.deps.seed(SETTINGS_FILE, HOOKS_OFF);
-      const result = await resumeWorker(made.deps, { ...request(), resumeId: UUID });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      nothingStarted(made);
-    });
-  });
-
-  describe('a work copy with no own hook entry', () => {
-    it('stops with exit 3 for a work copy with no settings file, and starts nothing', async () => {
-      const made = make();
-      made.deps.files.delete(SETTINGS_FILE);
-      const error = await failed(made);
-      expect(exitCodeOf[error.kind]).toBe(3);
-      expect(error.message).toContain('SessionStart');
-      nothingStarted(made);
-    });
-
-    it('stops with exit 3 when only the SessionStart entry lacks', async () => {
-      const made = make();
-      const { SessionStart: _start, ...others } = ownSettingsEntries.hooks;
-      made.deps.seed(SETTINGS_FILE, JSON.stringify({ ...ownSettingsEntries, hooks: others }));
-      expect(exitCodeOf[(await failed(made)).kind]).toBe(3);
-      expect(made.events.filter((event) => event.startsWith('tmux'))).toEqual([]);
-      expect(panesOf(made)).toBe(START_PANES);
-    });
-
-    it('puts each command of the remedy on its own line, for the work copy and for a new worker', async () => {
-      const made = make();
-      made.deps.files.delete(SETTINGS_FILE);
-      const lines = ((await failed(made)).hint ?? '').split('\n');
-      expect(lines).toEqual(
-        expect.arrayContaining([
-          'factory upgrade',
-          'factory worker resume alpha',
-          'factory dismiss alpha',
-          'factory worker new alpha --project web',
-        ]),
-      );
-    });
-  });
-
-  describe('a role text that a check refuses', () => {
-    it('stops with exit 4 for a setup text that the owner did not accept, and starts nothing', async () => {
-      const made = make();
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
-      const error = await failed(made);
-      expect(exitCodeOf[error.kind]).toBe(4);
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toBe(FAULTY_SETUP_MESSAGE);
       expect(error.hint).toContain('"factory worker resume alpha"');
       nothingStarted(made);
     });
 
     it('stops with exit 1 for a text above the cap, names its size and the cap, and starts nothing', async () => {
       const made = make();
-      seedAcceptedSetup(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+      seedSetupText(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
       const error = await failed(made);
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toMatch(/^the role text has \d+ characters, and the cap is 9000 characters$/);
       nothingStarted(made);
     });
 
-    it('stops a resume of a worker with the same refusal, and starts nothing', async () => {
+    it('stops a resume of a worker with the same error, and starts nothing', async () => {
       const made = make();
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+      seedFaultySetup(made.deps, HOME);
       const result = await resumeWorker(made.deps, { ...request(), resumeId: UUID });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: FAULTY_SETUP_MESSAGE } });
       nothingStarted(made);
     });
 
     it('makes the check before the proxy request: a proxy that does not answer is not asked', async () => {
       const made = make({ fetch: silent });
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+      seedFaultySetup(made.deps, HOME);
       const error = await failed(made, { config: configWith({ session: 'local' }) });
-      expect(error.kind).toBe('safety');
+      expect(error.message).toBe(FAULTY_SETUP_MESSAGE);
       nothingStarted(made);
     });
 
     it('prints no text of the setup file', async () => {
       const made = make();
-      seedUnacceptedSetup(made.deps, HOME, 'SECRET-LINE\n');
+      seedFaultySetup(made.deps, HOME, 'SECRET-LINE');
       expect(JSON.stringify(await failed(made))).not.toContain('SECRET-LINE');
     });
-  });
-});
-
-describe('the launch of a worker: the instruction files above the work copy', () => {
-  it.each([
-    ['CLAUDE.md in the work copies folder', '/h/node/work-copies/CLAUDE.md'],
-    ['AGENTS.md in the folder of the project', '/h/node/work-copies/web/AGENTS.md'],
-    ['.claude/CLAUDE.md in the work copies folder', '/h/node/work-copies/.claude/CLAUDE.md'],
-    ['CLAUDE.local.md in the folder of the project', '/h/node/work-copies/web/CLAUDE.local.md'],
-  ])('warns for %s, exits 0, and launches', async (_name, path) => {
-    const made = make({ env: { HOME: '/h' } });
-    made.deps.seed(path, '');
-    const outcome = await launched(made, { proxy: null });
-    expect(outcome.paneId).toBe(FIRST_NEW_PANE);
-    expect(made.deps.warned).toHaveLength(1);
-    expect(made.deps.warned[0]).toContain(path);
-    expect(made.deps.warned[0]).toContain('Move each file out of those folders, or keep it on purpose');
-    expect(made.events).toEqual(['warn', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
-  });
-
-  it('names every file that it finds in one line', async () => {
-    const made = make();
-    made.deps.seed('/h/node/work-copies/CLAUDE.md', '');
-    made.deps.seed('/h/node/work-copies/web/GEMINI.md', '');
-    await launched(made, { proxy: null });
-    expect(made.deps.warned).toHaveLength(1);
-    expect(made.deps.warned[0]).toContain('/h/node/work-copies/web/GEMINI.md, /h/node/work-copies/CLAUDE.md');
-  });
-
-  it('gives no warning for the instruction files of the project in the work copy itself', async () => {
-    const made = make();
-    made.deps.seed(`${COPY}/CLAUDE.md`, '');
-    made.deps.seed(`${COPY}/AGENTS.md`, '');
-    await launched(made, { proxy: null });
-    expect(made.deps.warned).toEqual([]);
-  });
-
-  it('gives no warning for a file in the factory folder or above it: the start of the factory warns about those', async () => {
-    const made = make();
-    made.deps.seed('/h/node/CLAUDE.md', '');
-    made.deps.seed('/h/AGENTS.md', '');
-    await launched(made, { proxy: null });
-    expect(made.deps.warned).toEqual([]);
-  });
-
-  it('gives a line for a folder that can not be read, and goes on', async () => {
-    const made = make();
-    const lstat = made.deps.fs.lstat;
-    const deps: FakeDeps = {
-      ...made.deps,
-      fs: { ...made.deps.fs, lstat: async (path) => (path === '/h/node/work-copies/CLAUDE.md' ? failure(`cannot read ${path}: EACCES`) : lstat(path)) },
-    };
-    const outcome = await launched({ ...made, deps }, { proxy: null });
-    expect(outcome.paneId).toBe(FIRST_NEW_PANE);
-    expect(made.deps.warned).toHaveLength(1);
-    expect(made.deps.warned[0]).toContain('did not look in /h/node/work-copies');
-  });
-
-  it('warns before the proxy request and before the pane', async () => {
-    const made = make();
-    made.deps.seed('/h/node/work-copies/CLAUDE.md', '');
-    await launched(made, { proxy: LOCAL_URL }, { config: configWith({ session: 'local' }) });
-    expect(made.events).toEqual([
-      'warn',
-      'fetch',
-      'tmux split-window',
-      'tmux set-option',
-      'tmux select-layout',
-      'tmux display-message',
-    ]);
   });
 });
 

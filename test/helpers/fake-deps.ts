@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { posix } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
@@ -7,7 +6,6 @@ import { checkedFaultOf } from '../../src/core/access.js';
 import type { AttachedEnd, AttachedOptions, Deps, FetchStatus, Fs, PathKind, RunOptions, RunOutput } from '../../src/core/deps.js';
 import { isSameOrInside } from '../../src/core/paths.js';
 import { ok } from '../../src/core/result.js';
-import { allGuardsOn } from '../../src/guards/effective.js';
 import { dirs, env, files as fileNames, homeIndex, maxDisplayWidth, privateFile, program, stateKeys } from '../../src/names.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 
@@ -291,13 +289,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         // The fake keeps decoded text, so the paths in `invalidUtf8` stand for bytes that only a lenient decode can read.
         return decode === 'fatal' && invalidUtf8.has(path) ? failure(`cannot read ${path}: the bytes are not valid UTF-8`) : ok(text);
       },
-      digestFile: async (path, textLimit, maxBytes) => {
-        const text = files.get(path);
-        if (text === undefined) return enoent('read', path);
-        const size = Buffer.byteLength(text, 'utf8');
-        if (size > maxBytes) return ok(null);
-        return ok({ size, sha256: createHash('sha256').update(text, 'utf8').digest('hex'), text: size <= textLimit ? text : null });
-      },
       writeText: async (path, text) => {
         if (!dirs.has(posix.dirname(path))) return enoent('write', path);
         setFile(path, text);
@@ -361,8 +352,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         if (request.decode === 'fatal' && invalidUtf8.has(path)) return ok({ state: 'unreadable', info, bytes: info.size });
         return ok({ state: 'opened', info, text: files.get(path) ?? '', bytes: info.size });
       },
-      openCheckedCore: (path, request) => fake.fs.openChecked(path, request),
-      writeTextAtomicCore: (path, text, within, mode) => fake.fs.writeTextAtomic(path, text, within, mode),
       chmod: async (path, mode) => {
         if (kindOf(path) === null) return enoent('change the mode of', path);
         modes.set(path, mode);
@@ -535,7 +524,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     pid: options.pid ?? 4242,
     programArgv: options.programArgv ?? FAKE_PROGRAM_ARGV,
     uid,
-    guards: allGuardsOn,
   };
   fake.seedDir(fake.cwd);
   return fake;
@@ -628,7 +616,7 @@ export const withFailingWrites = <T extends Deps>(
   message = 'disk full',
 ): T => {
   const attempts = new Map<string, number>();
-  const guarded =
+  const failing =
     (write: Fs['writeTextAtomic']): Fs['writeTextAtomic'] =>
     async (path, text, within, mode) => {
       const attempt = (attempts.get(path) ?? 0) + 1;
@@ -637,6 +625,6 @@ export const withFailingWrites = <T extends Deps>(
     };
   return {
     ...deps,
-    fs: { ...deps.fs, writeText: guarded(deps.fs.writeText), writeTextAtomic: guarded(deps.fs.writeTextAtomic) },
+    fs: { ...deps.fs, writeText: failing(deps.fs.writeText), writeTextAtomic: failing(deps.fs.writeTextAtomic) },
   };
 };

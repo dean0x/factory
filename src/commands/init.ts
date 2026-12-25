@@ -23,41 +23,27 @@ import {
   parseGithubRepo,
 } from '../core/git.js';
 import { indexPathOf, recordNode } from '../core/home-index.js';
-import { checkInitGuardRecord, clearInitGuardRecord, recordGuards, requireGuardChannel } from '../core/guard-records.js';
-import { warnInstructionFiles } from '../core/instruction-files.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { missingFolders } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
-import { entryOfText, recordSetupAcceptance, type AcceptanceInput, type ManifestEntry } from '../core/setup-acceptance.js';
 import { describeIssues } from '../core/zod.js';
-import { allOn, isSettable } from '../guards/effective.js';
-import { guardsFor } from '../guards/registry.js';
 import { runHomeTrust } from '../launch/home-trust.js';
 import {
-  commandLines,
   commands,
   commandText,
-  defaultOwnerPrefix,
   dirs,
   env,
   files,
   flags,
   flagText,
   ghTimeoutMs,
-  guardIds,
-  guardKeys,
-  guardStartWords,
-  guardValues,
   keys,
   localFileModes,
   maxFileBytes,
   places,
-  program,
   roles,
   rootRepo,
   schemaIds,
-  setupAcceptance,
   stateKeys,
   values,
 } from '../names.js';
@@ -80,7 +66,6 @@ import {
   findRecipe,
   queueKeyOf,
   recipeIds,
-  type ApprovalModes,
   type InitProjectKey,
   type RecipeEntry,
   type RecipeRegistry,
@@ -88,15 +73,6 @@ import {
 import { blockInputOf, blockTemplatesFor, fileTemplates, templateFiles } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { FACTORY_VERSION } from '../version.js';
-import {
-  approvalLines,
-  approvalsFromFlags,
-  askApprovals,
-  initInTerminalWindow,
-  NO_APPROVALS,
-  recordApprovals,
-  type ApprovalChoice,
-} from './init-approval.js';
 import {
   checkProjectCount,
   makeRootFolders,
@@ -113,8 +89,8 @@ import {
   tempFolderWarning,
 } from './init-home.js';
 import { runExisting } from './init-existing.js';
-import { checkHookConsent, writeHookSettings } from './init-hook.js';
-import { acceptanceLines, CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
+import { checkHookTarget, writeHookSettings } from './init-hook.js';
+import { CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
 import { backupRootGitignore, keepNewState, makeStateFolder, type ShareBackup } from './init-state.js';
 import { oldFolderWarning, originCredentialsWarning, unsharedWarning } from './project-url.js';
 
@@ -131,8 +107,6 @@ export interface InitOptions {
   readonly recipe: string | undefined;
   /** The layer of the node, as typed. */
   readonly layer: string | undefined;
-  /** The values of the approval flag, as typed: `POINT=MODE`. */
-  readonly approval: readonly string[];
 }
 
 export interface StateFile {
@@ -140,28 +114,14 @@ export interface StateFile {
   readonly text: string;
 }
 
-/** A setup acceptance that `init` writes after the entry in the factory list, and whether the writer limits it. */
-export interface PlannedAcceptance {
-  readonly input: AcceptanceInput;
-  /**
-   * True when no answer of the owner backs it: the acceptance covers the setup text that this run wrote itself on a new
-   * root, and the writer then takes a first acceptance of the setup text alone.
-   */
-  readonly fromInitYes: boolean;
-}
-
-/** The reason that the acceptance of the setup text of a new root holds. */
-export const OWN_TEXT_REASON = 'init wrote the setup text: first acceptance of its own text';
 
 export interface InitPlan {
   readonly home: string;
   /**
    * True for a received factory. The shared file, the root `.gitignore`, the setup texts and the root repo are there
-   * already, so init writes none of them and never removes them. The entry in the factory list gets the origin `received`.
+   * already, so init writes none of them and never removes them.
    */
   readonly received: boolean;
-  /** The setup acceptance that init writes after the entry in the factory list, or null. */
-  readonly acceptance: PlannedAcceptance | null;
   /** The file of the factory list. `init` writes the root into it as its last step. */
   readonly indexPath: string;
   /** The topmost folder that init creates (the home or one of its parents), or null when the home exists. */
@@ -187,8 +147,6 @@ export interface InitPlan {
   /** The text of `setup/roles/worker.md` when init makes the file, or null when the file is there already. */
   readonly setupWorkerText: string | null;
   readonly stateFiles: readonly StateFile[];
-  /** The mode of each approval point, and the points that init records after its last write. */
-  readonly approvals: ApprovalChoice;
   /** Things that a person should know before the files are written, for example a layer with no role template. */
   readonly warnings: readonly string[];
 }
@@ -198,14 +156,8 @@ export interface InitResult {
   readonly committed: boolean;
   /** True when the root repo holds its first commit. */
   readonly rootCommitted: boolean;
-  /** The mode that counts for each approval point: a `delegated` point whose record was not written counts as `owner`. */
-  readonly approval: ApprovalModes;
-  /** True when the setup acceptance was written. */
-  readonly accepted: boolean;
   /** The path of a share list backup, relative to the home. */
   readonly gitignoreBackup: string | null;
-  readonly guardWarnings: readonly string[];
-  readonly guardDetails: readonly string[];
   readonly warnings: readonly string[];
 }
 
@@ -416,7 +368,12 @@ export const blockTexts = async (
     const existing = parseBlocks(original);
     if (!existing.ok) return failure(`${files.claudeMd}: ${existing.error.message}`);
     const taken = existing.value.find((block) => templates.some((template) => template.name === block.name));
-    if (taken !== undefined) return failure(`${files.claudeMd} already holds the block ${taken.name}`);
+    if (taken !== undefined) {
+      return failure(
+        `${files.claudeMd} already holds the block ${taken.name}`,
+        `Move ${join(dirs.coordinator, files.claudeMd)} away, then run "${commandText(commands.init)}" again.`,
+      );
+    }
   }
 
   const rendered = renderedBlocks(templates);
@@ -439,8 +396,6 @@ interface CheckedValues {
   readonly ownerName: string;
   /** The id of the node. */
   readonly id: string;
-  /** The mode of each approval point, as the flags and the answers of the owner make it. */
-  readonly approvals: ApprovalChoice;
 }
 
 /** The checked values, and the texts that follow from them. */
@@ -483,7 +438,7 @@ const requireKind = async (
 
 /**
  * One setup text. A file that is there keeps its text, and init writes nothing. A file that is absent gets the text of the
- * template, and the blocks use that text. A link, a text that is too large and a text that is not plain are refused.
+ * template, and the blocks use that text. A file with a fault (`readSetupText`) is an error.
  */
 const setupTextOf = async (
   deps: Deps,
@@ -524,66 +479,25 @@ const rootTextsOf = async (deps: Deps, layout: Layout): Promise<CliResult<RootTe
 };
 
 /**
- * The first acceptance of the setup text that this run writes. `init` accepts the hash of its own text: the manifest comes
- * from the text that init writes and the blocks render, so no later read of the files can give other bytes. A setup file
- * that was there before the run is not text of `init`, so the run accepts nothing and names the command that asks the owner.
- */
-const ownTextAcceptance = (
-  home: string,
-  node: string,
-  root: RootTexts,
-): { readonly acceptance: PlannedAcceptance | null; readonly warnings: readonly string[] } => {
-  const [coordinator, worker] = setupAcceptance.setupTextFiles;
-  const inSet = [
-    { path: coordinator, written: root.setupCoordinatorText, used: root.setup.coordinator },
-    { path: worker, written: root.setupWorkerText, used: root.setup.worker },
-  ].filter((text) => text.used !== null);
-  const entries: ManifestEntry[] = [];
-  const earlier: string[] = [];
-  for (const text of inSet) {
-    if (text.written === null) earlier.push(text.path);
-    else entries.push(entryOfText(text.path, text.written));
-  }
-  if (earlier.length > 0) {
-    return {
-      acceptance: null,
-      warnings: [
-        `${program} did not write ${earlier.join(', ')}, so it accepts none of the setup text. ` +
-          `${initInTerminalWindow()} Until then, "${commandText(commands.start)}" does not start.`,
-      ],
-    };
-  }
-  const input: AcceptanceInput = { root: home, node, file: coordinator, entries, reason: OWN_TEXT_REASON };
-  return { acceptance: entries.length === 0 ? null : { input, fromInitYes: true }, warnings: [] };
-};
-
-/**
- * The settings of the local file: the owner, no proxy, no worker, the mode of each approval point, and no parent or child.
+ * The settings of the local file: the owner, no proxy, no worker, and no parent or child.
  * A new root and a received factory write the same file.
  */
 export const localSettingsOf = (
-  owner: { readonly ownerName: string; readonly approvals: ApprovalChoice },
+  { ownerName }: { readonly ownerName: string },
   github: string | undefined,
   sources: Readonly<Record<string, string>>,
-  recipe: RecipeEntry,
-  keepSetupTextOn: boolean,
 ): unknown => ({
   [keys.root.schema]: LOCAL_SCHEMA_VERSION,
   [keys.root.owner]: {
-    [keys.owner.display]: owner.ownerName,
+    [keys.owner.display]: ownerName,
     ...(github === undefined ? {} : { [keys.owner.github]: github }),
-    [keys.owner.prefix]: defaultOwnerPrefix,
   },
   [keys.root.session]: { [keys.session.proxy]: values.noProxy, [keys.session.statusline]: null },
   [keys.root.proxies]: [],
   [keys.root.workers]: {},
-  [keys.root.approval]: owner.approvals.modes,
   [keys.root.parent]: null,
   [keys.root.children]: [],
   [keys.root.sources]: sources,
-  [guardKeys.local]: Object.fromEntries(guardsFor(recipe).filter(isSettable).map(({ id }) => [
-    id, keepSetupTextOn && id === guardIds.setupText ? guardValues.on : guardValues.off,
-  ])),
 });
 
 /** The settings of the two config files. The projects are the described projects of the command. */
@@ -591,7 +505,6 @@ const settingsOf = (
   checked: CheckedValues,
   github: string | undefined,
   { projects, sources }: ProjectSettings,
-  keepSetupTextOn = false,
 ): { readonly shared: unknown; readonly local: unknown } => ({
   shared: {
     [keys.root.schema]: CONFIG_SCHEMA_VERSION,
@@ -609,7 +522,7 @@ const settingsOf = (
       [keys.recipe.projects]: projects,
     },
   },
-  local: localSettingsOf(checked, github, sources, checked.recipe, keepSetupTextOn),
+  local: localSettingsOf(checked, github, sources),
 });
 
 const parseSettings = (
@@ -643,9 +556,6 @@ const checkOptions = async (
   if (!layer.ok) return layer;
   const recipe = parseRecipe(options.recipe, registry);
   if (!recipe.ok) return recipe;
-  // Every check of the approval flag comes before the first clone and before any write.
-  const approvals = await approvalsFromFlags(deps, home, options.yes, recipe.value.approvalPoints, options.approval);
-  if (!approvals.ok) return approvals;
   const outside = await checkHomeOutsideRoots(deps, indexPath, home);
   if (!outside.ok) return outside;
   const ownerName = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
@@ -657,20 +567,12 @@ const checkOptions = async (
       `Run "${commandText(commands.init)}" again with ${flagText(flags.name)} ID.`,
     );
   }
-  const base = { layer: layer.value, recipe: recipe.value, ownerName, id, approvals: approvals.value };
-  // The text of the blocks follows the modes of a root that has no record yet, so it names the owner for each point.
-  // After a recorded delegation, `upgrade` renders the text again.
-  const settings = parseSettings(
-    settingsOf({ ...base, approvals: NO_APPROVALS }, options.ownerGithub, { projects: [], sources: {} }),
-    registry,
-  );
+  const base = { layer: layer.value, recipe: recipe.value, ownerName, id };
+  const settings = parseSettings(settingsOf(base, options.ownerGithub, { projects: [], sources: {} }), registry);
   if (!settings.ok) return settings;
-  const record = await checkInitGuardRecord(deps, { root: home, node: id });
-  if (!record.ok) return record;
   const root = await rootTextsOf(deps, layoutOf(home));
   if (!root.ok) return root;
-  const modes = await effectiveModes(deps, home, settings.value);
-  const templates = blockTemplatesFor(blockInputOf(settings.value, root.value.setup, modes, allOn));
+  const templates = blockTemplatesFor(blockInputOf(settings.value, root.value.setup));
   const blocks = await blockTexts(deps, layoutOf(home).claudeMd, templates);
   if (!blocks.ok) return blocks;
   return ok({ ...base, templates, blocks: blocks.value, root: root.value });
@@ -731,9 +633,7 @@ const planChecked = async (
   const projects = await describeProjects(deps, planned, checked.recipe);
   if (!projects.ok) return projects;
 
-  const own = ownTextAcceptance(home, checked.id, root);
-  const keepSetupTextOn = own.acceptance === null;
-  const config = parseSettings(settingsOf(checked, github, projects.value, keepSetupTextOn), registry);
+  const config = parseSettings(settingsOf(checked, github, projects.value), registry);
   if (!config.ok) return config;
   const stateFiles = stateFilesOf(templates, blocks.workerText, queueKeyOf(checked.recipe));
   if (!stateFiles.ok) return stateFiles;
@@ -742,7 +642,6 @@ const planChecked = async (
   return ok({
     home,
     received: false,
-    acceptance: own.acceptance,
     indexPath,
     createdRoot: missing.value.at(-1) ?? null,
     config: config.value,
@@ -757,14 +656,12 @@ const planChecked = async (
     setupCoordinatorText: root.setupCoordinatorText,
     setupWorkerText: root.setupWorkerText,
     stateFiles: stateFiles.value,
-    approvals: checked.approvals,
     warnings: [
       ...(checked.recipe.roles.nameForLayer(layer) === null
-        ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks.`]
+        ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the context block.`]
         : []),
       ...leftover.value.map(tempFolderWarning),
       ...projects.value.warnings,
-      ...own.warnings,
     ],
   });
 };
@@ -794,8 +691,7 @@ type InitApplyResult = Result<InitResult, CliError & { readonly [keptInitState]?
 /**
  * Write the node: first into a staging folder, then the state folder, the coordinator folder with its CLAUDE.md, the
  * setup text and the root `.gitignore`, the local file, the shared config file, the root repo, and last the entry in the
- * factory list. A step that fails undoes the steps before it, and the command exits 1. The approval records and the setup
- * acceptance come after the entry in the factory list, and a record that fails is a warning, not a failure of the run.
+ * factory list. A step that fails undoes the steps before it, and the command exits 1.
  * For a received factory the plan says `received`: the shared file, the root `.gitignore`, the setup texts and the root
  * repo are there already, so those steps are left out, and the undo never touches them.
  * Before each write, init checks whether the target is there. The record `touched` marks a path only when this run makes
@@ -999,13 +895,10 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   const listFolders = await missingFolders(deps, dirname(plan.indexPath));
   if (!listFolders.ok) return rollback(listFolders.error);
   touched.listFolders = listFolders.value;
-  // A root that this run makes is the own root of the user. A received factory is always received, also when an old entry
-  // of the folder says own.
   const recorded = await recordNode(deps, plan.indexPath, {
     home: plan.home,
     id: plan.config.core.node.id,
     projects: plan.config.recipe.projects.map((project) => project.path),
-    origin: plan.received ? 'received' : 'own',
     newRoot: !plan.received,
   });
   if (!recorded.ok) {
@@ -1018,27 +911,10 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   // An entry that is saved with only its lock file left counts as written: the run keeps its work and warns.
   const listWarnings = recorded.value.warning === null ? [] : [recorded.value.warning];
 
-  // The records come after the entry in the factory list, so a run that fails leaves no record. A record that cannot be
-  // written is a warning: the run keeps its work, and the point counts as `owner`.
-  const approvals = await recordApprovals(
-    deps,
-    plan.home,
-    plan.config.core.node.id,
-    plan.config.entry.approvalPoints,
-    plan.approvals,
-  );
-  // The setup acceptance comes last for the same reason. A write that fails is a warning: the run keeps its work, and
-  // `start` stops until the owner accepts the files.
-  const accepted = await recordAcceptance(deps, plan.acceptance);
-
   return ok({
     committed: identity,
     rootCommitted,
-    approval: approvals.modes,
-    accepted: accepted.accepted,
     gitignoreBackup: shareBackup === null ? null : relative(layout.home, shareBackup.path),
-    guardWarnings: madeState.value.warnings,
-    guardDetails: madeState.value.guardDetails,
     warnings: [
       ...(identity
         ? []
@@ -1049,62 +925,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
       ...(rootCommitted || plan.received ? [] : [rootRepo.noIdentity]),
       ...madeState.value.warnings,
       ...listWarnings,
-      ...approvals.warnings,
-      ...accepted.warnings,
     ],
-  });
-};
-
-/**
- * Write a setup acceptance through its writer. A write that fails gives a warning and no acceptance. An acceptance that is
- * saved with only its lock file left counts as accepted, with a warning that names the lock file.
- */
-export const recordAcceptance = async (
-  deps: Deps,
-  acceptance: PlannedAcceptance | null,
-): Promise<{ readonly accepted: boolean; readonly warnings: readonly string[] }> => {
-  if (acceptance === null) return { accepted: false, warnings: [] };
-  const written = await recordSetupAcceptance(deps, acceptance.input, acceptance.fromInitYes ? { fromInitYes: true } : {});
-  return written.ok
-    ? { accepted: true, warnings: written.value.warning === null ? [] : [written.value.warning] }
-    : {
-        accepted: false,
-        warnings: [
-          `The setup acceptance was not written (${written.error.message}). ` +
-            `Run "${commandText(commands.init)}" in a terminal window to accept the files.`,
-        ],
-      };
-};
-
-const CONFIRM_INIT_PREFIX = `Run "${commandText(commandLines.guardConfirm)}" in your terminal window to confirm the ${roles.owner} prefix.`;
-const INIT_GUARDS_STAY_ON = 'Every guard stays on.';
-
-/** Keep the hook error and its remedy when init stops before the guard record write. */
-export const withInitGuardHint = (error: CliError): CliResult<never> => err({
-  ...error,
-  hint: [error.hint, INIT_GUARDS_STAY_ON, CONFIRM_INIT_PREFIX, `Optional: ${guardStartWords.confirmOff}`].filter(Boolean).join(' '),
-});
-
-/** Record after all init files and hook settings are saved. A failure keeps the files and clones. */
-export const recordInitGuards = async (deps: Deps, plan: InitPlan): Promise<CliResult<{
-  readonly lines: CommandOutput['lines']; readonly warnings: readonly string[];
-}>> => {
-  const { core, entry } = plan.config;
-  const localOff = guardsFor(entry).filter((guard) => isSettable(guard) && core.guards[guard.id] === guardValues.off);
-  const offRemedy = guardStartWords.confirmOff;
-  if (!requireGuardChannel(deps, commands.init).ok) return ok({ lines: [], warnings: [
-    `No ${roles.owner} prefix record was written. ${CONFIRM_INIT_PREFIX}`,
-    `${INIT_GUARDS_STAY_ON} ${offRemedy}`,
-  ] });
-  const written = await recordGuards(deps, {
-    root: plan.home, node: core.node.id, prefix: core.owner.prefix,
-    change: localOff.map((guard) => ({ guard, value: guardValues.off })),
-  });
-  if (!written.ok) return failure(`The files stay, but the guard record could not be written: ${written.error.message}`, `${CONFIRM_INIT_PREFIX} ${offRemedy}`);
-  const off = localOff.filter(({ id }) => core.shared_guards[id] !== guardValues.on);
-  return ok({
-    lines: [{ level: 'text', text: guardStartWords.init(off.length, off.filter(({ harm }) => harm).length) }],
-    warnings: written.value.warning === null ? [] : [written.value.warning],
   });
 };
 
@@ -1125,8 +946,6 @@ export const runInit = async (
   const chosen = await chooseHome(deps, options);
   if (!chosen.ok) return chosen;
   const { home, found, skipped, truncated } = chosen.value;
-  // The warning about instruction files comes before any question or change, and it never stops the command.
-  await warnInstructionFiles(deps, home);
   // A factory that is there already goes its own way. With no local file, it arrived; with both config files, `init` ran
   // here before, or the folder moved.
   if (chosen.value.kind === 'received') return runReceived(deps, options, indexPath.value, home, registry);
@@ -1135,43 +954,24 @@ export const runInit = async (
   // A bad value must give its error before any clone runs, because a clone costs time and disk.
   const checked = await checkOptions(deps, options, home, indexPath.value, registry);
   if (!checked.ok) return checked;
-  // The questions come after the checks, so a refused run asks nothing, and before the first clone.
-  const asked = await askApprovals(
-    deps,
-    options.yes,
-    checked.value.recipe.approvalPoints,
-    checked.value.approvals,
-  );
-  if (!asked.ok) return asked;
-  const answered: CheckedOptions = { ...checked.value, approvals: asked.value };
-
   // The clones come before the plan, because the plan reads each project. Every check of the paths of the projects
   // comes before the first clone. When a later step fails, the clones that this run made are removed again.
   // A folder that was there before the run is never removed.
   const projects = await planProjects(deps, home, projectsOf(deps, options.projects, found), commands.init);
   if (!projects.ok) return projects;
-  // The hook settings come after the last write. A run that can not get the consent for them stops here, before any write.
+  // The hook settings come after the last write. The check of their target comes before the first write.
   // A new node has the default idle compaction value, the same value that its config file gets.
   const idleCompaction = values.defaultIdleCompaction;
-  const consent = await checkHookConsent(deps, home, options.yes, idleCompaction);
-  if (!consent.ok) return consent;
-  let madeForClear: readonly string[] = [];
-  const cleared = await clearInitGuardRecord(deps, { root: home, node: checked.value.id }, files.config, async () => {
-    const made = await makeRootFolders(deps, home);
-    if (!made.ok) return made;
-    madeForClear = made.value;
-    return ok(undefined);
-  });
-  if (!cleared.ok) return undoClones(deps, [], madeForClear, cleared.error);
+  const target = await checkHookTarget(deps, home, idleCompaction);
+  if (!target.ok) return target;
   // Make the folders before git clones, so the undo can remove them.
-  const parents = madeForClear.length === 0 && projects.value.some((project) => !project.present)
-    ? await makeRootFolders(deps, home) : ok(madeForClear);
+  const parents = projects.value.some((project) => !project.present) ? await makeRootFolders(deps, home) : ok([]);
   if (!parents.ok) return parents;
   const cloned = await runClones(deps, projects.value, parents.value);
   if (!cloned.ok) return cloned;
   const made = cloned.value;
 
-  const plan = await planChecked(deps, { ...options, home }, answered, indexPath.value, projects.value, registry);
+  const plan = await planChecked(deps, { ...options, home }, checked.value, indexPath.value, projects.value, registry);
   if (!plan.ok) return undoClones(deps, made, parents.value, plan.error);
   const applied = await applyInit(deps, plan.value);
   if (!applied.ok) return undoClones(deps, made, applied.error[keptInitState] ? [] : parents.value, applied.error);
@@ -1181,18 +981,13 @@ export const runInit = async (
     const saved = await deps.fs.lstat(join(home, path));
     return saved.ok && saved.value === 'file' ? path : undefined;
   };
-  const dropped = answered.root.dropped;
+  const dropped = checked.value.root.dropped;
   const dropWarning = async (): Promise<string | null> => shareDropWarning(dropped, false, await backupPath());
-  // A repeat init can finish the hook step only. Use guard confirm and guard set for the records.
-  const { guardWarnings, guardDetails } = applied.value;
-  const withGuardWarnings = (error: CliError) => withErrorFacts(error, guardWarnings, guardDetails);
-  const hook = await writeHookSettings(deps, plan.value.home, options.yes, idleCompaction);
-  if (!hook.ok) return withInitGuardHint(withGuardWarnings(withShareDrop(hook.error, await dropWarning())));
-  const guards = await recordInitGuards(deps, plan.value);
-  if (!guards.ok) return err(withGuardWarnings(withShareDrop(guards.error, await dropWarning())));
+  const hook = await writeHookSettings(deps, plan.value.home, idleCompaction);
+  if (!hook.ok) return err(withErrorFacts(withShareDrop(hook.error, await dropWarning()), applied.value.warnings));
   if (options.json !== true) await runHomeTrust(deps, home, plan.value.config.core.session.agent);
   const notes = truncated ? [`Only the first ${MAX_SCAN_ENTRIES} entries of ${deps.cwd} were read.`] : [];
-  const warnings = [...plan.value.warnings, ...applied.value.warnings, ...hook.value.warnings, ...guards.value.warnings, ...notes];
+  const warnings = [...plan.value.warnings, ...applied.value.warnings, ...notes];
   const saved = await backupPath();
   const withShareWarning = (showLines: boolean): readonly string[] => {
     const drop = shareDropWarning(dropped, showLines, saved);
@@ -1207,7 +1002,7 @@ export const runInit = async (
     ...(plan.value.setupWorkerText === null ? [] : [join(dirs.setup, dirs.roles, files.worker)]),
     join(dirs.coordinator, files.claudeMd),
     `${dirs.state}/`,
-    ...hook.value.written,
+    ...hook.value,
   ];
   return ok({
     lines: [
@@ -1215,9 +1010,6 @@ export const runInit = async (
       ...written.map((name) => ({ level: 'text' as const, text: `  ${name}` })),
       ...made.map((target) => ({ level: 'text' as const, text: `Cloned into ${target}.` })),
       ...skipped.map((folder) => ({ level: 'text' as const, text: `Skipped ${folder.path}: ${folder.reason}.` })),
-      ...approvalLines(plan.value.home, applied.value.approval),
-      ...(plan.value.acceptance === null ? [] : acceptanceLines(plan.value.acceptance, applied.value.accepted)),
-      ...guards.value.lines,
       {
         level: 'text',
         text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${plan.value.home}".`,
@@ -1232,11 +1024,9 @@ export const runInit = async (
       skipped,
       committed: applied.value.committed,
       rootCommitted: applied.value.rootCommitted,
-      approval: applied.value.approval,
-      accepted: applied.value.accepted,
       warnings: withShareWarning(false),
     },
-    warnings: [...withShareWarning(options.json !== true), ...(options.json === true ? [] : guardDetails)],
+    warnings: withShareWarning(options.json !== true),
     failed: false,
   });
 };

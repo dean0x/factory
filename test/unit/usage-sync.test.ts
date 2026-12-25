@@ -190,7 +190,7 @@ describe('meter source payload', () => {
     must(await board.addItem({ title: 'Work', fields: { priority: 'P1', lane: 'alpha' } }));
     deps.advance(minute);
     const checked = { stage: 'merged', ref: '12', head: 'a'.repeat(40), summary: 'Check passed' } as CheckedRecord;
-    const recorded = await board.recordChecked('B-1', checked, 'alpha', { mode: 'delegated', point: 'merge' });
+    const recorded = await board.recordChecked('B-1', checked, 'alpha');
     expect(recorded).toMatchObject({ ok: true });
     expect(read().windows).toEqual([expect.objectContaining({ end: deps.now().toISOString(), tags: { stage: 'ticket', project: 'web' } })]);
   });

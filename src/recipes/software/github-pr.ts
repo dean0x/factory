@@ -4,39 +4,25 @@ import type { Deps } from '../../core/deps.js';
 import { parseGithubRepo } from '../../core/git.js';
 import { ok } from '../../core/result.js';
 import { toolNames } from '../../core/tools.js';
-import { allOn, isGuardOn } from '../../guards/effective.js';
-import type { GuardValues } from '../../guards/types.js';
-import { commandLines, commandText, flags, flagText, ghTimeoutMs, keys, type CommandText } from '../../names.js';
+import { commandLines, commandText, flags, flagText, ghTimeoutMs, type CommandText } from '../../names.js';
 import { parseJsonText } from '../../state/load.js';
-import { softwareGuardIds } from './guard-parts.js';
 import { checkReasons } from './words.js';
 
-/*
- * The merge check is a guard against a mistake, not a proof. The session that runs it controls PATH and the environment, so it
- * can put another `gh` in front of the real one. The check stops a wrong PR number, a PR that is not merged and a PR of another
- * branch. It does not stop a session that wants to deceive the board.
- */
-
 /**
- * The answer of `gh pr view --json`: the nine fields that the merge check reads, under the names that `gh` gives them. A key that
+ * The answer of `gh pr view --json`: the four fields that the merge check reads, under the names that `gh` gives them. A key that
  * the check does not know, or a missing key, fails the parse. The keys are the list that `gh` is asked for (`mergeCheck.fieldList`).
  */
 const prSchema = z.strictObject({
-  number: z.number(),
   state: z.string(),
   mergedAt: z.string().nullable(),
   mergeCommit: z.object({ oid: z.string() }).nullable(),
-  headRefName: z.string(),
   headRefOid: z.string(),
-  baseRefName: z.string(),
-  isCrossRepository: z.boolean(),
-  url: z.string(),
 });
 
 /**
  * The merge check, which reads one PR with `gh pr view`. The PR number has one to nine digits and no leading zero. A sha has 40
  * lowercase hex digits. `fieldList` is the list that the `--json` option takes. `words` are the arguments of `gh`: its JSON flag
- * is spelled as the JSON flag of this program. Only a PR in the state `mergedState` on `host` passes. `maxOutputChars` bounds the
+ * is spelled as the JSON flag of this program. Only a PR in the state `mergedState` passes. `maxOutputChars` bounds the
  * output that is read.
  */
 export const mergeCheck = {
@@ -54,7 +40,7 @@ declare const mergedBrand: unique symbol;
 /**
  * A PR that passed the merge check. Only `readMergedPr` makes one, so a value of this type proves that the check ran and passed.
  * `prHead` is the head sha of the PR (`headRefOid`), never the merge commit: the merge commit goes to the output and to the commit
- * message only. `mergeCommit` is null only for a PR with no merge commit, which only a read with the merged state check off accepts.
+ * message only. `mergeCommit` is null when GitHub names none.
  */
 export interface MergedPr {
   readonly [mergedBrand]: true;
@@ -63,30 +49,18 @@ export interface MergedPr {
   readonly prHead: string;
 }
 
-/** The result of the read: a merged PR that matches. Every other case is a failure. */
-export type MergedRead = { readonly kind: 'merged'; readonly pr: MergedPr };
-
-/**
- * What the PR must match. `heads` are the head branches that the PR may come from; without them the head branch is not tested. An
- * empty list matches no PR. `guards` are the values of the node: the merged state and the base branch follow the guard of the push and
- * PR rules. Absent: every guard on.
- */
 export interface MergeReadInput {
   /** `owner/name` of the repo, from `githubRepoOf`. */
   readonly repo: string;
   readonly number: number;
-  /** The branch that the PR merged into. */
-  readonly base: string;
-  readonly heads?: readonly string[];
-  readonly guards?: GuardValues;
 }
 
 /** The command that runs the record check, as the remedy lines show it. */
 export const RECORD_COMMAND = `${commandText(commandLines.itemRecord)} ID ${flagText(flags.ref)} REF`;
 
-const CHECK_AGAIN = `Check the PR number and the branch, then run "${RECORD_COMMAND}" again.`;
+const CHECK_AGAIN = `Check the PR number and the state of the PR, then run "${RECORD_COMMAND}" again.`;
 
-/** A PR that does not match. The reason is a fixed phrase and the number that the caller gave: no text of gh is repeated. */
+/** A PR that can not be recorded. The reason is a fixed phrase and the number that the caller gave: no text of gh is repeated. */
 const mismatch = (number: string, reason: string): CliResult<never> => failure(`PR ${number}: ${reason}`, CHECK_AGAIN);
 
 const unreadable = (number: string): CliResult<never> =>
@@ -198,35 +172,11 @@ export const runCompare = async (deps: Deps, { repo, base, head }: CompareReques
 const isSha = (text: string): boolean => mergeCheck.shaPattern.test(text);
 
 /**
- * The reason that the PR is not the PR of the record, or null: another number, a url of another repo, or a PR from another repo.
- * These checks run with every guard value, because another PR or a fork PR would close the item.
+ * Read the PR with `gh pr view` and check that it is merged. Each of these is a failure (exit 1): `gh` missing, not signed in, a
+ * non-zero exit, the time limit, output that is too long or not JSON of the known shape, a state other than merged, no merge time,
+ * and a sha that is not 40 lowercase hex digits. A PR number that breaks the form is a usage error (exit 2) and `gh` does not run.
  */
-export const otherPrReason = (
-  pr: Pick<z.infer<typeof prSchema>, 'number' | typeof keys.project.url | 'isCrossRepository'>,
-  input: Pick<MergeReadInput, typeof keys.project.repo | 'number'>,
-): string | null => {
-  const expectedUrl = `https://${mergeCheck.host}/${input.repo}/pull/${input.number}`;
-  if (pr.number !== input.number) return checkReasons.otherNumber;
-  if (pr.url.toLowerCase() !== expectedUrl.toLowerCase()) return checkReasons.otherRepo;
-  return pr.isCrossRepository ? checkReasons.fork : null;
-};
-
-/**
- * The reason that the PR comes from a head branch that the caller does not list, or null. Without a list, no branch is tested. This
- * check runs with every guard value, because the PR of another branch would close the item.
- */
-export const headBranchReason = (headRefName: string, heads: readonly string[] | undefined): string | null =>
-  heads !== undefined && !heads.includes(headRefName) ? checkReasons.otherBranch : null;
-
-/**
- * Read the PR with `gh pr view` and check that it is the merged PR that the caller expects. Each of these is a failure (exit 1)
- * and nothing else passes: `gh` missing, not signed in, a non-zero exit, the time limit, output that is too long or not JSON of
- * the known shape, a state other than merged, no merge time, another number, another base, a PR from another repo, another head
- * branch, a url of another repo, and a sha that is not 40 lowercase hex digits. A PR number that breaks the form is a usage error
- * (exit 2) and `gh` does not run. While the guard of the push and PR rules is off, the merged state, the merge time and the base
- * branch are not checked, and a PR with no merge commit passes; every other check runs.
- */
-export const readMergedPr = async (deps: Deps, input: MergeReadInput): Promise<CliResult<MergedRead>> => {
+export const readMergedPr = async (deps: Deps, input: MergeReadInput): Promise<CliResult<MergedPr>> => {
   const number = String(input.number);
   const checked = parsePrNumber(number, flagText(flags.ref));
   if (!checked.ok) return checked;
@@ -241,17 +191,10 @@ export const readMergedPr = async (deps: Deps, input: MergeReadInput): Promise<C
   const parsed = read.kind === 'parsed' ? prSchema.safeParse(read.value) : null;
   if (parsed === null || !parsed.success) return mismatch(number, 'the answer of gh is not a PR record');
   const pr = parsed.data;
-  const checks = isGuardOn(input.guards ?? allOn, softwareGuardIds.prRules);
+  if (pr.state !== mergeCheck.mergedState) return mismatch(number, 'the PR is not merged');
+  if ((pr.mergedAt ?? '') === '') return mismatch(number, 'the PR has no merge time');
   const mergeCommit = pr.mergeCommit?.oid ?? null;
   const head = pr.headRefOid;
-  if (checks && pr.state !== mergeCheck.mergedState) return mismatch(number, 'the PR is not merged');
-  if (checks && (pr.mergedAt ?? '') === '') return mismatch(number, 'the PR has no merge time');
-  const other = otherPrReason(pr, input);
-  if (other !== null) return mismatch(number, other);
-  if (checks && pr.baseRefName !== input.base) return mismatch(number, 'the PR merged into another base branch');
-  const branch = headBranchReason(pr.headRefName, input.heads);
-  if (branch !== null) return mismatch(number, branch);
-  const commitOk = mergeCommit === null ? !checks : isSha(mergeCommit);
-  if (!commitOk || !isSha(head)) return mismatch(number, 'a commit of the PR is not a full sha');
-  return ok({ kind: 'merged', pr: { number: input.number, mergeCommit, prHead: head } as MergedPr });
+  if ((mergeCommit !== null && !isSha(mergeCommit)) || !isSha(head)) return mismatch(number, 'a commit of the PR is not a full sha');
+  return ok({ number: input.number, mergeCommit, prHead: head } as MergedPr);
 };

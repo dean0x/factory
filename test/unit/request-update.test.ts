@@ -1,32 +1,22 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { LocalBoard } from '../../src/board/contract.js';
 import { strictRequestOf } from '../../src/board/decide.js';
 import { parseWaiting } from '../../src/board/files.js';
-import { createLocalBoard } from '../../src/board/local.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import { runRequest, type RequestOptions } from '../../src/commands/request.js';
-import type { FactoryConfig } from '../../src/config/schema.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
-import { files as fileNames, guardIds, stateLock } from '../../src/names.js';
+import { files as fileNames, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
-import { softwareBoard } from '../../src/recipes/software/board.js';
-import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
-import { inPane } from '../helpers/coordinator-pane.js';
 import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
-import { HOME } from '../helpers/guard-fixture.js';
-import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
+import { HOME } from '../helpers/state-repo.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 
 const NOW = '2030-01-02T03:04:05.678Z';
 const OPENED = '2030-01-01T00:00:00.000Z';
-const STORE_PATH = '/state/factory/owner-decisions.json';
 const LOCK_FILE = join(LAYOUT.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
 const DOC = 'docs/plan.md';
 const NEW_DOC = 'docs/new.md';
@@ -54,7 +44,7 @@ const waitingText = (...items: readonly Entry[]): string => `${JSON.stringify({ 
 
 const BASE: RequestOptions = {
   home: HOME, words: ['update', 'D-1'], title: undefined, question: undefined, kind: undefined, fields: [], whys: [], docs: [], options: [],
-  recommend: undefined, decider: undefined, decision: undefined, relayed: false, later: false,
+  recommend: undefined, madeBy: undefined, decision: undefined, later: false,
 };
 
 const valueOf = <T>(result: CliResult<T>): T => {
@@ -77,13 +67,13 @@ const update = (repo: BoardRepo, change: Partial<RequestOptions>, deps: FakeDeps
   runRequest(deps, { ...BASE, ...change }, recipes);
 
 const linkDoc = (repo: BoardRepo, path = NEW_DOC, deps: FakeDeps = repo.deps): Promise<CliResult<CommandOutput>> =>
-  runRequest(inPane(deps, '%0'), { ...BASE, words: ['doc', 'D-1', path] }, recipes);
+  runRequest(deps, { ...BASE, words: ['doc', 'D-1', path] }, recipes);
 
 const removeDoc = (repo: BoardRepo, text = DOC, deps: FakeDeps = repo.deps): Promise<CliResult<CommandOutput>> =>
-  runRequest(inPane(deps, '%0'), { ...BASE, words: ['doc', 'D-1', text], remove: true }, recipes);
+  runRequest(deps, { ...BASE, words: ['doc', 'D-1', text], remove: true }, recipes);
 
-const relay = (repo: BoardRepo, since?: string): Promise<CliResult<CommandOutput>> =>
-  runRequest(inPane(repo.deps, '%0'), { ...BASE, words: ['close', 'D-1'], relayed: true, decision: 'a', since }, recipes);
+const close = (repo: BoardRepo, since?: string): Promise<CliResult<CommandOutput>> =>
+  runRequest(repo.deps, { ...BASE, words: ['close', 'D-1'], decision: 'a', since }, recipes);
 
 const entriesOf = (repo: BoardRepo): Entry[] => (JSON.parse(repo.textOf(fileNames.waiting) ?? '') as { items: Entry[] }).items;
 const entryOf = (repo: BoardRepo): Entry => entriesOf(repo)[0] ?? {};
@@ -99,9 +89,6 @@ const expectRefusal = async (repo: BoardRepo, act: () => Promise<CliResult<unkno
   expect(repo.commits).toHaveLength(commits);
   return error;
 };
-
-const storeText = (id = 'D-1'): string =>
-  `${JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, id, option: 'a', hash: 'a'.repeat(64), at: NOW }] }, null, 2)}\n`;
 
 describe('request update: the parts', () => {
   const CHANGES: readonly (readonly [string, Partial<RequestOptions>, Entry])[] = [
@@ -246,81 +233,43 @@ describe('request update: a stored part with a fault', () => {
   });
 });
 
-describe('request update and request doc: the owner store', () => {
+describe('request update and request doc: a request that closed', () => {
   const ACTS = [['update', (repo: BoardRepo, deps?: FakeDeps) => update(repo, { title: 'New' }, deps)], ['doc', (repo: BoardRepo, deps?: FakeDeps) => linkDoc(repo, NEW_DOC, deps)],
     ['doc --remove', (repo: BoardRepo, deps?: FakeDeps) => removeDoc(repo, DOC, deps)]] as const;
 
-  it.each(ACTS)('refuses %s with exit 2 for a request that has an owner record', async (_name, act) => {
+  it.each(ACTS)('refuses %s with exit 2 when the request closes before the lock', async (_name, act) => {
     const repo = await nodeWith();
-    repo.deps.seed(STORE_PATH, storeText());
-    await expectRefusal(repo, () => act(repo), 2, 'request "D-1" was answered by the owner, so it cannot change');
-  });
-
-  it.each(ACTS)('takes %s when only another request has an owner record', async (_name, act) => {
-    const repo = await nodeWith();
-    repo.deps.seed(STORE_PATH, storeText('D-2'));
-    valueOf(await act(repo));
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  it.each(ACTS)('stops %s with exit 1 when the owner store can not be read', async (_name, act) => {
-    const repo = await nodeWith();
-    repo.deps.seed(STORE_PATH, 'not json');
-    await expectRefusal(repo, () => act(repo), 1, 'owner-decisions.json');
-  });
-
-  // The command needs a state folder to find the node, so this case calls the connector.
-  it.each<[string, (board: LocalBoard) => Promise<CliResult<unknown>>]>([
-    ['update', (board) => board.updateRequest('D-1', { title: 'New' })],
-    ['doc', (board) => board.linkRequestDoc({ id: 'D-1', path: NEW_DOC })],
-    ['doc remove', (board) => board.linkRequestDoc({ id: 'D-1', path: DOC, remove: true })],
-  ])('stops %s with exit 1 when the owner store has no place', async (_name, act) => {
-    const repo = await nodeWith();
-    const board = createLocalBoard({ ...repo.deps, env: { PATH: '/bin' } }, LAYOUT, {
-      queueKey: softwareQueueKey, recipe: softwareBoard, config: sampleBoard(), command: 'request', tracker: 'local', node: 'demo',
-    });
-    await expectRefusal(repo, () => act(board), 1, 'there is no place for the owner store: no variable names a state folder');
-  });
-
-  it.each(ACTS)('stops %s when the owner record arrives before the lock', async (_name, act) => {
-    const repo = await nodeWith();
-    let arrived = false;
+    const after = waitingText(DECOY);
+    let closed = false;
     const deps = withFsWatch(repo.deps, (_method, path) => {
-      if (path !== LOCK_FILE || arrived) return;
-      arrived = true;
-      repo.deps.seed(STORE_PATH, storeText());
+      if (path !== LOCK_FILE || closed) return;
+      closed = true;
+      repo.deps.seed(join(LAYOUT.stateDir, fileNames.waiting), after);
     });
-    const before = repo.textOf(fileNames.waiting);
     const error = errorOf(await act(repo, deps));
-    expect(arrived).toBe(true);
+    expect(closed).toBe(true);
     expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('was answered by the owner');
-    expect(repo.textOf(fileNames.waiting)).toBe(before);
+    expect(error.message).toContain('waiting.json has no request "D-1"');
+    expect(repo.textOf(fileNames.waiting)).toBe(after);
     expect(repo.commits).toEqual([]);
   });
 });
 
-describe('request update: the reserved form of a worker request', () => {
+describe('request update: a request about a worker to free', () => {
   it.each<[string, Entry]>([
-    ['title', { title: 'free  the worker w-1' }],
-    ['field label', { fields: [{ label: 'worker to  free', text: 'w-1' }] }],
-  ])('refuses each change of a request with the reserved %s', async (_name, form) => {
-    const repo = await nodeWith({ ...ENTRY, ...form });
-    for (const change of [{ title: 'New' }, { fields: ['Scope=Web'] }, { later: true }]) {
-      await expectRefusal(repo, () => update(repo, change), 2, 'request D-1 is a worker free request, so it does not change');
-    }
-  });
-
-  it.each<[string, Partial<RequestOptions>]>([
     ['title', { title: 'Free the worker w-1' }],
-    ['field label', { fields: ['Scope=Web', 'Worker to free=w-1'] }],
-  ])('refuses a new %s that is reserved', async (_name, change) => {
-    const repo = await nodeWith();
-    await expectRefusal(repo, () => update(repo, change), 2, 'the title or field label is reserved for a worker free request');
+    ['field label', { fields: [{ label: 'Worker to free', text: 'w-1' }] }],
+  ])('changes a request that has the %s, and sets it', async (_name, form) => {
+    const stored = await nodeWith({ ...ENTRY, ...form });
+    valueOf(await update(stored, { question: 'Go?' }));
+    expect(entryOf(stored)).toEqual({ ...ENTRY, ...form, question: 'Go?', changed_at: NOW });
+    const plain = await nodeWith();
+    valueOf(await update(plain, { title: 'Free the worker w-1', fields: ['Worker to free=w-1'] }));
+    expect(entryOf(plain)).toMatchObject({ title: 'Free the worker w-1', fields: [{ label: 'Worker to free', text: 'w-1' }] });
   });
 });
 
-describe('request update: a linked approval request', () => {
+describe('request update: a linked request', () => {
   const HEAD = '1'.repeat(40);
   // The order differs from the order of request add, so a rebuilt list fails.
   const LINK = [
@@ -334,9 +283,11 @@ describe('request update: a linked approval request', () => {
   it.each<[string, Partial<RequestOptions>]>([
     ['options', { options: ['approve=Yes', 'stop=Never'] }],
     ['kind', { kind: 'command' }],
-  ])('refuses a new value for the %s', async (_name, change) => {
+  ])('takes a new value for the %s and keeps the link', async (_name, change) => {
     const repo = await linkedNode();
-    await expectRefusal(repo, () => update(repo, change), 2, 'request D-1 is linked to an approval, so its options and its request kind do not change');
+    valueOf(await update(repo, change));
+    expect(entryOf(repo)).toMatchObject({ kind: change.kind ?? 'decision', fields: LINKED['fields'], changed_at: NOW });
+    expect(entryOf(repo)['options']).toEqual(change.options === undefined ? LINKED['options'] : [{ key: 'approve', text: 'Yes' }, { key: 'stop', text: 'Never' }]);
   });
 
   it.each(['link head', 'Link Item'])('refuses the link label %s as a field', async (label) => {
@@ -350,11 +301,11 @@ describe('request update: a linked approval request', () => {
     expect(entryOf(repo)).toEqual({ ...LINKED, fields: [...LINK, { label: 'Cost', text: 'Small' }, { label: 'Risk', text: 'Low' }], changed_at: NOW });
   });
 
-  it('keeps the whole field list when another part changes, and the relay still copies the link', async () => {
+  it('keeps the whole field list when another part changes, and a close still copies the link', async () => {
     const repo = await linkedNode();
     valueOf(await update(repo, { title: 'New', question: 'Go?', later: true }));
     expect(entryOf(repo)).toEqual({ ...LINKED, title: 'New', question: 'Go?', group: 'later', changed_at: NOW });
-    valueOf(await runRequest(inPane(repo.deps, '%0'), { ...BASE, words: ['close', 'D-1'], relayed: true, decision: 'approve', since: NOW }, recipes));
+    valueOf(await runRequest(repo.deps, { ...BASE, words: ['close', 'D-1'], decision: 'approve', since: NOW }, recipes));
     const log = JSON.parse(repo.textOf(fileNames.decisionLog) ?? '') as { rows: Entry[] };
     expect(log.rows[0]).toMatchObject({ point: 'merge', board_item: 'B-1', ref: '12', head: HEAD });
   });
@@ -382,26 +333,10 @@ describe('request update: the checks of new text', () => {
     ['field label', (text) => ({ fields: [`${text}=Web`] })],
     ['field text', (text) => ({ fields: [`Scope=${text}`] })],
   ];
-  const KEY_PART = ['option key', (text: string): Partial<RequestOptions> => ({ options: [`${text}=Yes`] })] as const;
-
-  it.each([...PARTS, KEY_PART])('stops a token in the %s with exit 4 and does not repeat it', async (part, change) => {
-    const repo = await nodeWith();
-    const error = await expectRefusal(repo, () => update(repo, change(FAKE_GITHUB_TOKEN)), 4, `the ${part} looks like a token`);
-    expect(JSON.stringify(error)).not.toContain(FAKE_GITHUB_TOKEN);
-  });
 
   it.each(PARTS)('refuses a hidden character in the %s with exit 2', async (part, change) => {
     const repo = await nodeWith();
     await expectRefusal(repo, () => update(repo, change(`Pl${String.fromCodePoint(0x200b)}an`)), 2, `the ${part} holds a character that the screen does not show`);
-  });
-
-  it.each(PARTS)('refuses the owner prefix in the %s with exit 2, also with all text guards off', async (part, change) => {
-    const base = sampleConfigWithBoard();
-    const off = [guardIds.secrets, guardIds.ownerGo, guardIds.sessionChecks];
-    const owned: FactoryConfig = { ...base, core: { ...base.core, owner: { ...base.core.owner, display: 'Ada', prefix: '[From {owner}, by {node}, {date}]' } } };
-    const repo = await nodeWith(ENTRY, { config: owned });
-    const guards = guardSourceOf({ home: HOME, values: Object.fromEntries(off.map((id) => [id, 'off' as const])), state: null });
-    await expectRefusal(repo, () => update(repo, change('[From  Ada, by any, today] yes'), { ...repo.deps, guards }), 2, `the ${part} must not include the owner prefix`);
   });
 });
 
@@ -450,23 +385,21 @@ describe('the change time of a request', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['2030-01-01', '2030-01-01T10:00:00Z', '', 7, null])('stops update, doc and relay for the wrong change time %j next to a valid open time', async (changedAt) => {
+  it.each(['2030-01-01', '2030-01-01T10:00:00Z', '', 7, null])('stops update, doc and a pinned close for the wrong change time %j next to a valid open time', async (changedAt) => {
     const repo = await nodeWith({ ...ENTRY, changed_at: changedAt });
     const reason = 'waiting.json: the "changed_at" of D-1 is not an exact ISO time in UTC';
     await expectRefusal(repo, () => update(repo, { title: 'New' }), 1, reason);
     await expectRefusal(repo, () => linkDoc(repo), 1, reason);
     await expectRefusal(repo, () => removeDoc(repo), 1, reason);
-    await expectRefusal(repo, () => relay(repo), 1, reason);
-    await expectRefusal(repo, () => relay(repo, OPENED), 1, reason);
-    await expectRefusal(repo, () => relay(repo, String(changedAt)), 1, reason);
+    await expectRefusal(repo, () => close(repo, OPENED), 1, reason);
   });
 
-  it('stops update, doc and a pinned relay for a wrong open time', async () => {
+  it('stops update, doc and a pinned close for a wrong open time', async () => {
     const repo = await nodeWith({ ...ENTRY, opened_at: '2030-01-01' });
     const reason = 'waiting.json: the "opened_at" of D-1 is not an exact ISO time in UTC';
     await expectRefusal(repo, () => update(repo, { title: 'New' }), 1, reason);
     await expectRefusal(repo, () => linkDoc(repo), 1, reason);
-    await expectRefusal(repo, () => relay(repo, '2030-01-01'), 1, reason);
+    await expectRefusal(repo, () => close(repo, OPENED), 1, reason);
   });
 
   it('stops when no later time can be written', async () => {
@@ -480,9 +413,9 @@ describe('request rank', () => {
   const START = [ENTRY, DECOY, OTHER];
   const rankNode = (entries: readonly Entry[] = START): Promise<BoardRepo> => nodeWith(ENTRY, { waiting: waitingText(...entries) });
   const idsOf = (repo: BoardRepo): unknown[] => entriesOf(repo).map((item) => item['id']);
-  const hashOf = (repo: BoardRepo, id: string): string => {
+  const canonicalOf = (repo: BoardRepo, id: string): string => {
     const waiting = valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? ''));
-    return valueOf(strictRequestOf(waiting, id)).hash;
+    return valueOf(strictRequestOf(waiting, id)).canonical;
   };
   /** The text of each entry as the file holds it, by id. */
   const blocksOf = (repo: BoardRepo): Readonly<Record<string, string>> => {
@@ -496,18 +429,18 @@ describe('request rank', () => {
     ['--last', 'D-1', { last: true }, ['D-2', 'D-3', 'D-1'], { after: null, place: 'last' }],
     ['--after, down the list', 'D-1', { after: 'D-2' }, ['D-2', 'D-1', 'D-3'], { after: 'D-2', place: 'after' }],
     ['--after, up the list', 'D-3', { after: 'D-1' }, ['D-1', 'D-3', 'D-2'], { after: 'D-1', place: 'after' }],
-  ])('moves one request with %s and keeps the value, the bytes and the hash of each entry', async (_name, id, place, order, json) => {
+  ])('moves one request with %s and keeps the value and the bytes of each entry', async (_name, id, place, order, json) => {
     // The file text has the form that factory writes, so the bytes of each entry can stay.
     const written = waitingText(...START).replace('\u00e9', '\\u00e9');
     const repo = await nodeWith(ENTRY, { waiting: written });
     const blocks = blocksOf(repo);
-    const hashes = [hashOf(repo, 'D-1'), hashOf(repo, 'D-3')];
+    const texts = [canonicalOf(repo, 'D-1'), canonicalOf(repo, 'D-3')];
     const output = valueOf(await update(repo, { words: ['rank', id], ...place }));
     expect(idsOf(repo)).toEqual(order);
     expect(entriesOf(repo)).toEqual(order.map((name) => START.find((item) => item['id'] === name)));
     expect(Object.keys(blocks)).toEqual(['D-1', 'D-2', 'D-3']);
     expect(blocksOf(repo)).toEqual(blocks);
-    expect([hashOf(repo, 'D-1'), hashOf(repo, 'D-3')]).toEqual(hashes);
+    expect([canonicalOf(repo, 'D-1'), canonicalOf(repo, 'D-3')]).toEqual(texts);
     expect(repo.commits).toEqual([{ message: `chore: rank request ${id}`, staged: ['waiting.json'] }]);
     expect(output.json).toEqual({ schema: 'factory.request/v1', action: 'rank', id, ...json, changed: true });
     expect(plainText(output)).toBe(`${id} rank: ${json['place']}${json['after'] === null ? '' : ` ${String(json['after'])}`}\n`);
@@ -525,10 +458,9 @@ describe('request rank', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('moves a request that the owner answered and a worker request, because no value changes', async () => {
+  it('moves a worker request, because no value changes', async () => {
     const worker = { ...ENTRY, id: 'D-3', title: 'Free the worker w-1' };
     const repo = await rankNode([ENTRY, DECOY, worker]);
-    repo.deps.seed(STORE_PATH, storeText());
     valueOf(await update(repo, { words: ['rank', 'D-3'], first: true }));
     valueOf(await update(repo, { words: ['rank', 'D-1'], last: true }));
     expect(entriesOf(repo)).toEqual([worker, DECOY, ENTRY]);

@@ -1,13 +1,12 @@
 import { join } from 'node:path';
 import { files } from '../../src/names.js';
-import { installGuard } from '../../src/state/guard.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps, type FakeDeps } from './fake-deps.js';
 import { gitHandler, withoutStateWords } from './git-fake.js';
-import { GIT_DIR, HOME, STATE } from './guard-fixture.js';
+import { GIT_DIR, HOME, STATE } from './state-repo.js';
 
 /**
- * A fake state repo for the tests of the board writes. The delete guard is on, the files of the board are in the work tree, and the
+ * A fake state repo for the tests of the board writes. The files of the board are in the work tree, and the
  * fake git knows the board at the last commit. The save transcript records the paths of each commit.
  */
 
@@ -17,7 +16,7 @@ export const WAITING_PATH = join(STATE, files.waiting);
 export const LOG_PATH = join(STATE, files.decisionLog);
 
 export const EMPTY_WAITING = `${JSON.stringify({ intro: '', groups: [], items: [] }, null, 2)}\n`;
-export const EMPTY_LOG = `${JSON.stringify({ rows: [] }, null, 2)}\n`;
+const EMPTY_LOG = `${JSON.stringify({ rows: [] }, null, 2)}\n`;
 
 export interface RepoCommit {
   readonly message: string;
@@ -69,8 +68,6 @@ export const boardRepo = async (options: BoardRepoOptions): Promise<BoardRepo> =
     },
   });
   fake.seedDir(GIT_DIR);
-  const guarded = await installGuard(fake, STATE, STATE);
-  if (!guarded.ok) throw new Error(guarded.error.message);
   fake.seed(BOARD_PATH, options.board);
   fake.seed(WAITING_PATH, options.waiting ?? EMPTY_WAITING);
   fake.seed(LOG_PATH, options.decisionLog ?? EMPTY_LOG);

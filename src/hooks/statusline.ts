@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { failure, type CliResult } from '../cli/errors.js';
 import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
+import { notOwnLocalFile } from '../core/own-local.js';
 import { ok } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
-import { hookNames, statuslinePrefixOf, statuslineTextOf } from '../names.js';
+import { hookNames, statuslineKeyPath, statuslinePrefixOf, statuslineTextOf } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { parseJsonText } from '../state/load.js';
 import { parsePercent, writeLastSeen } from '../workers/last-seen.js';
@@ -13,9 +14,10 @@ import { hasFactoryHome, sessionIdentityOf, type SessionIdentity } from './hook.
 /**
  * The status line wrapper (design 4.6): Claude Code runs `<program> hook statusline` and passes the status line input as
  * JSON on stdin. The wrapper records the context percent in the last-seen line of the session, then shows the status line:
- * the output of the command in `session.statusline` or the short line `context N%`. A checked config supplies the node id
- * and layer at the start of the first line. The wrapper reads only the session id, model id and context window fields from stdin.
- * The schema drops the transcript path without opening the file. The caller turns every result into exit 0.
+ * the output of the command in `session.statusline` or the short line `context N%`. The command runs only from the own local file
+ * of the user (`notOwnLocalFile`). A checked config supplies the node id and layer at the start of the first line. The wrapper
+ * reads only the session id, model id and context window fields from stdin. The schema drops the transcript path without opening
+ * the file. The caller turns every result into exit 0.
  */
 
 const keys = hookNames.statuslineKeys;
@@ -83,7 +85,7 @@ const percentOf = (input: StatuslineInput): CliResult<number | null> => {
   return parsePercent(Math.round((total * 100) / size));
 };
 
-/** The identity of the session, or null outside a factory session. The error is the reason that the guards refuse the session. */
+/** The identity of the session, or null outside a factory session. The error is the reason that the checks refuse the session. */
 const identityOfSession = async (deps: Deps, registry: RecipeRegistry): Promise<CliResult<SessionIdentity | null>> =>
   hasFactoryHome(deps) ? sessionIdentityOf(deps, registry) : ok(null);
 
@@ -106,6 +108,12 @@ const sessionConfigOf = async (deps: Deps, home: string, registry: RecipeRegistr
   return ok({ command: session.statusline, id: node.id, layer: node.layer });
 };
 
+/** The command of the owner, or null when the config names none. The error says why the local file does not count. */
+const ownCommandOf = async (deps: Deps, home: string, command: string | null): Promise<CliResult<string | null>> => {
+  const reason = command === null ? null : await notOwnLocalFile(deps, home);
+  return reason === null ? ok(command) : failure(`the command in ${statuslineKeyPath} is not used. ${reason}`);
+};
+
 /**
  * The stdout of the command of the owner. The command gets the input text as it came and the environment of this process.
  * It runs in its own process group, so the time limit stops every process that a pipe or a list of the command starts.
@@ -125,7 +133,7 @@ const ownerOutputOf = async (deps: Deps, command: string, stdin: string, stop: A
 };
 
 /**
- * Show the status line and record the context percent. The percent is written only for a session that passes the guards of
+ * Show the status line and record the context percent. The percent is written only for a session that passes the checks of
  * the hook: a factory folder in the environment that passes the registration check, a session marker that is the id of the
  * node or a registered worker, and a session id in the input that is a UUID. The config supplies the prefix and the
  * command only if the factory folder and session marker pass their checks. The text after the prefix is the command
@@ -167,7 +175,7 @@ const showStatusline = async (deps: Deps, registry: RecipeRegistry, stop: AbortS
   keep(recorded, undefined);
 
   const config = session === null ? null : keep(await sessionConfigOf(deps, session.home, registry), null);
-  const command = config?.command ?? null;
+  const command = config === null || session === null ? null : keep(await ownCommandOf(deps, session.home, config.command), null);
   const output = command === null ? null : keep(await ownerOutputOf(deps, command, stdin, stop), null);
   const text = output ?? statuslineTextOf(percent);
 
