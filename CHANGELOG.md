@@ -77,6 +77,8 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - Your own changes in `.factory` do not stop a command. If a board command also commits an earlier change of yours, it prints one warning.
 - A board command that finds its change on disk already, but in no commit, commits it.
 - If `decide` or `request close` stops between two files, the request stays in a file. The next command for it names `state repair --undo`.
+- If an `upgrade` stops before its commit, a later `upgrade` commits its files, also after more than one stop.
+- `dismiss --idle` ends nothing if a picked worker has ignored files that the table did not count.
 - `packet apply` works in a session. With no terminal window, give `--yes`. An open update packet of an earlier version is stale. Run `factory upgrade` to make it again.
 
 **Board data**
@@ -100,7 +102,7 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - `decide`: `given_by` and `at` are new, and `outcome` is gone.
 - `decide read`: `state`, `title`, `question`, `options`, `given_by` and `decision` tell you the answer. The keys `proof`, `reason`, `node`, `root` and `decider` are gone.
 - `request close` and `request log`: `given_by` replaces `decider` and `relayed`.
-- `pr merge` and its event file: the keys `proof`, `request` and `decider` are gone. The output of `pr merge` also has no keys `offLines` and `callFailed`. Its key `state` is new and holds the state lines, and `error` is there only if the merge call failed. `check` has no key `offGuards`, and `worker relay` has no key `option`.
+- `pr merge` and its event file: the keys `proof`, `request` and `decider` are gone. The output of `pr merge` also has no keys `offLines` and `callFailed`. Its key `state` is new and holds the state lines, and `error` is there only if the merge call failed. The key `recordError` gives the cause of `MERGED NOT RECORDED`. `check` has no key `offGuards`, and `worker relay` has no key `option`.
 - `packet apply`: `checks.ran` has no value `state-changes`, and `checks` has no key `off`.
 
 ### Fixed
