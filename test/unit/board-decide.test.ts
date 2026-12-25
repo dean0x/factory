@@ -460,6 +460,34 @@ describe('the state of a request', () => {
     expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3')).kind).toBe('answered');
   });
 
+  describe('a row of an answer that a caller with no check passed on', () => {
+    const PASSED_ON = { ...ROW, passed_on: 'owner answer, passed on, caller not checked, no owner proof', relayed_by: 'session-2' };
+
+    it('is closed and passed on, with no decider', () => {
+      expect(unwrap(requestStateOf(waitingOf(), logOf(PASSED_ON), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02', passedOn: true });
+    });
+
+    it.each(['', 7, null, false, 'any other text'])('is passed on when the key holds %j, because the key is the mark', (value) => {
+      expect(unwrap(requestStateOf(waitingOf(), logOf({ ...PASSED_ON, passed_on: value }), 'D-3'))).toMatchObject({ kind: 'closed', passedOn: true });
+    });
+
+    it.each([
+      ['by', { by: 'owner', request: 'the text of the row' }], ['decider', { decider: 'coordinator' }],
+      ['relayed', { relayed: 'owner answer, relayed by the coordinator, no owner proof' }],
+    ])('is refused with exit 1 when it also holds the key %s', (key, mark) => {
+      expect(requestStateOf(waitingOf(), logOf({ ...ROW, ...mark }), 'D-3').ok).toBe(true);
+      const error = errorOf(requestStateOf(waitingOf(), logOf({ ...PASSED_ON, ...mark }), 'D-3'));
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toBe(`decision-log.json: D-3 holds the key passed_on and also the key ${key}, so it is no answer`);
+      expect(error.hint).toBe('Add a new request with "factory request add".');
+    });
+
+    it.each(['Passed_On', 'PASSED_ON', 'passed-on', 'passedOn', 'passed on'])('counts the key in the form %s too, and never reads it as absent', (key) => {
+      expect(unwrap(requestStateOf(waitingOf(), logOf({ ...ROW, [key]: 'x' }), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02', passedOn: true });
+      expect(requestStateOf(waitingOf(), logOf({ ...ROW, relayed: 'x', [key]: 'x' }), 'D-3').ok).toBe(false);
+    });
+  });
+
   it('exits 1 and names both files for a number that is in the waiting file and in the log', () => {
     const error = errorOf(requestStateOf(waitingOf(entry()), logOf(ROW), 'D-3'));
     expect(exitCodeOf[error.kind]).toBe(1);
@@ -545,6 +573,31 @@ describe('request proof', () => {
     const docs = ok({ waiting: waitingOf(), log: logOf({ item: 'D-3: Pick', by: 'owner', request, ...mark }) });
     expect(proofOf('D-3', docs, stored, rules)).toMatchObject({ kind, option: null, decider });
   });
+
+  it('gives no proof for a row that also holds the passed-on key, with the same store record', () => {
+    const row = { item: 'D-3: Pick', by: 'owner', request: boundText };
+    const docsOf = (extra: Record<string, unknown>) => ok({ waiting: waitingOf(), log: logOf({ ...row, ...extra }) });
+    expect(proofOf('D-3', docsOf({}), stored, rules)).toMatchObject({ kind: 'record', option: 'b' });
+    expect(proofOf('D-3', docsOf({ passed_on: 'x' }), stored, rules)).toMatchObject({ kind: 'error', option: null, decider: null });
+  });
+
+  it('reads a passed-on row as closed with no decider, also when a store record has the same id', () => {
+    const log = logOf({ item: 'D-3: Pick', decision: 'b', passed_on: 'x', relayed_by: 'session-2' });
+    expect(proofOf('D-3', ok({ waiting: waitingOf(), log }), stored, rules)).toMatchObject({
+      kind: 'closed', option: null, decider: null, passedOn: true, relayedBy: 'session-2',
+    });
+  });
+
+  it('gives a relay the same proof with a name, with no name and with a name in a wrong form', () => {
+    const row = { item: 'D-3: Pick', decision: 'approve', decider: 'coordinator', relayed: relayedMarker };
+    const proofWith = (extra: Record<string, unknown>) =>
+      proofOf('D-3', ok({ waiting: waitingOf(), log: logOf({ ...row, ...extra }) }), ok({ record: null }), rules);
+    const plain = proofWith({});
+    expect(plain).toMatchObject({ kind: 'relayed', settled: true, decider: 'coordinator' });
+    expect(plain).not.toHaveProperty('relayedBy');
+    expect(proofWith({ relayed_by: 'session-2' })).toEqual({ ...plain, relayedBy: 'session-2' });
+    for (const name of ['Owner', 'two words', '', 7, null]) expect(proofWith({ relayed_by: name })).toEqual(plain);
+  });
 });
 
 describe('the states that stop decide', () => {
@@ -585,6 +638,13 @@ describe('the states that stop decide', () => {
     expect(error.message).toContain(relayedMarker);
     expect(error.message).toContain('2030-01-02');
     expect(error.hint).toContain(commandText(commandLines.requestAdd));
+  });
+
+  it('says that a closed number holds a passed-on answer with no owner proof, and names no decider', () => {
+    const error = errorOf(requireOpen({ kind: 'closed', date: '2030-01-02', passedOn: true }, 'D-3'));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe('request "D-3" is closed ("2030-01-02"), owner answer, passed on, caller not checked, no owner proof');
+    expect(error.hint).toBe('Add a new request with "factory request add".');
   });
 
   it('names no decider for a closed number that holds none', () => {

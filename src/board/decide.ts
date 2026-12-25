@@ -25,6 +25,7 @@ import {
   maxDisplayWidth,
   maxFileBytes,
   optionKeys,
+  passedOnMarker,
   relayedMarker,
   requestFieldKeys,
   requestGroups,
@@ -36,7 +37,7 @@ import {
 import type { ApprovalMode } from '../recipes/entry.js';
 import type { RequestDecider, RequestField, RequestGroup, RequestKind, RequestLink } from './contract.js';
 import type { DocPlace } from './doc-place.js';
-import { checkStoredDoc, isDecider } from './edit.js';
+import { checkStoredDoc, isDecider, isRelayerName } from './edit.js';
 import { jsonText, type DecisionRecordOption, type DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
 import { approvalLinkFault, hasNoInformationOptions, linkOfFields, requestEntryRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
@@ -79,13 +80,14 @@ export interface DecideRequest extends DecisionRecordRequest {
  * answered, but only a record in the owner store proves it, so the state is final after the store read. A row that holds
  * no `by` key is a close with no answer. A close with a decision of the coordinator or a delegate carries its `decider`, a value of
  * `requestDeciders`; any other stored value is dropped. A row with the `relayed` key (any value) is a close that the coordinator made
- * to pass on an answer of the owner: it is `relayed`, and it is no owner proof. The state holds no option: the option comes only from
+ * to pass on an answer of the owner: it is `relayed`, and it is no owner proof. A row with the `passed_on` key (any value) holds an answer
+ * that a caller with no check passed on: it is `passedOn`, with no decider and no proof. The state holds no option: the option comes only from
  * the store record.
  */
 export type RequestState =
   | { readonly kind: 'open' }
   | { readonly kind: 'answered'; readonly date: string | null; readonly request: string | null }
-  | { readonly kind: 'closed'; readonly date: string | null; readonly decider?: RequestDecider; readonly relayed?: true }
+  | { readonly kind: 'closed'; readonly date: string | null; readonly decider?: RequestDecider; readonly relayed?: true; readonly passedOn?: true }
   | { readonly kind: 'unknown' };
 
 const REQUEST_KEYS: readonly string[] = [
@@ -276,10 +278,17 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
 
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
+/** The key `passed_on` in each letter case and with each separator. A key in another form is the same mark, and never an absent one. */
+const PASSED_ON_KEY = /^passed[\s_-]*on$/iu;
+
+/** The keys that say who answered or decided. A passed-on row holds none of them. */
+const ANSWER_MARKS = [decisionLogKeys.by, decisionLogKeys.decider, decisionLogKeys.relayed] as const;
+
 /**
  * Where the `D-n` stands. A number in both files is exit 1 that names both files. A row with a `by` key is a candidate
  * answer, whatever its value, and any other row is a close. A close whose row has the `relayed` key is marked relayed, whatever the
- * value. The row gives its date and its request text and nothing else.
+ * value. A row with the `passed_on` key is a close with no decider, and it is a fault when it also names who answered or decided. So no
+ * later step reads such a row as an answer. The row gives its date and its request text and nothing else.
  */
 export const requestStateOf = (waiting: WaitingDoc, log: DecisionLogDoc, id: string): CliResult<RequestState> => {
   const waits = waiting.items.some((item) => item.id === id);
@@ -289,6 +298,12 @@ export const requestStateOf = (waiting: WaitingDoc, log: DecisionLogDoc, id: str
     return failure(`${requestWords.request} ${id} is in ${files.waiting} and in ${files.decisionLog}; restore the files from the last commit`);
   }
   const date = textOrNull(row.record[decisionLogKeys.date]);
+  if (Object.keys(row.record).some((key) => PASSED_ON_KEY.test(key))) {
+    const mark = ANSWER_MARKS.find((key) => Object.hasOwn(row.record, key));
+    return mark === undefined
+      ? ok({ kind: 'closed', date, passedOn: true })
+      : failure(`${files.decisionLog}: ${id} holds the key ${decisionLogKeys.passedOn} and also the key ${mark}, so it is no answer`, addNewRemedy);
+  }
   const decider = row.record[decisionLogKeys.decider];
   return ok(
     Object.hasOwn(row.record, decisionLogKeys.by)
@@ -309,6 +324,10 @@ interface ProofContext {
   readonly question: string | null;
   readonly decision: string | null;
   readonly decider: RequestDecider | null;
+  /** The row holds an answer that a caller with no check passed on. */
+  readonly passedOn?: true;
+  /** The name of the person or session that passed on the answer. It changes no proof. */
+  readonly relayedBy?: string;
 }
 
 export type RequestProof = ProofContext & (
@@ -351,6 +370,8 @@ export const proofOf = (
   if (Object.hasOwn(row, decisionLogKeys.decider) && decider === null) return fault;
   if (relayed && decider !== null && decider !== roles.coordinator) return fault;
   if (state.kind === 'closed' || relayed || decider !== null) {
+    const passedOn = state.kind === 'closed' && state.passedOn === true;
+    const relayedBy = row[decisionLogKeys.relayedBy];
     return {
       ...emptyProofContext,
       option: null, link: rowLink.value.link,
@@ -360,6 +381,9 @@ export const proofOf = (
         // A marked row can appear in a read. Only a complete close can settle an approval request.
         settled: state.kind === 'closed' && decider === roles.coordinator && row[decisionLogKeys.relayed] === relayedMarker,
       } : { kind: decideProof.closed, decider }),
+      ...(passedOn ? { passedOn } : {}),
+      // A stored name in a wrong form is not shown as a name. It changes no proof.
+      ...((relayed || passedOn) && isRelayerName(relayedBy) ? { relayedBy } : {}),
     };
   }
 
@@ -547,8 +571,9 @@ export const approvalVerdict = (check: ApprovalCheck): CliResult<void> => {
 
 export const addNewRemedy = `Add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`;
 
-/** Who closed a request, as the end of a refusal: the relay words, the decider and its lack of authority, or nothing for a close with no answer. */
+/** Who closed a request, as the end of a refusal: the words of a passed-on answer or of a relay, the decider and its lack of authority, or nothing for a close with no answer. */
 const closedBy = (state: Extract<RequestState, { readonly kind: 'closed' }>): string => {
+  if (state.passedOn === true) return `, ${passedOnMarker}`;
   if (state.relayed === true) return `, ${relayedMarker}`;
   return state.decider === undefined ? '' : `, decided by the ${shown(state.decider)}, no ${roles.owner} authority`;
 };

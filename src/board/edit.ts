@@ -1435,6 +1435,15 @@ const DECIDERS: readonly string[] = Object.values(requestDeciders);
 /** True for a value that is a decider of `requestDeciders`. Any other value is not a decider. */
 export const isDecider = (value: unknown): value is RequestDecider => typeof value === 'string' && DECIDERS.includes(value);
 
+const NOT_RELAYERS: readonly string[] = [roles.owner, ...DECIDERS];
+
+/**
+ * True for a name that a relay can store: a token that is not the owner or a decider in any letter case. The name tells a reader who
+ * passed on the answer. It is no check of that person and changes no proof.
+ */
+export const isRelayerName = (value: unknown): value is string =>
+  typeof value === 'string' && boardLimits.tokenPattern.test(value) && !NOT_RELAYERS.includes(value.toLowerCase());
+
 /**
  * The checked form of a settlement: the decider is a value of `requestDeciders`, so the owner is never one, and the decision text is
  * limited separately from item text and owner notes. A relayed settlement has the coordinator as its decider, and its text stays

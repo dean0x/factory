@@ -275,6 +275,7 @@ export const flags = {
   ref: 'ref',
   head: 'head',
   relayed: 'relayed',
+  relayedBy: 'relayed-by',
   file: 'file',
   field: 'field',
   title: 'title',
@@ -831,6 +832,13 @@ export const decisionLogKeys = {
    * `relayedMarker`. A row with this key holds no `by` key, so it is never an owner answer.
    */
   relayed: 'relayed',
+  /** The person or session that passed on the answer of the owner. It is a name for a reader and changes no proof. */
+  relayedBy: 'relayed_by',
+  /**
+   * The mark of an answer of the owner that a caller with no check passed on. A row with this key holds no `by`, `decider` or
+   * `relayed`. It is no proof and settles no approval.
+   */
+  passedOn: 'passed_on',
   point: 'point',
   boardItem: 'board_item',
   ref: 'ref',
@@ -839,6 +847,9 @@ export const decisionLogKeys = {
 
 /** The fixed value of the `relayed` key of a row of the decision log. Only the owner record proves an answer of the owner. */
 export const relayedMarker = 'owner answer, relayed by the coordinator, no owner proof';
+
+/** The fixed text of a row with the key `passed_on`. A read shows this text and not the stored value. */
+export const passedOnMarker = 'owner answer, passed on, caller not checked, no owner proof';
 
 /**
  * The deciders of a request that is not an approval point and that the owner did not answer: the coordinator itself, or a delegate,
@@ -978,6 +989,7 @@ export const decideReadLabels = {
   id: 'Id', node: 'Node', folder: 'Factory folder', option: 'Option', at: 'At', point: 'Point', item: 'Board item',
   ref: 'Reference', head: 'Head', decider: 'Decider', title: 'Title', question: 'Question', decision: 'Decision',
   relayedText: 'Relayed text (not proof)', optionText: 'Option text', requestKind: 'Decision kind',
+  passedOn: 'Passed on', relayedBy: 'Passed on by',
 } as const;
 
 export const relayWords = {

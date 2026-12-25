@@ -320,6 +320,22 @@ describe('decide: the state of the number comes before the question', () => {
     expect(error.hint).toContain(addNewRemedy);
   });
 
+  it.each([
+    ['a plain row', {}, 'owner answer, passed on, caller not checked, no owner proof'],
+    ['an answer row', { by: 'owner', request: 'x' }, 'holds the key passed_on and also the key by, so it is no answer'],
+    ['a made-by row', { decider: 'coordinator' }, 'holds the key passed_on and also the key decider, so it is no answer'],
+    ['a relay row', { relayed: relayedMarker }, 'holds the key passed_on and also the key relayed, so it is no answer'],
+  ])('exits 1 for %s with the passed-on key, asks nothing and keeps the remedy to add a new request', async (_name, marks, message) => {
+    const { error } = await refused({
+      waiting: waitingOf(),
+      decisionLog: logOf(closedRow({ passed_on: 'owner answer, passed on, caller not checked, no owner proof', relayed_by: 'session-2', ...marks })),
+    });
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain(message);
+    expect(error.message).not.toContain('decided by');
+    expect(error.hint).toContain('Add a new request with "factory request add".');
+  });
+
   it('does not print a decider of a closed row that is no value of the deciders', async () => {
     const { error } = await refused({ waiting: waitingOf(), decisionLog: logOf(closedRow({ decider: 'EVIL-PEER' })) });
     expect(exitCodeOf[error.kind]).toBe(1);

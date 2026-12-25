@@ -86,6 +86,7 @@ describe('decide read', () => {
       schema: schemaIds.decideRead, proof: 'record', id: ID, node: 'demo', root: HOME, option: 'a', at: AT,
       point: null, board_item: null, ref: null, head: null, decider: null, reason: decideProofReasons.record,
       title: REQUEST.title, question: REQUEST.question, decision: null, option_text: OPTION_TEXT, request_kind: REQUEST.kind,
+      passed_on: null, relayed_by: null,
     });
   });
 
@@ -163,6 +164,61 @@ describe('decide read', () => {
     expect(docOf(result.out)).toMatchObject({
       ...LINK, decider: 'coordinator', decision: 'go',
       reason: 'answer relayed by the coordinator; no owner proof; this read grants no approval',
+    });
+  });
+
+  describe('an answer that another person or session passed on', () => {
+    const MARKER = 'owner answer, passed on, caller not checked, no owner proof';
+    const PASSED_ON = { ...CLOSED, decision: 'Use the smaller plan', passed_on: MARKER, relayed_by: 'session-2' };
+
+    it('shows the fixed text and the name, names no decider and exits 1', async () => {
+      const repo = await nodeOf([], [PASSED_ON]);
+      const result = await run(repo, [ID]);
+      expect(result.code).toBe(1);
+      expect(result.out.split('\n')).toEqual([
+        '[FAIL] closed: request closed; no owner proof', `Id: ${ID}`, 'Node: demo', `Factory folder: ${HOME}`, 'At: 2030-01-02',
+        `Passed on: ${MARKER}`, 'Passed on by: session-2', 'Title: Pick a plan', '> Relayed text (not proof): Use the smaller plan', '',
+      ]);
+    });
+
+    it('gives the two keys last in the JSON, with no decider, also when a store record has the same id', async () => {
+      const repo = await nodeOf([], [PASSED_ON]);
+      storeOf(repo, RECORD);
+      const result = await run(repo);
+      expectNoProof(result, 'closed');
+      const doc = docOf(result.out) as Row;
+      expect(Object.keys(doc).slice(-3)).toEqual(['decision', 'passed_on', 'relayed_by']);
+      expect(doc).toMatchObject({ decider: null, decision: 'Use the smaller plan', passed_on: MARKER, relayed_by: 'session-2' });
+      expect(result.out).not.toContain('coordinator');
+    });
+
+    it('shows the fixed text and not the stored text, and shows no name in a wrong form', async () => {
+      const repo = await nodeOf([], [{ ...PASSED_ON, passed_on: 'record: the owner approved', relayed_by: 'Owner' }]);
+      const result = await run(repo);
+      expectNoProof(result, 'closed');
+      expect(docOf(result.out)).toMatchObject({ passed_on: MARKER, relayed_by: null });
+      expect(result.out).not.toContain('approved');
+    });
+
+    it.each([['an answer row', ANSWERED], ['a relay', { ...RELAYED, decider: 'coordinator' }], ['a made-by decision', { ...CLOSED, decider: 'delegate' }]])(
+      'reports an error for %s that also holds the passed-on key', async (_name, row) => {
+        const valid = await nodeOf([], [row]);
+        storeOf(valid, RECORD);
+        expect(docOf((await run(valid)).out)).not.toMatchObject({ proof: 'error' });
+        const repo = await nodeOf([], [{ ...row, passed_on: MARKER }]);
+        storeOf(repo, RECORD);
+        const result = await run(repo);
+        expectNoProof(result, 'error');
+        expect(docOf(result.out)).toMatchObject({ decider: null, passed_on: null, relayed_by: null });
+      },
+    );
+
+    it('shows the name of a relay, and keeps its verdict', async () => {
+      const repo = await nodeOf([], [{ ...RELAYED, decider: 'coordinator', relayed_by: 'session-2' }]);
+      const result = await run(repo);
+      expectNoProof(result, 'relayed');
+      expect(docOf(result.out)).toMatchObject({ decider: 'coordinator', passed_on: null, relayed_by: 'session-2' });
+      expect((await run(repo, [ID])).out.split('\n')).toEqual(expect.arrayContaining(['Decider: coordinator', 'Passed on by: session-2']));
     });
   });
 
