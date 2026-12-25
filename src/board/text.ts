@@ -22,6 +22,13 @@ export const visibleLineIssue = (text: string): string | null => {
   return removedByDisplay(text) ? 'holds a character that the screen does not show' : null;
 };
 
+/** Check the exact line as stored, spaces at the ends included. */
+export const storedLineIssue = (text: string, max: number): string | null => {
+  if (text.trim() === '') return 'is empty';
+  if (text.length > max) return `is longer than ${max} characters`;
+  return visibleLineIssue(text);
+};
+
 /**
  * Why a text can not be one line of at most `max` characters, as a phrase for a message ("the title ..."), or null when it can. The
  * count is the count of the text without the space at its ends, which a write removes. The phrase never repeats the text.

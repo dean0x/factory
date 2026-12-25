@@ -8,17 +8,31 @@ import type { RecipeBoard } from '../recipes/entry.js';
 import type { BoardItem, ItemResult, ItemResultPatch } from './contract.js';
 import { stageFlowOf } from './stages.js';
 import { storedTimeOf } from './stored-time.js';
-import { visibleLineIssue } from './text.js';
+import { storedLineIssue, visibleLineIssue } from './text.js';
 
 const issueRef = z.string().refine((value) => {
   const matched = issueLimits.pattern.exec(value);
   return matched !== null && matched[0] === value && matched[1] !== '.' && matched[1] !== '..';
 });
 const issueKey = (ref: string): string => ref.toLowerCase();
-const storedIssues = z.array(issueRef).refine((refs) => new Set(refs.map(issueKey)).size === refs.length);
+/** Stop on the first fault. A board can hold a long legacy list, so do not collect a validation error for every entry. */
+const storedIssues = (value: unknown): readonly string[] | null => {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set<string>();
+  const refs: string[] = [];
+  for (const entry of value) {
+    const parsed = issueRef.safeParse(entry);
+    if (!parsed.success) return null;
+    const key = issueKey(parsed.data);
+    if (seen.has(key)) return null;
+    seen.add(key);
+    refs.push(parsed.data);
+  }
+  return refs;
+};
 
 const resultKind = z.string().regex(boardLimits.tokenPattern).refine((kind) => visibleLineIssue(kind) === null);
-const resultLine = (max: number) => z.string().min(1).max(max).refine((text) => text.trim() !== '' && visibleLineIssue(text) === null);
+const resultLine = (max: number) => z.string().refine((text) => storedLineIssue(text, max) === null);
 const storedResult = z.strictObject({
   [resultKeys.kind]: resultKind,
   [resultKeys.ref]: resultLine(resultLimits.maxRefChars).optional(),
@@ -34,12 +48,12 @@ const itemResultOf = (value: unknown): ItemResult | null => {
 
 /** Read old item data without a write, even when one or both values are unreadable. */
 export const itemDataOf = ({ record }: BoardItem) => {
-  const issues = Object.hasOwn(record, boardKeys.issues) ? storedIssues.safeParse(record[boardKeys.issues]) : undefined;
+  const issues = Object.hasOwn(record, boardKeys.issues) ? storedIssues(record[boardKeys.issues]) : [];
   const result = itemResultOf(record[boardKeys.result]);
   const unreadable: string[] = [];
-  if (issues?.success === false) unreadable.push(boardKeys.issues);
+  if (issues === null) unreadable.push(boardKeys.issues);
   if (Object.hasOwn(record, boardKeys.result) && result === null) unreadable.push(boardKeys.result);
-  return { issues: issues?.success === true ? issues.data : [], result, unreadable };
+  return { issues: issues ?? [], result, unreadable };
 };
 
 export const unreadableItemData = (id: string, key: string) =>
@@ -64,9 +78,9 @@ export const issuesAfter = (item: BoardItem | undefined, { add, remove }: IssueC
   if (add.length === 0 && remove.size === 0) return ok(undefined);
   let before: readonly string[] = [];
   if (item !== undefined && Object.hasOwn(item.record, boardKeys.issues)) {
-    const parsed = storedIssues.safeParse(item.record[boardKeys.issues]);
-    if (!parsed.success) return unreadableItemData(item.id, boardKeys.issues);
-    before = parsed.data;
+    const parsed = storedIssues(item.record[boardKeys.issues]);
+    if (parsed === null) return unreadableItemData(item.id, boardKeys.issues);
+    before = parsed;
   }
   const kept = before.filter((ref) => !remove.has(issueKey(ref)));
   const seen = new Set(kept.map(issueKey));
@@ -92,12 +106,6 @@ const resultTimeOf = (text: string): string | null => {
   return storedTimeOf(`${whole}.${(match[2] ?? '').padEnd(3, '0')}Z`);
 };
 
-const resultLineIssue = (text: string, max: number): string | null => {
-  if (text.trim() === '') return 'is empty';
-  if (text.length > max) return `is longer than ${max} characters`;
-  return visibleLineIssue(text);
-};
-
 const resultTextParts = [
   [resultKeys.ref, 'reference', resultLimits.maxRefChars],
   [resultKeys.version, resultKeys.version, resultLimits.maxVersionChars],
@@ -110,7 +118,7 @@ export const checkResultPatch = (board: RecipeBoard, patch: ItemResultPatch, gua
   for (const [key, name, max] of resultTextParts) {
     const text = patch[key];
     if (text === undefined) continue;
-    const issue = resultLineIssue(text, max);
+    const issue = storedLineIssue(text, max);
     if (issue !== null) return usageError(`the result ${name} ${issue}`);
   }
   const at = patch.at === undefined ? undefined : resultTimeOf(patch.at);

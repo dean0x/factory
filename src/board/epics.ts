@@ -6,15 +6,11 @@ import { boardIds, boardKeys, epicKeys, epicLimits, files } from '../names.js';
 import type { BoardEpic, BoardItem, EpicAdded, EpicInput, EpicList, EpicPriority } from './contract.js';
 import type { Edit } from './edit.js';
 import type { BoardDoc } from './files.js';
-import { visibleLineIssue } from './text.js';
+import { storedLineIssue } from './text.js';
 
 type EpicPatch = Omit<BoardEpic, typeof boardKeys.id>;
 
-const titleIssue = (title: string): string | null => {
-  if (title.trim() === '') return 'is empty';
-  if (title.length > epicLimits.maxTitleChars) return `is longer than ${epicLimits.maxTitleChars} characters`;
-  return visibleLineIssue(title);
-};
+const titleIssue = (title: string): string | null => storedLineIssue(title, epicLimits.maxTitleChars);
 
 const priorityOf = (value: unknown): EpicPriority | undefined => epicLimits.priorities.find((priority) => priority === value);
 

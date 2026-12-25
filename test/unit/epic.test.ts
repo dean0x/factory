@@ -138,6 +138,10 @@ describe('epic records', () => {
   it.each([
     [[epic('E-1'), epic('E-1')], 'the epic id E-1 is used twice'],
     [[{ id: 'E-1', title: 1 }], 'has a bad title'],
+    [[{ id: 'E-1', title: `${'x'.repeat(100)} ` }], 'has a bad title'],
+    [[{ id: 'E-1', title: 'Launch\u200b' }], 'has a bad title'],
+    [[{ id: 'E-01', title: 'Launch' }], 'has a bad id'],
+    [[{ ...epic('E-1'), other: 'extra' }], 'has an unknown key'],
     [[{ ...epic('E-1'), priority: 'P3' }], 'has a bad priority'],
     [[{ ...epic('E-1'), project: null }], 'has a bad project'],
     ['E-1', '"epics" is not a list'],

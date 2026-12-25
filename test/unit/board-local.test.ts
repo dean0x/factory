@@ -703,6 +703,28 @@ describe('the local connector: the parent field', () => {
 });
 
 describe('the local connector: item results', () => {
+  it('checks the result from the locked board before it changes the state or adds a note', async () => {
+    const repo = await repoWith(boardWith([item('B-1')]));
+    const concurrent = boardWith([item('B-1', { result: { kind: 'merged', ref: '45' } })]);
+    let arrived = false;
+    const deps = withFsWatch(repo.deps, (_method, path) => {
+      if (path !== LOCK_FILE || arrived) return;
+      arrived = true;
+      repo.deps.seed(BOARD_PATH, concurrent);
+    });
+    const result = await connectorOf({ ...repo, deps }).closeItem('B-1', 'Finished work', { kind: 'shipped' });
+    expect(errorOf(result)).toMatchObject({ kind: 'usage', message: 'the result of B-1 takes only --result-version and --text' });
+    expectUntouched(repo, concurrent);
+  });
+
+  it('checks the full length of a stored result line before a change', async () => {
+    const board = boardWith([item('B-1', { result: { kind: 'done', version: `${'x'.repeat(60)} ` } })]);
+    const repo = await repoWith(board);
+    const result = await connectorOf(repo).closeItem('B-1', undefined, { version: 'v2' });
+    expect(errorOf(result)).toMatchObject({ kind: 'failure', message: 'board.json: the "result" of B-1 has the wrong form' });
+    expectUntouched(repo, board);
+  });
+
   it('uses the clock on a first result, then keeps its time, status and bytes on a repeat', async () => {
     const repo = await repoWith(boardWith([item('B-1')]));
     const connector = connectorOf(repo);
@@ -750,6 +772,18 @@ describe('the local connector: issue edits', () => {
     const repo = await repoWith(board);
     const done = await connectorOf(repo).updateItem('B-1', { issues: ['org/repo#12'], removeIssues: ['Org/Repo#12'] });
     expect(done).toMatchObject({ ok: false, error: { kind: 'usage', message: 'the same issue can not be added and removed' } });
+    expectUntouched(repo, board);
+  });
+
+  it.each([
+    [['Repo#12', 'repo#12']],
+    [['Repo#12', 1]],
+    [['Repo#12', '#01']],
+  ])('refuses a combined edit on a malformed stored issue list', async (issues) => {
+    const board = boardWith([item('B-1', { issues })]);
+    const repo = await repoWith(board);
+    const result = await connectorOf(repo).updateItem('B-1', { title: 'Changed', removeIssues: ['Repo#12'] });
+    expect(errorOf(result)).toMatchObject({ kind: 'failure', message: 'board.json: the "issues" of B-1 has the wrong form' });
     expectUntouched(repo, board);
   });
 
