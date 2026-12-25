@@ -1,13 +1,38 @@
 import { describe, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
-import { processStartOf, processStartSecondOf, startMsOfLstart } from '../../src/core/process-start.js';
+import { processStartOf, processStartSecondOf, processStartSecondsOf, startMsOfLstart } from '../../src/core/process-start.js';
 import { createFakeDeps, exited, missingProgram, type RunHandler } from '../helpers/fake-deps.js';
 import { procStatPath, procStatText } from '../helpers/ps-fake.js';
 
 const START_MS = Date.UTC(2026, 10, 11, 11, 6, 58);
 
 const withPs = (run: RunHandler) => createFakeDeps({ run, os: 'darwin' });
+
+describe('process start: the read of more processes', () => {
+  it('asks ps once for all pids, each pid once, and gives the start of each pid that ps names', async () => {
+    const deps = withPs(() => exited(0, '  321 Wed Nov 11 11:06:58 2026    \n 4000 Wed Nov 11 11:07:00 2026    \n'));
+    expect(await processStartSecondsOf(deps, [321, 4000, 321, 5])).toEqual({ ok: true, value: new Map([[321, START_MS], [4000, START_MS + 2_000]]) });
+    expect(deps.calls).toHaveLength(1);
+    expect(deps.calls[0]).toMatchObject({ command: 'ps', args: ['-o', 'pid=', '-o', 'lstart=', '-p', '321,4000,5'], timeoutMs: 5000 });
+  });
+
+  it('gives no start for a line of another form, and keeps the other lines', async () => {
+    const deps = withPs(() => exited(0, 'junk\n 7 yesterday\n 321 Wed Nov 11 11:06:58 2026\n'));
+    expect(await processStartSecondsOf(deps, [7, 321])).toEqual({ ok: true, value: new Map([[321, START_MS]]) });
+  });
+
+  it('is an error for a ps that fails, also when it prints a start', async () => {
+    expect((await processStartSecondsOf(withPs(() => exited(1, ' 321 Wed Nov 11 11:06:58 2026\n')), [321])).ok).toBe(false);
+    expect((await processStartSecondsOf(withPs(() => missingProgram('ps')), [321])).ok).toBe(false);
+  });
+
+  it('runs no ps with no pid to ask for', async () => {
+    const deps = withPs(() => exited(0, ''));
+    expect(await processStartSecondsOf(deps, [0, -3, 1.5])).toEqual({ ok: true, value: new Map() });
+    expect(deps.calls).toEqual([]);
+  });
+});
 
 describe('process start: the parse of the lstart text', () => {
   it('gives the UTC time of the text in milliseconds', () => {

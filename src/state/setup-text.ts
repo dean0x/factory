@@ -2,6 +2,7 @@ import { relative } from 'node:path';
 import { holdsBlockMarker } from '../blocks/managed.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
+import { leadsToUserClaudeFolder } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { commandText, maxSetupTextBytes, setupFaults, type CommandText } from '../names.js';
 import type { SetupTexts } from '../templates/types.js';
@@ -17,10 +18,15 @@ export const setupFaultText = (shown: string, fault: SetupFault): string => `${s
 export const withLineFeeds = (text: string): string => text.replace(/\r\n?/g, '\n');
 
 /**
- * The text of one setup file with LF line ends, or null when the file is absent. The read is bounded. A text that is not UTF-8 is a
+ * The text of one setup file with LF line ends, or null when the file is absent. The file can be a link, but not one into the user
+ * settings folder of Claude Code: that is a fault, and nothing is read there. The read is bounded. A text that is not UTF-8 is a
  * fault. So is a text with a managed-block marker, because a marker in the body of a block would break the parse of the block.
  */
 export const readSetupText = async (deps: Deps, path: string): Promise<Result<string | null, SetupFault>> => {
+  const named = await deps.fs.lstat(path);
+  if (!named.ok) return err('readFailed');
+  if (named.value === null) return ok(null);
+  if (await leadsToUserClaudeFolder(deps, path)) return err('claudeFolder');
   const info = await deps.fs.statInfo(path);
   if (!info.ok) return err('readFailed');
   if (info.value === null) return ok(null);

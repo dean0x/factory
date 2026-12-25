@@ -27,7 +27,7 @@ describe('renderableSetupText', () => {
 });
 
 describe('readSetupFile', () => {
-  const read = (deps: ReturnType<typeof createFakeDeps>) => readSetupFile(deps, layout, layout.setupCoordinatorFile, commands.init);
+  const read = (deps: Deps) => readSetupFile(deps, layout, layout.setupCoordinatorFile, commands.init);
 
   it('gives null for a file that is absent', async () => {
     expect(await read(createFakeDeps())).toEqual({ ok: true, value: null });
@@ -43,6 +43,33 @@ describe('readSetupFile', () => {
     const deps = createFakeDeps();
     deps.seed(layout.setupCoordinatorFile, 'A\tB\n');
     expect(await read(deps)).toEqual({ ok: true, value: 'A\tB\n' });
+  });
+
+  describe('a file that is a link', () => {
+    const linkedTo = (target: string) => {
+      const deps = createFakeDeps({ env: { HOME: '/user' }, links: { [layout.setupCoordinatorFile]: target } });
+      deps.seed(layout.setupCoordinatorFile, 'Linked text.\n');
+      const opened: string[] = [];
+      const readTextLimited: typeof deps.fs.readTextLimited = async (path, ...rest) => {
+        opened.push(path);
+        return deps.fs.readTextLimited(path, ...rest);
+      };
+      return { deps: { ...deps, fs: { ...deps.fs, readTextLimited } }, opened };
+    };
+
+    it('stops for a link into the user settings folder of Claude Code, and reads nothing there', async () => {
+      const { deps, opened } = linkedTo('/user/.claude/CLAUDE.md');
+      const error = failureOf(await read(deps));
+      expect(error.kind).toBe('failure');
+      expect(error.message).toBe('setup/coordinator.md leads into the settings folder of Claude Code, or that folder is not known');
+      expect(error.hint).toBe('Correct setup/coordinator.md, then run "factory init" again.');
+      expect(opened).toEqual([]);
+    });
+
+    it('reads a link to another folder', async () => {
+      const { deps } = linkedTo('/user/notes/coordinator.md');
+      expect(await read(deps)).toEqual({ ok: true, value: 'Linked text.\n' });
+    });
   });
 
   it('refuses a file over the byte bound, and names the bound', async () => {

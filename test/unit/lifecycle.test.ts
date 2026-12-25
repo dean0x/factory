@@ -21,6 +21,7 @@ import {
   type RunCall,
 } from '../helpers/fake-deps.js';
 import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { runReboot, runRestart, runShutdown } from '../helpers/package-registry.js';
 import { seedFaultySetup, seedSetupText } from '../helpers/role-delivery.js';
@@ -86,6 +87,8 @@ interface WorkerSpec {
 }
 
 interface Setup {
+  /** The start of the process of each pane. Default: long before every event. Undefined: the process is gone. */
+  readonly startOf?: (pid: number) => number | undefined;
   /** The workers that have a record, with their panes. Default: alpha, beta and gamma, all live and idle. */
   readonly workers?: Readonly<Partial<Record<Id, WorkerSpec>>>;
   /** The tmux sessions. Default: the session of the node, with the home of the fixture. */
@@ -236,6 +239,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
         events.push(`git ${subcommandOf(call)}`);
         return git(call);
       }
+      if (call.command === 'ps') return psPanes(setup.startOf)(call);
       events.push(`tmux ${call.args[0]}`);
       return handler(call);
     },
@@ -563,6 +567,32 @@ describe('shutdown', () => {
     expect(error.message).toContain(`The pane ${PANE.beta} runs the process ${PID.beta}`);
     expectNothingStopped(made);
     expect(made.tmux.sessions().has(NODE)).toBe(true);
+  });
+
+  it.each([
+    ['shutdown', (made: Made) => shutdown(made)],
+    ['restart', (made: Made) => restart(made, 'beta')],
+    ['reboot', (made: Made) => reboot(made)],
+  ] as const)('%s exits 3 and stops nothing for a worker with every hook off, and for an event of an earlier process', async (_name, run) => {
+    const off = await make({ workers: { alpha: {}, beta: { settings: '{"disableAllHooks":true}' } } });
+    const hooks = await failed(run(off));
+    expect(exitCodeOf[hooks.kind]).toBe(3);
+    expect(hooks.message).toContain(`disableAllHooks is true in ${COPIES}/beta/.claude/settings.local.json`);
+    expect(hooks.hint).toContain(`run "kill -TERM ${PID.beta}" yourself`);
+    expectNothingStopped(off);
+
+    const old = await make({ startOf: (pid) => (pid === PID.beta ? Date.parse('2030-01-02T03:04:06.000Z') : 0) });
+    const time = await failed(run(old));
+    expect(exitCodeOf[time.kind]).toBe(3);
+    expect(time.message).toContain('the worker beta');
+    expect(time.message).toContain('not later than the start of the session');
+    expectNothingStopped(old);
+  });
+
+  it('restarts a worker after the steps of the remedy: the key is gone and the program of the pane ended', async () => {
+    const made = await make({ workers: { alpha: {}, beta: { pane: 'dead' } } });
+    const output = await succeeded(restart(made, 'beta'));
+    expect(output.json).toMatchObject({ id: 'beta', sessionId: SESSION.beta });
   });
 
   it('exits 3 and stops nothing for a line of another session', async () => {

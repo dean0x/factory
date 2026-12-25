@@ -31,6 +31,7 @@ import { EMPTY_WAITING } from '../helpers/board-repo.js';
 import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { sampleBoard, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { knownItem, sampleDisplay } from '../helpers/work-item.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { allSourceFiles, importPathsOf, stripComments } from '../helpers/source-scan.js';
 import { tmuxHandler, type PaneFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -85,7 +86,7 @@ const fixtureOf = async (options: FixtureOptions = {}): Promise<Fixture> => {
     cwd: '/w',
     os: 'darwin',
     env: { PATH: '/bin', XDG_STATE_HOME: '/state' },
-    run: tmux.handler,
+    run: (call) => (call.command === 'ps' ? psPanes()(call) : tmux.handler(call)),
     ...(options.links === undefined ? {} : { links: options.links }),
   });
   seedConfig(deps, HOME, config);

@@ -146,10 +146,10 @@ export const actWorker = async (
   const record = await requireRecord(quiet, home, id, commandText(resumeLine(id)));
   if (!record.ok) return fault(record.error);
   const workerPanes = panes.filter(({ worker }) => worker === id);
-  const checked = await checkTargets(quiet, { home, config, session, again: AGAIN, panes: workerPanes, launches: [record.value] });
+  const checked = await checkTargets(quiet, { home, config, session, again: AGAIN, panes: workerPanes, launches: [record.value], skipsCurrentCheck: true });
   if (!checked.ok) return fault(checked.error);
   // The idle gate of refresh reads the state events, so the session needs every hook before the stop.
-  const hooks = await requireOwnHooks(quiet, { folder: record.value.workCopy, then: AGAIN });
+  const hooks = await requireOwnHooks(quiet, { folder: record.value.workCopy, then: AGAIN, worker: id });
   if (!hooks.ok) return fault(hooks.error);
   const proxyAnswers = newProxyAnswers();
   const proxy = await chooseProxy(quiet, config, workerProxyWish(config, id, AGAIN), proxyAnswers);
@@ -330,6 +330,8 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   if (latest.value.state !== 'valid' || latest.value.sessionId !== seen.value.sessionId) {
     return fault(failure(`the ${roles.coordinator} session id changed before the stop`).error);
   }
+  const hooksNow = await requireOwnHooks(quiet, { folder: coordinatorDir, then: AGAIN });
+  if (!hooksNow.ok) return fault(hooksNow.error);
   const fresh = requireLineAfterStart(latest.value.line[keys.eventAt] ?? '', older.value, AGAIN, 'inclusive');
   if (!fresh.ok) return fault(fresh.error);
   if (!coordinatorIdle(latest.value.line, marked.value)) {

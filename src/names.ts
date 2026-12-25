@@ -2387,6 +2387,7 @@ const WORKER_SETUP_FILE = setupFileOf(blockNames.setupWorker);
 /** The faults of a setup file that a command can not use, as the end of a sentence that starts with the name of the file. */
 export const setupFaults = {
   readFailed: 'cannot be read',
+  claudeFolder: 'leads into the settings folder of Claude Code, or that folder is not known',
   notUtf8: 'is not UTF-8 text',
   blockMarker: 'holds a line that starts a managed block',
   tooLarge: `is larger than ${maxSetupTextBytes} bytes`,

@@ -12,6 +12,7 @@ import { chooseProxy, requireWorkCopy, type ProxyAnswers, type ProxyWish } from 
 import { readCoordinatorPane, type BoundPane } from './panes.js';
 import type { WorkerRecord } from './registry.js';
 import { requireRoleText } from './role-text.js';
+import { readLiveSession } from './session-checks.js';
 import { readWorkerPanes } from './slot.js';
 import { requireOneLivePane, requireStopCase, stopWorker, terminatePane } from './stop.js';
 
@@ -87,6 +88,11 @@ export interface TargetCheck {
   readonly panes: readonly PaneRow[];
   /** The workers that start again after the stop. Their ids and work copies are checked too. */
   readonly launches: readonly WorkerRecord[];
+  /**
+   * For refresh, which reads the hook settings and the process start after these checks, with its own remedy. The stop checks both
+   * again. Default: the last event must be a fact about the session that runs now.
+   */
+  readonly skipsCurrentCheck?: true;
 }
 
 /**
@@ -102,7 +108,7 @@ const requireLivePane = async (deps: Deps, request: TargetCheck, id: string): Pr
 
 /**
  * The checks of one worker, in this order: the panes of the worker (exit 4 or exit 2), the session id that it resumes (exit 3),
- * for a live pane that the caller does not run in it (exit 2) and the case of its session (exit 3), then the work copy, its settings
+ * for a live pane that the caller does not run in it (exit 2) and the case of the session that runs now (exit 3), then the work copy, its settings
  * file and its role text (exit 4 or exit 1). The value is the id to resume, or null for a worker that does not start again.
  */
 const checkWorker = async (
@@ -123,7 +129,9 @@ const checkWorker = async (
   if (pane !== null) {
     const other = requireOtherPane(deps, id, pane, again);
     if (!other.ok) return other;
-    const known = requireStopCase(id, seen.value, pane);
+    const current = request.skipsCurrentCheck === true ? seen : await readLiveSession(deps, { home, workerId: id, pid: pane.pid }, seen.value);
+    if (!current.ok) return current;
+    const known = requireStopCase(id, current.value, pane, again);
     if (!known.ok) return known;
   }
   if (record !== undefined) {

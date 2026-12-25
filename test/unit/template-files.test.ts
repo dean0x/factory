@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { expect, it } from 'vitest';
-import { renderBlock } from '../../src/blocks/managed.js';
+import { describe, expect, it } from 'vitest';
+import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { changeStateIndex, requireStateRepoCommit, stateBlobId } from '../../src/core/git.js';
 import { commands, maxFileBytes, mergeLimits } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
@@ -73,7 +73,7 @@ it('recovers only package files after a stop, not later edits or a deleted worke
   const files = { 'node.json': oldNode, 'roles/worker.md': oldWorker.value, [profile.path]: first };
   const git = gitHandler({ saves: { [layout.stateDir]: { files } } });
   const deps = createFakeDeps({ run: git.handler });
-  deps.seed(join(layout.backupsDir, '2030-01-02T03-04-05-678Z/.factory/node.json'), oldNode);
+  deps.seedDir(join(layout.stateDir, '.git'));
   deps.seed(layout.nodeJson, node);
   deps.seed(layout.workerMd, '');
   deps.seed(path, latest);
@@ -86,6 +86,61 @@ it('recovers only package files after a stop, not later edits or a deleted worke
   deps.seed(path, edited);
   deps.seed(layout.nodeJson, '{"blocks":{},"created_with":"later"}');
   expect(await recover()).toEqual({ ok: true, value: [] });
+});
+
+describe('the worker file of a stopped upgrade', () => {
+  const template = { name: 'worker', version: 2, target: 'workerFile', body: 'New worker text.' } as const;
+  const oldBody = 'Old worker text.';
+  const blockText = (block: { name: string; version: number; body: string }, hash?: string): string => {
+    const rendered = renderBlock(block, hash);
+    if (!rendered.ok) throw new Error(rendered.error.message);
+    return rendered.value;
+  };
+  const packageText = `${blockText(template)}\n`;
+  const nodeState = (keys: object = {}) => JSON.stringify({ blocks: { worker: 2 }, ...keys });
+  /** The commit holds version 1 of the worker block and the record of a retired block. The disk holds the given texts. */
+  const recover = async (worker: string, node = nodeState()) => {
+    const files = {
+      'node.json': '{"blocks":{"worker":1,"safety":1}}',
+      'roles/worker.md': `${blockText({ name: 'worker', version: 1, body: oldBody })}\n`,
+    };
+    const deps = createFakeDeps({ run: gitHandler({ saves: { [layout.stateDir]: { files } } }).handler });
+    deps.seedDir(join(layout.stateDir, '.git'));
+    deps.seed(layout.nodeJson, node);
+    deps.seed(layout.workerMd, worker);
+    return stoppedRunFiles(deps, layout, node, [template], []);
+  };
+  const recovered = (path: string, text: string) => ({ path, text, expected: text });
+
+  it('is in the result when it holds the text of the package', async () => {
+    expect(await recover(packageText)).toEqual({ ok: true, value: [
+      recovered(layout.nodeJson, nodeState()), recovered(layout.workerMd, packageText),
+    ] });
+  });
+
+  it.each([
+    ['an owner line outside the block', `My own line.\n${packageText}`],
+    ['a block body that does not agree with the hash of its marker', `${blockText(template, sha256Hex(oldBody))}\n`],
+  ])('is not in the result with %s', async (_name, worker) => {
+    expect(await recover(worker)).toEqual({ ok: true, value: [recovered(layout.nodeJson, nodeState())] });
+  });
+
+  it('gives no file when another key of the node state changed too', async () => {
+    expect(await recover(packageText, nodeState({ created_with: 'later' }))).toEqual({ ok: true, value: [] });
+  });
+});
+
+it.each([
+  ['is no git repo', false],
+  ['has no commit', true],
+])('recovers no file and does not stop when the state folder %s', async (_name, repo) => {
+  const deps = createFakeDeps({ run: (call) => repo
+    ? gitHandler({ saves: { [layout.stateDir]: {} } }).handler(call)
+    : { ok: true, value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } } });
+  if (repo) deps.seedDir(join(layout.stateDir, '.git'));
+  const node = '{"blocks":{}}';
+  deps.seed(layout.nodeJson, node);
+  expect(await stoppedRunFiles(deps, layout, node, [], [])).toEqual({ ok: true, value: [] });
 });
 
 const fixture = (file: typeof profile) => readFileSync(new URL(`../fixtures/node-0.1.0/.factory/${file.path}`, import.meta.url), 'utf8');

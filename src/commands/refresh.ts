@@ -23,7 +23,7 @@ import {
 import { withOwnProxies } from '../workers/launch.js';
 import { refreshExitCode, runRefresh, type RefreshTarget } from '../workers/refresh-run.js';
 import { readWorkerRecord } from '../workers/registry.js';
-import { requireOwnHooks } from '../workers/session-checks.js';
+import { readLiveSession, requireOwnHooks } from '../workers/session-checks.js';
 import { readWorkerPanes } from '../workers/slot.js';
 import { requireOneLivePane } from '../workers/stop.js';
 import { prepareRoot } from './launch-checks.js';
@@ -106,7 +106,11 @@ const checkWorker = async (
   }
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
-  if (seen.value.state === 'valid') return ok({ ...row, state: stateOf(seen.value.line), resume: 'owned' });
+  if (seen.value.state === 'valid') {
+    const current = await readLiveSession(deps, { home, workerId: id, pid: live.value.pid }, seen.value);
+    if (!current.ok) return current;
+    return ok({ ...row, state: current.value.state === 'valid' ? stateOf(current.value.line) : 'unknown', resume: 'owned' });
+  }
   const reported = await readWorkerLastSeen(deps, home, id);
   if (!reported.ok) return reported;
   return ok({

@@ -2,13 +2,13 @@ import { join, relative } from 'node:path';
 import { linesOutsideBlocks, parseBlocks, verifyBlock } from '../blocks/managed.js';
 import type { CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { requireGitAccepts, stateBlobTextOf, stateEntriesAt, stateHeadOf } from '../core/git.js';
+import { GIT_ENTRY, requireGitAccepts, stateBlobTextOf, stateEntriesAt, stateHeadOf } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
-import { blockNames, dirs, files, maxFileBytes, retiredBlockNames, stateKeys } from '../names.js';
+import { blockNames, commands, files, maxFileBytes, retiredBlockNames, stateKeys } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate } from '../templates/types.js';
-import { newestBackup, readSaveText, type NewFile } from './apply.js';
+import { readSaveText, type NewFile } from './apply.js';
 import type { TemplateFilePlan } from './template-files.js';
 
 /** The parsed value, or null for a text that is not a JSON mapping. */
@@ -33,14 +33,6 @@ const recordsRetired = (text: string | null): boolean => {
   return isRecord(blocks) && retiredBlockNames.some((name) => Object.hasOwn(blocks, name));
 };
 
-/** Each run that removes a retired block first makes a backup that records it. A node with no such backup needs no read of git. */
-const backupRecordsRetired = async (deps: Deps, layout: Layout): Promise<boolean> => {
-  const newest = await newestBackup(deps, layout.home);
-  if (newest === null) return false;
-  const node = await readSaveText(deps, layout.home, join(newest, dirs.state, files.nodeState));
-  return node.ok && recordsRetired(node.value);
-};
-
 /** True when the worker file differs from its last commit only by the current package blocks. */
 const isPackageWorkerText = (text: string, committed: string, templates: readonly BlockTemplate[]): boolean => {
   const now = parseBlocks(text);
@@ -60,13 +52,17 @@ const isPackageWorkerText = (text: string, committed: string, templates: readonl
 /**
  * The state files that an upgrade wrote before it stopped, and that no commit holds. The last commit shows the stop: it still records a
  * retired block. Each file has the text that is on disk now, so the run commits it and changes no byte. A file that holds an edit
- * other than the text of the package is left out. A node state that differs in more than the block versions gives no file.
+ * other than the text of the package is left out. A node state that differs in more than the block versions gives no file, and so does
+ * a state folder that is no git repo or that has no commit.
  */
 export const stoppedRunFiles = async (
   deps: Deps, layout: Layout, nodeText: string | null, templates: readonly BlockTemplate[], templateFiles: readonly TemplateFilePlan[],
 ): Promise<CliResult<readonly NewFile[]>> => {
-  if (nodeText === null || !(await backupRecordsRetired(deps, layout))) return ok([]);
-  const accepted = await requireGitAccepts(deps, layout.stateDir);
+  if (nodeText === null) return ok([]);
+  const repo = await deps.fs.lstat(join(layout.stateDir, GIT_ENTRY));
+  if (!repo.ok) return repo;
+  if (repo.value === null) return ok([]);
+  const accepted = await requireGitAccepts(deps, layout.stateDir, commands.upgrade);
   if (!accepted.ok) return accepted;
   const head = await stateHeadOf(deps, layout.stateDir);
   if (!head.ok) return head;

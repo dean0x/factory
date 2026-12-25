@@ -544,6 +544,25 @@ describe('factory upgrade (built binary)', () => {
       expect(await status()).toBe('');
       expect((await box.run(['upgrade', '--home', box.node])).stdout).toContain('Nothing to upgrade.');
     });
+
+    it('commits the state in the third run when two runs stopped before their commit', async () => {
+      await addRetired();
+      expect((await box.run(['upgrade', '--home', box.node])).code).toBe(0);
+      expect((await box.git(stateDir(), ['reset', '-q', 'HEAD~1'])).code).toBe(0);
+      const lock = join(stateDir(), '.git', 'index.lock');
+      await writeFile(lock, '');
+      const second = await box.run(['upgrade', '--home', box.node]);
+      expect(second.code).toBe(1);
+      expect(second.stderr).toContain('.factory/.git/index.lock');
+      expect(await committedBlocks()).toContain('safety');
+      await rm(lock);
+
+      const third = await box.run(['upgrade', '--home', box.node]);
+      expect(third.code, third.stderr).toBe(0);
+      expect(third.stdout).toContain('commit the files of an upgrade that stopped: .factory/node.json');
+      expect(await committedBlocks()).not.toContain('safety');
+      expect(await status()).toBe('');
+    });
   });
 
   it('puts back an edited setup block with no flag, and keeps the old text in a backup file', async () => {

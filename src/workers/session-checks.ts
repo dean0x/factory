@@ -1,12 +1,14 @@
 import { notReady, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { holdsAnyOwnCommand, hookSettingsPlaceOf, missingHookEvents, turnsHooksOff } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
+import { processStartSecondOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { isRecord } from '../migrate/inspect.js';
-import { claudeSettingKeys, commands, commandText, hookNames, maxFileBytes, paneElapsed, type HookEvent } from '../names.js';
+import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
 import { parseJsonText } from '../state/load.js';
-import { readCheckedFile, type NamedPath } from './registry.js';
+import type { OwnSessionRead } from './last-seen.js';
+import { readCheckedFile, readWorkerRecord, type NamedPath } from './registry.js';
 
 /**
  * The checks that `worker reset` and `self reset` share before they type a line into a session pane. Each check stands alone and
@@ -49,18 +51,26 @@ export const paneProcessStart = async (deps: Deps, pid: number, again: string): 
   return elapsed === null ? unreadable() : ok(now - elapsed);
 };
 
+/** Why an event from before the start of the process says nothing about the session. */
+const LINE_NOT_LATER = 'the last-seen line is not later than the start of the session';
+
+/** True when the event is later than the start. The inclusive boundary also takes the start itself. A text that is no time is not later. */
+export const isLineAfterStart = (eventAt: string, start: number, boundary: 'strict' | 'inclusive'): boolean => {
+  const at = Date.parse(eventAt);
+  return Number.isFinite(at) && (at > start || (boundary === 'inclusive' && at === start));
+};
+
 /**
  * Compare the last-seen time with the process start. Reset and watch use a strict bound on the elapsed-time estimate.
- * Refresh uses the first millisecond of the start second from `ps`. A report in that second counts, but an earlier second does not.
- * Refuse an invalid timestamp in either case (exit 3).
+ * Refresh, stop and status use the first millisecond of the start second from `ps`. A report in that second counts, but an earlier
+ * second does not. Refuse an invalid timestamp in either case (exit 3).
  */
 export const requireLineAfterStart = (
   eventAt: string, start: number, again: string, boundary: 'strict' | 'inclusive' = 'strict',
 ): CliResult<void> => {
-  const at = Date.parse(eventAt);
-  if (Number.isFinite(at) && (at > start || (boundary === 'inclusive' && at === start))) return ok(undefined);
+  if (isLineAfterStart(eventAt, start, boundary)) return ok(undefined);
   return notReady(
-    'the last-seen line is not later than the start of the session',
+    LINE_NOT_LATER,
     `Wait until the session reports, or look at the pane in tmux. Then run "${commandText(again)}" again.`,
   );
 };
@@ -109,6 +119,8 @@ export interface SettingsRequest {
   readonly folder: string;
   /** The command that starts the session again, without the program name: for example `restart alpha` or `reboot`. */
   readonly then: string;
+  /** The id of the worker of the folder. Absent for the coordinator folder. */
+  readonly worker?: string;
 }
 
 /** Check the session folder, its `.claude` folder and the hook settings file, in that order. Do not check parent folders. */
@@ -171,10 +183,56 @@ export const readHookSettings = async (deps: Deps, folder: string): Promise<CliR
   });
 };
 
+/** Why no hook event comes from a session with this settings file. */
+export const hooksOffReason = (file: string): string =>
+  `${claudeSettingKeys.disableAllHooks} is true in ${file}, so Claude Code runs no hook`;
+
+/** The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system only. */
+export const hooksOffFileOf = async (deps: Deps, folder: string): Promise<CliResult<string | null>> => {
+  const read = await readHookSettings(deps, folder);
+  if (!read.ok) return read;
+  return ok(read.value.state === 'plain' && read.value.hooksOff ? read.value.file : null);
+};
+
+/** What the last-seen line says about the program that runs now in the pane of a worker. */
+export type LiveSessionRead =
+  | OwnSessionRead
+  /** The event is not from the process of the pane, or the start of that process is not known. */
+  | { readonly state: 'unknown'; readonly why: 'not-current'; readonly reason: string }
+  /** The settings file turns every hook off, so the last event says nothing about the work after it. */
+  | { readonly state: 'unknown'; readonly why: 'hooks-off'; readonly reason: string; readonly file: string };
+
+export interface LiveSessionRequest {
+  readonly home: string;
+  readonly workerId: string;
+  /** The process of the live pane of the worker. */
+  readonly pid: number;
+  /** The first millisecond of the start second of the process, when the caller read it. */
+  readonly startMs?: number;
+}
+
 /**
- * The hook settings file of the session folder must hold the own command of every hook event of the fixed list (`readHookSettings`).
- * The caller sees what the session does through these events. A missing event, a file that is not there and a file that does not
- * parse are exit 3. A link is exit 4.
+ * The last-seen line of a worker with a live pane, as a fact about the session that runs now. The state is unknown when the settings
+ * of the work copy turn every hook off, and when the event is older than the start second of the process. A worker with no valid
+ * record has no known work copy, so only the time counts. The failure is a fault of the file system only.
+ */
+export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
+  const record = await readWorkerRecord(deps, request.home, request.workerId);
+  if (!record.ok) return record;
+  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, record.value.record.workCopy) : ok(null);
+  if (!file.ok) return file;
+  if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });
+  const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;
+  if (eventAt === null) return ok(seen);
+  const start = request.startMs === undefined ? await processStartSecondOf(deps, request.pid) : ok(request.startMs);
+  if (!start.ok) return ok({ state: 'unknown', why: 'not-current', reason: start.error });
+  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen : { state: 'unknown', why: 'not-current', reason: LINE_NOT_LATER });
+};
+
+/**
+ * The hook settings file of the session folder must hold the own command of every hook event of the fixed list, and must not turn
+ * every hook off (`readHookSettings`). The caller sees what the session does through these events. A missing event, the key that
+ * turns every hook off, a file that is not there and a file that does not parse are exit 3. A link is exit 4.
  */
 export const requireOwnHooks = async (deps: Deps, request: SettingsRequest): Promise<CliResult<void>> => {
   const settings = await readHookSettings(deps, request.folder);
@@ -184,6 +242,15 @@ export const requireOwnHooks = async (deps: Deps, request: SettingsRequest): Pro
     return safetyRefusal(
       `cannot use ${found.file}: ${found.reason}`,
       `Replace the link with a plain ${found.part}. Run "${commandText(commands.upgrade)}", then "${commandText(request.then)}".`,
+    );
+  }
+  if (found.state === 'plain' && found.hooksOff) {
+    const start = request.worker === undefined
+      ? `Then run "${commandText(commands.reboot)}" outside the tmux session.`
+      : `When the ${roles.worker} waits at its prompt, end its pane. Then run "${commandText(commandLines.workerResume)} ${request.worker}".`;
+    return notReady(
+      `cannot tell what the session does: ${hooksOffReason(found.file)}`,
+      `Remove ${claudeSettingKeys.disableAllHooks} from ${found.file}. ${start}`,
     );
   }
   const missing = found.state === 'not-parsed' ? hookNames.events : found.missing;

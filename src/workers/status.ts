@@ -5,6 +5,7 @@ import type { Hold, HoldRead } from './hold.js';
 import { promptStateOf, type LastSeen } from './last-seen.js';
 import type { MachineLimits } from './machine.js';
 import type { WorkerRecord } from './registry.js';
+import { hooksOffReason } from './session-checks.js';
 import { unknownItem, type WorkItem } from './work-items.js';
 
 /**
@@ -29,6 +30,15 @@ export type LineRead =
   | { readonly kind: 'none' }
   | { readonly kind: 'fault'; readonly reason: string };
 
+/**
+ * Why the last event of a worker with a live pane does not say what its session does now: the settings of the work copy turn every
+ * hook off, the event is not from the process of the pane, or a fault of the file system hides the settings.
+ */
+export type SessionDoubt =
+  | { readonly kind: 'hooks-off'; readonly file: string }
+  | { readonly kind: 'not-current' }
+  | { readonly kind: 'fault'; readonly reason: string };
+
 /** One worker of the table: its record, its pane, what its last-seen line says, its work item and whether it is idle. */
 export interface WorkerStatus {
   readonly id: string;
@@ -38,8 +48,13 @@ export interface WorkerStatus {
   readonly dead: boolean;
   /** True when the worker has a pane whose program has not ended. With no session, no worker runs. */
   readonly running: boolean;
-  /** What the last event of the last-seen line says. It is `unknown` for a worker with no line that it owns. */
+  /**
+   * What the last event of the last-seen line says. It is `unknown` for a worker with no line that it owns, and for a live pane
+   * whose last event does not say what the session does now (`SessionDoubt`).
+   */
   readonly state: WorkerState;
+  /** The settings file that turns every hook off for the session of a live pane, or null. */
+  readonly hooksOffFile: string | null;
   readonly contextPct: number | null;
   readonly mark: Mark | null;
   /** The hold of the worker: a hold word or `none`. It is null when the hold file can not be read, or was not read. */
@@ -61,6 +76,8 @@ export interface StatusInput {
   readonly panes: readonly PaneRow[] | null;
   /** The read of the last-seen line of each worker, by id. A worker with no entry has no line. */
   readonly lines: ReadonlyMap<string, LineRead>;
+  /** The doubt about the last event of each worker with a live pane, by id. A worker with no entry has none. */
+  readonly doubts: ReadonlyMap<string, SessionDoubt>;
   /** The work item of each worker, by id. A worker with no entry has an unknown work item. */
   readonly workItems: ReadonlyMap<string, WorkItem>;
   /** The read of the hold file of each worker, by id. A worker with no entry has an unknown hold: null, as for a fault. */
@@ -90,8 +107,25 @@ const stateWords: Readonly<Record<HookState, WorkerState>> = {
   waits: workerListWords.states.waits,
 };
 
+/** The warning about a doubt, or null for an event of an earlier process: the next hook event ends that doubt. */
+const doubtWarning = (id: string, doubt: SessionDoubt | undefined): string | null => {
+  switch (doubt?.kind) {
+    case 'hooks-off':
+      return `cannot tell what the ${roles.worker} ${id} does now: ${hooksOffReason(doubt.file)}. Remove that key.`;
+    case 'fault':
+      return `cannot read the hook settings of the ${roles.worker} ${id}: ${doubt.reason}`;
+    case 'not-current':
+    case undefined:
+      return null;
+    default: {
+      const unreachable: never = doubt;
+      return unreachable;
+    }
+  }
+};
+
 /** The pane of a worker: its first live pane, else its first pane. More than one pane with the mark is named in a warning. */
-const paneOf = (panes: readonly PaneRow[], id: string): { readonly row: PaneRow | null; readonly warning: string | null } => {
+export const paneOf = (panes: readonly PaneRow[], id: string): { readonly row: PaneRow | null; readonly warning: string | null } => {
   const marked = panes.filter((pane) => pane.worker === id);
   const row = marked.find((pane) => !pane.dead) ?? marked[0] ?? null;
   const warning =
@@ -147,7 +181,8 @@ const entryOf = (
   const holdFault =
     holdRead?.kind === 'fault' ? `cannot read the hold word of the ${roles.worker} ${record.id}: ${holdRead.reason}` : null;
   const running = pane.row !== null && !pane.row.dead;
-  const state = promptState === null ? workerListWords.states.unknown : stateWords[promptState];
+  const doubt = running ? input.doubts.get(record.id) : undefined;
+  const state = promptState === null || doubt !== undefined ? workerListWords.states.unknown : stateWords[promptState];
   const eventAt = line === null ? null : line[lastSeen.keys.eventAt];
   const entry: WorkerStatus = {
     id: record.id,
@@ -156,6 +191,7 @@ const entryOf = (
     dead: pane.row?.dead ?? false,
     running,
     state,
+    hooksOffFile: doubt?.kind === 'hooks-off' ? doubt.file : null,
     contextPct,
     mark: markOf(contextPct, input.limits),
     hold: holdRead?.kind === 'hold' ? holdRead.hold : null,
@@ -165,7 +201,8 @@ const entryOf = (
     stalled: running && state === workerListWords.states.busy && isStalledAt(activityAt, input.now),
     noOpenWork: hasNoOpenWork(workItem),
   };
-  return { entry, warnings: [pane.warning, fault, holdFault].filter((warning): warning is string => warning !== null) };
+  const unsure = doubtWarning(record.id, doubt);
+  return { entry, warnings: [pane.warning, fault, unsure, holdFault].filter((warning): warning is string => warning !== null) };
 };
 
 /** The table of the workers from the facts that the caller read. It makes no call and changes none of its inputs. */

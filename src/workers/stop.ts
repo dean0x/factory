@@ -3,6 +3,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import type { PaneRow } from '../launch/tmux.js';
 import {
+  claudeSettingKeys,
   commandLines,
   commandText,
   env,
@@ -16,10 +17,10 @@ import {
   type StopCase,
   type StopWay,
 } from '../names.js';
-import { promptStateOf, readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
+import { promptStateOf, readOwnLastSeen } from './last-seen.js';
 import { requireBoundPane, type BoundPane } from './panes.js';
 import { closeWorkerPane, readWorkerPanes } from './slot.js';
-import { requireLineAfterStart } from './session-checks.js';
+import { readLiveSession, type LiveSessionRead } from './session-checks.js';
 
 /**
  * The stop of one worker (design 4.11, docs/session-stop.md): `worker stop` and, later, shutdown, restart, reboot and dismiss
@@ -75,7 +76,7 @@ export type StopOutcome =
  * that works. A session whose state is not known, a line with no event, and a line that does not belong to the worker give null:
  * the stop does not guess.
  */
-export const stopCaseOf = (read: OwnSessionRead): StopCase | null => {
+export const stopCaseOf = (read: LiveSessionRead): StopCase | null => {
   if (read.state !== 'valid') return null;
   const state = promptStateOf(read.line);
   return state === null ? null : stopCaseOfState[state];
@@ -90,22 +91,33 @@ const stopWords = (workerId: string): string => `${commandLines.workerStop} ${wo
 
 const stopLine = (workerId: string): string => commandText(stopWords(workerId));
 
+/** What a person does about a state that is not known. With every hook off, no hook event comes, so the step names the setting. */
+const unknownCaseHint = (seen: LiveSessionRead, pid: number, again: string): string => {
+  const line = commandText(again);
+  return seen.state === 'unknown' && seen.why === 'hooks-off'
+    ? `Remove ${claudeSettingKeys.disableAllHooks} from ${seen.file}. Look at the pane. When the ${roles.worker} waits at its prompt, ` +
+        `run "${stopWay.term} ${pid}" yourself. Then run "${line}" again.`
+    : `Look at the pane. When the ${roles.worker} waits at its prompt, run "${line}" again after its next hook event. ` +
+        `To stop it now, run "${stopWay.term} ${pid}" yourself.`;
+};
+
 /**
  * The case of the session, or a stop with exit 3 that names the pane and its process: a state that is not known is never guessed.
- * `stopWorker` and the commands that check every worker before the first stop use this one rule.
+ * `again` is the command that a person runs again, without the program name. `stopWorker` and the commands that check every worker
+ * before the first stop use this one rule.
  */
 export const requireStopCase = (
   workerId: string,
-  seen: OwnSessionRead,
+  seen: LiveSessionRead,
   pane: { readonly paneId: string; readonly pid: number },
+  again: string,
 ): CliResult<StopCase> => {
   const stopCase = stopCaseOf(seen);
   if (stopCase !== null) return ok(stopCase);
   const reason = seen.state === 'unknown' ? seen.reason : 'the last-seen line holds no event';
   return notReady(
     `cannot tell if the ${roles.worker} ${workerId} waits at its prompt or works: ${reason}. The pane ${pane.paneId} runs the process ${pane.pid}`,
-    `Look at the pane. When the ${roles.worker} waits at its prompt, run "${stopLine(workerId)}" again after its next hook event. ` +
-      `To stop it now, run "${stopWay.term} ${pane.pid}" yourself.`,
+    unknownCaseHint(seen, pane.pid, again),
   );
 };
 
@@ -215,8 +227,10 @@ const endProcess = async (deps: Deps, row: BoundPane, way: StopWay, workerId: st
  *    pane and the process, and nothing is sent. A case that the request does not allow (`allowed`) is exit 1, and nothing is sent;
  * 4. the pane is read and bound again right before the signal: the pane id and the pid come from this read, and a read that
  *    fails the binding is a security stop (exit 4);
- * 5. the way of the table for the case ends the process, and the command waits for its end. A pane that ended already gets no signal;
- * 6. the pane is closed by its id. When a summon put the pane in the slot of the view window, the board goes back into the slot
+ * 5. the settings of the work copy and the start of the process are read (`readLiveSession`). With every hook off, or with an event
+ *    from before this process, the state is not known (exit 3), and nothing is sent;
+ * 6. the way of the table for the case ends the process, and the command waits for its end. A pane that ended already gets no signal;
+ * 7. the pane is closed by its id. When a summon put the pane in the slot of the view window, the board goes back into the slot
  *    first (`closeWorkerPane`), so the view window keeps its slot.
  * A worker with no pane gives `no-pane` and changes nothing.
  */
@@ -239,24 +253,22 @@ export const stopWorker = async (deps: Deps, request: StopRequest): Promise<CliR
   const read = await requireBoundPane(deps, { home, paneId: target.paneId, workerId, again });
   if (!read.ok) return read;
   const row = read.value;
-  if (request.process !== undefined) {
-    if (row.dead || row.pid !== request.process.pid) return changed();
-    if (seen.value.state === 'valid') {
-      const fresh = requireLineAfterStart(seen.value.line.event_at ?? '', request.process.startMs, request.again ?? again, 'inclusive');
-      if (!fresh.ok) return fresh;
-    }
-  }
+  if (request.process !== undefined && (row.dead || row.pid !== request.process.pid)) return changed();
   if (row.dead) return closeEnded(deps, session, [row.paneId]);
 
-  if (request.startSource === 'required' && seen.value.state === 'valid' &&
-    seen.value.line[lastSeen.keys.event] === 'SessionStart' && promptStateOf(seen.value.line, request.startSource) === null) {
+  const start = request.process === undefined ? {} : { startMs: request.process.startMs };
+  const current = await readLiveSession(deps, { home, workerId, pid: row.pid, ...start }, seen.value);
+  if (!current.ok) return current;
+  const now = current.value;
+  if (request.startSource === 'required' && now.state === 'valid' &&
+    now.line[lastSeen.keys.event] === 'SessionStart' && promptStateOf(now.line, request.startSource) === null) {
     return codedFailure(
       stopCaseRefused,
       `the ${roles.worker} ${workerId} has a session start with no known source`,
       `Wait until its next hook event. Run "${commandText(request.again ?? again)}" again.`,
     );
   }
-  const known = requireStopCase(workerId, seen.value, row);
+  const known = requireStopCase(workerId, now, row, request.again ?? again);
   if (!known.ok) return known;
   const stopCase = known.value;
   const allowed = requireAllowedCase(workerId, stopCase, request.allowed, request.again ?? again);

@@ -19,6 +19,25 @@ export const psStarts =
     return start === undefined ? exited(1) : exited(0, lstartText(start));
   };
 
+/** A start that is before every event of a test. */
+export const LONG_AGO = Date.parse('2001-01-01T00:00:00Z');
+
+/**
+ * A fake `ps` for the start of panes: it answers the read of one pid and the read of more pids in one call. `startOf` gives the start
+ * of a pid, or undefined for a process that is gone. By default each process started long ago.
+ */
+export const psPanes =
+  (startOf: (pid: number) => number | undefined = () => LONG_AGO): RunHandler =>
+  (call) => {
+    const pids = (call.args.at(-1) ?? '').split(',').map(Number);
+    const rows = pids.flatMap((pid) => {
+      const start = startOf(pid);
+      return start === undefined ? [] : [{ pid, text: lstartText(start) }];
+    });
+    if (rows.length === 0) return exited(1);
+    return exited(0, rows.map(({ pid, text }) => (call.args.includes('pid=') ? `${String(pid).padStart(5, ' ')} ${text}` : text)).join(''));
+  };
+
 /** The path of the stat file that Linux keeps for one process. */
 export const procStatPath = (pid: number): string => `/proc/${pid}/stat`;
 

@@ -523,7 +523,8 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
  * `item`: add, update, move, rank, close and list the items of the board. Add a note, link a file, record a passed check of the
  * recipe, or take a worker off an item. A close with a reason adds the reason as a note. `rank` moves an open item to a new place in
  * the board order: the order of the items in the board file, one list for each board. The command checks its words and flags first
- * (exit 2). Then it finds the node and uses the connector. A write makes one state commit, and a rank with no change makes none.
+ * (exit 2). Then it finds the node and uses the connector. A write makes one state commit. A command with no change makes one only for an
+ * earlier change of the board file that no commit holds.
  * `list` reads the local files with no lock. It prints text or
  * one JSON document. With the follow flag, it draws the text again at each board change until its reader goes (`followBoard`).
  */

@@ -27,7 +27,7 @@ import type { DecisionAnswer, RequestField, RequestGroup, RequestKind, RequestLi
 import { checkStoredDoc } from './edit.js';
 import type { DecisionRecordOption, DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
-import { answeredRequestOf, hasNoInformationOptions, requestEntryRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
+import { answeredRequestOf, hasNoInformationOptions, requestEntryRemedy, requestInBothFiles, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { storedTimeOf } from './stored-time.js';
 import { shown, visibleLineIssue } from './text.js';
 
@@ -259,9 +259,7 @@ export const requestStateOf = (waiting: WaitingDoc, log: DecisionLogDoc, id: str
   const waits = waiting.items.some((item) => item.id === id);
   const row = log.rows.find((entry) => entry.id === id);
   if (row === undefined) return ok({ kind: waits ? requestStates.open : requestStates.unknown });
-  if (waits) {
-    return failure(`${requestWords.request} ${id} is in ${files.waiting} and in ${files.decisionLog}; restore the files from the last commit`);
-  }
+  if (waits) return requestInBothFiles(id);
   return ok({ kind: requestStates.closed, date: textOrNull(row.record[decisionLogKeys.date]) });
 };
 

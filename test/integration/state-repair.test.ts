@@ -533,12 +533,44 @@ it('puts the board back with an undo when the git config of the folder has a fil
   expect(await git('status', '--porcelain')).toBe('');
 });
 
+it('commits a move that a stopped save left on disk when the same move runs again', async () => {
+  expect((await call(['item', 'add', '--title', 'A task', '--home', box.node])).code).toBe(0);
+  const head = await git('rev-parse', 'HEAD');
+  const words = ['item', 'move', 'B-1', '--state', 'doing', '--home', box.node];
+  const target = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args: Parameters<Deps['fs']['writeTextAtomic']>) => {
+    const done = await deps.fs.writeTextAtomic(...args);
+    if (done.ok && args[0] === path(BOARD)) throw new Stop();
+    return done;
+  } } };
+  await expect(call(words, target)).rejects.toBeInstanceOf(Stop);
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  const warned: string[] = [];
+  const warning = { ...deps, warn: (message: string) => { warned.push(message); } };
+
+  const again = await call(words, warning);
+
+  expect(again.code, again.err).toBe(0);
+  expect(again.out).toContain('B-1 state: doing (no change)');
+  expect(JSON.parse(await git('show', `HEAD:${BOARD}`))).toMatchObject({ items: [{ id: 'B-1', status: 'doing' }] });
+  expect(await git('rev-parse', 'HEAD^')).toBe(head);
+  expect(await git('status', '--porcelain')).toBe('');
+  expect(warned).toEqual([
+    `This command changed no text. The commit holds earlier changes of these files: ${BOARD}. Use "git -C .factory show" to see them.`,
+  ]);
+
+  const saved = await git('rev-parse', 'HEAD');
+  expect((await call(words, warning)).code).toBe(0);
+  expect(await git('rev-parse', 'HEAD')).toBe(saved);
+  expect(warned).toHaveLength(1);
+});
+
 const ask = async () => {
   const result = await call(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes', '--option', 'b=No', '--home', box.node]);
   expect(result.code, result.err).toBe(0);
 };
 const decide = (target = deps) => call(['decide', 'D-1', 'a', '--home', box.node], target);
-const cutDecision = async (boundary: 'waiting' | 'log' | 'record' | 'profile log' | 'index') => {
+const close = (target = deps) => call(['request', 'close', 'D-1', '--home', box.node], target);
+const cutDecision = async (boundary: 'waiting' | 'log' | 'record' | 'profile log' | 'index', command = decide) => {
   const target: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args) => {
     const name = args[0];
     const result = await deps.fs.writeTextAtomic(...args);
@@ -551,7 +583,7 @@ const cutDecision = async (boundary: 'waiting' | 'log' | 'record' | 'profile log
     if (boundary === 'index' && args.includes('--index-info') && options?.stateRepo?.indexFile === undefined) throw new Stop();
     return result;
   } };
-  await expect(decide(target)).rejects.toBeInstanceOf(Stop);
+  await expect(command(target)).rejects.toBeInstanceOf(Stop);
 };
 
 const BROKEN_JSON = Buffer.from('{"unterminated":\r\n');
@@ -583,7 +615,7 @@ it.each([WAITING, LOG])('restores broken %s when the last commit holds the compl
 
 const LOST = /Answers that the last commit does not hold:\n.*D-1: Pick.*: a\n/;
 
-it.each(['waiting', 'log', 'record', 'profile log', 'index'] as const)('puts the open request back after a stopped decide at %s, names a lost answer and permits a retry', async (boundary) => {
+it.each(['log', 'waiting', 'record', 'profile log', 'index'] as const)('puts the open request back after a stopped decide at %s, names a lost answer and permits a retry', async (boundary) => {
   await ask();
   const waiting = await text(WAITING);
   const head = await git('rev-parse', 'HEAD');
@@ -592,14 +624,30 @@ it.each(['waiting', 'log', 'record', 'profile log', 'index'] as const)('puts the
   const result = await call(['state', 'repair', '--undo', '--home', box.node]);
   for (const { code, out, err } of [listed, result]) {
     expect(code, err).toBe(0);
-    if (boundary === 'waiting') expect(out).not.toContain('Answers');
-    else expect(out).toMatch(LOST);
+    expect(out).toMatch(LOST);
   }
   expect(await text(WAITING)).toBe(waiting);
   expect(await git('rev-parse', 'HEAD')).toBe(head);
   expect(await decide()).toMatchObject({ code: 0, out: expect.stringContaining('D-1') });
   expect(JSON.parse(await text(LOG))).toMatchObject({ rows: [{ item: 'D-1: Pick', decision: 'a' }] });
 });
+
+it.each([['decide', decide], ['request close', close]] as const)(
+  'keeps the request in a file when %s stops after its first write, and names the undo that lets it run again', async (_name, command) => {
+    await ask();
+    await cutDecision('log', command);
+    expect(JSON.parse(await text(WAITING))).toMatchObject({ items: [{ id: 'D-1' }] });
+    const again = await command();
+    expect(again.code).toBe(1);
+    expect(again.err).toContain('request D-1 is in waiting.json and in decision-log.json');
+    expect(again.err).toContain('Run "factory state repair --undo". It puts back all board files that are not committed');
+    const undone = await call(['state', 'repair', '--undo', '--home', box.node]);
+    expect(undone.code, undone.err).toBe(0);
+    const done = await command();
+    expect(done.code, done.err).toBe(0);
+    expect(await git('status', '--porcelain')).toBe('');
+  },
+);
 
 it('names an answer whose row differs from the last commit, and restores the committed row', async () => {
   await answerFirst();

@@ -1,5 +1,5 @@
-import { failure, usageError, type CliResult } from '../cli/errors.js';
-import { ok } from '../core/result.js';
+import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { ok, type Err } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
   boardIds,
@@ -104,6 +104,14 @@ export const requestPartLimitIssue = (row: Readonly<Record<string, unknown>>): s
   }
   return null;
 };
+
+/** The failure for a request that is in both files, as a command leaves it when it stops between the two writes. */
+export const requestInBothFiles = (id: string): Err<CliError> =>
+  failure(
+    `${requestWords.request} ${id} is in ${files.waiting} and in ${files.decisionLog}`,
+    `Run "${commandText(commandLines.stateRepairUndo)}". It puts back all board files that are not committed, and keeps a copy of each. ` +
+      `If the ${requestWords.request} stays in both files, delete its entry from ${files.waiting}.`,
+  );
 
 /** The remedy of a fault of a stored entry: restore it, or, when it was never changed, close it and add it again. */
 export const requestEntryRemedy = (id: string): string =>

@@ -171,14 +171,18 @@ const gitLine = (call: RunCall): string => {
 };
 
 const gitWrites = (commands: readonly string[]): string[] =>
-  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|--literal-pathspecs (?:ls-tree|ls-files)|--no-literal-pathspecs ls-files)\b/.test(command));
+  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|ls-tree|--literal-pathspecs (?:ls-tree|ls-files)|--no-literal-pathspecs ls-files)\b/.test(command));
 
 /** The git commands that set or unset a setting. `gitWrites` leaves them out, and a read of the whole config (`config --list`) is no write. */
 const settingWrites = (commands: readonly string[]): string[] =>
   commands.filter((command) => command.startsWith('config -- ') || command.startsWith('config --unset'));
 
-/** A git command that is neither a read of a setting nor the read of the git folder, which the check for an old Git hook makes. */
-const notAHookRead = (command: string): boolean => !command.startsWith('config') && !command.startsWith('rev-parse --absolute-git-dir');
+/**
+ * A git command that is neither a read of a setting nor a read of the git folder or of the last commit. The checks for an old Git hook and
+ * for a stopped run make these reads.
+ */
+const notAPlanRead = (command: string): boolean =>
+  !/^(?:config|rev-parse (?:--absolute-git-dir|--git-dir|-q --verify HEAD)$|ls-tree -z -l HEAD -- |cat-file blob )/.test(command);
 
 const text = (deps: FakeDeps, path: string): string => deps.files.get(path) ?? '';
 const snapshot = (deps: FakeDeps): Map<string, string> => new Map(deps.files);
@@ -382,7 +386,7 @@ describe('upgrade: local doc folders', () => {
 });
 
 describe('upgrade: when nothing changes', () => {
-  it('changes no file and runs no git command when all is current', async () => {
+  it('changes no file and writes nothing with git when all is current', async () => {
     const { deps, gitSince } = await makeNode();
     const before = snapshot(deps);
     const output = success(await upgrade(deps));
@@ -399,7 +403,8 @@ describe('upgrade: when nothing changes', () => {
     });
     expect(output.failed).toBe(false);
     expect(snapshot(deps)).toEqual(before);
-    expect(gitSince().filter(notAHookRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
+    expect(settingWrites(gitSince())).toEqual([]);
   });
 
   it('skips a missing block with a warning, and does not create it', async () => {
@@ -1069,7 +1074,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(text(deps, STATE_IGNORE)).toBe(`${BEFORE_WORKERS}${LINE}`);
     expect(snapshot(deps)).toEqual(after);
     expect(deps.atomicWrites).toHaveLength(writes);
-    expect(gitSince().slice(commands).filter(notAHookRead)).toEqual([]);
+    expect(gitSince().slice(commands).filter(notAPlanRead)).toEqual([]);
   });
 
   it.each([
@@ -1087,7 +1092,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(output.json).toMatchObject({ changed: false, stateGitignore: 'current' });
     expect(text(deps, STATE_IGNORE)).toBe(mine);
     expect(deps.atomicWrites).toHaveLength(writes);
-    expect(gitSince().filter(notAHookRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
   });
 
   it('does not take a comment or a longer name for the line', async () => {
@@ -1159,7 +1164,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     }
     expect(wholeState(deps)).toEqual(before);
     expect(text(deps, '/outside/ignore')).toBe(BEFORE_WORKERS);
-    expect(gitSince().filter(notAHookRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
   });
 
   it('adds its lines to a .gitignore with a change that is not committed, and commits the change too', async () => {
@@ -3622,7 +3627,7 @@ describe('upgrade: a node of schema 1', () => {
     it('does not check the home when nothing is upgraded', async () => {
       const { deps, gitSince } = await makeNode();
       expect(success(await upgrade(deps)).warnings).toEqual([]);
-      expect(gitSince().filter(notAHookRead)).toEqual([]);
+      expect(gitSince().filter(notAPlanRead)).toEqual([]);
     });
   });
 
@@ -4137,7 +4142,7 @@ describe('upgrade: the two config files', () => {
     expect(snapshot(deps)).toEqual(before);
     expect(deps.files.has(LOCAL)).toBe(false);
     expect(deps.atomicWrites.slice(written)).toEqual([]);
-    expect(gitSince().filter(notAHookRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
   });
 
   it('plans the shared file and the local file apart: only the local file migrates, and it is written with mode 600', async () => {
@@ -4249,7 +4254,7 @@ describe('upgrade: the two config files', () => {
       }
       expect(deps.modes.get(LOCAL)).toBe(mode);
       expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().filter(notAHookRead)).toEqual([]);
+      expect(gitSince().filter(notAPlanRead)).toEqual([]);
     });
 
     it('stops with exit 4 and one remedy line for a local file that is a link, before the mode fix, and changes nothing', async () => {
@@ -4266,7 +4271,7 @@ describe('upgrade: the two config files', () => {
       }
       expect(deps.modes.get(LOCAL)).toBe(0o644);
       expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().filter(notAHookRead)).toEqual([]);
+      expect(gitSince().filter(notAPlanRead)).toEqual([]);
     });
   });
 });
@@ -4309,7 +4314,7 @@ describe('upgrade: the link rule', () => {
     }
     expect(wholeState(deps)).toEqual(before);
     expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
-    expect(gitSince().filter(notAHookRead)).toEqual([]);
+    expect(gitSince().filter(notAPlanRead)).toEqual([]);
   });
 
   it('stops for a link in an overwrite run too, and does not follow it to add a block', async () => {

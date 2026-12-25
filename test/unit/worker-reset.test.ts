@@ -382,6 +382,15 @@ describe('the process, the settings and the push (refusals 9 to 12)', () => {
     expect(error.hint).toContain('factory restart alpha');
   });
 
+  it('work copy settings that turn every hook off are exit 3, though the last event is a stop, and nothing is typed', async () => {
+    const world = await make();
+    world.deps.seed(SETTINGS_FILE, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    const error = await refused(world, 'factory worker resume alpha');
+    expect(codeOf(error)).toBe(3);
+    expect(error.message).toContain(`disableAllHooks is true in ${SETTINGS_FILE}`);
+    expectNothingTyped(world);
+  });
+
   it('a settings file newer than the pane process does not stop the reset', async () => {
     const world = await make();
     world.deps.mtimes.set(SETTINGS_FILE, NOW);

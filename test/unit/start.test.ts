@@ -2397,6 +2397,21 @@ describe('start: a setup file with no text', () => {
       expect(deps.warned.join(' ')).toContain(`It stays, because ${reason}.`);
     });
 
+    it('keeps a block that the file holds two times, with its bytes and its record', async () => {
+      const { deps } = filled();
+      const text = deps.files.get(path) ?? '';
+      const end = `<!-- factory:end ${name} -->`;
+      const block = text.slice(text.indexOf(`<!-- factory:begin ${name} v1 `), text.indexOf(end) + end.length);
+      const twice = text.replace(block, `${block}\n\n${block}`);
+      expect(twice.split(end)).toHaveLength(3);
+      deps.seed(path, twice);
+      deps.files.delete(`${HOME}/${source}`);
+      expect((await succeeded(deps)).json).toMatchObject({ started: true });
+      expect(deps.files.get(path)).toBe(twice);
+      expect(recordsOf(deps)).toEqual(RECORDS);
+      expect(deps.warned.join(' ')).toContain(`The block ${name} is still in ${shown}, but ${source} has no text. It stays, because the file holds it twice.`);
+    });
+
     it.each(['not UTF-8', 'a block marker', 'a failed read'] as const)('that gives no text for another reason (%s) removes nothing', async (fault) => {
       const { deps } = filled();
       const file = `${HOME}/${source}`;

@@ -258,14 +258,6 @@ export const pruneBackups = async (deps: Deps, home: string, current: string): P
   return problems;
 };
 
-/** The newest backup folder, or null when there is none. */
-export const newestBackup = async (deps: Deps, home: string): Promise<string | null> => {
-  const { backupsDir } = layoutOf(home);
-  const names = await deps.fs.list(backupsDir);
-  const newest = names.ok ? names.value.filter((name) => BACKUP_NAME.test(name)).sort().at(-1) : undefined;
-  return newest === undefined ? null : join(backupsDir, newest);
-};
-
 /** The backup file of one block: the name that the file held for the block, and the path relative to the home. */
 export interface BlockBackup {
   readonly block: string;
@@ -482,8 +474,9 @@ export const readSaveText = async (deps: Deps, home: string, path: string): Prom
   return deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
 };
 
+/** Remove a file that still has the expected text. With null, the file must be gone already. */
 export const removeComparedFile = async (
-  deps: Deps, home: string, path: string, expected: string, written: Written[], command: CommandText, checkLock: CheckLock,
+  deps: Deps, home: string, path: string, expected: string | null, written: Written[], command: CommandText, checkLock: CheckLock,
 ): Promise<CliResult<void>> => {
   const held = await checkLock();
   if (!held.ok) return held;
@@ -491,7 +484,9 @@ export const removeComparedFile = async (
   if (!info.ok) return info;
   const current = await readSaveText(deps, home, path);
   if (!current.ok) return current;
-  if (current.value !== expected || info.value?.kind !== 'file') return changedDuringRun(relative(home, path), command);
+  if (current.value !== expected) return changedDuringRun(relative(home, path), command);
+  if (expected === null) return ok(undefined);
+  if (info.value?.kind !== 'file') return changedDuringRun(relative(home, path), command);
   const removed = await deps.fs.removeFile(path);
   if (removed.ok) written.push({ path, text: null, previous: expected, mode: info.value.mode });
   return removed;

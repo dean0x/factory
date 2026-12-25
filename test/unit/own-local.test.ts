@@ -24,7 +24,7 @@ describe('the own local file', () => {
     expect(await notOwnLocalFile(deps, HOME)).toBeNull();
     expect(deps.calls).toHaveLength(1);
     expect(deps.calls[0]).toMatchObject({
-      command: 'git', args: ['-C', HOME, 'ls-files', '-z', '--', `:(top,icase,literal)${FILE}`], timeoutMs: 1000,
+      command: 'git', args: ['-C', HOME, '--no-literal-pathspecs', 'ls-files', '-z', '--', `:(top,icase,literal)${FILE}`], timeoutMs: 1000,
     });
   });
 

@@ -2838,14 +2838,14 @@ describe('the local connector: record an answer', () => {
           ? Promise.resolve(exited(0, `${'f'.repeat(40)}\n`)) : repo.deps.run(command, args, options),
       };
       const failing = withFailingWrites(racing, (path) => {
-        if (path !== join(LAYOUT.stateDir, fileNames.decisionLog)) return false;
+        if (path !== join(LAYOUT.stateDir, fileNames.waiting)) return false;
         moved = true;
         return true;
       });
       const error = errorOf(await localOf(failing).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain(`${fileNames.decisionLog} (not written)`);
-      expect(error.message).toContain(`${fileNames.waiting} (keeps the new state)`);
+      expect(error.message).toContain(`${fileNames.waiting} (not written)`);
+      expect(error.message).toContain(`${fileNames.decisionLog} (keeps the new state)`);
       expectPartSaveOutput(`${error.message}\n${error.hint}`);
     });
   });
@@ -2911,6 +2911,52 @@ describe('the local connector: request add and request close', () => {
     expect(error.hint).toContain('Do not remove rows');
     expect(repo.commits).toEqual([]);
     expect(repo.deps.files).toEqual(before);
+  });
+});
+
+describe('a change that is on disk and that no commit holds', () => {
+  const HEAD = boardWith([{ id: 'B-1', title: 'One', status: 'open' }, { id: 'B-2', title: 'Two', status: 'open' }]);
+  const MOVED = boardWith([{ id: 'B-1', title: 'One', status: 'doing' }, { id: 'B-2', title: 'Two', status: 'open' }]);
+
+  const boardOf = async (disk: string) => {
+    const repo = await boardRepo({ board: disk, head: HEAD });
+    const synced: number[] = [];
+    const local = connectorOf(repo, { afterTaskCommit: async () => { synced.push(repo.commits.length); } });
+    return { repo, synced, local };
+  };
+
+  it('is in the commit of the same move, and the task step runs after that commit', async () => {
+    const { repo, synced, local } = await boardOf(MOVED);
+    expect(valueOf(await local.moveItem('B-1', { state: 'doing' }))).toEqual({ id: 'B-1', from: 'doing', to: 'doing', changed: false });
+    expect(repo.commits).toEqual([{ message: 'chore: move item B-1', staged: ['board.json'] }]);
+    expect(repo.textOf('board.json')).toBe(MOVED);
+    expect(synced).toEqual([1]);
+  });
+
+  it('runs the task step also when a rank commits it', async () => {
+    const { repo, synced, local } = await boardOf(MOVED);
+    expect(valueOf(await local.rankItem('B-2', { edge: 'first' })).changed).toBe(true);
+    expect(repo.commits).toHaveLength(1);
+    expect(synced).toEqual([1]);
+  });
+
+  it('makes no commit and runs no task step when the last commit holds the board', async () => {
+    const { repo, synced, local } = await boardOf(HEAD);
+    expect(valueOf(await local.moveItem('B-1', { state: 'open' })).changed).toBe(false);
+    expect([repo.commits, synced, repo.deps.warned]).toEqual([[], [], []]);
+  });
+
+  it.each<readonly [string, (local: LocalBoard) => Promise<CliResult<unknown>>]>([
+    ['rank', (local: LocalBoard) => local.rankRequest('D-1', { edge: 'first' })],
+    ['doc removal', (local: LocalBoard) => local.linkRequestDoc({ id: 'D-1', path: 'docs/none.md', remove: true })],
+    ['update', (local: LocalBoard) => local.updateRequest('D-1', { title: 'Pick another plan' })],
+  ])('is in the commit of a request %s that changes no text', async (_name, call) => {
+    const repo = await decideRepo();
+    const edited = waitingOf({ ...ENTRY, title: 'Pick another plan' });
+    repo.deps.seed(WAITING_PATH, edited);
+    valueOf(await call(localOf(repo.deps)));
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['waiting.json']]);
+    expect(repo.textOf('waiting.json')).toBe(edited);
   });
 });
 

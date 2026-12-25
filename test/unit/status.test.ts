@@ -24,6 +24,7 @@ import { createFakeDeps, registerRoot, type FakeDeps, type RunHandler } from '..
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { budgetRow, tokensOf } from '../helpers/token-budget.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -77,6 +78,7 @@ describe('status: the builder', () => {
     records: [record('alpha')],
     panes: [paneOf('alpha')],
     lines: new Map(),
+    doubts: new Map(),
     workItems: new Map(),
     holds: new Map(),
     now: NOW,
@@ -114,6 +116,20 @@ describe('status: the builder', () => {
     it('is not idle for a session that works or waits for an answer, however old its event is', () => {
       expect(idleOf({ lines: lineMap(lineOf({ event: ['UserPromptSubmit', 600] })) })).toBe(false);
       expect(idleOf({ lines: lineMap(lineOf({ event: ['Notification', 600] })) })).toBe(false);
+    });
+
+    it.each([
+      ['settings that turn every hook off', { kind: 'hooks-off', file: '/f/settings.local.json' }, '/f/settings.local.json'],
+      ['an event of an earlier process', { kind: 'not-current' }, null],
+      ['settings that can not be read', { kind: 'fault', reason: 'EIO' }, null],
+    ] as const)('is unknown, not idle and not stalled for a live pane with %s, and keeps the other facts', (_name, doubt, file) => {
+      const doubts = new Map([['alpha', doubt]]);
+      for (const event of ['Stop', 'UserPromptSubmit'] as const) {
+        const { entry } = firstOf(inputOf({ doubts, lines: lineMap(lineOf({ event: [event, 600], percent: [20, 600] })) }));
+        expect(entry).toMatchObject({ state: 'unknown', idle: false, stalled: false, hooksOffFile: file, contextPct: 20, activityAt: minutesAgo(600) });
+      }
+      const dead = firstOf(inputOf({ doubts, panes: [paneOf('alpha', { dead: true })], lines: lineMap(lineOf({ event: ['Stop', 600] })) }));
+      expect(dead).toMatchObject({ entry: { state: 'at prompt', hooksOffFile: null }, warnings: [] });
     });
 
     it('is not idle for a worker with a dead pane or no pane or no session', () => {
@@ -418,6 +434,8 @@ interface WorkerSeed {
 }
 
 interface Setup {
+  /** The start of the process of each pane. Default: long before every event. Undefined: the process is gone. */
+  readonly startOf?: (pid: number) => number | undefined;
   readonly workers?: readonly WorkerSeed[];
   readonly panes?: readonly PaneFixture[];
   readonly tmux?: TmuxFixture;
@@ -454,7 +472,10 @@ const withIdleAfter = (idleAfter: string): FactoryConfig => {
 const make = async (setup: Setup = {}): Promise<Made> => {
   const tmux = tmuxHandler({ sessions: { [NODE]: HOME }, panes: setup.panes ?? [], ...setup.tmux });
   const git = gitHandler(setup.git);
-  const run: RunHandler = (call) => (call.command === 'git' ? git.handler(call) : tmux.handler(call));
+  const run: RunHandler = (call) => {
+    if (call.command === 'ps') return psPanes(setup.startOf)(call);
+    return call.command === 'git' ? git.handler(call) : tmux.handler(call);
+  };
   const cwd = setup.cwd ?? '/w';
   const deps = createFakeDeps({
     cwd,
@@ -598,6 +619,53 @@ describe('status: the table', () => {
     made.deps.advance(121 * MINUTE);
     const output = await statusOf(made, portOf({ alpha: NONE }).port);
     expect(rowsOf(output)).toMatchObject([{ id: 'alpha', state: 'at prompt', workItem: 'none', idle: 'yes' }]);
+  });
+
+  const settingsFile = (id: string): string => `${HOME}/work-copies/web/${id}/.claude/settings.local.json`;
+  const threeWorkers = ['alpha', 'beta', 'gamma'].map((id) => ({ id, line: { event: 'Stop' as const } }));
+  const threePanes = [pane('alpha', { pid: 4001 }), pane('beta', { pid: 4002 }), pane('gamma', { pid: 4003 })];
+  const psCalls = (made: Made) => made.deps.calls.filter(({ command }) => command === 'ps');
+
+  it('shows a worker with every hook off as unknown and never idle, and names the setting and its file', async () => {
+    const made = await make({ workers: threeWorkers, panes: threePanes });
+    made.deps.seed(settingsFile('beta'), '{"disableAllHooks":true}');
+    made.deps.advance(600 * MINUTE);
+    const output = await statusOf(made, portOf({ alpha: NONE, beta: NONE, gamma: NONE }).port);
+    expect(rowsOf(output)).toMatchObject([
+      { id: 'alpha', state: 'at prompt', idle: 'yes' }, { id: 'beta', state: 'unknown', idle: 'no' }, { id: 'gamma', state: 'at prompt', idle: 'yes' },
+    ]);
+    expect(output.warnings).toEqual([
+      `cannot tell what the worker beta does now: disableAllHooks is true in ${settingsFile('beta')}, so Claude Code runs no hook. Remove that key.`,
+    ]);
+  });
+
+  it('shows a worker whose event is older than the process of its pane as unknown, with one ps call for all the workers', async () => {
+    const later = Date.parse('2030-01-02T04:00:00.000Z');
+    const made = await make({ workers: threeWorkers, panes: threePanes, startOf: (pid) => (pid === 4001 ? later : pid === 4002 ? undefined : 0) });
+    made.deps.advance(600 * MINUTE);
+    const output = await statusOf(made, portOf({ alpha: NONE, beta: NONE, gamma: NONE }).port);
+    expect(rowsOf(output)).toMatchObject([
+      { id: 'alpha', state: 'unknown', idle: 'no' }, { id: 'beta', state: 'unknown', idle: 'no' }, { id: 'gamma', state: 'at prompt', idle: 'yes' },
+    ]);
+    expect(output.warnings).toEqual([]);
+    expect(psCalls(made).map(({ args }) => args.at(-1))).toEqual(['4001,4002,4003']);
+  });
+
+  it('shows every live worker as unknown with one warning when ps fails', async () => {
+    const made = await make({ workers: threeWorkers, panes: threePanes, startOf: () => undefined });
+    const output = await statusOf(made, portOf({ alpha: NONE, beta: NONE, gamma: NONE }).port);
+    expect(rowsOf(output).map(({ state }) => state)).toEqual(['unknown', 'unknown', 'unknown']);
+    expect(output.warnings).toEqual(['cannot tell what the workers do now: cannot read the start of the processes: ps ended with code 1']);
+  });
+
+  it('keeps the table when the settings of one worker can not be read', async () => {
+    const made = await make({ workers: threeWorkers, panes: threePanes });
+    made.deps.seed(settingsFile('beta'), '{}');
+    const { fs } = made.deps;
+    const lstat: typeof fs.lstat = async (path) => (path === settingsFile('beta') ? failure('EIO') : fs.lstat(path));
+    const output = await statusOf({ ...made, deps: { ...made.deps, fs: { ...fs, lstat } } }, portOf({ alpha: NONE, beta: NONE, gamma: NONE }).port);
+    expect(rowsOf(output).map(({ state }) => state)).toEqual(['at prompt', 'unknown', 'at prompt']);
+    expect(output.warnings).toEqual([expect.stringContaining('cannot read the hook settings of the worker beta')]);
   });
 
   it('does not show a worker as idle while its event is newer than idle_after', async () => {

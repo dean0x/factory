@@ -12,6 +12,7 @@ import { paneListArgs, type PaneRow } from '../../src/launch/tmux.js';
 import { listPanes } from '../../src/workers/panes.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { seedListedNode } from '../helpers/listed-node.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { launchWordsOf } from '../helpers/worker-launch-words.js';
@@ -39,6 +40,8 @@ interface Setup {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly termEndsAfterChecks?: number;
   readonly terminateFails?: string;
+  /** The start of the process of each pane. Default: long before every event. Undefined: the process is gone. */
+  readonly startOf?: (pid: number) => number | undefined;
   /** Changes the text that the read of one pane prints. */
   readonly rewriteRead?: (stdout: string) => string;
   /** True: tmux removes the pane when its process ends, as it does with no remain-on-exit. */
@@ -75,6 +78,7 @@ const make = (setup: Setup = {}): Made => {
     cwd: '/w',
     env: { ...setup.env },
     run: (call: RunCall) => {
+      if (call.command === 'ps') return psPanes(setup.startOf)(call);
       if (call.command !== 'tmux') return missingProgram(call.command);
       events.push(`tmux ${call.args[0]}`);
       if (call.args[0] === 'display-message' && setup.paneGoneAtRead === true) {
@@ -312,11 +316,11 @@ describe('worker stop: a session at the prompt', () => {
     expect(await run(made)).toMatchObject({ ok: true, value: { state } });
   });
 
-  it('sends no signal but TERM, and starts no program but tmux', async () => {
+  it('sends no signal but TERM, and starts no program but tmux and ps', async () => {
     const made = make();
     await seed(made.deps);
     await succeeded(made);
-    expect(made.deps.calls.every((call) => call.command === 'tmux')).toBe(true);
+    expect(made.deps.calls.every((call) => call.command === 'tmux' || call.command === 'ps')).toBe(true);
     expect(made.deps.terminated).toEqual([PID]);
   });
 
@@ -371,6 +375,70 @@ describe('worker stop: a state that is not known', () => {
     const made = make({ rewriteRead: (stdout) => stdout.replace(`|${PID}|`, '|4888|') });
     await seed(made.deps, { pointer: false });
     expect((await failed(made)).message).toContain('4888');
+  });
+});
+
+describe('worker stop: an event that says nothing about the session that runs now', () => {
+  const SETTINGS_FILE = '/w/node/work-copies/web/alpha/.claude/settings.local.json';
+  const expectNothingSent = (made: Made): void => {
+    expect(made.deps.terminated).toEqual([]);
+    expect(killed(made)).toEqual([]);
+  };
+
+  it.each(['Stop', 'UserPromptSubmit'] as const)('exits 3 for %s from before the start second of the process, and sends nothing', async (event) => {
+    const made = make({ startOf: () => Date.parse('2030-01-02T03:04:06.000Z') });
+    await seed(made.deps, { event });
+    const error = await failed(made);
+    expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.message).toBe('cannot tell if the worker alpha waits at its prompt or works: ' +
+      `the last-seen line is not later than the start of the session. The pane ${PANE} runs the process ${PID}`);
+    expect(error.hint).toContain(`run "kill -TERM ${PID}" yourself`);
+    expectNothingSent(made);
+  });
+
+  it('takes an event in the start second of the process', async () => {
+    const made = make({ startOf: () => Date.parse('2030-01-02T03:04:05.000Z') });
+    await seed(made.deps);
+    expect(await succeeded(made)).toMatchObject({ kind: 'stopped', state: 'idle' });
+  });
+
+  it('exits 3 when the start of the process can not be read, and sends nothing', async () => {
+    const made = make({ startOf: () => undefined });
+    await seed(made.deps);
+    expect(exitCodeOf[(await failed(made)).kind]).toBe(3);
+    expectNothingSent(made);
+  });
+
+  it.each([
+    ['a line of this process', {}],
+    ['no line', { pointer: false, text: null }],
+  ] as const)('exits 3 for settings that turn every hook off, with %s, and names the file and the steps', async (_name, line) => {
+    const made = make();
+    await seed(made.deps, line);
+    made.deps.seed(SETTINGS_FILE, '{"disableAllHooks":true}');
+    const error = await failed(made);
+    expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.message).toContain(`disableAllHooks is true in ${SETTINGS_FILE}, so Claude Code runs no hook`);
+    expect(error.hint).toBe(`Remove disableAllHooks from ${SETTINGS_FILE}. Look at the pane. When the worker waits at its prompt, ` +
+      `run "kill -TERM ${PID}" yourself. Then run "factory worker stop alpha" again.`);
+    expectNothingSent(made);
+  });
+
+  it('reads the settings right before the signal, also when the caller planned the process', async () => {
+    const made = make();
+    await seed(made.deps);
+    made.deps.seed(SETTINGS_FILE, '{"disableAllHooks":true}');
+    const result = await stopWorker(made.deps, { home: HOME, session: NODE, workerId: 'alpha', allowed: ['idle'],
+      process: { pid: PID, startMs: Date.parse('2030-01-02T03:00:00.000Z') }, again: 'refresh' });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'not-ready', message: expect.stringContaining('disableAllHooks') } });
+    expectNothingSent(made);
+  });
+
+  it('closes the pane of a program that ended, also with every hook off', async () => {
+    const made = make({ panes: [alphaPane({ dead: true })] });
+    await seed(made.deps);
+    made.deps.seed(SETTINGS_FILE, '{"disableAllHooks":true}');
+    expect(await succeeded(made)).toMatchObject({ kind: 'closed-dead' });
   });
 });
 
@@ -455,7 +523,7 @@ describe('worker stop: the wait for the end of the process', () => {
     expect(made.deps.sleeps).toEqual(Array.from({ length: stopPoll.attempts }, () => stopPoll.intervalMs));
     expect(made.deps.checked).toHaveLength(stopPoll.attempts);
     expect(killed(made)).toEqual([]);
-    expect(made.deps.calls.every((call) => call.command === 'tmux')).toBe(true);
+    expect(made.deps.calls.every((call) => call.command === 'tmux' || call.command === 'ps')).toBe(true);
   });
 
   it('says that the command never sends KILL in the remedy', async () => {
@@ -579,7 +647,7 @@ describe('worker stop: a pane that the launch of the worker did not make', () =>
     expect(exitCodeOf[error.kind]).toBe(4);
     expect(made.deps.terminated).toEqual([]);
     expect(killed(made)).toEqual([]);
-    expect(made.deps.calls.every((call) => call.command === 'tmux')).toBe(true);
+    expect(made.deps.calls.every((call) => call.command === 'tmux' || call.command === 'ps')).toBe(true);
     return error;
   };
 
@@ -677,7 +745,7 @@ describe('worker stop: a pane that the launch of the worker did not make', () =>
       sessions: { demo: spaced },
       panes: [{ id: PANE, session: NODE, options: { '@worker': 'alpha' }, pid: PID, command: launchWordsOf(spaced, 'alpha') }],
     });
-    const deps = createFakeDeps({ cwd: '/w', run: handler });
+    const deps = createFakeDeps({ cwd: '/w', run: (call) => (call.command === 'ps' ? psPanes()(call) : handler(call)) });
     for (const id of ['alpha']) {
       const written = await writeWorkerRecord(deps, spaced, { ...record(id), workCopy: `${spaced}/work-copies/web/${id}` });
       if (!written.ok) throw new Error(written.error.message);

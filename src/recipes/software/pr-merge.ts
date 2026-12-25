@@ -11,8 +11,8 @@ import { confirmMerged, runMerge, type MergeConfirmation, type MergeTarget } fro
 import { mergeCheck, parsePrNumber } from './github-pr.js';
 import { mergeWorkFor, type MergeWork, type ReadinessStop } from './merge-ready.js';
 import {
-  checkReasons, checkRemedies, checkWords, mergeEventSchemaId, mergeMethods, prCommands, prFlags, prMergeCommand, prMergeSchemaId,
-  prMergeWords, readinessKinds, softwareProjectKeys,
+  checkReasons, checkRemedies, checkWords, mergeEventSchemaId, mergeMethods, prCommands, prFlags, prMergeCommand, prMergeLimits,
+  prMergeSchemaId, prMergeWords, readinessKinds, softwareProjectKeys,
 } from './words.js';
 
 const COMMAND = commands.pr;
@@ -28,7 +28,7 @@ type EventOutcome =
 type MergeOutcome =
   | { readonly kind: 'merged' | 'already-recorded'; readonly event: EventOutcome }
   | Exclude<MergeConfirmation, { kind: 'merged' }>
-  | { readonly kind: 'merged-not-recorded'; readonly stop: boolean };
+  | { readonly kind: 'merged-not-recorded'; readonly stop: boolean; readonly line: string; readonly remedy: string | null };
 
 interface MergeArgs {
   readonly number: number;
@@ -67,14 +67,20 @@ const writeMergeEvent = async (deps: Deps, work: WorkHost, target: ConfirmedMerg
   const event = await work.writeEvent(eventOf(target, item, deps.now().toISOString()));
   if (event.ok && event.value !== 'skipped') return { kind: 'done' };
   if (!event.ok && event.error.kind === 'safety') {
-    return { kind: 'stop', line: `${prMergeWords.eventStop} ${displayLine(event.error.message, 1024)}`, remedy: event.error.hint };
+    return { kind: 'stop', line: `${prMergeWords.eventStop} ${displayLine(event.error.message, prMergeLimits.maxErrorChars)}`, remedy: event.error.hint };
   }
   return { kind: 'warning' };
 };
 
 const recordMerge = async (deps: Deps, work: WorkHost, target: ConfirmedMerge, item: string, project: string): Promise<MergeOutcome> => {
   const recorded = await work.record({ item, ref: String(target.number), head: target.head, project });
-  if (!recorded.ok) return { kind: 'merged-not-recorded', stop: recorded.error.kind === 'safety' };
+  if (!recorded.ok) {
+    const { kind, message, hint } = recorded.error;
+    return {
+      kind: 'merged-not-recorded', stop: kind === 'safety', line: `${prMergeWords.recordError} ${displayLine(message, prMergeLimits.maxErrorChars)}`,
+      remedy: hint === undefined ? null : displayLine(hint, prMergeLimits.maxErrorChars),
+    };
+  }
   const event = await writeMergeEvent(deps, work, target, item);
   return { kind: recorded.value.recorded.changed ? 'merged' : 'already-recorded', event };
 };
@@ -119,9 +125,12 @@ const outputOf = ({ target, item, state, project, callError }: MergeReport, outc
         [verdict, ...(stop === null ? [] : [stop.stop, stop.remedy])], { ...fields, event: event.kind, ...stop },
         event.kind === 'warning' ? [prMergeWords.eventWarning] : []);
     }
-    case 'merged-not-recorded':
-      return mergeOutput(target, outcome.kind, outcome.stop ? exitCodeOf.safety : exitCodeOf.failure,
-        [verdict, `If GitHub merged ${target.head}, run ${recordCommand}.`], fields);
+    case 'merged-not-recorded': {
+      const { stop, line, remedy } = outcome;
+      return mergeOutput(target, outcome.kind, stop ? exitCodeOf.safety : exitCodeOf.failure,
+        [verdict, line, ...(remedy === null ? [] : [remedy]), `If GitHub merged ${target.head}, run ${recordCommand}.`],
+        { ...fields, recordError: line, ...(remedy === null ? {} : { remedy }) });
+    }
     case 'head-moved':
       return mergeOutput(target, outcome.kind, exitCodeOf['not-ready'], [verdict, checkReasons.headMoved, ...failedCall, checkRemedies.head],
         { ...fields, currentHead: outcome.head });

@@ -113,8 +113,8 @@ import { trackTaskWindows } from './task-windows.js';
 
 /**
  * The local board connector (design 4.10): the board is the files of the state folder. Every write is one `commitBoardChange` call:
- * the callback reads the files that the helper gives it, builds the new text and returns it, so the helper checks the size
- * and the item ids, writes the files and makes one state commit. A read takes no lock.
+ * the callback reads the files that the helper gives it, builds the new text and returns it. The helper checks the size of
+ * the text, writes the files and makes one state commit. A read takes no lock.
  *
  * The local board has the operations of the contract and more: the list and the close of the requests, the list and the write of the
  * queue, the decision log, the record of a passed check and the removal of a worker from an item. They are not in the contract suite.
@@ -271,8 +271,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
 
   /**
    * One `commitBoardChange` call. The value of the change reaches the caller through the closure, because the helper gives back only
-   * whether it committed. The error keeps the typed outcome of the helper, and a `beforeWrite` step runs after every check and before
-   * the first file write.
+   * facts about the commit. The error of the helper reaches the caller as it is. A `beforeWrite` step runs after every check and
+   * before the first file write. An earlier change of the board can hold a task change, so a commit of one runs `afterTaskCommit` too.
    */
   const commit = async <T>(
     touched: readonly string[],
@@ -296,7 +296,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     });
     if (!done.ok) return done;
     if (outcome.current === undefined) return failure('the board change did not run');
-    if (done.value.committed && outcome.current.taskChanged === true) await options.afterTaskCommit?.();
+    const { committed, earlier } = done.value;
+    if (committed && (outcome.current.taskChanged === true || earlier.includes(files.board))) await options.afterTaskCommit?.();
     return ok(outcome.current.value);
   };
 
@@ -356,10 +357,13 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return checkedBoard.ok ? requestDocsOf(texts) : checkedBoard;
   };
 
-  /** The new text of the waiting file after an edit, or no text for an edit that changes nothing. */
-  const waitingChange = <T>(edited: CliResult<Edit<T>>): CliResult<Applied<T>> => {
+  /** The text of the waiting file after an edit: the new text, or the text as it is for an edit that changes nothing. */
+  const waitingChange = <T>(texts: BoardTexts, edited: CliResult<Edit<T>>): CliResult<Applied<T>> => {
     if (!edited.ok) return edited;
-    if (edited.value.top === null) return ok({ texts: new Map(), value: edited.value.value });
+    if (edited.value.top === null) {
+      const text = textIn(texts, files.waiting);
+      return text.ok ? ok({ texts: new Map([[files.waiting, text.value]]), value: edited.value.value }) : text;
+    }
     const written = newText(files.waiting, edited.value.top, parseWaiting);
     return written.ok ? ok({ texts: new Map([[files.waiting, written.value.text]]), value: edited.value.value }) : written;
   };
@@ -368,7 +372,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   const changeRequest = <T>(message: string, edit: (waiting: WaitingDoc) => CliResult<Edit<T>>): Promise<CliResult<T>> =>
     commit<T>(decisionFiles, message, (texts) => {
       const read = decisionDocsOf(texts);
-      return read.ok ? waitingChange(edit(read.value.waiting)) : read;
+      return read.ok ? waitingChange(texts, edit(read.value.waiting)) : read;
     });
 
   /** The folder must be a folder and not a link, as `lstat` sees it. A link is a security stop (exit 4). */
@@ -406,8 +410,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
 
   /**
    * The change of an answer, under the state lock. It asks nothing and makes no folder. The request is read again, and it must still be
-   * open with the same text. The new texts are the waiting file without the
-   * request, the log with the row, the profile record and `log.md`. The value is the path of the profile record.
+   * open with the same text. The new texts are the log with the row, the waiting file without the request, the profile record and
+   * `log.md`, in the order of the writes. The log is first, so a stop between two writes leaves the request in a file. The value is
+   * the path of the profile record.
    */
   const answerChange = (texts: BoardTexts, input: DecisionRecordCall, recordPath: string): CliResult<Applied<string>> => {
     const read = decisionDocsOf(texts);
@@ -444,8 +449,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     if (!profileRoom.ok) return profileRoom;
     return ok({
       texts: new Map([
-        [files.waiting, waiting.value.text],
         [files.decisionLog, log.value.text],
+        [files.waiting, waiting.value.text],
         [built.value.path, built.value.text],
         [stateRel.profileLog, built.value.log],
       ]),
@@ -791,7 +796,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!checked.ok) return checked;
       return commit(decisionFiles, commitMessages.rankRequest(id), (texts) => {
         const read = decisionDocsOf(texts);
-        return read.ok ? waitingChange(rankRequestIn(read.value.waiting, id, checked.value)) : read;
+        return read.ok ? waitingChange(texts, rankRequestIn(read.value.waiting, id, checked.value)) : read;
       });
     },
 
@@ -835,10 +840,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         if (!log.ok) return log;
         const room = requireLogRoom(log.value.text);
         if (!room.ok) return room;
+        // The log is first, so a stop between the two writes leaves the request in a file.
         return ok({
           texts: new Map([
-            [files.waiting, waiting.value.text],
             [files.decisionLog, log.value.text],
+            [files.waiting, waiting.value.text],
           ]),
           value: edited.closed,
         });
