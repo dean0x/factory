@@ -4,7 +4,7 @@ import { exitCodeFor, failure, type CliResult } from '../../src/cli/errors.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { err, ok } from '../../src/core/result.js';
 import { listLiveSessions, liveSessionNodeId, resolveLiveSession } from '../../src/sessions/live.js';
-import { createFakeDeps, registerRoot } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot } from '../helpers/fake-deps.js';
 
 const agents = readFileSync(new URL('../fixtures/claude/agents.json', import.meta.url), 'utf8');
 const alpha = {
@@ -14,14 +14,15 @@ const alpha = {
 const panes = '%1|4101|0|\n%2|4010|0|\n%3|4000|0|\n';
 const processes = ' 4101  1 S+\n 4102  4010 T\n 4103  4001 S\n';
 
-const withList = (stdout = agents, tmux: CliResult<RunOutput> = ok({ exitCode: 0, stdout: panes, stderr: '' }), ps = processes) =>
+const withList = (stdout = agents, tmux = exited(0, panes), ps?: CliResult<RunOutput>) =>
   createFakeDeps({ run: ({ command, args }) => {
-    if (command === 'claude') return ok({ exitCode: 0, stdout, stderr: '' });
+    if (command === 'claude') return exited(0, stdout);
     if (command === 'tmux') return tmux;
     if (command === 'ps') {
+      if (ps !== undefined) return ps;
       const pids = args[1]?.split(',') ?? [];
-      const selected = ps.split('\n').filter((line) => pids.includes(line.trim().split(/\s+/)[0] ?? ''));
-      return ok({ exitCode: 0, stdout: selected.join('\n'), stderr: '' });
+      const selected = processes.split('\n').filter((line) => pids.includes(line.trim().split(/\s+/)[0] ?? ''));
+      return exited(0, selected.join('\n'));
     }
     return failure('unexpected program');
   } });
@@ -65,9 +66,42 @@ it('ignores a dead pane', async () => {
   expect((await rowsOf(deps))[0]).toMatchObject({ name: 'alpha', paneId: null });
 });
 
-it('keeps sessions without a tmux server', async () => {
-  const deps = withList(agents, ok({ exitCode: 1, stdout: '', stderr: 'no server running on /placeholder/tmux' }));
-  expect((await rowsOf(deps)).map(({ paneId }) => paneId)).toEqual([null, null, null]);
+it.each([
+  'no server running on /placeholder/tmux',
+  'error connecting to /placeholder/tmux (No such file or directory)',
+  'error connecting to /placeholder/tmux (Connection refused)',
+])('keeps sessions without a tmux server: %s', async (stderr) => {
+  const result = await listLiveSessions(withList(agents, exited(1, '', stderr)));
+  expect(result).toMatchObject({ ok: true, value: [{ paneId: null }, { paneId: null }, { paneId: null }] });
+});
+
+it.each([
+  ['a tmux error', exited(1, '', 'error connecting to /placeholder/tmux (Permission denied)'), undefined, 'cannot read the list of panes'],
+  ['a malformed process row', undefined, exited(0, '4101 1 S\n4102 4010 T\n4103 4001 0\n'), 'cannot read the session processes'],
+  ['an unrequested process row', undefined, exited(0, '4101 1 S\n4102 4010 T\n4199 4001 S\n'), 'cannot read the session processes'],
+] as const)('fails on %s', async (_name, tmux, ps, message) => {
+  expect(await listLiveSessions(withList(agents, tmux, ps))).toMatchObject({ ok: false, error: { message } });
+});
+
+it('keeps the pane that a linked window lists twice', async () => {
+  const tmux = exited(0, '%1|4101|0|\n%1|4101|0|\n');
+  const result = await listLiveSessions(withList(JSON.stringify([alpha]), tmux));
+  expect(result).toMatchObject({ ok: true, value: [{ paneId: '%1' }] });
+});
+
+it('gives no pane when two panes have the same process ID', async () => {
+  const tmux = exited(0, '%1|4101|0|\n%2|4101|0|\n%3|4010|0|\n');
+  const result = await listLiveSessions(withList(JSON.stringify([alpha]), tmux, exited(0, '4101 4010 S\n')));
+  expect(result).toMatchObject({ ok: true, value: [{ paneId: null }] });
+});
+
+it('keeps all session rows when ps has no rows and exits with code 1', async () => {
+  const result = await listLiveSessions(withList(agents, exited(0), exited(1)));
+  expect(result).toMatchObject({ ok: true, value: [
+    { name: 'alpha', paneId: null, stat: null },
+    { name: 'beta', paneId: null, stat: null },
+    { name: 'gamma', paneId: null, stat: null },
+  ] });
 });
 
 it('keeps sessions without a tmux program', async () => {
@@ -113,6 +147,6 @@ it('uses the id of a checked Factory folder', async () => {
 });
 
 it('keeps the list when a process is about to exit', async () => {
-  const deps = withList(agents, undefined, ' 4101  1 ?Es\n 4102  4010 T\n 4103  4001 S\n');
+  const deps = withList(agents, undefined, exited(0, ' 4101  1 ?Es\n 4102  4010 T\n 4103  4001 S\n'));
   expect((await rowsOf(deps)).map(({ stat }) => stat)).toEqual(['?Es', 'T', 'S']);
 });
