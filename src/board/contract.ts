@@ -280,17 +280,20 @@ export type RequestGroup = (typeof requestGroups)[keyof typeof requestGroups];
  * The decision text of a close and its decider. A relayed settlement always names the coordinator.
  * It can record an answer the owner gave to the coordinator, but it is never owner proof. `since` is the time of the request text
  * that the owner answered: the stored change time, or the open time of a request that never changed.
+ * `relayedBy` names the person or session that passed on the answer. It is a name for a reader and changes no proof.
  */
 export type RequestSettlement =
-  | { readonly decider: RequestDecider; readonly decision: string; readonly relayed?: undefined; readonly since?: undefined }
-  | { readonly decider: typeof requestDeciders.coordinator; readonly decision: string; readonly relayed: true; readonly since?: string };
+  | { readonly decider: RequestDecider; readonly decision: string; readonly relayed?: undefined; readonly relayedBy?: undefined; readonly since?: undefined }
+  | {
+      readonly decider: typeof requestDeciders.coordinator;
+      readonly decision: string;
+      readonly relayed: true;
+      readonly relayedBy?: string;
+      readonly since?: string;
+    };
 
-/** The input of `logDecision`: a one-line title, and the decision with its decider. The decider is never the owner. */
-export interface DecisionLogInput {
-  readonly title: string;
-  readonly decider: RequestDecider;
-  readonly decision: string;
-}
+/** The input of `logDecision`: a one-line title, and the settlement. The decider is never the owner. A log answers no request, so `since` has no use. */
+export type DecisionLogInput = RequestSettlement & { readonly title: string };
 
 export interface RecordApproval {
   readonly point: string;
@@ -516,7 +519,8 @@ export interface LocalBoard extends BoardConnector {
   closeRequest(id: string, settlement?: RequestSettlement, relayScope?: readonly string[]): Promise<CliResult<RequestClosed>>;
   /**
    * Add one row to the decision log, with the next decision number, and no waiting entry. The row names its decider, who is never the
-   * owner. The value is the new number. It writes no owner record and no profile record.
+   * owner. A relayed answer has the relayed marker, as a relayed close has. The value is the new number. It writes no owner record and
+   * no profile record.
    */
   logDecision(input: DecisionLogInput): Promise<CliResult<string>>;
   checkApproval(id: string, approval: RecordApproval, ref: string): Promise<CliResult<void>>;

@@ -38,6 +38,7 @@ import {
   actionTreeWords,
   approvalOptions,
   assignmentSource,
+  boardLimits,
   boardTextLimits,
   boardWords,
   commandLines,
@@ -974,8 +975,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} DOC]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestClose)} ID [${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT [${flagText(flags.since)} STAMP] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} [${flagText(flags.relayedBy)} NAME] ${flagText(flags.decision)} TEXT [${flagText(flags.since)} STAMP] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestLog)} ${flagText(flags.title)} TEXT ${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestLog)} ${flagText(flags.relayed)} [${flagText(flags.relayedBy)} NAME] ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestDoc)} ID PATH|NAME:PATH|https://... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestDoc)} ID TEXT ${flagText(flags.remove)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.question)} TEXT] [${flagText(flags.kind)} KIND] [${flagText(flags.now)} | ${flagText(flags.later)}] [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.home)} DIR]`,
@@ -1093,17 +1095,25 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${requestCommands.close} and ${flagText(flags.madeBy)}, with ${requestCommands.close} and ${flagText(flags.relayed)}, and with ${requestCommands.log}: ` +
+          `With ${requestCommands.close} and ${requestCommands.log}, together with ${flagText(flags.madeBy)} or ${flagText(flags.relayed)}: ` +
           `the decision. Use at most ${boardTextLimits.maxDecisionChars} characters and ${boardTextLimits.maxDecisionLines} lines. ` +
           `Type the decision as it is, with no prefix. For a linked relay, give the exact option key.`,
       },
       [flags.relayed]: {
         type: 'boolean',
         description:
-          `With ${requestCommands.close}: pass on an answer that the ${roles.owner} gave to you, the ${requestDeciders.coordinator}. ` +
+          `With ${requestCommands.close} and ${requestCommands.log}: pass on an answer that the ${roles.owner} gave to you, the ${requestDeciders.coordinator}. ` +
           `Run it only in the pane of the ${requestDeciders.coordinator}. It needs ${flagText(flags.decision)}. ` +
           `The row of the log names the ${requestDeciders.coordinator} and says: ${relayedMarker}. ` +
           `It is never an answer of the ${roles.owner}, and the ${requestWords.request} can not get one afterwards.`,
+      },
+      [flags.relayedBy]: {
+        type: 'string',
+        placeholder: 'NAME',
+        description:
+          `With ${flagText(flags.relayed)}: the person or the session that passed the answer of the ${roles.owner} on to you. ` +
+          `It is one word of at most ${boardLimits.maxTokenChars} letters, digits, dots, hyphens and underscores, and not ${roles.owner}, ${requestDeciders.coordinator} or ${requestDeciders.delegate}. ` +
+          `The row of the log keeps the name. It is no proof and changes no rule.`,
       },
       [flags.since]: {
         type: 'string',
@@ -1144,6 +1154,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           decider: given.string(flags.madeBy),
           decision: given.string(flags.decision),
           relayed: given.bool(flags.relayed),
+          relayedBy: given.string(flags.relayedBy),
           later: given.bool(flags.later),
           now: given.bool(flags.now),
           since: given.string(flags.since),

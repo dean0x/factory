@@ -1444,6 +1444,12 @@ const NOT_RELAYERS: readonly string[] = [roles.owner, ...DECIDERS];
 export const isRelayerName = (value: unknown): value is string =>
   typeof value === 'string' && boardLimits.tokenPattern.test(value) && !NOT_RELAYERS.includes(value.toLowerCase());
 
+/** Check the name of a new relay. The refusal never repeats the typed name. */
+export const checkRelayerName = (name: string): CliResult<void> =>
+  isRelayerName(name)
+    ? ok(undefined)
+    : usageError(`${flagText(flags.relayedBy)} takes a token of at most ${boardLimits.maxTokenChars} letters, digits, dots, hyphens and underscores, and not ${NOT_RELAYERS.slice(0, -1).join(', ')} or ${NOT_RELAYERS.at(-1) ?? ''}`);
+
 /**
  * The checked form of a settlement: the decider is a value of `requestDeciders`, so the owner is never one, and the decision text is
  * limited separately from item text and owner notes. A relayed settlement has the coordinator as its decider, and its text stays
@@ -1462,12 +1468,20 @@ const settle = (settlement: RequestSettlement): CliResult<CheckedSettlement> => 
   if (settlement.relayed === true && settlement.decider !== requestDeciders.coordinator) {
     return usageError(`a relayed answer names the ${requestDeciders.coordinator} as its decider`);
   }
+  if (settlement.relayedBy !== undefined) {
+    const named = checkRelayerName(settlement.relayedBy);
+    if (!named.ok) return named;
+  }
   const issue = decisionTextIssue(settlement.decision);
   if (issue !== null) return usageError(`the ${decisionLogKeys.decision} ${issue}`);
   return ok({
     decider: settlement.decider,
     decision: settlement.decision,
-    ...(settlement.relayed === true ? { relayed: true, ...(settlement.since === undefined ? {} : { since: settlement.since }) } : {}),
+    ...(settlement.relayed === true ? {
+      relayed: true,
+      ...(settlement.relayedBy === undefined ? {} : { relayedBy: settlement.relayedBy }),
+      ...(settlement.since === undefined ? {} : { since: settlement.since }),
+    } : {}),
   } as CheckedSettlement);
 };
 
@@ -1481,11 +1495,16 @@ export interface CheckedLogEntry {
   readonly settlement: CheckedSettlement;
 }
 
-/** A logged decision: a one-line title, and a decision with a decider that is never the owner. A fault is a usage error (exit 2). */
+/**
+ * A logged decision: a one-line title, and a decision with a decider that is never the owner. A relayed answer also refuses a title
+ * with a character that the screen does not show. A fault is a usage error (exit 2).
+ */
 export const checkLogEntry = (input: DecisionLogInput): CliResult<CheckedLogEntry> => {
+  const hidden = input.relayed === true ? visibleLineIssue(input.title) : null;
+  if (hidden !== null) return usageError(`the title ${hidden}`);
   const title = lineOf('title', input.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
-  const settlement = settle({ decider: input.decider, decision: input.decision });
+  const settlement = settle(input);
   return settlement.ok ? ok({ title: title.value, settlement: settlement.value }) : settlement;
 };
 
@@ -1563,6 +1582,15 @@ export const rankRequestIn = (waiting: WaitingDoc, id: string, place: ItemPlace)
   });
 };
 
+/** The keys of a relay in a row of the log: the fixed marker, and the name of who passed on the answer when it is given. */
+const relayKeysOf = (settlement: CheckedSettlement | undefined): Stored =>
+  settlement?.relayed === true
+    ? {
+        [decisionLogKeys.relayed]: relayedMarker,
+        ...(settlement.relayedBy === undefined ? {} : { [decisionLogKeys.relayedBy]: settlement.relayedBy }),
+      }
+    : {};
+
 /** Move the checked request to the log. Copy its link, if present. The row never holds the owner key `by`. */
 export const closeRequestIn = (
   waiting: WaitingDoc,
@@ -1577,7 +1605,7 @@ export const closeRequestIn = (
     [decisionLogKeys.decision]: settlement?.decision ?? requestWords.closedDecision,
     [decisionLogKeys.date]: date,
     ...(settlement === undefined ? {} : { [decisionLogKeys.decider]: settlement.decider }),
-    ...(settlement?.relayed === true ? { [decisionLogKeys.relayed]: relayedMarker } : {}),
+    ...relayKeysOf(settlement),
     ...(link === null ? {} : {
       [decisionLogKeys.point]: link.point,
       [decisionLogKeys.boardItem]: link.item,
@@ -1591,7 +1619,8 @@ export const closeRequestIn = (
 /**
  * Add a row to the decision log for a decision that no request asked for. The id is the number after the highest `D-n` of the waiting
  * file, of the decision log and of the decision records of the owner (`storeIds`), as `askIn` counts. The row holds the id and the
- * title in its `item` text, the decision, the date and the decider. It holds no owner key, and the waiting file gets no entry. The
+ * title in its `item` text, the decision, the date and the decider, and for a relay the keys of a relay. It holds no owner key, and the
+ * waiting file gets no entry. The
  * value is the new id.
  */
 export const logDecisionIn = (
@@ -1609,6 +1638,7 @@ export const logDecisionIn = (
     [decisionLogKeys.decision]: settlement.decision,
     [decisionLogKeys.date]: date,
     [decisionLogKeys.decider]: settlement.decider,
+    ...relayKeysOf(settlement),
   };
   return ok({ top: { ...log.top, [decisionLogKeys.rows]: [...listAt(log.top, decisionLogKeys.rows), row] }, value: id.value });
 };

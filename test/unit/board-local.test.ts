@@ -4009,6 +4009,29 @@ describe('the local connector: close a request with a relayed answer', () => {
     valueOf(await localOf(repo.deps).closeRequest('D-1', { decider: requestDeciders.coordinator, decision: 'Yes' }));
     expect(repo.textOf(fileNames.decisionLog)).not.toContain('relayed');
   });
+
+  it('adds the name of who passed on the answer only when it is given, for a close and for a log', async () => {
+    const row = { decision: 'Use plan A', date: expect.stringMatching(/^[0-9-]{10}$/) as unknown, decider: 'coordinator', relayed: 'owner answer, relayed by the coordinator, no owner proof' };
+    for (const extra of [{}, { relayed_by: 'session-2' }]) {
+      const repo = await decideRepo();
+      const settlement: RequestSettlement = { ...RELAYED, ...('relayed_by' in extra ? { relayedBy: 'session-2' } : {}) };
+      valueOf(await localOf(repo.deps).closeRequest('D-1', settlement));
+      valueOf(await localOf(repo.deps).logDecision({ ...settlement, title: 'Other' }));
+      const rows = valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows.map(({ record }) => record);
+      expect(rows).toEqual([{ item: 'D-1: Pick a plan', ...row, ...extra }, { item: 'D-2: Other', ...row, ...extra }]);
+      expect(repo.commits).toHaveLength(2);
+    }
+  });
+
+  it.each(['Owner', 'two words', ''])('refuses the name %j of a relay with exit 2 for a close and for a log, and writes nothing', async (relayedBy) => {
+    const repo = await decideRepo();
+    const before = new Map(repo.deps.files);
+    const settlement: RequestSettlement = { ...RELAYED, relayedBy };
+    expect(exitOf(await localOf(repo.deps).closeRequest('D-1', settlement))).toBe(2);
+    expect(exitOf(await localOf(repo.deps).logDecision({ ...settlement, title: 'Other' }))).toBe(2);
+    expect(repo.commits).toEqual([]);
+    expect(repo.deps.files).toEqual(before);
+  });
 });
 
 describe.each([
