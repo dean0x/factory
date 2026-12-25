@@ -518,7 +518,12 @@ it('refuses broken waiting JSON when the last commit lacks an answered request',
 
   const result = await repair(true);
 
-  expect(result).toMatchObject({ code: 1, err: expect.stringContaining('cannot undo D-2: the last commit does not hold the request or complete owner answer') });
+  expect(result).toMatchObject({
+    code: 1,
+    err: expect.stringContaining('cannot undo D-2: the last commit does not hold the request or complete owner answer for the saved choice. ' +
+      'The saved record can be older than this edit. Keep the board files as they are. ' +
+      'Look for the request in waiting.json and decision-log.json in the last commit.'),
+  });
   expect(await snapshot()).toEqual(before);
   expect(await readFile(ownerFile())).toEqual(proof);
 });

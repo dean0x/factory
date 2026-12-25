@@ -98,7 +98,9 @@ export const repairAnswerCheck = (deps: Deps, home: string, node: string, rules:
       const answer = answerAtHead(head.value, record, rules);
       // If the files cannot be compared, check each saved answer against the last commit.
       if (check && (unproved || affected.has(id)) && answer === 'missing') {
-        return failure(`cannot undo ${id}: the last commit does not hold the ${requestWords.request} or complete ${roles.owner} answer for the saved choice`);
+        return failure(`cannot undo ${id}: the last commit does not hold the ${requestWords.request} or complete ${roles.owner} answer for the saved choice. ` +
+          `The saved record can be older than this edit. Keep the board files as they are. ` +
+          `Look for the ${requestWords.request} in ${files.waiting} and ${files.decisionLog} in the last commit.`);
       }
       retry ||= answer === 'open';
     }
