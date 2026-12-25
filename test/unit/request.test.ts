@@ -1179,6 +1179,8 @@ describe('request close: owner prefix', () => {
 
   it.each([
     [prefix, `Private: [From ${display}, by any node, at any date] approve`],
+    [prefix, `Private: [From  ${display}, by any node, at any date] approve`],
+    [prefix, `Private: [From ${display}, by , at any date] approve`],
     ['{owner}', `Private: ${display} said yes`],
   ])('refuses a relay with the owner prefix %s without an echo or write', async (template, decision) => {
     const repo = await nodeWithPrefix(template);
