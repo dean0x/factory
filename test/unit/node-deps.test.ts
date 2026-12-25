@@ -767,6 +767,44 @@ describe('node deps: fs', () => {
     if (!result.ok) expect(result.error.message).toContain('ENOENT');
   });
 
+  describe('a read from the end', () => {
+    it('returns only the last bytes and reports a cut', async () => {
+      const file = fresh('tail.txt');
+      await writeFile(file, 'abcédef');
+      expect(await deps.fs.readTail(file, 4)).toEqual({ ok: true, value: { text: '�def', cut: true } });
+      expect(await deps.fs.readTail(file, 8)).toEqual({ ok: true, value: { text: 'abcédef', cut: false } });
+      expect(await deps.fs.readTail(file, 0)).toEqual({ ok: true, value: { text: '', cut: true } });
+    });
+
+    it('distinguishes a missing file from a failed read', async () => {
+      const file = fresh('tail-missing.txt');
+      expect(await deps.fs.readTail(file, 8)).toEqual({ ok: true, value: null });
+      await mkdir(file);
+      expect(await deps.fs.readTail(file, 8)).toMatchObject({ ok: false });
+    });
+
+    it('does not follow a link to a regular file', async () => {
+      const file = fresh('tail-target.txt');
+      const link = fresh('tail-link');
+      await writeFile(file, 'test');
+      await symlink(file, link);
+      expect(await deps.fs.readTail(link, 8)).toMatchObject({ ok: false });
+    });
+
+    it('refuses a pipe without a writer', async () => {
+      const file = fresh('tail-pipe');
+      const made = await deps.run('mkfifo', [file]);
+      expect(made.ok && made.value.exitCode).toBe(0);
+      expect(await deps.fs.readTail(file, 8)).toMatchObject({ ok: false });
+    });
+
+    it.each([-1, 1.5, Infinity])('refuses a byte limit of %s', async (limit) => {
+      const file = fresh('tail-cap.txt');
+      await writeFile(file, 'test');
+      expect(await deps.fs.readTail(file, limit)).toMatchObject({ ok: false });
+    });
+  });
+
   describe('a read with a size limit', () => {
     it('reads a file that is exactly as large as the limit', async () => {
       const file = fresh('limit-exact.txt');
