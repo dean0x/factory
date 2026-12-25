@@ -79,12 +79,6 @@ export const guardStatesOf = (id: string): readonly (readonly [string, GuardedSe
   ['off with no record', { off: [id], record: false }, true],
 ];
 
-/** The two folder origins of a node, as the factory list names them. */
-export const FOLDER_ORIGINS = [
-  ['an own folder', 'own'],
-  ['a received folder', 'received'],
-] as const;
-
 /** The deps with one failed read of the guard store: the read with the place `faulted` in the order of the reads. */
 export const withStoreReadFault = (deps: FakeDeps, faulted: number): Deps => {
   let reads = 0;

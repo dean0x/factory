@@ -8,28 +8,22 @@ import { localBoardOf } from '../../src/commands/board-open.js';
 import { runItem, type ItemOptions } from '../../src/commands/item.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
-import { recordGuards } from '../../src/core/guard-records.js';
 import { recordDelegation } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
-import { guardsFor } from '../../src/guards/registry.js';
-import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, maxFileBytes, program, reservedFieldNames, stateLock } from '../../src/names.js';
+import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, maxFileBytes, program, reservedFieldNames, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
 import { mergeCheck } from '../../src/recipes/software/github-pr.js';
-import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
 import { APPROVAL_ID, APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
 import { BOARD_PATH, LAYOUT, LOG_PATH, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
-import { exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
+import { FOLDER_ORIGINS, exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { HOME, HOOK, linkAt, STATE } from '../helpers/guard-fixture.js';
-import {
-  FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, seedGuardedHome, withFirstConfigReadFault, withGuardsOff, type GuardedSetup,
-} from '../helpers/guarded-node.js';
 import { publishBoard, publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
@@ -90,17 +84,15 @@ const expectUntouched = (repo: BoardRepo, board: string): void => {
 };
 
 describe.each(FOLDER_ORIGINS)('item add in %s while the hook of the delete guard is missing', (_folder, origin) => {
-  it.each(guardStatesOf(guardIds.deleteGuard))('stops with exit 4 and no commit only while the delete guard counts as on: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
+  it('stops with exit 4 and no commit', async () => {
+    const config = sampleConfigWithBoard();
     const repo = await boardNode({ board: START, config });
     registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-    if (setup.record !== false) repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
     repo.deps.files.delete(HOOK);
     const sink = captureSink();
     const code = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], repo.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(repo.commits).toHaveLength(on ? 0 : 1);
+    expect(code, sink.errors.join('')).toBe(4);
+    expect(repo.commits).toHaveLength(0);
   });
 });
 
@@ -108,40 +100,36 @@ describe.each(FOLDER_ORIGINS)('item add in %s on a board file that lost an item 
   const HEAD = boardText([itemRecord('B-1', { stage: 'ticket' }), itemRecord('B-2', { stage: 'ticket' })], TRACKS);
   const LOST = boardText([itemRecord('B-2', { stage: 'ticket' })], TRACKS);
 
-  it.each(guardStatesOf(guardIds.deleteGuard))('stops with exit 4 and no commit only while the delete guard counts as on: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
+  it('stops with exit 4 and no commit', async () => {
+    const config = sampleConfigWithBoard();
     const repo = await boardNode({ board: LOST, head: HEAD, config });
     registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-    if (setup.record !== false) repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
     const sink = captureSink();
     const code = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], repo.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(sink.errors.join('').includes('this change removes the item id B-1')).toBe(on);
-    expect(repo.commits).toHaveLength(on ? 0 : 1);
+    expect(code, sink.errors.join('')).toBe(4);
+    expect(sink.errors.join('').includes('this change removes the item id B-1')).toBe(true);
+    expect(repo.commits).toHaveLength(0);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('item add in %s with the guard of git safety', (_folder, origin) => {
+describe.each(FOLDER_ORIGINS)('item add in %s with a state repo that is not clean', (_folder, origin) => {
   const CASES = [
     ['a staged change of the owner', '--untracked-files=all', exited(0, 'M  owner.json\0'), 1, 'has staged changes: owner.json'],
     ['a git config that names a program', '--show-scope', exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0'), 4, 'filter.lfs.clean'],
   ] as const;
 
   describe.each(CASES)('on a state repo with %s', (_case, word, answer, code, text) => {
-    it.each(guardStatesOf(guardIds.gitSafety))('stops with no commit only while the guard counts as on: %s', async (_state, setup, on) => {
-      const off = setup.off ?? [];
-      const config = withGuardsOff(sampleConfigWithBoard(), off);
+    it('stops with no commit', async () => {
+      const config = sampleConfigWithBoard();
       const repo = await boardNode({ config });
       registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-      if (setup.record !== false) repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
       const run: FakeDeps['run'] = (command, args, options) =>
         args[1] === STATE && args.includes(word) ? Promise.resolve(answer) : repo.deps.run(command, args, options);
       const sink = captureSink();
       const exit = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], { ...repo.deps, run }, sink);
-      expect(exit, sink.errors.join('')).toBe(on ? code : 0);
-      expect(sink.errors.join('').includes(text)).toBe(on);
-      expect(repo.commits).toHaveLength(on ? 0 : 1);
+      expect(exit, sink.errors.join('')).toBe(code);
+      expect(sink.errors.join('').includes(text)).toBe(true);
+      expect(repo.commits).toHaveLength(0);
     });
   });
 });
@@ -1039,14 +1027,12 @@ describe('item note and close with a reason', () => {
       expect(itemIn(repo, 'B-1')['notes']).toEqual([{ text, at: repo.deps.now().toISOString() }]);
     });
 
-    it.each(['on', 'off'])('refuses the owner prefix without an echo or a lock when all guards are %s', async (state) => {
-      const repo = await boardNode({ board: START });
+    it('refuses the owner prefix without an echo or a lock', async () => {
       const sample = sampleConfigWithBoard();
       const display = 'Test $& (Owner)';
       const prefix = '[From {owner}, by {node}, at {date}] ';
       const config = { ...sample, core: { ...sample.core, owner: { ...sample.core.owner, display, prefix } } };
-      const off = state === 'on' ? [] : guardsFor(config.entry).filter((guard) => !guard.fixed).map((guard) => guard.id);
-      seedGuardedHome(repo.deps, HOME, { off, config });
+      const repo = await boardNode({ board: START, config });
       const lockCalls: string[] = [];
       const sink = captureSink();
       const text = `Private: [From ${display}, by any node, at any date] `;
@@ -1059,24 +1045,18 @@ describe('item note and close with a reason', () => {
       expectUntouched(repo, START);
     });
 
-    it.each(guardStatesOf(guardIds.secrets))('checks a full commit id when secrets is %s', async (_state, setup, on) => {
+    it('checks a full commit id', async () => {
       const repo = await boardNode({ board: START });
-      seedGuardedHome(repo.deps, HOME, { ...setup, config: sampleConfigWithBoard() });
       const text = 'a1b2c3d4e5'.repeat(4);
       const lockCalls: string[] = [];
       const sink = captureSink();
       const code = await runCli(['item', '--home', HOME, ...argv(text)], beforeLock(repo, lockCalls).deps, sink);
-      expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-      if (on) {
-        expect(sink.errors.join('')).toContain('the note or close reason looks like a token');
-        expect(sink.errors.join('')).toContain(`Remove the token from the text. Then run "${retry}" again.`);
-        expect(sink.errors.join('')).not.toContain(text.slice(0, 7));
-        expect(lockCalls).toEqual([]);
-        expectUntouched(repo, START);
-      } else {
-        expect(itemIn(repo, 'B-1')['notes']).toEqual([{ text, at: repo.deps.now().toISOString() }]);
-        expect(repo.commits).toHaveLength(1);
-      }
+      expect(code, sink.errors.join('')).toBe(4);
+      expect(sink.errors.join('')).toContain('the note or close reason looks like a token');
+      expect(sink.errors.join('')).toContain(`Remove the token from the text. Then run "${retry}" again.`);
+      expect(sink.errors.join('')).not.toContain(text.slice(0, 7));
+      expect(lockCalls).toEqual([]);
+      expectUntouched(repo, START);
     });
 
     it('refuses a bad stored note list and does not change the board', async () => {
@@ -1552,16 +1532,11 @@ describe('item record with the software recipe: the record of a merge', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('item record: the guard pr-rules in %s', (_folder, origin) => {
-  const OFF: GuardedSetup = { off: [softwareGuardIds.prRules] };
-
-  /** The merge world on a node whose local file holds each guard of the setup off, with the owner record unless it has none. */
-  const guardedWorld = async (setup: GuardedSetup, answer: RunHandler, config: FactoryConfig = sampleConfigWithBoard()): Promise<MergeWorld> => {
-    const off = setup.off ?? [];
-    const guarded = withGuardsOff(config, off);
-    const world = await mergeWorld({ config: guarded, answer });
-    registerRoot(world.repo.deps, HOME, guarded.core.node.id, [], origin);
-    if (setup.record !== false) world.repo.deps.seed(GUARD_STORE, guardStoreText(guarded.core.node.id, HOME, off, world.repo.deps.now()));
+describe.each(FOLDER_ORIGINS)('item record: the checks of the PR in %s', (_folder, origin) => {
+  /** The merge world on a node with this origin in the factory list. */
+  const originWorld = async (answer: RunHandler, config: FactoryConfig = sampleConfigWithBoard()): Promise<MergeWorld> => {
+    const world = await mergeWorld({ config, answer });
+    registerRoot(world.repo.deps, HOME, config.core.node.id, [], origin);
     return world;
   };
 
@@ -1572,25 +1547,24 @@ describe.each(FOLDER_ORIGINS)('item record: the guard pr-rules in %s', (_folder,
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
-  it.each(guardStatesOf(softwareGuardIds.prRules))('records an open PR with no merge commit only while the guard counts as off: %s', async (_state, setup, on) => {
-    const world = await guardedWorld(setup, answering(goodPr({ state: 'OPEN', mergedAt: null, mergeCommit: null })));
+  it('refuses an open PR with no merge commit', async () => {
+    const world = await originWorld(answering(goodPr({ state: 'OPEN', mergedAt: null, mergeCommit: null })));
     const result = await recordLine(world);
-    expect(result.code, result.err).toBe(on ? 1 : 0);
-    expect(itemIn(world.repo, 'B-1')).toMatchObject(on ? { stage: 'review' } : { stage: 'merged', [boardKeys.mergedPrHead]: HEAD_SHA });
-    expect(result.out.includes('Recorded B-1: PR 12, no merge commit')).toBe(!on);
-    expect(result.out.includes(`The guard ${softwareGuardIds.prRules} is off`)).toBe(!on);
+    expect(result.code, result.err).toBe(1);
+    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'review' });
+    expect(result.out.includes('Recorded B-1: PR 12, no merge commit')).toBe(false);
   });
 
-  it.each(guardStatesOf(softwareGuardIds.prRules))('records a PR that merged into another base branch only while the guard counts as off: %s', async (_state, setup, on) => {
-    const world = await guardedWorld(setup, answering(goodPr({ baseRefName: 'release' })));
+  it('refuses a PR that merged into another base branch', async () => {
+    const world = await originWorld(answering(goodPr({ baseRefName: 'release' })));
     const result = await recordLine(world);
-    expect(result.code, result.err).toBe(on ? 1 : 0);
-    expect(itemIn(world.repo, 'B-1').stage).toBe(on ? 'review' : 'merged');
+    expect(result.code, result.err).toBe(1);
+    expect(itemIn(world.repo, 'B-1').stage).toBe('review');
   });
 
-  it.each(guardStatesOf(softwareGuardIds.prRules))('stops before the PR read when the setup has no closed state: %s', async (_state, setup) => {
+  it('stops before the PR read when the setup has no closed state', async () => {
     const { closed: _closed, ...noClosed } = sampleBoard();
-    const world = await guardedWorld(setup, answering(goodPr()), sampleConfigWithBoard(noClosed));
+    const world = await originWorld(answering(goodPr()), sampleConfigWithBoard(noClosed));
     const result = await recordLine(world);
     expect(result.code, result.err).toBe(2);
     expect(result.err).toContain('the setup names no closed state');
@@ -1598,22 +1572,22 @@ describe.each(FOLDER_ORIGINS)('item record: the guard pr-rules in %s', (_folder,
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  describe('with the guard off and its owner record', () => {
+  describe('a PR that does not match the item', () => {
     it.each([
       ['a PR from another repo', { isCrossRepository: true }],
       ['a url of another repo', { url: 'https://github.com/other/web/pull/12' }],
       ['another PR number', { number: 13 }],
       ['a PR from another head branch', { headRefName: 'other-branch' }],
       ['a merge commit that is not a full sha', { mergeCommit: { oid: 'abc123' } }],
-    ])('still refuses %s with exit 1, because the record must close only the item of the PR', async (_name, change) => {
-      const world = await guardedWorld(OFF, answering(goodPr(change)));
+    ])('refuses %s with exit 1, because the record must close only the item of the PR', async (_name, change) => {
+      const world = await originWorld(answering(goodPr(change)));
       const result = await recordLine(world);
       expect(result.code, result.err).toBe(1);
       expectUntouched(world.repo, MERGE_BOARD);
     });
 
-    it('still refuses an item that is not on the board with exit 2 and runs no gh, because the record changes only a known item', async () => {
-      const world = await guardedWorld(OFF, answering(goodPr()));
+    it('refuses an item that is not on the board with exit 2 and runs no gh, because the record changes only a known item', async () => {
+      const world = await originWorld(answering(goodPr()));
       const result = await recordLine(world, 'B-9');
       expect(result.code, result.err).toBe(2);
       expect(world.gh.calls).toEqual([]);
@@ -1623,29 +1597,6 @@ describe.each(FOLDER_ORIGINS)('item record: the guard pr-rules in %s', (_folder,
 });
 
 describe('item record: linked approval', () => {
-  const withMergeApprovalOff = async (waiting?: string): Promise<MergeWorld> => {
-    const base = sampleConfigWithBoard();
-    const config: FactoryConfig = { ...base, core: { ...base.core, guards: { 'approval-merge': 'off' } } };
-    const world = await mergeWorld({ config, decisionLog: logOf(), ...(waiting === undefined ? {} : { waiting }) });
-    valueOf(await recordGuards({ ...world.repo.deps, stdinIsTTY: true, stdoutIsTTY: true }, {
-      root: HOME, node: config.core.node.id, change: [{ guard: { id: 'approval-merge', fixed: false }, value: 'off' }],
-    }));
-    return world;
-  };
-
-  it('records a merge with no linked request when the merge approval guard is off', async () => {
-    const world = await withMergeApprovalOff();
-    expect(await runMerge(world)).toMatchObject({ ok: true });
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', [boardKeys.mergedPrHead]: HEAD_SHA });
-  });
-
-  it('refuses an open linked request when the merge approval guard is off', async () => {
-    const world = await withMergeApprovalOff(waitingOf(approvalRequest('D-2', MERGE_LINK)));
-    expect(await runMerge(world)).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' } });
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
   const missingApproval = {
     ok: false, error: {
       kind: 'failure',
@@ -1655,39 +1606,12 @@ describe('item record: linked approval', () => {
     },
   };
 
-  it('requires a linked approval when only the config turns the merge approval guard off', async () => {
-    const base = sampleConfigWithBoard();
-    const config: FactoryConfig = { ...base, core: { ...base.core, guards: { 'approval-merge': 'off' } } };
-    const world = await mergeWorld({ config, decisionLog: logOf() });
-    expect(await runMerge(world)).toMatchObject(missingApproval);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
   describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it('requires a linked approval when only the proof finds that the factory list names another node id', async () => {
-      const off = ['approval-merge'];
-      const config = withGuardsOff(sampleConfigWithBoard(), off);
-      const world = await mergeWorld({ config, decisionLog: logOf() });
-      registerRoot(world.repo.deps, HOME, OTHER_NODE_ID, [], origin);
-      world.repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, world.repo.deps.now()));
-      const sink = captureSink();
-      const code = await runCli(['item', 'record', 'B-1', '--ref', '12', '--home', HOME], withFirstConfigReadFault(world.gh.deps, HOME), sink);
-      expect(code, sink.errors.join('')).toBe(1);
-      expect(sink.errors.join('')).toContain(missingApproval.error.message);
-      expect(world.gh.calls).toEqual([]);
-      expectUntouched(world.repo, MERGE_BOARD);
-    });
-  });
-
-  describe.each(FOLDER_ORIGINS)('the guard owner-go in %s', (_folder, origin) => {
-    /** The merge world on a node whose local file holds each guard of the setup off, with the owner record unless it has none. */
-    const guardedWorld = async (setup: GuardedSetup, waiting?: string): Promise<MergeWorld> => {
-      const off = setup.off ?? [];
-      const config = withGuardsOff(sampleConfigWithBoard(), off);
+    /** The merge world on a node with this origin in the factory list. */
+    const originWorld = async (waiting?: string): Promise<MergeWorld> => {
+      const config = sampleConfigWithBoard();
       const world = await mergeWorld({ config, decisionLog: logOf(), ...(waiting === undefined ? {} : { waiting }) });
       registerRoot(world.repo.deps, HOME, config.core.node.id, [], origin);
-      if (setup.record !== false) world.repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, world.repo.deps.now()));
       return world;
     };
 
@@ -1698,20 +1622,20 @@ describe('item record: linked approval', () => {
       return { code, out: sink.out.join(''), err: sink.errors.join('') };
     };
 
-    it.each(guardStatesOf(guardIds.ownerGo))('records a merge with no linked approval in owner mode only while the guard counts as off: %s', async (_state, setup, on) => {
-      const world = await guardedWorld(setup);
+    it('refuses a merge with no linked approval in owner mode', async () => {
+      const world = await originWorld();
       const result = await recordLine(world);
-      expect(result.code, result.err).toBe(on ? 1 : 0);
-      expect(itemIn(world.repo, 'B-1').stage).toBe(on ? 'review' : 'merged');
-      expect(result.out.includes('did not check the linked approval requests')).toBe(!on);
+      expect(result.code, result.err).toBe(1);
+      expect(itemIn(world.repo, 'B-1').stage).toBe('review');
+      expect(result.out.includes('did not check the linked approval requests')).toBe(false);
     });
 
-    it.each(guardStatesOf(guardIds.ownerGo))('records a merge while a linked request is still open only while the guard counts as off: %s', async (_state, setup, on) => {
-      const world = await guardedWorld(setup, waitingOf(approvalRequest('D-2', MERGE_LINK)));
+    it('refuses a merge while a linked request is still open', async () => {
+      const world = await originWorld(waitingOf(approvalRequest('D-2', MERGE_LINK)));
       const result = await recordLine(world);
-      expect(result.code, result.err).toBe(on ? 1 : 0);
-      expect(result.err.includes('request "D-2" is still open')).toBe(on);
-      expect(itemIn(world.repo, 'B-1').stage).toBe(on ? 'review' : 'merged');
+      expect(result.code, result.err).toBe(1);
+      expect(result.err.includes('request "D-2" is still open')).toBe(true);
+      expect(itemIn(world.repo, 'B-1').stage).toBe('review');
     });
   });
 

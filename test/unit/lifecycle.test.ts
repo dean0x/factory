@@ -12,7 +12,7 @@ import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-s
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import {
-  createFakeDeps,
+  FOLDER_ORIGINS, createFakeDeps,
   exited,
   registerRoot,
   withFailingWrites,
@@ -22,7 +22,7 @@ import {
 } from '../helpers/fake-deps.js';
 import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import {
-  FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, withStoreReadFault, type GuardedSetup,
+  GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, withStoreReadFault, type GuardedSetup,
 } from '../helpers/guarded-node.js';
 import { captureSink } from '../helpers/sink.js';
 import { runReboot, runRestart, runShutdown } from '../helpers/package-registry.js';

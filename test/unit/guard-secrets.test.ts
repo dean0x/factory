@@ -3,7 +3,8 @@ import { runCli } from '../../src/cli/run.js';
 import { checkIds, commands, flags, flagText, guardDoctorWords, guardIds } from '../../src/names.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { gitHandler } from '../helpers/git-fake.js';
-import { FOLDER_ORIGINS, GUARDED_HOME, guardedNode, guardStatesOf } from '../helpers/guarded-node.js';
+import { FOLDER_ORIGINS } from '../helpers/fake-deps.js';
+import { GUARDED_HOME, guardedNode, guardStatesOf } from '../helpers/guarded-node.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 

@@ -40,7 +40,7 @@ import { fileTemplates } from '../../src/templates/index.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
 import { layer1Blocks, layer2Blocks } from '../helpers/blocks.js';
 import {
-  createFakeDeps,
+  FOLDER_ORIGINS, createFakeDeps,
   exited,
   FAKE_PROGRAM_ARGV,
   registerRoot,
@@ -51,7 +51,7 @@ import {
   type RunHandler,
 } from '../helpers/fake-deps.js';
 import {
-  FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withStoreReadFault,
+  GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withStoreReadFault,
 } from '../helpers/guarded-node.js';
 import { captureSink } from '../helpers/sink.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';

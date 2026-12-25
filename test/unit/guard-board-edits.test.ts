@@ -10,9 +10,9 @@ import { mergedStage } from '../../src/recipes/software/board.js';
 import { claimActiveMachine } from '../../src/state/active-machine.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
-import { registerRoot } from '../helpers/fake-deps.js';
+import { FOLDER_ORIGINS, registerRoot } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
+import { GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 

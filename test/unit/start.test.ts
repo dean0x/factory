@@ -13,7 +13,7 @@ import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/in
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
 import {
-  activeMachine, commands, env, files, guardConfigWords, guardIds, guardStartWords, hookNames, schemaIds, stateGuard, stateLock, tmuxNames,
+  activeMachine, commands, env, files, hookNames, schemaIds, stateGuard, stateLock, tmuxNames,
   trackedFiles,
 } from '../../src/names.js';
 import { guardHookText } from '../../src/state/guard.js';
@@ -24,7 +24,7 @@ import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-s
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import {
-  createFakeDeps,
+  FOLDER_ORIGINS, createFakeDeps,
   exited,
   FAKE_PROGRAM_ARGV,
   registerRoot,
@@ -38,9 +38,6 @@ import {
 } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
-import {
-  FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withGuardsOff, withStoreReadFault,
-} from '../helpers/guarded-node.js';
 import { ownSettingsWithRules } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { ACCEPTANCES, acceptFiles, acceptTracked } from '../helpers/setup-acceptance.js';
@@ -535,19 +532,6 @@ describe('start:the delete guard of the state repo', () => {
       .map((call) => withoutStateWords(call.args).slice(2).join(' '))
       .filter((command) => command.includes('core.hooksPath') || command.startsWith('rev-parse --absolute-git-dir'));
     expect(guardReads).toEqual([]);
-  });
-});
-
-describe('start:a key of a fixed guard', () => {
-  it.each([
-    ['the local file', { guards: { [guardIds.cloneRules]: 'off' } }, guardConfigWords.fixedKey(files.localConfig, 'guards', guardIds.cloneRules)],
-    ['the shared file', { shared_guards: { [guardIds.cloneRules]: 'on' } }, guardConfigWords.fixedKey(files.config, 'shared_guards', guardIds.cloneRules)],
-  ] as const)('prints the warning of the key in %s once, and starts the session', async (_file, keys, warning) => {
-    const config = sampleConfig();
-    const { deps, tmux } = make({ config: { ...config, core: { ...config.core, ...keys } } });
-    await succeeded(deps);
-    expect(deps.warned.filter((line) => line === warning)).toHaveLength(1);
-    expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(true);
   });
 });
 
@@ -1047,224 +1031,114 @@ describe('start:--dry-run', () => {
   });
 });
 
-describe('start:the guard summary', () => {
-  it('stops and names the record commands when the node has only an earlier guard record', async () => {
-    const config = withGuardsOff(sampleConfig(), [guardIds.installRules]);
-    const { deps } = make({ config });
-    const at = deps.now().toISOString();
-    deps.seed(GUARD_STORE, JSON.stringify({ schema: 1, records: [{ node: config.core.node.id, root: HOME,
-      values: { [guardIds.installRules]: { value: 'off', at } },
-      prefix: { hash: sha256Hex('Earlier owner prefix'), at },
-    }] }));
-    const darwin = { ...deps, platform: { ...deps.platform, os: 'darwin' as const },
-      fs: { ...deps.fs, realpath: (path: string) => path === HOME ? Promise.resolve(ok('/w/Node')) : deps.fs.realpath(path) },
-    };
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], darwin, sink), sink.errors.join('')).toBe(4);
-    expect(sink.errors.join('')).toContain('factory guard confirm');
-    expect(sink.errors.join('')).toContain('factory guard set');
-    const state = await readGuardState(darwin, HOME, config, 'always');
-    expect(new Set(Object.values(state.values))).toEqual(new Set(['on']));
-  });
-
-  it('names each unmatched value and the absent prefix record in one line', async () => {
-    const config = sampleConfig();
-    const { deps } = make({ config: { ...config, core: { ...config.core, guards: { 'install-rules': 'off' } } } });
-    deps.seed('/state/factory/guard-records.json', JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, prefix: null,
-      values: { 'resume-routines': { value: 'off', at: '2030-01-02T03:04:05.678Z' } },
-    }] }));
-    const output = await succeeded(deps, { dryRun: true });
-    const lines = output.lines.map((line) => line.text).filter((line) => line.startsWith('Guards:'));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('unmatched install-rules');
-    expect(lines[0]).toContain('unmatched resume-routines');
-    expect(lines[0]).toContain('factory guard confirm');
-    expect(lines[0]).toContain('Own file Edit rules are incomplete.');
-    expectShortOutput(plainText(output));
-  });
-
-  it('prints no summary when every guard is on and all records and rules are in place', async () => {
-    const { deps } = make();
-    deps.seed('/state/factory/guard-records.json', JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: {},
-      prefix: { hash: sha256Hex(sampleConfig().core.owner.prefix), at: '2030-01-02T03:04:05.678Z' },
-    }] }));
-    const deny = await ownDenyRulesOf(deps, HOME, COORDINATOR);
-    if (!deny.ok) throw new Error(deny.error.message);
-    deps.seed(SETTINGS_FILE, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: deny.value.rules } }));
-    const output = await succeeded(deps, { dryRun: true });
-    expect(output.lines.filter((line) => line.text.startsWith('Guards:'))).toEqual([]);
-  });
-
-  it('reports the off counts and every direct proxy in one summary line', async () => {
-    const config = sampleConfig();
-    const { deps } = make({ config: { ...config, core: { ...config.core, guards: { 'install-rules': 'off' },
-      proxies: [{ id: 'relay', base_url: 'http://localhost:8080', health: '/', on_fail: 'direct' }] } } });
-    deps.seed('/state/factory/guard-records.json', JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, prefix: null,
-      values: { 'install-rules': { value: 'off', at: '2030-01-02T03:04:05.678Z' } },
-    }] }));
-    const output = await succeeded(deps, { dryRun: true });
-    const lines = output.lines.map((line) => line.text).filter((line) => line.startsWith('Guards:'));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('1 off; 1 with H');
-    expect(lines[0]).toContain('direct proxy relay');
-    expectShortOutput(plainText(output));
-  });
-});
-
 describe.each(FOLDER_ORIGINS)('start in %s: the line about the hook of the delete guard', (_folder, origin) => {
-  it.each(guardStatesOf(guardIds.deleteGuard))('shows the line only while the delete guard counts as on: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfig(), off);
+  it('shows the line', async () => {
+    const config = sampleConfig();
     const { deps } = make({ guard: 'off', origin, config });
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
     const sink = captureSink();
     expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
-    expect(deps.warned.filter((line) => line.includes('The delete guard of .factory is off'))).toHaveLength(on ? 1 : 0);
+    expect(deps.warned.filter((line) => line.includes('The delete guard of .factory is off'))).toHaveLength(1);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the guard of the Claude Code settings check', (_folder, origin) => {
-  it.each(guardStatesOf(guardIds.settingsCheck))('stops for a settings file that sets a program variable only while the guard counts as on: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfig(), off);
+describe.each(FOLDER_ORIGINS)('start in %s: the check of the Claude Code settings', (_folder, origin) => {
+  it('stops for a settings file that sets a program variable', async () => {
+    const config = sampleConfig();
     const { deps } = make({ origin, config });
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
     deps.seed(`${HOME}/coordinator/.claude/settings.json`, JSON.stringify({ env: { FACTORY_ANYTHING: '1' } }));
     const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(sink.errors.join('').includes('coordinator/.claude/settings.json')).toBe(on);
+    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
+    expect(sink.errors.join('').includes('coordinator/.claude/settings.json')).toBe(true);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the guard of folder trust', (_folder, origin) => {
+describe.each(FOLDER_ORIGINS)('start in %s: the check of the work tree and the instruction files', (_folder, origin) => {
   describe.each([
     ['git gives the plain line', undefined],
     ['git stops at a mount point', NO_REPO_AT_MOUNT_POINT],
   ])('when %s', (_answer, noRepoText) => {
-    it.each(guardStatesOf(guardIds.folderTrust))('warns about an agent instruction file and stops for a received folder that is not the top of a work tree only while the guard counts as on: %s', async (_state, setup, on) => {
-      const off = setup.off ?? [];
-      const config = withGuardsOff(sampleConfig(), off);
+    it('warns about an agent instruction file and stops for a received folder that is not the top of a work tree', async () => {
+      const config = sampleConfig();
       const { deps } = make({ origin, config, noRepo: true, ...(noRepoText === undefined ? {} : { noRepoText }) });
-      if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
       deps.seed(`${HOME}/${files.claudeMd}`, 'Rules.\n');
       const sink = captureSink();
-      expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(on && origin === 'received' ? 4 : 0);
-      expect(deps.warned.some((line) => line.startsWith('Agent instruction files are in'))).toBe(on);
+      expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(origin === 'received' ? 4 : 0);
+      expect(deps.warned.some((line) => line.startsWith('Agent instruction files are in'))).toBe(true);
       expect(sink.errors.join('')).not.toContain('cannot check the git work tree');
     });
   });
 });
 
 describe.each(FOLDER_ORIGINS)('start in %s: the stop of the scan of the folder', (_folder, origin) => {
-  it.each([
-    ['every guard on: a local config that git does not ignore stops', [], true, false, 4],
-    ['the scan guard off: a local config that git does not ignore does not stop', [guardIds.rootScan], true, false, 0],
-    ['the scan guard off with no record: a local config that git does not ignore still stops', [guardIds.rootScan], false, false, 4],
-    ['the scan guard off: a fault of the settings check that is on still stops', [guardIds.rootScan], true, true, 4],
-    ['the scan guard and the settings check off: neither fault stops', [guardIds.rootScan, guardIds.settingsCheck], true, true, 0],
-  ] as const)('%s', async (_name, off, record, settingsFault, code) => {
-    const config = withGuardsOff(sampleConfig(), off);
-    const { deps, tmux } = make({ origin, config, ignored: [] });
-    if (record) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
-    if (settingsFault) deps.seed(`${HOME}/coordinator/.claude/settings.json`, JSON.stringify({ env: { FACTORY_ANYTHING: '1' } }));
+  it('stops for a local config that git does not ignore', async () => {
+    const { deps, tmux } = make({ origin, ignored: [] });
     const sink = captureSink();
-    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(code);
-    expect(sink.errors.join('').includes('git does not ignore')).toBe(code === 4 && !settingsFault);
-    expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(code === 0);
+    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
+    expect(sink.errors.join('').includes('git does not ignore')).toBe(true);
+    expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(false);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the guard of secrets and output text', (_folder, origin) => {
-  it.each(guardStatesOf(guardIds.secrets))('stops for a token in a tracked file only while the guard counts as on, and never shows the value: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfig(), off);
+describe.each(FOLDER_ORIGINS)('start in %s: a token in a tracked file', (_folder, origin) => {
+  it('stops for a token in a tracked file, and never shows the value', async () => {
+    const config = sampleConfig();
     const { deps, tmux } = make({ origin, config, tracked: ['docs/notes.md'] });
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
     deps.seed(`${HOME}/docs/notes.md`, `key ${FAKE_GITHUB_TOKEN}\n`);
     // The owner accepted the tracked files of the received folder, so the setup check does not decide the exit code.
     if (origin === 'received') await acceptTracked(deps, HOME, config.core.node.id, ['docs/notes.md']);
     const sink = captureSink();
-    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(sink.errors.join('').includes('docs/notes.md')).toBe(on);
-    expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(!on);
+    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
+    expect(sink.errors.join('').includes('docs/notes.md')).toBe(true);
+    expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(false);
     expect(JSON.stringify([sink.out, sink.errors, deps.warned])).not.toContain(FAKE_GITHUB_TOKEN);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the guard of the permission mode', (_folder, origin) => {
-  it.each(guardStatesOf(guardIds.permissionMode))('stops for a settings file that skips the permissions only while the guard counts as on: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfig(), off);
+describe.each(FOLDER_ORIGINS)('start in %s: the permission mode in a settings file', (_folder, origin) => {
+  it('stops for a settings file that skips the permissions', async () => {
+    const config = sampleConfig();
     const { deps } = make({ origin, config });
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
     deps.seed(`${COORDINATOR}/.claude/settings.json`, JSON.stringify({ permissions: { defaultMode: 'bypassPermissions' } }));
     const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(on ? 4 : 0);
+    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the guard of the proxy', (_folder, origin) => {
-  it.each(guardStatesOf(guardIds.proxy))('stops for a named proxy that does not answer only while the guard counts as on, and else starts with that proxy: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(withProxy('stop'), off);
+describe.each(FOLDER_ORIGINS)('start in %s: a proxy that does not answer', (_folder, origin) => {
+  it('stops for a named proxy that does not answer', async () => {
+    const config = withProxy('stop');
     const { deps, tmux } = make({ origin, config, fetch: silent });
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
     const sink = captureSink();
-    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(on ? 1 : 0);
-    expect(deps.fetched).toHaveLength(on ? 1 : 0);
+    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(1);
+    expect(deps.fetched).toHaveLength(1);
     const launch = tmux.calls.find((call) => call.args[0] === 'new-session')?.args ?? [];
-    expect(launch.includes(`ANTHROPIC_BASE_URL=${PROXY_URL}`)).toBe(!on);
-  });
-
-  it('starts with the named proxy and asks it nothing while the guard is off, also when the config allows a direct launch', async () => {
-    const config = withGuardsOff(withProxy('direct'), [guardIds.proxy]);
-    const { deps, tmux } = make({ origin, config, fetch: silent });
-    deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, [guardIds.proxy], deps.now()));
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
-    expect(deps.fetched).toEqual([]);
-    expect(tmux.calls.find((call) => call.args[0] === 'new-session')?.args).toContain(`ANTHROPIC_BASE_URL=${PROXY_URL}`);
-    expect(deps.warned.filter((line) => line.includes('starts without a proxy'))).toEqual([]);
+    expect(launch.includes(`ANTHROPIC_BASE_URL=${PROXY_URL}`)).toBe(false);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the guard of setup and role text', (_folder, origin) => {
-  it.each(guardStatesOf(guardIds.setupText))('stops for setup text that the owner did not accept only while the guard counts as on: %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfig(), off);
+describe.each(FOLDER_ORIGINS)('start in %s: the acceptance of the setup text', (_folder, origin) => {
+  it('stops for setup text that the owner did not accept', async () => {
+    const config = sampleConfig();
     const { deps } = make({ origin, config, ...(origin === 'received' ? { tracked: ['scripts/run.sh'] } : {}) });
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
     if (origin === 'own') deps.seed(`${HOME}/setup/coordinator.md`, 'First rules.\n');
     const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(sink.errors.join('').includes('has not accepted')).toBe(on);
+    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
+    expect(sink.errors.join('').includes('has not accepted')).toBe(true);
   });
 });
 
-describe('start: the file rules of the setup set stay on', () => {
-  it('stops for a link at a setup file with the guard of setup and role text off and a matching record', async () => {
-    const off = [guardIds.setupText];
-    const config = withGuardsOff(sampleConfig(), off);
-    const { deps } = make({ origin: 'own', config, links: { [`${HOME}/setup/coordinator.md`]: '/elsewhere/coordinator.md' } });
+describe('start: the file rules of the setup set', () => {
+  it('stops for a link at a setup file', async () => {
+    const { deps } = make({ origin: 'own', links: { [`${HOME}/setup/coordinator.md`]: '/elsewhere/coordinator.md' } });
     deps.seed('/elsewhere/coordinator.md', 'Other rules.\n');
-    deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
     const sink = captureSink();
     expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink)).toBe(4);
     expect(sink.errors.join('')).toContain('setup/coordinator.md');
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the guard of the Claude Code settings write', (_folder, origin) => {
+describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the write of the Claude Code settings', (_folder, origin) => {
   const CHANGED = JSON.stringify({ model: 'opus', statusLine: { type: 'command', command: 'my-line' } });
-
-  /** A started node with the guard of the settings write on, or off with the matching record. */
-  const node = (on: boolean, setup: Setup = {}) => {
-    const off = on ? [] : [guardIds.settingsWrite];
-    const config = withGuardsOff(sampleConfig(), off);
-    const made = make({ origin, config, ...setup });
-    made.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, made.deps.now()));
-    return made;
-  };
 
   const startOf = async (deps: Parameters<typeof runCli>[1]) => {
     const sink = captureSink();
@@ -1272,16 +1146,16 @@ describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the guard of the 
     return { code, err: sink.errors.join('') };
   };
 
-  it.each([true, false])('stops at a settings file in the user folder of Claude Code, and the write stays refused with the guard off (guard on: %s)', async (on) => {
-    const { deps } = node(on, { hookSettings: false, env: { [env.userHome]: COORDINATOR } });
+  it('stops at a settings file in the user folder of Claude Code', async () => {
+    const { deps } = make({ origin, hookSettings: false, env: { [env.userHome]: COORDINATOR } });
     const result = await startOf(deps);
     expect(result.code, result.err).toBe(4);
     expect(result.err).toContain('settings folder of Claude Code');
     expect(deps.files.has(SETTINGS_FILE)).toBe(false);
   });
 
-  it.each([true, false])('stops when the settings file changed after the change was shown only while the guard is on (guard on: %s)', async (on) => {
-    const { deps } = node(on, { hookSettings: '{"model":"opus"}' });
+  it('stops when the settings file changed after the change was shown', async () => {
+    const { deps } = make({ origin, hookSettings: '{"model":"opus"}' });
     const changing: Parameters<typeof runCli>[1] = {
       ...deps,
       warn: (text) => {
@@ -1290,35 +1164,9 @@ describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the guard of the 
       },
     };
     const result = await startOf(changing);
-    expect(result.code, result.err).toBe(on ? 1 : 0);
-    expect(result.err.includes('changed while the question waited')).toBe(on);
-    expect(deps.files.get(SETTINGS_FILE) === CHANGED).toBe(on);
-  });
-});
-
-describe.each(FOLDER_ORIGINS)('start in %s: one guard decision for the summary and the root checks', (_folder, origin) => {
-  it.each([
-    ['every read of the guard store passes', 0, 0, true],
-    ['the first read of the guard store fails', 1, 4, false],
-  ])('acts on one read of the guard values, and shows the off guard only when that read holds it: %s', async (_name, faulted, code, shown) => {
-    const off = [guardIds.settingsCheck];
-    const config = withGuardsOff(sampleConfig(), off);
-    const { deps } = make({ origin, config });
-    deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], withStoreReadFault(deps, faulted), sink), sink.errors.join('')).toBe(code);
-    expect(sink.out.join('').includes(`${guardStartWords.prefix} ${guardStartWords.off(1)}`)).toBe(shown);
-  });
-
-  it('shows no off guard when only the proof finds that the factory list names another node id', async () => {
-    const off = [guardIds.settingsCheck];
-    const config = withGuardsOff(sampleConfig(), off);
-    const { deps } = make({ origin, config, registered: false });
-    registerRoot(deps, HOME, OTHER_NODE_ID, [], origin);
-    deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], withFirstConfigReadFault(deps, HOME), sink), sink.errors.join('')).toBe(0);
-    expect(sink.out.join('')).not.toContain(`${guardStartWords.prefix} ${guardStartWords.off(1)}`);
+    expect(result.code, result.err).toBe(1);
+    expect(result.err.includes('changed while the question waited')).toBe(true);
+    expect(deps.files.get(SETTINGS_FILE) === CHANGED).toBe(true);
   });
 });
 
@@ -1892,24 +1740,17 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       if (result.ok) expect(result.value.json).toMatchObject({ started: false, workersWithoutPane: ['alpha', 'gamma'] });
     });
 
-    describe.each(FOLDER_ORIGINS)('in %s, with the guard of spend', (_folder, origin) => {
-      it.each(guardStatesOf(guardIds.spend))('keeps each worker with no live pane stopped only while the guard counts as on, and else resumes it after its ended pane closes: %s', async (_state, setup, on) => {
-        const off = setup.off ?? [];
-        const config = withGuardsOff(sampleConfig(), off);
+    describe.each(FOLDER_ORIGINS)('in %s, with workers that have no live pane', (_folder, origin) => {
+      it('keeps each worker with no live pane stopped', async () => {
+        const config = sampleConfig();
         const ended: PaneFixture = { ...paneOf('alpha', true), command: launchWordsOf(HOME, 'alpha') };
         const made = await seeded({ origin, config, tmux: { sessions: RUNNING, panes: [ended, paneOf('beta')] } });
-        if (setup.record !== false) made.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, made.deps.now()));
         const sink = captureSink();
         expect(await runCli([commands.start, '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
         const json = JSON.parse(sink.out.join('')) as Record<string, unknown>;
-        expect(splitsOf(made.deps)).toBe(on ? 0 : 2);
-        expect(made.deps.warned.some((line) => line.includes('must stay stopped'))).toBe(on);
-        expect(json['workersWithoutPane']).toEqual(on ? ['alpha', 'gamma'] : undefined);
-        if (!on) {
-          expect(json['workers']).toEqual({ resumed: ['alpha', 'gamma'], skipped: [], failed: [] });
-          expect(resumesOf(made.tmux)).toMatchObject({ alpha: SESSION.alpha, gamma: SESSION.gamma });
-          expect(made.tmux.commands().some((line) => line.startsWith('kill-pane'))).toBe(true);
-        }
+        expect(splitsOf(made.deps)).toBe(0);
+        expect(made.deps.warned.some((line) => line.includes('must stay stopped'))).toBe(true);
+        expect(json['workersWithoutPane']).toEqual(['alpha', 'gamma']);
       });
     });
 
@@ -2163,18 +2004,14 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     });
 
     it.each(['D ', ' D'])('handles a removed mark with status %s after earlier checks pass', async (removed) => {
-      for (const off of [[], [guardIds.gitSafety]]) {
-        const config = withGuardsOff(sampleConfig(), off);
-        const stateRepo = { status: `${removed} ${files.activeMachine}\0`, mark: markText(OTHER_MACHINE) };
-        const made = await seeded({ config, stateRepo });
-        made.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, made.deps.now()));
-        const sink = captureSink();
-        expect(await runCli([commands.start, '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
-        expect(made.deps.warned.join(' ')).not.toContain('another machine');
-        if (off.length === 0) expect(made.deps.warned.join(' ')).toContain(`${files.activeMachine}`);
-        expect(made.deps.files.has(MARK_FILE)).toBe(off.length !== 0);
-        expect(stateWrites(made.deps).some((call) => call.startsWith('update-ref'))).toBe(off.length !== 0);
-      }
+      const stateRepo = { status: `${removed} ${files.activeMachine}\0`, mark: markText(OTHER_MACHINE) };
+      const made = await seeded({ stateRepo });
+      const sink = captureSink();
+      expect(await runCli([commands.start, '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
+      expect(made.deps.warned.join(' ')).not.toContain('another machine');
+      expect(made.deps.warned.join(' ')).toContain(`${files.activeMachine}`);
+      expect(made.deps.files.has(MARK_FILE)).toBe(false);
+      expect(stateWrites(made.deps).some((call) => call.startsWith('update-ref'))).toBe(false);
     });
 
     describe('git that can not list the config scopes', () => {

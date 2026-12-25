@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { checkIds, commands, flags, flagText, guardDoctorWords, guardIds, guardRecordWords, guardStartWords } from '../../src/names.js';
+import { FOLDER_ORIGINS } from '../helpers/fake-deps.js';
 import {
-  FOLDER_ORIGINS, GUARDED_HOME, guardedNode, guardStatesOf, OTHER_NODE_ID, unloadableConfig, withFirstConfigReadFault, withStoreReadFault,
+  GUARDED_HOME, guardedNode, guardStatesOf, OTHER_NODE_ID, unloadableConfig, withFirstConfigReadFault, withStoreReadFault,
 } from '../helpers/guarded-node.js';
 import { captureSink } from '../helpers/sink.js';
 

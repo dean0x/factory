@@ -3,7 +3,8 @@ import { runCli } from '../../src/cli/run.js';
 import { checkIds, commands, flags, flagText, guardIds } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import type { FakeDeps } from '../helpers/fake-deps.js';
-import { FOLDER_ORIGINS, GUARDED_HOME, guardedNode, guardStatesOf } from '../helpers/guarded-node.js';
+import { FOLDER_ORIGINS } from '../helpers/fake-deps.js';
+import { GUARDED_HOME, guardedNode, guardStatesOf } from '../helpers/guarded-node.js';
 import { captureSink } from '../helpers/sink.js';
 
 interface CheckLine {

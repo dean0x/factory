@@ -7,7 +7,7 @@ import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { guardIds, launchConfirm, marker, maxFileBytes, maxSetupTextBytes, nodeSendReasons, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
+import { launchConfirm, marker, maxFileBytes, maxSetupTextBytes, nodeSendReasons, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
@@ -16,11 +16,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import {
-  FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withGuardsOff, withStoreReadFault,
-  type GuardedSetup,
-} from '../helpers/guarded-node.js';
-import {
-  createFakeDeps,
+  FOLDER_ORIGINS, createFakeDeps,
   exited,
   missingProgram,
   registerRoot,
@@ -1076,25 +1072,20 @@ describe('worker new: the settings that the clone tracks stop the command before
 });
 
 const PROGRAM_VARIABLE = '{"env":{"FACTORY_ANYTHING":"1"}}\n';
-const settingsCheckSetup = ({ off = [], record }: GuardedSetup): Pick<Setup, 'config' | 'seed'> => ({
-  config: withGuardsOff(sampleConfig(), off),
-  seed: record === false ? {} : { [GUARD_STORE]: guardStoreText('demo', HOME, off, new Date('2026-11-01T00:00:00.000Z')) },
-});
 
-describe.each(FOLDER_ORIGINS)('worker new: the guard of the Claude Code settings check in %s', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.settingsCheck))('stops a tracked settings file that sets a program variable only while the guard is on, with the guard %s', async (_state, setup, on) => {
-    const made = make({ ...settingsCheckSetup(setup), origin, head: [{ path: '.claude/settings.json', text: PROGRAM_VARIABLE }] });
+describe.each(FOLDER_ORIGINS)('worker new: the check of the Claude Code settings in %s', (_title, origin) => {
+  it('stops a tracked settings file that sets a program variable', async () => {
+    const made = make({ origin, head: [{ path: '.claude/settings.json', text: PROGRAM_VARIABLE }] });
     const sink = captureSink();
     const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes'], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(made.deps.dirs.has(COPY)).toBe(!on);
+    expect(code, sink.errors.join('')).toBe(4);
+    expect(made.deps.dirs.has(COPY)).toBe(false);
   });
 });
 
 describe.each(FOLDER_ORIGINS)('worker new: the link stop of the exclude file in %s', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.fileLinkSafety))('stops with exit 4 for an exclude file that is a link with every value of the file and link guard, here %s, because the write refuses the same link', async (_state, setup) => {
-    const guarded = settingsCheckSetup(setup);
-    const made = make({ ...guarded, origin, links: { [EXCLUDE]: '/elsewhere/exclude' }, seed: { ...guarded.seed, '/elsewhere/exclude': TEMPLATE } });
+  it('stops with exit 4 for an exclude file that is a link', async () => {
+    const made = make({ origin, links: { [EXCLUDE]: '/elsewhere/exclude' }, seed: { '/elsewhere/exclude': TEMPLATE } });
     const sink = captureSink();
     expect(await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes'], made.deps, sink)).toBe(4);
     expect(sink.errors.join('')).toContain(`cannot use ${EXCLUDE}: it is a link`);
@@ -1102,70 +1093,53 @@ describe.each(FOLDER_ORIGINS)('worker new: the link stop of the exclude file in 
   });
 });
 
-describe.each(FOLDER_ORIGINS)('worker new: the guard task-files in %s', (_title, origin) => {
+describe.each(FOLDER_ORIGINS)('worker new: the assignment file in %s', (_title, origin) => {
   const TREE = '/w/tree';
-  const HIDDEN = `${TREE}/.drafts/task.md`;
+  const TASK_FILE = `${TREE}/drafts/task.md`;
   const TASK = '# Task\n\nFix the build.\n';
 
-  /** A node whose local file holds task-files off as the setup says, with a file in a folder of the work tree that starts with a dot. */
-  const guardedMake = (setup: GuardedSetup, task = TASK): Made => {
-    const off = setup.off ?? [];
-    return make({
-      origin,
-      tree: TREE,
-      config: withGuardsOff(sampleConfig(), off),
-      seed: {
-        [HIDDEN]: task,
-        ...(setup.record === false ? {} : { [GUARD_STORE]: guardStoreText('demo', HOME, off, new Date('2026-11-01T00:00:00.000Z')) }),
-      },
-    });
-  };
+  /** A node with a task file in the work tree. */
+  const taskMake = (task = TASK, path = TASK_FILE): Made =>
+    make({ origin, tree: TREE, seed: { [path]: task } });
 
-  it.each(guardStatesOf(guardIds.taskFiles))('copies an assignment below a folder that starts with a dot only while the guard counts as off: %s', async (_state, setup, on) => {
-    const made = guardedMake(setup);
+  it('refuses an assignment below a folder that starts with a dot', async () => {
+    const hidden = `${TREE}/.drafts/task.md`;
+    const made = taskMake(TASK, hidden);
     const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', HIDDEN], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(made.deps.files.get(`${INBOX}/assignment.md`)).toBe(on ? undefined : TASK);
-    expect(sink.out.join('').includes(`The guard ${guardIds.taskFiles} is off`)).toBe(!on);
+    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', hidden], made.deps, sink);
+    expect(code, sink.errors.join('')).toBe(4);
+    expect(made.deps.files.get(`${INBOX}/assignment.md`)).toBe(undefined);
   });
 
-  it.each([
-    ['on', [guardIds.taskFiles], 4],
-    ['off', [guardIds.taskFiles, guardIds.secrets], 0],
-  ] as const)('checks an assignment below a dot folder with secrets %s', async (_state, off, exit) => {
+  it('refuses an assignment with a token, and never shows it', async () => {
     const task = `${TASK}\n${FAKE_GITHUB_TOKEN}\n`;
-    const made = guardedMake({ off: [...off] }, task);
+    const made = taskMake(task);
     const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', HIDDEN], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(exit);
+    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', TASK_FILE], made.deps, sink);
+    expect(code, sink.errors.join('')).toBe(4);
     expect([...sink.out, ...sink.errors].join('').includes(FAKE_GITHUB_TOKEN)).toBe(false);
-    if (exit === 4) {
-      expect(sink.errors.join('')).toContain(nodeSendReasons.token);
-      expectNothingChanged(made);
-    } else {
-      expect(made.deps.files.get(`${INBOX}/assignment.md`) === task).toBe(true);
-    }
+    expect(sink.errors.join('')).toContain(nodeSendReasons.token);
+    expectNothingChanged(made);
   });
 
   it('refuses an assignment that becomes a link before the read', async () => {
-    const made = guardedMake({ off: [guardIds.taskFiles] });
+    const made = taskMake();
     let sourceIsLink = false;
     const fs: FakeDeps['fs'] = {
       ...made.deps.fs,
       lstat: async (path) => {
-        if (path === `${TREE}/.drafts`) sourceIsLink = true;
-        return path === HIDDEN && sourceIsLink ? ok('link') : made.deps.fs.lstat(path);
+        if (path === `${TREE}/drafts`) sourceIsLink = true;
+        return path === TASK_FILE && sourceIsLink ? ok('link') : made.deps.fs.lstat(path);
       },
     };
     const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', HIDDEN], { ...made.deps, fs }, sink);
+    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', TASK_FILE], { ...made.deps, fs }, sink);
     expect(code, sink.errors.join('')).toBe(4);
     expectNothingChanged(made);
   });
 
-  it.each(guardStatesOf(guardIds.taskFiles))('refuses the local config as an assignment with exit 4 with every value of the guard, so the owner prefix never reaches a worker: %s', async (_state, setup) => {
-    const made = guardedMake(setup);
+  it('refuses the local config as an assignment with exit 4, so the owner prefix never reaches a worker', async () => {
+    const made = taskMake();
     const sink = captureSink();
     const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', `${HOME}/factory.local.yaml`], made.deps, sink);
     expect(code, sink.errors.join('')).toBe(4);
@@ -1173,8 +1147,8 @@ describe.each(FOLDER_ORIGINS)('worker new: the guard task-files in %s', (_title,
     expect(made.deps.files.has(`${INBOX}/assignment.md`)).toBe(false);
   });
 
-  it('still refuses an assignment file outside the folder and the work tree with exit 4 while the guard is off', async () => {
-    const made = guardedMake({ off: [guardIds.taskFiles] });
+  it('refuses an assignment file outside the folder and the work tree with exit 4', async () => {
+    const made = taskMake();
     made.deps.seed('/w/other/task.md', TASK);
     const sink = captureSink();
     const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', '/w/other/task.md'], made.deps, sink);
@@ -1183,47 +1157,16 @@ describe.each(FOLDER_ORIGINS)('worker new: the guard task-files in %s', (_title,
   });
 });
 
-describe.each(FOLDER_ORIGINS)('worker new: the guard of the Claude Code settings write in %s', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.settingsWrite))('needs a consent for the hook settings with no terminal window only while the guard is on, with the guard %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
-    const made = make({
-      origin,
-      config: withGuardsOff(sampleConfig(), off),
-      seed: setup.record === false ? {} : { [GUARD_STORE]: guardStoreText('demo', HOME, off, new Date('2026-11-01T00:00:00.000Z')) },
-    });
+describe.each(FOLDER_ORIGINS)('worker new: the consent for the hook settings in %s', (_title, origin) => {
+  it('needs a consent for the hook settings with no terminal window', async () => {
+    const made = make({ origin });
     const sink = captureSink();
     const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 2 : 0);
-    expect(made.deps.files.has(SETTINGS_FILE)).toBe(!on);
+    expect(code, sink.errors.join('')).toBe(2);
+    expect(made.deps.files.has(SETTINGS_FILE)).toBe(false);
     expect(made.deps.prompts).toEqual([]);
   });
 
-  it('acts on the guard values of its launch checks, with no other read of the guard store that could fail', async () => {
-    const off = [guardIds.settingsWrite];
-    const made = make({
-      origin,
-      config: withGuardsOff(sampleConfig(), off),
-      seed: { [GUARD_STORE]: guardStoreText('demo', HOME, off, new Date('2026-11-01T00:00:00.000Z')) },
-    });
-    const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME], withStoreReadFault(made.deps, 2), sink);
-    expect(code, sink.errors.join('')).toBe(0);
-    expect(made.deps.files.has(SETTINGS_FILE)).toBe(true);
-  });
-
-  it('needs a consent for the hook settings when only the proof finds that the factory list names another node id', async () => {
-    const off = [guardIds.settingsWrite];
-    const made = make({
-      origin,
-      config: withGuardsOff(sampleConfig(), off),
-      seed: { [GUARD_STORE]: guardStoreText('demo', HOME, off, new Date('2026-11-01T00:00:00.000Z')) },
-    });
-    registerRoot(made.deps, HOME, OTHER_NODE_ID, [], origin);
-    const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME], withFirstConfigReadFault(made.deps, HOME), sink);
-    expect(code, sink.errors.join('')).toBe(2);
-    expect(made.deps.files.has(SETTINGS_FILE)).toBe(false);
-  });
 });
 
 describe('worker new: the role text of the new worker stops the command before the work copy exists', () => {
@@ -1408,21 +1351,21 @@ describe('worker new: the machine warning', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('worker new: the guard of the machine limits in %s', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.machineLimits))('reads the machine and warns for a failed limit only while the guard counts as on, and starts the worker, with the guard %s', async (_state, setup, on) => {
-    const made = make({ ...settingsCheckSetup(setup), origin, machine: { memory: 'System-wide memory free percentage: 5%\n' } });
+describe.each(FOLDER_ORIGINS)('worker new: the machine limits in %s', (_title, origin) => {
+  it('reads the machine and warns for a failed limit, and starts the worker', async () => {
+    const made = make({ origin, machine: { memory: 'System-wide memory free percentage: 5%\n' } });
     const sink = captureSink();
     const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes'], made.deps, sink);
     expect(code, sink.errors.join('')).toBe(0);
-    expect(made.deps.warned.includes('machine memory: 5% free, at least 20% needed')).toBe(on);
-    expect(made.events.includes('machine memory_pressure')).toBe(on);
+    expect(made.deps.warned.includes('machine memory: 5% free, at least 20% needed')).toBe(true);
+    expect(made.events.includes('machine memory_pressure')).toBe(true);
     expect(made.events).toContain('tmux split-window');
   });
 });
 
 describe.each(FOLDER_ORIGINS)('worker new: the plan checks of a new worker in %s', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.spend))('refuses the id of the node and an id that has a record with exit 2 with every value of the spend guard, here %s', async (_state, setup) => {
-    const made = make({ ...settingsCheckSetup(setup), origin });
+  it('refuses the id of the node and an id that has a record with exit 2', async () => {
+    const made = make({ origin });
     const runNew = async (id: string): Promise<readonly [number, string]> => {
       const sink = captureSink();
       const code = await runCli(['worker', 'new', id, '--project', 'web', '--home', HOME, '--yes'], made.deps, sink);
@@ -1445,18 +1388,18 @@ const withSessionProxy = (config: FactoryConfig): FactoryConfig => ({
   },
 });
 
-describe.each(FOLDER_ORIGINS)('worker new: the guard of the proxy in %s', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.proxy))('stops for a named proxy that does not answer only while the guard counts as on, and else starts the worker with that proxy, with the guard %s', async (_state, setup, on) => {
+describe.each(FOLDER_ORIGINS)('worker new: a proxy that does not answer in %s', (_title, origin) => {
+  it('stops for a named proxy that does not answer', async () => {
     const made = make({
-      ...settingsCheckSetup(setup), config: withSessionProxy(withGuardsOff(sampleConfig(), setup.off ?? [])), origin, fetch: () => failure('no answer'),
+      config: withSessionProxy(sampleConfig()), origin, fetch: () => failure('no answer'),
     });
     const sink = captureSink();
     const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes'], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 1 : 0);
-    expect(sink.errors.join('').includes('does not answer')).toBe(on);
-    expect(made.deps.fetched).toHaveLength(on ? 1 : 0);
+    expect(code, sink.errors.join('')).toBe(1);
+    expect(sink.errors.join('').includes('does not answer')).toBe(true);
+    expect(made.deps.fetched).toHaveLength(1);
     const split = made.tmux.calls.find((call) => call.args[0] === 'split-window')?.args ?? [];
-    expect(split.some((arg) => arg.includes(`ANTHROPIC_BASE_URL=${PROXY_URL}`))).toBe(!on);
+    expect(split.some((arg) => arg.includes(`ANTHROPIC_BASE_URL=${PROXY_URL}`))).toBe(false);
   });
 });
 
@@ -1953,31 +1896,31 @@ describe('worker resume: the root checks and the session come first', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('worker resume: the guard of the Claude Code settings check in %s', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.settingsCheck))('refuses settings with a program variable only while the guard counts as on, with the guard %s', async (_state, setup, on) => {
-    const made = await withWorkers({ ...settingsCheckSetup(setup), origin });
+describe.each(FOLDER_ORIGINS)('worker resume: the check of the Claude Code settings in %s', (_title, origin) => {
+  it('refuses settings with a program variable', async () => {
+    const made = await withWorkers({ origin });
     made.deps.seed(`${COPY}/.claude/settings.json`, PROGRAM_VARIABLE);
     const sink = captureSink();
     const code = await runCli(['worker', 'resume', 'alpha', '--home', HOME], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-    if (on) expect(sink.errors.join('')).toContain('work-copies/web/alpha/.claude/settings.json');
-    expect(made.tmux.commands().filter((command) => /^(split-window|new-window|new-session)\b/.test(command))).toHaveLength(on ? 0 : 1);
+    expect(code, sink.errors.join('')).toBe(4);
+    expect(sink.errors.join('')).toContain('work-copies/web/alpha/.claude/settings.json');
+    expect(made.tmux.commands().filter((command) => /^(split-window|new-window|new-session)\b/.test(command))).toHaveLength(0);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('worker resume: the guard of the pane safety in %s', (_title, origin) => {
+describe.each(FOLDER_ORIGINS)('worker resume: a live pane of the worker in %s', (_title, origin) => {
   const launches = (made: Made): number => made.tmux.commands().filter((command) => /^(split-window|new-window|new-session)\b/.test(command)).length;
 
-  it.each(guardStatesOf(guardIds.paneSafety))('refuses a worker that runs in a live pane only while the guard counts as on, and else starts a new conversation, with the guard %s', async (_state, setup, on) => {
-    const made = await withWorkers({ ...settingsCheckSetup(setup), origin, tmux: { panes: [alphaPane()] } }, { pointer: null });
+  it('refuses a worker that runs in a live pane', async () => {
+    const made = await withWorkers({ origin, tmux: { panes: [alphaPane()] } }, { pointer: null });
     const sink = captureSink();
     const code = await runCli(['worker', 'resume', 'alpha', '--home', HOME], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 2 : 0);
-    expect(launches(made)).toBe(on ? 0 : 1);
+    expect(code, sink.errors.join('')).toBe(2);
+    expect(launches(made)).toBe(0);
   });
 
-  it.each(guardStatesOf(guardIds.paneSafety))('stops a second resume of the session that a live pane of the worker holds with exit 2 and starts nothing, with every value of the guard, here %s', async (_state, setup) => {
-    const made = await withWorkers({ ...settingsCheckSetup(setup), origin, tmux: { panes: [alphaPane()] } });
+  it('stops a second resume of the session that a live pane of the worker holds with exit 2 and starts nothing', async () => {
+    const made = await withWorkers({ origin, tmux: { panes: [alphaPane()] } });
     const sink = captureSink();
     const code = await runCli(['worker', 'resume', 'alpha', '--home', HOME], made.deps, sink);
     expect(code, sink.errors.join('')).toBe(2);
@@ -1985,9 +1928,9 @@ describe.each(FOLDER_ORIGINS)('worker resume: the guard of the pane safety in %s
     expect(launches(made)).toBe(0);
   });
 
-  it('refuses a pane with the mark of the worker that its launch did not make, also with the guard off and a matching record', async () => {
+  it('refuses a pane with the mark of the worker that its launch did not make', async () => {
     const made = await withWorkers({
-      ...settingsCheckSetup({ off: [guardIds.paneSafety] }), origin, tmux: { panes: [alphaPane({ command: ['claude'] })] },
+      origin, tmux: { panes: [alphaPane({ command: ['claude'] })] },
     });
     const sink = captureSink();
     expect(await runCli(['worker', 'resume', 'alpha', '--home', HOME], made.deps, sink)).toBe(4);
@@ -2443,10 +2386,7 @@ const unreadSettingsCases = [
   ], 'holds more than 64 settings files'],
 ] as const satisfies readonly (readonly [string, readonly HeadEntry[], string])[];
 
-describe.each(FOLDER_ORIGINS)('worker launch in %s with the settings check off', (_title, origin) => {
-  const off = [guardIds.settingsCheck];
-  const config = withGuardsOff(sampleConfig(), off);
-  const seed = { [GUARD_STORE]: guardStoreText(config.core.node.id, HOME, off, new Date('2026-11-01T00:00:00.000Z')) };
+describe.each(FOLDER_ORIGINS)('worker launch in %s with settings files that can not be read', (_title, origin) => {
   const expectRefusal = async (made: Made, args: readonly string[], message: string) => {
     const sink = captureSink();
     const code = await runCli(['worker', ...args, '--home', HOME, '--yes'], made.deps, sink);
@@ -2459,7 +2399,7 @@ describe.each(FOLDER_ORIGINS)('worker launch in %s with the settings check off',
     ...unreadSettingsCases,
     ['a .claude file', [{ path: '.claude', text: 'not a folder' }], '.claude is not a folder, so factory can not write its settings file there'] as const,
   ])('refuses %s in the next work copy before checkout', async (_name, head, message) => {
-    const made = make({ origin, config, seed, head });
+    const made = make({ origin, head });
     await expectRefusal(made, ['new', 'alpha', '--project', 'web'], message);
     expect(made.deps.dirs.has(COPY)).toBe(false);
   });
@@ -2467,14 +2407,14 @@ describe.each(FOLDER_ORIGINS)('worker launch in %s with the settings check off',
   describe.each([['the root', HOME], ['the current work copy', COPY]] as const)('in %s', (_place, folder) => {
     it.each(unreadSettingsCases)('refuses %s', async (_name, entries, message) => {
       const links: Record<string, string> = {};
-      const files: Record<string, string> = { ...seed, '/elsewhere/settings.json': '{}' };
+      const files: Record<string, string> = { '/elsewhere/settings.json': '{}' };
       for (const entry of entries) {
         const path = `${folder}/${entry.path}`;
         if ('mode' in entry) links[path] = entry.text;
         // The fake directory list needs a file entry for the link.
         if (entry.path !== '.claude') files[path] = 'mode' in entry ? '{}' : entry.text;
       }
-      const setup = { origin, config, seed: files, links };
+      const setup = { origin, seed: files, links };
       if (folder === COPY) await expectRefusal(await withWorkers(setup), ['resume', 'alpha'], message);
       else await expectRefusal(make(setup), ['new', 'alpha', '--project', 'web'], message);
     });

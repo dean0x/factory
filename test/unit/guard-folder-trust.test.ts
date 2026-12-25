@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { checkIds, commands, files, flags, flagText, guardDoctorWords, guardIds } from '../../src/names.js';
-import { exited } from '../helpers/fake-deps.js';
+import { FOLDER_ORIGINS, exited } from '../helpers/fake-deps.js';
 import { gitHandler, NO_REPO_AT_MOUNT_POINT } from '../helpers/git-fake.js';
-import { FOLDER_ORIGINS, GUARDED_HOME, guardedNode, guardStatesOf } from '../helpers/guarded-node.js';
+import { GUARDED_HOME, guardedNode, guardStatesOf } from '../helpers/guarded-node.js';
 import { captureSink } from '../helpers/sink.js';
 
 interface CheckLine {

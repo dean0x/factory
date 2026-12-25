@@ -20,7 +20,7 @@ import { inspectState } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import {
-  createFakeDeps,
+  FOLDER_ORIGINS, createFakeDeps,
   exited,
   FAKE_PROGRAM_ARGV,
   registerRoot,
@@ -38,7 +38,7 @@ import { captureSink } from '../helpers/sink.js';
 import { acceptSetupText } from '../helpers/setup-acceptance.js';
 import type { GuardValues } from '../../src/guards/types.js';
 import {
-  FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OFF_GUARD, OTHER_NODE_ID, withGuardsOff, type GuardedSetup,
+  GUARD_STORE, guardStatesOf, guardStoreText, OFF_GUARD, OTHER_NODE_ID, withGuardsOff, type GuardedSetup,
 } from '../helpers/guarded-node.js';
 import { ownSettingsWithRules } from '../helpers/role-delivery.js';
 

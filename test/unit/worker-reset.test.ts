@@ -14,9 +14,9 @@ import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.j
 import { parseReset, resetOutput, resetWorker, type ResetOutcome } from '../../src/workers/reset.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { summonWorker } from '../../src/workers/slot.js';
-import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
+import { FOLDER_ORIGINS, createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
-import { FOLDER_ORIGINS, guardStatesOf, seedGuardedHome } from '../helpers/guarded-node.js';
+import { guardStatesOf, seedGuardedHome } from '../helpers/guarded-node.js';
 import { seedAcceptedSetup, seedUnacceptedSetup, SETUP_WORKER } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';

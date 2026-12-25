@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { checkIds, commands, flags, flagText, guardIds, values } from '../../src/names.js';
-import { FOLDER_ORIGINS, GUARDED_HOME, guardedNode, guardStatesOf } from '../helpers/guarded-node.js';
+import { FOLDER_ORIGINS } from '../helpers/fake-deps.js';
+import { GUARDED_HOME, guardedNode, guardStatesOf } from '../helpers/guarded-node.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 

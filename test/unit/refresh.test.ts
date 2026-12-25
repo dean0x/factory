@@ -8,9 +8,9 @@ import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../.
 import { claimRefreshRun, readRefreshRun, scheduleRefreshRun, updateRefreshRun } from '../../src/workers/refresh-record.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
-import { createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { FOLDER_ORIGINS, createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
-import { FOLDER_ORIGINS, guardStatesOf, seedGuardedHome, type GuardedSetup } from '../helpers/guarded-node.js';
+import { guardStatesOf, seedGuardedHome, type GuardedSetup } from '../helpers/guarded-node.js';
 import { ownSettingsWithRules, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';

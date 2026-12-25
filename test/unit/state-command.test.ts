@@ -4,9 +4,9 @@ import { exitCodeOf } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { runState } from '../../src/commands/state.js';
 import { commandLines, commands, commandText, dirs, guardIds, maxFileBytes, schemaIds, stateCommands, stateGuard } from '../../src/names.js';
-import { createFakeDeps, exited, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { FOLDER_ORIGINS, createFakeDeps, exited, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { STATE_GIT, STATE_GIT_WORDS, withoutStateWords } from '../helpers/git-fake.js';
-import { FOLDER_ORIGINS, GUARDED_HOME, guardedNode, guardStatesOf, unloadableConfig } from '../helpers/guarded-node.js';
+import { GUARDED_HOME, guardedNode, guardStatesOf, unloadableConfig } from '../helpers/guarded-node.js';
 import { captureSink } from '../helpers/sink.js';
 
 const STATE = '/h/node/.factory';

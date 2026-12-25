@@ -5,9 +5,9 @@ import { boardKeys, files, guardIds } from '../../src/names.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { inPane } from '../helpers/coordinator-pane.js';
-import { registerRoot } from '../helpers/fake-deps.js';
+import { FOLDER_ORIGINS, registerRoot } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
+import { GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
