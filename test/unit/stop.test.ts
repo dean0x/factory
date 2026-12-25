@@ -10,7 +10,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { stopCaseOf, stopWorker, wayFor, type StopOutcome } from '../../src/workers/stop.js';
 import { paneListArgs, type PaneRow } from '../../src/launch/tmux.js';
 import { listPanes } from '../../src/workers/panes.js';
-import { FOLDER_ORIGINS, createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -735,18 +735,16 @@ describe('worker stop: a pane that a summon put in the slot of the view window',
     expect(swapAt).toBeLessThan(made.events.indexOf('tmux kill-pane'));
   });
 
-  describe.each(FOLDER_ORIGINS)('through the command in %s', (_title, origin) => {
-    it('stops the worker and closes its pane, and brings the board back', async () => {
-      const made = make({ summoned: SUMMONED, env: { XDG_STATE_HOME: '/state' } });
-      await seed(made.deps);
-      seedListedNode(made.deps, HOME, { origin });
-      const sink = captureSink();
-      expect(await runCli(['worker', 'stop', 'alpha', '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
-      expect(made.deps.terminated).toEqual([PID]);
-      expect(paneOf(made, PANE)).toBeUndefined();
-      expect(made.events.includes('tmux swap-pane')).toBe(true);
-      expect(paneOf(made, BOARD)?.options['@slot_summon']).toBe(undefined);
-    });
+  it('stops the worker and closes its pane, and brings the board back, through the command', async () => {
+    const made = make({ summoned: SUMMONED, env: { XDG_STATE_HOME: '/state' } });
+    await seed(made.deps);
+    seedListedNode(made.deps, HOME);
+    const sink = captureSink();
+    expect(await runCli(['worker', 'stop', 'alpha', '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
+    expect(made.deps.terminated).toEqual([PID]);
+    expect(paneOf(made, PANE)).toBeUndefined();
+    expect(made.events.includes('tmux swap-pane')).toBe(true);
+    expect(paneOf(made, BOARD)?.options['@slot_summon']).toBe(undefined);
   });
 
   it('keeps the focus on the coordinator pane when it brings the board back', async () => {

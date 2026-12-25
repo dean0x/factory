@@ -15,7 +15,7 @@ import { inspectState } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import {
-  FOLDER_ORIGINS, createFakeDeps,
+  createFakeDeps,
   exited,
   registerRoot,
   withFailingRemoves,
@@ -157,17 +157,9 @@ const existing = (made: Existing = {}, extra: FakeOptions = {}) => {
   if (made.hookInPlace === false) deps.seedDir(COORDINATOR);
   else deps.seed(HOOK_FILE, JSON.stringify(ownSettingsEntries));
   const entry = made.entry === undefined ? (made.id ?? 'demo') : made.entry;
-  if (entry !== null) {
-    registerRoot(deps, ROOT, entry, [`${ROOT}/web`]);
-    if (made.origin !== undefined) withOrigin(deps, made.origin);
-  }
+  if (entry !== null) registerRoot(deps, ROOT, entry, [`${ROOT}/web`], made.origin);
   stateFor(deps, state);
   return { deps, log };
-};
-
-const withOrigin = (deps: FakeDeps, origin: string): void => {
-  const found = JSON.parse(deps.files.get(INDEX) ?? '{}') as { homes: Record<string, unknown>[] };
-  deps.seed(INDEX, JSON.stringify({ ...found, homes: found.homes.map((entry) => ({ ...entry, origin })) }));
 };
 
 const rootFiles = (deps: FakeDeps): string =>
@@ -410,10 +402,10 @@ describe('init: the mode of the local file on a registered root', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('init: the git config and the state folder of a registered root in %s', (_title, origin) => {
+describe('init: the git config and the state folder of a registered root', () => {
   /** Init of the root through the command line: the exit code and the error text. */
   const initWith = async (made: Existing, gitFolder = false): Promise<{ readonly code: number; readonly errors: string; readonly deps: FakeDeps }> => {
-    const { deps } = existing({ origin, ...made });
+    const { deps } = existing(made);
     if (gitFolder) deps.seedDir(`${STATE}/.git`);
     seedConfig(deps, ROOT, configOf({}));
     const sink = captureSink();
@@ -429,7 +421,7 @@ describe.each(FOLDER_ORIGINS)('init: the git config and the state folder of a re
   });
 
   it('writes no Git setting and no hook folder into a state repo that exists, and keeps its own hook setting', async () => {
-    const { deps, log } = existing({ origin, state: 'no-marker', fixture: { hooksPath: { [STATE]: '/own/hooks' } } });
+    const { deps, log } = existing({ state: 'no-marker', fixture: { hooksPath: { [STATE]: '/own/hooks' } } });
     deps.seedDir(`${STATE}/.git`);
     expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
     expect(stateGit(log).filter((command) => command.includes('hooksPath'))).toEqual([]);
@@ -444,7 +436,7 @@ describe.each(FOLDER_ORIGINS)('init: the git config and the state folder of a re
   });
 });
 
-describe.each(FOLDER_ORIGINS)('init: the keys and the store of an earlier version on a listed root in %s', (_title, origin) => {
+describe('init: the keys and the store of an earlier version on a listed root', () => {
   const STORES = ['guard-records.json', 'owner-records.json', 'owner-decisions.json'].map((name) => `/state/factory/${name}`);
 
   it.each<readonly [string, string, unknown]>([
@@ -454,7 +446,7 @@ describe.each(FOLDER_ORIGINS)('init: the keys and the store of an earlier versio
     ['a mode for each point', 'approval', { merge: 'delegated', release: 'owner' }],
     ['a mode for an unknown point', 'approval', { deploy: 'never' }],
   ])('keeps both config files and the stores byte for byte on a second init, with %s', async (_name, key, value) => {
-    const { deps } = existing({ state: 'absent', origin }, terminal);
+    const { deps } = existing({ state: 'absent' }, terminal);
     deps.seed(LOCAL, `${deps.files.get(LOCAL)?.replace('display: "Test Owner"\n', 'display: "Test Owner"\n  prefix: "Note for {owner}"\n') ?? ''}\n${key}: ${JSON.stringify(value)} # my choice\n`);
     for (const store of STORES) deps.seed(store, 'not json');
     const files = [LOCAL, `${ROOT}/factory.yaml`, ...STORES];
@@ -480,8 +472,8 @@ describe('init: the coordinator file of a registered root', () => {
 });
 
 describe('init: the folder question of Claude Code', () => {
-  it.each([['own'], ['received'], [undefined]] as const)('asks it once for a registered root with the origin %s', async (origin) => {
-    const { deps } = existing(origin === undefined ? {} : { origin }, { ...terminal, prompt: person() });
+  it('asks it once for a registered root', async () => {
+    const { deps } = existing({}, { ...terminal, prompt: person() });
     deps.files.delete(`${STATE}/state/home-trust-done`);
     expect((await runInit(deps, options())).ok).toBe(true);
     expect((await runInit(deps, options())).ok).toBe(true);
@@ -1137,8 +1129,8 @@ describe('init: the hook settings of a registered root', () => {
     expect(deps.files.has(HOOK_FILE)).toBe(false);
   });
 
-  it('warns about the folder question for an own root with hooks in place and no terminal', async () => {
-    const { deps } = existing({ origin: 'own' });
+  it('warns about the folder question for a registered root with hooks in place and no terminal', async () => {
+    const { deps } = existing();
     const before = rootFiles(deps);
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);

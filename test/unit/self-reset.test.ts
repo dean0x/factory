@@ -8,7 +8,7 @@ import { launchArgv } from '../../src/launch/argv.js';
 import { maxFileBytes, schemaIds, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
-import { FOLDER_ORIGINS, createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
@@ -407,10 +407,10 @@ describe('the state of the pane', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('self reset in %s: a pane in a mode of tmux', (_title, origin) => {
+describe('self reset: a pane in a mode of tmux', () => {
   it('exits 3 and types no key for a pane in a mode of tmux', async () => {
     const world = await make({ tmux: { panesInMode: [COORDINATOR_PANE] } });
-    seedListedNode(world.deps, HOME, { origin });
+    seedListedNode(world.deps, HOME);
     const sink = captureSink();
     const code = await runCli(['self', 'reset', '--home', HOME], world.deps, sink);
     expect(code, sink.errors.join('')).toBe(3);
@@ -419,7 +419,7 @@ describe.each(FOLDER_ORIGINS)('self reset in %s: a pane in a mode of tmux', (_ti
   });
 });
 
-describe.each(FOLDER_ORIGINS)('self reset in %s: the target pane', (_title, origin) => {
+describe('self reset: the target pane', () => {
   const runSelfReset = async (world: World): Promise<{ readonly code: number; readonly err: string }> => {
     const sink = captureSink();
     const code = await runCli(['self', 'reset', '--home', HOME], world.deps, sink);
@@ -428,7 +428,7 @@ describe.each(FOLDER_ORIGINS)('self reset in %s: the target pane', (_title, orig
 
   it('stops with exit 4 for a coordinator pane that factory did not start', async () => {
     const world = await make({ env: { TMUX_PANE: '%3' }, tmux: { panes: [workerPane(WORKER)], coordinatorCommands: { [NODE]: ['sleep', '3000'] } } });
-    seedListedNode(world.deps, HOME, { origin });
+    seedListedNode(world.deps, HOME);
     const result = await runSelfReset(world);
     expect(result.code, result.err).toBe(4);
     expectNothingTyped(world);

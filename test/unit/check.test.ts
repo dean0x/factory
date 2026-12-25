@@ -35,7 +35,7 @@ const setup = ({ view, compare = () => exited(0, '{"behind_by":0}'), items = wor
   const deps = listedNode({
     env: { [env.home]: LISTED_HOME, [env.session]: 'worker-alpha', [env.tmuxPane]: '%1' },
     run: (call) => call.args[0] === 'pr' ? exited(0, JSON.stringify({ ...goodPr, ...view })) : compare(call),
-  }, { config: sampleConfigWithBoard() });
+  }, sampleConfigWithBoard());
   const seed = (name: string, value: string) => deps.seed(join(layout.stateDir, name), value);
   const waiting = (...rows: readonly unknown[]) => seed(files.waiting, JSON.stringify({ intro: '', groups: [], items: rows }));
   const log = (...rows: readonly unknown[]) => seed(files.decisionLog, JSON.stringify({ rows }));

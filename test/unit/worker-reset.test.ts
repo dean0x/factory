@@ -13,7 +13,7 @@ import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.j
 import { parseReset, resetOutput, resetWorker, type ResetOutcome } from '../../src/workers/reset.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { summonWorker } from '../../src/workers/slot.js';
-import { FOLDER_ORIGINS, createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedSetupText, SETUP_WORKER } from '../helpers/role-delivery.js';
@@ -769,10 +769,10 @@ describe('the state of the pane and the notes', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('worker reset in %s: a pane in a mode of tmux', (_title, origin) => {
+describe('worker reset: a pane in a mode of tmux', () => {
   it('exits 3 and types no key for a pane in a mode of tmux', async () => {
     const world = await make({ tmux: { panesInMode: [PANE] } });
-    seedListedNode(world.deps, HOME, { origin });
+    seedListedNode(world.deps, HOME);
     const sink = captureSink();
     const deps = withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact')));
     const code = await runCli(['worker', 'reset', WORKER, '--compact', '--home', HOME], deps, sink);

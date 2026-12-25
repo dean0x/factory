@@ -12,7 +12,7 @@ import { childReasons, env, nodeInbox, nodeSendReasons, reportLimits, schemaIds,
 import { reportTextOf } from '../../src/report/build.js';
 import type { TreeRow, TreeWalk } from '../../src/report/tree.js';
 import { FACTORY_VERSION } from '../../src/version.js';
-import { FOLDER_ORIGINS, createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
@@ -888,14 +888,11 @@ describe('node send', () => {
 
   const inboxFiles = (deps: FakeDeps): string[] => [...deps.files.keys()].filter((path) => path.startsWith(`${INBOX}/`));
 
-  /**
-   * A node that is ready for a send.
-   * The factory list names the folder with `origin`.
-   */
-  const listedSendable = (origin: string, setup: Setup = {}): FakeDeps => {
+  /** A node of the factory list that is ready for a send. */
+  const listedSendable = (setup: Setup = {}): FakeDeps => {
     const deps = sendable(setup);
     seedConfig(deps, HOME, configOf('mgr', 2, [{ id: 'web', address: `file://${CHILD}` }]));
-    registerRoot(deps, HOME, 'mgr', [], origin);
+    registerRoot(deps, HOME, 'mgr');
     return deps;
   };
 
@@ -910,12 +907,12 @@ describe('node send', () => {
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
-  describe.each(FOLDER_ORIGINS)('the task file of a send in %s', (_folder, origin) => {
+  describe('the task file of a send', () => {
     it.each([
       ['below a folder that starts with a dot', `${HOME}/.drafts/task.md`],
       ['outside the factory folder', '/elsewhere/task.md'],
     ])('sends a task file %s', async (_name, file) => {
-      const deps = listedSendable(origin);
+      const deps = listedSendable();
       deps.seed(file, 'Build the page.\n');
       const result = await sendLine(deps, file);
       expect(result.code, result.err).toBe(0);
@@ -924,7 +921,7 @@ describe('node send', () => {
 
     it('sends a task file that is a link', async () => {
       const link = `${HOME}/.factory/orders/link.md`;
-      const deps = listedSendable(origin, { links: { [link]: TASK } });
+      const deps = listedSendable({ links: { [link]: TASK } });
       deps.seed(link, 'Build the page.\n');
       const result = await sendLine(deps, link);
       expect(result.code, result.err).toBe(0);
@@ -932,7 +929,7 @@ describe('node send', () => {
     });
 
     it('sends to a child behind a link whose .gitignore does not name the inbox', async () => {
-      const deps = listedSendable(origin, { links: { [CHILD]: '/real/web' } });
+      const deps = listedSendable({ links: { [CHILD]: '/real/web' } });
       seedConfig(deps, '/real/web', configOf('web', 1));
       deps.seed('/real/web/.factory/.gitignore', 'state/\nlocks/\n');
       const result = await sendLine(deps);
@@ -942,7 +939,7 @@ describe('node send', () => {
     });
 
     it('fails with exit 1 for a link as the inbox, and writes nothing through it', async () => {
-      const deps = listedSendable(origin, { links: { [INBOX]: '/elsewhere' } });
+      const deps = listedSendable({ links: { [INBOX]: '/elsewhere' } });
       deps.seedDir(INBOX);
       const result = await sendLine(deps);
       expect(result.code, result.err).toBe(1);
@@ -951,7 +948,7 @@ describe('node send', () => {
     });
 
     it('refuses a full inbox with exit 3, because the inbox stays within its count', async () => {
-      const deps = listedSendable(origin);
+      const deps = listedSendable();
       for (let index = 0; index < nodeInbox.maxFiles; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
       const result = await sendLine(deps);
       expect(result.code, result.err).toBe(3);
@@ -959,7 +956,7 @@ describe('node send', () => {
     });
 
     it('fails with exit 1 for a child with no state folder, and makes no folder', async () => {
-      const deps = listedSendable(origin, { stateFolder: false });
+      const deps = listedSendable({ stateFolder: false });
       const result = await sendLine(deps);
       expect(result.code, result.err).toBe(1);
       expect(result.err).toContain('has the folder .factory');
@@ -967,7 +964,7 @@ describe('node send', () => {
     });
 
     it('refuses an id that is not a child with exit 2, because a task file goes only to a child', async () => {
-      const deps = listedSendable(origin);
+      const deps = listedSendable();
       const result = await sendLine(deps, TASK, 'nobody');
       expect(result.code, result.err).toBe(2);
       expect(result.err).toContain(nodeSendReasons.notChild);

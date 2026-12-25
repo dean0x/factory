@@ -114,7 +114,7 @@ const levelOf = (results: readonly CheckResult[], id: string): string | undefine
 /** Write both config files of the root and register it as the own root of the user, with the node id of the config. */
 const writeConfig = (deps: FakeDeps, config: FactoryConfig): void => {
   seedConfig(deps, HOME, config);
-  registerRoot(deps, HOME, config.core.node.id, [], 'own');
+  registerRoot(deps, HOME, config.core.node.id);
 };
 
 const doctor = async (deps: FakeDeps) => {
@@ -546,13 +546,12 @@ describe('doctor: root checks', () => {
     expect(output.failed).toBe(true);
   });
 
-  it('has no finding in the root checks for tracked files of a received root, or for a changed setup text of an own root', async () => {
-    const received = await initialized({ git: { tracked: { [HOME]: ['scripts/run.sh', 'factory.yaml'] } } });
-    registerRoot(received, HOME, 'demo', [], 'received');
-    received.seed(`${HOME}/scripts/run.sh`, 'echo hi\n');
-    const own = await initialized();
-    own.seed(`${HOME}/setup/coordinator.md`, 'A changed rule.\n');
-    for (const deps of [received, own]) expect(levelOf(await checksOf(deps), 'root-repo')).toBe('ok');
+  it('has no finding in the root checks for tracked files of the root, or for a changed setup text', async () => {
+    const tracking = await initialized({ git: { tracked: { [HOME]: ['scripts/run.sh', 'factory.yaml'] } } });
+    tracking.seed(`${HOME}/scripts/run.sh`, 'echo hi\n');
+    const changed = await initialized();
+    changed.seed(`${HOME}/setup/coordinator.md`, 'A changed rule.\n');
+    for (const deps of [tracking, changed]) expect(levelOf(await checksOf(deps), 'root-repo')).toBe('ok');
   });
 
   it('sends the proxy health request also when a root check fails', async () => {

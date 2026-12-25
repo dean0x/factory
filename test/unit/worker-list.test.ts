@@ -11,7 +11,7 @@ import { readOwnLastSeen, writeLastSeen, writeWorkerSession } from '../../src/wo
 import { writeHold } from '../../src/workers/hold.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
-import { FOLDER_ORIGINS, createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
@@ -297,55 +297,53 @@ describe('worker list: the mark of the context percent', () => {
 });
 
 describe('worker list: the context limits', () => {
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it('keeps context percents and shows PREPARE and MAX', async () => {
-      const made = await make({
-        config: sampleConfig(),
-        workers: [{ id: 'alpha', line: { event: 'Stop', percent: 35 } }, { id: 'beta', line: { event: 'Stop', percent: 45 } }],
-      });
-      registerRoot(made.deps, HOME, NODE, [], origin);
-      const sink = captureSink();
-      expect(await runCli(['worker', 'list', '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
-      const workers = (JSON.parse(sink.out.join('')) as { readonly workers: readonly JsonWorker[] }).workers;
-      expect(workers.map((worker) => [worker.contextPct, worker.mark])).toEqual([[35, 'PREPARE'], [45, 'MAX']]);
-      const table = captureSink();
-      expect(await runCli(['worker', 'list', '--home', HOME], made.deps, table), table.errors.join('')).toBe(0);
-      const text = table.out.join('');
-      expect(text.match(/\b\d+%/g)).toEqual(['35%', '45%']);
-      expect(text.match(/\b(?:PREPARE|MAX)\b/g) ?? []).toEqual(['PREPARE', 'MAX']);
+  it('keeps context percents and shows PREPARE and MAX', async () => {
+    const made = await make({
+      config: sampleConfig(),
+      workers: [{ id: 'alpha', line: { event: 'Stop', percent: 35 } }, { id: 'beta', line: { event: 'Stop', percent: 45 } }],
     });
+    registerRoot(made.deps, HOME, NODE);
+    const sink = captureSink();
+    expect(await runCli(['worker', 'list', '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
+    const workers = (JSON.parse(sink.out.join('')) as { readonly workers: readonly JsonWorker[] }).workers;
+    expect(workers.map((worker) => [worker.contextPct, worker.mark])).toEqual([[35, 'PREPARE'], [45, 'MAX']]);
+    const table = captureSink();
+    expect(await runCli(['worker', 'list', '--home', HOME], made.deps, table), table.errors.join('')).toBe(0);
+    const text = table.out.join('');
+    expect(text.match(/\b\d+%/g)).toEqual(['35%', '45%']);
+    expect(text.match(/\b(?:PREPARE|MAX)\b/g) ?? []).toEqual(['PREPARE', 'MAX']);
   });
 });
 
 describe('worker mark: a hold file that is a link', () => {
   /** A node with these links, and the list of each file that a removal takes away. */
-  const linkedNode = async (origin: string, links: Readonly<Record<string, string>>, workers: readonly WorkerSeed[]) => {
+  const linkedNode = async (links: Readonly<Record<string, string>>, workers: readonly WorkerSeed[]) => {
     const made = await make({ workers, links });
-    registerRoot(made.deps, HOME, NODE, [], origin);
+    registerRoot(made.deps, HOME, NODE);
     const removed: string[] = [];
     const deps: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, removeFile: (path) => (removed.push(path), made.deps.fs.removeFile(path)) } };
     return { deps, removed };
   };
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it('removes a hold file that is a link, and leaves its target as it is', async () => {
-      const hold = workerPathsOf(HOME, 'alpha').holdFile;
-      const { deps, removed } = await linkedNode(origin, { [hold]: '/elsewhere/hold' }, [{ id: 'alpha' }]);
-      deps.seed('/elsewhere/hold', 'parked\n');
-      const sink = captureSink();
-      expect(await runCli(['worker', 'mark', 'alpha', 'none', '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
-      expect(removed).toEqual([hold]);
-      expect(deps.files.get('/elsewhere/hold')).toBe('parked\n');
-    });
-    it('never removes a hold file under a linked folder of the workers or of the worker', async () => {
-      for (const linked of [layoutOf(HOME).workersDir, workerPathsOf(HOME, 'alpha').dir]) {
-        const made = await linkedNode(origin, { [linked]: '/elsewhere/folder' }, []);
-        made.deps.seed(workerPathsOf(HOME, 'alpha').holdFile, 'parked\n');
-        const result = await writeHold(made.deps, HOME, 'alpha', 'none');
-        const { removed } = made;
-        expect(result.ok ? 'removed' : result.error.kind, linked).toBe('safety');
-        expect(removed, linked).toEqual([]);
-      }
-    });
+
+  it('removes a hold file that is a link, and leaves its target as it is', async () => {
+    const hold = workerPathsOf(HOME, 'alpha').holdFile;
+    const { deps, removed } = await linkedNode({ [hold]: '/elsewhere/hold' }, [{ id: 'alpha' }]);
+    deps.seed('/elsewhere/hold', 'parked\n');
+    const sink = captureSink();
+    expect(await runCli(['worker', 'mark', 'alpha', 'none', '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
+    expect(removed).toEqual([hold]);
+    expect(deps.files.get('/elsewhere/hold')).toBe('parked\n');
+  });
+
+  it('never removes a hold file under a linked folder of the workers or of the worker', async () => {
+    for (const linked of [layoutOf(HOME).workersDir, workerPathsOf(HOME, 'alpha').dir]) {
+      const made = await linkedNode({ [linked]: '/elsewhere/folder' }, []);
+      made.deps.seed(workerPathsOf(HOME, 'alpha').holdFile, 'parked\n');
+      const result = await writeHold(made.deps, HOME, 'alpha', 'none');
+      const { removed } = made;
+      expect(result.ok ? 'removed' : result.error.kind, linked).toBe('safety');
+      expect(removed, linked).toEqual([]);
+    }
   });
 });
 

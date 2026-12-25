@@ -19,7 +19,7 @@ import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-s
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import {
-  FOLDER_ORIGINS, createFakeDeps,
+  createFakeDeps,
   exited,
   FAKE_PROGRAM_ARGV,
   registerRoot,
@@ -113,8 +113,6 @@ interface Setup {
   readonly gitignore?: string;
   /** True: `git check-ignore` fails with exit code 128 for every path. Default: it answers. */
   readonly ignoreFails?: boolean;
-  /** The origin of the home in the factory list. Default: none. */
-  readonly origin?: 'own' | 'received';
   /** True: the home is the top folder of no git work tree, so git can not list its files. */
   readonly noRepo?: boolean;
   /** What git prints on stderr for a folder that no work tree holds. Default: the plain line. */
@@ -213,7 +211,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
     deps.seedDir(`${HOME}/${path}`);
   }
   for (const path of setup.tracked ?? []) if (!deps.files.has(`${HOME}/${path}`)) deps.seed(`${HOME}/${path}`, 'text\n');
-  if (setup.registered !== false) registerRoot(deps, HOME, config.core.node.id, [], setup.origin);
+  if (setup.registered !== false) registerRoot(deps, HOME, config.core.node.id);
   return { deps, tmux: log };
 };
 
@@ -948,9 +946,9 @@ describe('start:--dry-run', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: another Claude Code settings file', (_folder, origin) => {
+describe('start: another Claude Code settings file', () => {
   it('goes on for another settings file of the session folder, and leaves it as it is', async () => {
-    const { deps } = make({ origin });
+    const { deps } = make();
     const file = `${HOME}/coordinator/.claude/settings.json`;
     const text = JSON.stringify({ env: { FACTORY_ANYTHING: '1' } });
     deps.seed(file, text);
@@ -960,12 +958,12 @@ describe.each(FOLDER_ORIGINS)('start in %s: another Claude Code settings file', 
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: a root that is not the top of a work tree', (_folder, origin) => {
+describe('start: a root that is not the top of a work tree', () => {
   it.each([
     ['git gives the plain line', undefined],
     ['git stops at a mount point', NO_REPO_AT_MOUNT_POINT],
   ])('starts when %s', async (_answer, noRepoText) => {
-    const { deps, tmux } = make({ origin, noRepo: true, ...(noRepoText === undefined ? {} : { noRepoText }) });
+    const { deps, tmux } = make({ noRepo: true, ...(noRepoText === undefined ? {} : { noRepoText }) });
     const sink = captureSink();
     expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
     expect(tmux.sessions().size).toBe(1);
@@ -973,9 +971,9 @@ describe.each(FOLDER_ORIGINS)('start in %s: a root that is not the top of a work
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: private files that git does not ignore', (_folder, origin) => {
+describe('start: private files that git does not ignore', () => {
   it('warns and starts', async () => {
-    const { deps, tmux } = make({ origin, ignored: [] });
+    const { deps, tmux } = make({ ignored: [] });
     const sink = captureSink();
     expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
     expect(deps.warned.join(' ')).toContain('git does not ignore factory.local.yaml and .factory/');
@@ -983,10 +981,10 @@ describe.each(FOLDER_ORIGINS)('start in %s: private files that git does not igno
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: a proxy that does not answer', (_folder, origin) => {
+describe('start: a proxy that does not answer', () => {
   it('stops for a named proxy with on_fail stop that does not answer', async () => {
     const config = withProxy('stop');
-    const { deps, tmux } = make({ origin, config, fetch: silent });
+    const { deps, tmux } = make({ config, fetch: silent });
     const sink = captureSink();
     expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(1);
     expect(deps.fetched).toHaveLength(1);
@@ -995,7 +993,7 @@ describe.each(FOLDER_ORIGINS)('start in %s: a proxy that does not answer', (_fol
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the write of the Claude Code settings', (_folder, origin) => {
+describe('start: the path checks of the write of the Claude Code settings', () => {
   const startOf = async (deps: Parameters<typeof runCli>[1]) => {
     const sink = captureSink();
     const code = await runCli([commands.start, '--yes', '--home', HOME], deps, sink);
@@ -1003,7 +1001,7 @@ describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the write of the 
   };
 
   it('stops at a settings file in the user folder of Claude Code', async () => {
-    const { deps } = make({ origin, hookSettings: false, env: { [env.userHome]: COORDINATOR } });
+    const { deps } = make({ hookSettings: false, env: { [env.userHome]: COORDINATOR } });
     const result = await startOf(deps);
     expect(result.code, result.err).toBe(4);
     expect(result.err).toContain('settings folder of Claude Code');
@@ -1036,7 +1034,6 @@ describe('start: the hook settings of the coordinator', () => {
       { setup: {}, name: 'with no terminal window' },
       { setup: { tty: true }, name: 'on a terminal window' },
       { setup: { env: { [env.session]: 'demo' } }, name: 'inside a factory session' },
-      { setup: { origin: 'received' as const }, name: 'in a received folder' },
     ])('shows the change with the file, writes it before the launch and asks nothing $name', async ({ setup }) => {
       const { deps, tmux } = make({ ...noFile, ...setup });
       const seen: boolean[] = [];
@@ -1410,18 +1407,16 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       if (result.ok) expect(result.value.json).toMatchObject({ started: false, workersWithoutPane: ['alpha', 'gamma'] });
     });
 
-    describe.each(FOLDER_ORIGINS)('in %s, with workers that have no live pane', (_folder, origin) => {
-      it('keeps each worker with no live pane stopped', async () => {
-        const config = sampleConfig();
-        const ended: PaneFixture = { ...paneOf('alpha', true), command: launchWordsOf(HOME, 'alpha') };
-        const made = await seeded({ origin, config, tmux: { sessions: RUNNING, panes: [ended, paneOf('beta')] } });
-        const sink = captureSink();
-        expect(await runCli([commands.start, '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
-        const json = JSON.parse(sink.out.join('')) as Record<string, unknown>;
-        expect(splitsOf(made.deps)).toBe(0);
-        expect(made.deps.warned.some((line) => line.includes('must stay stopped'))).toBe(true);
-        expect(json['workersWithoutPane']).toEqual(['alpha', 'gamma']);
-      });
+    it('keeps each worker with no live pane stopped, through the command', async () => {
+      const config = sampleConfig();
+      const ended: PaneFixture = { ...paneOf('alpha', true), command: launchWordsOf(HOME, 'alpha') };
+      const made = await seeded({ config, tmux: { sessions: RUNNING, panes: [ended, paneOf('beta')] } });
+      const sink = captureSink();
+      expect(await runCli([commands.start, '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
+      const json = JSON.parse(sink.out.join('')) as Record<string, unknown>;
+      expect(splitsOf(made.deps)).toBe(0);
+      expect(made.deps.warned.some((line) => line.includes('must stay stopped'))).toBe(true);
+      expect(json['workersWithoutPane']).toEqual(['alpha', 'gamma']);
     });
 
     it('counts a pane whose program ended as no live pane', async () => {
@@ -1957,11 +1952,11 @@ describe('start:the two config files', () => {
   });
 });
 
-describe('start:the root checks', () => {
+describe('start: the root checks', () => {
   const ALL_PROBES = ['factory.local.yaml', '.factory/node.json', 'coordinator/CLAUDE.md', 'work-copies/probe', 'web/CLAUDE.md'];
 
   it('warns when git tracks the local file, names the step and the check of the values, and starts', async () => {
-    const { deps } = make({ origin: 'own', tracked: ['factory.local.yaml'] });
+    const { deps } = make({ tracked: ['factory.local.yaml'] });
     expect((await succeeded(deps)).json).toMatchObject({ started: true });
     expect(deps.warned[0]).toContain('factory.local.yaml');
     expect(deps.warned[0]).toContain('git rm --cached');
@@ -1972,7 +1967,7 @@ describe('start:the root checks', () => {
     ['a path under the state folder', '.factory/lessons.md'],
     ['a path under the coordinator folder', 'coordinator/CLAUDE.md'],
   ])('warns and starts for %s that git tracks', async (_name, path) => {
-    const { deps } = make({ origin: 'own', tracked: [path] });
+    const { deps } = make({ tracked: [path] });
     expect((await succeeded(deps)).json).toMatchObject({ started: true });
     expect(deps.warned.join(' ')).toContain(path);
     expect(deps.warned.join(' ')).toContain('git rm --cached');
@@ -1980,7 +1975,7 @@ describe('start:the root checks', () => {
   });
 
   it('gives the same warning in a dry run', async () => {
-    const { deps, tmux } = make({ origin: 'own', tracked: ['factory.local.yaml'] });
+    const { deps, tmux } = make({ tracked: ['factory.local.yaml'] });
     expect((await succeeded(deps, { dryRun: true })).json).toMatchObject({ dryRun: true });
     expect(deps.warned.join(' ')).toContain('git rm --cached');
     expect(tmux.sessions().size).toBe(0);
@@ -1993,29 +1988,29 @@ describe('start:the root checks', () => {
   });
 
   it('warns, names the command to run, and starts when git can not answer the ignore question', async () => {
-    const { deps } = make({ origin: 'own', ignoreFails: true });
+    const { deps } = make({ ignoreFails: true });
     expect((await succeeded(deps)).json).toMatchObject({ started: true });
     expect(deps.warned.join(' ')).toContain('run "factory doctor"');
   });
 
   it('says that the files are not checked, and starts, when the list of tracked files is at its cap', async () => {
     const tracked = Array.from({ length: trackedFiles.maxCount + 1 }, (_value, index) => `docs/f${index}.md`);
-    const { deps } = make({ origin: 'own', tracked });
+    const { deps } = make({ tracked });
     expect((await succeeded(deps)).json).toMatchObject({ started: true });
     expect(deps.warned.join(' ')).toContain('not checked');
     expect(deps.warned.join(' ')).toContain('git rm --cached');
   });
 
-  it('goes on, with a warning that names the path, when an own root tracks an instruction file', async () => {
-    const { deps } = make({ origin: 'own', tracked: ['AGENTS.md'] });
+  it('goes on, with a warning that names the path, when the root tracks an instruction file', async () => {
+    const { deps } = make({ tracked: ['AGENTS.md'] });
     const output = await succeeded(deps);
     expect(output.json).toMatchObject({ started: true });
     expect(deps.warned.join(' ')).toContain('AGENTS.md');
     expect(deps.warned.join(' ')).toContain('every receiver');
   });
 
-  it('starts a received root with tracked files, and asks nothing', async () => {
-    const { deps } = make({ origin: 'received', tracked: ['scripts/run.sh'] });
+  it('starts a root with tracked files, and asks nothing', async () => {
+    const { deps } = make({ tracked: ['scripts/run.sh'] });
     const output = await succeeded(deps);
     expect(output.json).toMatchObject({ started: true });
     expect(deps.warned).toEqual([]);
@@ -2032,7 +2027,7 @@ describe('start:the root checks', () => {
   });
 
   it('goes on, with a warning, for a file URL in a tracked file', async () => {
-    const { deps } = make({ origin: 'own', tracked: ['docs/setup.md'] });
+    const { deps } = make({ tracked: ['docs/setup.md'] });
     deps.seed(`${HOME}/docs/setup.md`, 'repo: file:///srv/repos/web.git\n');
     const output = await succeeded(deps);
     expect(output.json).toMatchObject({ started: true });
@@ -2040,7 +2035,7 @@ describe('start:the root checks', () => {
   });
 
   it('prints no notice for a root with no finding', async () => {
-    const { deps } = make({ origin: 'own' });
+    const { deps } = make();
     await succeeded(deps);
     expect(deps.warned).toEqual([]);
   });
@@ -2111,16 +2106,16 @@ describe('start: the setup text', () => {
   const SETUP_FILE = `${HOME}/setup/coordinator.md`;
   const MARKER = '<!-- factory:begin safety v1 sha256=abc -->\n';
 
-  /** An own root whose setup block holds the first text, and whose setup file a person changed afterwards. */
+  /** A root whose setup block holds the first text, and whose setup file a person changed afterwards. */
   const changed = (setup: Setup = {}) => {
-    const made = make({ origin: 'own', ...setup });
+    const made = make(setup);
     made.deps.seed(CLAUDE_FILE, claudeFileText(sampleConfig(), { coordinator: 'First rules.', worker: null }));
     made.deps.seed(SETUP_FILE, 'Second rules.\n');
     return made;
   };
 
-  it.each(FOLDER_ORIGINS)('puts an edited setup file in the block at the next start in %s, asks nothing and prints one line', async (_folder, origin) => {
-    const made = changed({ origin });
+  it('puts an edited setup file in the block at the next start, asks nothing and prints one line', async () => {
+    const made = changed();
     const before = made.deps.files.get(CLAUDE_FILE) ?? '';
     expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
     const after = made.deps.files.get(CLAUDE_FILE) ?? '';
@@ -2134,7 +2129,7 @@ describe('start: the setup text', () => {
   });
 
   it('adds the setup block for a setup file that is new', async () => {
-    const made = make({ origin: 'own' });
+    const made = make();
     made.deps.seed(SETUP_FILE, 'First rules.\n');
     await succeeded(made.deps);
     expect(made.deps.files.get(CLAUDE_FILE)).toContain('<!-- factory:begin setup v');
@@ -2152,7 +2147,7 @@ describe('start: the setup text', () => {
   });
 
   it.each([['is absent', null], ['holds only white space', '\n  \n']])('adds no block for a setup file that %s', async (_name, text) => {
-    const made = make({ origin: 'own' });
+    const made = make();
     if (text !== null) made.deps.seed(SETUP_FILE, text);
     const before = made.deps.files.get(CLAUDE_FILE);
     expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
@@ -2214,7 +2209,7 @@ describe('start: the setup text', () => {
   });
 
   it('warns about a worker text above the cap, and goes on', async () => {
-    const made = make({ origin: 'own' });
+    const made = make();
     made.deps.seed(`${HOME}/setup/roles/worker.md`, 'x'.repeat(9_000));
     expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
     expect(made.deps.warned.join('\n')).toContain('and the cap is 9000 characters. Shorten setup/roles/worker.md');
@@ -2224,9 +2219,9 @@ describe('start: the setup text', () => {
     const WORKER_SETUP_FILE = `${HOME}/setup/roles/worker.md`;
     const WORKER_FILE = `${STATE_DIR}/roles/worker.md`;
 
-    /** An own root whose blocks hold the first texts, and whose worker text changed afterwards. */
+    /** A root whose blocks hold the first texts, and whose worker text changed afterwards. */
     const changedWorker = (setup: Setup = {}) => {
-      const made = make({ origin: 'own', stateRepo: {}, ...setup });
+      const made = make({ stateRepo: {}, ...setup });
       const texts = { coordinator: 'First rules.', worker: 'First worker rules.' };
       made.deps.seedDir(`${STATE_DIR}/.git`);
       made.deps.seed(SETUP_FILE, 'First rules.\n');
@@ -2310,7 +2305,7 @@ describe('start: a setup file with no text', () => {
 
   /** A home whose two files hold the setup blocks between texts of the person, and whose setup files hold the same texts. */
   const filled = (blocks: Readonly<Record<string, number>> = RECORDS) => {
-    const made = make({ origin: 'own', stateRepo: {} });
+    const made = make({ stateRepo: {} });
     made.deps.seed(NODE_JSON, nodeText(blocks));
     for (const { path, source, body, fileText } of CASES) {
       made.deps.seed(path, `${ABOVE}${fileText(sampleConfig(), TEXTS).trimEnd()}${BELOW}`);
@@ -2417,7 +2412,7 @@ describe('start: a setup file with no text', () => {
   });
 
   it('records a block that it adds, so that a later start can remove it', async () => {
-    const made = make({ origin: 'own', stateRepo: {} });
+    const made = make({ stateRepo: {} });
     made.deps.seed(NODE_JSON, nodeText({ coordinator: 14 }));
     const before = made.deps.files.get(CLAUDE_FILE);
     made.deps.seed(`${HOME}/setup/coordinator.md`, 'New rules.\n');
@@ -2430,7 +2425,7 @@ describe('start: a setup file with no text', () => {
   });
 
   it('adds and removes a coordinator block when the state repo takes no commit, and says that the record did not change', async () => {
-    const made = make({ origin: 'own', stateRepo: { status: 'UU node.json\0' } });
+    const made = make({ stateRepo: { status: 'UU node.json\0' } });
     made.deps.seed(NODE_JSON, nodeText({ coordinator: 14, setup: 1 }));
     const before = made.deps.files.get(CLAUDE_FILE);
     const state = made.deps.files.get(NODE_JSON);

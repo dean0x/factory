@@ -35,7 +35,7 @@ import { fileTemplates } from '../../src/templates/index.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
 import { layer1Blocks, layer2Blocks } from '../helpers/blocks.js';
 import {
-  FOLDER_ORIGINS, createFakeDeps,
+  createFakeDeps,
   exited,
   registerRoot,
   withFailingRemoves,
@@ -3504,7 +3504,7 @@ describe('upgrade: a node of schema 1', () => {
 
     it('asks nothing for a folder that the factory list lists', async () => {
       const { deps } = makeOldNode();
-      registerRoot(deps, HOME, 'demo', [], 'own');
+      registerRoot(deps, HOME, 'demo');
       const output = success(await upgradeAsOwner(deps));
       expect(output.json).toMatchObject({ changed: true });
       expect(deps.prompts).toEqual([]);
@@ -4333,20 +4333,18 @@ describe('upgrade: the link rule', () => {
     expect(error.message).toContain('is a link');
   });
 
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it.each([
-      ['the backup folder', `${HOME}/.factory/backups`, '.factory/backups'],
-      ['the .gitignore of the state repo', `${HOME}/.factory/.gitignore`, '.factory/.gitignore'],
-    ] as const)('stops with exit 4 for a link at %s', async (_name, path, shown) => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      registerRoot(deps, HOME, 'demo', [], origin);
-      links[path] = '/outside/target';
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME], deps, sink)).toBe(4);
-      expect(sink.errors.join('')).toContain(`${shown} is a link, so factory does not use it`);
-      expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
-    });
+  it.each([
+    ['the backup folder', `${HOME}/.factory/backups`, '.factory/backups'],
+    ['the .gitignore of the state repo', `${HOME}/.factory/.gitignore`, '.factory/.gitignore'],
+  ] as const)('stops with exit 4 for a link at %s', async (_name, path, shown) => {
+    const links: Record<string, string> = {};
+    const { deps } = await makeNode({ links });
+    registerRoot(deps, HOME, 'demo');
+    links[path] = '/outside/target';
+    const sink = captureSink();
+    expect(await runCli(['upgrade', '--home', HOME], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain(`${shown} is a link, so factory does not use it`);
+    expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
   });
 
   it('does not move a CLAUDE.md that is a link from the top of a root of schema 1', async () => {
@@ -4620,39 +4618,20 @@ describe('upgrade: the setup text of a changed folder', () => {
     expect(text(deps, ACCEPTANCES)).toBe('not json');
   });
 
-  describe('a root that came from another machine', () => {
+  it('upgrades, and asks nothing about the files that git tracks', async () => {
     const FILE = 'scripts/run.sh';
-
-    /** A node that the list holds as received, whose git repo tracks a script. */
-    const receivedNode = async (): Promise<Node> => {
-      const made = await makeNode();
-      const { deps } = made;
-      const index = parseJsonText(text(deps, INDEX));
-      const homes = index.ok ? (index.value as { homes: object[] }).homes : [];
-      deps.seed(INDEX, JSON.stringify({ schema: 1, homes: homes.map((entry) => ({ ...entry, origin: 'received' })) }));
-      deps.seed(`${HOME}/${FILE}`, 'echo one\n');
-      return made;
+    const { deps } = await makeNode();
+    deps.seed(`${HOME}/${FILE}`, 'echo one\n');
+    const git = gitHandler({ repos: { [HOME]: {} }, tracked: { [HOME]: [FILE, 'setup/coordinator.md', 'setup/roles/worker.md', 'factory.yaml'] } });
+    const tracking: FakeDeps = {
+      ...deps,
+      run: async (command, args, options) =>
+        args[0] === '-C' && args[1] === HOME && (args[2] === 'ls-files' || args[2] === 'rev-parse')
+          ? git.handler({ command, args, cwd: options?.cwd })
+          : deps.run(command, args, options),
     };
-
-    /** The same deps, with a git that lists the tracked files of the root. */
-    const tracking = (deps: FakeDeps, tracked: readonly string[]): FakeDeps => {
-      const git = gitHandler({ repos: { [HOME]: {} }, tracked: { [HOME]: tracked } });
-      return {
-        ...deps,
-        run: async (command, args, options) =>
-          args[0] === '-C' && args[1] === HOME && (args[2] === 'ls-files' || args[2] === 'rev-parse')
-            ? git.handler({ command, args, cwd: options?.cwd })
-            : deps.run(command, args, options),
-      };
-    };
-
-    const TRACKED = [FILE, 'setup/coordinator.md', 'setup/roles/worker.md', 'factory.yaml'];
-
-    it('upgrades, and asks nothing about the files that git tracks', async () => {
-      const { deps } = await receivedNode();
-      expect(success(await upgrade(tracking(deps, TRACKED))).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-    });
-
+    expect(success(await upgrade(tracking)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+    expect(deps.prompts).toEqual([]);
   });
 });
 
@@ -5333,16 +5312,14 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(deps.prompts).toEqual([]);
   });
 
-  describe.each(FOLDER_ORIGINS)('in %s, through the command', (_folder, origin) => {
-    it.each([[[]], [['--yes']]])('writes the hook settings inside a factory session with the flags %j', async (flags) => {
-      const { deps } = await olderFactory();
-      registerRoot(deps, HOME, 'demo', [], origin);
-      const sink = captureSink();
-      const code = await runCli(['upgrade', '--home', HOME, ...flags, '--json'], { ...deps, env: { ...deps.env, [env.session]: 'demo' } }, sink);
-      expect(code, sink.errors.join('')).toBe(0);
-      expect(JSON.parse(sink.out.join(''))).toMatchObject({ hookSettings: ALL_FILES });
-      expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsEntries);
-    });
+  it.each([[[]], [['--yes']]])('writes the hook settings inside a factory session, through the command, with the flags %j', async (flags) => {
+    const { deps } = await olderFactory();
+    registerRoot(deps, HOME, 'demo');
+    const sink = captureSink();
+    const code = await runCli(['upgrade', '--home', HOME, ...flags, '--json'], { ...deps, env: { ...deps.env, [env.session]: 'demo' } }, sink);
+    expect(code, sink.errors.join('')).toBe(0);
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ hookSettings: ALL_FILES });
+    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsEntries);
   });
 
   it('skips a settings file with no factory hook entry, a work copy with no settings file and a work copy that is gone', async () => {
@@ -5387,22 +5364,20 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   });
 
   // The fake reads the text at the path of the link, as a read through a link does.
-  describe.each(FOLDER_ORIGINS)('a linked settings file in %s', (_folder, origin) => {
-    it('stops at a settings file that is a link before any state change', async () => {
-      const links: Record<string, string> = {};
-      const { deps, gitSince } = await olderFactory({ links });
-      registerRoot(deps, HOME, 'demo', [], origin);
-      deps.seed(`${HOME}/.factory/.gitignore`, '# The state ignore file needs an update.\n');
-      links[copySettings('beta')] = '/outside/settings.json';
-      const before = snapshot(deps);
-      const sink = captureSink();
-      const code = await runCli(['upgrade', '--yes', '--home', HOME], deps, sink);
-      const err = sink.errors.join('');
-      expect(code, err).toBe(4);
-      expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().some((command) => command.startsWith('commit '))).toBe(false);
-      expect(err).toContain(`the settings file ${copySettings('beta')} is a link`);
-    });
+  it('stops at a settings file that is a link before any state change', async () => {
+    const links: Record<string, string> = {};
+    const { deps, gitSince } = await olderFactory({ links });
+    registerRoot(deps, HOME, 'demo');
+    deps.seed(`${HOME}/.factory/.gitignore`, '# The state ignore file needs an update.\n');
+    links[copySettings('beta')] = '/outside/settings.json';
+    const before = snapshot(deps);
+    const sink = captureSink();
+    const code = await runCli(['upgrade', '--yes', '--home', HOME], deps, sink);
+    const err = sink.errors.join('');
+    expect(code, err).toBe(4);
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitSince().some((command) => command.startsWith('commit '))).toBe(false);
+    expect(err).toContain(`the settings file ${copySettings('beta')} is a link`);
   });
 
   it('stops with exit 1 for a settings file that is not a JSON object, before any write', async () => {

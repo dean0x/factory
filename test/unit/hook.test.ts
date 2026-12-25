@@ -18,7 +18,7 @@ import {
 } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
-import { FOLDER_ORIGINS, createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { runHook } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -752,9 +752,9 @@ describe('factory hook: the role text of a worker session', () => {
     expect(text.endsWith(SETUP)).toBe(true);
   });
 
-  it.each(FOLDER_ORIGINS)('prints the setup text in %s', async (_folder, origin) => {
+  it('prints the setup text in a folder of the factory list', async () => {
     const deps = await makeStart();
-    registerRoot(deps, HOME, NODE_ID, [], origin);
+    registerRoot(deps, HOME, NODE_ID);
     seedConfig(deps, HOME, sampleConfig());
     expect(await ranFor(deps)).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [] });
   });

@@ -9,7 +9,7 @@ import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../.
 import { claimRefreshRun, readRefreshRun, scheduleRefreshRun, updateRefreshRun } from '../../src/workers/refresh-record.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
-import { FOLDER_ORIGINS, createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
@@ -45,7 +45,7 @@ interface Setup {
   readonly workerEvent?: HookEvent;
 }
 
-const make = async (origin: 'own' | 'received', setup: Setup = {}) => {
+const make = async (setup: Setup = {}) => {
   const { handler, log } = tmuxHandler({
     sessions: { [NODE]: HOME, other: '/test/other' },
     coordinatorCommands: { [NODE]: coordinatorWordsOf(HOME, NODE) },
@@ -88,7 +88,7 @@ const make = async (origin: 'own' | 'received', setup: Setup = {}) => {
   const config = {
     ...sample, core: { ...sample.core, owner: { display: 'factory' }, ...proxied },
   };
-  seedListedNode(deps, HOME, { origin, config });
+  seedListedNode(deps, HOME, config);
   for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
   deps.seedDir(join(FILES.stateDir, '.git'));
   deps.seedDir(join(HOME, 'web'));
@@ -132,14 +132,14 @@ const warning = 'background tasks, crons and watches';
 const draftLimit = 'Refresh cannot see unsent drafts or menus that send no hook event. Save drafts before refresh. Do not type in the panes until it ends.';
 
 it('warns in the dry run that drafts and menus can go unseen', async () => {
-  const lab = await make('own');
+  const lab = await make();
   const result = await lab.run('--dry-run');
   expect(result.code, result.err).toBe(0);
   expect(result.out).toContain(draftLimit);
 });
 
 it('shows pane, state, resume id state, order, caps and the folder count without a change', async () => {
-  const lab = await make('own', { inside: true, terminal: true, workerEvent: 'PreToolUse' });
+  const lab = await make({ inside: true, terminal: true, workerEvent: 'PreToolUse' });
   const { statusLine: _, ...settings } = ownSettingsEntries;
   lab.deps.seed(SETTINGS, JSON.stringify(settings));
   const before = [...lab.deps.files];
@@ -158,7 +158,7 @@ it('shows pane, state, resume id state, order, caps and the folder count without
 
 it('shows only live targets, and names a bound pane with no record as skipped', async () => {
   const ghost = { ...ALPHA_PANE, id: '%11', options: { '@worker': 'ghost' }, command: launchWordsOf(HOME, 'ghost') };
-  const lab = await make('received', { tmux: { panes: [ghost, OTHER_PANE] } });
+  const lab = await make({ tmux: { panes: [ghost, OTHER_PANE] } });
   const result = await lab.run('--dry-run');
   expect(result.code, result.err).toBe(0);
   expect(result.out).not.toContain('worker alpha');
@@ -169,7 +169,7 @@ it('shows only live targets, and names a bound pane with no record as skipped', 
 
 it('saves a skip for a live pane with no worker record without an idle wait', async () => {
   const ghost = { ...ALPHA_PANE, id: '%11', options: { '@worker': 'ghost' }, command: launchWordsOf(HOME, 'ghost') };
-  const lab = await make('received', { tmux: { panes: [ghost, OTHER_PANE] } });
+  const lab = await make({ tmux: { panes: [ghost, OTHER_PANE] } });
   await lab.run();
   expect(lab.deps.warned).toContain('The worker ghost has no record. Check its pane. Run "factory refresh" again.');
   expect(lab.deps.sleeps).not.toContain(refreshWait.intervalMs);
@@ -184,7 +184,7 @@ it('saves a skip for a live pane with no worker record without an idle wait', as
 });
 
 it('says that nothing runs when the node has no session', async () => {
-  const lab = await make('received', { tmux: { sessions: {}, panes: [] } });
+  const lab = await make({ tmux: { sessions: {}, panes: [] } });
   const result = await lab.run();
   expect(result.code, result.err).toBe(0);
   expect(result.out).toContain('nothing runs');
@@ -193,7 +193,7 @@ it('says that nothing runs when the node has no session', async () => {
 });
 
 it('renders start files before it starts one detached runner with argument words', async () => {
-  const lab = await make('own', { inside: true, claim: true, terminal: true });
+  const lab = await make({ inside: true, claim: true, terminal: true });
   const { statusLine: _, ...settings } = ownSettingsEntries;
   lab.deps.seed(SETTINGS, JSON.stringify(settings));
   const result = await lab.run();
@@ -214,7 +214,7 @@ it('renders start files before it starts one detached runner with argument words
 });
 
 it.each([['does not track', false], ['tracks', true]])('asks the proxy in the runner only from an own local file: git %s it', async (_case, tracked) => {
-  const lab = await make('own', { proxy: true });
+  const lab = await make({ proxy: true });
   lab.deps.seedDir(join(HOME, '.git'));
   const { run } = lab.deps;
   Object.assign(lab.deps, {
@@ -229,7 +229,7 @@ it.each([['does not track', false], ['tracks', true]])('asks the proxy in the ru
 });
 
 it('saves a failed run when the runner does not claim in time', async () => {
-  const lab = await make('own', { inside: true });
+  const lab = await make({ inside: true });
   const result = await lab.run();
   expect(result.code, result.err).toBe(1);
   expect(result.err).toContain('did not claim');
@@ -246,7 +246,7 @@ it('saves a failed run when the runner does not claim in time', async () => {
 });
 
 it('runs in the foreground from a pane of another session and returns the saved verdict', async () => {
-  const lab = await make('received', { workerEvent: 'PreToolUse' });
+  const lab = await make({ workerEvent: 'PreToolUse' });
   const result = await lab.run();
   expect(result.code, result.err).toBe(1);
   expect(lab.deps.warned.join('\n')).toContain(warning);
@@ -257,7 +257,7 @@ it('runs in the foreground from a pane of another session and returns the saved 
 });
 
 it('prints a saved fault, the acting worker and its remedy, but no token or runner identity', async () => {
-  const lab = await make('received');
+  const lab = await make();
   const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
   value(await claimRefreshRun(lab.deps, HOME, token));
   value(await updateRefreshRun(lab.deps, HOME, token, { kind: 'acting', role: 'worker', id: 'alpha' }));
@@ -278,7 +278,7 @@ it('prints a saved fault, the acting worker and its remedy, but no token or runn
 });
 
 it('shows session notices in the result text and JSON without the run token', async () => {
-  const lab = await make('received');
+  const lab = await make();
   const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
   const record = value(await claimRefreshRun(lab.deps, HOME, token));
   lab.deps.seed(RUN_FILE, JSON.stringify({ ...record, state: 'done', outcomes: [
@@ -296,7 +296,7 @@ it('shows session notices in the result text and JSON without the run token', as
 });
 
 it('tells the owner how to inspect and recover an interrupted coordinator action', async () => {
-  const lab = await make('received');
+  const lab = await make();
   const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
   value(await claimRefreshRun(lab.deps, HOME, token));
   value(await updateRefreshRun(lab.deps, HOME, token, { kind: 'wait-coordinator' }));
@@ -313,24 +313,24 @@ it('tells the owner how to inspect and recover an interrupted coordinator action
 });
 
 it('cancels a scheduled run without a pane operation', async () => {
-  const lab = await make('received');
+  const lab = await make();
   value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
   expect((await lab.run('--cancel')).code).toBe(0);
   expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'cancelled' });
   expectNoAct(lab);
 });
 
-describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
+describe('refresh', () => {
   it.each([{ form: 'plan', args: [] }, { form: 'dry run', args: ['--dry-run'] }])(
     'refuses a pane with a worker mark but no worker launch in the $form form', async ({ args }) => {
-      const lab = await make(origin, { tmux: { panes: [{ ...ALPHA_PANE, command: ['bash'] }, OTHER_PANE] } });
+      const lab = await make({ tmux: { panes: [{ ...ALPHA_PANE, command: ['bash'] }, OTHER_PANE] } });
       await refuse(lab, 4, 'start command does not hold the launch of the worker', 'refresh', ...args);
     },
   );
 
   it('reports a missing launch PATH and leaves the worker live', async () => {
     const alpha = { ...ALPHA_PANE, command: ALPHA_PANE.command.filter((word) => !word.startsWith('PATH=')) };
-    const lab = await make(origin, { tmux: { panes: [alpha, OTHER_PANE] } });
+    const lab = await make({ tmux: { panes: [alpha, OTHER_PANE] } });
 
     const result = await lab.run();
 
@@ -340,12 +340,12 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
   });
 
   it('refuses a second live pane of a worker', async () => {
-    const lab = await make(origin, { tmux: { panes: [ALPHA_PANE, { ...ALPHA_PANE, id: '%11' }, OTHER_PANE] } });
+    const lab = await make({ tmux: { panes: [ALPHA_PANE, { ...ALPHA_PANE, id: '%11' }, OTHER_PANE] } });
     await refuse(lab, 2, 'worker alpha has 2 live panes', 'refresh');
   });
 
   it('refuses a session with another factory home', async () => {
-    const lab = await make(origin, { tmux: { sessions: { [NODE]: '/test/foreign', other: '/test/other' } } });
+    const lab = await make({ tmux: { sessions: { [NODE]: '/test/foreign', other: '/test/other' } } });
     await refuse(lab, 4, 'belongs to another factory folder', 'refresh');
   });
 
@@ -355,7 +355,7 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
     { problem: 'not owned', reason: 'the last-seen line belongs to the session of other' },
     { problem: 'shared', reason: 'the pointer of the worker alpha names the same session' },
   ])('refuses a coordinator id that is $problem', async ({ problem, reason }) => {
-    const lab = await make(origin);
+    const lab = await make();
     if (problem === 'absent') lab.deps.files.delete(FILES.coordinatorLastSessionFile);
     if (problem === 'invalid') lab.deps.seed(FILES.coordinatorLastSessionFile, 'bad id\n');
     if (problem === 'not owned') {
@@ -376,12 +376,12 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
   });
 
   it('refuses a dead coordinator pane', async () => {
-    const lab = await make(origin, { tmux: { endedCoordinators: [NODE] } });
+    const lab = await make({ tmux: { endedCoordinators: [NODE] } });
     await refuse(lab, 4, 'coordinator ended', 'start');
   });
 
   it('checks the coordinator hooks', async () => {
-    const lab = await make(origin);
+    const lab = await make();
     const { hooks, ...settings } = ownSettingsEntries;
     const { [hookNames.events[0]]: _, ...remaining } = hooks;
     lab.deps.seed(SETTINGS, JSON.stringify({ ...settings, hooks: remaining }));
@@ -389,7 +389,7 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
   });
 
   it('keeps the gate and the targets', async () => {
-    const lab = await make(origin, { workerEvent: 'Notification' });
+    const lab = await make({ workerEvent: 'Notification' });
     const result = await lab.run('--dry-run');
     expect(result.code, result.err).toBe(0);
     expect(result.out).toContain('worker alpha: pane %10; waits; resume id owned');
@@ -398,7 +398,7 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
   });
 
   it.each(['other marker', 'shared pointer'])('skips a worker with a %s', async (problem) => {
-    const lab = await make(origin);
+    const lab = await make();
     if (problem === 'other marker') {
       const foreign = '00000000-0000-4000-8000-000000000004';
       value(await writeLastSeen(lab.deps, HOME, foreign, { kind: 'event', event: 'Stop' }, 'other'));
@@ -417,7 +417,7 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
   });
 
   it('starts the runner without a terminal when the settings need a write', async () => {
-    const lab = await make(origin, { inside: true });
+    const lab = await make({ inside: true });
     const { statusLine: _, ...settings } = ownSettingsEntries;
     lab.deps.seed(SETTINGS, JSON.stringify(settings));
     const result = await lab.run('--dry-run');
@@ -425,7 +425,7 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
   });
 
   it('refuses another run while the record is live and names both remedies', async () => {
-    const lab = await make(origin);
+    const lab = await make();
     value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
     const result = await lab.run('--dry-run');
     expect(result.code, result.err).toBe(1);
@@ -435,7 +435,7 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
   });
 
   it.each(['unknown', 'used', 'extra word', 'extra flag', 'help flag', 'repeated home'])('refuses a runner with %s', async (problem) => {
-    const lab = await make(origin);
+    const lab = await make();
     const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
     if (problem === 'used') value(await claimRefreshRun(lab.deps, HOME, token));
     const extra = { 'extra word': ['stray'], 'extra flag': ['--json'], 'help flag': ['--help'], 'repeated home': ['--home', HOME] };
@@ -444,7 +444,7 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
   });
 
   it('refuses cancel after the coordinator act starts', async () => {
-    const lab = await make(origin);
+    const lab = await make();
     const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
     value(await claimRefreshRun(lab.deps, HOME, token));
     value(await updateRefreshRun(lab.deps, HOME, token, { kind: 'wait-coordinator' }));

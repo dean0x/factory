@@ -190,7 +190,7 @@ describe('doc links', () => {
     const repo = await boardNode({ board: BOARD, env: { PATH: '/bin', HOME: '/person', XDG_STATE_HOME: '/local/state' } });
     const sample = sampleConfigWithBoard();
     const core = { ...sample.core, doc_folders: { guides: '/exports/guides' } };
-    seedListedNode(repo.deps, HOME, { config: { ...sample, core } });
+    seedListedNode(repo.deps, HOME, { ...sample, core });
     return repo;
   };
 

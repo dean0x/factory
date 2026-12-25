@@ -20,7 +20,7 @@ import { REQUEST_LINK, linkedRequest } from '../helpers/linked-request.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
 import { BOARD_PATH, LAYOUT, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
-import { FOLDER_ORIGINS, exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
+import { exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { HOME, linkAt, STATE } from '../helpers/state-repo.js';
 import { publishBoard, publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
@@ -1419,11 +1419,11 @@ describe('item record with the software recipe: the record of a merge', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('item record: the checks of the PR in %s', (_folder, origin) => {
-  /** The merge world on a node with this origin in the factory list. */
-  const originWorld = async (answer: RunHandler, config: FactoryConfig = sampleConfigWithBoard()): Promise<MergeWorld> => {
+describe('item record: the checks of the PR, through the command', () => {
+  /** The merge world on a node of the factory list. */
+  const listedWorld = async (answer: RunHandler, config: FactoryConfig = sampleConfigWithBoard()): Promise<MergeWorld> => {
     const world = await mergeWorld({ config, answer });
-    registerRoot(world.repo.deps, HOME, config.core.node.id, [], origin);
+    registerRoot(world.repo.deps, HOME, config.core.node.id);
     return world;
   };
 
@@ -1435,7 +1435,7 @@ describe.each(FOLDER_ORIGINS)('item record: the checks of the PR in %s', (_folde
   };
 
   it.each(['OPEN', 'CLOSED'])('refuses a PR in the state %s and writes nothing', async (state) => {
-    const world = await originWorld(answering(goodPr({ state, mergedAt: null, mergeCommit: null })));
+    const world = await listedWorld(answering(goodPr({ state, mergedAt: null, mergeCommit: null })));
     const result = await recordLine(world);
     expect(result.code, result.err).toBe(1);
     expect(result.err).toContain('PR 12: the PR is not merged');
@@ -1443,7 +1443,7 @@ describe.each(FOLDER_ORIGINS)('item record: the checks of the PR in %s', (_folde
   });
 
   it('records in the session of a worker with no terminal, with an open request on the board', async () => {
-    const world = await originWorld(answering(goodPr()));
+    const world = await listedWorld(answering(goodPr()));
     const waiting = waitingOf(linkedRequest('D-2', MERGE_LINK));
     world.repo.deps.seed(WAITING_PATH, waiting);
     const deps = { ...world.gh.deps, stdinIsTTY: false, stdoutIsTTY: false,
@@ -1455,13 +1455,13 @@ describe.each(FOLDER_ORIGINS)('item record: the checks of the PR in %s', (_folde
   });
 
   it('records a PR with no merge commit', async () => {
-    const world = await originWorld(answering(goodPr({ mergeCommit: null })));
+    const world = await listedWorld(answering(goodPr({ mergeCommit: null })));
     expect(await recordLine(world)).toEqual({ code: 0, out: 'Recorded B-1: PR 12, no merge commit\n', err: '' });
   });
 
   it('writes nothing when the setup has no closed state', async () => {
     const { closed: _closed, ...noClosed } = sampleBoard();
-    const world = await originWorld(answering(goodPr()), sampleConfigWithBoard(noClosed));
+    const world = await listedWorld(answering(goodPr()), sampleConfigWithBoard(noClosed));
     const result = await recordLine(world);
     expect(result.code, result.err).toBe(2);
     expect(result.err).toContain('the setup names no closed state');
@@ -1469,14 +1469,14 @@ describe.each(FOLDER_ORIGINS)('item record: the checks of the PR in %s', (_folde
   });
 
   it('refuses a merge commit that is not a full sha with exit 1', async () => {
-    const world = await originWorld(answering(goodPr({ mergeCommit: { oid: 'abc123' } })));
+    const world = await listedWorld(answering(goodPr({ mergeCommit: { oid: 'abc123' } })));
     const result = await recordLine(world);
     expect(result.code, result.err).toBe(1);
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
   it('refuses an item that is not on the board with exit 2 and runs no gh, because the record changes only a known item', async () => {
-    const world = await originWorld(answering(goodPr()));
+    const world = await listedWorld(answering(goodPr()));
     const result = await recordLine(world, 'B-9');
     expect(result.code, result.err).toBe(2);
     expect(world.gh.calls).toEqual([]);

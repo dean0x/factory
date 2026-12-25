@@ -77,9 +77,9 @@ const legacyTree = (childOwner = 'Alex') => {
   seedOld(deps, ROOT, 'root');
   seedOld(deps, LEAF, 'leaf', childOwner);
   seedOld(deps, DECOY, 'descendant');
-  registerRoot(deps, ROOT, 'root', [], 'own');
-  registerRoot(deps, LEAF, 'leaf', [], 'own');
-  registerRoot(deps, DECOY, 'descendant', [], 'own');
+  registerRoot(deps, ROOT, 'root');
+  registerRoot(deps, LEAF, 'leaf');
+  registerRoot(deps, DECOY, 'descendant');
   return deps;
 };
 

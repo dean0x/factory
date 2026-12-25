@@ -23,8 +23,8 @@ describe('the state repair command and its home', () => {
     { tracker: 'local', here: hosted, there: local },
     { tracker: 'github', here: local, there: hosted },
   ])('works on the folder that --home names, with the tracker $tracker', async ({ here, there }) => {
-    const deps = listedNode({ cwd: `${LISTED_HOME}/${dirs.state}`, run }, { config: here });
-    seedListedNode(deps, PEER_HOME, { config: { ...there, core: { ...there.core, node: { ...there.core.node, id: 'peer' } } } });
+    const deps = listedNode({ cwd: `${LISTED_HOME}/${dirs.state}`, run }, here);
+    seedListedNode(deps, PEER_HOME, { ...there, core: { ...there.core, node: { ...there.core.node, id: 'peer' } } });
     deps.seedDir(`${PEER_HOME}/${dirs.state}/.git`);
     const before = [...deps.files];
     const sink = captureSink();

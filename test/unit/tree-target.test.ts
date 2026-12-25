@@ -5,7 +5,7 @@ import { agreeWithLister, locateTreeTarget } from '../../src/comms/tree-target.j
 import { err, ok } from '../../src/core/result.js';
 import { address, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { FOLDER_ORIGINS, createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { BRANCH, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
@@ -180,10 +180,10 @@ const expectRefusal = async (deps: FakeDeps, reason: string, id = 'branch') => {
   expect(below).toEqual([]);
 };
 
-describe.each(FOLDER_ORIGINS)('tree target checks from %s', (_label, origin) => {
+describe('tree target checks', () => {
   it('walks a child whose folders have another owner and can be written by a group', async () => {
     const deps = await setup();
-    registerRoot(deps, ROOT, 'root', [], origin);
+    registerRoot(deps, ROOT, 'root');
     const paths = layoutOf(BRANCH);
     for (const path of [BRANCH, paths.configFile, paths.stateDir]) {
       deps.owners.set(path, 1001);
@@ -196,7 +196,7 @@ describe.each(FOLDER_ORIGINS)('tree target checks from %s', (_label, origin) => 
 
   it('refuses each overlap with the root before it can read a child config', async () => {
     const deps = await setup();
-    registerRoot(deps, ROOT, 'root', [], origin);
+    registerRoot(deps, ROOT, 'root');
     for (const home of [ROOT, `${ROOT}/inside`, '/nodes']) {
       const realpath: FakeDeps['fs']['realpath'] = async (path) => path === BRANCH ? ok(home) : deps.fs.realpath(path);
       await expectRefusal({ ...deps, fs: { ...deps.fs, realpath } }, treeReasons.rootOverlap);
@@ -207,14 +207,14 @@ describe.each(FOLDER_ORIGINS)('tree target checks from %s', (_label, origin) => 
 
   it('checks the listed id before it visits the next layer', async () => {
     const deps = await setup();
-    registerRoot(deps, ROOT, 'root', [], origin);
+    registerRoot(deps, ROOT, 'root');
     await patchNode(deps, ROOT, (core) => ({ ...core, children: [link('wrong', BRANCH), link('sibling', SIBLING)] }));
     await expectRefusal(deps, treeReasons.otherId, 'wrong');
   });
 
   it('checks the layer, and accepts another owner name and any parent', async () => {
     const deps = await setup();
-    registerRoot(deps, ROOT, 'root', [], origin);
+    registerRoot(deps, ROOT, 'root');
     const valid = await patchNode(deps, BRANCH, (core) => ({ ...core, parent: null }));
     const { node, owner } = valid.core;
     for (const change of [{}, { owner: { ...owner, display: 'Other' } }, { parent: link('root', SIBLING) }]) {

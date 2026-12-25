@@ -20,7 +20,7 @@ import { readWorkerRecord, writeWorkerRecord } from '../../src/workers/registry.
 import type { WorkItem, WorkItemDisplay, WorkItemPort } from '../../src/workers/work-items.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { countReadsOf } from '../helpers/read-count.js';
-import { FOLDER_ORIGINS, createFakeDeps, exited, registerRoot, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -1951,11 +1951,11 @@ describe('dismiss ID --yes: the check right before the removal', () => {
 describe('the checks of dismiss', () => {
   const alpha = copyOf('alpha');
   const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);
-  /** The worker alpha on a node with this origin in the factory list. */
-  const originMake = async (origin: string, setup: Setup = {}): Promise<Made> => {
+  /** The worker alpha on a node of the factory list. */
+  const listedMake = async (setup: Setup = {}): Promise<Made> => {
     const config = setup.config ?? sampleConfig();
     const made = await make({ workers: [{ id: 'alpha' }], ...setup, config });
-    registerRoot(made.deps, HOME, config.core.node.id, [], origin);
+    registerRoot(made.deps, HOME, config.core.node.id);
     return made;
   };
 
@@ -1968,16 +1968,16 @@ describe('the checks of dismiss', () => {
 
   const isFreed = async (made: Made): Promise<boolean> => (await recordState(made, 'alpha')) === 'absent';
 
-  describe.each(FOLDER_ORIGINS)('the checks of a free in %s', (_folder, origin) => {
+  describe('the checks of a free', () => {
     it('dismiss ID --yes keeps a worker whose branch is not on the remote', async () => {
-      const made = await originMake(origin, { git: { remotes: { [cloneOf('web')]: { copies: {} } } } });
+      const made = await listedMake({ git: { remotes: { [cloneOf('web')]: { copies: {} } } } });
       const result = await runOn(made, ['alpha', '--yes']);
       expect(result.code, result.err).toBe(1);
       expect(await isFreed(made)).toBe(false);
     });
 
     it('dismiss ID --yes keeps a worker that has open work', async () => {
-      const made = await originMake(origin, { config: sampleConfigWithBoard() });
+      const made = await listedMake({ config: sampleConfigWithBoard() });
       made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'doing', lane: 'alpha' })]));
       const result = await runOn(made, ['alpha', '--yes']);
       expect(result.code, result.err).toBe(1);
@@ -1985,7 +1985,7 @@ describe('the checks of dismiss', () => {
     });
 
     it('the dry run lists ignored files', async () => {
-      const made = await originMake(origin, { git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
+      const made = await listedMake({ git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
       const result = await runOn(made, ['alpha']);
       expect(result.code, result.err).toBe(0);
       expect(result.out).toContain('The removal deletes 1 ignored file: cache/a.log.');
@@ -1993,7 +1993,7 @@ describe('the checks of dismiss', () => {
     });
 
     it('dismiss --idle lists the ignored count', async () => {
-      const made = await originMake(origin, { config: sampleConfigWithBoard(), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
+      const made = await listedMake({ config: sampleConfigWithBoard(), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
       made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]));
       const result = await runOn(made, ['--idle', '--json']);
       expect(result.code, result.err).toBe(0);
@@ -2012,9 +2012,9 @@ describe('the checks of dismiss', () => {
     ...(mode === '--idle' ? { terminal: { answer: 'alpha' } } : {}),
   });
 
-  describe.each(FOLDER_ORIGINS)('the files that a free deletes in %s', (_folder, origin) => {
+  describe('the files that a free deletes', () => {
     it.each(['--yes', '--idle'])('lists the ignored files that a free deletes with %s', async (mode) => {
-      const made = await originMake(origin, {
+      const made = await listedMake({
         ...freeModeSetup(mode), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } },
       });
       seedClosedItem(made);
@@ -2025,7 +2025,7 @@ describe('the checks of dismiss', () => {
     });
 
     it.each(['dry run', '--yes', '--idle'])('stops on a fault of the ignored file list with %s', async (mode) => {
-      const made = await originMake(origin, {
+      const made = await listedMake({
         ...freeModeSetup(mode), git: { ignoredReadFails: { [alpha]: 'fatal: unable to read the index' } },
       });
       seedClosedItem(made);
@@ -2036,7 +2036,7 @@ describe('the checks of dismiss', () => {
     });
 
     it('dismiss ID --yes stops with exit 4 for a record whose work copy is outside the work copies folder, and nothing changes', async () => {
-      const made = await originMake(origin);
+      const made = await listedMake();
       const file = workerPathsOf(HOME, 'alpha').recordFile;
       made.deps.seed(file, (made.deps.files.get(file) ?? '').replace(alpha, '/elsewhere/alpha'));
       const result = await runOn(made, ['alpha', '--yes']);
@@ -2050,7 +2050,7 @@ describe('the checks of dismiss', () => {
   const seedClosedItem = (made: Made): void => made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]));
 
   it('dismiss --idle shows the list, then stops at the time limit when the input stays open with no bytes', async () => {
-    const made = await originMake(FOLDER_ORIGINS[0][1], { config: sampleConfigWithBoard() });
+    const made = await listedMake({ config: sampleConfigWithBoard() });
     seedClosedItem(made);
     const input = new PassThrough();
     const stdin = process.stdin;
@@ -2077,7 +2077,7 @@ describe('the checks of dismiss', () => {
   });
 
   it('dismiss --idle keeps the worker when piped input is over the byte cap', async () => {
-    const made = await originMake(FOLDER_ORIGINS[0][1], { config: sampleConfigWithBoard(), piped: `alpha\n${'é'.repeat(100)}` });
+    const made = await listedMake({ config: sampleConfigWithBoard(), piped: `alpha\n${'é'.repeat(100)}` });
     seedClosedItem(made);
     const result = await runOn(made, ['--idle']);
     expect(result.code).toBe(1);
@@ -2086,13 +2086,11 @@ describe('the checks of dismiss', () => {
   });
 
   describe('the idle pick', () => {
-    const origin = FOLDER_ORIGINS[0][1];
-
     it('keeps a worker that joins the idle list after the owner sees it', async () => {
       const both = (status: string) => boardText([
         itemRecord('B-1', { status: 'done', lane: 'alpha' }), itemRecord('B-2', { status, lane: 'beta' }),
       ]);
-      const made = await originMake(origin, {
+      const made = await listedMake({
         workers: [{ id: 'alpha' }, { id: 'beta' }], config: sampleConfigWithBoard(), terminal: { answer: 'beta' },
         atPrompt: (current) => current.deps.seed(BOARD_FILE, both('done')),
       });
@@ -2107,7 +2105,7 @@ describe('the checks of dismiss', () => {
       const nextCopy = copyOf('alpha', 'api');
       const nextAdmin = adminOf('alpha', 'api');
       const record = workerPathsOf(HOME, 'alpha').recordFile;
-      const made = await originMake(origin, {
+      const made = await listedMake({
         config: withProject(sampleConfigWithBoard(), 'api'), terminal: { answer: 'alpha' },
         git: pushedGit(HOME, [{ id: 'alpha' }, { id: 'alpha', project: 'api' }]),
         atPrompt: ({ deps }) => deps.seed(record, (deps.files.get(record) ?? '').replace(alpha, nextCopy).replace('"web"', '"api"')),
@@ -2122,11 +2120,9 @@ describe('the checks of dismiss', () => {
       expect(await readWorkerRecord(made.deps, HOME, 'alpha')).toMatchObject({ ok: true, value: { record: { project: 'api' } } });
       await expectNothingChanged(made, ['alpha']);
     });
-  });
 
-  describe.each(FOLDER_ORIGINS)('the pick of dismiss --idle in %s', (_folder, origin) => {
     it('dismiss --idle frees only a worker of the idle list: a pick that is not listed frees nothing', async () => {
-      const made = await originMake(origin, { config: sampleConfigWithBoard(), terminal: { answer: 'alpha zeta' } });
+      const made = await listedMake({ config: sampleConfigWithBoard(), terminal: { answer: 'alpha zeta' } });
       seedClosedItem(made);
       const result = await runOn(made, ['--idle']);
       expect(result.code, result.out).toBe(1);
@@ -2135,7 +2131,7 @@ describe('the checks of dismiss', () => {
     });
 
     it('dismiss --idle reads and checks each pick again after the answer: a worker that turns busy while the owner types is not freed', async () => {
-      const made = await originMake(origin, {
+      const made = await listedMake({
         config: sampleConfigWithBoard(),
         terminal: { answer: 'alpha' },
         atPrompt: (current) => current.turnBusy('alpha'),

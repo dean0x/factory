@@ -540,12 +540,6 @@ const factoryListOf = (deps: FakeDeps): string => {
   throw new Error(`the deps name no state folder: set ${env.stateHome} or ${env.userHome} in the environment`);
 };
 
-/** The two folder origins of a node, as the factory list names them. */
-export const FOLDER_ORIGINS = [
-  ['an own folder', 'own'],
-  ['a received folder', 'received'],
-] as const;
-
 /**
  * Register a root the way `init` does: an entry in the factory list (a root that is listed already gets its entry
  * replaced) and the factory marker, unless the marker is there. The environment of the deps must name a state folder.

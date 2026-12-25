@@ -16,7 +16,7 @@ import { relayOutput, relayWorker } from '../../src/workers/relay.js';
 import { summonWorker } from '../../src/workers/slot.js';
 import { LINKED_ID, linkedRequest } from '../helpers/linked-request.js';
 import { boardText } from '../helpers/board-node.js';
-import { FOLDER_ORIGINS, createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { runWorker } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
@@ -130,7 +130,6 @@ const refuses = async (world: World, code: number, message: string, remedy: stri
 const confirms = (world: World, using = world.deps, event: HookEvent = 'UserPromptSubmit') =>
   world.run(withProgram(using, world.tmux, atWait(1, writesLine(event))));
 
-type Origin = (typeof FOLDER_ORIGINS)[number][1];
 const LOG = `${LAYOUT.stateDir}/${files.decisionLog}`;
 const WAITING = `${LAYOUT.stateDir}/${files.waiting}`;
 const CLOSED = { item: `${LINKED_ID}: ${title}`, date: '2030-01-02', decision: 'Use the plan' };
@@ -147,11 +146,11 @@ const CLOSED_ROWS = [
 const seedLog = (deps: FakeDeps, ...rows: readonly Record<string, unknown>[]) => deps.seed(LOG, JSON.stringify({ rows }));
 const seedWaiting = (deps: FakeDeps, ...items: readonly Record<string, unknown>[]) => deps.seed(WAITING, JSON.stringify({ intro: '', groups: [], items }));
 
-const validCommandRelay = async (origin: Origin, setup?: Setup) => {
+const validCommandRelay = async (setup?: Setup) => {
   const world = await validRelay(setup);
   const { deps, config } = world;
   seedConfig(deps, HOME, config);
-  registerRoot(deps, HOME, NODE, [], origin);
+  registerRoot(deps, HOME, NODE);
   deps.seed(`${LAYOUT.stateDir}/${files.board}`, boardText());
   seedWaiting(deps);
   seedLog(deps, CLOSED_ROWS[0].row);
@@ -174,9 +173,9 @@ const refusal = (name: string, code: number, message: string, remedy: string | u
   ({ name, code, message, remedy, ...details });
 const pastKeys = (world: World, action: Program) => withProgram(world.deps, world.tmux, atWait(1, action));
 
-describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
+describe('worker relay, through the command', () => {
   it.each(CLOSED_ROWS)('points a worker to $name from the session of another worker, and reports success in JSON', async ({ row }) => {
-    const world = await validCommandRelay(origin);
+    const world = await validCommandRelay();
     seedLog(world.deps, row);
     const sink = captureSink();
     const deps = pastKeys(world, writesLine('UserPromptSubmit'));
@@ -225,7 +224,7 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
       change: (world) => pastKeys(world, endsPane), keyCalls: 1,
     }),
   ])('refuses $name with exit $code', async ({ setup, change, options, code, message, remedy, keyCalls = 0 }) => {
-    const world = await validCommandRelay(origin, setup);
+    const world = await validCommandRelay(setup);
     const deps = (await change?.(world)) ?? world.deps;
     expectRefusal(await runWorker(deps, { ...relayOptions, ...options }), code, message, remedy);
     expect(sendCalls(world)).toHaveLength(keyCalls);

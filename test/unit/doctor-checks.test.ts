@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { checkIds, commands, dirs, files, flags, flagText } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { exited, FOLDER_ORIGINS } from '../helpers/fake-deps.js';
+import { exited } from '../helpers/fake-deps.js';
 import { gitHandler, NO_REPO_AT_MOUNT_POINT, type GitFixture } from '../helpers/git-fake.js';
-import { LISTED_HOME, listedNode, type ListedSetup } from '../helpers/listed-node.js';
+import { LISTED_HOME, listedNode } from '../helpers/listed-node.js';
 import { captureSink } from '../helpers/sink.js';
 
 interface CheckLine {
@@ -28,8 +28,8 @@ const checkOf = async (id: string, deps: Parameters<typeof runCli>[1]): Promise<
   (await doctorChecksOf(deps)).find((check) => check.id === id);
 
 /** A listed node whose folder is a git repo of this fixture. */
-const repoNode = (fixture: GitFixture, setup: ListedSetup) =>
-  listedNode({ run: gitHandler({ repos: { [HOME]: {} }, ...fixture }).handler }, setup);
+const repoNode = (fixture: GitFixture) =>
+  listedNode({ run: gitHandler({ repos: { [HOME]: {} }, ...fixture }).handler });
 
 /** Each fault of the root repo: the git fixture of the folder and a piece of the text of its finding. */
 const REPO_FAULTS: readonly (readonly [string, GitFixture, string])[] = [
@@ -39,9 +39,9 @@ const REPO_FAULTS: readonly (readonly [string, GitFixture, string])[] = [
   ['a tracked file in the work copies folder', { tracked: { [HOME]: [`${dirs.workCopies}/a/notes.md`] } }, 'in the work copies folder'],
 ];
 
-describe.each(FOLDER_ORIGINS)('the checks of doctor in %s', (_title, origin) => {
+describe('the checks of doctor on a listed folder', () => {
   it('fails a link at the backup folder in the block check', async () => {
-    const deps = listedNode({ links: { [LAYOUT.backupsDir]: '/elsewhere/backups' } }, { origin });
+    const deps = listedNode({ links: { [LAYOUT.backupsDir]: '/elsewhere/backups' } });
     deps.seed(LAYOUT.claudeMd, 'A line of the owner.\n');
     deps.seedDir(LAYOUT.stateDir);
     const linked = (await doctorChecksOf(deps)).filter((check) => check.text.includes('is a link'));
@@ -49,7 +49,7 @@ describe.each(FOLDER_ORIGINS)('the checks of doctor in %s', (_title, origin) => 
   });
 
   it('fails a link at a setup file in the block check', async () => {
-    const deps = listedNode({ links: { [LAYOUT.setupCoordinatorFile]: '/elsewhere/coordinator.md' } }, { origin });
+    const deps = listedNode({ links: { [LAYOUT.setupCoordinatorFile]: '/elsewhere/coordinator.md' } });
     deps.seed(LAYOUT.claudeMd, 'A line of the owner.\n');
     deps.seedDir(LAYOUT.setupDir);
     const own: readonly string[] = [checkIds.blocks, checkIds.setupText];
@@ -61,28 +61,28 @@ describe.each(FOLDER_ORIGINS)('the checks of doctor in %s', (_title, origin) => 
     ['git names the parent folders', undefined],
     ['git stops at a mount point', NO_REPO_AT_MOUNT_POINT],
   ])('reports a folder that is not the top of a git work tree when %s', async (_answer, noRepoText) => {
-    const deps = listedNode({ run: gitHandler(noRepoText === undefined ? {} : { noRepoText }).handler }, { origin });
+    const deps = listedNode({ run: gitHandler(noRepoText === undefined ? {} : { noRepoText }).handler });
     expect((await checkOf(checkIds.rootRepo, deps))?.level).toBe('warn');
   });
 
   it('warns about a git read of the folder that does not work', async () => {
     const { handler } = gitHandler({ repos: { [HOME]: {} } });
-    const deps = listedNode({ run: (call) => (call.args.includes('--is-inside-work-tree') ? exited(128, '', 'read failed') : handler(call)) }, { origin });
+    const deps = listedNode({ run: (call) => (call.args.includes('--is-inside-work-tree') ? exited(128, '', 'read failed') : handler(call)) });
     expect(await checkOf(checkIds.rootRepo, deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('not checked') });
   });
 
   it.each(REPO_FAULTS)('names %s in the root check', async (_fault, fixture, piece) => {
-    expect((await checkOf(checkIds.rootRepo, repoNode(fixture, { origin })))?.text).toContain(piece);
+    expect((await checkOf(checkIds.rootRepo, repoNode(fixture)))?.text).toContain(piece);
   });
 
   it('warns about a tracked text file that holds a file URL', async () => {
-    const deps = repoNode({ tracked: { [HOME]: [NOTES] } }, { origin });
+    const deps = repoNode({ tracked: { [HOME]: [NOTES] } });
     deps.seed(`${HOME}/${NOTES}`, 'See file:///tmp/notes.md.\n');
     expect(await checkOf(checkIds.rootFiles, deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('file URL') });
   });
 
   it('passes a tracked text file with plain text', async () => {
-    const deps = repoNode({ tracked: { [HOME]: [NOTES] } }, { origin });
+    const deps = repoNode({ tracked: { [HOME]: [NOTES] } });
     deps.seed(`${HOME}/${NOTES}`, 'Plain notes.\n');
     expect(await checkOf(checkIds.rootFiles, deps)).toMatchObject({ level: 'ok', text: expect.stringContaining('no tracked text file holds a file URL') });
   });
