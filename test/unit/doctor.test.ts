@@ -2820,7 +2820,9 @@ describe('doctor: the command', () => {
     deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /exports/guides, gone: /exports/gone, refused: ${HOME} }\n`);
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
-    const row = (output.json['checks'] as CheckResult[]).find(({ id }) => id === 'doc-folders');
+    const checks = output.json['checks'] as CheckResult[];
+    expect(checks).toHaveLength(35);
+    const row = checks.find(({ id }) => id === 'doc-folders');
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
     expect(row?.text).toContain('folder gone is missing');
