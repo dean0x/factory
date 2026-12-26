@@ -490,6 +490,7 @@ describe('the dialog check before each typed line', () => {
     ['a question with descriptions', recorded('question')],
     ['a question that fills a small pane', recorded('question-small')],
     ['the trust question', recorded('trust')],
+    ['the trust question about a repository', recorded('trust-repository')],
     ['the question about an added folder', recorded('add-folder')],
     ['the question about an added folder with a path on many lines', `${recorded('add-folder')}${'/more\n'.repeat(6)}`],
     ['a selected choice far above the end', `❯ 1. Red\n${'     about red\n'.repeat(30)}  2. Blue\n`],

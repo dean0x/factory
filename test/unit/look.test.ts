@@ -78,18 +78,19 @@ it('lists all interactive sessions without a factory folder, in state and age or
 describe('a session that waits on a folder question', () => {
   const agents = ['%5|4105|0|demo|1|', '%6|4106|0|demo|0|alpha', '%7|4107|0|demo|0|beta', '%1|4101|0|demo|0|gamma'];
   const question = recordedScreen('add-folder');
-  const waiting = () => fixture([session(1, 'demo_gamma')], 0, agents, { '%5': recordedScreen('trust'), '%6': question, '%1': question });
+  const waiting = () => fixture([session(1, 'demo_gamma')], 0, agents, { '%5': recordedScreen('trust'), '%6': question, '%7': recordedScreen('trust-repository'), '%1': question });
 
   it('shows each one with its pane, and reads no pane of a listed session', async () => {
     const deps = waiting();
     expect(await look([], deps)).toEqual({ code: 0, err: '', out: [
       'demo waiting - - folder question in pane %5; answer it there',
       'demo_alpha waiting - - folder question in pane %6; answer it there',
+      'demo_beta waiting - - folder question in pane %7; answer it there',
       'demo_gamma idle - - -',
       '',
     ].join('\n') });
     expect(deps.calls.filter(({ args }) => args[0] === 'capture-pane').map(({ args }) => args.at(-1))).toEqual(['%5', '%6', '%7']);
-    expect(JSON.parse((await look(['--json'], waiting())).out)).toMatchObject({ sessions: [{ name: 'demo', pane: '%5', state: 'waiting' }, {}, {}] });
+    expect(JSON.parse((await look(['--json'], waiting())).out)).toMatchObject({ sessions: [{ name: 'demo', pane: '%5', state: 'waiting' }, {}, {}, {}] });
   });
 
   it('shows it when Claude Code lists no session', async () => {

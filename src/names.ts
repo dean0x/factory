@@ -1453,12 +1453,12 @@ export const launchConfirm = { attempts: 10, intervalMs: 1_000, event: 'SessionS
  * Claude Code asks about each folder the owner has not trusted: the folder of the session or a folder of `--add-dir`.
  * The session holds back every hook until the owner answers, so no `launchConfirm.event` line comes.
  * The words count only in a dialog that `readScreenState` finds. `question` can wrap at any space, because `capture-pane -p` does not
- * join lines. `choice` is one line of the list. Text of an earlier conversation with the same question above another dialog
- * is a false match. For a worker it changes the remedy, and it can change exit code 1 of `reboot` to 3.
+ * join lines. `choice` is one line of the list, and it can have no number. Text of an earlier conversation with the same question
+ * above another dialog is a false match. For a worker it changes the remedy, and it can change exit code 1 of `reboot` to 3.
  */
 export const trustQuestion = {
   question: /\b(?:is\s+this\s+a\s+\w+\s+you\s+created\s+or\s+one\s+you\s+trust|do\s+you\s+trust\s+(?:the\s+files\s+in\s+)?this\s+folder)\b/iu,
-  choice: /^[ ─-╿]*(?:[❯>] *)?[0-9]+\. *yes, i trust this folder\b/imu,
+  choice: /^[ ─-╿]*(?:[❯>] *)?(?:[0-9]+\. *)?yes, i trust this (?:folder|repository)\b/imu,
 } as const;
 
 export const homeTrustWords = {

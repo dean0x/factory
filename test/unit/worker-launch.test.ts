@@ -1026,6 +1026,7 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
 
   it.each([
     ['the question about the session folder', recordedScreen('trust')],
+    ['the question about the repository of the session folder', recordedScreen('trust-repository')],
     ['the question about an added folder', recordedScreen('add-folder')],
     ['a question that wraps in a narrow pane', 'Is this a directory\nyou created or one\nyou trust?\n❯ No, start without it\n  Yes, add it\nenter to confirm · esc to exit\n'],
     ['the words of an older question', 'Do you trust the files in this folder?\n❯ 1. Yes\n  2. No\n'],

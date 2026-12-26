@@ -601,7 +601,7 @@ describe('start:attach', () => {
 describe('start: a coordinator that waits on a folder question', () => {
   const warning = expect.stringMatching(/^The coordinator waits on a folder question\. Answer the folder question in pane %0\. /);
 
-  it.each(['trust', 'add-folder'] as const)('names the pane for the screen %s, and types nothing', async (name) => {
+  it.each(['trust', 'trust-repository', 'add-folder'] as const)('names the pane for the screen %s, and types nothing', async (name) => {
     const { deps, tmux } = make({ tmux: { coordinatorScreen: recordedScreen(name) } });
     const output = await succeeded(deps);
     expect(output.warnings).toEqual([warning]);

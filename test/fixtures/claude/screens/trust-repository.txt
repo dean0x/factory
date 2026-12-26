@@ -1,0 +1,8 @@
+────────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+ /placeholder/user/projects/example-factory/node-one/demo
+ Opened from /placeholder/user/projec… [+38 chars] …/work-copies/demo/alpha
+ Files here can run code without asking. Learn more
+ ❯ No, exit
+   Yes, I trust this repository
+ enter to confirm · esc to cancel
