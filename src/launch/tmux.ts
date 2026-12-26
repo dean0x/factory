@@ -77,6 +77,20 @@ const MAX_SHELL_TEXT_CHARS = 1024;
 
 const refuse = (what: string): Result<never, string> => err(`the tmux call refuses ${what}`);
 
+/** Two or more hash signs before `[`: tmux 3.0 and 3.1 give half of them, and a newer tmux leaves each one. */
+const UNSAFE_FOLDER = '##[';
+
+/** A hash sign that the expansion of tmux does not keep by itself. */
+const EXPANDED_HASH = /#(?!\[)/g;
+
+/**
+ * The word after `-c` for a folder. tmux expands formats in that word one time, so a hash sign of a folder name can name another
+ * folder or start a command. Two hash signs give one. One hash sign before `[` stays as it is. Two or more before `[` have no word
+ * that is right in each version, so the folder is refused.
+ */
+export const tmuxFolderWord = (folder: string): Result<string, string> =>
+  folder.includes(UNSAFE_FOLDER) ? refuse('a folder with two hash signs before [') : ok(folder.replace(EXPANDED_HASH, '##'));
+
 /** A pane is a target only by its id. A name, an index or a position can match another pane. */
 const paneTarget = (pane: string): Result<string, string> =>
   isPaneId(pane) ? ok(pane) : refuse('a pane id that is not a percent sign and digits');
@@ -389,7 +403,9 @@ export const respawnPaneArgs = (paneId: string, cwd: string, words: readonly str
   const target = paneTarget(paneId);
   if (!target.ok) return target;
   if (!directCommand(words)) return refuse('a respawn without a program and at least one argument');
-  return ok(call('respawn-pane', '-t', target.value, '-c', cwd, '--', ...words));
+  const folder = tmuxFolderWord(cwd);
+  if (!folder.ok) return folder;
+  return ok(call('respawn-pane', '-t', target.value, '-c', folder.value, '--', ...words));
 };
 
 /**
@@ -404,9 +420,10 @@ export const splitWorkerPaneArgs = (input: {
 }): Result<TmuxArgs, string> => {
   const { id, cwd, command } = input;
   if (command.length === 0) return refuse('a pane with no command');
-  return ok(
-    call('split-window', '-d', '-P', '-F', PANE_ID_FORMAT, '-t', windowTarget(id, tmuxNames.windowWorkers), '-c', cwd, '--', ...command),
-  );
+  const folder = tmuxFolderWord(cwd);
+  if (!folder.ok) return folder;
+  const window = windowTarget(id, tmuxNames.windowWorkers);
+  return ok(call('split-window', '-d', '-P', '-F', PANE_ID_FORMAT, '-t', window, '-c', folder.value, '--', ...command));
 };
 
 /** Sets a pane option on the pane, by its id. Only the options that factory sets are allowed: the name starts with an at sign. */
@@ -581,8 +598,10 @@ export const runShellBackgroundArgs = (text: string): Result<TmuxArgs, string> =
 };
 
 /** Makes a window in the background, in the folder. The empty window in the target makes it a window of the session. */
-export const newWindowArgs = (id: string, name: string, cwd: string): TmuxArgs =>
-  call('new-window', '-d', '-t', windowTarget(id, ''), '-n', name, '-c', cwd);
+export const newWindowArgs = (id: string, name: string, cwd: string): Result<TmuxArgs, string> => {
+  const folder = tmuxFolderWord(cwd);
+  return folder.ok ? ok(call('new-window', '-d', '-t', windowTarget(id, ''), '-n', name, '-c', folder.value)) : folder;
+};
 
 /** Starts the detached refresh runner and prints its pane id. The caller then uses `runnerWindowExitArgs`. */
 export const runnerWindowArgs = (input: {
@@ -594,9 +613,11 @@ export const runnerWindowArgs = (input: {
   const { id, cwd, path, command } = input;
   if (!directCommand(command)) return refuse('a runner window without a program and at least one argument');
   if (/\p{Cc}/u.test(path)) return refuse('a runner PATH with a control character');
+  const folder = tmuxFolderWord(cwd);
+  if (!folder.ok) return folder;
   return ok(call(
     'new-window', '-d', '-P', '-F', PANE_ID_FORMAT, '-t', windowTarget(id, ''), '-n', tmuxNames.windowRefresh,
-    '-c', cwd, '-e', `${env.path}=${path}`, '--', ...command,
+    '-c', folder.value, '-e', `${env.path}=${path}`, '--', ...command,
   ));
 };
 
@@ -630,8 +651,12 @@ export const startSteps = (input: {
   readonly launch: readonly string[];
   /** The node program and the path of the script (`Deps.programArgv`), at least one word. */
   readonly program: readonly [string, ...(readonly string[])];
-}): readonly TmuxArgs[] => {
+}): Result<readonly TmuxArgs[], string> => {
   const { id, home, coordinatorDir, launch, program } = input;
+  const folder = tmuxFolderWord(coordinatorDir);
+  if (!folder.ok) return folder;
+  const workers = newWindowArgs(id, tmuxNames.windowWorkers, coordinatorDir);
+  if (!workers.ok) return workers;
   const view = windowTarget(id, tmuxNames.windowView);
   const board = [
     ...program,
@@ -641,17 +666,17 @@ export const startSteps = (input: {
     flagText(flags.home),
     home,
   ];
-  return [
+  return ok([
     chainedArgs([
-      ['new-session', '-d', '-s', id, '-n', tmuxNames.windowView, '-c', coordinatorDir, '--', ...launch],
+      ['new-session', '-d', '-s', id, '-n', tmuxNames.windowView, '-c', folder.value, '--', ...launch],
       ['set-option', '-w', '-t', view, 'remain-on-exit', 'on'],
     ]),
     call('set-environment', '-t', sessionTarget(id), '-r', env.proxyBaseUrl),
     call('set-environment', '-t', sessionTarget(id), env.session, id),
     call('set-option', '-p', '-t', coordinatorPane(id), tmuxNames.optionNode, id),
     call('set-option', '-t', windowTarget(id, ''), tmuxNames.optionHome, home),
-    call('split-window', '-d', '-h', '-t', view, '-c', coordinatorDir, '--', ...board),
+    call('split-window', '-d', '-h', '-t', view, '-c', folder.value, '--', ...board),
     call('set-option', '-p', '-t', `${view}.${RIGHT_PANE}`, tmuxNames.optionSlot, tmuxNames.slotBoard),
-    newWindowArgs(id, tmuxNames.windowWorkers, coordinatorDir),
-  ];
+    workers.value,
+  ]);
 };

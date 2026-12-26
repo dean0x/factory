@@ -6,6 +6,7 @@ import { workerFolderHome } from '../core/home.js';
 import { isWrittenInside, requireOutsideWorkerSettings } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
+import { tmuxFolderWord } from '../launch/tmux.js';
 import { commandLines, commands, commandText, dirs, places, roles } from '../names.js';
 import { workCopyOf, type WorkerLocation } from './registry.js';
 
@@ -62,6 +63,7 @@ export const requireWorkerFolder = async (
   if (!isAbsolute(folder) || folder.includes('\0') || resolve(folder) !== folder) {
     return refuse('it must be an absolute path with no extra parts', 'Use the full path of the folder.');
   }
+  if (!tmuxFolderWord(folder).ok) return refuse('the session would start in another folder', 'Use a folder with no "##[" in its path.');
   const settings = await requireOutsideWorkerSettings(deps, folder);
   if (!settings.ok) return refuse(settings.error.message, settings.error.hint ?? 'Check the settings folder of Claude Code.');
 

@@ -1336,6 +1336,61 @@ describe('worker new: a proxy that does not answer', () => {
   });
 });
 
+describe('worker new --in: a folder name that holds a hash sign', () => {
+  const argsFor = (folder: string): string[] => FOLDER_ARGS.map((word) => (word === FOLDER ? folder : word));
+  const ODD = '/work/a##[b';
+  const hold = (folder: string): Made => inFolder({ seed: { [`${folder}/keep.txt`]: 'keep these bytes\n' } });
+  const oddRecord = async (): Promise<Made> => {
+    const made = hold(ODD);
+    expect((await writeWorkerRecord(made.deps, HOME, { id: 'alpha', folder: ODD })).ok).toBe(true);
+    return made;
+  };
+
+  it.each(['/work/C#Stuff', '/work/#S', '/work/#(x)', '/work/a#', '/work/a##b', '/work/a#[b', '/work/x;'])(
+    'starts the pane in exactly the folder %s', async (folder) => {
+      const made = hold(folder);
+      const result = await runNewCli(made, argsFor(folder));
+      expect(result.code, result.error).toBe(0);
+      expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: folder, options: { '@worker': 'alpha' } });
+    },
+  );
+
+  it('refuses a folder with two hash signs before [ before any write', async () => {
+    const made = hold(ODD);
+    const before = { files: new Map(made.deps.files), dirs: new Set(made.deps.dirs) };
+    const result = await runNewCli(made, argsFor(ODD));
+    expect(result.code, result.error).toBe(4);
+    expect(result.error).toContain(`cannot use the folder ${ODD} of the worker alpha: the session would start in another folder`);
+    expect(result.error).toContain('factory worker new alpha --in');
+    expect(new Map(made.deps.files)).toEqual(before.files);
+    expect(new Set(made.deps.dirs)).toEqual(before.dirs);
+    expect(made.events).not.toContain('tmux split-window');
+  });
+
+  it('refuses the resume of a record with such a folder, and starts no pane', async () => {
+    const made = await oddRecord();
+    const result = await runNewCli(made, ['worker', 'resume', 'alpha', '--home', HOME]);
+    expect(result.code, result.error).toBe(4);
+    expect(result.error).toContain('the session would start in another folder');
+    expect(made.events).not.toContain('tmux split-window');
+  });
+
+  it('stops a worker of such a folder', async () => {
+    const made = await oddRecord();
+    const result = await runNewCli(made, ['worker', 'stop', 'alpha', '--home', HOME]);
+    expect(result.code, result.error).toBe(0);
+  });
+
+  it('dismisses a worker of such a folder and leaves the folder as it is', async () => {
+    const made = await oddRecord();
+    const before = [...made.deps.files].filter(([path]) => path.startsWith(`${ODD}/`));
+    const result = await runNewCli(made, ['dismiss', 'alpha', '--yes', '--home', HOME]);
+    expect(result.code, result.error).toBe(0);
+    expect(made.deps.files.has(RECORD)).toBe(false);
+    expect([...made.deps.files].filter(([path]) => path.startsWith(`${ODD}/`))).toEqual(before);
+  });
+});
+
 describe('worker new --in: a failure after the record exists', () => {
   const config = sampleConfig();
   const badModel = { ...config, core: { ...config.core, session: { ...config.core.session, model: 'not valid' } } };

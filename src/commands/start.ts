@@ -54,7 +54,7 @@ import {
   type RecoveryRun,
 } from '../workers/recovery.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
-import { renderRoleBlocks, requireCoordinatorFolder, toolProblems } from './launch-checks.js';
+import { renderRoleBlocks, requireCoordinatorFolder, requireSessionPath, toolProblems } from './launch-checks.js';
 import { reportRoot, scanRoot } from './root-content.js';
 
 export interface StartOptions {
@@ -200,9 +200,9 @@ const planStart = async (
   const resume = await coordinatorResumeOf(deps, home, core.node.id);
   const stepsFor = async (proxyBaseUrl: string | null): Promise<CliResult<readonly TmuxArgs[]>> => {
     const launch = await coordinatorLaunchWords(deps, { home, config, proxyBaseUrl, resumeId: resume.resumeId }, projects.value.folders);
-    return launch.ok
-      ? ok(startSteps({ id: core.node.id, home, coordinatorDir, launch: launch.value, program: [programFile, ...programRest] }))
-      : launch;
+    if (!launch.ok) return launch;
+    const steps = startSteps({ id: core.node.id, home, coordinatorDir, launch: launch.value, program: [programFile, ...programRest] });
+    return steps.ok ? steps : failure(steps.error);
   };
   const steps = await stepsFor(proxy.value.baseUrl);
   if (!steps.ok) return steps;
@@ -505,6 +505,9 @@ export const runStart = async (
   );
   if (!located.ok) return located;
   const home = located.value.home;
+  // A folder that tmux can not name stops the run before its first change.
+  const named = requireSessionPath(home);
+  if (!named.ok) return named;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const id = loaded.value.core.node.id;

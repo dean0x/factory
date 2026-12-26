@@ -3,6 +3,7 @@ import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { exitCodeFor, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
+import { requireCoordinatorFolder } from '../../src/commands/launch-checks.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
@@ -538,5 +539,22 @@ describe('launch checks of the role files', () => {
     expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
     expect(JSON.parse(deps.files.get(file) ?? 'null')).toEqual(ownSettingsEntries);
     expect(paneStarts(tmux)).toHaveLength(1);
+  });
+});
+
+describe('the coordinator folder of a session', () => {
+  const checkOf = (home: string) => {
+    const deps = createFakeDeps();
+    deps.seedDir(layoutOf(home).coordinatorDir);
+    return requireCoordinatorFolder(deps, home);
+  };
+
+  it.each(['/w/C#Stuff', '/w/a#[b'])('is fit below %s', async (home) => {
+    expect(await checkOf(home)).toEqual({ ok: true, value: undefined });
+  });
+
+  it('is refused below a folder with two hash signs before [, so a reboot stops before it ends a session', async () => {
+    const result = await checkOf('/w/a##[b');
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('the session would start in another folder') } });
   });
 });

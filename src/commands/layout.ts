@@ -1,4 +1,4 @@
-import type { CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
@@ -69,7 +69,9 @@ export const runLayout = async (deps: Deps, options: LayoutOptions, registry: Re
   const hasWindow = (name: string): boolean => rows.value.some((row) => row.window === name);
   const workers = hasWindow(tmuxNames.windowWorkers) ? 'present' : 'made';
   if (workers === 'made') {
-    const made = await tmuxStep(deps, newWindowArgs(session, tmuxNames.windowWorkers, layoutOf(home).coordinatorDir));
+    const args = newWindowArgs(session, tmuxNames.windowWorkers, layoutOf(home).coordinatorDir);
+    if (!args.ok) return failure(args.error);
+    const made = await tmuxStep(deps, args.value);
     if (!made.ok) return made;
   }
   const tiled = await tmuxStep(deps, tileWorkersArgs(session));

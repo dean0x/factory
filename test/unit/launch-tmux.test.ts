@@ -35,6 +35,7 @@ import {
   summonTimerArgs,
   swapPaneArgs,
   tileWorkersArgs,
+  tmuxFolderWord,
   unsetPaneOptionArgs,
   type TmuxArgs,
 } from '../../src/launch/tmux.js';
@@ -48,6 +49,62 @@ const argvOf = (result: Result<TmuxArgs, string>): TmuxArgs => {
   if (!result.ok) throw new Error(result.error);
   return result.value;
 };
+
+const stepsFrom = (input: Parameters<typeof startSteps>[0]): readonly TmuxArgs[] => {
+  const steps = startSteps(input);
+  if (!steps.ok) throw new Error(steps.error);
+  return steps.value;
+};
+
+describe('the folder word of a tmux call', () => {
+  it.each([
+    ['/w/C#Stuff', '/w/C##Stuff'],
+    ['/w/#S', '/w/##S'],
+    ['/w/#{x}', '/w/##{x}'],
+    ['/w/#(date)', '/w/##(date)'],
+    ['/w/a#', '/w/a##'],
+    ['/w/##', '/w/####'],
+    ['/w/###x', '/w/######x'],
+    ['/w/a#[b', '/w/a#[b'],
+    ['/w/#[b/c#d', '/w/#[b/c##d'],
+    ['/w/x;', '/w/x;'],
+    ['/w/plain %H', '/w/plain %H'],
+  ])('writes %j as %j, so that the expansion of tmux gives the folder again', (folder, word) => {
+    expect(tmuxFolderWord(folder)).toEqual({ ok: true, value: word });
+  });
+
+  it.each(['/w/a##[b', '/w/a###[b', '/w/##[/c'])('refuses %j, which no word names in each version of tmux', (folder) => {
+    expect(tmuxFolderWord(folder)).toEqual({ ok: false, error: 'the tmux call refuses a folder with two hash signs before [' });
+  });
+
+  const launch = ['env', 'claude'];
+  const program = ['/opt/bin/node', '/opt/lib/factory.js'] as const;
+  const stepsIn = (coordinatorDir: string) => startSteps({ id: 'demo', home: '/w/node', coordinatorDir, launch, program });
+  /** Each builder that puts a folder after `-c`, and the folder words of its calls. */
+  const builders: readonly (readonly [string, (folder: string) => Result<readonly TmuxArgs[], string>])[] = [
+    ['the worker split', (folder) => one(splitWorkerPaneArgs({ id: 'demo', cwd: folder, command: launch }))],
+    ['the respawn', (folder) => one(respawnPaneArgs('%12', folder, launch))],
+    ['the new window', (folder) => one(newWindowArgs('demo', 'workers', folder))],
+    ['the runner window', (folder) => one(runnerWindowArgs({ id: 'demo', cwd: folder, path: '/bin', command: launch }))],
+    ['the start steps', stepsIn],
+  ];
+  const one = (result: Result<TmuxArgs, string>): Result<readonly TmuxArgs[], string> =>
+    result.ok ? { ok: true, value: [result.value] } : result;
+  const folderWordsOf = (calls: readonly TmuxArgs[]): readonly string[] =>
+    calls.flatMap((args) => args.flatMap((word, index) => (args[index - 1] === '-c' ? [word] : [])));
+
+  it.each(builders)('gives %s each folder word with its hash signs and its last semicolon kept', (name, build) => {
+    const result = build('/w/C#Stuff;');
+    if (!result.ok) throw new Error(result.error);
+    const words = folderWordsOf(result.value);
+    expect(words).toHaveLength(name === 'the start steps' ? 3 : 1);
+    expect(new Set(words)).toEqual(new Set(['/w/C##Stuff\\;']));
+  });
+
+  it.each(builders)('refuses %s for a folder with two hash signs before [', (_name, build) => {
+    expect(build('/w/a##[b')).toEqual({ ok: false, error: 'the tmux call refuses a folder with two hash signs before [' });
+  });
+});
 
 const badPaneIds = ['', '12', '%', '%1a', '%12;', '=demo', '%-1', ' %1', '%1\n', '%1 %2', '$(id)', '{left}', '%１'];
 
@@ -497,7 +554,7 @@ describe('the tmux call that asks if a pane is in a mode', () => {
 
 describe('the tmux call that makes a window', () => {
   it('makes the window in the background, in the folder', () => {
-    expect(newWindowArgs('demo', 'workers', '/w/node/coordinator')).toEqual([
+    expect(argvOf(newWindowArgs('demo', 'workers', '/w/node/coordinator'))).toEqual([
       'new-window',
       '-d',
       '-t',
@@ -510,14 +567,14 @@ describe('the tmux call that makes a window', () => {
   });
 
   it('is the call that the start steps use for the workers window', () => {
-    const steps = startSteps({
+    const steps = stepsFrom({
       id: 'demo',
       home: '/w/node',
       coordinatorDir: '/w/node/coordinator',
       launch: ['claude'],
       program: ['/opt/bin/node', '/opt/lib/factory.js'],
     });
-    expect(steps.at(-1)).toEqual(newWindowArgs('demo', 'workers', '/w/node/coordinator'));
+    expect(steps.at(-1)).toEqual(argvOf(newWindowArgs('demo', 'workers', '/w/node/coordinator')));
   });
 });
 
@@ -593,7 +650,7 @@ describe('the start call of the board pane', () => {
   const PROGRAM = ['/opt/my node/bin/node', '/opt/$HOME/lib/factory.js'] as const;
   const wordsAfterSeparator = (home: string): readonly string[] => [...PROGRAM, 'item', 'list', '--follow', '--home', home];
   const stepsOf = (home: string): readonly TmuxArgs[] =>
-    startSteps({ id: 'demo', home, coordinatorDir: COORDINATOR, launch: ['claude'], program: PROGRAM });
+    stepsFrom({ id: 'demo', home, coordinatorDir: COORDINATOR, launch: ['claude'], program: PROGRAM });
   const splitOf = (home: string): TmuxArgs => stepsOf(home).find((step) => step[0] === 'split-window') ?? [];
 
   it.each(['/w/node', '/w/my node', '/w/$HOME/node', '/w/$(id) `x` "y"/node', "/w/it's/node", '/w/a;b/node'])(

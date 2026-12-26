@@ -194,6 +194,13 @@ const hasFlag = (command: readonly string[], flag: string): boolean =>
 /** What a new pane can have besides its place. */
 type PaneMore = Omit<PaneFixture, 'session' | 'window'>;
 
+/**
+ * The folder of a new pane as tmux reads the word after `-c`: it expands formats there. `##` is one hash sign, except before `[`,
+ * where tmux 3.2 and newer keep both. `#S` is the name of the session, which is how a folder name with a hash sign names another folder.
+ */
+const startFolderOf = (command: readonly string[], session: string): string =>
+  after(command, '-c').replace(/##(?!\[)|#S/g, (found) => (found === '#S' ? session : '#'));
+
 /** The words after `--`: the program of a new pane. */
 const programOf = (command: readonly string[]): readonly string[] =>
   command.includes('--') ? command.slice(command.indexOf('--') + 1) : [];
@@ -569,7 +576,7 @@ export const tmuxHandler = (
         if (sessions.has(name)) return exited(1, '', 'duplicate session\n');
         sessions.set(name, null);
         addPane(name, after(rest, '-n') || '0', {
-          cwd: after(rest, '-c'), command: programOf(rest),
+          cwd: startFolderOf(rest, name), command: programOf(rest),
           ...(fixture.coordinatorScreen === undefined ? {} : { screen: fixture.coordinatorScreen }),
         });
         return exited(0);
@@ -578,7 +585,7 @@ export const tmuxHandler = (
         const session = targetSession(command);
         const name = after(rest, '-n') || String((windows.get(session) ?? []).length);
         if ((windows.get(session) ?? []).includes(name)) return exited(1, '', `duplicate window: ${name}\n`);
-        return printed(command, addPane(session, name, { cwd: after(rest, '-c'), command: programOf(rest) }));
+        return printed(command, addPane(session, name, { cwd: startFolderOf(rest, session), command: programOf(rest) }));
       }
       case 'split-window': {
         const where = resolveWindow(targetOf(command));
@@ -589,7 +596,7 @@ export const tmuxHandler = (
         }
         splitsSinceTile.set(`${where.session}:${where.window}`, splits + 1);
         const pane = addPane(where.session, where.window, {
-          cwd: after(rest, '-c'),
+          cwd: startFolderOf(rest, where.session),
           command: programOf(rest),
           dead: fixture.newPanesEndAtOnce === true,
           ...(fixture.newPaneScreen === undefined ? {} : { screen: fixture.newPaneScreen }),

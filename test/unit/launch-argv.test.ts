@@ -498,12 +498,18 @@ describe('the name of the session', () => {
   });
 });
 
+const stepsFrom = (input: Parameters<typeof startSteps>[0]) => {
+  const steps = startSteps(input);
+  if (!steps.ok) throw new Error(steps.error);
+  return steps.value;
+};
+
 describe('the tmux calls that start a session', () => {
   const launch = ['env', 'PATH=/bin:/x;', 'FACTORY_HOME=/w/node;', 'claude', '--add-dir', '/w/web;'];
   const program = ['/opt/bin/node', '/opt/lib/factory.js'] as const;
 
   it('starts every window in the coordinator folder, and keeps the home in the session option', () => {
-    const steps = startSteps({ id: 'demo', home: '/w/node', coordinatorDir: '/w/node/coordinator', launch: ['claude'], program });
+    const steps = stepsFrom({ id: 'demo', home: '/w/node', coordinatorDir: '/w/node/coordinator', launch: ['claude'], program });
     const commands = steps.flatMap(chainOf);
     const folders = commands.flatMap((command) => (command.includes('-c') ? [command[command.indexOf('-c') + 1]] : []));
     expect(folders).toEqual(['/w/node/coordinator', '/w/node/coordinator', '/w/node/coordinator']);
@@ -512,7 +518,7 @@ describe('the tmux calls that start a session', () => {
   });
 
   it('puts the session marker in the environment of the session before the second pane and every other window', () => {
-    const steps = startSteps({ id: 'demo', home: '/w/node', coordinatorDir: '/w/node/coordinator', launch: ['claude'], program });
+    const steps = stepsFrom({ id: 'demo', home: '/w/node', coordinatorDir: '/w/node/coordinator', launch: ['claude'], program });
     const commands = steps.flatMap(chainOf);
     const marker = commands.findIndex((command) => command[0] === 'set-environment' && command.includes(env.session));
     expect(commands[marker]).toEqual(['set-environment', '-t', '=demo', env.session, 'demo']);
@@ -525,7 +531,7 @@ describe('the tmux calls that start a session', () => {
   });
 
   it('reads a path that ends in a semicolon as one value, and not as the end of a command', () => {
-    const steps = startSteps({ id: 'demo', home: '/w/node;', coordinatorDir: '/w/node;/coordinator;', launch, program });
+    const steps = stepsFrom({ id: 'demo', home: '/w/node;', coordinatorDir: '/w/node;/coordinator;', launch, program });
     const commands = steps.flatMap(chainOf);
     expect(commands.map((command) => command[0])).toEqual([
       'new-session',
@@ -545,7 +551,7 @@ describe('the tmux calls that start a session', () => {
   });
 
   it('keeps a backslash before the last semicolon of a value', () => {
-    const steps = startSteps({
+    const steps = stepsFrom({
       id: 'demo',
       home: '/w/node\;',
       coordinatorDir: '/w/node\;/coordinator\;',
@@ -557,7 +563,7 @@ describe('the tmux calls that start a session', () => {
   });
 
   it('leaves a word without a final semicolon as it is, with the one separator of the first call', () => {
-    const steps = startSteps({
+    const steps = stepsFrom({
       id: 'demo',
       home: '/w/node',
       coordinatorDir: '/w/node/coordinator',

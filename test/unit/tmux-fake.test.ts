@@ -39,7 +39,9 @@ const fakeTmux = (fixture?: TmuxFixture) => {
   };
   const startSession = (id: string): void => {
     const program = ['/opt/bin/node', '/opt/lib/factory.js'] as const;
-    for (const step of startSteps({ id, home: '/w/node', coordinatorDir: '/w/node/coordinator', launch: ['claude'], program })) {
+    const steps = startSteps({ id, home: '/w/node', coordinatorDir: '/w/node/coordinator', launch: ['claude'], program });
+    if (!steps.ok) throw new Error(steps.error);
+    for (const step of steps.value) {
       expect(run(step).exitCode).toBe(0);
     }
   };

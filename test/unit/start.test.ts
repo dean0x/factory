@@ -1031,6 +1031,43 @@ describe('start: private files that git does not ignore', () => {
   });
 });
 
+describe('start: a factory folder whose name holds a hash sign', () => {
+  /** A ready factory folder at another place: the files of the test home, and its entry in the list. */
+  const movedTo = (home: string) => {
+    const made = make();
+    for (const dir of [...made.deps.dirs]) if (dir.startsWith(`${HOME}/`)) made.deps.seedDir(`${home}${dir.slice(HOME.length)}`);
+    for (const [path, content] of [...made.deps.files]) {
+      if (path.startsWith(`${HOME}/`)) made.deps.seed(`${home}${path.slice(HOME.length)}`, content);
+    }
+    registerRoot(made.deps, home, sampleConfig().core.node.id);
+    return made;
+  };
+  const startOf = async (deps: FakeDeps, home: string) => {
+    const sink = captureSink();
+    const code = await runCli([commands.start, '--home', home], deps, sink);
+    return { code, err: sink.errors.join('') };
+  };
+
+  it.each(['/w/C#Stuff', '/w/#S', '/w/a#[b'])('starts every pane in the coordinator folder below %s', async (home) => {
+    const { deps, tmux } = movedTo(home);
+    const result = await startOf(deps, home);
+    expect(result.code, result.err).toBe(0);
+    expect(new Set(tmux.panes().map((pane) => pane.cwd))).toEqual(new Set([`${home}/coordinator`]));
+  });
+
+  it('stops below a folder with two hash signs before [ before its first change', async () => {
+    const home = '/w/a##[b';
+    const { deps, tmux } = movedTo(home);
+    const before = new Map(deps.files);
+    const result = await startOf(deps, home);
+    expect(result.code, result.err).toBe(4);
+    expect(result.err).toContain('the session would start in another folder');
+    expect(result.err).toContain('factory start');
+    expect(new Map(deps.files)).toEqual(before);
+    expect(tmux.commands().filter((line) => line.startsWith('new-session'))).toEqual([]);
+  });
+});
+
 describe('start: a proxy that does not answer', () => {
   it('stops for a named proxy with on_fail stop that does not answer', async () => {
     const config = withProxy('stop');

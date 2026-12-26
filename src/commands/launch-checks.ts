@@ -8,6 +8,7 @@ import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { shellWord } from '../core/shell-word.js';
 import { isTmuxNewEnough, MIN_TMUX, onPath, tmuxVersionOf, toolNames } from '../core/tools.js';
+import { tmuxFolderWord } from '../launch/tmux.js';
 import { requireSession } from '../launch/tmux-run.js';
 import {
   blockNames,
@@ -19,6 +20,7 @@ import {
   flagText,
   mergeBlockNames,
   overwriteCommand,
+  places,
   program,
   roles,
 } from '../names.js';
@@ -60,8 +62,21 @@ export const toolProblems = async (deps: Deps, readVersion: boolean): Promise<re
   return problems;
 };
 
+/** Every window of a session starts in the coordinator folder, and tmux can not take each name of a folder. No call is made. */
+export const requireSessionPath = (home: string): CliResult<void> => {
+  const folder = layoutOf(home).coordinatorDir;
+  return tmuxFolderWord(folder).ok
+    ? ok(undefined)
+    : safetyRefusal(
+        `cannot start a session in ${folder}: the session would start in another folder`,
+        `Use a ${places.folder} with no "##[" in its path. Then run "${commandText(commands.start)}" again.`,
+      );
+};
+
 /** The coordinator starts in its folder. Without the folder, tmux would start the session in another one. */
 export const requireCoordinatorFolder = async (deps: Deps, home: string): Promise<CliResult<void>> => {
+  const named = requireSessionPath(home);
+  if (!named.ok) return named;
   const kind = await deps.fs.stat(layoutOf(home).coordinatorDir);
   if (!kind.ok) return kind;
   return kind.value === 'dir'
