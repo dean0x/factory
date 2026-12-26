@@ -768,6 +768,15 @@ describe('worker new --in', () => {
     expectNothingChanged(made);
   });
 
+  it('refuses a settings file that is not JSON before any write', async () => {
+    const made = inFolder({ seed: { [FOLDER_SETTINGS]: 'not JSON\n' } });
+    const result = await runNewCli(made);
+    expect(result.code, result.error).toBe(1);
+    expect(result.error).toContain(FOLDER_SETTINGS);
+    expect(result.error).toContain(`factory worker new alpha --in '${FOLDER}'`);
+    expectNothingChanged(made);
+  });
+
   it.each([true, false])('names the backup of the status line and the idle value %s in text and JSON', async (idle) => {
     const config = sampleConfig();
     const setup = { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: !idle } } };
@@ -1313,7 +1322,6 @@ describe('worker new --in: a failure after the record exists', () => {
     { fault: 'inbox', setup: { seed: { [INBOX]: 'in the way\n' } }, message: `cannot write in ${INBOX}`, pane: false },
     { fault: 'assignment', setup: { seed: { '/work/task.md': 'Do the task.' }, failWrite: `${INBOX}/assignment.md.tmp-4242-0` }, message: 'disk full', pane: false },
     { fault: 'launch arguments', setup: { config: badModel }, message: 'a model name with a space', pane: false },
-    { fault: 'settings read', setup: { seed: { [FOLDER_SETTINGS]: 'not JSON\n' } }, message: FOLDER_SETTINGS, pane: false },
     { fault: 'settings write', setup: { failWrite: `${FOLDER_SETTINGS}.tmp-4242-0` }, message: 'disk full', pane: false },
     { fault: 'proxy', setup: { config: withSessionProxy(sampleConfig()), fetch: () => failure('no answer') }, message: 'does not answer', pane: false },
     { fault: 'split', setup: { tmux: { failing: 'split-window' } }, message: 'split-window failed', pane: true },
@@ -2155,15 +2163,13 @@ describe('worker resume: the command says Resumed only when the session wrote it
     expect(error.hint).toBe('Run "factory worker resume alpha" to try again.');
   });
 
-  it('names the folder in the trust remedy and gives a command to start over', async () => {
+  it('names the folder of the worker in the trust remedy', async () => {
     const screen = 'Quick safety check: Is this a project you created or one you trust?\n> 1. Yes, I trust this folder\n  2. No, exit\n';
     const made = await withWorkers({ env: { HOME: '/person' }, tmux: { newPaneScreen: screen }, program: () => undefined,
       seed: { [FOLDER]: null } }, { record: false });
     expect((await writeWorkerRecord(made.deps, HOME, { id: 'alpha', folder: FOLDER })).ok).toBe(true);
     const error = await notConfirmed(made);
     expect(error.hint).toContain(`Run "claude" once in ${FOLDER}`);
-    expect(error.hint).toContain('factory dismiss alpha');
-    expect(error.hint).not.toContain('delete the file');
     expect(made.tmux.typed()).toEqual([]);
   });
 

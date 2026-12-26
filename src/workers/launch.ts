@@ -293,14 +293,17 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const launchedAt = deps.now();
   const pane = await startPane(deps, session, workerId, folder, argv.value);
   if (!pane.ok) return launchError(pane.error);
-  const paneRequest = {
-    home, paneId: pane.value, workerId, resuming: resumeId !== undefined,
-    ...(worker.folder === undefined ? {} : { folder }),
-  };
+  const paneRequest = { home, paneId: pane.value, workerId, resuming: resumeId !== undefined };
   const marked = await markPane(deps, paneRequest);
   if (!marked.ok) return launchError(marked.error);
   const tileWarnings = await tilePanes(deps, session);
-  const confirmed = await confirmLaunch(deps, { ...paneRequest, agent: config.core.session.agent, launchedAt, ...promptInput });
+  const confirmed = await confirmLaunch(deps, {
+    ...paneRequest,
+    ...(worker.folder === undefined ? {} : { folder }),
+    agent: config.core.session.agent,
+    launchedAt,
+    ...promptInput,
+  });
   if (!confirmed.ok) return launchError(confirmed.error);
   return ok({
     paneId: pane.value,

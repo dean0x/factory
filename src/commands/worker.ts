@@ -6,7 +6,7 @@ import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js'
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import { durationMinutes, isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { hookSettingsPlaceOf, requireCheckoutSettings } from '../core/claude-settings.js';
+import { hookSettingsPlaceOf, requireCheckoutSettings, requireHookTarget } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { addWorkTree, branchExists, isWorkTreeRoot } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
@@ -400,12 +400,13 @@ const runNew = async (
   const again = `${argsFor(id)} ${flagText(flags.assignment)} FILE`;
   const assignment = options.assignment === undefined ? ok(null) : await readAssignment(deps, { home, path: options.assignment, again });
   if (!assignment.ok) return assignment;
-  if (plan.folder === undefined) {
-    const settings = await requireCheckoutSettings(deps, plan.clone, {
-      home, folder: plan.workCopy, command: commandLines.workerNew, idleCompaction: config.core.session.idle_compaction,
-    });
-    if (!settings.ok) return settings;
-  }
+  // Every refusal about the settings file comes before the first write. A work copy does not exist yet, so its file is read from the
+  // last commit of the clone.
+  const idleCompaction = config.core.session.idle_compaction;
+  const checked = plan.folder === undefined
+    ? await requireCheckoutSettings(deps, plan.clone, { home, folder: plan.workCopy, command: commandLines.workerNew, idleCompaction })
+    : await requireHookTarget(deps, { home, folder: plan.folder, command: argsFor(id), idleCompaction, folderWorker: true });
+  if (!checked.ok) return checked;
   const role = await requireRoleText(deps, { home, config, retry: commandText(argsFor(id)) });
   if (!role.ok) return role;
 
