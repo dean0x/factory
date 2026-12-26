@@ -373,7 +373,7 @@ The first command starts a worker in a folder that exists. The second command en
 
 Use `--project` or `--in`, not both. Give the full path of the folder, with no link in it. The folder needs no git repo. Factory makes no work copy, no branch and no git exclude entry. `--assignment` works as with a work copy. `--json` gives `project: null`, `folder`, `settingsFile` and `settingsBackup`.
 
-Factory writes one file in your folder: `.claude/settings.local.json`. It adds its hooks, and it sets its status line and idle compaction value. Before it replaces a value of yours, it saves the old file in `.factory/backups/`. The output and `--json` name that backup. The first backup stays while the worker exists.
+Factory writes one file in your folder: `.claude/settings.local.json`. It adds its hooks, and it sets its status line and idle compaction value. Before the first write, it saves the old file in `.factory/backups/`, or records that there was no file. When it replaces a value of yours, the output and `--json` name the backup. The backup stays while a worker of the folder exists.
 
 Factory refuses these folders with exit code 4:
 
@@ -384,14 +384,15 @@ Factory refuses these folders with exit code 4:
 
 A path that is not a folder gives exit code 1.
 
-To end the worker, run `factory dismiss alpha`. It shows what it would do. With `--yes`, it ends the pane and deletes the record, the inbox and the notes. It never deletes, moves or empties your folder.
+To end the worker, run `factory dismiss alpha`. It shows what it would do. With `--yes`, it ends the pane and deletes the record, the inbox and the notes. It never deletes, moves or empties a folder or a file of yours.
 
-- It gives back your old status line and idle compaction value if the file still has the value of Factory. A value that you changed later stays.
-- The hooks of Factory stay in the file. If you had no status line or idle compaction value, the value of Factory stays too.
+- The last dismiss of a folder leaves the folder as it was before the first start, if nobody else changed the settings file. Factory writes the old bytes back. If there was no settings file, it removes the file, and `.claude` if it made it and nothing is in it.
+- If somebody changed the file, factory removes only its own hooks, status line and idle value, and gives your old values back. A value that you changed later stays, and one line says so.
+- If factory cannot prove that a write or a remove is safe, it leaves the file and says why in one line.
 - It does not check for changed files or for work that is not pushed, because the folder stays.
 - A busy session stops the command. An open item needs a yes or `--force`.
 - `factory dismiss --idle` does not list this worker.
-- Two workers can use one folder. The last dismiss gives the values back.
+- Two workers can use one folder. Only the last dismiss changes the settings file.
 
 `start`, `restart`, `reboot`, `refresh`, `worker resume` and `upgrade` work with this worker, and each checks the folder again. If a folder fails the check, `start` and `upgrade` give one warning and continue with the other workers. `restart`, `reboot` and `refresh` stop before they end a session. `worker stop`, `shutdown` and `dismiss` also work when the folder is gone. `worker reset` is not for this worker: use `factory send alpha --clear "TEXT"` or `factory send alpha "/compact"`.
 
@@ -401,8 +402,7 @@ To end the worker, run `factory dismiss alpha`. It shows what it would do. With 
 - `factory pr merge` does not find the item of this worker by its branch. Merge on GitHub, then run `factory item record ID --ref PR --project PROJECT`.
 - For a folder path with non-ASCII characters or more than 200 characters, `look` shows `-` for age and context size. `send` then cannot confirm that text arrived.
 - The folder check knows another Factory folder only if the factory list holds it.
-- Workers of two Factory folders in one folder do not know about each other.
-- If you change the status line between the starts of two workers in one folder, each worker can have its own backup. The last `dismiss` then gives back only the values of its own backup. The other backup file stays in `.factory/backups/` until a later cleanup.
+- Workers of two Factory folders in one folder do not know about each other. A `dismiss` in one can remove the entries of the other. The next start of that worker adds them again.
 
 ### List the workers
 
@@ -793,7 +793,7 @@ An entry in the stash of the repo gives only a warning. The stash stays in the c
 
 Then the pane ends (`kill -TERM`, the way of `worker stop`). The command takes the state lock and checks the board and the work copy again. If a fact changed, it exits with code 1 and keeps the work copy and the record. Then the work copy is removed with the plain `git worktree remove` (never with force), and the record folder and its last-seen line are deleted together. The removal also deletes the files that git ignores in the work copy, so each free names them: their count and the first 20 paths (no line when there are none). The branch always stays, and the output names it with its commit. If the commits of the branch `worker/ID` are on the remote, the command also prints the `git branch -D` line that deletes it. An open item keeps the name of the worker, and the output names the `item unassign` command. If a step fails, the message names the steps that were done. Up to the removal of the work copy, `dismiss` run again does the steps that are left. After the removal, `dismiss` can not check the worker again, so the message names the last-seen file and the record folder to delete by hand.
 
-`--json` prints `factory.dismiss/v1` with the keys `home`, `idle`, `yes`, `force`, `freed` and `workers`. The row of the worker has `id`, `project`, `branch`, `head`, `pushed`, `openItems`, `stuck` and `needsConsent`. `openItems` is null when the board does not say what work the worker has. A dry run and a free add the lists `ignored` and `inbox`, and the list `notes` when the worker has a `notes.md` file. A free also adds `ended`. For a worker with a folder, the row has `id`, `project` (null), `folder`, `openItems`, `stuck` and `needsConsent`. A dry run and a free add `settingsFile`, `settingsBackup`, `backupNamedBy`, `backupCopy`, `givenBack`, `stays`, `notGivenBack` and `inbox`, and `notes` when the worker has a `notes.md` file. A free also adds `ended`.
+`--json` prints `factory.dismiss/v1` with the keys `home`, `idle`, `yes`, `force`, `freed` and `workers`. The row of the worker has `id`, `project`, `branch`, `head`, `pushed`, `openItems`, `stuck` and `needsConsent`. `openItems` is null when the board does not say what work the worker has. A dry run and a free add the lists `ignored` and `inbox`, and the list `notes` when the worker has a `notes.md` file. A free also adds `ended`. For a worker with a folder, the row has `id`, `project` (null), `folder`, `openItems`, `stuck` and `needsConsent`. A dry run and a free add `settingsFile`, `settingsBackup`, `backupNamedBy`, `backupCopy`, `settingsState`, `givenBack`, `stays`, `notGivenBack` and `inbox`, and `notes` when the worker has a `notes.md` file. A free also adds `ended`.
 
 `dismiss --idle` does not list a worker with a folder. It lists the idle workers (see "Show the status") that have no open work, with their state, whether their work is pushed (`PUSHED`) and the count of the ignored files that the free of the worker deletes (`IGNORED`). A worker is listed only when the board knows its work item and the item is not open: an idle worker with an open item, or with a work item that is not known, is not listed. `IGNORED` is a count, the text `more than 20` when there are more than 20, or `-` for a worker whose work is not pushed. The table goes to the screen before the question, so you see the count before you pick. If the ignored files of a picked worker are not the files that the table counted, nothing ends and you run the command again. For a count of `-`, that is each ignored file. With `--json` the entries have the keys `ignoredCount` and `ignoredMore`. It fetches once for each clone. Then it asks which workers to dismiss: type their ids with spaces. An empty answer ends nothing. With no terminal window, it reads the ids from the first line of its standard input. After the answer, the state of the workers is read a second time. Every id is checked before the first change: an id that is not in the list, a busy worker, a worker that waits in a dialog and a worker whose state is not known are refused with exit code 1. Only the panes of the picked workers end, and each free names the ignored files that it deletes. A picked worker whose work is not pushed prints `STUCK:` and keeps its pane. `--idle` takes no `--yes` and no `--force`. A tmux session of the same name that belongs to another factory folder stops the command with exit code 4, and nothing ends.
 
