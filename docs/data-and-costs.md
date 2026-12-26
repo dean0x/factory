@@ -26,12 +26,14 @@ This page tells you what Factory costs, what it writes, what it sends to other c
 
 ## What it sends
 
-Factory has no server. Data goes to these places only:
+Factory has no server. Data leaves your machine to these places only:
 
 - **Anthropic.** Claude Code sends the work of each session to its API, as in each other Claude Code session.
 - **Your git hosts.** `init` clones your repos. `dismiss` fetches from `origin`.
 - **GitHub.** The pull request commands, `item record` and the login question of `init` use `gh` with your own login. `pr merge` merges a pull request. `pr watch --retry` can start a job again.
 - **A proxy, only if your own config names one.** The proxy host receives the API traffic of the sessions. Use only a proxy that you control. `doctor` warns when the host is not on your machine.
+
+**Tokenmeter, on your own machine.** If you installed it, Factory gives it the task keys, stages, projects, times and work folders of the board. It gives no titles.
 
 When you push the config repo, only `factory.yaml`, `.gitignore` and `setup/` go out.
 
@@ -50,7 +52,7 @@ When you push the config repo, only `factory.yaml`, `.gitignore` and `setup/` go
 - A changed or untracked file always stops the free. Work that is not pushed and an open item need your consent: a yes to the question, or `--force`.
 - The branch always stays.
 - For a worker in a folder of yours, `dismiss` never deletes, moves or empties the folder. The last `dismiss` of the folder takes the entries of Factory out of its settings file.
-- `upgrade` keeps the last 5 full backups and removes the older ones.
+- `upgrade` keeps the last 5 full backups, and the last 10 backups of each other kind. It removes the older ones.
 
 ## When sessions restart
 

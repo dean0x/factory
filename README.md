@@ -18,7 +18,7 @@ Then run `factory init` in any git repo of yours, and `factory start` in the new
 
 ## About 100 tool calls become five commands
 
-Your coordinator is the session you can least afford to fill up. Factory gives it one command for each routine job, and a few words come back:
+Your coordinator is the session you can least afford to fill up. Factory turns these routine jobs into short commands, and a few words come back:
 
 | The job | By hand (my estimate) | The answer from Factory (tokens, about) |
 |---|---|---|
@@ -27,7 +27,7 @@ Your coordinator is the session you can least afford to fill up. Factory gives i
 | Start a new worker | 15 to 20 calls, 20,000 to 30,000 tokens | `factory worker new`: **79 tokens** |
 | Check a pull request and merge it | 12 to 18 calls, 25,000 to 60,000 tokens | `factory check`, `factory pr merge`: **24 tokens** |
 
-Do each one once, and by hand that's 145,000 tokens at the low end. **The answers from Factory add up to about 182.** By my estimate, the whole job with Factory takes 10,000.
+Do each one once, and by hand that's 145,000 tokens at the low end. **The answers from Factory add up to about 182.** By my estimate, the whole job with Factory starts at 10,000.
 
 [How I counted the work by hand](https://github.com/dean0x/factory/blob/main/docs/design.md#3-scripts-that-save-tokens) · [The size of these answers, each checked by a test](https://github.com/dean0x/factory/blob/main/docs/token-budget.md)
 
@@ -78,13 +78,13 @@ The [quick start](https://github.com/dean0x/factory/blob/main/docs/quick-start.m
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Want it beside your chat, refreshed every 10 seconds? Type this in Claude Code 2.1.326 or later, then run `/board`:
+Want it beside your chat, refreshed every 10 seconds? The pane is built for Claude Code 2.1.326. Type this there, then run `/board`:
 
 ```text
 /plugin install factory-board --marketplace dean0x/factory
 ```
 
-The limits come from [Tokenmeter](https://github.com/dean0x/tokenmeter).
+Install [Tokenmeter](https://github.com/dean0x/tokenmeter) too, and your limits show up there by themselves.
 
 ## Your calls stay yours
 
@@ -97,7 +97,7 @@ factory decide D-1 a --note "Tool A costs less."
 
 Or tell your coordinator, and it records the answer for you. The question, the options, your choice and your reason stay on file, and every session can read them.
 
-Want a say in each merge? Require a review in the branch rules of your GitHub repo. GitHub decides if a pull request can merge, and Factory never asks it to skip your rules on its own.
+Want a stop before a merge? Set branch rules for your GitHub repo. GitHub decides if a pull request can merge, and Factory never asks it to skip your rules on its own.
 
 When a pull request looks done, one command tells your coordinator if it really is:
 

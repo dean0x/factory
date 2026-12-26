@@ -122,7 +122,7 @@ cd ~/work/web
 factory init
 ```
 
-In a terminal window, `factory init` shows the factory folder that it proposes and asks you to confirm. For a project repo, the proposal is a folder beside the repo, for example `~/work/web-factory`. The command clones the project repo into that folder. It also writes the Claude Code settings of the coordinator and prints the change.
+In a terminal window, `factory init` shows the factory folder that it proposes and asks you to confirm. For a project repo, the proposal is a folder beside the repo, for example `~/work/web-factory`. The command clones the project repo into that folder. It also writes the Claude Code settings of the coordinator and prints the change. If Git has no `user.name`, it stops with exit code 2. Set the name, or use the flag `--owner-name`.
 
 After that, Claude Code can ask if you trust the factory folder. Read the question, then answer in your terminal window.
 
