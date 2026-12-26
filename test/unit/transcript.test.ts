@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { ok } from '../../src/core/result.js';
-import { readArrival, readLastAnswer } from '../../src/sessions/transcript.js';
+import { failure } from '../../src/cli/errors.js';
+import { findConversation, readArrival, readLastAnswer } from '../../src/sessions/transcript.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 
 const id = '00000000-0000-4000-8000-000000000001';
@@ -107,6 +108,36 @@ describe('the latest answer', () => {
     const read = vi.spyOn(deps.fs, 'readTail');
     expect(await readLastAnswer(deps, session)).toEqual({ ok: true, value: { answer: null, turnEnded: false, contextTokens: null, question: null } });
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe('the saved conversation of a session', () => {
+  const projects = '/placeholder/user/.claude/projects';
+  const missing = { state: 'missing', folder: projects };
+
+  it('finds the conversation in any project folder', async () => {
+    const deps = withFile();
+    deps.seed(`${projects}/-another-project/${id}.jsonl`, line(user));
+    deps.seed(`${projects}/-placeholder-project/other.jsonl`, line(user));
+    expect(await findConversation(deps, id)).toEqual({ state: 'found' });
+  });
+
+  it('says missing when no folder, no file or only an empty file is there', async () => {
+    expect(await findConversation(withFile(), id)).toEqual(missing);
+    expect(await findConversation(withFile(''), id)).toEqual(missing);
+    const other = withFile();
+    other.seed(`${projects}/-placeholder-project/other.jsonl`, line(user));
+    expect(await findConversation(other, id)).toEqual(missing);
+  });
+
+  it.each(['openChecked', 'stat', 'listLimited'] as const)('never says missing when %s fails', async (call) => {
+    const deps = withFile(line(user));
+    const denied = { ...deps, fs: { ...deps.fs, [call]: async () => failure('cannot read: EACCES') } };
+    expect(await findConversation(denied, id)).toEqual({ state: 'unread', reason: 'cannot read: EACCES' });
+  });
+
+  it('never says missing when the folder of Claude Code is not known', async () => {
+    expect(await findConversation(createFakeDeps({ env: {} }), id)).toMatchObject({ state: 'unread' });
   });
 });
 

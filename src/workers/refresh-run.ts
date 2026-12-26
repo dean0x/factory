@@ -11,6 +11,7 @@ import { commands, commandText, env, lastSeen, launchConfirm, refreshText, refre
 import { layoutOf } from '../state/layout.js';
 import { startsCoordinator, wordsOfStartCommand } from './binding.js';
 import { coordinatorQuestion, showsTrustQuestion } from './confirm.js';
+import { chooseConversation } from './conversation.js';
 import {
   promptStateOf, readOwnCoordinatorResume, readOwnCoordinatorSession, readOwnLastSeen, readWorkerLastSeen, type LastSeen,
 } from './last-seen.js';
@@ -69,7 +70,9 @@ const sessionFault = (role: RefreshRole, id: string, error: CliError, remedy: st
   remedy: faultText(error.hint ?? remedy),
 });
 
-const resumed = (role: RefreshRole, id: string): RefreshOutcome => ({ role, id, status: 'resumed' });
+/** The session runs again: with its conversation, or with a new one when `resumeId` is null. */
+const running = (role: RefreshRole, id: string, resumeId: string | null): RefreshOutcome =>
+  ({ role, id, status: resumeId === null ? 'started' : 'resumed' });
 
 const withNotices = (outcome: RefreshOutcome, notices: readonly string[]): RefreshOutcome =>
   notices.length === 0 ? outcome : { ...outcome, notices: [...new Set(notices)].slice(0, refreshNoticeLimit) };
@@ -212,16 +215,19 @@ const resumeStoppedWorker = async (
   if (bound.value.live.length !== 0) {
     return ok(sessionFault(roles.worker, id, failure(`the ${roles.worker} already has a live pane`).error, remedy));
   }
-  const resumeId = seen.value.line[keys.sessionId];
+  const sessionId = seen.value.line[keys.sessionId];
+  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line: seen.value.line });
+  if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home, config, retry, workerId: id, workCopy, proxyAnswers, deadPanes: bound.value.dead,
-    resumeId, prompt: refreshText.continue, beforeStart: () => requireStoppedResume(deps, request, id, resumeId),
+    ...(resumeId === null ? {} : { resumeId }),
+    prompt: refreshText.continue, beforeStart: () => requireStoppedResume(deps, request, id, sessionId),
   });
   if (!launched.ok) {
     const error = hasCode(launched.error, trustQuestionWait) ? launched.error : failure(launched.error.message).error;
     return ok(sessionFault(roles.worker, id, error, remedy));
   }
-  const outcome = launched.value.lineConfirmed === true ? resumed(roles.worker, id)
+  const outcome = launched.value.lineConfirmed === true ? running(roles.worker, id, resumeId)
     : sessionFault(roles.worker, id, failure('the continue line was not confirmed').error, remedy);
   return ok(withNotices(outcome, launched.value.warnings));
 };
@@ -307,10 +313,14 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   const proxy = await chooseProxy(quiet, config, sessionProxyWish(config, AGAIN));
   if (!proxy.ok) return fault(proxy.error);
   const launchDeps = { ...quiet, env: { ...quiet.env, [env.path]: path.value } };
-  const words = await coordinatorLaunchWords(launchDeps, {
-    home, config, proxyBaseUrl: proxy.value.baseUrl, resumeId: seen.value.sessionId, prompt: refreshText.continue,
+  const wordsFor = (resumeId: string | null) => coordinatorLaunchWords(launchDeps, {
+    home, config, proxyBaseUrl: proxy.value.baseUrl, resumeId, prompt: refreshText.continue,
   });
+  const words = await wordsFor(seen.value.sessionId);
   if (!words.ok) return fault(words.error);
+  // Both launches are ready before the stop, so a fault of their words stops nothing.
+  const newWords = await wordsFor(null);
+  if (!newWords.ok) return fault(newWords.error);
   const marked = await saved(quiet, request, { kind: 'acting', role: roles.coordinator, id: node });
   if (!marked.ok) return marked;
   // The marker write can wait for the record lock. Check the pane and idle state after it.
@@ -337,8 +347,12 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
     hasCode(error, trustQuestionWait) ? error : { ...error, hint: refreshCoordinatorRemedy }, refreshCoordinatorRemedy);
   const stopped = await terminatePane(quiet, current.value, commands.start);
   if (!stopped.ok) return ok(withNotices(recoveryFault(stopped.error), [...notices]));
-  const launched = await respawnCoordinator(quiet, request, current.value, seen.value.sessionId, words.value);
-  const outcome = launched.ok ? resumed(roles.coordinator, node) : recoveryFault(launched.error);
+  // The session can save its conversation until it ends, so the search comes after the stop.
+  const { resumeId, warning } = await chooseConversation(quiet, { home, workerId: null, line: latest.value.line });
+  if (warning !== null) quiet.warn(warning);
+  const launchWords = resumeId === null ? newWords.value : words.value;
+  const launched = await respawnCoordinator(quiet, request, current.value, seen.value.sessionId, launchWords);
+  const outcome = launched.ok ? running(roles.coordinator, node, resumeId) : recoveryFault(launched.error);
   const launchNotices = proxy.value.warning === undefined ? [] : [proxy.value.warning];
   return ok(withNotices(outcome, [...launchNotices, ...notices]));
 };

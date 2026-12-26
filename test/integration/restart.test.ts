@@ -1,6 +1,7 @@
-import { writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { conversationFileOf } from './harness.js';
 import { expectLaunchRule, hasTmux, isAlive, LIFECYCLE_CASE_MS, SESSIONS, useLab, waitUntilEnded } from './lifecycle-lab.js';
 import { loadNote } from './load.js';
 
@@ -38,6 +39,18 @@ describe.skipIf(!hasTmux)('factory restart (built binary, separate tmux server)'
     expect(isAlive(beta?.pid ?? 0)).toBe(true);
     expect(await lab.launchCount('beta')).toBe(1);
     expect(await lab.hasSession('demo')).toBe(true);
+  }, LIFECYCLE_CASE_MS);
+
+  it('starts a new conversation for a worker that never got a prompt', async () => {
+    await lab.node();
+    await unlink(conversationFileOf(lab.box, SESSIONS.alpha));
+
+    const result = await lab.factory('restart', ['alpha']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Started the worker alpha');
+    expect(result.stderr).toContain('A new conversation starts for the worker alpha:');
+    expect(await lab.argvOf('alpha')).not.toContain('--resume');
+    expect(await lab.livePaneOf('alpha')).toBeDefined();
   }, LIFECYCLE_CASE_MS);
 
   it('exits 3 when the new pane waits on a folder trust question, and the remedy names the pane and worker watch --ready', async () => {

@@ -89,6 +89,39 @@ const transcriptPath = (deps: Deps, { sessionId, cwd }: TranscriptSession): stri
   return folder === null ? null : join(folder, sessionTranscript.projects, cwd.replace(/[^A-Za-z0-9]/g, '-'), `${sessionId}${sessionTranscript.suffix}`);
 };
 
+/** What the disk holds for a session: its conversation, no conversation in `folder`, or something that this process can not read. */
+export type SavedConversation =
+  | { readonly state: 'found' }
+  | { readonly state: 'missing'; readonly folder: string }
+  | { readonly state: 'unread'; readonly reason: string };
+
+/**
+ * Looks for the conversation of a session in each project folder, because the key of a project is not known for every path. Claude
+ * Code writes the file at the first prompt, so a session with no prompt has none. An empty file holds no conversation. Only a full
+ * search with no fault gives `missing`: any path that can not be read gives `unread`, unless another folder holds the conversation.
+ */
+export const findConversation = async (deps: Deps, sessionId: string): Promise<SavedConversation> => {
+  if (!lastSeen.sessionIdPattern.test(sessionId)) return { state: 'unread', reason: 'the session id is not valid' };
+  const claudeFolder = activeClaudeFolderOf(deps);
+  if (claudeFolder === null) return { state: 'unread', reason: 'the folder of Claude Code is not known' };
+  const folder = join(claudeFolder, sessionTranscript.projects);
+  const kind = await deps.fs.stat(folder);
+  if (!kind.ok) return { state: 'unread', reason: kind.error.message };
+  if (kind.value === null) return { state: 'missing', folder };
+  const listed = await deps.fs.listLimited(folder, sessionTranscript.maxProjectFolders + 1);
+  if (!listed.ok) return { state: 'unread', reason: listed.error.message };
+  if (listed.value.length > sessionTranscript.maxProjectFolders) return { state: 'unread', reason: `${folder} holds too many folders` };
+  let fault: string | null = null;
+  for (const project of listed.value) {
+    const path = join(folder, project, `${sessionId}${sessionTranscript.suffix}`);
+    const file = await deps.fs.openChecked(path, { uid: null, access: 'content', maxBytes: null });
+    if (!file.ok) fault ??= file.error.message;
+    else if (file.value.state === 'opened' && file.value.info.size > 0) return { state: 'found' };
+    else if (file.value.state !== 'opened' && file.value.state !== 'absent') fault ??= `cannot read ${path}: ${file.value.state}`;
+  }
+  return fault === null ? { state: 'missing', folder } : { state: 'unread', reason: fault };
+};
+
 interface TailLines {
   readonly lines: readonly string[];
   /** True when the file has more text before these lines. */

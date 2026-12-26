@@ -2,7 +2,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { scaled } from './load.js';
 
 export const DIST = join(__dirname, '..', '..', 'dist', 'factory.js');
@@ -172,6 +172,19 @@ const isInsideGit = (path: string): boolean => path.split(sep).slice(0, -1).incl
  */
 export const treeOf = async (folder: string): Promise<string[]> =>
   (await readdir(folder, { recursive: true })).filter((path) => !isInsideGit(path)).sort();
+
+/** The Claude Code folder that the tests of a launch give to the tmux server and to the commands. */
+export const claudeFolderOf = (box: Pick<Sandbox, 'root'>): string => join(box.root, 'claude-config');
+
+/** The file of a saved conversation. Claude Code makes it at the first prompt of a session. */
+export const conversationFileOf = (box: Pick<Sandbox, 'root'>, sessionId: string): string =>
+  join(claudeFolderOf(box), 'projects', 'work', `${sessionId}.jsonl`);
+
+export const saveConversation = async (box: Pick<Sandbox, 'root'>, sessionId: string): Promise<void> => {
+  const file = conversationFileOf(box, sessionId);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, '{}\n');
+};
 
 /** A throw-away folder tree with its own HOME and git identity. The real HOME is never used. */
 export const makeSandbox = async (): Promise<Sandbox> => {

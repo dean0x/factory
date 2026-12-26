@@ -2,6 +2,7 @@ import { unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { expectLaunchRule, hasTmux, isAlive, LIFECYCLE_CASE_MS, SESSIONS, useLab, waitUntilEnded, type Marker } from './lifecycle-lab.js';
+import { conversationFileOf } from './harness.js';
 import { loadNote } from './load.js';
 
 if (!hasTmux) console.warn('reboot.test.ts is skipped: tmux 3.0 or newer is not installed.');
@@ -95,6 +96,22 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     const result = await lab.factory('reboot');
     const pane = await lab.coordinatorPane();
     expect(result.stderr).toContain(`The coordinator waits on a folder question. Answer the folder question in pane ${pane}.`);
+  }, LIFECYCLE_CASE_MS);
+
+  it('starts a new conversation for the coordinator and a worker that never got a prompt, and resumes the other worker', async () => {
+    await lab.node();
+    for (const marker of ['demo', 'alpha'] as const) await unlink(conversationFileOf(lab.box, SESSIONS[marker]));
+
+    const result = await lab.factory('reboot');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Resumed the workers: beta.');
+    expect(result.stdout).toContain('Started with a new conversation: alpha.');
+    expect(result.stderr).toContain('A new conversation starts for the coordinator:');
+    expect(result.stderr).toContain('A new conversation starts for the worker alpha:');
+    expect(await lab.argvOf('demo')).not.toContain('--resume');
+    expect(await lab.argvOf('alpha')).not.toContain('--resume');
+    expect(resumeIdOf(await lab.argvOf('beta'))).toBe(SESSIONS.beta);
+    expect(await lab.livePaneOf('alpha')).toBeDefined();
   }, LIFECYCLE_CASE_MS);
 
   it('exits 3 and stops nothing when one worker has no session id that it may resume', async () => {

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, expect } from 'vitest';
 import { shellWord } from '../../src/core/shell-word.js';
 import { refreshText } from '../../src/names.js';
-import { DIST, INPUT_BOX, makeSandbox, removeOpenSandboxes, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
+import { claudeFolderOf, DIST, INPUT_BOX, makeSandbox, removeOpenSandboxes, saveConversation, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
 import { loadNote, scaled } from './load.js';
 
 /**
@@ -20,8 +20,6 @@ export const hasTmux = tmuxMajor >= 3;
 const POLL_STEP_MS = 100;
 const POLL_STEPS = scaled(100);
 const STOP_STEPS = scaled(30);
-/** A fake value for the one setting of the user that the launch keeps among the variables that start with CLAUDE. */
-const FAKE_CONFIG_DIR = '/fake/claude-config';
 /** A proxy in the environment of the tmux server. A launch must remove it, so that the program never sees it. */
 const LAB_PROXY_URL = 'http://127.0.0.1:9';
 
@@ -64,7 +62,8 @@ export const TYPING_AGENT = fileURLToPath(new URL('./typing-agent.mjs', import.m
  * new session writes its last-seen line. A launch whose marker has a file `record-term-<marker>` in the folder records the signal TERM in
  * `termed-<marker>` and ends with the code 143. A hang-up ends it too, but records nothing. A launch whose marker has a file
  * `trust-question-<marker>` in the folder prints a folder trust question and never runs the hook, as a session that waits on the
- * answer of the owner. An exact continue argument on a resume makes the fake send the prompt and stop hooks in order.
+ * answer of the owner. An exact continue argument makes the fake send the prompt and stop hooks in order. With no resume, the fake then
+ * makes a new session id.
  * The file `refresh-events` records each of those calls. The file `proxy-<marker>` comes before any other launch file.
  * A file `relay-input-<marker>` gives the session id for a launch that reads terminal input. Each submit is a JSON string in
  * `typed-<marker>` and starts a turn.
@@ -106,8 +105,13 @@ const fakeClaude = (dir: string): string =>
     '  hook SessionStart startup || exit 1',
     `  FACTORY_TEST_OUT="$dir" exec "$node" ${shellWord(TYPING_AGENT)} "$FACTORY_SESSION" "$factory" "$session"`,
     'fi',
-    'if [ -n "$resume" ]; then',
-    '  hook SessionStart resume',
+    'source=resume',
+    'if [ -z "$session" ] && [ "$continue" = yes ]; then',
+    '  session=$("$node" -p "crypto.randomUUID()")',
+    '  source=startup',
+    'fi',
+    'if [ -n "$session" ]; then',
+    '  hook SessionStart "$source"',
     '  if [ "$continue" = yes ]; then',
     '    for event in UserPromptSubmit Stop; do',
     '      hook "$event" || exit 1',
@@ -247,7 +251,7 @@ export const useLab = (): Lab => {
       ANTHROPIC_BASE_URL: LAB_PROXY_URL,
       CLAUDE_FAKE_PARENT: '1',
       CLAUDECODE: '1',
-      CLAUDE_CONFIG_DIR: FAKE_CONFIG_DIR,
+      CLAUDE_CONFIG_DIR: claudeFolderOf(made),
     };
   });
 
@@ -306,6 +310,7 @@ export const useLab = (): Lab => {
     }
     for (const marker of options.sessions ?? (['alpha', 'beta', 'demo'] as const)) {
       expect((await sessionStarted(marker)).code).toBe(0);
+      await saveConversation(sandbox(), SESSIONS[marker]);
     }
   };
 

@@ -34,7 +34,7 @@ const noticeFields = { notices: z.array(z.string().min(1).max(NOTICE_TEXT_LIMIT)
 const outcomeFields = { role: roleSchema, id: slug, ...noticeFields };
 const skippedWorkerSchema = z.strictObject({ ...outcomeFields, role: z.literal(roles.worker), [refreshOutcomeKey]: z.literal('skipped'), ...faultFields });
 const outcomeSchema = z.discriminatedUnion(refreshOutcomeKey, [
-  z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.literal('resumed') }),
+  z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.enum(['resumed', 'started']) }),
   z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.enum(['fault', 'trust-wait']), ...faultFields }),
   skippedWorkerSchema,
 ]).readonly();

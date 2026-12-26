@@ -7,7 +7,7 @@ import { ok } from '../core/result.js';
 import { withFolderLock, writeInFolder, type FolderTarget } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import {
-  commandLines, commandText, eventState, files, hookNames, lastSeen, privateFile, roles, schemaIds, sessionStartState,
+  commandLines, commandText, emptyStartSources, eventState, files, hookNames, lastSeen, privateFile, roles, schemaIds, sessionStartState,
   watchPoll, type HookEvent, type HookStartSource, type HookState,
 } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
@@ -507,4 +507,13 @@ export const promptStateOf = (line: LastSeen, startSource?: 'required'): HookSta
     if (startSource === 'required') return null;
   }
   return event === null ? null : eventState[event];
+};
+
+/**
+ * True only when the line proves that the session got no prompt: its last event is the start of an empty conversation, and no turn
+ * finished. A line with no source, from an old hook, proves nothing.
+ */
+export const neverPrompted = (line: LastSeen): boolean => {
+  const source = line[keys.startSource];
+  return line[keys.event] === 'SessionStart' && source !== undefined && emptyStartSources.includes(source) && line[keys.finishedAt] === undefined;
 };
