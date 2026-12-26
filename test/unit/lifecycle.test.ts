@@ -441,6 +441,23 @@ describe('folder workers through the command', () => {
     const code = await runCli([...words, '--home', HOME], deps, sink);
     return { code, text: sink.errors.join('') + '\n' + deps.warned.join('\n') };
   };
+  describe.each([{ words: ['worker', 'stop', 'beta'] }, { words: ['shutdown'] }, { words: ['dismiss', 'beta', '--yes'] }])('$words', ({ words }) => {
+    it.each([
+      { name: 'is gone', folder: FOLDER },
+      { name: 'became a link', folder: '/alias', links: { '/alias': FOLDER } },
+      { name: 'now holds the Claude Code folder', folder: '/owner' },
+    ])('ends the session of a worker whose folder $name, and changes nothing outside', async ({ name, folder, links }) => {
+      const made = await withFolder('stop', links);
+      seedFolder(made.deps, folder);
+      if (name === 'is gone') await made.deps.fs.remove(FOLDER);
+      const before = outsideOf(made.deps);
+      const result = await run(made.deps, words);
+      expect(result.code, result.text).toBe(0);
+      expect(paneOfWorker(made, 'beta')).toBeUndefined();
+      expect(outsideOf(made.deps)).toEqual(before);
+    });
+  });
+
   describe.each([['worker', 'resume', 'beta'], ['restart', 'beta'], ['reboot'], ['start']].map((words) => ({ words })))('$words', ({ words }) => {
     it.each([
       { name: 'a relative path', folder: 'owner/work', code: 4, reason: 'absolute' },

@@ -35,24 +35,6 @@ const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workC
   );
 };
 
-/** True when the folder is gone, or a link now leads to it: it is not the folder of the session any more. */
-const isLostFolder = async (deps: Deps, folder: string): Promise<CliResult<boolean>> => {
-  const kind = await deps.fs.lstat(folder);
-  if (!kind.ok) return kind;
-  if (kind.value === null || kind.value === 'link') return ok(true);
-  const real = await deps.fs.realpath(folder);
-  return real.ok ? ok(real.value !== folder) : real;
-};
-
-/**
- * True for a worker whose folder is gone or became a link, when the caller lets such a folder pass: nothing is read there. Only a
- * dismiss does so, because it must end the worker of a folder that the user moved or removed.
- */
-export const passesLostFolder = async (
-  deps: Deps, worker: WorkerLocation, allowLostFolder: boolean,
-): Promise<CliResult<boolean>> =>
-  allowLostFolder && worker.folder !== undefined ? isLostFolder(deps, worker.folder) : ok(false);
-
 /** Check the folder before a launch or a step that uses its settings. A refusal changes nothing. */
 export const requireWorkerFolder = async (
   deps: Deps, home: string, worker: WorkerLocation, again: string = resumeLine(worker.id),

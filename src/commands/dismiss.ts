@@ -346,13 +346,11 @@ const factsOf = async (
   home: string,
   config: FactoryConfig,
   remedy: string,
-  folderDismiss = false,
 ): Promise<CliResult<Facts>> => {
   const session = config.core.node.id;
   const panes = await readPanes(deps, session, home, commandText(remedy));
   if (!panes.ok) return panes;
-  const lost = folderDismiss ? { allowLostFolder: true as const } : {};
-  const read = await readStatus(deps, { home, config, workItems, panes: panes.value, ...lost });
+  const read = await readStatus(deps, { home, config, workItems, panes: panes.value });
   if (!read.ok) return read;
   return ok({ home, config, session, panes: panes.value, entries: read.value.entries, warnings: read.value.warnings });
 };
@@ -511,7 +509,7 @@ const dismissFolder = async (
 ): Promise<CliResult<CommandOutput>> => {
   const { id, folder } = record;
   const again = dismissLine(id);
-  const facts = await factsOf(deps, workItems, home, config, again, true);
+  const facts = await factsOf(deps, workItems, home, config, again);
   if (!facts.ok) return facts;
   const found = entryIn(facts.value, id);
   if (!found.ok) return found;

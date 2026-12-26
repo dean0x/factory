@@ -183,7 +183,7 @@ export const freeFolderWorker = async (deps: Deps, request: FolderFreeRequest): 
     panes === null
       ? ok({ kind: 'no-pane' })
       : await stopWorker(deps, {
-          home, session, workerId, panes, allowed: dismissStopCases, again: dismissLine(workerId), allowLostFolder: true,
+          home, session, workerId, panes, allowed: dismissStopCases, again: dismissLine(workerId),
         });
   if (!stopped.ok) return err(withStepsLeft(stopped.error, workerId, done, ['end the pane', giveBackStep, recordStep]));
   done.push(...stoppedStep(stopped.value));

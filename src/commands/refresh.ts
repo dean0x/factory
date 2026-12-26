@@ -109,7 +109,6 @@ const checkWorker = async (
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
     if (record.value.record.folder !== undefined) {
-      // The read below checks the folder too. This check comes first, so that the remedy names this command.
       const folder = await requireWorkerFolder(deps, home, record.value.record, commands.refresh);
       if (!folder.ok) return folder;
     }
