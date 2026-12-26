@@ -12,7 +12,7 @@ import { checkNodeBlocks } from '../../src/commands/doctor.js';
 import { parseYamlText } from '../../src/config/load.js';
 import { CONFIG_SCHEMA_VERSION, mixConfigValue } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { stateConfigValue } from '../../src/core/git.js';
+import { changeStateIndex, stateBlobId, stateConfigValue } from '../../src/core/git.js';
 import {
   applyRecords, blockNames, boardKeys, commands, env, files, hookNames, ignoredKeys, roleText, setupBlockNames,
   maxFileBytes, mergeLimits, stateLock,
@@ -2655,6 +2655,31 @@ describe('upgrade: template files', () => {
       expect(settingWrites(gitSince())).toEqual([]);
     },
   );
+
+  it('names both edited template files in one message, each with its own step, and writes nothing', async () => {
+    const state = `${HOME}/.factory`;
+    const { deps, gitSince } = await fixture(base, undefined, base);
+    deps.seed(file, owner);
+    deps.seed(`${state}/${road}`, owner);
+    // The second edit is staged, so the index and the file agree, and both differ from the last commit.
+    const id = await stateBlobId(deps, state, owner, true);
+    if (!id.ok) throw new Error(id.error.message);
+    expect(await changeStateIndex(deps, state, new Map([[road, { mode: '100644', id: id.value }]]), null)).toMatchObject({ ok: true });
+    const before = snapshot(deps);
+    const writes = gitWrites(gitSince());
+    const step = (checked: string) =>
+      `Run "${command} add -f -- ${checked} && ${command} commit -m 'Keep my edit' -- ${checked}".`;
+    const message = `${label} has uncommitted changes`;
+    const hint = `${step(path)}\n.factory/${road} has uncommitted changes. ${step(road)} Then run "factory upgrade" again.`;
+    const dry = success(await upgrade(deps, both, { dryRun: true }));
+    expect(dry).toMatchObject({ failed: true, exitCode: exitCodeOf.failure });
+    expect(dry.warnings).toContain(`${message}. A real run stops here. ${hint}`);
+    expect(refusal(await upgrade(deps, both))).toEqual({ kind: 'failure', message, hint });
+    expect(snapshot(deps)).toEqual(before);
+    expect(deps.dirs.has(BACKUP)).toBe(false);
+    expect(gitWrites(gitSince())).toEqual(writes);
+    expect(settingWrites(gitSince())).toEqual([]);
+  });
 
   it.each(['hook write', 'lost lock', 'part undo', 'full undo'] as const)(
     'reports the conflict only if the changes stay after %s', async (fault) => {

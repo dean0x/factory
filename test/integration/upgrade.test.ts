@@ -727,6 +727,9 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
   };
 
   const profilePath = 'decision-profile/README-format.md';
+  /** Run one Git instruction of an error as the user would, from a folder outside the node. */
+  const runStep = (command: string) =>
+    spawnSync('/bin/sh', ['-c', command], { cwd: box.root, env: box.env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
   it.each([
     'open', 'ignored', 'absent', 'staged', 'staged only', 'skip-worktree', 'assume-unchanged', 'core.bare', 'core.worktree',
   ] as const)('stops a template update for %s', async (fault) => {
@@ -782,7 +785,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
       await writeFile(join(state, 'note.md'), 'Unrelated staged edit.\n');
       expect((await git('add', '--', 'note.md')).code).toBe(0);
     }
-    const ran = spawnSync('/bin/sh', ['-c', command], { cwd: box.root, env: box.env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
+    const ran = runStep(command);
     expect(ran.status, ran.stderr).toBe(0);
     if (fault === 'staged') {
       expect(ran.stdout).toContain('+Staged edit.');
@@ -796,6 +799,41 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
       const retried = await upgrade(...flags);
       expect(retried.code, retried.stderr).toBe(0);
     }
+  });
+
+  it('names two edited template files at one time, and one round of the instructions is enough', async () => {
+    await initNode();
+    const state = join(box.node, '.factory');
+    const git = (...args: string[]) => box.git(state, ['--work-tree=.', ...args]);
+    const marker = join(state, 'node.json');
+    const node = JSON.parse(await box.read(marker)) as { blocks: Record<string, number> };
+    delete node.blocks['profile-format'];
+    delete node.blocks['roadmaps-readme'];
+    await writeFile(marker, JSON.stringify(node));
+    await commitAll(state, 'Set up the older marker');
+    const paths = [profilePath, 'roadmaps/README.md'];
+    for (const path of paths) await writeFile(join(state, path), await box.read(join(FIXTURE, '.factory', path)));
+    expect((await git('add', '--', profilePath)).code).toBe(0);
+    const head = (await git('rev-parse', 'HEAD')).stdout;
+    const upgrade = (...args: string[]) => box.run(['upgrade', '--home', box.node, ...args]);
+    const dry = await upgrade('--dry-run');
+    const result = await upgrade();
+    for (const run of [dry, result]) {
+      expect(run.code, run.stderr).toBe(1);
+      for (const path of paths) expect(run.stderr).toContain(`.factory/${path} has uncommitted changes`);
+      expect(run.stderr.match(/Then run "factory upgrade" again\./g)).toHaveLength(1);
+    }
+    expect((await git('rev-parse', 'HEAD')).stdout).toBe(head);
+    expect(await box.read(marker)).toBe(JSON.stringify(node));
+    expect(await readdir(state)).not.toContain('backups');
+    const commands = [...result.stderr.matchAll(/"(git -C [^"\n]+)"/g)].map((match) => match[1] ?? '');
+    expect(commands.map((command) => command.split(' -- ').at(-1))).toEqual(paths);
+    for (const command of commands) {
+      const ran = runStep(command);
+      expect(ran.status, ran.stderr).toBe(0);
+    }
+    const retried = await upgrade();
+    expect(retried.code, retried.stderr).toBe(0);
   });
 
   it.each([
