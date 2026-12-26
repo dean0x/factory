@@ -279,7 +279,7 @@ The command stops every worker and starts each one again with its session id. Ou
 
 **Step 6. Look at the panes.** Place: the factory session.
 
-Claude Code can ask again if it may use a folder of the factory. The session waits until you answer. Look at the pane of the coordinator and of each worker, and answer the question there. Then the earlier conversation continues.
+Claude Code can ask again if it may use a folder of the factory. If it does, `reboot` names the pane. `factory look` shows the session as waiting and names the pane. Answer the question in that pane. Factory does not answer it.
 
 ## 12. Known limits
 
