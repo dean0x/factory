@@ -19,6 +19,7 @@ import {
   values,
   type HookEvent,
 } from '../names.js';
+import { sha256Hex } from '../blocks/managed.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { blobTextOf, headEntriesAt, isFileMode, LINK_MODE } from './git.js';
@@ -728,6 +729,121 @@ export const writeGiveBack = async (deps: Deps, request: GiveBackRequest, plan: 
         : failure(`cannot write ${file}: the file changed`, `Check the file. ${again(request.command)}`);
     },
   );
+};
+
+/** What the settings file was before factory wrote it: the text of a backup, or no file. */
+export type BeforeFactory =
+  | { readonly kind: 'text'; readonly text: string; readonly file: string }
+  | { readonly kind: 'no-file'; readonly madeFolder: boolean };
+
+/** The settings file that a return works on. */
+export interface ReturnRequest extends HookSettingsPlace {
+  /** The node home. */
+  readonly home: string;
+}
+
+/**
+ * What the file is after a return: as it was before factory, removed because factory made it, with the later changes of the user
+ * in it, or removed by the user.
+ */
+export type ReturnState = 'as-before' | 'removed' | 'changed' | 'deleted';
+
+export interface ReturnPlan extends Pick<Undone, 'givenBack' | 'stays'> {
+  readonly state: ReturnState;
+  /** The text that the plan read, or null for no file. */
+  readonly present: string | null;
+  /** The text to write into the file, or null for no write. */
+  readonly write: string | null;
+  /** Remove the file, which factory made. */
+  readonly remove: boolean;
+  /** Then remove the folder `.claude`, which factory made, if nothing is in it. */
+  readonly removeFolder: boolean;
+}
+
+/**
+ * What takes factory out of the settings file of a session folder again. `before` is what the file was, and `written` is the hash
+ * of the text and the idle value that factory wrote last. A file with that hash gets the old bytes, or goes if there was no file.
+ * In another file, only the entries of factory go (`withoutOwnEntries`): a result that is the old settings gets the old bytes, and
+ * a file with no entry of factory is not written. A file that factory made and that holds no key goes. A file that the user removed
+ * is not made again. The checks of the target are those of a settings write. The call writes nothing.
+ */
+export const planSettingsReturn = async (
+  deps: Deps, request: ReturnRequest, before: BeforeFactory, written: { readonly sha256: string; readonly idle: boolean },
+): Promise<CliResult<ReturnPlan>> => {
+  const read = await readTarget(deps, request);
+  if (!read.ok) return read;
+  const { target, content } = read.value;
+  const claude = await deps.fs.lstat(target.claudeFolder);
+  if (!claude.ok) return claude;
+  const removeFolder = before.kind === 'no-file' && before.madeFolder && claude.value !== null;
+  const nothing = { write: null, remove: false, removeFolder: false };
+  if (content === null) {
+    const none = { ...nothing, givenBack: [], stays: [], present: null };
+    return ok(before.kind === 'text' ? { ...none, state: 'deleted' } : { ...none, state: 'as-before', removeFolder });
+  }
+  const old = before.kind === 'text' ? parseSettings(before.text, before.file, request.command) : ok({ text: '', settings: NO_SETTINGS });
+  if (!old.ok) return old;
+  const { settings, givenBack, stays } = withoutOwnEntries(content.settings, old.value.settings, written.idle);
+  const facts = { present: content.text, givenBack, stays };
+  const back: ReturnPlan = before.kind === 'text'
+    ? { ...facts, ...nothing, state: 'as-before', write: before.text === content.text ? null : before.text }
+    : { ...facts, ...nothing, state: 'removed', remove: true, removeFolder };
+  if (sha256Hex(content.text) === written.sha256) return ok(back);
+  if (before.kind === 'no-file' && Object.keys(settings).length === 0) return ok(back);
+  if (sameJson(settings, content.settings)) {
+    const asBefore = before.kind === 'text' && before.text === content.text;
+    return ok({ ...facts, ...nothing, state: asBefore ? 'as-before' : 'changed' });
+  }
+  if (before.kind === 'text' && sameJson(settings, old.value.settings)) return ok(back);
+  return ok({ ...facts, ...nothing, state: 'changed', write: settingsText(settings) });
+};
+
+/** What a return did with the folder `.claude`: it is removed, or why it stays, when the plan asked to remove it. */
+export interface ReturnDone {
+  readonly folderRemoved: boolean;
+  readonly folderStays: string | null;
+}
+
+/**
+ * Do the change of a return plan. The text of the file is read again and compared directly before the write and before the remove,
+ * and a link stops the call. A write keeps the mode of the file. The folder `.claude` goes only with a call that fails for a folder
+ * with content, so nothing in it can go.
+ */
+export const applySettingsReturn = async (deps: Deps, request: ReturnRequest, plan: ReturnPlan): Promise<CliResult<ReturnDone>> => {
+  const { folder, claudeFolder, file } = targetOf(request.folder);
+  const unchanged = async (): Promise<CliResult<void>> => {
+    const current = await readTarget(deps, request);
+    if (!current.ok) return current;
+    return (current.value.content?.text ?? null) === plan.present
+      ? ok(undefined)
+      : failure(`cannot write ${file}: the file changed`, `Check the file. ${again(request.command)}`);
+  };
+  if (plan.write !== null) {
+    const info = await deps.fs.statInfo(file);
+    if (!info.ok) return info;
+    const mode = info.value?.mode ?? localFileModes.private;
+    const written = await writeInFolder(
+      deps,
+      { parent: folder, folder: claudeFolder, name: localSettingsFile, mode, existingFolder: true },
+      plan.write,
+      async (temporary) => {
+        const exact = await deps.fs.chmod(temporary, mode);
+        return exact.ok ? unchanged() : exact;
+      },
+    );
+    if (!written.ok) return written;
+  }
+  if (plan.remove) {
+    const same = await unchanged();
+    const removed = same.ok ? await deps.fs.removeFile(file) : same;
+    if (!removed.ok) return removed;
+  }
+  if (!plan.removeFolder) return ok({ folderRemoved: false, folderStays: null });
+  // The check of the parts again: no link can stand in the path of the folder that goes.
+  const checked = await readTarget(deps, request);
+  if (!checked.ok) return checked;
+  const emptied = await deps.fs.removeEmptyDir(claudeFolder);
+  return ok(emptied.ok ? { folderRemoved: true, folderStays: null } : { folderRemoved: false, folderStays: emptied.error.message });
 };
 
 /**
