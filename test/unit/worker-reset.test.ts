@@ -299,7 +299,7 @@ describe('the caller and the tmux session (refusals 2 to 4)', () => {
 
 describe('the worker, its record and its pane (refusals 5 to 8)', () => {
   it.each([
-    ['--clear', 'factory send alpha --clear'],
+    ['--clear', 'factory send alpha --clear TEXT'],
     ['--compact', 'factory send alpha "/compact"'],
   ])('refuses %s for a folder worker before a session check or key', async (flag, remedy) => {
     const world = await make();

@@ -1692,6 +1692,22 @@ describe('item update: the worker field', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
+  it('takes a worker with a folder as it takes a copy worker, with a time window only for the project of the copy', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { status: 'doing', stage: 'review' })], TRACKS) });
+    await recordWorker(repo);
+    repo.deps.seed(`${HOME}/.factory/workers/beta/worker.json`, JSON.stringify({
+      schema: 'factory.worker/v1', id: 'beta', folder: '/owner/work', created_at: repo.deps.now().toISOString(),
+    }));
+    valueOf(await run(repo, { words: ['add'], title: 'New', fields: ['priority=P1', 'lane=beta'] }));
+    expect(itemIn(repo, 'B-2')).toMatchObject({ lane: 'beta' });
+    for (const worker of ['beta', WORKER, 'beta']) {
+      repo.deps.advance(1000);
+      valueOf(await run(repo, { words: ['update', 'B-1'], fields: [`lane=${worker}`] }));
+      expect(itemIn(repo, 'B-1')).toMatchObject({ lane: worker });
+    }
+    expect(itemIn(repo, 'B-1')['task_windows']).toEqual([expect.objectContaining({ worker: WORKER, project: 'web' })]);
+  });
+
   it('still lets item add set a worker value', async () => {
     const repo = await boardNode({ board: BOARD });
     valueOf(await run(repo, { words: ['add'], title: 'New', fields: ['priority=P1', 'lane=beta'] }));

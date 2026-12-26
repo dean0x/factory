@@ -5261,20 +5261,28 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   });
 
   describe.each([true, false])('a fault of a folder worker (dry run: %s)', (dryRun) => {
-    it.each(['forbidden folder', 'linked settings', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
-      const links = fault === 'linked settings' ? { [USER_SETTINGS]: '/owner/elsewhere.json' } : undefined;
+    const linksOf: Readonly<Record<string, Record<string, string>>> = {
+      'linked settings': { [USER_SETTINGS]: '/owner/elsewhere.json' },
+      'linked folder': { [USER_FOLDER]: '/owner/elsewhere' },
+    };
+    it.each(['forbidden folder', 'linked settings', 'linked folder', 'gone folder', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
+      const links = linksOf[fault];
       const node = await olderFactory(links === undefined ? {} : { links });
       const folder = fault === 'forbidden folder' ? `${HOME}/setup` : USER_FOLDER;
       const deps = await putFolderWorker(node.deps, folder);
       const file = `${folder}/.claude/settings.local.json`;
       if (fault === 'bad JSON') deps.seed(file, '{');
+      if (fault === 'gone folder') expect((await deps.fs.remove(folder)).ok).toBe(true);
       const before = deps.files.get(file);
+      const userFiles = () => [...deps.files].filter(([path]) => path.startsWith('/owner/'));
+      const usersBefore = userFiles();
       const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
       expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
       const warnings = deps.warned.filter((line) => line.includes('folder-worker'));
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain(folder);
       expect(deps.files.get(file)).toBe(before);
+      expect(userFiles()).toEqual(usersBefore);
     });
   });
 
