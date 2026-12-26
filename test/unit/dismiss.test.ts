@@ -2563,6 +2563,40 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(hasPane(made, 'alpha')).toBe(true);
   });
 
+  /** The same node on a machine where `lstat` fails for `denied` and for each path below it, as for a folder with no permission. */
+  const withUnreadable = (made: Made, denied: string): Made => {
+    const { lstat } = made.deps.fs;
+    const fs = {
+      ...made.deps.fs,
+      lstat: async (path: string) => (path === denied || path.startsWith(`${denied}/`) ? failure(`cannot read ${path}: EACCES`) : lstat(path)),
+    };
+    return { ...made, deps: { ...made.deps, fs } };
+  };
+  const UNREADABLE = [{ name: 'the folder', denied: FOLDER }, { name: 'the settings file', denied: SETTINGS }];
+
+  it.each(UNREADABLE)('removes the record and writes nothing when $name cannot be read', async ({ denied }) => {
+    const made = await folderNode({ alpha: { pane: false } });
+    const before = [filesUnder(made, '/owner'), made.deps.files.get(BACKUP)];
+    const output = await free(withUnreadable(made, denied));
+    const lines = textOf(output).split('\n').filter((line) => line.startsWith('No value is given back'));
+    expect(lines).toEqual([expect.stringContaining(`factory writes nothing in ${SETTINGS}:`)]);
+    expect(lines[0]).toContain('EACCES');
+    expect([filesUnder(made, '/owner'), made.deps.files.get(BACKUP)]).toEqual(before);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+    expect(output.failed).toBe(false);
+  });
+
+  it.each(UNREADABLE)('ends no live pane when $name cannot be read, because the hooks can be off', async ({ denied }) => {
+    const made = await folderNode();
+    const before = [...made.deps.files];
+    const output = await free(withUnreadable(made, denied), { force: true });
+    expect(output.failed).toBe(true);
+    expect(textOf(output)).toContain('STUCK: cannot tell if the worker alpha waits at its prompt or works');
+    expect([...made.deps.files]).toEqual(before);
+    expect(made.events).toEqual([]);
+    expect(hasPane(made, 'alpha')).toBe(true);
+  });
+
   const WITH_ITEM = portOf({ alpha: busyWith('B-7') });
 
   it('needs a consent for an open item, and changes nothing without it', async () => {

@@ -40,7 +40,7 @@ export type GiveBack =
 export interface FolderDismissPlan {
   readonly folder: string;
   readonly settingsFile: string;
-  /** True when something is at the path of the folder. */
+  /** True when something is at the path of the folder. False also for a path that cannot be checked. */
   readonly folderThere: boolean;
   /** The path of the backup that the record names, or null for no name and for a backup that is gone. */
   readonly backup: string | null;
@@ -116,7 +116,6 @@ export const planFolderDismiss = async (
   if (!listed.ok) return listed;
   const others = workersInFolder(deps, listed.value.workers, record.folder).filter(({ id }) => id !== record.id);
   const folder = await deps.fs.lstat(record.folder);
-  if (!folder.ok) return folder;
   let backup: string | null = null;
   if (record.settingsBackup !== undefined) {
     const path = join(layoutOf(home).backupsDir, record.settingsBackup);
@@ -129,7 +128,7 @@ export const planFolderDismiss = async (
   return ok({
     folder: record.folder,
     settingsFile: hookSettingsPlaceOf(record.folder).file,
-    folderThere: folder.value !== null,
+    folderThere: folder.ok && folder.value !== null,
     backup,
     heir: next !== undefined && copied?.ok === true ? { worker: next, text: copied.value } : null,
     copyFault: next !== undefined && copied?.ok === false
