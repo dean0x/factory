@@ -2,8 +2,8 @@ import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { ok } from '../../src/core/result.js';
-import { files, workerRecord } from '../../src/names.js';
-import { homeTagFileOf, layoutOf } from '../../src/state/layout.js';
+import { files, schemaIds, workerRecord } from '../../src/names.js';
+import { homeTagFileOf, layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { BOARD_HOME, BOARD_TIME, boardCommand, boardFixture } from '../helpers/board-fixture.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
@@ -64,6 +64,21 @@ describe('board layout and joined usage', () => {
     expect(result.stdout).toContain(`${boxOf(result.stdout, workersMarker).at(-1)}\n${queueLine}\n`);
     const workerList = await boardCommand(deps, ['worker', 'list']);
     expect(workerList.stdout).toBe('ID     PROJECT  PANE  STATE    CONTEXT  MARK\nalpha  web      none  unknown  ?\n');
+  });
+
+  it('shows a dash as the project of a worker with a folder, and keeps the row of a copy worker', async () => {
+    const deps = await withMeter();
+    deps.seed(workerPathsOf(BOARD_HOME, 'beta').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'beta', folder: '/owner/work', created_at: BOARD_TIME,
+    }));
+    const { code, stdout } = await boardCommand(deps, widthArgs(120));
+    const cellsOf = (id: string) => (boxOf(stdout, workersMarker).find((line) => line.startsWith(`│ ${id} `)) ?? '')
+      .slice(2, -2).trim().split(/\s{2,}/);
+    expect(code).toBe(0);
+    expect(cellsOf('alpha')).toEqual(['alpha', 'Build the board', 'unknown', '0m', '6%', 'web', 'none']);
+    expect(cellsOf('beta')).toEqual(['beta', '-', 'unknown', '-', '-', '-', 'none']);
+    const facts: unknown = JSON.parse((await boardCommand(deps, ['board', '--json'])).stdout);
+    expect(facts).toMatchObject({ workers: [{ id: 'alpha', project: 'web' }, { id: 'beta', project: null, folder: '/owner/work' }] });
   });
 
   it.each([

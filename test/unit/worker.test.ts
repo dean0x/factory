@@ -2362,6 +2362,25 @@ describe('worker stop and resume: a record that is not the record of its worker 
   });
 });
 
+describe('worker stop and resume: a worker with a folder', () => {
+  it('ends the session and starts it again in the folder with the saved conversation, and leaves the copy worker', async () => {
+    const betaPane = alphaPane({ id: '%11', options: { '@worker': 'beta' }, pid: 4102, command: launchWordsOf(HOME, 'beta') });
+    const made = await withWorkers(
+      { env: { HOME: '/person' }, seed: { [FOLDER]: null, [FOLDER_SETTINGS]: OWN_SETTINGS }, tmux: { panes: [alphaPane(), betaPane] } },
+      { record: false },
+    );
+    expect((await writeWorkerRecord(made.deps, HOME, { id: 'alpha', folder: FOLDER })).ok).toBe(true);
+    expect(await stopped(made)).toMatchObject({ failed: false, json: { id: 'alpha', outcome: 'stopped' } });
+    expect(await resumed(made)).toMatchObject({ failed: false });
+    const pane = made.tmux.panes().find(({ options }) => options['@worker'] === 'alpha');
+    expect(pane?.cwd).toBe(FOLDER);
+    expect(pane?.command[pane.command.indexOf('--resume') + 1]).toBe(ALPHA_SESSION);
+    expect(made.deps.terminated).toEqual([ALPHA_PID]);
+    expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);
+    expect(made.tmux.panes().find(({ options }) => options['@worker'] === 'beta')).toMatchObject({ id: '%11', pid: 4102 });
+  });
+});
+
 describe('worker resume: linked folders', () => {
   it('exits 4 for a linked work copy, shows the current remedy, and starts no pane', async () => {
     const made = await withWorkers({ links: { [COPY]: '/elsewhere/folder' }, seed: { '/elsewhere/folder': null } });
