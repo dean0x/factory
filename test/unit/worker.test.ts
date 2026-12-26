@@ -2781,6 +2781,16 @@ describe('worker new --in: the folder after the last dismiss of its workers', ()
     expect(await snapshotOf(made)).toEqual(before);
   });
 
+  it('gives the idle value of the user back after a change of the config, also when the user changed the file', async () => {
+    const made = await folderWith(MINE);
+    await start(made, 'alpha');
+    const launched = JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null') as Record<string, unknown>;
+    made.deps.seed(FOLDER_SETTINGS, JSON.stringify({ ...launched, theme: 'dark' }));
+    setIdle(made, true);
+    await dismiss(made, 'alpha');
+    expect(JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null')).toEqual({ ...(JSON.parse(MINE) as object), theme: 'dark' });
+  });
+
   it('leaves no folder .claude after a start that failed at the settings write', async () => {
     const made = await folderWith(null, KEEP, { failWrite: `${FOLDER_SETTINGS}.tmp-4242-0` });
     const before = await snapshotOf(made);

@@ -387,7 +387,7 @@ A path that is not a folder gives exit code 1.
 To end the worker, run `factory dismiss alpha`. It shows what it would do. With `--yes`, it ends the pane and deletes the record, the inbox and the notes. It never deletes, moves or empties a folder or a file of yours.
 
 - The last dismiss of a folder leaves the folder as it was before the first start, if nobody else changed the settings file. Factory writes the old bytes back. If there was no settings file, it removes the file, and `.claude` if it made it and nothing is in it.
-- If somebody changed the file, factory removes only its own hooks, status line and idle value, and gives your old values back. A value that you changed later stays, and one line says so.
+- If somebody changed the file, factory removes only its own hooks, status line and idle value, and gives your old values back. A value that you changed later stays, and one line says so. The new text of the file then has an indent of two spaces.
 - If factory cannot prove that a write or a remove is safe, it leaves the file and says why in one line.
 - It does not check for changed files or for work that is not pushed, because the folder stays.
 - A busy session stops the command. An open item needs a yes or `--force`.

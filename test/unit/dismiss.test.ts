@@ -2484,7 +2484,7 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(stored[kept]).toEqual((change as Record<string, unknown>)[kept]);
     expect(stored[given]).toEqual((JSON.parse(OLD) as Record<string, unknown>)[given]);
     expect(stored).not.toHaveProperty('hooks');
-    expect(textOf(output)).toContain(`Removed the entries of factory from ${SETTINGS}. Your later changes stay.`);
+    expect(textOf(output)).toContain(`Removed the entries of factory from ${SETTINGS}. Your later changes stay. The new text has an indent of two spaces.`);
     expect(textOf(output)).toContain(`The backup ${BACKUP} stays.`);
     expect(made.deps.files.get(BACKUP)).toBe(OLD);
     expect(workerOf(output)).toMatchObject({ settingsState: 'changed', givenBack: [given], stays: [kept] });

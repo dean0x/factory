@@ -275,8 +275,8 @@ const returnLines = (settingsFile: string, claudeFolder: string, plan: ReturnPla
       case 'changed':
         if (plan.write === null) return `${file} holds no entry of ${program}, so ${program} writes nothing there.`;
         return dryRun
-          ? `Would remove the entries of ${program} from ${settingsFile}. Your later changes would stay.`
-          : `Removed the entries of ${program} from ${settingsFile}. Your later changes stay.`;
+          ? `Would remove the entries of ${program} from ${settingsFile}. Your later changes would stay. The new text would have an indent of two spaces.`
+          : `Removed the entries of ${program} from ${settingsFile}. Your later changes stay. The new text has an indent of two spaces.`;
     }
   };
   const folder = (): readonly OutLine[] => {
