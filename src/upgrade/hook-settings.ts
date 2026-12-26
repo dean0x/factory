@@ -9,8 +9,8 @@ import { requireWorkerFolder } from '../workers/folder.js';
 import { listWorkerRecords, workerFolderOf } from '../workers/registry.js';
 
 /**
- * The step of `upgrade` that brings the hook settings up to date (design 4.6): the settings file of the coordinator folder and of
- * each recorded work copy gets the events that the file lacks. A folder whose settings file holds no own hook command is left as
+ * The step of `upgrade` that brings the hook settings up to date (design 4.6): the settings file of the coordinator folder and of the
+ * folder of each recorded worker gets the events that the file lacks. A folder whose settings file holds no own hook command is left as
  * it is: the next start of its session writes the entries. The plan checks the current paths before the first write. After `upgrade`
  * writes the state, `ensureSessionSettings` checks the paths again.
  */
@@ -49,8 +49,8 @@ const checkFolder = (deps: Deps, target: SessionSettings): Promise<CliResult<voi
     : requireWorkerFolder(deps, target.home, target.folderRecord, target.command);
 
 const warnFolder = (deps: Deps, target: SessionSettings, error: CliError): void => {
-  deps.warn(`Skipped the hook settings of the ${roles.worker} ${target.workerId} in ${target.folder}. ` +
-    [asSentence(error.message), error.hint].filter(Boolean).join(' '));
+  const skipped = asSentence(`Skipped the hook settings of the ${roles.worker} ${target.workerId}: ${error.message}`);
+  deps.warn(error.hint === undefined ? skipped : `${skipped} ${error.hint}`);
 };
 
 const planTarget = async (deps: Deps, target: SessionSettings): Promise<CliResult<HookChange | null>> => {
@@ -65,9 +65,9 @@ const planTarget = async (deps: Deps, target: SessionSettings): Promise<CliResul
 };
 
 /**
- * The settings files that need a change. The call writes nothing. A check of a target that stops (a link, a file
- * that is no object) stops the plan with that error. The value is empty when all files are current. `idleCompaction` is the
- * value of `session.idle_compaction` in the config that the run migrates.
+ * The settings files that need a change, each file one time. The call writes nothing. A check of a target that stops (a link, a file
+ * that is no object) stops the plan with that error. For a folder of the user, it gives a warning and the plan goes on. The value
+ * is empty when all files are current. `idleCompaction` is the value of `session.idle_compaction` in the config that the run migrates.
  */
 export const planHookSettings = async (
   deps: Deps,
@@ -76,17 +76,18 @@ export const planHookSettings = async (
 ): Promise<CliResult<readonly HookChange[]>> => {
   const targets = await targetsOf(deps, home, idleCompaction);
   if (!targets.ok) return targets;
-  const changes: HookChange[] = [];
+  const changes = new Map<string, HookChange>();
   for (const target of targets.value) {
     const change = await planTarget(deps, target);
     if (!change.ok) {
       if (target.folderRecord === undefined) return change;
       warnFolder(deps, target, change.error);
-    } else if (change.value !== null) {
-      changes.push(change.value);
+    } else if (change.value !== null && !changes.has(change.value.file)) {
+      // Two workers can use one folder.
+      changes.set(change.value.file, change.value);
     }
   }
-  return ok(changes);
+  return ok([...changes.values()]);
 };
 
 /** The lines of a dry run: the change of each file, and what a real run does. Nothing for a plan with no change. */

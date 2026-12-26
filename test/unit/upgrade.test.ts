@@ -5286,6 +5286,33 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     });
   });
 
+  describe('two workers in one folder', () => {
+    const putTwoWorkers = async (): Promise<FakeDeps> => {
+      const node = await olderFactory();
+      const deps = await putFolderWorker(node.deps);
+      expect((await writeWorkerRecord(deps, HOME, { id: 'second-worker', folder: USER_FOLDER })).ok).toBe(true);
+      return deps;
+    };
+
+    it.each([true, false])('changes the settings file of the folder one time (dry run: %s)', async (dryRun) => {
+      const deps = await putTwoWorkers();
+      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      expect(output.json).toMatchObject({ hookSettings: [...ALL_FILES, USER_SETTINGS] });
+      expect(lineTexts(output).filter((line) => line.includes(USER_SETTINGS))).toHaveLength(1);
+      expect(deps.warned.filter((line) => line.startsWith('Skipped'))).toEqual([]);
+    });
+
+    it.each([true, false])('gives one clear warning for each worker when the folder is gone (dry run: %s)', async (dryRun) => {
+      const deps = await putTwoWorkers();
+      expect((await deps.fs.remove(USER_FOLDER)).ok).toBe(true);
+      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+      expect(deps.warned.filter((line) => line.startsWith('Skipped'))).toEqual(['folder-worker', 'second-worker'].map((id) =>
+        `Skipped the hook settings of the worker ${id}: the folder ${USER_FOLDER} of the worker ${id} is not a folder. ` +
+        'Restore the folder. Then run "factory upgrade" again.'));
+    });
+  });
+
   it('removes the Edit rules of an older version for the coordinator and each work copy, and names each rule', async () => {
     const { deps } = await olderFactory();
     for (const file of ALL_FILES) {
