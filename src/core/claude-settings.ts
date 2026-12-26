@@ -396,6 +396,9 @@ const changeOf = async (deps: Deps, existing: Settings, file: string, target: Ho
   const oldIdle = existing[claudeSettingKeys.idleCompaction];
   const statusLine = statusLineLines(oldStatusLine);
   const idle = idleCompactionLines(oldIdle, target.idleCompaction);
+  const replacesOwnerIdle = oldIdle !== undefined && idle.length > 0 && (
+    typeof oldIdle !== 'boolean' || (target.folderWorker === true && !holdsAnyOwnCommand(existing))
+  );
   const cleaned = target.folderWorker === true ? { settings: existing, lines: [] } : await removeOldRules(deps, existing, target);
   return ok({
     settings: {
@@ -407,7 +410,7 @@ const changeOf = async (deps: Deps, existing: Settings, file: string, target: Ho
     lines: [...hooks.value.lines, ...statusLine, ...idle, ...cleaned.lines],
     replaced: [
       ...(statusLine.length === 0 || oldStatusLine === undefined ? [] : [claudeSettingKeys.statusLine]),
-      ...(oldIdle === undefined || typeof oldIdle === 'boolean' ? [] : [claudeSettingKeys.idleCompaction]),
+      ...(replacesOwnerIdle ? [claudeSettingKeys.idleCompaction] : []),
     ],
   });
 };

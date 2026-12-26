@@ -1,7 +1,9 @@
-import { relative } from 'node:path';
-import type { CliResult } from '../cli/errors.js';
+import { basename, relative } from 'node:path';
+import { withErrorFacts, type CliResult } from '../cli/errors.js';
 import { ensureHookSettings, type HookSettingsOutcome, type HookSettingsRequest, type HookSettingsTarget } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
+import { err } from '../core/result.js';
+import { setWorkerSettingsBackup, type FolderWorkerRecord } from '../workers/registry.js';
 import { keepText, settingsSuffix } from './kept-texts.js';
 import { layoutOf } from './layout.js';
 
@@ -11,8 +13,9 @@ import { layoutOf } from './layout.js';
  */
 
 /** The settings of one session folder, and the worker of that folder, or null for the coordinator. */
-export interface SessionSettings extends HookSettingsTarget {
+export interface SessionSettings extends Omit<HookSettingsTarget, 'folderWorker'> {
   readonly workerId: string | null;
+  readonly folderRecord?: FolderWorkerRecord;
 }
 
 /** The old text of a settings file that a write kept: its path relative to the home, and the line that names it. */
@@ -25,9 +28,23 @@ export interface KeptSettings {
 export const coordinatorSettingsOf = (home: string, command: string, idleCompaction: boolean): SessionSettings =>
   ({ home, folder: layoutOf(home).coordinatorDir, command, idleCompaction, workerId: null });
 
-/** The request of the writer, which keeps an old text in the backups folder. */
-export const settingsRequestOf = (deps: Deps, { workerId, ...target }: SessionSettings, dryRun: boolean): HookSettingsRequest =>
-  ({ ...target, dryRun, keepOld: (text) => keepText(deps, target.home, settingsSuffix(workerId), text, target.command) });
+const keepSettings = async (deps: Deps, target: SessionSettings, text: string): Promise<CliResult<string>> => {
+  const { home, command, workerId, folderRecord } = target;
+  const kept = await keepText(deps, home, settingsSuffix(workerId), text, command);
+  if (!kept.ok || folderRecord === undefined || folderRecord.settingsBackup !== undefined) return kept;
+  const saved = await setWorkerSettingsBackup(deps, home, folderRecord, basename(kept.value));
+  return saved.ok ? kept : err(withErrorFacts(saved.error, [`A copy of the file is in ${kept.value}.`]));
+};
+
+/** Keep the old text and record the first backup name before the settings write. */
+export const settingsRequestOf = (deps: Deps, settings: SessionSettings, dryRun: boolean): HookSettingsRequest => {
+  const { folderRecord, workerId: _workerId, ...target } = settings;
+  return {
+    ...target, dryRun,
+    ...(folderRecord === undefined ? {} : { folderWorker: true }),
+    keepOld: (text) => keepSettings(deps, settings, text),
+  };
+};
 
 /** The old text that a write kept, or null when the write replaced no value of the user. */
 export const keptSettingsOf = (home: string, outcome: HookSettingsOutcome): KeptSettings | null => {

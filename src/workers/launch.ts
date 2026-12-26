@@ -1,20 +1,20 @@
-import { failure, type CliResult } from '../cli/errors.js';
+import { failure, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig, ProxyConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { notOwnLocalFile } from '../core/own-local.js';
-import { ok } from '../core/result.js';
+import { err, ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { workerLaunchArgv } from '../launch/argv.js';
 import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, env, keys, roles, roleText, tmuxNames, values } from '../names.js';
+import { commands, commandText, env, keys, roles, roleText, tmuxNames, values, workerRecord } from '../names.js';
 import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
 import { settleSessionSettings } from '../state/session-settings.js';
 import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
 import { closePane, type BoundPane } from './panes.js';
 import { requireWorkerFolder, resumeCommand, resumeLine } from './folder.js';
-import { workerFolderOf, type WorkerLocation } from './registry.js';
+import { workerFolderOf, type CopyWorkerRecord, type FolderWorkerRecord } from './registry.js';
 import { requireRoleText } from './role-text.js';
 import { closeWorkerPane } from './slot.js';
 
@@ -130,7 +130,7 @@ export interface WorkerLaunchRequest {
   readonly home: string;
   readonly config: FactoryConfig;
   /** The id and folder of the worker. The pane starts in this folder. */
-  readonly worker: WorkerLocation;
+  readonly worker: Pick<CopyWorkerRecord, typeof workerRecord.keys.id | 'workCopy' | 'folder'> | FolderWorkerRecord;
   /** The id of the earlier session to resume: a UUID. Absent for a new worker. */
   readonly resumeId?: string;
   /** One positional prompt for the session. */
@@ -152,6 +152,8 @@ export interface WorkerLaunch {
   readonly warnings: readonly string[];
   /** For a launch with a prompt, true when an own hook after SessionStart confirms the line. */
   readonly lineConfirmed?: boolean;
+  /** The absolute path of the old settings kept by this launch of a folder worker, when it kept one. */
+  readonly settingsBackup?: string;
 }
 
 export { requireWorkerFolder, resumeLine } from './folder.js';
@@ -273,21 +275,24 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const { idle_compaction: idleCompaction } = config.core.session;
   const settings = await settleSessionSettings(deps, {
     home, folder, workerId, command: resumeLine(workerId), idleCompaction,
-    ...(worker.folder === undefined ? {} : { folderWorker: true }),
+    ...(worker.folder === undefined ? {} : { folderRecord: worker }),
   });
   if (!settings.ok) return settings;
+  const settingsBackup = worker.folder !== undefined && settings.value.kind === 'written' ? settings.value.kept?.path : undefined;
+  const launchError = (error: CliError): CliResult<never> =>
+    err(settingsBackup === undefined ? error : withErrorFacts(error, [`A copy of the file is in ${settingsBackup}.`]));
   // The line comes before the pane, so it shows also when the launch is not confirmed.
   if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
   const session = config.core.node.id;
   if (request.beforeStart !== undefined) {
     const ready = await request.beforeStart();
-    if (!ready.ok) return ready;
+    if (!ready.ok) return launchError(ready.error);
   }
   const launchedAt = deps.now();
   const pane = await startPane(deps, session, workerId, folder, argv.value);
-  if (!pane.ok) return pane;
+  if (!pane.ok) return launchError(pane.error);
   const marked = await markPane(deps, { home, paneId: pane.value, workerId, resuming: resumeId !== undefined });
-  if (!marked.ok) return marked;
+  if (!marked.ok) return launchError(marked.error);
   const tileWarnings = await tilePanes(deps, session);
   const confirmed = await confirmLaunch(deps, {
     home,
@@ -299,11 +304,12 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
     resuming: resumeId !== undefined,
     ...promptInput,
   });
-  if (!confirmed.ok) return confirmed;
+  if (!confirmed.ok) return launchError(confirmed.error);
   return ok({
     paneId: pane.value,
     proxy: proxy.value.label,
     warnings: [...(proxy.value.warning === undefined ? [] : [proxy.value.warning]), ...tileWarnings],
+    ...(settingsBackup === undefined ? {} : { settingsBackup }),
     ...confirmed.value,
   });
 };

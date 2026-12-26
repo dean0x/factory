@@ -6,7 +6,8 @@ import type { RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
 import { launchConfirm, refreshText, roleText, type HookEvent } from '../../src/names.js';
-import { layoutOf } from '../../src/state/layout.js';
+import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
+import { readWorkerRecord, writeWorkerRecord } from '../../src/workers/registry.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import {
   launchWorker,
@@ -175,6 +176,96 @@ const launched = (
 
 const panesOf = (made: Made): number => made.tmux.panes().length;
 const START_PANES = 3;
+
+describe('the settings backup of a folder worker', () => {
+  const folder = '/owner/work';
+  const settings = `${folder}/.claude/settings.local.json`;
+  const recordFile = workerPathsOf(HOME, 'alpha').recordFile;
+  const backup = `${layoutOf(HOME).backupsDir}/2030-01-02T03-04-05-678Z-claude-settings-worker-alpha.json`;
+  const permissions = { deny: ['Edit(//h/node/factory.yaml)', 'Edit(/my-notes)'] };
+  const withFolder = async (idle: boolean) => {
+    const made = make({ env: { HOME: '/owner' }, work: [COPY_BETA] });
+    const { deps } = made;
+    deps.seedDir('/owner/.claude');
+    const old = ` { "statusLine": { "type": "command", "command": "my-line" }, "idleCompaction": ${idle}, "permissions": ${JSON.stringify(permissions)} }\n`;
+    deps.seed(settings, old);
+    const copy = await writeWorkerRecord(deps, HOME, { id: 'beta', project: 'web', workCopy: COPY_BETA, branch: 'worker/beta' });
+    const saved = await writeWorkerRecord(deps, HOME, { id: 'alpha', folder });
+    if (!saved.ok || !copy.ok || saved.value.folder === undefined) throw new Error('expected both records');
+    const config = configWith();
+    return { made, old, change: { worker: saved.value, config: {
+      ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: !idle } },
+    } } };
+  };
+
+  it.each([true, false])('keeps the whole old file and records its name when idle compaction was %s', async (idle) => {
+    const { made, old, change } = await withFolder(idle);
+    const { deps } = made;
+    const before = JSON.parse(deps.files.get(recordFile) ?? 'null');
+    const copyFile = workerPathsOf(HOME, 'beta').recordFile;
+    const copyBefore = deps.files.get(copyFile);
+    await deps.fs.chmod(recordFile, 0o640);
+    expect(await launched(made, { proxy: null }, change)).toMatchObject({ settingsBackup: backup });
+    expect(deps.files.get(backup)).toBe(old);
+    expect(JSON.parse(deps.files.get(recordFile) ?? 'null')).toEqual({ ...before, settings_backup: backup.split('/').at(-1) });
+    expect(await deps.fs.statInfo(recordFile)).toMatchObject({ value: { mode: 0o640 } });
+    expect(deps.files.get(copyFile)).toBe(copyBefore);
+    expect(JSON.parse(deps.files.get(settings) ?? 'null')).toMatchObject({ idleCompaction: !idle, permissions });
+    expect(deps.warned.join('\n')).toContain('statusLine and idleCompaction');
+
+    const saved = await readWorkerRecord(deps, HOME, 'alpha');
+    if (!saved.ok || saved.value.state !== 'valid') throw new Error('expected the record');
+    await launched(made, { proxy: null }, { ...change, worker: saved.value.record });
+    expect([...deps.files.keys()].filter((path) => path.startsWith(`${layoutOf(HOME).backupsDir}/`))).toEqual([backup]);
+  });
+
+  it('keeps the settings and names the backup when the record write fails', async () => {
+    const { made, old, change } = await withFolder(false);
+    const { deps } = made;
+    const before = deps.files.get(recordFile);
+    const fs = { ...deps.fs, rename: (from: string, to: string) => to === recordFile ? Promise.resolve(failure('disk full')) : deps.fs.rename(from, to) };
+    const error = await failed({ ...made, deps: { ...deps, fs } }, change);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain('disk full');
+    expect(error.message).toContain(backup);
+    expect(deps.files.get(backup)).toBe(old);
+    expect(deps.files.get(settings)).toBe(old);
+    expect(deps.files.get(recordFile)).toBe(before);
+    expect(wordsOf(made.tmux)).toEqual([]);
+  });
+
+  it('names the backup when the pane can not start after the settings write', async () => {
+    const { made, old, change } = await withFolder(false);
+    const deps = { ...made.deps, run: (...args: Parameters<typeof made.deps.run>) => args[1][0] === 'split-window'
+      ? Promise.resolve(failure('no room')) : made.deps.run(...args) };
+    const error = await failed({ ...made, deps }, change);
+    expect(error.message).toContain('no room');
+    expect(error.message).toContain(backup);
+    expect(deps.files.get(backup)).toBe(old);
+    expect(deps.files.get(settings)).not.toBe(old);
+  });
+
+  it.each(['changed', 'gone', 'changed before rename'])('leaves the settings as they were when the record is %s', async (state) => {
+    const { made, old, change } = await withFolder(false);
+    const { deps } = made;
+    const replacement = (deps.files.get(recordFile) ?? '').replace('2030-01-02T03:04:05.678Z', '2031-01-01T00:00:00.000Z');
+    if (state === 'changed') deps.seed(recordFile, replacement);
+    else if (state === 'gone') deps.files.delete(recordFile);
+    const fs = { ...deps.fs, writeTextExclusive: async (...args: Parameters<typeof deps.fs.writeTextExclusive>) => {
+      const written = await deps.fs.writeTextExclusive(...args);
+      if (state === 'changed before rename' && args[0].startsWith(`${recordFile}.`)) deps.seed(recordFile, replacement);
+      return written;
+    } };
+    const error = await failed({ ...made, deps: { ...deps, fs } }, change);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain(recordFile);
+    expect(error.message).toContain(backup);
+    expect(deps.files.get(backup)).toBe(old);
+    expect(deps.files.get(settings)).toBe(old);
+    expect(deps.files.get(recordFile)).toBe(state === 'gone' ? undefined : replacement);
+    expect(wordsOf(made.tmux)).toEqual([]);
+  });
+});
 
 describe('the launch of a worker: the pane and the argument list', () => {
   it('makes one pane in the workers window, in the work copy, marks it, and gives the argument list of a worker with its session name', async () => {

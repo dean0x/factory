@@ -91,10 +91,12 @@ const realFolderOf = async (deps: Deps, target: FolderTarget, making: Making): P
  * Write the text to a new temporary file in the folder, then rename it over the file. The folder and the file are never
  * links, and the real folder is inside the expected parent. A reader sees the old text or the new text, never a part. The
  * temporary file is created with a name that must not exist, so a link is never followed. A refusal of a link or of a
- * folder outside the parent is a security stop (exit 4). Any other fault is a failure (exit 1). A failure leaves the file as
- * it was and removes the temporary file.
+ * folder outside the parent is a security stop (exit 4). Run an optional check just before the rename.
+ * A failure leaves the file as it was and removes the temporary file.
  */
-export const writeInFolder = async (deps: Deps, target: FolderTarget, text: string): Promise<CliResult<void>> => {
+export const writeInFolder = async (
+  deps: Deps, target: FolderTarget, text: string, beforeRename?: (temporary: string) => Promise<CliResult<void>>,
+): Promise<CliResult<void>> => {
   if (!isPlainName(target.name)) return notPlainName(target);
   const folder = await realFolderOf(deps, target, target.existingFolder === true ? 'none' : 'withParents');
   if (!folder.ok) return folder;
@@ -108,10 +110,10 @@ export const writeInFolder = async (deps: Deps, target: FolderTarget, text: stri
     const created = await deps.fs.writeTextExclusive(temporary, text, target.mode);
     if (!created.ok) return created;
     if (!created.value) continue;
-    const renamed = await deps.fs.rename(temporary, file);
-    if (renamed.ok) return renamed;
-    await deps.fs.remove(temporary);
-    return renamed;
+    const checked = beforeRename === undefined ? ok(undefined) : await beforeRename(temporary);
+    const written = checked.ok ? await deps.fs.rename(temporary, file) : checked;
+    if (!written.ok) await deps.fs.remove(temporary);
+    return written;
   }
   return failure(`cannot write ${file}: no free temporary name`);
 };

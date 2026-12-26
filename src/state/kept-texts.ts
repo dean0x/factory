@@ -4,7 +4,7 @@ import type { Deps } from '../core/deps.js';
 import { realPathOf, requireOutsideSettings } from '../core/paths.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
-import { claudeSettings, commandText, keptTexts, localFileModes, program, roles } from '../names.js';
+import { claudeSettings, commandText, dirs, keptTexts, localFileModes, program, roles } from '../names.js';
 import { layoutOf } from './layout.js';
 
 /** Old text of the owner that a run replaces: a new entry in the backups folder, apart from the full backup of the run. */
@@ -28,6 +28,7 @@ export const isWorkerSettingsBackup = (name: string, id: string): boolean => {
 };
 
 const REPAIR_COPY = new RegExp(`^${STAMP_PATTERN}-${keptTexts.repair}-([0-9a-f]{16})-[1-9][0-9]{0,2}-[a-z0-9_.-]+$`);
+const WORKER_SETTINGS = new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.worker}-[a-z0-9-]+\\${claudeSettings.suffix}$`);
 
 /** The names that factory gives, one pattern for each kind. An entry with another name is not ours. */
 const KEPT_NAMES = [
@@ -35,7 +36,7 @@ const KEPT_NAMES = [
   REPAIR_COPY,
   // The files of the workers never push out a file of the coordinator.
   new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.coordinator}\\${claudeSettings.suffix}$`),
-  new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.worker}-[a-z0-9-]+\\${claudeSettings.suffix}$`),
+  WORKER_SETTINGS,
 ];
 
 const takenPath = (home: string, path: string, command: string): CliResult<never> =>
@@ -78,9 +79,12 @@ const oldRepairCopies = (names: readonly string[], isCurrent: (name: string) => 
 /**
  * Keep the newest entries of each kind, up to `keptTexts.maxEntries`. Count repair runs as entries, not their copies.
  * The present entries or runs in `current` always stay. Paths in `current` are relative to the home.
+ * Keep worker backups that a record names. If any record cannot be read, keep all worker backups.
  * Return any failure messages.
  */
-export const pruneKeptTexts = async (deps: Deps, home: string, current: readonly string[]): Promise<readonly string[]> => {
+export const pruneKeptTexts = async (
+  deps: Deps, home: string, current: readonly string[], readWorkerBackups: () => Promise<CliResult<ReadonlySet<string>>>,
+): Promise<readonly string[]> => {
   const { backupsDir } = layoutOf(home);
   const names = await deps.fs.list(backupsDir);
   if (!names.ok) return [names.error.message];
@@ -96,7 +100,13 @@ export const pruneKeptTexts = async (deps: Deps, home: string, current: readonly
     const isCurrent = (name: string) => current.includes(relative(home, join(backupsDir, name)));
     const old = pattern === REPAIR_COPY ? oldRepairCopies(ours, isCurrent)
       : ours.filter((name) => !isCurrent(name)).slice(0, Math.max(0, ours.length - keptTexts.maxEntries));
+    const protectedNames = pattern === WORKER_SETTINGS && old.length > 0 ? await readWorkerBackups() : ok(null);
+    if (!protectedNames.ok) {
+      problems.push(`Kept all ${roles.worker} settings ${dirs.backups}: ${protectedNames.error.message}`);
+      continue;
+    }
     for (const name of old) {
+      if (protectedNames.value?.has(name) === true) continue;
       const removed = await deps.fs.remove(join(backupsDir, name));
       if (!removed.ok) problems.push(removed.error.message);
     }

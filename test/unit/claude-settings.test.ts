@@ -315,6 +315,20 @@ describe('hook settings: the old text before a write that replaces a value of th
     expect(stored(deps)).toEqual({ model: 'opus', ...EXPECTED_ENTRIES });
   });
 
+  it.each([true, false])('keeps an idle value of %s without a status line when the file has no own hook', async (idle) => {
+    const deps = makeDeps();
+    deps.seed(FILE, JSON.stringify({ idleCompaction: idle }));
+    expect(outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, idleCompaction: !idle }))))
+      .toMatchObject({ kept: { replaced: ['idleCompaction'] } });
+  });
+
+  it('keeps no backup for an idle boolean when the folder already has an own hook', async () => {
+    const deps = makeDeps();
+    deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: true }));
+    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true })));
+    expect(outcome).toEqual({ kind: 'written', file: FILE });
+  });
+
   it('keeps the old text for an idle compaction value that is not a boolean', async () => {
     const deps = makeDeps();
     deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: 'later' }));

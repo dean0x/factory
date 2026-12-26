@@ -5,7 +5,8 @@ import type { FactoryConfig } from '../config/schema.js';
 import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps, TextDecode } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { LINK_REMEDY } from '../core/safe-write.js';
+import { requireNoLinks } from '../core/root-paths.js';
+import { LINK_REMEDY, writeInFolder } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import { commandLines, commandText, files, program, roles, schemaIds, workerRecord } from '../names.js';
 import { isWorkerSettingsBackup } from '../state/kept-texts.js';
@@ -243,9 +244,12 @@ export const readWorkerFile = async (
   );
 };
 
+const readRecordFile = (deps: Deps, home: string, id: string): Promise<CliResult<WorkerFileRead>> =>
+  readWorkerFile(deps, home, id, { of: 'recordFile', what: 'the record', maxBytes: workerRecord.maxBytes });
+
 /** Read the record of a worker. The checks of the read are those of `readWorkerFile`, then those of `readOfText`. */
 export const readWorkerRecord = async (deps: Deps, home: string, id: string): Promise<CliResult<WorkerRead>> => {
-  const found = await readWorkerFile(deps, home, id, { of: 'recordFile', what: 'the record', maxBytes: workerRecord.maxBytes });
+  const found = await readRecordFile(deps, home, id);
   if (!found.ok) return found;
   return found.value.state === 'text' ? readOfText(found.value.text, id, home) : ok(found.value);
 };
@@ -345,6 +349,44 @@ export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWor
   return inbox.ok ? ok(record) : inbox;
 };
 
+/** Set the first backup name only if the folder record still matches the one that the caller read. */
+export const setWorkerSettingsBackup = async (
+  deps: Deps, home: string, expected: FolderWorkerRecord, name: string,
+): Promise<CliResult<void>> => {
+  const { id } = expected;
+  const next = folderRecordSchema.safeParse(folderFileOf({ ...expected, settingsBackup: name }));
+  if (!next.success) return failure(`cannot set the settings backup of the ${roles.worker}: ${describeIssues(next.error)}`);
+  const { dir, recordFile } = workerPathsOf(home, id);
+  const plain = await requireNoLinks(deps, home, [recordFile]);
+  if (!plain.ok) return plain;
+  const old = await readRecordFile(deps, home, id);
+  if (!old.ok) return old;
+  const changed = () => failure(`cannot write ${recordFile}: the record changed or is gone`);
+  if (old.value.state !== 'text') return changed();
+  const { text } = old.value;
+  const read = readOfText(text, id, home);
+  if (!read.ok) return read;
+  if (read.value.state !== 'valid') return changed();
+  const { record } = read.value;
+  if (record.folder !== expected.folder || record.createdAt !== expected.createdAt ||
+      record.settingsBackup !== undefined || expected.settingsBackup !== undefined) return changed();
+  const info = await deps.fs.lstatInfo(recordFile);
+  if (!info.ok) return info;
+  if (info.value?.kind !== 'file') return changed();
+  const { mode } = info.value;
+  return writeInFolder(deps, {
+    parent: layoutOf(home).workersDir, folder: dir, name: files.workerRecord, mode, existingFolder: true,
+  }, `${JSON.stringify(next.data)}\n`, async (temporary) => {
+    const exact = await deps.fs.chmod(temporary, mode);
+    if (!exact.ok) return exact;
+    const stillPlain = await requireNoLinks(deps, home, [recordFile]);
+    if (!stillPlain.ok) return stillPlain;
+    const current = await readRecordFile(deps, home, id);
+    if (!current.ok) return current;
+    return current.value.state === 'text' && current.value.text === text ? ok(undefined) : changed();
+  });
+};
+
 /**
  * Remove the folder of a worker with everything in it: its record, its pointer and its inbox. A workers folder or a folder of the
  * worker that is a link is a security stop (exit 4), and nothing is removed. A folder that is not there is removed already. An id
@@ -394,4 +436,13 @@ export const listWorkerRecords = async (deps: Deps, home: string): Promise<CliRe
     else broken.push({ name: shownName(name), reason: `the folder has no ${files.workerRecord}` });
   }
   return ok({ workers, invalid: broken });
+};
+
+/** Get the settings backups that must stay. An unreadable record makes the list incomplete. */
+export const workerSettingsBackupsOf = async (deps: Deps, home: string): Promise<CliResult<ReadonlySet<string>>> => {
+  const listed = await listWorkerRecords(deps, home);
+  if (!listed.ok) return listed;
+  const [invalid] = listed.value.invalid;
+  if (invalid !== undefined) return failure(`${roles.worker} ${invalid.name}: ${invalid.reason}`);
+  return ok(new Set(listed.value.workers.flatMap(({ settingsBackup }) => settingsBackup === undefined ? [] : [settingsBackup])));
 };

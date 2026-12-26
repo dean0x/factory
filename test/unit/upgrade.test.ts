@@ -25,7 +25,7 @@ import { parseJsonText } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { backup, restoreWithOutcome, writeAll, type Written } from '../../src/upgrade/apply.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
-import { layoutOf } from '../../src/state/layout.js';
+import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { isChange, planBlock, planBoardQueueKey } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import { finisher, type UpgradeFile, type UpgradeSpec } from '../../src/upgrade/spec.js';
@@ -5172,10 +5172,10 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
 
   const USER_FOLDER = '/owner/work';
   const USER_SETTINGS = `${USER_FOLDER}/.claude/settings.local.json`;
-  const putFolderWorker = async (deps: FakeDeps, folder = USER_FOLDER): Promise<FakeDeps> => {
+  const putFolderWorker = async (deps: FakeDeps, folder = USER_FOLDER, settingsBackup?: string): Promise<FakeDeps> => {
     deps.seedDir('/owner/.claude');
     deps.seed(`${folder}/.claude/settings.local.json`, OLD_TEXT);
-    const written = await writeWorkerRecord(deps, HOME, { id: 'folder-worker', folder });
+    const written = await writeWorkerRecord(deps, HOME, { id: 'folder-worker', folder, ...(settingsBackup === undefined ? {} : { settingsBackup }) });
     expect(written.ok).toBe(true);
     return { ...deps, env: { ...deps.env, HOME: '/owner' } };
   };
@@ -5186,6 +5186,53 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
     expect(output.json).toMatchObject({ hookSettings: [...ALL_FILES, USER_SETTINGS] });
     expect(text(deps, USER_SETTINGS)).toBe(dryRun ? OLD_TEXT : settingsText(ownSettingsEntries));
+  });
+
+  const recordFile = workerPathsOf(HOME, 'folder-worker').recordFile;
+  const firstBackup = `${BACKUP}-claude-settings-worker-folder-worker.json`;
+  const ownerLine = { type: 'command', command: 'my-line' };
+
+  it.each([false, true])('keeps the old settings and names the backup in the record on upgrade (fault: %s)', async (fault) => {
+    const { deps: base } = await olderFactory();
+    const deps = await putFolderWorker(base);
+    const before = text(deps, recordFile);
+    const old = settingsText({ ...FOUR_EVENTS, statusLine: ownerLine });
+    deps.seed(USER_SETTINGS, old);
+    const fs = { ...deps.fs, rename: (from: string, to: string) => fault && to === recordFile
+      ? Promise.resolve(failure('disk full')) : deps.fs.rename(from, to) };
+    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    expect(text(deps, firstBackup)).toBe(old);
+    expect(output.json).toMatchObject({ hookSettings: fault ? ALL_FILES : [...ALL_FILES, USER_SETTINGS] });
+    if (fault) {
+      expect(text(deps, recordFile)).toBe(before);
+      expect(text(deps, USER_SETTINGS)).toBe(old);
+      const warnings = deps.warned.filter((line) => line.startsWith('Skipped the hook settings of the worker folder-worker'));
+      expect(warnings).toEqual([expect.stringContaining(firstBackup)]);
+      expect(warnings[0]).toContain('disk full');
+    } else {
+      expect(JSON.parse(text(deps, recordFile))).toMatchObject({ settings_backup: firstBackup.split('/').at(-1) });
+      expect(text(deps, USER_SETTINGS)).toBe(settingsText(ownSettingsEntries));
+    }
+  });
+
+  it.each([false, true])('keeps worker settings backups as required on prune (unreadable record: %s)', async (unreadable) => {
+    const { deps: base } = await olderFactory();
+    const deps = await putFolderWorker(base, USER_FOLDER, firstBackup.split('/').at(-1));
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: ownerLine }));
+    const backups = layoutOf(HOME).backupsDir;
+    const decoy = `${backups}/2029-01-01T00-00-00-000Z-claude-settings-worker-alpha.json`;
+    const later = Array.from({ length: 11 }, (_, index) => `${backups}/2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-alpha.json`);
+    const before = [decoy, firstBackup, ...later].map((path) => [path, `Old settings for ${path}`] as const);
+    for (const [path, bytes] of before) deps.seed(path, bytes);
+    const fs = { ...deps.fs, readTextLimited: (...args: Parameters<typeof deps.fs.readTextLimited>) =>
+      unreadable && args[0] === recordFile ? Promise.resolve(failure('cannot read the worker record')) : deps.fs.readTextLimited(...args) };
+
+    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    for (const [path, bytes] of before) {
+      expect(deps.files.get(path)).toBe(!unreadable && (path === decoy || path === later[0]) ? undefined : bytes);
+    }
+    const problems = output.lines.filter(({ text }) => text.includes('cannot read the worker record'));
+    expect(problems).toHaveLength(unreadable ? 1 : 0);
   });
 
   describe.each([true, false])('a fault of a folder worker (dry run: %s)', (dryRun) => {

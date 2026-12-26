@@ -39,15 +39,14 @@ const targetsOf = async (deps: Deps, home: string, idleCompaction: boolean): Pro
   const coordinator = coordinatorSettingsOf(home, commands.upgrade, idleCompaction);
   return ok([coordinator, ...listed.value.workers.map((record): SessionSettings => ({
     ...coordinator, folder: workerFolderOf(record), workerId: record.id,
-    ...(record.folder === undefined ? {} : { folderWorker: true }),
+    ...(record.folder === undefined ? {} : { folderRecord: record }),
   }))]);
 };
 
-const checkFolder = (deps: Deps, target: SessionSettings): Promise<CliResult<void>> => {
-  if (target.folderWorker !== true) return Promise.resolve(ok(undefined));
-  if (target.workerId === null) return Promise.resolve(failure(`the ${roles.worker} with a folder has no id`));
-  return requireWorkerFolder(deps, target.home, { id: target.workerId, folder: target.folder }, target.command);
-};
+const checkFolder = (deps: Deps, target: SessionSettings): Promise<CliResult<void>> =>
+  target.folderRecord === undefined
+    ? Promise.resolve(ok(undefined))
+    : requireWorkerFolder(deps, target.home, target.folderRecord, target.command);
 
 const warnFolder = (deps: Deps, target: SessionSettings, error: CliError): void => {
   deps.warn(`Skipped the hook settings of the ${roles.worker} ${target.workerId} in ${target.folder}. ` +
@@ -81,7 +80,7 @@ export const planHookSettings = async (
   for (const target of targets.value) {
     const change = await planTarget(deps, target);
     if (!change.ok) {
-      if (target.folderWorker !== true) return change;
+      if (target.folderRecord === undefined) return change;
       warnFolder(deps, target, change.error);
     } else if (change.value !== null) {
       changes.push(change.value);
@@ -118,7 +117,7 @@ export const applyHookSettings = async (
     const folder = await checkFolder(deps, change);
     const outcome = folder.ok ? await ensureHookSettings(deps, settingsRequestOf(deps, change, false)) : folder;
     if (!outcome.ok) {
-      if (change.folderWorker !== true) return stoppedBy(outcome.error, changed);
+      if (change.folderRecord === undefined) return stoppedBy(outcome.error, changed);
       warnFolder(deps, change, outcome.error);
       continue;
     }
