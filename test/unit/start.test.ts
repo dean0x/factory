@@ -236,7 +236,7 @@ describe('start:a new session', () => {
   it('runs the tmux calls in order, with the launch of the coordinator in the first one', async () => {
     const { deps, tmux } = make();
     await succeeded(deps);
-    expect(tmux.commands().filter((line) => !/^(?:display-message|capture-pane) /.test(line))).toEqual([
+    expect(tmux.commands().filter((line) => !/^(?:-u )?(?:display-message|capture-pane) /.test(line))).toEqual([
       '-V',
       'has-session -t =demo',
       `new-session -d -s demo -n view -c ${COORDINATOR} -- ${[...LAUNCH_BASE, ...LAUNCH_DIRS].join(' ')} ; ${KEEP_PANE}`,
@@ -1065,6 +1065,28 @@ describe('start: a factory folder whose name holds a hash sign', () => {
     expect(result.err).toContain('factory start');
     expect(new Map(deps.files)).toEqual(before);
     expect(tmux.commands().filter((line) => line.startsWith('new-session'))).toEqual([]);
+  });
+});
+
+describe('start: a coordinator that does not start in its folder', () => {
+  it('ends the session that this run made, says so, and stops with exit 4', async () => {
+    const { deps, tmux } = make({ tmux: { startsElsewhere: '/person' } });
+    const sink = captureSink();
+    const code = await runCli([commands.start, '--home', HOME], deps, sink);
+    const error = sink.errors.join('');
+    expect(code, error).toBe(4);
+    expect(error).toContain(`the coordinator did not start in ${COORDINATOR}. The session demo was removed.`);
+    expect(error).toContain('Then run "factory start" again.');
+    expect(tmux.commands()).toContain('kill-session -t =demo');
+    expect(tmux.sessions().size).toBe(0);
+  });
+
+  it('reads the folder of the left pane of the view window once for a good start', async () => {
+    const { deps, tmux } = make();
+    await succeeded(deps);
+    expect(tmux.commands().filter((line) => line.startsWith('-u '))).toEqual([
+      '-u display-message -p -t =demo:view.{left} #{pane_id}|#{pane_dead}|#{pane_current_path}',
+    ]);
   });
 });
 

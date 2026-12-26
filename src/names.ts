@@ -1457,6 +1457,12 @@ export const refreshText = {
 export const launchConfirm = { attempts: 10, intervalMs: 1_000, event: 'SessionStart' } as const;
 
 /**
+ * The reads of the folder of a new pane. tmux starts the program in the folder of its server and then changes the folder, so one
+ * read can come too early. A pane that shows another folder at each read did not start in its folder.
+ */
+export const paneFolderCheck = { reads: 20, intervalMs: 100 } as const;
+
+/**
  * Claude Code asks about each folder the owner has not trusted: the folder of the session or a folder of `--add-dir`.
  * The session holds back every hook until the owner answers, so no `launchConfirm.event` line comes.
  * The words count only in a dialog that `readScreenState` finds. `question` can wrap at any space, because `capture-pane -p` does not

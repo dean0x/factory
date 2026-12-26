@@ -62,7 +62,7 @@ export const toolProblems = async (deps: Deps, readVersion: boolean): Promise<re
   return problems;
 };
 
-/** Every window of a session starts in the coordinator folder, and tmux can not take each name of a folder. No call is made. */
+/** Every window of a session starts in the coordinator folder, so tmux must be able to take its path. No call is made. */
 export const requireSessionPath = (home: string): CliResult<void> => {
   const folder = layoutOf(home).coordinatorDir;
   return tmuxFolderWord(folder).ok

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { failure, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { ignoredKeysLine } from '../config/ignored.js';
 import { loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
@@ -13,8 +13,16 @@ import { shellWord } from '../core/shell-word.js';
 import { toolNames } from '../core/tools.js';
 import { launchArgv } from '../launch/argv.js';
 import { runHomeTrust } from '../launch/home-trust.js';
-import { attachArgs, attachHint, killSessionArgs, startSteps, switchArgs, type TmuxArgs } from '../launch/tmux.js';
-import { coordinatorEnded, requireOwnSession, sessionExists, tmuxStep } from '../launch/tmux-run.js';
+import {
+  attachArgs,
+  attachHint,
+  coordinatorFolderArgs,
+  killSessionArgs,
+  startSteps,
+  switchArgs,
+  type TmuxArgs,
+} from '../launch/tmux.js';
+import { coordinatorEnded, requireOwnSession, sessionExists, startedElsewhere, tmuxStep } from '../launch/tmux-run.js';
 import {
   blockNames,
   capitalize,
@@ -296,7 +304,7 @@ export const startAgain = async (
 ): Promise<CliResult<RestartedSession>> => {
   const plan = await planStart(deps, home, config, answers);
   if (!plan.ok) return plan;
-  const started = await startSession(deps, config.core.node.id, plan.value.steps);
+  const started = await startSession(deps, config.core.node.id, home, plan.value.steps);
   if (!started.ok) return started;
   const workers = await recoverSession(deps, home, config, answers);
   if (!workers.ok) return workers;
@@ -393,8 +401,11 @@ const cleanUpSession = async (deps: Deps, id: string): Promise<string> => {
     : `The session ${id} stays: remove it with "${commandLine(killSessionArgs(id))}".`;
 };
 
-/** Run the start steps. After the first step the session exists, so a later failure removes it again. */
-const startSession = async (deps: Deps, id: string, steps: readonly TmuxArgs[]): Promise<CliResult<void>> => {
+/**
+ * Run the start steps. After the first step the session exists, so a later failure removes it again. The last check is the folder
+ * of the coordinator pane: a session whose coordinator did not start in the coordinator folder is removed too (exit 4).
+ */
+const startSession = async (deps: Deps, id: string, home: string, steps: readonly TmuxArgs[]): Promise<CliResult<void>> => {
   for (const [index, args] of steps.entries()) {
     const done = await tmuxStep(deps, args);
     if (done.ok) continue;
@@ -402,7 +413,13 @@ const startSession = async (deps: Deps, id: string, steps: readonly TmuxArgs[]):
     const outcome = await cleanUpSession(deps, id);
     return err({ ...done.error, message: `${done.error.message}. ${outcome}` });
   }
-  return ok(undefined);
+  const folder = layoutOf(home).coordinatorDir;
+  if (!(await startedElsewhere(deps, coordinatorFolderArgs(id), folder))) return ok(undefined);
+  const outcome = await cleanUpSession(deps, id);
+  return safetyRefusal(
+    `the ${roles.coordinator} did not start in ${folder}. ${outcome}`,
+    `Check the folder. Then run "${commandText(commands.start)}" again.`,
+  );
 };
 
 const text = (line: string): OutLine => ({ level: 'text', text: line });
@@ -581,7 +598,7 @@ export const runStart = async (
 
   if (planned !== null) {
     if (options.json !== true) await runHomeTrust(deps, home, loaded.value.core.session.agent);
-    const started = await startSession(deps, id, planned.steps);
+    const started = await startSession(deps, id, home, planned.steps);
     if (!started.ok) return started;
   }
   // The recovery runs only for a session that this run made, and before the person is in the session.

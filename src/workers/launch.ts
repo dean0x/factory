@@ -1,4 +1,4 @@
-import { failure, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig, ProxyConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -6,9 +6,9 @@ import { notOwnLocalFile } from '../core/own-local.js';
 import { err, ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { workerLaunchArgv } from '../launch/argv.js';
-import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } from '../launch/tmux.js';
-import { tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, env, keys, roles, roleText, tmuxNames, values, workerRecord } from '../names.js';
+import { isPaneId, paneFolderArgs, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } from '../launch/tmux.js';
+import { startedElsewhere, tmuxStep } from '../launch/tmux-run.js';
+import { commands, commandText, env, keys, program, roles, roleText, tmuxNames, values, workerRecord } from '../names.js';
 import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { settleSessionSettings, type SessionSettings } from '../state/session-settings.js';
@@ -251,6 +251,22 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
 };
 
 /**
+ * The pane must run in the folder of its worker. In another folder, the session has other settings and not the hooks of the worker,
+ * so the launch closes the pane, by its id, and stops (exit 4).
+ */
+const requireStartFolder = async (deps: Deps, paneId: string, workerId: string, folder: string): Promise<CliResult<void>> => {
+  const args = paneFolderArgs(paneId);
+  if (!args.ok) return failure(args.error);
+  if (!(await startedElsewhere(deps, args.value, folder))) return ok(undefined);
+  const closed = await closePane(deps, paneId);
+  const message = `the session of the ${roles.worker} ${workerId} did not start in ${folder}`;
+  const again = `Then run "${resumeCommand(workerId)}" again.`;
+  return closed.ok
+    ? safetyRefusal(`${message}, so ${program} ended it`, `Check the folder. ${again}`)
+    : safetyRefusal(`${message}, and the pane ${paneId} stays open`, `Close the pane with "${toolNames.tmux} kill-pane -t ${paneId}". ${again}`);
+};
+
+/**
  * Starts the program of a worker in a new pane of the workers window, in its work copy or its folder of the user. In order:
  * 1. the folder check (`requireWorkerFolder`): a work copy must be exactly the folder of this worker below the work copies folder with
  *    no link in its path, and a folder of the user must be fit for a worker (a failure is exit 4 or exit 1, and nothing starts);
@@ -261,8 +277,9 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  * 5. the hook settings of that folder, which bring the role text to the session: an entry that is not there is written. A line says
  *    when the user turned every hook off there, and the launch goes on;
  * 6. the pane, and the worker mark on the pane id;
- * 7. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
- * 8. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
+ * 7. the check that the pane runs in the folder (`requireStartFolder`);
+ * 8. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
+ * 9. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
  *    needs an own SessionStart, or a later launch event if it has a prompt. A pane that ends is exit 1. A resume that the line
  *    does not confirm is exit 3 with "resume not confirmed", and a pane that shows a folder trust question then gets a remedy that
  *    names the pane and `worker watch --ready`. Nothing is typed or undone: the pane stays for a person to read.
@@ -317,6 +334,8 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const paneRequest = { home, paneId: pane.value, workerId, resuming: resumeId !== undefined };
   const marked = await markPane(deps, paneRequest);
   if (!marked.ok) return launchError(marked.error);
+  const placed = await requireStartFolder(deps, pane.value, workerId, folder);
+  if (!placed.ok) return launchError(placed.error);
   const tileWarnings = await tilePanes(deps, session);
   const confirmed = await confirmLaunch(deps, {
     ...paneRequest,

@@ -151,6 +151,31 @@ export const paneSyncArgs = (pane: string): Result<TmuxArgs, string> => {
   return target.ok ? ok(call('display-message', '-p', '-t', target.value, '#{pane_synchronized}')) : target;
 };
 
+/** The id, the end flag and the folder of the program of a pane. The folder is last, because its name can hold the separator. */
+const PANE_FOLDER_FORMAT = [PANE_ID_FORMAT, '#{pane_dead}', '#{pane_current_path}'].join(FIELD_SEPARATOR);
+
+/** `-u` makes tmux print the folder as it is. Without it, a client with no UTF-8 locale gets each non-ASCII character changed. */
+const folderReadArgs = (target: string): TmuxArgs => call('-u', 'display-message', '-p', '-t', target, PANE_FOLDER_FORMAT);
+
+/** Prints the end flag and the folder of one pane, for the pane id only. `parsePaneFolder` reads the output. */
+export const paneFolderArgs = (pane: string): Result<TmuxArgs, string> => {
+  const target = paneTarget(pane);
+  return target.ok ? ok(folderReadArgs(target.value)) : target;
+};
+
+/** The same read for the coordinator pane, the left pane of the window `view`. */
+export const coordinatorFolderArgs = (id: string): TmuxArgs => folderReadArgs(coordinatorPane(id));
+
+/**
+ * Reads the output of a folder read. Null is a pane that tmux does not have, or a pane whose program ended: no folder to check. Else
+ * the value is the folder of the program, the rest of the line, or an empty text for an answer that shows none.
+ */
+export const parsePaneFolder = (text: string): string | null => {
+  if (paneAbsent(text)) return null;
+  const [, ended, ...folder] = text.replace(/\n$/, '').split(FIELD_SEPARATOR);
+  return ended === '1' ? null : folder.join(FIELD_SEPARATOR);
+};
+
 /** What the answer of the mode read says: no mode, a mode, an answer that tmux never gives, or no answer at all (no such pane). */
 export type PaneMode = 'none' | 'active' | 'unknown' | 'absent';
 

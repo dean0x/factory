@@ -2219,8 +2219,10 @@ describe('worker resume: the command says Resumed only when the session wrote it
   });
 
   it('counts a pane that tmux can not read as gone, and fails the resume', async () => {
-    const made = await withWorkers({ tmux: { failing: 'display-message' } });
-    const error = await resumeFailed(made);
+    const made = await withWorkers();
+    const run: FakeDeps['run'] = (...args) =>
+      args[1][0] === 'display-message' ? Promise.resolve(exited(1, '', 'no pane\n')) : made.deps.run(...args);
+    const error = await resumeFailed({ ...made, deps: { ...made.deps, run } });
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('is gone');
   });
