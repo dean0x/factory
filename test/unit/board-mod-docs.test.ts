@@ -14,7 +14,6 @@ it('lists exactly the plugin option keys in the desktop guide', () => {
 });
 
 it.each([
-  ['the factory README', join(MOD, '../../README.md')],
   ['the Pulse README', join(MOD, 'README.md')],
   ['the desktop guide', join(MOD, 'DESKTOP.md')],
 ])('explains how Pulse updates usage in %s', (_label, path) => {

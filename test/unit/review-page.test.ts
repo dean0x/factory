@@ -53,7 +53,7 @@ const MAX_DOC_PATH_CHARS = 200;
 const HIDDEN_OR_BACKSLASH = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/u;
 
 /**
- * The name check that the README gives to `docs`, as a view applies it: a plain relative path of at most 200 characters, with no
+ * The name check that the commands page gives to `docs`, as a view applies it: a plain relative path of at most 200 characters, with no
  * hidden character, no backslash, no part that starts with a dot, and not `factory.local.yaml` in any letter case. It reads the text
  * and no file. The file checks are the job of a view too, but this card never reads a file.
  */
@@ -112,7 +112,7 @@ describe('the card of an item, from the text of board.json alone', () => {
     expect(cardOf(item as StoredItem)).toEqual({ title: TITLE, epic: null, strip: [], docs: [] });
   });
 
-  it('leaves a stored doc path out of the card when the path fails the name check of the README', async () => {
+  it('leaves a stored doc path out of the card when the path fails the name check of the commands page', async () => {
     const failing = [
       '/etc/plan.md',
       '../outside.md',
