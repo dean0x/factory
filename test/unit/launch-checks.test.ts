@@ -123,6 +123,8 @@ const paneStarts = (tmux: ReturnType<typeof tmuxHandler>['log']) =>
 
 const layout = layoutOf(HOME);
 const oldIgnore = STATE_GITIGNORE.replace(`${MERGE_GITIGNORE_LINE}\n`, '');
+/** The missing line goes at the end of the file. */
+const newIgnore = `${oldIgnore}${MERGE_GITIGNORE_LINE}\n`;
 const ignoreNotice = 'Added merge/ to .factory/.gitignore, so Git ignores the stored package texts.';
 const makeOldNode = async () => {
   const { deps, tmux, config } = await make(sampleConfig(), false);
@@ -234,7 +236,7 @@ describe('start without the merge ignore rule', () => {
     deps.seed(layout.stateGitignoreFile, oldIgnore.replace('reviews/\n', ''));
     const sink = captureSink();
     expect(await runCli(['start', '--home', HOME, '--yes', '--json'], deps, sink), sink.errors.join('')).toBe(0);
-    expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(`${oldIgnore.replace('reviews/\n', '')}reviews/\n${MERGE_GITIGNORE_LINE}\n`);
     expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([
       'Added merge/ and 1 other rule to .factory/.gitignore. Git ignores the stored package texts.',
     ]);
@@ -296,7 +298,7 @@ describe('launch checks of the role files', () => {
     const run = deps.run;
     const checked = { ...deps, run: async (...args: Parameters<FakeDeps['run']>) => {
       if (args[0] === 'git' && isIgnoreCommit(args[1])) {
-        expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+        expect(deps.files.get(layout.stateGitignoreFile)).toBe(newIgnore);
         expect(deps.files.has(base)).toBe(false);
         expect(deps.files.get(layout.claudeMd)).not.toContain(must(renderBlock(role)));
       }
@@ -316,7 +318,7 @@ describe('launch checks of the role files', () => {
     const failed = await launch(withFailingWrites(deps, (path) => path === layout.claudeMd), 'start');
     expect(failed).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`cannot write ${layout.claudeMd}: disk full`) } });
     expect(fileSnapshot(deps)).toEqual(before);
-    expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(newIgnore);
     expect(ignoreCommits(deps)).toHaveLength(1);
     expect(paneStarts(tmux)).toEqual([]);
     expect(must(await launch(deps, 'start')).failed).toBe(false);
