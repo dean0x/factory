@@ -796,6 +796,8 @@ Then it ends the session as `shutdown` does and starts it again with the recover
 
 `reboot` warns for each worker that did not start again. If a pane matches a folder trust question, its warning gives the same remedy as `start`, even if another worker fails for a different reason. The exit code is 1 if any worker did not start again. If every such worker matches the question, the exit code is 3 instead.
 
+Claude Code can also ask if it may add a folder of the factory. `reboot` does not name this question: its warning says `resume not confirmed`, and the exit code is 1. Look at the pane of the coordinator and of each worker, and answer the question there.
+
 `factory refresh` applies an update to a factory that runs. It restarts the live workers first, then the coordinator in its own pane. It keeps the tmux session, each conversation and each pane's launch `PATH`. If a pane has no launch `PATH`, refresh leaves that pane open. It does not start workers that have no live pane.
 
 Before each restart, `refresh` waits for a hook event that reports an idle prompt. It checks every 10 seconds. The worker phase and the coordinator phase each have a 60-minute cap. The total idle wait is at most 2 hours. Stop and start checks take extra time.

@@ -2,7 +2,14 @@
 
 ## [Unreleased]
 
-Factory now starts your sessions, shows them, and keeps your board, with far fewer stops. The guards, the approval modes and the owner records are gone. Each command does its work for a person and for an agent, in a terminal window and in a session.
+## [0.8.0] - 2026-12-26
+
+Factory now shows your sessions at a glance, gives text to a session, and has far fewer stops.
+
+- **Sessions at a glance.** `factory look` shows your live Claude Code sessions with their state, context size and last answers.
+- **Text to a session.** `factory send` gives text to a live session and reports if it arrived. It can also clear the session first.
+- **Far fewer stops.** The guards, the approval modes and the owner records are gone. Each command does its work for a person and for an agent, in a terminal window and in a session.
+- **More on the board.** Items can hold issue references, parents, results and links. Epics are optional records. You can correct an open request.
 
 **Before you update**
 
@@ -11,7 +18,15 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - Factory does not check the Claude Code settings of a project. Read them before you add a project that is not yours.
 - A factory that this version makes does not open with 0.7.0. To go back to 0.7.0, do the steps in "Return to 0.7.0".
 
-**To update**, run `factory upgrade --dry-run` and then `factory upgrade` in the factory folder. Your board, requests, decisions, workers and setup text stay.
+**To update**
+
+1. Install the new version: `npm install --global @dean0x/factory@latest`.
+2. If you edited `.factory/decision-profile/README-format.md` or `.factory/roadmaps/README.md`, commit that edit in `.factory`.
+3. In the factory folder, run `factory upgrade --dry-run` and then `factory upgrade`.
+4. In a terminal window outside the factory session, run `factory reboot`.
+5. Look at the pane of the coordinator and of each worker. If Claude Code asks about a folder there, answer the question. See "Known limits".
+
+Your board, requests, decisions, workers and setup text stay.
 
 ### Added
 
@@ -77,9 +92,11 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 
 **Saves and updates**
 
-- Your own changes in `.factory` do not stop a command. If a board command also commits an earlier change of yours, it prints one warning.
+- Your own changes in `.factory` do not stop a board command. If a board command also commits an earlier change of yours, it prints one warning.
 - A board command that finds its change on disk already, but in no commit, commits it.
 - If `decide` or `request close` stops between two files, the request stays in a file. The next command for it names `state repair --undo`.
+- `upgrade` brings new text for `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md`. Your own edits stay. If you and the package changed the same lines, your text wins, and the list shows the package lines that were skipped.
+- An edit in one of these two files that you did not commit stops `upgrade` with exit 1. The message names the file and the Git command.
 - If an `upgrade` stops before its commit, a later `upgrade` commits its files, also after more than one stop.
 - `dismiss --idle` ends nothing if a picked worker has ignored files that the table did not count.
 - `packet apply` works in a session. With no terminal window, give `--yes`. An open update packet of an earlier version is stale. Run `factory upgrade` to make it again.
@@ -116,6 +133,12 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - `worker reset`, `self reset` and `worker relay` also type nothing at a dialog with long or wrapped choices.
 - With Git 2.55 or newer, a save in `.factory` runs no hook that a Git config file names.
 
+### Known limits
+
+- `upgrade --dry-run` does not tell you about an edit in the two template files that you did not commit. So the real run can stop after a dry run that passed.
+- After `reboot` or `start`, Claude Code can ask again if it may use a folder of the factory. The session waits until you answer in its pane. For a worker, the command says `resume not confirmed` and does not name the question. `reboot` then ends with exit 1. For the coordinator, there is no message.
+- `factory worker list` shows a worker that waits at this question as `unknown`. `factory look` does not show a session that waits there. Answer `Yes, add it`, and the earlier conversation continues.
+
 ### Return to 0.7.0
 
 A read or a command that makes no change keeps the old board bytes. Upgrade needs no board conversion. Version 0.7.0 refuses `epics` in the board file, fields of kind `item` or `text` or with target `request` in the shared config, and `doc_folders` in the local config. Do these steps in order. Use the current version for steps 1 to 6.
@@ -126,8 +149,10 @@ A read or a command that makes no change keeps the old board bytes. Upgrade need
 4. Remove each field of kind `item` or `text` and each field with target `request` from the `board` block of `factory.yaml`.
 5. Remove `doc_folders` from `factory.local.yaml`. If `owner` has no `prefix` there, add one line of text that holds `{owner}`, for example `prefix: "[From {owner}]"`.
 6. Move `coordinator/CLAUDE.md` and `.factory/roles/worker.md` to a safe place outside the factory. This keeps any text you wrote outside the managed blocks. Then commit the move of the worker file: `git -C .factory commit -m "Move the worker file" -- roles/worker.md`.
-7. Switch the owner's terminal and all sessions to version 0.7.0 together. From the factory folder, in a terminal window, run `factory upgrade --overwrite coordinator --overwrite safety --overwrite work-rules --overwrite context --overwrite setup --overwrite worker --overwrite worker-context --overwrite setup-worker`. Answer yes to each question about the settings of Claude Code. This restores the state hook and makes the two files again.
+7. Switch the owner's terminal and all sessions to version 0.7.0 together. From the factory folder, in a terminal window, run `factory upgrade --overwrite coordinator --overwrite safety --overwrite work-rules --overwrite context --overwrite setup --overwrite worker --overwrite worker-context --overwrite setup-worker`. Answer yes to each question about the settings of Claude Code. If you changed a file in `setup/`, version 0.7.0 also shows that file and asks you to accept it. This restores the state hook and makes the two files again.
 8. Copy only your text from outside the managed blocks in each saved file. Paste it outside the blocks in the new file.
+
+Version 0.7.0 warns that `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md` have a record for version 2. The two files stay as they are, and the warning stops no command.
 
 Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name. It ignores `given_by`. It does not count an answer of the current version as an owner answer, so ask again for each approval that it needs.
 
