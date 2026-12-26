@@ -113,10 +113,11 @@ const lastIndexWhere = (lines: readonly string[], pattern: RegExp): number =>
 /** True for a selected choice or a footer that names the keys of a dialog. A long folder path can stand below the footer. */
 const mayShowDialog = (lines: readonly string[]): boolean => {
   const { pattern, lines: footerLines, addedFolder } = typing.dialogFooter;
+  const hasFooter = (part: readonly string[]): boolean =>
+    part.filter((line) => line.trim() !== '').slice(-footerLines).some((line) => pattern.test(line));
+  if (lines.some((line) => typing.choicePointer.test(line)) || hasFooter(lines)) return true;
   const added = lastIndexWhere(lines, addedFolder);
-  const above = added === -1 ? lines : lines.slice(0, added);
-  return lines.some((line) => typing.choicePointer.test(line)) ||
-    above.filter((line) => line.trim() !== '').slice(-footerLines).some((line) => pattern.test(line));
+  return added !== -1 && hasFooter(lines.slice(0, added));
 };
 
 export type ScreenState =

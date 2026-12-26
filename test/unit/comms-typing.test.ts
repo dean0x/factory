@@ -495,6 +495,7 @@ describe('the dialog check before each typed line', () => {
     ['a selected choice far above the end', `❯ 1. Red\n${'     about red\n'.repeat(30)}  2. Blue\n`],
     ['a selected choice with the other choices out of view', '❯ 4. Green\n     about green\n'],
     ['a dialog with no numbers', ' Pick a model\n ❯ Small\n   Large\n\n Enter to confirm · Esc to cancel\n'],
+    ['a dialog with an added folder line above the footer', ' Adding: /example/folder\n ❯ Keep it\n   Skip it\n\n Enter to confirm · Esc to cancel\n'],
     ['a settings list', ' Theme  Dark ›\n Language  English ›\n\n  ↓ to navigate · ↑ to switch tabs · esc to go back\n'],
     ['a dialog below an input box in the talk', `${box()}\n${recorded('permission')}`],
     ['choices directly below the input box', box('', '❯ 1. Yes\n  2. No')],
