@@ -136,7 +136,7 @@ export const requireOutsideSettings = async (deps: Deps, path: string, command: 
   );
 };
 
-/** A folder worker must not use the user settings or put its own settings there. */
+/** A folder worker must not use the user settings, put its own settings there, or hold them below its folder. */
 export const requireOutsideWorkerSettings = async (deps: Deps, folder: string): Promise<CliResult<void>> => {
   const home = deps.env[env.userHome];
   const standard = userClaudeFolderOf(deps);
@@ -148,13 +148,20 @@ export const requireOutsideWorkerSettings = async (deps: Deps, folder: string): 
     return safetyRefusal(`${env.claudeConfigDir} is not an absolute path`, `Set ${env.claudeConfigDir} to an absolute path.`);
   }
   const ownClaude = join(folder, dirs.claude);
-  const conflict = (path: string): boolean => isWrittenInside(deps, path, folder) || isWrittenInside(deps, path, ownClaude);
-  const refuse = (path: string) => safetyRefusal(
-    `it uses the settings folder of Claude Code ${path}`,
-    'Use a folder that keeps its settings separate from the settings of Claude Code.',
-  );
-  if (conflict(standard)) return refuse(standard);
-  if (configured !== null && conflict(configured)) return refuse(configured);
+  /** How the folder meets a settings folder: it `uses` that folder, it `holds` that folder below it, or null for neither. */
+  const relationTo = (path: string): 'uses' | 'holds' | null => {
+    if (isWrittenInside(deps, path, folder) || isWrittenInside(deps, path, ownClaude)) return 'uses';
+    return isWrittenInside(deps, folder, path) ? 'holds' : null;
+  };
+  const refusalFor = (path: string) => {
+    const relation = relationTo(path);
+    return relation === null ? null : safetyRefusal(
+      `it ${relation} the settings folder of Claude Code ${path}`,
+      'Use a folder that keeps its settings separate from the settings of Claude Code.',
+    );
+  };
+  const written = refusalFor(standard) ?? (configured === null ? null : refusalFor(configured));
+  if (written !== null) return written;
 
   const resolveFolder = async (path: string): Promise<CliResult<string>> => {
     const entry = await deps.fs.lstat(path);
@@ -168,7 +175,8 @@ export const requireOutsideWorkerSettings = async (deps: Deps, folder: string): 
       const hint = path === standard ? `Restore ${standard}.` : `Check ${env.claudeConfigDir}.`;
       return safetyRefusal(`cannot resolve the settings folder of Claude Code ${path}`, hint);
     }
-    if (conflict(real.value)) return refuse(real.value);
+    const refused = refusalFor(real.value);
+    if (refused !== null) return refused;
   }
   return ok(undefined);
 };

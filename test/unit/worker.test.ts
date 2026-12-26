@@ -778,7 +778,7 @@ describe('worker new --in', () => {
 
   it.each([
     { path: '/work/folder-link/', code: 4, reason: 'a link leads to it' },
-    { path: '/', code: 4, reason: 'it is or holds the factory folder' },
+    { path: '/', code: 4, reason: 'it holds the settings folder of Claude Code' },
     { path: '//', code: 4, reason: 'absolute path' },
     { path: `${FOLDER}/./`, code: 4, reason: 'absolute path' },
     { path: 'relative-folder/', code: 4, reason: 'absolute path' },
@@ -1333,6 +1333,39 @@ describe('worker new: a proxy that does not answer', () => {
     expect(made.deps.fetched).toHaveLength(1);
     const split = made.tmux.calls.find((call) => call.args[0] === 'split-window')?.args ?? [];
     expect(split.some((arg) => arg.includes(`ANTHROPIC_BASE_URL=${PROXY_URL}`))).toBe(false);
+  });
+});
+
+describe('worker new --in: a folder that holds the settings folder of Claude Code', () => {
+  const PROJECTS = '/work/projects';
+  const APART = '/work/apart';
+  const newIn = async (setup: Setup) => {
+    const made = inFolder({ ...setup, seed: { [`${PROJECTS}/keep.txt`]: 'keep these bytes\n', ...setup.seed } });
+    return { made, result: await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? PROJECTS : word)) };
+  };
+  /** A settings folder at or behind a path below `base`. */
+  const settingsAt: readonly (readonly [string, (base: string) => Setup])[] = [
+    ['the default settings folder', (base) => ({ env: { HOME: `${base}/person` }, seed: { [`${base}/person/.claude`]: null } })],
+    ['a moved settings folder', (base) => ({ env: { CLAUDE_CONFIG_DIR: `${base}/moved` }, seed: { [`${base}/moved`]: null } })],
+    ['the target of a linked default settings folder', (base) => ({
+      links: { '/person/.claude': `${base}/real` }, seed: { '/person/.claude': null, [`${base}/real`]: null },
+    })],
+    ['the target of a linked moved settings folder', (base) => ({
+      env: { CLAUDE_CONFIG_DIR: '/moved' }, links: { '/moved': `${base}/real` }, seed: { '/moved': null, [`${base}/real`]: null },
+    })],
+  ];
+
+  it.each(settingsAt)('accepts a folder that is apart from %s', async (_name, setupAt) => {
+    const { result } = await newIn(setupAt(APART));
+    expect(result.code, result.error).toBe(0);
+  });
+
+  it.each(settingsAt)('refuses a folder that holds %s before any write', async (_name, setupAt) => {
+    const { made, result } = await newIn(setupAt(PROJECTS));
+    expect(result.code, result.error).toBe(4);
+    expect(result.error).toContain('it holds the settings folder of Claude Code');
+    expect(result.error).toContain('factory worker new alpha --in');
+    expectNothingChanged(made);
   });
 });
 
