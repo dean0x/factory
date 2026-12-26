@@ -57,7 +57,7 @@ export interface TmuxFixture {
   readonly newPanesEndAtOnce?: boolean;
   /** The text that `capture-pane -p` prints for each pane that `split-window` makes (see `PaneFixture.screen`). Default: empty. */
   readonly newPaneScreen?: string;
-  /** The text that `capture-pane -p` prints for the coordinator pane that `new-session` makes. Default: empty. */
+  /** The text that `capture-pane -p` prints for a coordinator pane. Default: empty. */
   readonly coordinatorScreen?: string;
   /**
    * The program of each pane that `split-window` makes ends before the next call, and the window does not keep ended panes, so tmux
@@ -446,6 +446,7 @@ export const tmuxHandler = (
     addPane(name, tmuxNames.windowView, {
       options: { [tmuxNames.optionNode]: name },
       command: fixture.coordinatorCommands?.[name] ?? [],
+      ...(fixture.coordinatorScreen === undefined ? {} : { screen: fixture.coordinatorScreen }),
     });
     addPane(name, tmuxNames.windowView, { options: { [tmuxNames.optionSlot]: tmuxNames.slotBoard } });
     addPane(name, tmuxNames.windowWorkers);

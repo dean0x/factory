@@ -26,6 +26,7 @@ import { captureSink } from '../helpers/sink.js';
 import { runReboot, runRestart, runShutdown } from '../helpers/package-registry.js';
 import { seedFaultySetup, seedSetupText } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
 import { budgetRow, tokensOf } from '../helpers/token-budget.js';
@@ -126,6 +127,7 @@ interface Setup {
   readonly program?: Program;
   /** The text that a capture of the screen of each new worker pane prints. Default: empty. */
   readonly newPaneScreen?: string;
+  readonly coordinatorScreen?: string;
 }
 
 interface Made {
@@ -218,6 +220,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     ...(setup.failing === undefined ? {} : { failing: setup.failing }),
     ...(setup.endedCoordinator === true ? { endedCoordinators: [NODE] } : {}),
     ...(setup.newPaneScreen === undefined ? {} : { newPaneScreen: setup.newPaneScreen }),
+    ...(setup.coordinatorScreen === undefined ? {} : { coordinatorScreen: setup.coordinatorScreen }),
   });
   // The fixture makes the panes of the session after the panes with an id: the coordinator pane comes first among them, then the board pane.
   const coordinator = `%${Math.max(-1, ...panes.map((pane) => Number((pane.id ?? '%-1').slice(1)))) + 1}`;
@@ -1067,6 +1070,23 @@ describe('reboot', () => {
     });
     expect(textOf(output)).toContain('Started the session demo again.');
     expect(textOf(output)).toContain('Attach with: tmux attach -t demo');
+  });
+
+  it.each([
+    { place: 'outside the session', setup: {} },
+    { place: 'in the board pane', setup: { from: 'board' } },
+  ] as const)('names the coordinator question and keeps exit 0 $place', async ({ setup }) => {
+    const made = await make({ ...setup, coordinatorScreen: recordedScreen('add-folder') });
+    const output = await succeeded(reboot(made));
+    const pane = made.tmux.panes().find(({ options }) => options[tmuxNames.optionNode] === NODE);
+
+    expect(output.warnings).toContainEqual(expect.stringContaining(
+      `The coordinator waits on a folder question. Answer the folder question in pane ${pane?.id}.`,
+    ));
+    expect(output.json).toMatchObject({ session: NODE });
+    expect(output.failed).toBe(false);
+    expect(output.exitCode ?? 0).toBe(0);
+    expect(made.tmux.typed()).toEqual([]);
   });
 
   it('says that the coordinator resumes its earlier conversation, and that it must follow the current rules of the block', async () => {
