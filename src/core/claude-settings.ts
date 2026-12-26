@@ -394,7 +394,10 @@ const idleCompactionLines = (current: unknown, wanted: boolean): readonly string
   return [typeof current === 'boolean' ? `${set}, and replace the value ${current}` : `${set}, and replace a value that is not true or false`];
 };
 
-/** The settings with the own entries added and the old Edit rules removed, and the lines that show the change. Every other key stays. */
+/**
+ * The settings with the own entries added and the old Edit rules removed, and the lines that show the change. Every other key stays.
+ * In a folder of the user, each Edit rule stays too.
+ */
 const changeOf = async (deps: Deps, existing: Settings, file: string, target: HookSettingsTarget): Promise<CliResult<Change>> => {
   const hooks = addHooks(existing[claudeSettingKeys.hooks], file, target.command);
   if (!hooks.ok) return hooks;
@@ -503,7 +506,8 @@ export const holdsOwnHook = async (deps: Deps, place: HookSettingsPlace): Promis
 
 /**
  * Make sure the settings file of the session folder holds the own hooks, the own status line and the wanted idle compaction
- * value, and no Edit rule of an older version. The checks of the target come first: a link, a real path outside the session folder
+ * value, and no Edit rule of an older version. In a folder of the user, each Edit rule stays. The checks of the target come first:
+ * a link, a real path outside the session folder
  * or inside the user settings folder is a stop (exit 4), and a file that is not a JSON object is a failure (exit 1) that leaves its
  * bytes. Entries in place need no write. Else the call shows the change with its target and writes it, and every other key stays.
  * Before a write that replaces a value of the user, `keepOld` keeps the old text. When it fails, the file stays as it is. A dry run

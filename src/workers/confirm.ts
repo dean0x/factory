@@ -52,6 +52,7 @@ export interface PaneFailureRequest {
 
 export interface LaunchConfirmRequest extends PaneFailureRequest {
   readonly agent: string;
+  /** The folder of the user where the session starts. Absent for a work copy: the remedy of a trust question then names the home. */
   readonly folder?: string;
   /** The time before the pane was made. A hook event counts only when it is after this time. */
   readonly launchedAt: Date;
