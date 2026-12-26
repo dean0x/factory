@@ -21,7 +21,7 @@ import {
   type FetchHandler,
   type RunCall,
 } from '../helpers/fake-deps.js';
-import { CLAUDE_ENV, lastEventOf, seedConversations } from '../helpers/conversation.js';
+import { CLAUDE_ENV, conversationFile, lastEventOf, seedConversations } from '../helpers/conversation.js';
 import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
@@ -415,10 +415,13 @@ describe('folder workers through the command', () => {
       schema: schemaIds.workerRecord, id: 'beta', folder, created_at: deps.now().toISOString(),
     }));
   };
-  const withFolder = async (command: string, links?: Readonly<Record<string, string>>, newPaneScreen?: string) => {
+  const withFolder = async (
+    command: string, links?: Readonly<Record<string, string>>, newPaneScreen?: string, unsaved: readonly string[] = [],
+  ) => {
     const workers = { alpha: {}, beta: { pane: command === 'worker' ? 'none' : 'live' } } as const;
     const made = await make({
       workers,
+      unsaved,
       ...(command === 'start' ? { sessions: {} } : {}),
       ...(links === undefined ? {} : { links }),
       ...(newPaneScreen === undefined ? {} : { newPaneScreen, program: async () => {} }),
@@ -428,6 +431,11 @@ describe('folder workers through the command', () => {
     seedFolder(made.deps, FOLDER);
     return { ...made, deps: { ...made.deps, env: { ...made.deps.env, HOME: '/owner' } } };
   };
+  /** The files and folders outside the factory folder of the test: a refused launch changes none of them. */
+  const outsideOf = (deps: FakeDeps) => [...deps.files, ...[...deps.dirs].map((path) => [path, null] as const)]
+    .filter(([path]) => ['/owner', '/claude', '/private-config', '/moved-config', '/alias', OTHER_HOME]
+      .some((root) => path === root || path.startsWith(`${root}/`)));
+  const paneOfWorker = (made: Made, id: string) => workerPanes(made).find((pane) => pane.options[tmuxNames.optionWorker] === id);
   const run = async (deps: FakeDeps, words: readonly string[]) => {
     const sink = captureSink();
     const code = await runCli([...words, '--home', HOME], deps, sink);
@@ -465,7 +473,9 @@ describe('folder workers through the command', () => {
       if (name === 'a missing folder') await made.deps.fs.remove(folder);
       if (name === 'a file in place of the folder') made.deps.seed(folder, 'not a folder');
       if (dead !== undefined) await made.deps.fs.remove(dead);
+      const before = outsideOf(made.deps);
       const result = await run(made.deps, words);
+      expect(outsideOf(made.deps)).toEqual(before);
       expect(result.code, result.text).toBe(words[0] === 'start' ? 0 : code);
       expect(result.text).toContain('worker beta');
       expect(result.text).toContain(folder);
@@ -487,7 +497,38 @@ describe('folder workers through the command', () => {
     const words = command === 'worker' ? [command, 'resume', 'beta'] : command === 'restart' ? [command, 'beta'] : [command];
     const result = await run(made.deps, words);
     expect(result.code, result.text).toBe(0);
-    expect(workerPanes(made).find((pane) => pane.options[tmuxNames.optionWorker] === 'beta')?.cwd).toBe(FOLDER);
+    expect(paneOfWorker(made, 'beta')?.cwd).toBe(FOLDER);
+    expect(resumesOf(made).beta).toBe(SESSION.beta);
+    if (command === 'reboot' || command === 'start') {
+      // The copy worker starts again as before: in its work copy, with its own conversation.
+      expect(paneOfWorker(made, 'alpha')?.cwd).toBe(`${COPIES}/alpha`);
+      expect(resumesOf(made).alpha).toBe(SESSION.alpha);
+    } else {
+      // The command names one worker: the pane of the copy worker stays.
+      expect(paneOfWorker(made, 'alpha')?.id).toBe(PANE.alpha);
+      expect(made.deps.terminated).not.toContain(PID.alpha);
+    }
+  });
+
+  it.each(['reboot', 'start'])('starts a new conversation for a folder worker with no prompt yet with %s', async (command) => {
+    const made = await withFolder(command, undefined, undefined, [SESSION.beta]);
+    const result = await run(made.deps, [command]);
+    expect(result.code, result.text).toBe(0);
+    expect(paneOfWorker(made, 'beta')?.cwd).toBe(FOLDER);
+    expect(resumesOf(made)).toEqual({ alpha: SESSION.alpha, beta: undefined });
+    expect(result.text).toContain(`holds no conversation ${SESSION.beta}`);
+  });
+
+  it.each(['reboot', 'start'])('keeps the id of the lost conversation of a folder worker with %s, and says it in one line', async (command) => {
+    const made = await withFolder(command);
+    made.deps.files.delete(conversationFile(SESSION.beta));
+    const result = await run(made.deps, [command]);
+    expect(result.code, result.text).toBe(0);
+    expect(paneOfWorker(made, 'beta')?.cwd).toBe(FOLDER);
+    expect(resumesOf(made)).toEqual({ alpha: SESSION.alpha, beta: SESSION.beta });
+    const lines = made.deps.warned.join('\n').split('\n')
+      .filter((line) => line.includes(`does not find the conversation ${SESSION.beta}`));
+    expect(lines).toHaveLength(1);
   });
 
   it.each([USER_CLAUDE, MOVED_CLAUDE])('starts the worker when %s does not exist', async (path) => {
