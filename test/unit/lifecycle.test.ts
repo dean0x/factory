@@ -416,12 +416,13 @@ describe('folder workers through the command', () => {
     }));
   };
   const withFolder = async (
-    command: string, links?: Readonly<Record<string, string>>, newPaneScreen?: string, unsaved: readonly string[] = [],
+    command: string, links?: Readonly<Record<string, string>>, newPaneScreen?: string, unsaved: readonly string[] = [], failing?: string,
   ) => {
     const workers = { alpha: {}, beta: { pane: command === 'worker' ? 'none' : 'live' } } as const;
     const made = await make({
       workers,
       unsaved,
+      ...(failing === undefined ? {} : { failing }),
       ...(command === 'start' ? { sessions: {} } : {}),
       ...(links === undefined ? {} : { links }),
       ...(newPaneScreen === undefined ? {} : { newPaneScreen, program: async () => {} }),
@@ -516,6 +517,15 @@ describe('folder workers through the command', () => {
     expect(result.code, result.text).toBe(1);
     expect(result.text).toContain('Restore the folder. Or run "factory dismiss beta". Then run "factory reboot" again.');
     expectNothingStopped(made);
+  });
+
+  it('names the kept settings in full sentences when a restart starts no pane', async () => {
+    const made = await withFolder('restart', undefined, undefined, [], 'split-window');
+    made.deps.seed(`${FOLDER}/.claude/settings.local.json`, JSON.stringify({ statusLine: { type: 'command', command: 'my-line' } }));
+    const result = await run(made.deps, ['restart', 'beta']);
+    expect(result.code, result.text).toBe(1);
+    expect(result.text).toMatch(/A copy of the file is in \S+-claude-settings-worker-beta\.json\. \S/);
+    expect(result.text).not.toContain('.json..');
   });
 
   it.each(['worker', 'restart', 'reboot', 'start'])('starts the worker in its folder with %s', async (command) => {

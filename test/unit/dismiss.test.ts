@@ -2684,6 +2684,16 @@ describe('dismiss ID: a worker with a folder', () => {
       expect(await recordState(made, 'alpha')).toBe('absent');
     });
 
+    it('names the copy of the backup and the steps left in full sentences when the other record cannot change', async () => {
+      const made = await folderNode({ others: [{ id: 'gamma', folder: FOLDER }] });
+      const failing = atWrite(made, 'writeTextExclusive', (path) => path.startsWith(`${recordFileOf('gamma')}.tmp-`), () => failure('disk full'));
+      const error = await errorOf(failing, { words: ['alpha'], yes: true });
+      expect(error.message).toMatch(/^disk full\. A copy of the file is in \S+-claude-settings-worker-gamma\.json\. Done before this fault: /);
+      expect(made.deps.files.get(SETTINGS)).toBe(launched());
+      expect(backupNameOf(made, 'gamma')).toBeUndefined();
+      expect(await recordState(made, 'alpha')).toBe('valid');
+    });
+
     it('does not write over a change that comes just before the write', async () => {
       const made = await folderNode();
       const later = launched({ model: 'sonnet' });

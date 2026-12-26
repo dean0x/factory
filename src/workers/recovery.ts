@@ -1,4 +1,4 @@
-import { hasCode, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, hasCode, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
@@ -87,7 +87,7 @@ const skipWarning = (home: string, id: string, reason: string): string =>
   `Its pointer file is ${workerPathsOf(home, id).lastSessionFile}. Run "${commandText(resumeLine(id))}" to start it again.`;
 
 const failedWarning = (id: string, error: CliError): string =>
-  `The ${roles.worker} ${id} did not start again: ${error.message}. ` +
+  `The ${roles.worker} ${id} did not start again: ${asSentence(error.message)} ` +
   (error.hint ?? `Run "${commandText(resumeLine(id))}" to try again.`);
 
 const invalidWarning = (folder: InvalidWorker): string =>

@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { failure, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { hookSettingsPlaceOf, planGiveBack, writeGiveBack, type GiveBackPlan, type GiveBackRequest } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
@@ -164,7 +164,7 @@ export interface FreedFolderWorker {
 /** The same error with what is done and what is left. A second run does the steps that are left. */
 const withStepsLeft = (error: CliError, workerId: string, done: readonly string[], left: readonly string[]): CliError => ({
   ...error,
-  message: `${error.message}. ${done.length === 0 ? 'Nothing was done' : `Done before this fault: ${done.join(', ')}`}. Left: ${left.join(', and ')}.`,
+  message: `${asSentence(error.message)} ${done.length === 0 ? 'Nothing was done' : `Done before this fault: ${done.join(', ')}`}. Left: ${left.join(', and ')}.`,
   hint: error.hint ?? `Run "${commandText(`${dismissLine(workerId)} ${flagText(flags.yes)}`)}" again.`,
 });
 

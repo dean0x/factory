@@ -1,5 +1,5 @@
 import { err, ok } from '../core/result.js';
-import { exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
@@ -166,7 +166,7 @@ export const runShutdown = async (
 const notStarted = (error: CliError, id: string, stopped: StopOutcome): CliError => {
   const hint = error.hint ?? `Run "${commandText(resumeLine(id))}" to try again.`;
   const message =
-    stopped.kind === 'no-pane' ? error.message : `${error.message}. The ${roles.worker} ${id} stopped and did not start again`;
+    stopped.kind === 'no-pane' ? error.message : `${asSentence(error.message)} The ${roles.worker} ${id} stopped and did not start again`;
   return { ...error, message, hint };
 };
 
