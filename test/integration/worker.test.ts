@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFi
 import { join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, INPUT_BOX, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, type RunResult, type Sandbox } from './harness.js';
+import { claudeFolderOf, DIST, INPUT_BOX, makeSandbox, removeOpenSandboxes, saveConversation, tmuxSocketOf, treeOf, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { loadNote, scaled } from './load.js';
 
@@ -19,8 +19,6 @@ const STOP_STEPS = scaled(30);
 const EXCLUDE_ENTRY = '/.claude/settings.local.json';
 /** The matcher text of the group of the Notification event: the two types of notice that mean a dialog waits. It never lists idle_prompt. */
 const NOTIFICATION_MATCHER = 'permission_prompt|elicitation_dialog';
-/** A fake value for the one setting of the user that the launch keeps among the variables that start with CLAUDE. */
-const FAKE_CONFIG_DIR = '/fake/claude-config';
 /** A proxy in the environment of the tmux server. A launch must remove it, so that the program never sees it. */
 const LAUNCH_PROXY_URL = 'http://127.0.0.1:9';
 
@@ -135,7 +133,7 @@ beforeEach(async () => {
     ANTHROPIC_BASE_URL: LAUNCH_PROXY_URL,
     CLAUDE_FAKE_PARENT: '1',
     CLAUDECODE: '1',
-    CLAUDE_CONFIG_DIR: FAKE_CONFIG_DIR,
+    CLAUDE_CONFIG_DIR: claudeFolderOf(box),
   };
 });
 
@@ -225,7 +223,7 @@ describe.skipIf(!hasTmux)('factory worker new (built binary, separate tmux serve
     // The server environment holds fake parent variables. The launch strips each CLAUDE name except the setting of the user.
     expect(await outOf('parent-var')).toBe('unset');
     expect(await outOf('claudecode-var')).toBe('unset');
-    expect(await outOf('config-dir')).toBe(FAKE_CONFIG_DIR);
+    expect(await outOf('config-dir')).toBe(claudeFolderOf(box));
   });
 
   it('keeps every entry of the Claude folder and of the Claude file of the test home as it was, and the status line of the user out of the config', async () => {
@@ -477,12 +475,14 @@ const stop = (...extra: string[]): Promise<RunResult> => box.run(['worker', 'sto
 const resume = (...extra: string[]): Promise<RunResult> => box.run(['worker', 'resume', '--home', box.node, ...extra], { env: tmuxEnv });
 
 /** The SessionStart hook of the first session of alpha: it writes the pointer and the last-seen line, as the hook of the program does. */
-const sessionStarted = (): Promise<RunResult> =>
-  box.run(['hook', 'SessionStart'], {
+const sessionStarted = async (): Promise<RunResult> => {
+  await saveConversation(box, SESSION);
+  return box.run(['hook', 'SessionStart'], {
     cwd: box.node,
     env: { FACTORY_HOME: box.node, FACTORY_SESSION: 'alpha' },
     input: JSON.stringify({ session_id: SESSION, hook_event_name: 'SessionStart', source: 'startup' }),
   });
+};
 
 /** The pane id and the process id of the live pane that carries the mark of a worker. */
 const livePaneOf = async (id: string): Promise<{ readonly pane: string; readonly pid: number }> => {

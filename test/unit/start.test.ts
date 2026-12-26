@@ -31,6 +31,7 @@ import {
   type PromptHandler,
   type RunCall,
 } from '../helpers/fake-deps.js';
+import { CLAUDE_ENV, seedConversations } from '../helpers/conversation.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { recordedScreen } from '../helpers/screens.js';
@@ -185,7 +186,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
   const tty = setup.tty ?? false;
   const deps = createFakeDeps({
     cwd: setup.cwd ?? '/w',
-    env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...setup.env },
+    env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...CLAUDE_ENV, ...setup.env },
     run: (call) => (call.command === 'git' ? git(call) : handler(call)),
     stdinIsTTY: tty,
     stdoutIsTTY: setup.stdoutTty ?? tty,
@@ -371,7 +372,7 @@ describe('start:a new session', () => {
       attached: false,
       proxy: null,
       coordinatorResumed: false,
-      workers: { resumed: [], skipped: [], failed: [] },
+      workers: { resumed: [], started: [], skipped: [], failed: [] },
     });
     expect(output.failed).toBe(false);
   });
@@ -1291,6 +1292,8 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     readonly settings?: Readonly<Record<string, string>>;
     /** The pointer of the coordinator. Default: none. */
     readonly coordinator?: 'none' | 'owned' | 'junk' | 'line-of-a-worker';
+    /** The sessions whose conversation is not on disk. Default: each known session has one. */
+    readonly unsaved?: readonly string[];
     /** The text of the file of the mark. Default: no file. */
     readonly mark?: string;
     /** What the program of a new pane does. Default: each resume starts the session of its worker. */
@@ -1365,6 +1368,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       const marker = seed.coordinator === 'owned' ? 'demo' : 'alpha';
       must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, { kind: 'event', event: 'Stop' }, marker));
     }
+    seedConversations(deps, ...[...Object.values(SESSION), COORDINATOR_SESSION].filter((id) => seed.unsaved?.includes(id) !== true));
     if (seed.mark !== undefined) deps.seed(MARK_FILE, seed.mark);
     deps.warned.splice(0);
     return { deps: withProgram(deps, tmux, seed.program ?? startsSessions(HOME, byResume)), tmux };
@@ -1375,7 +1379,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       const made = await seeded();
       const output = await succeeded(made.deps);
       expect(resumesOf(made.tmux)).toEqual(SESSION);
-      expect(output.json).toMatchObject({ started: true, workers: { resumed: ['alpha', 'beta', 'gamma'], skipped: [], failed: [] } });
+      expect(output.json).toMatchObject({ started: true, workers: { resumed: ['alpha', 'beta', 'gamma'], started: [], skipped: [], failed: [] } });
       expect(output.lines.map((line) => line.text)).toContain('Resumed the workers: alpha, beta, gamma.');
       expect(made.deps.warned).toEqual([]);
       expect(killsOf(made.tmux)).toEqual([]);
@@ -1400,7 +1404,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     it('resumes no worker when there is none, and prints no line about workers', async () => {
       const made = await seeded({ workers: [] });
       const output = await succeeded(made.deps);
-      expect(output.json).toMatchObject({ workers: { resumed: [], skipped: [], failed: [] } });
+      expect(output.json).toMatchObject({ workers: { resumed: [], started: [], skipped: [], failed: [] } });
       expect(output.lines.map((line) => line.text).join('\n')).not.toContain('Resumed the workers');
       expect(made.deps.warned).toEqual([]);
     });
@@ -1548,9 +1552,9 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     });
   });
 
-  describe('the coordinator', () => {
-    const startArgs =(tmux: TmuxLog): readonly string[] => tmux.calls.find((call) => call.args[0] === 'new-session')?.args ?? [];
+  const startArgs = (tmux: TmuxLog): readonly string[] => tmux.calls.find((call) => call.args[0] === 'new-session')?.args ?? [];
 
+  describe('the coordinator', () => {
     it('resumes the session of its pointer in the launch of the new session, before the folders', async () => {
       const made = await seeded({ coordinator: 'owned', workers: [] });
       const output = await succeeded(made.deps);
@@ -1595,6 +1599,15 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     });
   });
 
+  it('starts a new conversation for a coordinator and a worker whose conversations are not on disk', async () => {
+    const made = await seeded({ coordinator: 'owned', unsaved: [COORDINATOR_SESSION, SESSION.alpha] });
+    const output = await succeeded(made.deps);
+    expect(startArgs(made.tmux)).not.toContain('--resume');
+    expect(output.json).toMatchObject({ coordinatorResumed: false, workers: { resumed: ['beta', 'gamma'], started: ['alpha'], skipped: [], failed: [] } });
+    expect(output.warnings).toEqual([expect.stringContaining('A new conversation starts for the coordinator: ')]);
+    expect(output.lines.map((line) => line.text)).toContain('Started with a new conversation: alpha.');
+  });
+
   describe('a worker with no usable id', () => {
     it.each<[string, Seed]>([
       ['no pointer', { pointers: { beta: null } }],
@@ -1613,7 +1626,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(resumesOf(made.tmux)).toEqual({ alpha: SESSION.alpha, gamma: SESSION.gamma });
       expect(made.tmux.sessions().has('demo')).toBe(true);
       expect(killsOf(made.tmux)).toEqual([]);
-      if (result.ok) expect(result.value.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], skipped: ['beta'], failed: [] } });
+      if (result.ok) expect(result.value.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], started: [], skipped: ['beta'], failed: [] } });
     });
   });
 
@@ -1628,7 +1641,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(resumesOf(made.tmux)).toEqual({ alpha: SESSION.alpha, gamma: SESSION.gamma });
       expect(made.tmux.sessions().has('demo')).toBe(true);
       expect(killsOf(made.tmux)).toEqual([]);
-      if (result.ok) expect(result.value.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], skipped: [], failed: ['beta'] } });
+      if (result.ok) expect(result.value.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: ['beta'] } });
     });
 
     it('warns with the worker, and keeps its pane, when the session writes no line', async () => {
@@ -1640,7 +1653,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(splitsOf(made.deps)).toBe(1 + IDS.length);
       expect(resumesOf(made.tmux)).toEqual(SESSION);
       expect(killsOf(made.tmux)).toEqual([]);
-      if (result.ok) expect(result.value.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], failed: ['beta'] } });
+      if (result.ok) expect(result.value.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], started: [], failed: ['beta'] } });
     });
 
     it('starts no pane for a work copy with a wrong settings file, warns with the file, and exits 0', async () => {

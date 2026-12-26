@@ -40,6 +40,7 @@ import { dismissLine } from '../workers/dismiss.js';
 import { readAssignment } from '../workers/assignment.js';
 import { ensureCloneExclude } from '../workers/exclude.js';
 import { holdOf, markWords, writeHold } from '../workers/hold.js';
+import { chooseConversation, type ConversationChoice } from '../workers/conversation.js';
 import { launchWorker, resumeLine, resumeWorker } from '../workers/launch.js';
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
@@ -465,27 +466,25 @@ const runStop = async (
   return ok(stopOutput(id, stopped.value));
 };
 
-/** The id of the session to resume, or the warning that says why the earlier conversation is not resumed. */
-type ResumeChoice =
-  | { readonly kind: 'resume'; readonly sessionId: string }
-  | { readonly kind: 'new'; readonly warning: string };
-
 /**
  * The session that a resume continues. A program in a worker pane can write the pointer to its own last session, so the pointer
  * counts only when the line belongs to this worker (`readOwnLastSeen`): the session of the coordinator and the session of another
  * worker never pass. The caller stops first when a pane of the worker runs (`requireNoLivePane`), so no live pane holds the session.
- * Any other state starts a new conversation, with a warning that says that the earlier one is NOT resumed.
+ * Any other state starts a new conversation, with a warning that says that the earlier one is NOT resumed. An owned id whose
+ * conversation is not on disk also starts a new one (`chooseConversation`).
  */
-const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ResumeChoice>> => {
+const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ConversationChoice>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
-  if (seen.value.state === 'valid') return ok({ kind: 'resume', sessionId: seen.value.line[lastSeen.keys.sessionId] });
+  if (seen.value.state === 'valid') {
+    return ok(await chooseConversation(deps, `the ${roles.worker} ${id}`, seen.value.line[lastSeen.keys.sessionId]));
+  }
   const cause =
     seen.value.why === 'no-line'
       ? 'no valid last-seen line'
       : `the last-seen line does not belong to this ${roles.worker}`;
   return ok({
-    kind: 'new',
+    resumeId: null,
     warning:
       `The earlier conversation of the ${roles.worker} ${id} is NOT resumed. Reason: ${cause} (${seen.value.reason}). ` +
       `A new conversation starts.`,
@@ -544,6 +543,7 @@ const runResume = async (
   if (!running.ok) return running;
   const chosen = await chooseSession(deps, home, id);
   if (!chosen.ok) return chosen;
+  const { resumeId: sessionId, warning } = chosen.value;
 
   const launched = await resumeWorker(deps, {
     home,
@@ -552,10 +552,9 @@ const runResume = async (
     workCopy: record.value.workCopy,
     retry: resumeLine(id),
     deadPanes: panes.value.dead,
-    ...(chosen.value.kind === 'resume' ? { resumeId: chosen.value.sessionId } : {}),
+    ...(sessionId === null ? {} : { resumeId: sessionId }),
   });
   if (!launched.ok) return launched;
-  const sessionId = chosen.value.kind === 'resume' ? chosen.value.sessionId : null;
   const where = `in the pane ${launched.value.paneId} of the window ${tmuxNames.windowWorkers}`;
   return ok({
     lines:
@@ -570,7 +569,7 @@ const runResume = async (
       sessionId,
       proxy: launched.value.proxy,
     },
-    warnings: [...notes, ...(chosen.value.kind === 'new' ? [chosen.value.warning] : []), ...launched.value.warnings],
+    warnings: [...notes, ...(warning === null ? [] : [warning]), ...launched.value.warnings],
     failed: false,
   });
 };

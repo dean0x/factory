@@ -4,7 +4,7 @@ import { chmod, mkdir, readdir, readFile, realpath, rm, stat, symlink, unlink, w
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, INPUT_BOX, homeTrustWarning, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { claudeFolderOf, DIST, INPUT_BOX, homeTrustWarning, makeSandbox, removeOpenSandboxes, saveConversation, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
@@ -19,8 +19,6 @@ const POLL_STEP_MS = 100;
 const POLL_STEPS = scaled(100);
 const STOP_STEPS = scaled(30);
 const LAUNCH_PROXY_URL = 'http://127.0.0.1:9';
-/** A fake value for the one setting of the user that the launch keeps among the variables that start with CLAUDE. */
-const FAKE_CONFIG_DIR = '/fake/claude-config';
 
 let box: Sandbox;
 let tmuxEnv: Record<string, string>;
@@ -108,7 +106,7 @@ beforeEach(async () => {
     // The tmux server gives its environment to a new pane, so these fake names are the ones that the launch must strip or keep.
     CLAUDE_FAKE_PARENT: '1',
     CLAUDECODE: '1',
-    CLAUDE_CONFIG_DIR: FAKE_CONFIG_DIR,
+    CLAUDE_CONFIG_DIR: claudeFolderOf(box),
   };
 });
 
@@ -400,7 +398,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     // The server environment holds fake parent variables. The launch strips each CLAUDE name except the setting of the user.
     expect(await readFile(join(outDir, 'parent-var'), 'utf8')).toBe('unset');
     expect(await readFile(join(outDir, 'claudecode-var'), 'utf8')).toBe('unset');
-    expect(await readFile(join(outDir, 'config-dir'), 'utf8')).toBe(FAKE_CONFIG_DIR);
+    expect(await readFile(join(outDir, 'config-dir'), 'utf8')).toBe(claudeFolderOf(box));
   });
 
   it('warns for a project folder that is missing and adds no --add-dir for it', async () => {
@@ -863,12 +861,14 @@ const recoveringClaude = (dir: string): string =>
 const stateOf = (): string => join(box.node, '.factory');
 
 /** The SessionStart hook of a session: it writes the pointer and the last-seen line, as the hook of the program does. */
-const sessionStarted = (marker: string, session: string): Promise<RunResult> =>
-  box.run(['hook', 'SessionStart'], {
+const sessionStarted = async (marker: string, session: string): Promise<RunResult> => {
+  await saveConversation(box, session);
+  return box.run(['hook', 'SessionStart'], {
     cwd: box.node,
     env: { FACTORY_HOME: box.node, FACTORY_SESSION: marker },
     input: JSON.stringify({ session_id: session, hook_event_name: 'SessionStart' }),
   });
+};
 
 /** The arguments of the last launch of the program with this session marker. */
 const argvOf = async (marker: string): Promise<string[]> => (await readFile(join(outDir, `argv-${marker}`), 'utf8')).trim().split('\n');

@@ -254,6 +254,7 @@ const recoveryLines = (workers: RecoveryReport | null): readonly OutLine[] =>
     ? []
     : [
         ...(workers.resumed.length === 0 ? [] : [text(`Resumed the ${roles.worker}s: ${listOf(workers.resumed)}.`)]),
+        ...(workers.started.length === 0 ? [] : [text(`Started with a new conversation: ${listOf(workers.started)}.`)]),
         ...(workers.skipped.length === 0 ? [] : [text(`Not resumed: ${listOf(workers.skipped)}.`)]),
         ...(workers.failed.length === 0 ? [] : [text(`Did not start again: ${listOf(workers.failed)}.`)]),
       ];

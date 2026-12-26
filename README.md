@@ -326,6 +326,8 @@ When the entries are in place, `start` does not change the file. `--dry-run` sho
 
 If the tmux server stops, for example after a machine restart, `start` also resumes the recorded workers. If the last-seen line belongs to the coordinator, it resumes with the session id from `.factory/state/coordinator-last-session`. Else it starts a new conversation. Each worker resumes with the session id of its last-seen line, under the rules of `worker resume`.
 
+Claude Code saves a conversation at the first prompt. If the saved conversation of the coordinator or a worker is not on disk, `start`, `reboot` and `worker resume` start a new conversation. One line names the old session id and the folder that they searched. The hook of the new session saves the new id. If the conversation cannot be read, the command names the cause, keeps the id and tries to resume it. With `start --json` and `reboot --json`, `workers.started` lists the workers with a new conversation.
+
 `start` warns if a worker has no usable id. If `start` cannot confirm a worker, the warning gives the worker's error and remedy. `start` still tries the next worker. The session stays, and the exit code stays 0.
 
 If the coordinator or a worker that `start` tries to resume waits at a folder question, `start` names the session and pane. Answer the question there. Factory never answers it. For a worker, then run `factory worker watch --ready ID`. A coordinator question does not change the exit code.

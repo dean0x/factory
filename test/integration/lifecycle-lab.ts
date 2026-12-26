@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, expect } from 'vitest';
 import { shellWord } from '../../src/core/shell-word.js';
 import { refreshText } from '../../src/names.js';
-import { DIST, INPUT_BOX, makeSandbox, removeOpenSandboxes, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
+import { claudeFolderOf, DIST, INPUT_BOX, makeSandbox, removeOpenSandboxes, saveConversation, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
 import { loadNote, scaled } from './load.js';
 
 /**
@@ -20,8 +20,6 @@ export const hasTmux = tmuxMajor >= 3;
 const POLL_STEP_MS = 100;
 const POLL_STEPS = scaled(100);
 const STOP_STEPS = scaled(30);
-/** A fake value for the one setting of the user that the launch keeps among the variables that start with CLAUDE. */
-const FAKE_CONFIG_DIR = '/fake/claude-config';
 /** A proxy in the environment of the tmux server. A launch must remove it, so that the program never sees it. */
 const LAB_PROXY_URL = 'http://127.0.0.1:9';
 
@@ -247,7 +245,7 @@ export const useLab = (): Lab => {
       ANTHROPIC_BASE_URL: LAB_PROXY_URL,
       CLAUDE_FAKE_PARENT: '1',
       CLAUDECODE: '1',
-      CLAUDE_CONFIG_DIR: FAKE_CONFIG_DIR,
+      CLAUDE_CONFIG_DIR: claudeFolderOf(made),
     };
   });
 
@@ -306,6 +304,7 @@ export const useLab = (): Lab => {
     }
     for (const marker of options.sessions ?? (['alpha', 'beta', 'demo'] as const)) {
       expect((await sessionStarted(marker)).code).toBe(0);
+      await saveConversation(sandbox(), SESSIONS[marker]);
     }
   };
 
