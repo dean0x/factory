@@ -349,8 +349,11 @@ const makeWorker = async (
 
 type NewTarget = { readonly folder: string; readonly project?: never } | { readonly project: string; readonly folder?: never };
 
+/** A shell adds a slash to the folder name that it completes. The slashes at the end go. `/` and `//` stay as they are. */
+const withoutEndSlashes = (folder: string): string => folder.replace(/(?<=[^/])\/+$/, '');
+
 const newTargetOf = ({ folder, project }: WorkerOptions): CliResult<NewTarget> => {
-  if (folder !== undefined && project === undefined) return ok({ folder });
+  if (folder !== undefined && project === undefined) return ok({ folder: withoutEndSlashes(folder) });
   if (project !== undefined && folder === undefined) return ok({ project });
   return needsUsage(`${workerCommands.new} takes exactly one of ${flagText(flags.project)} and ${flagText(flags.in)}`);
 };

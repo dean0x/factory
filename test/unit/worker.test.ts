@@ -768,6 +768,28 @@ describe('worker new --in', () => {
     expectNothingChanged(made);
   });
 
+  it.each([`${FOLDER}/`, `${FOLDER}//`])('records the folder with no slash at the end for %s', async (typed) => {
+    const made = inFolder();
+    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? typed : word));
+    expect(result.code, result.error).toBe(0);
+    expect(recordOf(made)['folder']).toBe(FOLDER);
+    expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: FOLDER, options: { '@worker': 'alpha' } });
+  });
+
+  it.each([
+    { path: '/work/folder-link/', code: 4, reason: 'a link leads to it' },
+    { path: '/', code: 4, reason: 'it is or holds the factory folder' },
+    { path: '//', code: 4, reason: 'absolute path' },
+    { path: `${FOLDER}/./`, code: 4, reason: 'absolute path' },
+    { path: 'relative-folder/', code: 4, reason: 'absolute path' },
+  ])('still refuses $path with a slash at the end', async ({ path, code, reason }) => {
+    const made = inFolder({ links: { '/work/folder-link': FOLDER }, seed: { '/work/folder-link': null } });
+    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
+    expect(result.code, result.error).toBe(code);
+    expect(result.error).toContain(reason);
+    expectNothingChanged(made);
+  });
+
   it('refuses a settings file that is not JSON before any write', async () => {
     const made = inFolder({ seed: { [FOLDER_SETTINGS]: 'not JSON\n' } });
     const result = await runNewCli(made);
