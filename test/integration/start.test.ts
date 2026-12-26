@@ -4,7 +4,7 @@ import { chmod, mkdir, readdir, readFile, realpath, rm, stat, symlink, unlink, w
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { DIST, INPUT_BOX, homeTrustWarning, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
@@ -40,6 +40,7 @@ const fakeClaude = (dir: string): string =>
     'printf \'%s\' "${CLAUDECODE-unset}" > "$dir/claudecode-var"',
     'printf \'%s\' "${CLAUDE_CONFIG_DIR-unset}" > "$dir/config-dir"',
     'pwd -P > "$dir/cwd"',
+    INPUT_BOX,
     'echo launched >> "$dir/launches"',
     'exec sleep 300',
     '',
@@ -853,6 +854,7 @@ const recoveringClaude = (dir: string): string =>
     'if [ -n "$resume" ] && [ ! -e "$dir/silent-$FACTORY_SESSION" ]; then',
     `  printf '{"session_id":"%s","hook_event_name":"SessionStart"}' "$resume" | '${process.execPath}' '${DIST}' hook SessionStart`,
     'fi',
+    INPUT_BOX,
     'echo launched >> "$dir/launches-$FACTORY_SESSION"',
     'exec sleep 300',
     '',

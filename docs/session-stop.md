@@ -152,7 +152,7 @@ One test session measured how a typed text arrives, for `factory look` and `fact
 | `/clear` in an idle session | New session id and new session file. The process id and the name stay. The new id was in the first read of the list after the keys, with `idle`, and a text that was typed directly after it arrived. The hooks were SessionEnd with the reason `clear`, then SessionStart with the source `clear`. |
 | Background work after the end of a turn | The list says `busy`, and the last answer has `stop_reason: end_turn`. After the work ended, the list said `idle`. |
 | A question of the program | The list says `waiting` with `input needed`. The question was not in the session file while the dialog was open. |
-| The folder trust dialog at the first start | The list has no row for the session yet. |
+| The folder trust dialog at the first start | The Claude Code list has no row for the session yet. `factory look` shows a marked Factory pane with a folder question. |
 | `ps -o stat=` of the session | `S+` at the prompt and while a tool runs. After Ctrl-Z it is `T` without `+`, and the list still says `idle`. After `fg` it is `S+`. |
 | `claude --settings FILE` with command hooks | SessionStart, UserPromptSubmit, Stop and SessionEnd ran. The hook commands were a test script. |
 | First text in a new session (2026-12-26, Claude Code 2.1.358) | Claude Code wrote about 380 to 450 kB of start records after the first text. The text record was near the start of the file, outside the last 256 KiB. |
@@ -164,7 +164,7 @@ More results from the same day:
 - Enter directly after a final backslash does not submit the text. It stays in the input box. With one space after the backslash, Enter submits it.
 - A text with an emoji of several joined characters arrives whole.
 - A sent text that starts with `1.` looks like a selected choice. The input box has a no-break space after its prompt sign, and a selected choice has a usual space.
-- A dialog replaces the input box. The recorded screens are in `test/fixtures/claude/screens/`. `trust.txt` is written by hand from the known words of that dialog.
+- A dialog can replace the input box. The screen fixtures are in `test/fixtures/claude/screens/`. The folder question fixtures cover the first start (`trust.txt`) and an added folder (`add-folder.txt`). `readScreenState` identifies dialogs for both pane checks and typed input.
 
 ## Not tested
 

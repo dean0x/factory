@@ -93,6 +93,11 @@ const PANE_LIST_FORMAT = `${PANE_FACTS_FORMAT}#{${tmuxNames.optionWorker}}`;
 /** List every pane on this server. The worker field stays empty. */
 export const allPaneListArgs = (): TmuxArgs => call('list-panes', '-a', '-F', PANE_FACTS_FORMAT);
 
+/** Lists every pane on this server with its tmux session and its marks. `parseAgentPanes` reads the output. */
+export const agentPaneListArgs = (): TmuxArgs =>
+  call('list-panes', '-a', '-F', [PANE_ID_FORMAT, '#{pane_pid}', '#{pane_dead}', '#{session_name}',
+    `#{==:#{${tmuxNames.optionNode}},#{session_name}}`, `#{${tmuxNames.optionWorker}}`].join(FIELD_SEPARATOR));
+
 /** Lists every pane of every window of the session, one line for each pane. `parsePaneList` reads the output. */
 export const paneListArgs = (id: string): TmuxArgs =>
   call('list-panes', '-s', '-t', windowTarget(id, ''), '-F', PANE_LIST_FORMAT);
@@ -352,6 +357,24 @@ export const parsePaneList = (text: string): Result<readonly PaneRow[], string> 
  * The same rules apply to the pane id, pid and dead flag.
  */
 export const parsePaneListSoft = (text: string): Result<readonly PaneRow[], string> => parsePaneLines(text, 'ignore');
+
+/** A live pane that `start` or a worker launch marked. The marks are text that a program can set, so they are only good to show. */
+export interface AgentPane {
+  readonly paneId: string;
+  readonly pid: number;
+  /** The tmux session, which has the id of the node as its name. */
+  readonly node: string;
+  /** The worker id, or null for the coordinator. */
+  readonly worker: string | null;
+}
+
+/** Reads the output of the call from `agentPaneListArgs`. It skips each line that is not the line of a live coordinator or worker pane. */
+export const parseAgentPanes = (text: string): readonly AgentPane[] => text.split('\n').flatMap((line): AgentPane[] => {
+  const [paneId = '', pid = '', dead = '', node = '', coordinator = '', worker = '', ...more] = line.split(FIELD_SEPARATOR);
+  if (more.length > 0 || !isPaneId(paneId) || !PID_PATTERN.test(pid) || dead !== '0' || node === '') return [];
+  if (WORKER_PATTERN.test(worker)) return [{ paneId, pid: Number(pid), node, worker }];
+  return coordinator === '1' && worker === '' ? [{ paneId, pid: Number(pid), node, worker: null }] : [];
+});
 
 export const killPaneArgs = (pane: string): Result<TmuxArgs, string> => {
   const target = paneTarget(pane);

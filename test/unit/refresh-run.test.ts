@@ -16,6 +16,7 @@ import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } f
 import { lstartText } from '../helpers/ps-fake.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { startCommandText, tmuxHandler, type PaneFixture, type TmuxFixture } from '../helpers/tmux-fake.js';
 import { coordinatorWordsOf, launchWordsOf } from '../helpers/worker-launch-words.js';
 
@@ -808,8 +809,7 @@ describe('refresh runner', () => {
   });
 
   it.each(['SessionStart', 'Notification'] as const)('keeps the coordinator live when a folder question holds the line after %s', async (workerHook) => {
-    const screen = 'Adding a new directory\n/project\n\n❯ 1. Yes\n  2. No\n';
-    const lab = await make({ workerHook, tmux: { newPaneScreen: screen } });
+    const lab = await make({ workerHook, tmux: { newPaneScreen: recordedScreen('add-folder') } });
     const record = await finish(lab);
     expect(record.outcomes).toEqual([expect.objectContaining({ status: 'trust-wait', remedy: expect.stringContaining('answers each folder trust question') })]);
     expect(lab.deps.terminated).toEqual([WORKER_PID]);
@@ -822,7 +822,7 @@ describe('refresh runner', () => {
     const run = await finish(lab);
     expect(run.outcomes).toEqual([expect.objectContaining({
       id: NODE, status: 'trust-wait',
-      remedy: expect.stringContaining(`Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`),
+      remedy: expect.stringContaining(`Run "claude" once in ${HOME} and answer yes there if you trust the folder.`),
     })]);
     const [outcome] = run.outcomes;
     const remedy = outcome?.status === 'trust-wait' ? outcome.remedy : '';

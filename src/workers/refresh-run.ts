@@ -1,4 +1,4 @@
-import { codedNotReady, failure, hasCode, notReady, paneNotFound, stopCaseRefused, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, hasCode, notReady, paneNotFound, stopCaseRefused, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine } from '../cli/output.js';
 import { coordinatorLaunchWords } from '../commands/start.js';
 import type { FactoryConfig } from '../config/schema.js';
@@ -7,10 +7,10 @@ import { processStartSecondOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
 import { respawnPaneArgs, type CoordinatorPane, type LiveCoordinatorPane, type PaneRow } from '../launch/tmux.js';
 import { requireSession, tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, env, homeTrustWords, lastSeen, launchConfirm, refreshText, refreshWait, roles, stopCaseOfState, workerRecord } from '../names.js';
+import { commands, commandText, env, lastSeen, launchConfirm, refreshText, refreshWait, roles, stopCaseOfState, workerRecord } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { startsCoordinator, wordsOfStartCommand } from './binding.js';
-import { showsTrustQuestion } from './confirm.js';
+import { coordinatorQuestion, showsTrustQuestion } from './confirm.js';
 import {
   promptStateOf, readOwnCoordinatorResume, readOwnCoordinatorSession, readOwnLastSeen, readWorkerLastSeen, type LastSeen,
 } from './last-seen.js';
@@ -234,11 +234,6 @@ const ownCoordinatorPane = (pane: CoordinatorPane | null, target: RefreshTarget,
   pane !== null && pane.paneId === paneId && pane.node &&
   startsCoordinator(pane.startCommand, target.home, nodeOf(target), layoutOf(target.home).stateDir);
 
-const coordinatorQuestion = (pane: CoordinatorPane, { home, config }: RefreshTarget) => codedNotReady(trustQuestionWait,
-  `the ${roles.coordinator} waits on a folder question`,
-  `Answer the folder question in pane ${pane.paneId}. Check that the ${roles.coordinator} continues its task. ` +
-    homeTrustWords.remedy(home, config.core.session.agent));
-
 const confirmCoordinator = async (
   deps: Deps, target: RefreshTarget, pane: CoordinatorPane, launchedAt: number,
 ): Promise<CliResult<void>> => {
@@ -254,10 +249,10 @@ const confirmCoordinator = async (
     if (!seen.ok) return seen;
     if (seen.value.state !== 'valid' || !eventAfter(seen.value.line, launchedAt)) continue;
     const event = seen.value.line[keys.event];
-    if (event === 'Notification' && await showsTrustQuestion(deps, pane.paneId, true)) return coordinatorQuestion(pane, target);
+    if (event === 'Notification' && await showsTrustQuestion(deps, pane.paneId)) return coordinatorQuestion(pane.paneId, target);
     if (event === 'UserPromptSubmit' || event === 'PreToolUse' || event === 'Stop' || event === 'Notification') return ok(undefined);
   }
-  return await showsTrustQuestion(deps, pane.paneId, true) ? coordinatorQuestion(pane, target) : failure(`the ${roles.coordinator} resume or its continue line was not confirmed`);
+  return await showsTrustQuestion(deps, pane.paneId) ? coordinatorQuestion(pane.paneId, target) : failure(`the ${roles.coordinator} resume or its continue line was not confirmed`);
 };
 
 const respawnCoordinator = async (

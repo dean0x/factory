@@ -738,6 +738,10 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     if (fault === 'ignored') expect((await git('check-ignore', '--', profilePath)).code).toBe(0);
     if (fault === 'core.bare' || fault === 'core.worktree') expect((await git('config', '--local', fault, fault === 'core.bare' ? 'true' : box.root)).code).toBe(0);
     const head = (await git('rev-parse', 'HEAD')).stdout;
+    const dry = await upgrade('--dry-run', ...flags);
+    expect(dry.code, dry.stderr).toBe(1);
+    expect(dry.stderr).toContain('A real run stops here.');
+    expect(dry.stderr).toContain(profilePath);
     const result = await upgrade(...flags);
     expect(result.code, result.stderr).toBe(1);
     expect(result.stderr).toContain(profilePath);

@@ -8,14 +8,14 @@ import {
   renamedFromOf,
   type BlockStatus,
 } from '../blocks/status.js';
-import { exitCodeFor, exitCodeOf, failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, exitCodeFor, exitCodeOf, failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
 import { ignoredKeysLine } from '../config/ignored.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { GIT_ENTRY, requireStateRepoCommit } from '../core/git.js';
+import { GIT_ENTRY, requireStateRepoCommit, type StateRepoReady } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, recordNode } from '../core/home-index.js';
@@ -443,7 +443,7 @@ const upgradeAt = async (
     committed: boolean,
     blockBackups: readonly BlockBackup[] = [],
     hookSettings: readonly string[] = [],
-    hookFailure?: CliError,
+    stop?: CliError,
     changesStay = otherChanges,
   ): CliResult<UpgradeOutput> =>
     ok({
@@ -463,8 +463,8 @@ const upgradeAt = async (
         hookSettings,
       },
       warnings: [...warnings, ...extra.filter((line) => line.level === 'warn').map((line) => line.text)],
-      failed: hookFailure !== undefined,
-      ...(hookFailure === undefined ? {} : { exitCode: exitCodeFor(hookFailure), part: isPartialSave(hookFailure) }),
+      failed: stop !== undefined,
+      ...(stop === undefined ? {} : { exitCode: exitCodeFor(stop), part: isPartialSave(stop) }),
     });
 
   const writtenSettings: string[] = [];
@@ -483,11 +483,38 @@ const upgradeAt = async (
   };
 
   if (!changed) return done([...await oldHookLines(), ...(tree ? [] : [{ level: 'text' as const, text: 'Nothing to upgrade.' }])], null, false);
+  // These are the files that the upgrade can change in the repo: the commit holds those and no other file.
+  const touched = inStateRepo(layout, [
+    ...files.moves.flatMap((move) => [move.fromPath, move.toPath]),
+    ...fileChanges.map(({ template }) => join(layout.stateDir, template.path)),
+    ...(stateGitignore.value.text === null ? [] : [stateGitignore.value.filePath]),
+    ...(boardKey.value.text === null ? [] : [boardKey.value.filePath]),
+    ...(stateText.value === null ? [] : [layout.nodeJson]),
+    ...changes.map((change) => fileOfTarget(layout, change.template.target)),
+    ...retired.flatMap(({ name, block }) => (block === null ? [] : [fileOfRetired(layout, name)])),
+    ...stopped.value.map(({ path }) => path),
+  ]);
+
+  const stateMoves = files.moves.flatMap(({ fromPath, toPath }) => inStateRepo(layout, [fromPath, toPath]).length === 2
+    ? [{ from: relative(layout.stateDir, fromPath), to: relative(layout.stateDir, toPath) }] : []);
+  /** The checks of the state repo before the first write. A dry run makes them too. */
+  const checkStateRepo = async (notice?: (text: string) => void): Promise<CliResult<StateRepoReady | null>> => {
+    if (touched.length === 0) return ok(null);
+    const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, commands.upgrade, { folderMoves: stateMoves });
+    if (!ready.ok) return ready;
+    const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value, options.overwrite, notice);
+    return checked.ok ? ready : checked;
+  };
+
   if (options.dryRun) {
+    const checked = await checkStateRepo();
+    const stop = checked.ok ? undefined : checked.error;
     templateNotes = templateLines();
     const dryLines = [...valueLines(), ...templateNotes, ...await oldHookLines(), ...hookPlanLines(hooks.value),
+      ...(stop === undefined ? [] : [{ level: 'warn' as const, fullWidth: true,
+        text: `${asSentence(stop.message)} A real run stops here.${stop.hint === undefined ? '' : ` ${stop.hint}`}` }]),
       { level: 'text' as const, text: 'Dry run: no file was changed.' }];
-    return done(dryLines, null, false, [], hooks.value.map((change) => change.file));
+    return done(dryLines, null, false, [], hooks.value.map((change) => change.file), stop);
   }
 
   if (!stateChanges) {
@@ -507,20 +534,6 @@ const upgradeAt = async (
   const templateWrites = fileChanges.filter(({ original, text }) => original !== text).map(({ template, original, text }) => ({
     path: join(layout.stateDir, template.path), text, expected: original,
   }));
-  // These are the files that the upgrade can change in the repo: the commit holds those and no other file.
-  const touched = inStateRepo(layout, [
-    ...files.moves.flatMap((move) => [move.fromPath, move.toPath]),
-    ...fileChanges.map(({ template }) => join(layout.stateDir, template.path)),
-    ...(stateGitignore.value.text === null ? [] : [stateGitignore.value.filePath]),
-    ...(boardKey.value.text === null ? [] : [boardKey.value.filePath]),
-    ...(stateText.value === null ? [] : [layout.nodeJson]),
-    ...changes.map((change) => fileOfTarget(layout, change.template.target)),
-    ...retired.flatMap(({ name, block }) => (block === null ? [] : [fileOfRetired(layout, name)])),
-    ...stopped.value.map(({ path }) => path),
-  ]);
-
-  const stateMoves = files.moves.flatMap(({ fromPath, toPath }) => inStateRepo(layout, [fromPath, toPath]).length === 2
-    ? [{ from: relative(layout.stateDir, fromPath), to: relative(layout.stateDir, toPath) }] : []);
   const rootIgnore = root.value.gitignore;
   // Private packet writes also need the lock, even when the state commit has no paths.
   const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null ||
@@ -543,14 +556,8 @@ const upgradeAt = async (
     return isDeepStrictEqual(freshPackets.value, packets.value) ? ok(undefined) : packetInputsChanged();
   };
   const applyChanges = async (checkLock: CheckLock = noLock): Promise<CliResult<Applied | UpgradeOutput>> => {
-    const ready = touched.length > 0
-      ? await requireStateRepoCommit(deps, layout.stateDir, touched, commands.upgrade, { folderMoves: stateMoves })
-      : ok(null);
+    const ready = await checkStateRepo(onOpenEdit);
     if (!ready.ok) return ready;
-    if (ready.value !== null) {
-      const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value, options.overwrite, onOpenEdit);
-      if (!checked.ok) return checked;
-    }
 
     // The paths are checked once more before the first write, because a path can change while the command plans.
     const stillPlain = await requireNoRootLinks(deps, layout);

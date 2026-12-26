@@ -26,7 +26,7 @@ export const setup = async (options: FakeOptions = {}, fixture: GitFixture = {})
   const homes = [ROOT, BRANCH, LEAF, SIBLING];
   const git = gitHandler({
     ...fixture,
-    saves: Object.fromEntries(homes.map((home) => [`${home}/.factory`, { files: {} }])),
+    saves: { ...Object.fromEntries(homes.map((home) => [`${home}/.factory`, { files: {} }])), ...fixture.saves },
   });
   const deps = createFakeDeps({
     cwd: ROOT, ...options, env: { PATH: '/bin', XDG_STATE_HOME: '/state' },

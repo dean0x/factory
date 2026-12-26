@@ -23,6 +23,7 @@ import {
   env,
   flags,
   flagText,
+  launchConfirm,
   places,
   program,
   roles,
@@ -42,6 +43,7 @@ import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import { renderSetupText, repairRootIgnore } from '../upgrade/render.js';
 import { keptSetupLine, removedSetupLine } from '../upgrade/retired-blocks.js';
+import { coordinatorQuestionWarnings } from '../workers/confirm.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish, withOwnProxies, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
 import {
   coordinatorResumeOf,
@@ -262,7 +264,7 @@ export interface RestartedSession {
   readonly workers: RecoveryReport | null;
   /** The workers of `workers.failed` whose new pane waits on a folder trust question. */
   readonly waitsOnTrust: readonly string[];
-  /** The warnings of the plan: a project folder that is missing, a coordinator that is not resumed, a proxy that does not answer. */
+  /** The warnings of the plan (a missing project folder, a coordinator that is not resumed, a proxy that does not answer) and of a folder question. */
   readonly warnings: readonly string[];
 }
 
@@ -299,12 +301,13 @@ export const startAgain = async (
   const workers = await recoverSession(deps, home, config, answers);
   if (!workers.ok) return workers;
   const { proxy, resumeId, warnings } = plan.value;
+  const questions = await coordinatorQuestionWarnings(deps, { home, config }, launchConfirm.attempts);
   return ok({
     proxy: proxy.label,
     coordinatorResumed: resumeId !== null,
     workers: workers.value?.report ?? null,
     waitsOnTrust: workers.value?.waitsOnTrust ?? [],
-    warnings: [...warnings, ...(proxy.warning === undefined ? [] : [proxy.warning])],
+    warnings: [...warnings, ...(proxy.warning === undefined ? [] : [proxy.warning]), ...questions],
   });
 };
 
@@ -588,6 +591,9 @@ export const runStart = async (
   const ended = planned === null && (await coordinatorEnded(deps, id));
   const attached = await reach(deps, how, id);
   if (!attached.ok) return attached;
+  // Give a new coordinator time to show a question. The attach call returns only after the person leaves.
+  const questionChecks = planned !== null && how !== 'attach' ? launchConfirm.attempts : 1;
+  const questions = await coordinatorQuestionWarnings(deps, { home, config }, questionChecks);
 
   return ok({
     lines: [
@@ -610,7 +616,7 @@ export const runStart = async (
       ...(withoutPane.value.length === 0 ? {} : { workersWithoutPane: withoutPane.value }),
       ...(ended ? { coordinatorEnded: true } : {}),
     },
-    warnings: [...notes.value, ...(planned?.warnings ?? []), ...(planned?.proxy.warning === undefined ? [] : [planned.proxy.warning])],
+    warnings: [...notes.value, ...(planned?.warnings ?? []), ...(planned?.proxy.warning === undefined ? [] : [planned.proxy.warning]), ...questions],
     failed: false,
   });
 };

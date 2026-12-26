@@ -9,6 +9,7 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { shellWord } from '../../src/core/shell-word.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
+import { coordinatorReadArgs } from '../../src/launch/tmux.js';
 import {
   activeMachine, commands, env, files, hookNames, schemaIds, stateLock, tmuxNames,
   trackedFiles,
@@ -32,6 +33,7 @@ import {
 } from '../helpers/fake-deps.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 import { chainOf, tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -139,7 +141,7 @@ const gitAnswer = (setup: Setup, mark = setup.stateRepo?.mark, { handler } = git
   const command = withoutStateWords(call.args).slice(2).join(' ');
   if (setup.stateRepo !== undefined && call.args[1] === STATE_DIR) {
     if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
-    if (command === 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.stateRepo.status ?? '');
+    if (command === '--no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.stateRepo.status ?? '');
     if (command === 'config user.name' || command === 'config user.email') return exited(0, 'Git User\n');
     if (command === 'rev-parse --absolute-git-dir') return exited(0, `${GIT_DIR}\n`);
     if (command.startsWith('config --list --show-scope') && setup.stateRepo.configListExit !== undefined) {
@@ -216,7 +218,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
 };
 
 const homeTrustRecord = `${RUNTIME_DIR}/home-trust-done`;
-const homeTrustRemedy = `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`;
+const homeTrustRemedy = `Run "claude" once in ${HOME} and answer yes there if you trust the folder.`;
 const startFactory = async (deps: FakeDeps, options: Partial<StartOptions> = {}) =>
   runStart(deps, { home: HOME, dryRun: false, ...options });
 
@@ -233,7 +235,7 @@ describe('start:a new session', () => {
   it('runs the tmux calls in order, with the launch of the coordinator in the first one', async () => {
     const { deps, tmux } = make();
     await succeeded(deps);
-    expect(tmux.commands()).toEqual([
+    expect(tmux.commands().filter((line) => !/^(?:display-message|capture-pane) /.test(line))).toEqual([
       '-V',
       'has-session -t =demo',
       `new-session -d -s demo -n view -c ${COORDINATOR} -- ${[...LAUNCH_BASE, ...LAUNCH_DIRS].join(' ')} ; ${KEEP_PANE}`,
@@ -291,7 +293,7 @@ describe('start:a new session', () => {
     const output = await succeeded(deps);
     expect(tmux.sessions().has('demo')).toBe(true);
     expect(tmux.commands().some((line) => line.startsWith('kill-session'))).toBe(false);
-    expect(tmux.commands().at(-1)).toBe(`new-window -d -t =demo: -n workers -c ${COORDINATOR}`);
+    expect(tmux.commands()).toContain(`new-window -d -t =demo: -n workers -c ${COORDINATOR}`);
     expect(output.json).toMatchObject({ started: true });
   });
 
@@ -564,7 +566,7 @@ describe('start:attach', () => {
     const { deps, tmux } = make({ tty: true, env: { TMUX: '/private/tmp/tmux-1/default,1,0' } });
     const output = await succeeded(deps);
     expect(deps.attached).toEqual([]);
-    expect(tmux.commands().at(-1)).toBe('switch-client -t =demo');
+    expect(tmux.commands()).toContain('switch-client -t =demo');
     expect(output.json).toMatchObject({ attached: true });
     expect(output.lines.at(-1)?.text).toBe('Switched to the session demo.');
   });
@@ -596,6 +598,51 @@ describe('start:attach', () => {
   });
 });
 
+describe('start: a coordinator that waits on a folder question', () => {
+  const warning = expect.stringMatching(/^The coordinator waits on a folder question\. Answer the folder question in pane %0\. /);
+
+  it.each(['trust', 'trust-repository', 'add-folder'] as const)('names the pane for the screen %s, and types nothing', async (name) => {
+    const { deps, tmux } = make({ tmux: { coordinatorScreen: recordedScreen(name) } });
+    const output = await succeeded(deps);
+    expect(output.warnings).toEqual([warning]);
+    expect(output.failed).toBe(false);
+    expect(tmux.typed()).toEqual([]);
+  });
+
+  it('names the pane when the question appears after the client switch', async () => {
+    const { deps, tmux } = make({ tty: true, env: { TMUX: '/example/tmux/default,1,0' } });
+    let reads = 0;
+    const delayed: FakeDeps = {
+      ...deps,
+      run: async (command, args, options) => {
+        if (command === 'tmux' && args[0] === 'capture-pane' && ++reads > 1) {
+          return exited(0, recordedScreen('add-folder'));
+        }
+        return deps.run(command, args, options);
+      },
+    };
+    expect((await succeeded(delayed)).warnings).toEqual([warning]);
+    expect(tmux.typed()).toEqual([]);
+  });
+
+  it('names the pane also after a person left the session', async () => {
+    const { deps } = make({ tty: true, tmux: { coordinatorScreen: recordedScreen('add-folder') } });
+    expect((await succeeded(deps)).warnings).toEqual([warning]);
+  });
+
+  it('gives no warning and does not wait at a normal input box', async () => {
+    const { deps } = make({ tmux: { coordinatorScreen: '────────\n❯\u00a0\n────────\n' } });
+    expect((await succeeded(deps)).warnings).toEqual([]);
+    expect(deps.sleeps).toEqual([]);
+  });
+
+  it('ends the wait for a pane that shows neither', async () => {
+    const { deps } = make();
+    expect((await succeeded(deps)).warnings).toEqual([]);
+    expect(deps.sleeps).toHaveLength(9);
+  });
+});
+
 describe('start:a session that runs already', () => {
   it('starts nothing for a session of this home, and attaches', async () => {
     const { deps, tmux } = make({ tty: true, tmux: { sessions: { demo: HOME } } });
@@ -605,6 +652,8 @@ describe('start:a session that runs already', () => {
       'has-session -t =demo',
       'show-options -q -v -t =demo: @factory_home',
       'display-message -p -t =demo:view.{left} #{pane_dead}',
+      coordinatorReadArgs('demo').join(' '),
+      'capture-pane -p -t %0',
     ]);
     expect(deps.attached).toHaveLength(1);
     expect(output.json).toEqual({ schema: 'factory.start/v1', session: 'demo', started: false, attached: true, proxy: null });

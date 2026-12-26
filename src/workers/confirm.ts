@@ -1,11 +1,13 @@
-import { codedNotReady, failure, notReady, trustQuestionWait, type CliResult } from '../cli/errors.js';
-import { showsChoiceList } from '../comms/typing.js';
+import { asSentence, codedNotReady, failure, notReady, trustQuestionWait, type CliResult } from '../cli/errors.js';
+import { readScreenState } from '../comms/typing.js';
+import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { capturePaneArgs } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import {
+  capitalize,
   commandLines,
   commandText,
   flags,
@@ -23,7 +25,7 @@ import {
 } from '../names.js';
 import { workerPathsOf } from '../state/layout.js';
 import { readOwnLastSeen } from './last-seen.js';
-import { readPaneLife, type PaneLife } from './panes.js';
+import { readCoordinatorPane, readPaneLife, type PaneLife } from './panes.js';
 
 /**
  * The check after the pane of a worker started (design 4.11, "The launch of a worker"). The program of a pane needs time to start,
@@ -116,18 +118,52 @@ const notConfirmed = (request: LaunchConfirmRequest, reason: string): CliResult<
   );
 };
 
-/**
- * Read the pane once. Look for folder trust choices or, for a prompted launch, the dialog for an added directory.
- * A capture that fails counts as no question, so the caller keeps its own verdict.
- */
-export const showsTrustQuestion = async (deps: Deps, paneId: string, prompted: boolean): Promise<boolean> => {
+/** What the pane of a new session shows: a folder question, a normal input box, or something else. */
+type StartScreen = 'trust-question' | 'prompt' | 'other';
+
+/** Read the pane once. A capture that fails counts as `other`, so the caller keeps its own verdict. */
+const readStartScreen = async (deps: Deps, paneId: string): Promise<StartScreen> => {
   const args = capturePaneArgs(paneId);
-  if (!args.ok) return false;
+  if (!args.ok) return 'other';
   const screen = await tmuxStep(deps, args.value);
-  if (!screen.ok) return false;
-  const addedFolder = prompted ? /^[ \t]*Adding a new directory:?[ \t]*$/im.exec(screen.value) : null;
-  return showsChoiceList(screen.value, (line) => trustQuestion.pattern.test(line)) ||
-    (addedFolder !== null && showsChoiceList(screen.value.slice(addedFolder.index)));
+  if (!screen.ok) return 'other';
+  const state = readScreenState(screen.value);
+  if (state.kind === 'prompt') return 'prompt';
+  return state.kind === 'dialog' && (trustQuestion.question.test(state.text) || trustQuestion.choice.test(state.text)) ? 'trust-question' : 'other';
+};
+
+/** True when the pane waits on a question about the folder of the session or an added folder. */
+export const showsTrustQuestion = async (deps: Deps, paneId: string): Promise<boolean> =>
+  await readStartScreen(deps, paneId) === 'trust-question';
+
+interface CoordinatorTarget {
+  readonly home: string;
+  readonly config: FactoryConfig;
+}
+
+/** The coordinator pane waits on a folder question: a check verdict (exit 3) with the code of `waitsOnTrust`. */
+export const coordinatorQuestion = (paneId: string, { home, config }: CoordinatorTarget) => codedNotReady(trustQuestionWait,
+  `the ${roles.coordinator} waits on a folder question`,
+  `Answer the folder question in pane ${paneId}. Check that the ${roles.coordinator} continues its task. ` +
+    homeTrustWords.remedy(home, config.core.session.agent));
+
+/**
+ * Looks for a folder question in the coordinator pane after a start, at most `checks` times. It ends at a question, at a normal
+ * input box, and at a pane that is gone or ended. The value is one warning for a question, else none. It types nothing.
+ */
+export const coordinatorQuestionWarnings = async (deps: Deps, target: CoordinatorTarget, checks: number): Promise<readonly string[]> => {
+  for (let check = 1; check <= checks; check += 1) {
+    if (check > 1) await deps.sleep(launchConfirm.intervalMs);
+    const pane = await readCoordinatorPane(deps, target.config.core.node.id);
+    if (!pane.ok || pane.value === null || pane.value.dead) return [];
+    const screen = await readStartScreen(deps, pane.value.paneId);
+    if (screen === 'prompt') return [];
+    if (screen === 'trust-question') {
+      const { message, hint = '' } = coordinatorQuestion(pane.value.paneId, target).error;
+      return [`${asSentence(capitalize(message))} ${hint}`];
+    }
+  }
+  return [];
 };
 
 /**
@@ -218,12 +254,12 @@ export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): 
     }
     if (!prompted) return ok(undefined);
     if (seen.value !== launchConfirm.event) {
-      if (seen.value === 'Notification' && await showsTrustQuestion(deps, paneId, true)) return waitsOnTrust(request, 'the prompt waits');
+      if (seen.value === 'Notification' && await showsTrustQuestion(deps, paneId)) return waitsOnTrust(request, 'the prompt waits');
       return ok({ lineConfirmed: true });
     }
     sawSessionStart = true;
   }
-  if (await showsTrustQuestion(deps, paneId, prompted)) return waitsOnTrust(request, sawSessionStart ? 'the prompt waits' : reason);
+  if (await showsTrustQuestion(deps, paneId)) return waitsOnTrust(request, sawSessionStart ? 'the prompt waits' : reason);
   return sawSessionStart ? ok({ lineConfirmed: false }) : notConfirmed(request, reason);
 };
 

@@ -17,6 +17,7 @@ import {
   type ProxyAnswers,
   type WorkerLaunch,
 } from '../workers/launch.js';
+import { coordinatorQuestionWarnings } from '../workers/confirm.js';
 import {
   checkTargets,
   clearMark,
@@ -290,6 +291,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
   const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
   if (!recovered.ok) return err(rebootFault(recovered.error, stopped.stopped, false));
   const { report, waitsOnTrust } = recovered.value;
+  const questions = await coordinatorQuestionWarnings(deps, { home, config }, 1);
   return ok({
     lines: [
       ...stoppedLines(stopped.stopped),
@@ -297,7 +299,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
       ...recoveryLines(report),
     ],
     json: { schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped, started: false, workers: report },
-    warnings: notes,
+    warnings: [...notes, ...questions],
     failed: someFailed(report),
     ...failedExit(report, waitsOnTrust),
   });

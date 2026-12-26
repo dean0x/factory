@@ -57,6 +57,8 @@ export interface TmuxFixture {
   readonly newPanesEndAtOnce?: boolean;
   /** The text that `capture-pane -p` prints for each pane that `split-window` makes (see `PaneFixture.screen`). Default: empty. */
   readonly newPaneScreen?: string;
+  /** The text that `capture-pane -p` prints for a coordinator pane. Default: empty. */
+  readonly coordinatorScreen?: string;
   /**
    * The program of each pane that `split-window` makes ends before the next call, and the window does not keep ended panes, so tmux
    * removes the pane at once. The call itself prints the pane id, as tmux does, and every later call for that pane finds no pane.
@@ -444,6 +446,7 @@ export const tmuxHandler = (
     addPane(name, tmuxNames.windowView, {
       options: { [tmuxNames.optionNode]: name },
       command: fixture.coordinatorCommands?.[name] ?? [],
+      ...(fixture.coordinatorScreen === undefined ? {} : { screen: fixture.coordinatorScreen }),
     });
     addPane(name, tmuxNames.windowView, { options: { [tmuxNames.optionSlot]: tmuxNames.slotBoard } });
     addPane(name, tmuxNames.windowWorkers);
@@ -565,7 +568,10 @@ export const tmuxHandler = (
         const name = after(rest, '-s');
         if (sessions.has(name)) return exited(1, '', 'duplicate session\n');
         sessions.set(name, null);
-        addPane(name, after(rest, '-n') || '0', { cwd: after(rest, '-c'), command: programOf(rest) });
+        addPane(name, after(rest, '-n') || '0', {
+          cwd: after(rest, '-c'), command: programOf(rest),
+          ...(fixture.coordinatorScreen === undefined ? {} : { screen: fixture.coordinatorScreen }),
+        });
         return exited(0);
       }
       case 'new-window': {

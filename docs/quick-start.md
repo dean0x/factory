@@ -267,7 +267,7 @@ factory upgrade --dry-run
 factory upgrade
 ```
 
-The first command shows what would change and changes no file. The second command migrates the config and the state, and updates the managed blocks and the template files.
+The first command shows the plan and changes no file. If it names an uncommitted edit that stops the upgrade, follow the Git instructions before you continue. The second command migrates the config and state and updates the managed blocks and template files.
 
 **Step 5. Reboot.** Place: a terminal window outside the factory session, in the factory folder.
 
@@ -279,7 +279,7 @@ The command stops every worker and starts each one again with its session id. Ou
 
 **Step 6. Look at the panes.** Place: the factory session.
 
-Claude Code can ask again if it may use a folder of the factory. The session waits until you answer. Look at the pane of the coordinator and of each worker, and answer the question there. Then the earlier conversation continues.
+Claude Code can ask again if it may use a folder of the factory. If it does, `reboot` names the pane. `factory look` shows the session as waiting and names the pane. Answer the question in that pane. Factory does not answer it.
 
 ## 12. Known limits
 

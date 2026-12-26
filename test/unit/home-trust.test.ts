@@ -10,7 +10,7 @@ const STATE = `${HOME}/.factory`;
 const RUNTIME = `${STATE}/state`;
 const RECORD = `${RUNTIME}/home-trust-done`;
 const AGENT = 'test-agent';
-const REMEDY = `Run "${AGENT}" once in ${HOME} and choose "Yes, I trust this folder".`;
+const REMEDY = `Run "${AGENT}" once in ${HOME} and answer yes there if you trust the folder.`;
 const EXIT_OK = { kind: 'code', code: 0 } as const;
 
 const make = (stdinIsTTY = true, stdoutIsTTY = true, end: AttachedEnd = EXIT_OK) => {

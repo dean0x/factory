@@ -326,8 +326,11 @@ describe('upgrade --tree', () => {
     expect(await inspectConfig(deps, LEAF)).toMatchObject({ kind: 'valid', value: { core: { owner: { display: 'Other owner' } } } });
   });
 
-  it('skips the subtree of an old child in a dry run', async () => {
-    const deps = await setup();
+  it.each([
+    ['changed', null, { 'roadmaps/README.md': OLD_ROADMAPS_README }],
+    ['fail', treeReasons.upgradeFailed, {}],
+  ])('skips the subtree of an old child in a dry run, and gives %s for its state repo', async (state, reason, files) => {
+    const deps = await setup({}, { saves: { [layoutOf(LEAF).stateDir]: { files } } });
     const root = await inspectConfig(deps, ROOT);
     if (root.kind !== 'valid') throw new Error('Expected a valid fixture');
     seedConfig(deps, ROOT, { ...root.value, core: { ...root.value.core, node: { id: 'root', layer: 2 }, children: [LEAF_LINK] } });
@@ -336,10 +339,14 @@ describe('upgrade --tree', () => {
     const before = snapshot(deps);
     const { doc, exitCode } = await documentOf(deps, '--dry-run', '--yes');
     expect(doc.nodes.slice(1)).toMatchObject([
-      { id: 'leaf', state: 'changed', result: { dryRun: true, config: { from: 1, to: 2 } } },
+      { id: 'leaf', state, reason, result: { dryRun: true, config: { from: 1, to: 2 } } },
       { id: 'leaf', state: 'not reached', result: null, reason: treeReasons.notReached },
     ]);
     expect(exitCode).toBe(1);
+    if (state === 'fail') {
+      const { stdout } = await cli(deps, '--dry-run', '--yes');
+      expect(stdout).toContain('.factory/roadmaps/README.md has uncommitted changes. A real run stops here.');
+    }
     expect(snapshot(deps)).toEqual(before);
   });
 

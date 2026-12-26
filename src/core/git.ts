@@ -1177,10 +1177,10 @@ export const statusOf = async (deps: Deps, dir: string, gitDir: string): Promise
 
 /**
  * The changes in the index and in the work tree of the state repo at `dir`, as `statusOf`. The work tree of a submodule is not read,
- * so git starts no program in it.
+ * so git starts no program in it. Git does not refresh the index on disk.
  */
 export const stateStatusOf = async (deps: Deps, dir: string): Promise<CliResult<readonly StatusEntry[]>> =>
-  statusEntriesOf(await stateGit(deps, dir)([...STATUS_WORDS, '--ignore-submodules=dirty']), dir);
+  statusEntriesOf(await stateGit(deps, dir)(['--no-optional-locks', ...STATUS_WORDS, '--ignore-submodules=dirty']), dir);
 
 /** Read both names of a rename, without refreshing the index on disk. */
 export const stateRepairStatusOf = async (deps: Deps, dir: string): Promise<CliResult<readonly StatusEntry[]>> =>

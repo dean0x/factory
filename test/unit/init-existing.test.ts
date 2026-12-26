@@ -1136,7 +1136,7 @@ describe('init: the hook settings of a registered root', () => {
     expect(result.ok).toBe(true);
     expect(deps.prompts).toEqual([]);
     expect(deps.attached).toEqual([]);
-    expect(deps.warned).toEqual([`Run "claude" once in ${ROOT} and choose "Yes, I trust this folder".`]);
+    expect(deps.warned).toEqual([`Run "claude" once in ${ROOT} and answer yes there if you trust the folder.`]);
     expect(rootFiles(deps)).toBe(before);
     expect(result.ok && result.value.json['files']).not.toContain('coordinator/.claude/settings.local.json');
   });

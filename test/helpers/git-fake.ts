@@ -341,7 +341,7 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       case 'rev-parse -q --verify MERGE_HEAD':
         return exited(1);
       case 'status --porcelain -z --untracked-files=all':
-      case 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty':
+      case '--no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty':
         return exited(0, fixture.status?.[dir] ?? '');
       case 'rev-parse --git-common-dir':
         return repo === undefined ? exited(128) : exited(0, `${repo.commonDir ?? '.git'}\n`);

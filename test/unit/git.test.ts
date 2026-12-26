@@ -524,7 +524,7 @@ describe('git: the status of a state repo', () => {
   it('asks for every untracked file one by one, with names that git does not quote, and shows a staged submodule pointer without reading the submodule', async () => {
     const { handler, log } = gitHandler();
     await stateStatusOf(createFakeDeps({ cwd: WS, run: handler }), '/w/node/.factory');
-    expect(log.rawCommands()).toEqual([`${STATE_GIT} status --porcelain -z --untracked-files=all --ignore-submodules=dirty`]);
+    expect(log.rawCommands()).toEqual([`${STATE_GIT} --no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty`]);
   });
 
   it('reads the state of the index and of the work tree for each path', async () => {
@@ -811,7 +811,7 @@ describe('git: the reserved filter names in the config of a state repo', () => {
       `${STATE_GIT} --no-literal-pathspecs ls-files -v -z -- :(icase,literal)board.json`,
       `${STATE_GIT} check-attr -z --stdin filter`,
       `${STATE_GIT} rev-parse -q --verify MERGE_HEAD`,
-      `${STATE_GIT} status --porcelain -z --untracked-files=all --ignore-submodules=dirty`,
+      `${STATE_GIT} --no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty`,
     ]);
   });
 });
@@ -885,7 +885,7 @@ describe('git: the state paths of a save', () => {
     expect(await check(deps)).toMatchObject({ ok: false, error: {
       message: expect.stringContaining('cannot read the index'), hint: expect.stringContaining('briefs'),
     } });
-    expect(log.commands().some((command) => command.startsWith('status'))).toBe(false);
+    expect(log.calls.some(({ args }) => args.includes('status'))).toBe(false);
   });
 
   it('stops when Git cannot read the merge state', async () => {
