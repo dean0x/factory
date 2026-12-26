@@ -673,22 +673,24 @@ export const checkSetupText = async (deps: Deps, home: string): Promise<CheckRes
       );
 };
 
+const placeOf = (record: WorkerRecord) => (record.folder === undefined ? 'work copy' : 'folder');
+
 /**
- * The finding for a work copy whose hook settings turn every hook off or lack an own hook, with its one remedy. It names each missing event, from the same
+ * The finding for a worker whose hook settings turn every hook off or lack an own hook, with its one remedy. It names each missing event, from the same
  * list that a reset reads (`requireOwnHooks`). Null when its hook settings hold the hook of every event.
  */
 const hookGapOf = (record: WorkerRecord, settings: HookSettingsRead): string | null => {
   const words = roleText.doctor;
   const resume = commandText(resumeLine(record.id));
-  if (settings.state === 'link') return `${words.linkGap(record.id, settings.part)} ${words.remedies.link(record.id, resume, settings.part)}`;
-  if (settings.state === 'not-parsed') return `${words.gap(record.id, hookNames.events)} ${words.remedies.broken(record.id, resume)}`;
+  if (settings.state === 'link') return `${words.linkGap(record.id, placeOf(record), settings.part)} ${words.remedies.link(record.id, resume, settings.part)}`;
+  if (settings.state === 'not-parsed') return `${words.gap(record.id, placeOf(record), hookNames.events)} ${words.remedies.broken(record.id, resume)}`;
   if (settings.hooksOff) return `${roleText.hooksOff(record.id, settings.file)} ${words.remedies.hooksOn}`;
-  return settings.missing.length === 0 ? null : `${words.gap(record.id, settings.missing)} ${words.remedies.resume(resume)}`;
+  return settings.missing.length === 0 ? null : `${words.gap(record.id, placeOf(record), settings.missing)} ${words.remedies.resume(resume)}`;
 };
 
-/** The finding for a work copy whose hook settings the check cannot read, with its one remedy. */
+/** The finding for a worker whose hook settings the check cannot read, with its one remedy. */
 const unreadGapOf = (record: WorkerRecord, reason: string): string =>
-  `${roleText.doctor.unreadGap(record.id, reason)} ${roleText.doctor.remedies.unread(record.id)}`;
+  `${roleText.doctor.unreadGap(record.id, placeOf(record), reason)} ${roleText.doctor.remedies.unread(record.id)}`;
 
 /** What the role text adds to the line of the role delivery: the level, the words about the text, and the remedy lines. */
 interface RolePart {
@@ -705,11 +707,11 @@ const rolePartOf = (read: RoleRead): RolePart => {
 
 
 /**
- * The path from the setup text of the workers to their sessions, in one line: the work copies whose hook settings hold the own hook
+ * The path from the setup text of the workers to their sessions, in one line: the worker folders whose hook settings hold the own hook
  * of every event, and the size of the role text against its cap.
- * A zero count of workers is ok, and so is a layer with no worker file. A fault of the role text fails the check. A work copy
- * that lacks the own hook of any event warns, and names the events. So does a work copy that turns every hook off. A work copy whose hook settings
- * the check cannot read warns too: that fault never hides a fault of the role text. Each finding gives one remedy. The list of the
+ * A zero count of workers is ok, and so is a layer with no worker file. A fault of the role text fails the check. A worker
+ * whose hook settings lack the own hook of any event gives a warning that names the events. So do settings that turn every hook off. Settings that
+ * the check cannot read give a warning too: that fault never hides a fault of the role text. Each finding gives one remedy. The list of the
  * workers holds at most `workerRecord.maxEntries` records, so the loop is bounded. The check reads and writes nothing else, and it
  * reads no hook settings file that is a link.
  */

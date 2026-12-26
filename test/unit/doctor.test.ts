@@ -1421,6 +1421,18 @@ describe('doctor: idle compaction', () => {
     expect(role).toMatchObject({ level: 'ok', text: expect.stringContaining('every hook event in 2 of 2 worker folders') });
   });
 
+  it('names the folder, not a work copy, when the hook settings of a folder worker are not fit', async () => {
+    const deps = await initialized({ env: { HOME: '/owner' } });
+    const folder = '/owner/work';
+    deps.seedDir('/owner/.claude');
+    deps.seedDir(folder);
+    expect((await writeWorkerRecord(deps, HOME, { id: 'beta', folder })).ok).toBe(true);
+    const roleOf = async () => (await checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME))).text;
+    expect(await roleOf()).toContain('beta: the hook settings of the folder lack the hook of these events:');
+    expect((await deps.fs.remove(folder)).ok).toBe(true);
+    expect(await roleOf()).toContain('beta: the hook settings of the folder are not checked (the folder /owner/work of the worker beta is not a folder).');
+  });
+
   it.each([false, true])('shows the config value %s when every own session file agrees', async (idle) => {
     const deps = await initialized();
     const config = sampleConfig();

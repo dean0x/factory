@@ -2400,6 +2400,9 @@ export const setupFaults = {
 
 const ROLE_TEXT_MAX_CHARS = 9_000;
 
+/** The words for the session folder of a worker: the work copy that Factory made, or the folder of the user. */
+type WorkerPlace = 'work copy' | 'folder';
+
 /**
  * The role text that a session of a worker gets at its start (`hook SessionStart`): the cap, the fixed lines and the words of
  * each fault. The text is the package worker rules and the setup text of the worker. It is never cut, because Claude Code cuts a
@@ -2428,7 +2431,7 @@ export const roleText = {
   hooksOff: (id: string, file: string): string =>
     `The ${roles.worker} ${id} gets no role text: ${claudeSettingKeys.disableAllHooks} is true in ${file}.`,
   /**
-   * The words of the doctor check of the role delivery (`checkIds.roleDelivery`). The line counts the work copies that hold the
+   * The words of the doctor check of the role delivery (`checkIds.roleDelivery`). The line counts the worker folders that hold the
    * own hook of every event that a launch needs, and gives the size of the role text. Each finding gives one remedy.
    */
   doctor: {
@@ -2437,13 +2440,14 @@ export const roleText = {
     hooks: (withHooks: number, total: number, hasFolderWorker: boolean): string =>
       `every hook event in ${withHooks} of ${total} ${hasFolderWorker ? 'worker folders' : 'work copies'}`,
     size: (chars: number): string => `role text ${chars} of ${ROLE_TEXT_MAX_CHARS} characters`,
-    /** A work copy whose hook settings lack the own hook of these events. */
-    gap: (id: string, events: readonly HookEvent[]): string =>
-      `${id}: the hook settings of the work copy lack the hook of these events: ${events.join(', ')}.`,
-    /** A work copy with a link at the session folder, its `.claude` folder or the hook settings file. */
-    linkGap: (id: string, part: 'file' | 'folder'): string => `${id}: the hook settings ${part} of the work copy is a link, and the check does not read it.`,
-    /** A work copy whose hook settings the check cannot read. `reason` is the read fault. */
-    unreadGap: (id: string, reason: string): string => `${id}: the hook settings of the work copy are not checked (${reason}).`,
+    /** A worker whose hook settings lack the own hook of these events. `place` is its work copy or its folder. */
+    gap: (id: string, place: WorkerPlace, events: readonly HookEvent[]): string =>
+      `${id}: the hook settings of the ${place} lack the hook of these events: ${events.join(', ')}.`,
+    /** A worker with a link at the session folder, its `.claude` folder or the hook settings file. */
+    linkGap: (id: string, place: WorkerPlace, part: 'file' | 'folder'): string =>
+      `${id}: the hook settings ${part} of the ${place} is a link, and the check does not read it.`,
+    /** A worker whose hook settings the check cannot read. `reason` is the read fault. */
+    unreadGap: (id: string, place: WorkerPlace, reason: string): string => `${id}: the hook settings of the ${place} are not checked (${reason}).`,
     remedies: {
       /** Each start of the worker adds the missing hooks. `resume` is the command that starts the worker again. */
       resume: (resume: string): string => `The next start of the ${roles.worker} adds them. Stop the ${roles.worker} if it runs, then run "${resume}".`,
