@@ -38,6 +38,8 @@ The checks of your access to GitHub are in part 3. Do them after you set up your
 
 Native Windows does not work. Every command exits with code 1 and says to use WSL.
 
+With a git older than 2.26, `factory start` exits with code 1 and starts no session. `factory upgrade` and `factory init` exit with code 1 when they must change `.factory/`, and `factory doctor` fails the check `tools`.
+
 Factory sessions talk to each other with the cross-session messages of Claude Code (`SendMessage`). These messages need Claude Code 2.1.224 or newer.
 
 **Your own login and subscription.** Use your own Claude Code account on your own subscription. Use one login on this machine. The plan must allow auto mode, because factory starts all its sessions in auto mode. This guide gives no command for this check. Start `claude` in a terminal window. Read the account and the plan that it shows. If you can not tell, stop and check your plan first.
@@ -133,7 +135,7 @@ factory doctor
 
 `factory doctor` checks the factory, its config and its state. It exits with a code other than 0 when a check fails. Fix each failure before you go on.
 
-To give your factory to another person, see [Share a factory](../README.md#share-a-factory).
+To give your factory to another person, see [Share a factory](https://github.com/dean0x/factory/blob/main/docs/commands.md#share-a-factory).
 
 ## 6. Start
 
@@ -180,7 +182,7 @@ After `factory start`, your terminal window is inside tmux. To type the next com
 
 ## 8. Make the first worker
 
-In this guide, a worker is a Claude Code session in its own work copy of one project. You can also start a worker in a folder of yours. See the README. The factory session must run, so run `factory start` first.
+In this guide, a worker is a Claude Code session in its own work copy of one project. You can also [start a worker in a folder of yours](https://github.com/dean0x/factory/blob/main/docs/commands.md#start-a-worker-in-your-own-folder). The factory session must run, so run `factory start` first.
 
 **Step 1. Write the assignment.** Place: the factory folder. Make a plain text file under `.factory/orders/`, for example `.factory/orders/assignment-1.md`. Write in it what the worker must do. The file can have at most 1 MiB.
 
@@ -220,7 +222,7 @@ factory item add --title "Fix the login page" --track web --field priority=P1
 factory item list
 ```
 
-The command `item add` needs a `board` block in `factory.yaml`. The package holds a sample with that block, `examples/factory.board.yaml`, in the folder of the installed package. Copy the block into your `factory.yaml`. The sample makes the field `priority` required. No command needs python3, jq or glow. See [Use the local board](../README.md#use-the-local-board).
+The command `item add` needs a `board` block in `factory.yaml`. The package holds a sample with that block, `examples/factory.board.yaml`, in the folder of the installed package. Copy the block into your `factory.yaml`. The sample makes the field `priority` required. No command needs python3, jq or glow. See [Use the local board](https://github.com/dean0x/factory/blob/main/docs/commands.md#use-the-local-board).
 
 ## 10. Dismiss a worker
 
