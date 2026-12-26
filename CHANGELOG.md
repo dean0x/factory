@@ -2,11 +2,22 @@
 
 ## [Unreleased]
 
-Factory can now start a worker in a folder that you already have, and it keeps your files there. A session can also save short notes for later.
+## [0.9.0] - 2026-12-26
+
+You can now start a worker in a folder that you already have, and save short notes that a session reads after a clear or a compact.
 
 - **Work in your own folder.** `factory worker new ID --in FOLDER` starts a worker there, with no work copy and no branch.
 - **Your folder stays.** `factory dismiss` ends such a worker. It never deletes, moves or empties the folder.
-- **Notes for later.** `factory note` keeps short notes that a session can read after a clear or a compact.
+- **Notes for later.** `factory note` saves a short note. A session can read its last notes after a clear or a compact.
+
+**To update**
+
+If you come from 0.7.0 or an earlier version, read "Before you update" in the notes of 0.8.0 first.
+
+1. Install the new version: `npm install --global @dean0x/factory@latest`.
+2. In the factory folder, run `factory upgrade --dry-run`. If it names an edit, follow the Git instructions in its message. Run it again until it names none.
+3. Run `factory upgrade`.
+4. In a terminal window outside the factory session, run `factory reboot`. If it names a pane, answer the question in that pane.
 
 ### Added
 
