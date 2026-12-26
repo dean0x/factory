@@ -3,7 +3,7 @@ import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/er
 import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { workerFolderHome } from '../core/home.js';
-import { isWrittenInside, requireOutsideWorkerSettings } from '../core/paths.js';
+import { isWrittenInside, requireOutsideWorkerSettings, rerunOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
 import { tmuxFolderWord } from '../launch/tmux.js';
@@ -38,16 +38,20 @@ const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workC
 
 const subjectOf = (id: string, folder: string): string => `the folder ${folder} of the ${roles.worker} ${id}`;
 
-const rerunOf = (again: string): string => `Then run "${commandText(again)}" again.`;
-
 /** The end of each remedy for a folder of a user. For `reboot` it also names the way out. */
 const retryOf = (id: string, again: string): string =>
   again === commands.reboot ? `Or run "${commandText(commands.dismiss)} ${id}". ${rerunOf(again)}` : rerunOf(again);
 
+/**
+ * The remedy of a settings check without its last sentence, which says to run the command again. The end with the way out
+ * takes its place.
+ */
+const remedyOf = (error: CliError, again: string, fallback: string): string =>
+  error.hint?.replace(rerunOf(again), '').trimEnd() ?? fallback;
+
 /** A fault of the settings file of a folder of a user, with the name of its worker. The kind of the error stays. */
 export const folderSettingsFault = (id: string, folder: string, again: string, error: CliError): CliError => {
-  // The hint of a settings check ends with the sentence to run the command again. The end with the way out takes its place.
-  const remedy = error.hint?.replace(rerunOf(again), '').trimEnd() ?? 'Check the settings file.';
+  const remedy = remedyOf(error, again, 'Check the settings file.');
   return { ...error, message: `cannot use ${subjectOf(id, folder)}: ${error.message}`, hint: `${remedy} ${retryOf(id, again)}` };
 };
 
@@ -64,8 +68,8 @@ export const requireWorkerFolder = async (
     return refuse('it must be an absolute path with no extra parts', 'Use the full path of the folder.');
   }
   if (!tmuxFolderWord(folder).ok) return refuse('the session would start in another folder', 'Use a folder with no "##[" in its path.');
-  const settings = await requireOutsideWorkerSettings(deps, folder);
-  if (!settings.ok) return refuse(settings.error.message, settings.error.hint ?? 'Check the settings folder of Claude Code.');
+  const settings = await requireOutsideWorkerSettings(deps, folder, again);
+  if (!settings.ok) return refuse(settings.error.message, remedyOf(settings.error, again, 'Check the settings folder of Claude Code.'));
 
   const kind = await deps.fs.lstat(folder);
   if (!kind.ok) return failure(`cannot check ${subject}: ${kind.error.message}`, `Check the folder. ${retry}`);

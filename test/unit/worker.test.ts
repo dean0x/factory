@@ -12,6 +12,7 @@ import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, st
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
+import { requireWorkerFolder } from '../../src/workers/folder.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
@@ -1370,6 +1371,52 @@ describe('worker new --in: a folder that holds the settings folder of Claude Cod
     expect(result.error).toContain('it holds the settings folder of Claude Code');
     expect(result.error).toContain('factory worker new alpha --in');
     expectNothingChanged(made);
+  });
+});
+
+describe('the folder check: a refusal for a settings folder says the command to run again one time', () => {
+  const AGAIN = 'worker resume alpha';
+  const RERUN = `Then run "factory ${AGAIN}" again.`;
+  const APART = '/work/own';
+  interface Refusal {
+    readonly name: string;
+    readonly env: Readonly<Record<string, string>>;
+    readonly folder?: string;
+    readonly unresolved?: string;
+    readonly remedy: string;
+  }
+
+  it.each<Refusal>([
+    { name: 'HOME is not absolute', env: { HOME: 'person' }, remedy: 'Set HOME to an absolute path.' },
+    {
+      name: 'CLAUDE_CONFIG_DIR is not absolute', env: { HOME: '/person', CLAUDE_CONFIG_DIR: 'moved' },
+      remedy: 'Set CLAUDE_CONFIG_DIR to an absolute path.',
+    },
+    {
+      name: 'the folder holds a settings folder', env: { HOME: '/work/person' }, folder: '/work',
+      remedy: 'Use a folder that keeps its settings separate from the settings of Claude Code.',
+    },
+    { name: 'a settings folder cannot be resolved', env: { HOME: '/person' }, unresolved: '/person/.claude', remedy: 'Restore /person/.claude.' },
+    {
+      name: 'the moved settings folder cannot be resolved', env: { HOME: '/person', CLAUDE_CONFIG_DIR: '/moved' }, unresolved: '/moved',
+      remedy: 'Check CLAUDE_CONFIG_DIR.',
+    },
+  ])('when $name', async ({ env, folder = APART, unresolved, remedy }) => {
+    const base = createFakeDeps({ env });
+    base.seedDir(folder);
+    base.seedDir('/person/.claude');
+    base.seedDir('/moved');
+    const realpath = async (path: string) => (path === unresolved ? failure(`cannot resolve ${path}`) : base.fs.realpath(path));
+    const result = await requireWorkerFolder({ ...base, fs: { ...base.fs, realpath } }, HOME, { id: 'alpha', folder }, AGAIN);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', hint: `${remedy} ${RERUN}` } });
+  });
+
+  it('names the two ways out and then the command one time for a reboot', async () => {
+    const deps = createFakeDeps({ env: { HOME: 'person' } });
+    const result = await requireWorkerFolder(deps, HOME, { id: 'alpha', folder: APART }, 'reboot');
+    expect(result).toMatchObject({ ok: false, error: {
+      hint: 'Set HOME to an absolute path. Or run "factory dismiss alpha". Then run "factory reboot" again.',
+    } });
   });
 });
 

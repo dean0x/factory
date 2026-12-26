@@ -14,7 +14,7 @@ const MAX_LINES = 10;
 // Allow four UTF-8 bytes per character, the date and separators, and one line at the cut.
 const TAIL_BYTES = (MAX_LINES + 1) * (4 * boardTextLimits.maxNoteChars + 32);
 const USE_SESSION = `Run "${commandText(commands.note)}" from a session that ${capitalize(program)} started.`;
-const TEXT_REMEDY = `Give one line of at most ${boardTextLimits.maxNoteChars} visible characters.`;
+const TEXT_REMEDY = `Give one line of at most ${boardTextLimits.maxNoteChars} visible characters. Then run "${commandText(commands.note)}" again.`;
 const CHECK_PATH = `Check the notes file and its folders, then run "${commandText(commands.doctor)}".`;
 
 const checkNotesPath = async (deps: Deps, home: string, path: string): Promise<CliResult<void>> => {
