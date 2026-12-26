@@ -453,8 +453,9 @@ describe('folder workers through the command', () => {
       { name: 'the parent of the real user Claude folder', folder: '/private-config', links: { [USER_CLAUDE]: REAL_CLAUDE }, code: 4, reason: REAL_CLAUDE },
       { name: 'the moved Claude folder', folder: `${MOVED_CLAUDE}/nested`, code: 4, reason: 'Claude Code' },
       { name: 'the real path of the moved Claude folder', folder: '/moved-config', links: { [MOVED_CLAUDE]: '/moved-config' }, code: 4, reason: 'Claude Code' },
-      { name: 'a missing user Claude folder', folder: FOLDER, code: 4, reason: USER_CLAUDE },
-    ])('refuses $name and starts no pane for it', async ({ name, folder, links, code, reason }) => {
+      { name: 'a dead link at the user Claude folder', folder: FOLDER, links: { [USER_CLAUDE]: '/gone/config' }, dead: USER_CLAUDE, code: 4, reason: USER_CLAUDE },
+      { name: 'a dead link at the moved Claude folder', folder: FOLDER, links: { [MOVED_CLAUDE]: '/gone/config' }, dead: MOVED_CLAUDE, code: 4, reason: MOVED_CLAUDE },
+    ])('refuses $name and starts no pane for it', async ({ name, folder, links, dead, code, reason }) => {
       const made = await withFolder(words[0] ?? '', links);
       made.deps.seedDir(REAL_CLAUDE);
       made.deps.seedDir(folder);
@@ -463,7 +464,7 @@ describe('folder workers through the command', () => {
       seedFolder(made.deps, folder);
       if (name === 'a missing folder') await made.deps.fs.remove(folder);
       if (name === 'a file in place of the folder') made.deps.seed(folder, 'not a folder');
-      if (name === 'a missing user Claude folder') await made.deps.fs.remove(USER_CLAUDE);
+      if (dead !== undefined) await made.deps.fs.remove(dead);
       const result = await run(made.deps, words);
       expect(result.code, result.text).toBe(words[0] === 'start' ? 0 : code);
       expect(result.text).toContain('worker beta');
@@ -485,6 +486,14 @@ describe('folder workers through the command', () => {
     const made = await withFolder(command);
     const words = command === 'worker' ? [command, 'resume', 'beta'] : command === 'restart' ? [command, 'beta'] : [command];
     const result = await run(made.deps, words);
+    expect(result.code, result.text).toBe(0);
+    expect(workerPanes(made).find((pane) => pane.options[tmuxNames.optionWorker] === 'beta')?.cwd).toBe(FOLDER);
+  });
+
+  it.each([USER_CLAUDE, MOVED_CLAUDE])('starts the worker when %s does not exist', async (path) => {
+    const made = await withFolder('worker');
+    await made.deps.fs.remove(path);
+    const result = await run(made.deps, ['worker', 'resume', 'beta']);
     expect(result.code, result.text).toBe(0);
     expect(workerPanes(made).find((pane) => pane.options[tmuxNames.optionWorker] === 'beta')?.cwd).toBe(FOLDER);
   });

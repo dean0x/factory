@@ -156,13 +156,19 @@ export const requireOutsideWorkerSettings = async (deps: Deps, folder: string): 
   if (conflict(standard)) return refuse(standard);
   if (configured !== null && conflict(configured)) return refuse(configured);
 
-  const real = await deps.fs.realpath(standard);
-  if (!real.ok) return safetyRefusal(`cannot resolve the settings folder of Claude Code ${standard}`, `Restore ${standard}.`);
-  if (conflict(real.value)) return refuse(real.value);
-  if (configured !== null && resolve(configured) !== standard) {
-    const moved = await deps.fs.realpath(configured);
-    if (!moved.ok) return safetyRefusal(`cannot resolve the settings folder of Claude Code ${configured}`, `Check ${env.claudeConfigDir}.`);
-    if (conflict(moved.value)) return refuse(moved.value);
+  const resolveFolder = async (path: string): Promise<CliResult<string>> => {
+    const entry = await deps.fs.lstat(path);
+    if (!entry.ok) return entry;
+    return entry.value === null ? realPathOf(deps, path) : deps.fs.realpath(path);
+  };
+  const folders = configured === null || resolve(configured) === standard ? [standard] : [standard, configured];
+  for (const path of folders) {
+    const real = await resolveFolder(path);
+    if (!real.ok) {
+      const hint = path === standard ? `Restore ${standard}.` : `Check ${env.claudeConfigDir}.`;
+      return safetyRefusal(`cannot resolve the settings folder of Claude Code ${path}`, hint);
+    }
+    if (conflict(real.value)) return refuse(real.value);
   }
   return ok(undefined);
 };
