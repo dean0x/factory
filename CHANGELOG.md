@@ -2,7 +2,36 @@
 
 ## [Unreleased]
 
+Factory can now start a worker in a folder that you already have, and it keeps your files there. A session can also save short notes for later.
+
+- **Work in your own folder.** `factory worker new ID --in FOLDER` starts a worker there, with no work copy and no branch.
+- **Your folder stays.** `factory dismiss` ends such a worker. It never deletes, moves or empties the folder.
+- **Notes for later.** `factory note` keeps short notes that a session can read after a clear or a compact.
+
+### Added
+
+- `factory worker new ID --in FOLDER` starts a worker in a folder that exists. The folder needs no git repo. Factory writes only `.claude/settings.local.json` there.
+- Before Factory replaces a value of yours in that file, it saves the old file in `.factory/backups/`. `dismiss` gives back your status line and idle compaction value if the file still has the value of Factory.
+- Lists show `-` as the project of such a worker. The JSON of `worker list`, `status` and `board` gives `project: null` and the key `folder`.
+- For such a worker, use `factory send ID --clear "TEXT"`. `factory worker reset` is only for a worker with a work copy.
 - `factory note` saves a short note or shows the last ten notes of the session. For an older factory folder, run `factory upgrade` to add the ignore rule for coordinator notes.
+- The coordinator and worker texts tell a session to run `factory note` after a clear or a compact.
+
+### Fixed
+
+- `upgrade` and `upgrade --dry-run` name all uncommitted template files in one message, not only the first.
+
+### Known limits
+
+- The board shows no token use for an item of a worker with a folder.
+- `factory pr merge` does not find such an item by its branch. Merge on GitHub, then run `factory item record ID --ref PR --project PROJECT`.
+- For a folder path with non-ASCII characters or more than 200 characters, `look` shows `-` for age and context size. `send` cannot confirm that text arrived there.
+- The folder check knows another Factory folder only if the factory list holds it.
+- Workers of two Factory folders in one folder do not know about each other.
+
+### Go back to 0.8.1
+
+Version 0.8.1 does not accept the record of a worker with a folder. Before you install 0.8.1, run `factory dismiss ID --yes` for each such worker with this version. If you do not, 0.8.1 cannot dismiss or start these workers, and its `reboot` ends their panes.
 
 ## [0.8.1] - 2026-12-26
 
@@ -10,14 +39,14 @@ Factory now starts a session again, also if that session never got a prompt. It 
 
 - **Sessions start again without a repair by hand.** If a session never got a prompt, `factory start` and `factory reboot` give it a new conversation. Before, that session ended at each start.
 - **Find the session that waits.** If Claude Code asks a question about a folder, `factory start` and `factory reboot` name the session and its pane. `factory look` shows it as waiting.
-- **Know before you update.** `factory upgrade --dry-run` names each edit that you did not commit and that would stop the real run.
+- **Know before you update.** `factory upgrade --dry-run` names an edit that you did not commit and that would stop the real run.
 
 **To update**
 
 If you come from 0.7.0 or an earlier version, read "Before you update" in the notes of 0.8.0 first.
 
 1. Install the new version: `npm install --global @dean0x/factory@latest`.
-2. In the factory folder, run `factory upgrade --dry-run`. If it names an edit, follow the Git instructions in its message.
+2. In the factory folder, run `factory upgrade --dry-run`. If it names an edit, follow the Git instructions in its message. Run it again until it names none.
 3. Run `factory upgrade`.
 4. In a terminal window outside the factory session, run `factory reboot`. If it names a pane, answer the question in that pane.
 
