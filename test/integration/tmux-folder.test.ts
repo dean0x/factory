@@ -167,9 +167,16 @@ describe.skipIf(!hasTmux)('the folder of a pane in a real tmux', () => {
   });
 });
 
-/** The fake claude adds the folder where it runs to a list, then sleeps. */
+/** The fake claude adds the folder where it runs, and the factory folder of its environment, to two lists. Then it sleeps. */
 const fakeClaude = (dir: string): string =>
-  ['#!/bin/sh', `pwd -P >> '${join(dir, 'folders')}'`, INPUT_BOX, 'exec sleep 300', ''].join('\n');
+  [
+    '#!/bin/sh',
+    `printf '%s\\n' "$FACTORY_HOME" >> '${join(dir, 'homes')}'`,
+    `pwd -P >> '${join(dir, 'folders')}'`,
+    INPUT_BOX,
+    'exec sleep 300',
+    '',
+  ].join('\n');
 
 /** Wait until the fake claude ran this many times, and give the folders in order. The wait has an upper bound. */
 const launchFolders = async (dir: string, count: number): Promise<string[]> => {
@@ -205,5 +212,8 @@ describe.skipIf(!hasTmux)('factory with a hash sign in its folder names (built b
     await factory('worker', 'new', 'beta', '--project', 'web', '--yes');
 
     expect(await launchFolders(root, 3)).toEqual([join(home, 'coordinator'), folder, join(home, 'work-copies', 'web', 'beta')]);
+    // The words of the program and the home option of the session keep the name as it is.
+    expect(await readFile(join(root, 'homes'), 'utf8')).toBe(`${home}\n`.repeat(3));
+    expect((await run(['-u', 'show-options', '-q', '-v', '-t', '=demo:', '@factory_home']))).toBe(home);
   });
 });
