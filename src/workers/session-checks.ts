@@ -8,7 +8,7 @@ import { isRecord } from '../migrate/inspect.js';
 import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { OwnSessionRead } from './last-seen.js';
-import { requireWorkerFolder } from './folder.js';
+import { passesLostFolder, requireWorkerFolder } from './folder.js';
 import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath, type WorkerRecord } from './registry.js';
 
 /**
@@ -197,8 +197,16 @@ export const readWorkerHookSettings = async (deps: Deps, home: string, worker: W
 export const hooksOffReason = (file: string): string =>
   `${claudeSettingKeys.disableAllHooks} is true in ${file}, so Claude Code runs no hook`;
 
-/** The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system only. */
-export const hooksOffFileOf = async (deps: Deps, home: string, worker: WorkerRecord): Promise<CliResult<string | null>> => {
+/**
+ * The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system, or a
+ * folder of the user that failed its check. With `allowLostFolder`, a folder that is gone or became a link gives null.
+ */
+export const hooksOffFileOf = async (
+  deps: Deps, home: string, worker: WorkerRecord, allowLostFolder = false,
+): Promise<CliResult<string | null>> => {
+  const lost = await passesLostFolder(deps, worker, allowLostFolder);
+  if (!lost.ok) return lost;
+  if (lost.value) return ok(null);
   const read = await readWorkerHookSettings(deps, home, worker);
   if (!read.ok) return read;
   return ok(read.value.state === 'plain' && read.value.hooksOff ? read.value.file : null);
@@ -219,6 +227,8 @@ export interface LiveSessionRequest {
   readonly pid: number;
   /** The first millisecond of the start second of the process, when the caller read it. */
   readonly startMs?: number;
+  /** For a dismiss: a folder of the user that is gone or became a link is no doubt about the session. */
+  readonly allowLostFolder?: true;
 }
 
 /**
@@ -229,7 +239,9 @@ export interface LiveSessionRequest {
 export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
   const record = await readWorkerRecord(deps, request.home, request.workerId);
   if (!record.ok) return record;
-  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, request.home, record.value.record) : ok(null);
+  const file = record.value.state === 'valid'
+    ? await hooksOffFileOf(deps, request.home, record.value.record, request.allowLostFolder === true)
+    : ok(null);
   if (!file.ok) return file;
   if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });
   const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;

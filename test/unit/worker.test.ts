@@ -11,7 +11,7 @@ import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, st
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
-import { writeWorkerSession } from '../../src/workers/last-seen.js';
+import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
@@ -2408,5 +2408,137 @@ describe('worker resume: the code of a setup file with a fault', () => {
     seedSetupText(made.deps, HOME, 'x'.repeat(maxSetupTextBytes + 1));
     expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(1);
     expect(made.events).not.toContain('tmux split-window');
+  });
+});
+
+describe('worker new --in: the dismiss of a worker of the folder', () => {
+  const MINE = { type: 'command', command: 'my-line' };
+  const OLD = { statusLine: MINE, idleCompaction: true, model: 'opus' };
+  const NEW_BETA = FOLDER_ARGS.map((word) => word === 'alpha' ? 'beta' : word);
+  const BETA_INBOX = `${HOME}/.factory/workers/beta/inbox`;
+
+  const userFolder = (old: Readonly<Record<string, unknown>> = OLD): Made =>
+    inFolder({ seed: { [FOLDER_SETTINGS]: JSON.stringify(old) }, program: startsSession(HOME, 'alpha') });
+  const settingsOf = (made: Made): Record<string, unknown> => JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null') as Record<string, unknown>;
+  const recordFor = (made: Made, id: string): Record<string, unknown> =>
+    JSON.parse(made.deps.files.get(RECORD.replace('/alpha/', `/${id}/`)) ?? 'null') as Record<string, unknown>;
+  const backupOf = (made: Made, id: string): unknown => {
+    const name = recordFor(made, id)['settings_backup'];
+    return name === undefined ? undefined : JSON.parse(made.deps.files.get(join(layoutOf(HOME).backupsDir, String(name))) ?? 'null');
+  };
+  const ran = async (made: Made, args: readonly string[] = FOLDER_ARGS): Promise<void> => {
+    const result = await runNewCli(made, args);
+    expect(result.code, result.error).toBe(0);
+  };
+  const endPane = async (made: Made, id: string): Promise<void> => {
+    for (const pane of made.tmux.panes().filter((candidate) => candidate.options['@worker'] === id)) {
+      expect((await made.deps.run('tmux', ['kill-pane', '-t', pane.id])).ok).toBe(true);
+    }
+  };
+  let sessions = 0;
+  /** One hook event of the session of a worker, so that it waits at its prompt. */
+  const waits = async (made: Made, id: string): Promise<void> => {
+    sessions += 1;
+    const session = `00000000-0000-4000-8000-${String(sessions).padStart(12, '0')}`;
+    expect((await writeWorkerSession(made.deps, HOME, id, session)).ok).toBe(true);
+    expect((await writeLastSeen(made.deps, HOME, session, { kind: 'event', event: 'Stop' }, id)).ok).toBe(true);
+  };
+  const dismissed = async (made: Made, id = 'alpha'): Promise<string> => {
+    await waits(made, id);
+    const result = await runNewCli(made, ['dismiss', id, '--yes', '--home', HOME]);
+    expect(result.code, result.error).toBe(0);
+    return result.text;
+  };
+  /** The deps in which `act` runs once, to its end, before the first matching file call. */
+  const during = (made: Made, method: 'mkdir' | 'writeTextExclusive', match: (path: string) => boolean, act: () => Promise<void>): Made => {
+    let done = false;
+    const original = made.deps.fs[method] as (path: string, ...rest: readonly unknown[]) => Promise<unknown>;
+    const fs = {
+      ...made.deps.fs,
+      [method]: async (path: string, ...rest: readonly unknown[]) => {
+        if (!done && match(path)) {
+          done = true;
+          await act();
+        }
+        return original(path, ...rest);
+      },
+    };
+    return { ...made, deps: { ...made.deps, fs } as FakeDeps };
+  };
+
+  it.each([
+    ['a status line and an idle value', OLD],
+    ['only an idle value', { idleCompaction: true, model: 'opus' }],
+  ])('gives %s of the user back after each dismiss, also in a second use of the folder', async (_name, old) => {
+    const made = userFolder(old);
+    for (const use of [1, 2]) {
+      made.deps.advance(1000);
+      await ran(made);
+      expect(settingsOf(made), `use ${use}`).toMatchObject({ statusLine: ownSettingsEntries.statusLine, idleCompaction: false });
+      expect(backupOf(made, 'alpha'), `use ${use}`).toMatchObject(old);
+      await dismissed(made);
+      expect(settingsOf(made), `use ${use}`).toMatchObject(old);
+    }
+  });
+
+  it('takes no hook of Factory as a proof from a worker that had no session and has no backup', async () => {
+    const made = userFolder({ ...ownSettingsEntries, idleCompaction: true });
+    expect((await writeWorkerRecord(made.deps, HOME, { id: 'gamma', folder: FOLDER })).ok).toBe(true);
+    await ran(made);
+    expect(backupOf(made, 'alpha')).toMatchObject({ idleCompaction: true });
+  });
+
+  it.each([
+    ['this worker', 'alpha', ['worker', 'resume', 'alpha', '--home', HOME]],
+    ['another worker of the folder', 'alpha', NEW_BETA],
+  ])('keeps an idle value of Factory out of the values of the user after a session of %s', async (_name, id, next) => {
+    const made = userFolder({ model: 'opus' });
+    // A worker with a work copy keeps the tmux session up.
+    await succeeded(made, { words: ['new', 'keep'] });
+    await ran(made);
+    await waits(made, id);
+    if (next[1] === 'resume') await endPane(made, 'alpha');
+    const config = sampleConfig();
+    seedConfig(made.deps, HOME, { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: true } } });
+    await ran(made, next);
+    expect(settingsOf(made)['idleCompaction']).toBe(true);
+    expect(recordFor(made, 'alpha')['settings_backup']).toBeUndefined();
+    if (next[1] === 'new') expect(recordFor(made, 'beta')['settings_backup']).toBeUndefined();
+  });
+
+  it('loses no value when the first worker is dismissed between the record and the settings of the second', async () => {
+    const made = userFolder();
+    await ran(made);
+    let text = '';
+    const racing = during(made, 'mkdir', (path) => path === BETA_INBOX, async () => {
+      text = await dismissed(made);
+      made.deps.advance(1000);
+      // A later change of the user, which the second worker replaces in its turn.
+      made.deps.seed(FOLDER_SETTINGS, JSON.stringify({ ...settingsOf(made), statusLine: { type: 'command', command: 'later-line' } }));
+    });
+    await ran(racing, NEW_BETA);
+    expect(text).toContain('No value is given back: the worker beta uses this folder too.');
+    expect(backupOf(made, 'beta')).toMatchObject(OLD);
+    await dismissed(made, 'beta');
+    expect(settingsOf(made)).toMatchObject(OLD);
+  });
+
+  it('writes no settings of a second worker while the first gives the values back', async () => {
+    const made = userFolder();
+    await succeeded(made, { words: ['new', 'keep'] });
+    await ran(made);
+    let second = { code: -1, error: '' };
+    const racing = during(made, 'writeTextExclusive', (path) => path.startsWith(`${FOLDER_SETTINGS}.tmp-`), async () => {
+      second = await runNewCli(made, NEW_BETA);
+    });
+    await dismissed(racing);
+    expect(second.code).not.toBe(0);
+    expect(second.error).toContain('lock');
+    expect(settingsOf(made)).toMatchObject(OLD);
+    made.deps.advance(1000);
+    await ran(made, ['worker', 'resume', 'beta', '--home', HOME]);
+    expect(backupOf(made, 'beta')).toMatchObject(OLD);
+    await dismissed(made, 'beta');
+    expect(settingsOf(made)).toMatchObject(OLD);
   });
 });

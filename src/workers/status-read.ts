@@ -25,6 +25,8 @@ export interface StatusRequest {
    * the same list gives it here, so one list call serves both. Without it, the read makes the call.
    */
   readonly panes?: readonly PaneRow[] | null;
+  /** For a dismiss: a folder of the user that is gone or became a link is no doubt about its session. */
+  readonly allowLostFolder?: true;
 }
 
 export interface StatusReport {
@@ -62,6 +64,7 @@ const doubtsOf = async (
   records: readonly WorkerRecord[],
   panes: readonly PaneRow[] | null,
   lines: ReadonlyMap<string, LineRead>,
+  allowLostFolder: boolean,
 ): Promise<{ readonly doubts: ReadonlyMap<string, SessionDoubt>; readonly warning: string | null }> => {
   const doubts = new Map<string, SessionDoubt>();
   const events: { readonly id: string; readonly pid: number; readonly eventAt: string }[] = [];
@@ -69,7 +72,7 @@ const doubtsOf = async (
     const { id } = record;
     const { row } = paneOf(panes ?? [], id);
     if (row === null || row.dead) continue;
-    const file = await hooksOffFileOf(deps, home, record);
+    const file = await hooksOffFileOf(deps, home, record, allowLostFolder);
     const read = lines.get(id);
     const eventAt = read?.kind === 'line' ? read.line[lastSeen.keys.eventAt] : null;
     if (!file.ok) doubts.set(id, { kind: 'fault', reason: file.error.message });
@@ -131,7 +134,8 @@ export const readStatus = async (deps: Deps, request: StatusRequest): Promise<Cl
 
   const workers = records.value.workers;
   const lines = await linesOf(deps, home, workers);
-  const { doubts, warning: startWarning } = await doubtsOf(deps, home, workers, panes.value, lines);
+  const allowLostFolder = request.allowLostFolder === true;
+  const { doubts, warning: startWarning } = await doubtsOf(deps, home, workers, panes.value, lines, allowLostFolder);
   const holds = await holdsOf(deps, home, workers);
   const items = await itemsOf(deps, home, workers, workItems);
   const built = buildStatus({

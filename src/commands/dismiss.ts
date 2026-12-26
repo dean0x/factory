@@ -4,12 +4,13 @@ import { displayLine, printable, tableLines, type CommandOutput, type JsonDoc, t
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
+import type { StayReason } from '../core/claude-settings.js';
 import type { IgnoredList } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
-import { err, ok } from '../core/result.js';
+import { err, ok, type Result } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import type { PaneRow } from '../launch/tmux.js';
-import { commandLines, commands, commandText, dismissWords, files, flags, flagText, lastSeen, roles, schemaIds, statusWords } from '../names.js';
+import { capitalize, commandLines, commands, commandText, dismissWords, files, flags, flagText, lastSeen, program, roles, schemaIds, statusWords } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import {
   checkPushed,
@@ -27,12 +28,14 @@ import {
   type WorkerFileList,
   type PushedCheck,
 } from '../workers/dismiss.js';
+import { freeFolderWorker, planFolderDismiss, type FolderDismissPlan, type FreedFolderWorker } from '../workers/dismiss-folder.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import { requireOtherPane } from '../workers/lifecycle.js';
 import { readPanes } from '../workers/panes.js';
-import { requireRecord } from '../workers/registry.js';
+import { requireRecord, type FolderWorkerRecord } from '../workers/registry.js';
 import { readStatus } from '../workers/status-read.js';
 import type { CopyWorkerStatus, WorkerStatus } from '../workers/status.js';
+import type { StopOutcome } from '../workers/stop.js';
 import { unknownItem, type WorkItem, type WorkItemPort } from '../workers/work-items.js';
 
 export interface DismissOptions {
@@ -91,6 +94,9 @@ const mergedHeadsOf = (work: WorkItem): readonly string[] => (work.state === 'kn
 
 const openItemsOf = (work: WorkItem): readonly string[] => (work.state === 'known' ? work.open : []);
 
+const openWorkConsents = (id: string, work: WorkItem): readonly string[] =>
+  openItemsOf(work).map((item) => `the ${roles.worker} ${id} has open work: ${item}`);
+
 /**
  * The checks of the path and of the work for the workers of one run. Each clone is fetched once for the run: a later call for a
  * worker of the same clone uses the answer of the first fetch, so every worker of a clone is judged by one state of the remote.
@@ -112,7 +118,7 @@ const inspectorOf = (deps: Deps, home: string, config: FactoryConfig): ((entry: 
 /** The reasons of a free that need the consent of the user: `--yes` with an answer in the terminal, or `--force`. */
 const consentsOf = ({ plan, work, check }: Inspected): readonly string[] => [
   ...(check.unpushed === null ? [] : [check.unpushed]),
-  ...openItemsOf(work).map((item) => `the ${roles.worker} ${plan.id} has open work: ${item}`),
+  ...openWorkConsents(plan.id, work),
 ];
 
 /** True when the commits are on the remote and the removal of the work copy loses no file and no commit. */
@@ -142,10 +148,13 @@ const stopLines = (id: string, stops: readonly DismissStop[], consents: readonly
   text(`Nothing changed for the ${roles.worker} ${id}. After these steps, run "${commandText(dismissLine(id))}" again.`),
 ];
 
+/** What a consent does not lose: a work copy goes and its commits stay, or the folder of the user stays. */
+const STAYS = { copy: 'Its commits stay in the clone.', folder: 'Its folder stays.' } as const;
+
 /** The lines of a worker that waits for consent in a run that can not ask: the remedy names the command that gives it. */
-const forceNeededLines = (id: string, consents: readonly string[]): readonly OutLine[] => [
+const forceNeededLines = (id: string, consents: readonly string[], stays: string): readonly OutLine[] => [
   ...consents.map((reason) => fail(`${dismissWords.stuck} ${reason}.`)),
-  text(`Nothing changed for the ${roles.worker} ${id}. To free it all the same, run "${commandText(forceLine(id))}". Its commits stay in the clone.`),
+  text(`Nothing changed for the ${roles.worker} ${id}. To free it all the same, run "${commandText(forceLine(id))}". ${stays}`),
 ];
 
 /** The ignored files that git does not hold: the removal of the work copy deletes them. */
@@ -196,22 +205,40 @@ const keptBranchLine = ({ plan, check }: Inspected): OutLine => {
 };
 
 /** The line for a worker whose work the board does not say: it is never shown as a worker with no open work. */
-const unknownWorkLines = ({ plan, work }: Inspected): readonly OutLine[] =>
-  work.state === 'known' ? [] : [text(`The board does not say if the ${roles.worker} ${plan.id} has open work.`)];
+const unknownWorkLines = (id: string, work: WorkItem): readonly OutLine[] =>
+  work.state === 'known' ? [] : [text(`The board does not say if the ${roles.worker} ${id} has open work.`)];
+
+/** What a dry run says about the pane of the worker. */
+const paneStepLines = (entry: WorkerStatus): readonly OutLine[] => {
+  const step = paneStep(entry);
+  if (step === null) return [];
+  const words = step === 'end' ? 'Would end the pane' : 'Would close the ended pane';
+  return [text(`${words} ${entry.pane} of the ${roles.worker} ${entry.id}.`)];
+};
+
+/** What a free did to the pane of the worker. */
+const stoppedLines = (stopped: StopOutcome, id: string): readonly OutLine[] => {
+  if (stopped.kind === 'no-pane') return [];
+  const [words, panes] = stopped.kind === 'stopped' ? ['Ended the pane', stopped.paneId] : ['Closed the ended pane', stopped.paneIds.join(', ')];
+  return [text(`${words} ${panes} of the ${roles.worker} ${id}.`)];
+};
+
+/** A warning for each open item that still names the worker after the free. */
+const unassignLines = (id: string, work: WorkItem): readonly OutLine[] =>
+  openItemsOf(work).map((item) =>
+    warn(`The item ${item} still names the ${roles.worker} ${id}. To change that, run "${commandText(commandLines.itemUnassign)} ${item}".`));
 
 const dryRunLines = (entry: WorkerStatus, inspected: Inspected, ignored: IgnoredList, workerFiles: WorkerFileList): readonly OutLine[] => {
   const { plan } = inspected;
-  const step = paneStep(entry);
   const consents = consentsOf(inspected);
   return [
-    ...(step === 'end' ? [text(`Would end the pane ${entry.pane} of the ${roles.worker} ${plan.id}.`)] : []),
-    ...(step === 'close' ? [text(`Would close the ended pane ${entry.pane} of the ${roles.worker} ${plan.id}.`)] : []),
+    ...paneStepLines(entry),
     text(`Would remove the work copy ${plan.workCopy}.`),
     text(`Would delete the record of the ${roles.worker} ${plan.id} and its last-seen line.`),
     keptBranchLine(inspected),
     ...ignoredLines(ignored, 'deletes'),
     ...workerFileLines(workerFiles, 'deletes'),
-    ...unknownWorkLines(inspected),
+    ...unknownWorkLines(plan.id, inspected.work),
     ...consentLines(consents),
     text(`Nothing changed. Run "${commandText(consents.length > 0 ? forceLine(plan.id) : yesLine(plan.id))}" to do it.`),
   ];
@@ -219,20 +246,88 @@ const dryRunLines = (entry: WorkerStatus, inspected: Inspected, ignored: Ignored
 
 const freedLines = (inspected: Inspected, freed: FreedWorker, ignored: IgnoredList, workerFiles: WorkerFileList): readonly OutLine[] => {
   const { plan, work } = inspected;
-  const { stopped } = freed;
   return [
-    ...(stopped.kind === 'stopped' ? [text(`Ended the pane ${stopped.paneId} of the ${roles.worker} ${plan.id}.`)] : []),
-    ...(stopped.kind === 'closed-dead' ? [text(`Closed the ended pane ${stopped.paneIds.join(', ')} of the ${roles.worker} ${plan.id}.`)] : []),
+    ...stoppedLines(freed.stopped, plan.id),
     text(`Removed the work copy ${plan.workCopy}.`),
     ...ignoredLines(ignored, 'deleted'),
     ...workerFileLines(workerFiles, 'deleted'),
     text(`Deleted the record of the ${roles.worker} ${plan.id}.`),
     keptBranchLine(inspected),
-    ...unknownWorkLines(inspected),
-    ...openItemsOf(work).map((item) =>
-      warn(`The item ${item} still names the ${roles.worker} ${plan.id}. To change that, run "${commandText(commandLines.itemUnassign)} ${item}".`)),
+    ...unknownWorkLines(plan.id, work),
+    ...unassignLines(plan.id, work),
   ];
 };
+
+/** Why a value of the user stays as it is in the settings file. */
+const STAY_WORDS: Readonly<Record<StayReason, string>> = {
+  changed: `it is not the value that ${program} writes`,
+  already: 'it has the value of the backup',
+  'no-old-value': 'the backup holds no value of yours for it',
+};
+
+/** What the dismiss does with each value of the user, or why it gives none back. */
+const giveBackLines = ({ settingsFile, giveBack }: FolderDismissPlan, dryRun: boolean): readonly OutLine[] => {
+  if (giveBack.kind === 'untouched') {
+    return [warn(`No value is given back, and ${program} writes nothing in ${settingsFile}: ${giveBack.reason}.`)];
+  }
+  if (giveBack.kind === 'none') return [text(`No value is given back: ${giveBack.reason}.`)];
+  const { givenBack, stays } = giveBack.plan;
+  return [
+    ...(givenBack.length === 0 ? [] : [text(`${dryRun ? 'Would give back' : 'Gave back'} your value of ${givenBack.join(' and ')}.`)]),
+    ...stays.map(({ key, why }) => text(`${key} stays as it is: ${STAY_WORDS[why]}.`)),
+  ];
+};
+
+/** What keeps the values of the backup after the dismiss: the copy of another worker of the folder, or nothing. */
+const afterBackup = ({ heir }: FolderDismissPlan, copy: string | null): string => {
+  if (heir === null) return 'No record names it after the dismiss, so a later cleanup can remove it.';
+  const record = `The record of the ${roles.worker} ${heir.worker.id}`;
+  return copy === null ? `${record} would name a copy of it.` : `${record} names a copy of it now: ${copy}.`;
+};
+
+/** The folder, the settings file and the backup that stay, and what happens to the values of the user. */
+const folderLines = (plan: FolderDismissPlan, dryRun: boolean, copy: string | null): readonly OutLine[] => {
+  const { folder, settingsFile, folderThere, backup, copyFault, giveBack } = plan;
+  return [
+    ...(folderThere ? [text(`The folder ${folder} and its files stay.`)] : []),
+    ...(giveBack.kind === 'untouched' ? [] : [text(`The settings file ${settingsFile} stays, with the hooks of ${program}.`)]),
+    ...(backup === null ? [] : [text(`The backup ${backup} stays. ${afterBackup(plan, copy)}`)]),
+    ...(copyFault === null ? [] : [warn(`${capitalize(copyFault)}.`)]),
+    ...giveBackLines(plan, dryRun),
+  ];
+};
+
+/** The same facts for the JSON document. */
+const folderFacts = ({ settingsFile, backup, heir, giveBack }: FolderDismissPlan, copy: string | null) => ({
+  settingsFile,
+  settingsBackup: backup,
+  backupNamedBy: heir?.worker.id ?? null,
+  backupCopy: copy,
+  givenBack: giveBack.kind === 'values' ? giveBack.plan.givenBack : [],
+  stays: giveBack.kind === 'values' ? giveBack.plan.stays.map(({ key, why }) => ({ value: key, why })) : [],
+  notGivenBack: giveBack.kind === 'values' ? null : giveBack.reason,
+});
+
+const folderDryRunLines = (
+  entry: WorkerStatus, plan: FolderDismissPlan, workerFiles: WorkerFileList, consents: readonly string[],
+): readonly OutLine[] => [
+  ...paneStepLines(entry),
+  ...folderLines(plan, true, null),
+  text(`Would delete the record of the ${roles.worker} ${entry.id} and its last-seen line.`),
+  ...workerFileLines(workerFiles, 'deletes'),
+  ...unknownWorkLines(entry.id, entry.workItem),
+  ...consentLines(consents),
+  text(`Nothing changed. Run "${commandText(consents.length > 0 ? forceLine(entry.id) : yesLine(entry.id))}" to do it.`),
+];
+
+const folderFreedLines = (entry: WorkerStatus, freed: FreedFolderWorker, workerFiles: WorkerFileList): readonly OutLine[] => [
+  ...stoppedLines(freed.stopped, entry.id),
+  ...folderLines(freed.plan, false, freed.copy),
+  ...workerFileLines(workerFiles, 'deleted'),
+  text(`Deleted the record of the ${roles.worker} ${entry.id}.`),
+  ...unknownWorkLines(entry.id, entry.workItem),
+  ...unassignLines(entry.id, entry.workItem),
+];
 
 /** What the run read before its first decision: the folder, the config, the session and the table of the workers. */
 interface Facts {
@@ -251,11 +346,13 @@ const factsOf = async (
   home: string,
   config: FactoryConfig,
   remedy: string,
+  folderDismiss = false,
 ): Promise<CliResult<Facts>> => {
   const session = config.core.node.id;
   const panes = await readPanes(deps, session, home, commandText(remedy));
   if (!panes.ok) return panes;
-  const read = await readStatus(deps, { home, config, workItems, panes: panes.value });
+  const lost = folderDismiss ? { allowLostFolder: true as const } : {};
+  const read = await readStatus(deps, { home, config, workItems, panes: panes.value, ...lost });
   if (!read.ok) return read;
   return ok({ home, config, session, panes: panes.value, entries: read.value.entries, warnings: read.value.warnings });
 };
@@ -268,25 +365,52 @@ interface Removal {
   readonly workerFiles: WorkerFileList;
 }
 
+/** The session of the worker is the one that the command saw. */
+const requireSameSession = async (deps: Deps, home: string, id: string, shown: string | null): Promise<CliResult<void>> => {
+  const session = await lineSessionOf(deps, home, id);
+  if (!session.ok) return session;
+  return session.value === shown ? ok(undefined) : failure(`the session of the ${roles.worker} changed`);
+};
+
+/** The files that the removal of the record deletes are those that the command saw. */
+const requireSameFiles = async (deps: Deps, home: string, id: string, shown: WorkerFileList): Promise<CliResult<void>> => {
+  const workerFiles = await workerFilesIn(deps, home, id);
+  if (!workerFiles.ok) return workerFiles;
+  if (!isDeepStrictEqual(workerFiles.value.inbox, shown.inbox)) return failure('the list of inbox files changed');
+  return workerFiles.value.hasNotes === shown.hasNotes ? ok(undefined) : failure('the notes file changed');
+};
+
 /** Check the target again under the lock. The worker can resume or change projects while the command waits. */
 const checkTarget = async (deps: Deps, { home, config }: Facts, removal: Removal): Promise<CliResult<void>> => {
   const { plan } = removal.inspected;
   const record = await requireRecord(deps, home, plan.id, commandText(commands.dismiss));
   if (!record.ok) return record;
   if (record.value.folder !== undefined || record.value.project !== plan.project) return failure(`the project of the ${roles.worker} changed`);
-  const session = await lineSessionOf(deps, home, plan.id);
+  const session = await requireSameSession(deps, home, plan.id, removal.lineSession);
   if (!session.ok) return session;
-  if (session.value !== removal.lineSession) return failure(`the session of the ${roles.worker} changed`);
   const current = await planDismiss(deps, home, config, record.value);
   if (!current.ok) return current;
   if (current.value.workCopy !== plan.workCopy || current.value.gitDir !== plan.gitDir) return failure('the work copy changed');
   const ignored = await ignoredIn(deps, plan);
   if (!ignored.ok) return ignored;
   if (!isDeepStrictEqual(ignored.value, removal.ignored)) return failure('the list of ignored files changed');
-  const workerFiles = await workerFilesIn(deps, home, plan.id);
-  if (!workerFiles.ok) return workerFiles;
-  if (!isDeepStrictEqual(workerFiles.value.inbox, removal.workerFiles.inbox)) return failure('the list of inbox files changed');
-  return workerFiles.value.hasNotes === removal.workerFiles.hasNotes ? ok(undefined) : failure('the notes file changed');
+  return requireSameFiles(deps, home, plan.id, removal.workerFiles);
+};
+
+/** The error of a check that runs under the lock: a stop for safety stays one, and every other fault says that nothing was freed. */
+const notFreed = (id: string, error: { readonly kind?: string; readonly message: string }): CliResult<never> =>
+  failure(`${error.message}, so the ${roles.worker} ${id} was not freed`, `Check the cause. Then run "${commandText(dismissLine(id))}" again.`);
+
+/** The board again: a known work item stays known, and no open item is new. The value is what the board says now. */
+const workAgain = async (deps: Deps, workItems: WorkItemPort, home: string, id: string, first: WorkItem): Promise<Result<WorkItem, string>> => {
+  const read = await workItems.itemsOf(deps, home, [id]);
+  const work = read.ok ? (read.value.get(id) ?? unknownItem) : unknownItem;
+  if (first.state === 'known' && work.state !== 'known') {
+    return err(read.ok ? `the board no longer says what work the ${roles.worker} ${id} has` : `cannot read the board: ${read.error.message}`);
+  }
+  const shown = openItemsOf(first);
+  const added = openItemsOf(work).filter((item) => !shown.includes(item));
+  return added.length > 0 ? err(`the ${roles.worker} ${id} has new open work: ${added.join(', ')}`) : ok(work);
 };
 
 /** Check the board and the work copy again under the lock. Use the remote branches of the first fetch. */
@@ -294,16 +418,10 @@ const recheck = async (deps: Deps, workItems: WorkItemPort, facts: Facts, remova
   const { home } = facts;
   const first = removal.inspected;
   const { plan, remoteFault } = first;
-  const stopped = (reason: string): CliResult<never> =>
-    failure(`${reason}, so the ${roles.worker} ${plan.id} was not freed`, `Check the cause. Then run "${commandText(dismissLine(plan.id))}" again.`);
-  const read = await workItems.itemsOf(deps, home, [plan.id]);
-  const work = read.ok ? (read.value.get(plan.id) ?? unknownItem) : unknownItem;
-  if (first.work.state === 'known' && work.state !== 'known') {
-    return stopped(read.ok ? `the board no longer says what work the ${roles.worker} ${plan.id} has` : `cannot read the board: ${read.error.message}`);
-  }
-  const shown = openItemsOf(first.work);
-  const added = openItemsOf(work).filter((item) => !shown.includes(item));
-  if (added.length > 0) return stopped(`the ${roles.worker} ${plan.id} has new open work: ${added.join(', ')}`);
+  const stopped = (reason: string): CliResult<never> => notFreed(plan.id, { message: reason });
+  const board = await workAgain(deps, workItems, home, plan.id, first.work);
+  if (!board.ok) return stopped(board.error);
+  const work = board.value;
   const target = await checkTarget(deps, facts, removal);
   if (!target.ok) return target.error.kind === 'safety' ? target : stopped(target.error.message);
   const now = await checkPushed(deps, plan, { acceptedHeads: mergedHeadsOf(work), remoteFault });
@@ -325,11 +443,118 @@ const free = (deps: Deps, workItems: WorkItemPort, facts: Facts, removal: Remova
     beforeRemoval: () => recheck(deps, workItems, facts, removal),
   });
 
+/** The check of a free of a worker with a folder, right before its first change under the lock. */
+const recheckFolder = async (
+  deps: Deps, workItems: WorkItemPort, home: string, entry: WorkerStatus,
+  shown: { readonly lineSession: string | null; readonly workerFiles: WorkerFileList },
+): Promise<CliResult<void>> => {
+  const board = await workAgain(deps, workItems, home, entry.id, entry.workItem);
+  if (!board.ok) return notFreed(entry.id, { message: board.error });
+  const session = await requireSameSession(deps, home, entry.id, shown.lineSession);
+  const same = session.ok ? await requireSameFiles(deps, home, entry.id, shown.workerFiles) : session;
+  if (same.ok || same.error.kind === 'safety') return same;
+  return notFreed(entry.id, same.error);
+};
+
 /** Asks one question for every reason that needs consent. The default answer is no. */
-const askConsent = async (deps: Deps, id: string, consents: readonly string[]): Promise<CliResult<boolean>> => {
+const askConsent = async (deps: Deps, id: string, consents: readonly string[], stays: string): Promise<CliResult<boolean>> => {
   const shown = consentLines(consents).map((line) => printable(line.text));
-  const answer = await deps.prompt([...shown, '', printable(`Free the ${roles.worker} ${id} all the same? Its commits stay in the clone. [y/N] `)].join('\n'));
+  const answer = await deps.prompt([...shown, '', printable(`Free the ${roles.worker} ${id} all the same? ${stays} [y/N] `)].join('\n'));
   return answer.ok ? ok(ACCEPT_ANSWER.test(answer.value.trim())) : answer;
+};
+
+/** The output of `dismiss ID`: the lines, and the JSON document with the facts of the one worker. */
+const outputOfWorker = (
+  options: DismissOptions, home: string, warnings: readonly string[], worker: Readonly<Record<string, unknown>>,
+) => (lines: readonly OutLine[], freed: boolean, more: Readonly<Record<string, unknown>> = {}): CommandOutput => ({
+  lines,
+  json: { schema: schemaIds.dismiss, home, idle: false, yes: options.yes, force: options.force, freed, workers: [{ ...worker, ...more }] },
+  warnings,
+  failed: false,
+});
+
+/** A run that changes nothing and exits 1. */
+const blockedOutput = (output: CommandOutput): CommandOutput => ({ ...output, failed: true, exitCode: 1 });
+
+/**
+ * The consent of a run with the yes flag: null when the run can go on, else the output of a run that changes nothing. A run that can
+ * not ask, and a run for JSON, needs the force flag.
+ */
+const consentStop = async (
+  deps: Deps, options: DismissOptions, id: string, consents: readonly string[], stays: string,
+  outputOf: ReturnType<typeof outputOfWorker>,
+): Promise<CliResult<CommandOutput | null>> => {
+  if (consents.length === 0 || options.force) return ok(null);
+  if (options.json || deps.promptTerminal() === null) return ok(blockedOutput(outputOf(forceNeededLines(id, consents, stays), false)));
+  const agreed = await askConsent(deps, id, consents, stays);
+  if (!agreed.ok) return agreed;
+  return ok(agreed.value ? null : outputOf([text('Nothing changed.')], false));
+};
+
+/** The entry of one worker in the table that the run read. */
+const entryIn = (facts: Facts, id: string): CliResult<WorkerStatus> => {
+  const entry = facts.entries.find((candidate) => candidate.id === id);
+  return entry === undefined
+    ? failure(`cannot read the state of the ${roles.worker} ${id}`, `Run "${commandText(dismissLine(id))}" again.`)
+    : ok(entry);
+};
+
+/** The inbox and notes files of the worker, as the JSON document names them. */
+const workerFileFacts = ({ inbox, hasNotes }: WorkerFileList) => ({ inbox: inbox.paths, ...(hasNotes ? { notes: [files.sessionNotes] } : {}) });
+
+/**
+ * `dismiss ID` for a worker with a folder of the user: the check of the session and of the open work, then the dry run, or the free
+ * with the yes flag. The folder and its files stay, so there is no check of files or commits there.
+ */
+const dismissFolder = async (
+  deps: Deps, options: DismissOptions, workItems: WorkItemPort, home: string, config: FactoryConfig, record: FolderWorkerRecord,
+): Promise<CliResult<CommandOutput>> => {
+  const { id, folder } = record;
+  const again = dismissLine(id);
+  const facts = await factsOf(deps, workItems, home, config, again, true);
+  if (!facts.ok) return facts;
+  const found = entryIn(facts.value, id);
+  if (!found.ok) return found;
+  const entry = found.value;
+  const endable = requireEndable(entry);
+  const stops = endable.ok ? [] : [endable.error];
+  const consents = openWorkConsents(id, entry.workItem);
+  const outputOf = outputOfWorker(options, home, facts.value.warnings, {
+    id,
+    project: null,
+    folder,
+    openItems: entry.workItem.state === 'known' ? entry.workItem.open : null,
+    stuck: stops.map(({ reason }) => reason),
+    needsConsent: consents,
+  });
+  if (stops.length > 0) return ok(blockedOutput(outputOf(stopLines(id, stops, consents), false)));
+  const workerFiles = await workerFilesIn(deps, home, id);
+  if (!workerFiles.ok) return workerFiles;
+  const deleted = workerFileFacts(workerFiles.value);
+  if (!options.yes) {
+    const plan = await planFolderDismiss(deps, home, config, record);
+    if (!plan.ok) return plan;
+    const lines = folderDryRunLines(entry, plan.value, workerFiles.value, consents);
+    return ok(outputOf(lines, false, { ...folderFacts(plan.value, null), ...deleted }));
+  }
+  const stopped = await consentStop(deps, options, id, consents, STAYS.folder, outputOf);
+  if (!stopped.ok) return stopped;
+  if (stopped.value !== null) return ok(stopped.value);
+  const lineSession = await lineSessionOf(deps, home, id);
+  if (!lineSession.ok) return lineSession;
+  // The panes are read again: the worker can have a new pane after the wait for the answer.
+  const panes = await readPanes(deps, facts.value.session, home, commandText(again));
+  if (!panes.ok) return panes;
+  const shown = { lineSession: lineSession.value, workerFiles: workerFiles.value };
+  const freed = await freeFolderWorker(deps, {
+    home, session: facts.value.session, config, workerId: id, panes: panes.value, lineSession: lineSession.value,
+    beforeRemoval: () => recheckFolder(deps, workItems, home, entry, shown),
+  });
+  if (!freed.ok) return freed;
+  const { plan, copy, stopped: pane } = freed.value;
+  return ok(outputOf(folderFreedLines(entry, freed.value, workerFiles.value), true, {
+    ended: pane.kind !== 'no-pane', ...folderFacts(plan, copy), ...deleted,
+  }));
 };
 
 /**
@@ -347,14 +572,14 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   if (!loaded.ok) return loaded;
   const record = await requireRecord(deps, home, id, commandText(commands.dismiss));
   if (!record.ok) return record;
-  const folderRefusal = () => usageError(`cannot ${commands.dismiss} the ${roles.worker} ${id}: it uses a folder`);
-  if (record.value.folder !== undefined) return folderRefusal();
+  if (record.value.folder !== undefined) return dismissFolder(deps, options, workItems, home, loaded.value, record.value);
   const read = await factsOf(deps, workItems, home, loaded.value, again);
   if (!read.ok) return read;
   const facts = read.value;
-  const entry = facts.entries.find((candidate) => candidate.id === id);
-  if (entry === undefined) return failure(`cannot read the state of the ${roles.worker} ${id}`, `Run "${commandText(again)}" again.`);
-  if ('folder' in entry) return folderRefusal();
+  const found = entryIn(facts, id);
+  if (!found.ok) return found;
+  const entry = found.value;
+  if ('folder' in entry) return failure(`the record of the ${roles.worker} ${id} changed`, `Run "${commandText(again)}" again.`);
   const checked = await inspectorOf(deps, home, loaded.value)(entry);
   if (!checked.ok) return checked;
   const inspected = checked.value;
@@ -373,27 +598,17 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
     stuck: stops.map(({ reason }) => reason),
     needsConsent: consents,
   };
-  const outputOf = (lines: readonly OutLine[], freed: boolean, more: Readonly<Record<string, unknown>> = {}): CommandOutput => ({
-    lines,
-    json: { schema: schemaIds.dismiss, home, idle: false, yes: options.yes, force: options.force, freed, workers: [{ ...worker, ...more }] },
-    warnings,
-    failed: false,
-  });
-  const blocked = (lines: readonly OutLine[]): CliResult<CommandOutput> => ok({ ...outputOf(lines, false), failed: true, exitCode: 1 });
-  if (stops.length > 0) return blocked(stopLines(id, stops, consents));
+  const outputOf = outputOfWorker(options, home, warnings, worker);
+  if (stops.length > 0) return ok(blockedOutput(outputOf(stopLines(id, stops, consents), false)));
   const ignored = await ignoredIn(deps, plan);
   if (!ignored.ok) return ignored;
   const workerFiles = await workerFilesIn(deps, home, id);
   if (!workerFiles.ok) return workerFiles;
-  const { inbox, hasNotes } = workerFiles.value;
-  const deleted = { ignored: ignored.value.paths, inbox: inbox.paths, ...(hasNotes ? { notes: [files.sessionNotes] } : {}) };
+  const deleted = { ignored: ignored.value.paths, ...workerFileFacts(workerFiles.value) };
   if (!options.yes) return ok(outputOf(dryRunLines(entry, inspected, ignored.value, workerFiles.value), false, deleted));
-  if (consents.length > 0 && !options.force) {
-    if (options.json || deps.promptTerminal() === null) return blocked(forceNeededLines(id, consents));
-    const agreed = await askConsent(deps, id, consents);
-    if (!agreed.ok) return agreed;
-    if (!agreed.value) return ok(outputOf([text('Nothing changed.')], false));
-  }
+  const stopped = await consentStop(deps, options, id, consents, STAYS.copy, outputOf);
+  if (!stopped.ok) return stopped;
+  if (stopped.value !== null) return ok(stopped.value);
   const lineSession = await lineSessionOf(deps, home, id);
   if (!lineSession.ok) return lineSession;
   // The panes are read again: the worker can have a new pane after the wait for the answer.
@@ -501,7 +716,7 @@ const freePicks = async (deps: Deps, workItems: WorkItemPort, facts: Facts, pick
     const { stops } = inspected.check;
     const consents = consentsOf(inspected);
     if (stops.length > 0 || consents.length > 0) {
-      lines.push(...(stops.length > 0 ? stopLines(entry.id, stops, consents) : forceNeededLines(entry.id, consents)));
+      lines.push(...(stops.length > 0 ? stopLines(entry.id, stops, consents) : forceNeededLines(entry.id, consents, STAYS.copy)));
       stuck.push(entry.id);
       continue;
     }
@@ -651,6 +866,9 @@ const dismissIdle = async (deps: Deps, options: DismissOptions, registry: Recipe
  * user. Freeing ends the pane, checks the work again under the state lock, removes the work copy with the plain git command (no
  * force) and deletes the record with its last-seen line. The removal also deletes the ignored files of the work copy and the inbox
  * files of the worker, so the dry run and the free name them (read before the removal). The branch stays.
+ *
+ * A worker with a folder of the user has its own path (`dismissFolder`): the folder and its files stay, so there is no check of
+ * files or commits. It gives back the values of the user in the settings file and deletes the record.
  */
 export const runDismiss = async (
   deps: Deps,

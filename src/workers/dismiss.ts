@@ -503,7 +503,7 @@ const removalHint = (home: string, plan: DismissPlan, lineSession: string | null
   );
 };
 
-const stoppedStep = (stopped: StopOutcome): readonly string[] => {
+export const stoppedStep = (stopped: StopOutcome): readonly string[] => {
   switch (stopped.kind) {
     case 'no-pane':
       return [];

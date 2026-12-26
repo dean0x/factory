@@ -51,6 +51,8 @@ export interface StopRequest {
   readonly process?: { readonly pid: number; readonly startMs: number };
   /** Refuse a session start with no recorded source in the final check for refresh. */
   readonly startSource?: 'required';
+  /** For a dismiss: a folder of the user that is gone or became a link does not keep its session. */
+  readonly allowLostFolder?: true;
   /** The command that a person runs again after a refusal by `allowed`, without the program name. Default: the stop command of the worker. */
   readonly again?: string;
 }
@@ -257,7 +259,8 @@ export const stopWorker = async (deps: Deps, request: StopRequest): Promise<CliR
   if (row.dead) return closeEnded(deps, session, [row.paneId]);
 
   const start = request.process === undefined ? {} : { startMs: request.process.startMs };
-  const current = await readLiveSession(deps, { home, workerId, pid: row.pid, ...start }, seen.value);
+  const lost = request.allowLostFolder === undefined ? {} : { allowLostFolder: request.allowLostFolder };
+  const current = await readLiveSession(deps, { home, workerId, pid: row.pid, ...start, ...lost }, seen.value);
   if (!current.ok) return current;
   const now = current.value;
   if (request.startSource === 'required' && now.state === 'valid' &&

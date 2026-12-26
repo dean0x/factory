@@ -2,11 +2,12 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { boardWorkItems } from '../../src/board/work-items.js';
-import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
+import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { renderJson, type CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import { runDismiss, type DismissOptions } from '../../src/commands/dismiss.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { boardKeys, dismissWords, files, hookNames, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
@@ -50,6 +51,10 @@ interface Seed {
   readonly recent?: boolean;
   /** The worker has a live pane. Default: true. */
   readonly pane?: boolean;
+  /** A worker with this folder of the user, and no work copy. */
+  readonly folder?: string;
+  /** The name of the settings backup in the record of a worker with a folder. */
+  readonly backup?: string | undefined;
 }
 
 interface Setup {
@@ -161,6 +166,13 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     sessions.set(seed.id, session);
   };
   for (const [index, seed] of seeds.entries()) {
+    if (seed.folder !== undefined) {
+      const backup = seed.backup === undefined ? {} : { settingsBackup: seed.backup };
+      const recorded = await writeWorkerRecord(deps, home, { id: seed.id, folder: seed.folder, ...backup });
+      if (!recorded.ok) throw new Error(recorded.error.message);
+      if (seed.recent !== true) await write(seed, index);
+      continue;
+    }
     const project = seed.project ?? 'web';
     const workCopy = copyOf(seed.id, project, home);
     const admin = adminOf(seed.id, project, home);
@@ -1717,18 +1729,6 @@ describe('dismiss --idle: the work items come from the board', () => {
     return made;
   };
 
-  it('refuses to dismiss a folder worker and changes nothing', async () => {
-    const made = await folderWorker();
-    const before = [...made.deps.files];
-    const sink = captureSink();
-    const code = await runCli(['dismiss', 'alpha', '--yes', '--force', '--home', HOME], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(2);
-    expect(sink.errors.join('')).toContain('cannot dismiss the worker alpha: it uses a folder');
-    expect(made.tmux.commands()).toEqual([]);
-    expect(made.git.commands()).toEqual([]);
-    expect([...made.deps.files]).toEqual(before);
-  });
-
   it('lists the idle copy worker but not the idle folder worker', async () => {
     const made = await folderWorker();
     const before = [...made.deps.files];
@@ -2370,6 +2370,343 @@ describe('the checks of dismiss', () => {
       const result = await runOn(made, ['--idle']);
       expect(result.code, result.out).toBe(1);
       await expectNothingChanged(made, ['alpha']);
+    });
+  });
+});
+
+describe('dismiss ID: a worker with a folder', () => {
+  const FOLDER = '/owner/work';
+  const settingsOf = (folder: string): string => `${folder}/.claude/settings.local.json`;
+  const SETTINGS = settingsOf(FOLDER);
+  const BACKUP_NAME = '2030-01-02T03-04-05-678Z-claude-settings-worker-alpha.json';
+  const BACKUP = join(layoutOf(HOME).backupsDir, BACKUP_NAME);
+  const MINE = { type: 'command', command: 'my-line' };
+  const jsonText = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+  const OLD = jsonText({ model: 'opus', statusLine: MINE, idleCompaction: true, permissions: { allow: ['Read'] } });
+  /** The file as a launch leaves it: the values of Factory in the place of the old ones, and the hooks of Factory. */
+  const launched = (change: Readonly<Record<string, unknown>> = {}): string => jsonText({
+    model: 'opus', statusLine: ownSettingsEntries.statusLine, idleCompaction: false, permissions: { allow: ['Read'] },
+    hooks: ownSettingsEntries.hooks, ...change,
+  });
+  const GIVEN_BACK = launched({ statusLine: MINE, idleCompaction: true });
+
+  interface FolderSetup extends Omit<Setup, 'workers'> {
+    readonly folder?: string;
+    /** The text of the settings file of the folder, or null for no file. */
+    readonly settings?: string | null;
+    /** The text of the backup that the record names, or null for no file. */
+    readonly old?: string | null;
+    readonly userFiles?: Readonly<Record<string, string>>;
+    readonly alpha?: Partial<Seed>;
+    readonly others?: readonly Seed[];
+  }
+
+  /** The worker alpha with a folder, beside the worker beta with a work copy. */
+  const folderNode = async (setup: FolderSetup = {}): Promise<Made> => {
+    const { folder = FOLDER, settings = launched(), old = OLD, userFiles = { [`${folder}/keep.txt`]: 'keep these bytes\n' },
+      alpha = {}, others = [{ id: 'beta' }], ...rest } = setup;
+    const made = await make({ env: { HOME: '/owner' }, ...rest, workers: [{ id: 'alpha', folder, backup: BACKUP_NAME, ...alpha }, ...others] });
+    for (const [path, text] of Object.entries(userFiles)) made.deps.seed(path, text);
+    if (settings !== null) made.deps.seed(settingsOf(folder), settings);
+    if (old !== null) made.deps.seed(BACKUP, old);
+    return made;
+  };
+
+  const filesUnder = (made: Made, root: string): ReadonlyMap<string, string> =>
+    new Map([...made.deps.files].filter(([path]) => path.startsWith(`${root}/`)));
+  const recordFileOf = (id: string): string => workerPathsOf(HOME, id).recordFile;
+  const backupNameOf = (made: Made, id: string): unknown =>
+    (JSON.parse(made.deps.files.get(recordFileOf(id)) ?? 'null') as Record<string, unknown>)['settings_backup'];
+  const free = (made: Made, change: Partial<DismissOptions> = {}, port: WorkItemPort = unknownPort): Promise<CommandOutput> =>
+    outputOf(made, { words: ['alpha'], yes: true, ...change }, port);
+  const workerOf = (output: CommandOutput): unknown => (output.json as unknown as { readonly workers: readonly unknown[] }).workers[0];
+
+  it('changes nothing in a dry run, and names the folder, the settings file, the backup and each value', async () => {
+    const made = await folderNode();
+    const before = [...made.deps.files];
+    const output = await outputOf(made, { words: ['alpha'] });
+    const text = textOf(output);
+    expect(text).toContain('Would end the pane');
+    expect(text).toContain(`The folder ${FOLDER} and its files stay.`);
+    expect(text).toContain(`The settings file ${SETTINGS} stays, with the hooks of factory.`);
+    expect(text).toContain(`The backup ${BACKUP} stays.`);
+    expect(text).toContain('Would give back your value of statusLine and idleCompaction.');
+    expect(text).toContain('Would delete the record of the worker alpha');
+    expect(text).toContain('Run "factory dismiss alpha --yes" to do it.');
+    expect(text).not.toMatch(/work copy|branch/);
+    expect(workerOf(output)).toEqual({
+      id: 'alpha', project: null, folder: FOLDER, openItems: null, stuck: [], needsConsent: [], settingsFile: SETTINGS,
+      settingsBackup: BACKUP, backupNamedBy: null, backupCopy: null, givenBack: ['statusLine', 'idleCompaction'], stays: [], notGivenBack: null, inbox: [],
+    });
+    expect([...made.deps.files]).toEqual(before);
+    expect(made.events).toEqual([]);
+    expect(hasPane(made, 'alpha')).toBe(true);
+  });
+
+  it('ends the pane, gives back the two values in their places, and removes only the record and the line', async () => {
+    const made = await folderNode();
+    const folderBefore = filesUnder(made, FOLDER);
+    const copyBefore = filesUnder(made, copyOf('beta'));
+    const betaRecord = made.deps.files.get(recordFileOf('beta'));
+    const output = await free(made);
+    expect(textOf(output)).toContain('Gave back your value of statusLine and idleCompaction.');
+    expect(textOf(output)).toContain(`The folder ${FOLDER} and its files stay.`);
+    expect(textOf(output)).toContain('Deleted the record of the worker alpha.');
+    expect(made.deps.files.get(SETTINGS)).toBe(GIVEN_BACK);
+    expect(filesUnder(made, FOLDER)).toEqual(new Map([...folderBefore, [SETTINGS, GIVEN_BACK]]));
+    expect(made.deps.files.get(BACKUP)).toBe(OLD);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+    expect(lineExists(made, 'alpha')).toBe(false);
+    expect(hasPane(made, 'alpha')).toBe(false);
+    expect(hasPane(made, 'beta')).toBe(true);
+    expect(made.deps.files.get(recordFileOf('beta'))).toBe(betaRecord);
+    expect(filesUnder(made, copyOf('beta'))).toEqual(copyBefore);
+    expect(made.events).toEqual(['terminate']);
+    expect(made.git.commands()).toEqual([]);
+    expect(workerOf(output)).toMatchObject({ ended: true, givenBack: ['statusLine', 'idleCompaction'] });
+  });
+
+  it.each([
+    { name: 'a status line that the user changed', change: { statusLine: { type: 'command', command: 'later-line' } }, kept: 'statusLine', given: 'idleCompaction' },
+    { name: 'a status line that the user removed', change: { statusLine: undefined }, kept: 'statusLine', given: 'idleCompaction' },
+    { name: 'an idle value that the user changed', change: { idleCompaction: 'never' }, kept: 'idleCompaction', given: 'statusLine' },
+  ])('keeps $name later, and says so', async ({ change, kept, given }) => {
+    const made = await folderNode({ settings: launched(change) });
+    const output = await free(made);
+    expect(textOf(output)).toContain(`${kept} stays as it is: it is not the value that factory writes.`);
+    expect(textOf(output)).toContain(`Gave back your value of ${given}.`);
+    const stored = JSON.parse(made.deps.files.get(SETTINGS) ?? 'null') as Record<string, unknown>;
+    expect(stored[kept]).toEqual((change as Record<string, unknown>)[kept]);
+    expect(stored[given]).toEqual((JSON.parse(OLD) as Record<string, unknown>)[given]);
+    expect(workerOf(output)).toMatchObject({ givenBack: [given], stays: [{ value: kept, why: 'changed' }] });
+  });
+
+  it.each([
+    ['no status line and no idle value', jsonText({ model: 'opus' })],
+    ['the status line of Factory', jsonText({ model: 'opus', statusLine: ownSettingsEntries.statusLine })],
+  ])('writes no settings file when the backup holds %s of the user', async (_name, old) => {
+    const made = await folderNode({ old });
+    const output = await free(made);
+    expect(textOf(output)).toContain('statusLine stays as it is: the backup holds no value of yours for it.');
+    expect(textOf(output)).toContain('idleCompaction stays as it is: the backup holds no value of yours for it.');
+    expect(made.deps.files.get(SETTINGS)).toBe(launched());
+  });
+
+  it('writes no settings file when the record names no backup, and says so', async () => {
+    const made = await folderNode({ alpha: { backup: undefined }, old: null });
+    const output = await free(made);
+    expect(textOf(output)).toContain('No value is given back: factory kept no backup of the settings file for the worker alpha.');
+    expect(made.deps.files.get(SETTINGS)).toBe(launched());
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it.each([
+    ['a folder with changes', FOLDER, { [`${FOLDER}/.git/HEAD`]: 'ref: refs/heads/main\n', [`${FOLDER}/changed.txt`]: 'not committed\n' }],
+    ['a folder with no git repository', FOLDER, { [`${FOLDER}/sub/notes.txt`]: 'notes\n' }],
+    ['a project clone inside the factory', cloneOf('web'), { [`${cloneOf('web')}/changed.txt`]: 'not committed\n' }],
+  ])('leaves %s whole: only the two values of the settings file change', async (_name, folder, userFiles) => {
+    const made = await folderNode({ folder, userFiles });
+    // The list of factories names each project clone of a node, so a folder in a clone is no reserved part of it.
+    registerRoot(made.deps, HOME, sampleConfig().core.node.id, [cloneOf('web')]);
+    const before = filesUnder(made, folder);
+    await free(made);
+    expect(filesUnder(made, folder)).toEqual(new Map([...before, [settingsOf(folder), GIVEN_BACK]]));
+    expect(made.git.commands()).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it.each([
+    { name: 'is gone', links: undefined, target: {} },
+    { name: 'became a link', links: { [FOLDER]: '/owner/moved' }, target: { '/owner/moved/keep.txt': 'keep\n', '/owner/moved/.claude/settings.local.json': launched() } },
+  ])('ends an idle pane and removes the record when the folder $name, and writes nothing there', async ({ links, target }) => {
+    const made = await folderNode({ settings: null, userFiles: target, ...(links === undefined ? {} : { links }) });
+    const before = filesUnder(made, '/owner');
+    const output = await free(made);
+    expect(textOf(output)).toContain(`No value is given back, and factory writes nothing in ${SETTINGS}:`);
+    expect(filesUnder(made, '/owner')).toEqual(before);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+    expect(hasPane(made, 'alpha')).toBe(false);
+  });
+
+  it.each<{ readonly name: string; readonly setup: FolderSetup; readonly reason: string }>([
+    { name: 'the settings file is gone', setup: { settings: null }, reason: 'is gone' },
+    { name: 'the settings file is not JSON', setup: { settings: 'not JSON\n' }, reason: 'is not a JSON object' },
+    { name: 'the settings file holds a list', setup: { settings: '[]\n' }, reason: 'is not a JSON object' },
+    { name: 'the settings file is a link', setup: { settings: null, links: { [SETTINGS]: '/owner/other.json' } }, reason: 'is a link' },
+    { name: 'the backup is gone', setup: { old: null }, reason: 'is gone' },
+    { name: 'the backup is not JSON', setup: { old: 'not JSON\n' }, reason: 'is not a JSON object' },
+    { name: 'the backup is a link', setup: { links: { [BACKUP]: '/owner/old.json' } }, reason: 'is a link' },
+    {
+      name: 'the folder is now a settings folder of Claude Code',
+      setup: { env: { HOME: '/owner', CLAUDE_CONFIG_DIR: `${FOLDER}/.claude` }, alpha: { pane: false } },
+      reason: 'settings folder of Claude Code',
+    },
+  ])('removes the record and writes nothing when $name', async ({ setup, reason }) => {
+    const made = await folderNode(setup);
+    const before = [filesUnder(made, '/owner'), made.deps.files.get(BACKUP)];
+    const output = await free(made);
+    const line = textOf(output).split('\n').find((candidate) => candidate.startsWith('No value is given back'));
+    expect(line).toContain(reason);
+    expect([filesUnder(made, '/owner'), made.deps.files.get(BACKUP)]).toEqual(before);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+    expect(output.failed).toBe(false);
+  });
+
+  it('ends nothing and changes nothing for a session that works', async () => {
+    const made = await folderNode({ alpha: { event: 'UserPromptSubmit' } });
+    const before = [...made.deps.files];
+    const output = await free(made, { force: true });
+    expect(output.failed).toBe(true);
+    expect(textOf(output)).toContain('STUCK: the worker alpha is busy');
+    expect([...made.deps.files]).toEqual(before);
+    expect(made.events).toEqual([]);
+    expect(hasPane(made, 'alpha')).toBe(true);
+  });
+
+  const WITH_ITEM = portOf({ alpha: busyWith('B-7') });
+
+  it('needs a consent for an open item, and changes nothing without it', async () => {
+    const made = await folderNode();
+    const before = [...made.deps.files];
+    const output = await free(made, {}, WITH_ITEM);
+    expect(output.failed).toBe(true);
+    expect(textOf(output)).toContain('STUCK: the worker alpha has open work: B-7.');
+    expect(textOf(output)).toContain('To free it all the same, run "factory dismiss alpha --yes --force". Its folder stays.');
+    expect([...made.deps.files]).toEqual(before);
+    expect(made.events).toEqual([]);
+  });
+
+  it('asks one question for an open item, and frees the worker after a yes', async () => {
+    const made = await folderNode({ terminal: { answer: 'y' } });
+    const output = await free(made, {}, WITH_ITEM);
+    expect(made.deps.prompts.join('\n')).toContain('Free the worker alpha all the same? Its folder stays. [y/N]');
+    expect(textOf(output)).toContain('The item B-7 still names the worker alpha.');
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  describe('two workers in one folder', () => {
+    const TWO: FolderSetup = { others: [{ id: 'gamma', folder: FOLDER }, { id: 'beta' }] };
+    const dismissOf = (made: Made, id: string): Promise<CommandOutput> => outputOf(made, { words: [id], yes: true });
+
+    it('gives the old values back only with the second dismiss, when the worker with the backup is first', async () => {
+      const made = await folderNode(TWO);
+      const first = await dismissOf(made, 'alpha');
+      expect(textOf(first)).toContain('No value is given back: the worker gamma uses this folder too.');
+      const name = String(backupNameOf(made, 'gamma'));
+      const copy = join(layoutOf(HOME).backupsDir, name);
+      expect(name).toMatch(/-claude-settings-worker-gamma\.json$/);
+      expect(textOf(first)).toContain(`The backup ${BACKUP} stays. The record of the worker gamma names a copy of it now: ${copy}.`);
+      expect(workerOf(first)).toMatchObject({ backupNamedBy: 'gamma', backupCopy: copy, givenBack: [] });
+      expect(made.deps.files.get(SETTINGS)).toBe(launched());
+      expect([made.deps.files.get(BACKUP), made.deps.files.get(copy)]).toEqual([OLD, OLD]);
+      const second = await dismissOf(made, 'gamma');
+      expect(textOf(second)).toContain('Gave back your value of statusLine and idleCompaction.');
+      expect(made.deps.files.get(SETTINGS)).toBe(GIVEN_BACK);
+    });
+
+    it('gives the old values back only with the second dismiss, when the worker with no backup is first', async () => {
+      const made = await folderNode(TWO);
+      const first = await dismissOf(made, 'gamma');
+      expect(textOf(first)).toContain('No value is given back: the worker alpha uses this folder too.');
+      expect(made.deps.files.get(SETTINGS)).toBe(launched());
+      expect(backupNameOf(made, 'alpha')).toBe(BACKUP_NAME);
+      await dismissOf(made, 'alpha');
+      expect(made.deps.files.get(SETTINGS)).toBe(GIVEN_BACK);
+    });
+
+    it('says in a dry run that the other worker would get a copy, and writes none', async () => {
+      const made = await folderNode(TWO);
+      const before = [...made.deps.files];
+      const output = await outputOf(made, { words: ['alpha'] });
+      expect(textOf(output)).toContain(`The backup ${BACKUP} stays. The record of the worker gamma would name a copy of it.`);
+      expect([...made.deps.files]).toEqual(before);
+    });
+
+    it('gives no copy of a backup that it cannot read, and still removes the worker', async () => {
+      const made = await folderNode({ ...TWO, links: { [BACKUP]: '/owner/old.json' } });
+      const output = await dismissOf(made, 'alpha');
+      expect(textOf(output)).toContain('The worker gamma gets no copy of the backup: cannot read the backup');
+      expect(backupNameOf(made, 'gamma')).toBeUndefined();
+      expect(await recordState(made, 'alpha')).toBe('absent');
+    });
+
+    it('moves no backup to a worker that has its own, and says that no record names this one', async () => {
+      const own = BACKUP_NAME.replace('alpha', 'gamma');
+      const made = await folderNode({ others: [{ id: 'gamma', folder: FOLDER, backup: own }] });
+      const output = await dismissOf(made, 'alpha');
+      expect(textOf(output)).toContain(`The backup ${BACKUP} stays. No record names it after the dismiss`);
+      expect(backupNameOf(made, 'gamma')).toBe(own);
+    });
+
+    it('gives nothing back when a record cannot be read, and still removes the worker', async () => {
+      const made = await folderNode();
+      made.deps.seed(recordFileOf('broken'), 'not JSON\n');
+      const output = await free(made);
+      expect(textOf(output)).toContain('No value is given back: cannot read the record of broken, so another worker can use this folder.');
+      expect(made.deps.files.get(SETTINGS)).toBe(launched());
+      expect(await recordState(made, 'alpha')).toBe('absent');
+      expect(made.deps.files.get(recordFileOf('broken'))).toBe('not JSON\n');
+    });
+  });
+
+  describe('a step that fails', () => {
+    /** The deps in which one file call runs `act` first, once. */
+    const atWrite = (made: Made, method: 'writeTextExclusive' | 'remove', match: (path: string) => boolean, act: () => CliResult<never> | undefined): Made => {
+      let done = false;
+      const original = made.deps.fs[method] as (path: string, ...rest: readonly unknown[]) => Promise<unknown>;
+      const fs = {
+        ...made.deps.fs,
+        [method]: (path: string, ...rest: readonly unknown[]) => {
+          if (!done && match(path)) {
+            done = true;
+            const fault = act();
+            if (fault !== undefined) return Promise.resolve(fault);
+          }
+          return original(path, ...rest);
+        },
+      };
+      return { ...made, deps: { ...made.deps, fs } };
+    };
+    const isTemporarySettings = (path: string): boolean => path.startsWith(`${SETTINGS}.tmp-`);
+
+    it('keeps the record and the values when the settings write fails, and a second run finishes', async () => {
+      const made = await folderNode();
+      const failing = atWrite(made, 'writeTextExclusive', isTemporarySettings, () => failure('disk full'));
+      const error = await errorOf(failing, { words: ['alpha'], yes: true });
+      expect(error.message).toContain('disk full');
+      expect(error.message).toContain('Done before this fault: ended the pane');
+      expect(error.message).toContain('Left: give back the values of the user, and delete the record of the worker alpha.');
+      expect(error.hint).toBe('Run "factory dismiss alpha --yes" again.');
+      expect(made.deps.files.get(SETTINGS)).toBe(launched());
+      expect(await recordState(made, 'alpha')).toBe('valid');
+      await free(made);
+      expect(made.deps.files.get(SETTINGS)).toBe(GIVEN_BACK);
+      expect(await recordState(made, 'alpha')).toBe('absent');
+    });
+
+    it('does not write over a change that comes just before the write', async () => {
+      const made = await folderNode();
+      const later = launched({ model: 'sonnet' });
+      const racing = atWrite(made, 'writeTextExclusive', isTemporarySettings, () => {
+        made.deps.seed(SETTINGS, later);
+        return undefined;
+      });
+      const error = await errorOf(racing, { words: ['alpha'], yes: true });
+      expect(error.message).toContain('the file changed');
+      expect(made.deps.files.get(SETTINGS)).toBe(later);
+      expect(await recordState(made, 'alpha')).toBe('valid');
+    });
+
+    it('finishes with a second run when the record removal fails after the give back', async () => {
+      const made = await folderNode();
+      const failing = atWrite(made, 'remove', (path) => path === workerPathsOf(HOME, 'alpha').dir, () => failure('cannot remove'));
+      const error = await errorOf(failing, { words: ['alpha'], yes: true });
+      expect(error.message).toContain('gave back your value of statusLine and idleCompaction');
+      expect(error.message).toContain('Left: delete the record of the worker alpha.');
+      const output = await free(made);
+      expect(textOf(output)).toContain('statusLine stays as it is: it has the value of the backup.');
+      expect(made.deps.files.get(SETTINGS)).toBe(GIVEN_BACK);
+      expect(await recordState(made, 'alpha')).toBe('absent');
     });
   });
 });

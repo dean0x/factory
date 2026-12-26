@@ -411,8 +411,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.dismiss,
     summary:
-      `End a ${roles.worker} and free its work copy. Its branch stays. It changes nothing until ${flagText(flags.yes)}. ` +
-      `Changed files stop it. Work that is not pushed and an open item need your consent. ` +
+      `End a ${roles.worker} and free its work copy. Its branch stays. A folder of yours stays. It changes nothing until ${flagText(flags.yes)}. ` +
+      `Changed files in a work copy stop it. Work that is not pushed and an open item need your consent. ` +
       `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss.`,
     usage: [
       `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)} [${flagText(flags.force)}]]`,
@@ -428,7 +428,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.yes]: {
         type: 'boolean',
         description:
-          `Free the ${roles.worker}: end its pane, remove its work copy, and delete its record. ` +
+          `Free the ${roles.worker}: end its pane, remove its work copy if it has one, and delete its record. ` +
           `It asks one question in a terminal window when a reason needs your consent.`,
       },
       [flags.force]: {
