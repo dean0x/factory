@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { hasTmux, isAlive, LIFECYCLE_CASE_MS, SESSIONS, useLab, waitUntilEnded, type Marker } from './lifecycle-lab.js';
@@ -292,47 +292,58 @@ describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and runs in a 
   }, LIFECYCLE_CASE_MS);
 });
 
-/** Every entry below a folder with the digest of each file, so that two lists show each byte that changed. */
+/** Every entry below a folder with its mode and the digest of each file, so that two lists show each byte that changed. */
 const snapshotOf = async (folder: string): Promise<ReadonlyMap<string, string>> => {
   const names = (await readdir(folder, { recursive: true })).sort();
   return new Map(await Promise.all(names.map(async (name): Promise<[string, string]> => {
     const path = join(folder, name);
     const info = await lstat(path);
-    return [name, info.isFile() ? createHash('sha256').update(await readFile(path)).digest('hex') : info.isSymbolicLink() ? 'link' : 'folder'];
+    const content = info.isFile() ? createHash('sha256').update(await readFile(path)).digest('hex') : info.isSymbolicLink() ? 'link' : 'folder';
+    return [name, `${content} ${(info.mode & 0o777).toString(8)}`];
   })));
 };
 
 const SETTINGS_NAME = '.claude/settings.local.json';
 const USER_SETTINGS = { statusLine: { type: 'command', command: 'echo user-line' }, idleCompaction: true, model: 'opus' };
-const FOLDER_SESSION = '3c4d5e6f-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
+const FOLDER_SESSIONS = { gamma: '3c4d5e6f-1a2b-4c3d-8e9f-0a1b2c3d4e5f', delta: '4d5e6f70-2b3c-4d4e-9f01-1b2c3d4e5f60' };
 
 const settingsIn = async (folder: string): Promise<Record<string, unknown>> =>
   JSON.parse(await readFile(join(folder, SETTINGS_NAME), 'utf8')) as Record<string, unknown>;
 
-/** Makes the worker gamma in a folder of the user with settings of the user, and gives its session a start line. */
-const folderWorker = async (folder: string): Promise<void> => {
+/** Writes the settings file of the user into the folder. */
+const userSettings = async (folder: string, text = `${JSON.stringify(USER_SETTINGS)}\n`): Promise<void> => {
   await mkdir(join(folder, '.claude'), { recursive: true });
-  await writeFile(join(folder, SETTINGS_NAME), `${JSON.stringify(USER_SETTINGS)}\n`);
-  const made = await lab.factory('worker', ['new', 'gamma', '--in', folder, '--yes']);
+  await writeFile(join(folder, SETTINGS_NAME), text);
+};
+
+/** Makes a worker in the folder of the user, and gives its session a start line. */
+const folderWorker = async (folder: string, id: keyof typeof FOLDER_SESSIONS = 'gamma'): Promise<void> => {
+  const made = await lab.factory('worker', ['new', id, '--in', folder, '--yes']);
   expect(made.code, made.stderr).toBe(0);
-  await lab.waitForFile('launches-gamma');
+  await lab.waitForFile(`launches-${id}`);
   const started = await lab.box.run(['hook', 'SessionStart'], {
     cwd: lab.box.node,
-    env: { FACTORY_HOME: lab.box.node, FACTORY_SESSION: 'gamma' },
-    input: JSON.stringify({ session_id: FOLDER_SESSION, hook_event_name: 'SessionStart', source: 'startup' }),
+    env: { FACTORY_HOME: lab.box.node, FACTORY_SESSION: id },
+    input: JSON.stringify({ session_id: FOLDER_SESSIONS[id], hook_event_name: 'SessionStart', source: 'startup' }),
   });
   expect(started.code, started.stderr).toBe(0);
   expect(await settingsIn(folder)).toMatchObject({ idleCompaction: false });
 };
 
-const backupPathIn = (output: string): string => /The backup (\S+\.json) stays\./.exec(output)?.[1] ?? '';
+/** Dismisses a worker with a folder, and gives the output. */
+const dismissFolderWorker = async (id: string): Promise<string> => {
+  const result = await lab.factory('dismiss', [id, '--yes']);
+  expect(result.code, result.stderr).toBe(0);
+  expect(await lab.livePaneOf(id)).toBeUndefined();
+  expect(existsSync(recordDirOf(id))).toBe(false);
+  return result.stdout;
+};
 
-/** The snapshot of a folder without the settings file, which is the one file that a dismiss may change. */
-const exceptSettings = (entries: ReadonlyMap<string, string>): ReadonlyMap<string, string> =>
-  new Map([...entries].filter(([name]) => name !== SETTINGS_NAME));
+const settingsBackups = async (): Promise<readonly string[]> =>
+  (await readdir(join(lab.box.node, '.factory', 'backups'))).filter((name) => name.includes('claude-settings-worker-'));
 
-describe.skipIf(!hasTmux)('factory dismiss of a worker with a folder deletes nothing (built binary, separate tmux server)', () => {
-  it('leaves every byte of a clean linked worktree with an ignored file, names the settings file and the backup, and gives the values back', async () => {
+describe.skipIf(!hasTmux)('factory dismiss of a worker with a folder leaves the folder as it was (built binary, separate tmux server)', () => {
+  it('leaves every byte of a clean linked worktree with an ignored file and a settings file of the user', async () => {
     await lab.node();
     const source = await lab.box.makeProject('mine');
     await writeFile(join(source, '.gitignore'), 'ignored.txt\n.claude/\n');
@@ -342,41 +353,51 @@ describe.skipIf(!hasTmux)('factory dismiss of a worker with a folder deletes not
       expect(git.code, git.stderr).toBe(0);
     }
     await writeFile(join(folder, 'ignored.txt'), 'only here\n');
-    await folderWorker(folder);
+    await userSettings(folder);
     const before = await snapshotOf(folder);
+    await folderWorker(folder);
+    const launched = await snapshotOf(folder);
 
     const dry = await lab.factory('dismiss', ['gamma']);
     expect(dry.code, dry.stderr).toBe(0);
     expect(dry.stdout).toContain('Would give back your value of statusLine and idleCompaction.');
-    expect(await snapshotOf(folder)).toEqual(before);
+    expect(await snapshotOf(folder)).toEqual(launched);
 
-    const result = await lab.factory('dismiss', ['gamma', '--yes']);
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain(`The folder ${folder} and its files stay.`);
-    expect(result.stdout).toContain(`The settings file ${join(folder, SETTINGS_NAME)} stays`);
-    const backup = backupPathIn(result.stdout);
-    expect(JSON.parse(await readFile(backup, 'utf8'))).toEqual(USER_SETTINGS);
-    expect(exceptSettings(await snapshotOf(folder))).toEqual(exceptSettings(before));
-    expect(await settingsIn(folder)).toMatchObject(USER_SETTINGS);
+    const output = await dismissFolderWorker('gamma');
+    expect(output).toContain(`The folder ${folder} and its files stay.`);
+    expect(output).toContain(`The settings file ${join(folder, SETTINGS_NAME)} is back as it was.`);
+    expect(await snapshotOf(folder)).toEqual(before);
+    expect(await settingsBackups()).toEqual([]);
     expect((await lab.box.git(source, ['worktree', 'list'])).stdout).toContain(folder);
     expect((await lab.box.git(folder, ['status', '--porcelain'])).stdout).toBe('');
-    expect(await lab.livePaneOf('gamma')).toBeUndefined();
-    expect(existsSync(recordDirOf('gamma'))).toBe(false);
     await expectIntact('alpha');
   }, LIFECYCLE_CASE_MS);
 
-  it('leaves a project clone inside the node with its changes as it was, except the two values of the settings file', async () => {
+  it('leaves a project clone inside the node with its changes and no settings file as it was, after two workers', async () => {
     await lab.node();
     const folder = await realpath(cloneOf());
     await writeFile(join(folder, 'changed.txt'), 'not committed\n');
-    await folderWorker(folder);
     const before = await snapshotOf(folder);
+    await folderWorker(folder);
+    await folderWorker(folder, 'delta');
 
-    const result = await lab.factory('dismiss', ['gamma', '--yes']);
-    expect(result.code, result.stderr).toBe(0);
-    expect(exceptSettings(await snapshotOf(folder))).toEqual(exceptSettings(before));
-    expect(await settingsIn(folder)).toMatchObject(USER_SETTINGS);
+    expect(await dismissFolderWorker('gamma')).toContain('No value is given back: the worker delta uses this folder too.');
+    expect(await dismissFolderWorker('delta')).toContain(`Removed the settings file ${join(folder, SETTINGS_NAME)}, which factory made.`);
+    expect(await snapshotOf(folder)).toEqual(before);
     await expectIntact('alpha');
+  }, LIFECYCLE_CASE_MS);
+
+  it('writes a settings file with CRLF line ends, no final new line and its own mode back byte for byte', async () => {
+    await lab.node();
+    const folder = join(await realpath(lab.box.root), 'crlf');
+    await userSettings(folder, '{\r\n\t"model": "opus",\r\n\t"s": "\\u00e9"\r\n}');
+    await chmod(join(folder, SETTINGS_NAME), 0o660);
+    const before = await snapshotOf(folder);
+    await folderWorker(folder);
+    expect((await lstat(join(folder, SETTINGS_NAME))).mode & 0o777).toBe(0o660);
+
+    await dismissFolderWorker('gamma');
+    expect(await snapshotOf(folder)).toEqual(before);
   }, LIFECYCLE_CASE_MS);
 
   it('ends the worker of a folder with no git repository that became a link, and writes nothing there', async () => {
@@ -384,6 +405,7 @@ describe.skipIf(!hasTmux)('factory dismiss of a worker with a folder deletes not
     const root = await realpath(lab.box.root);
     const folder = join(root, 'plain');
     const moved = join(root, 'plain-moved');
+    await userSettings(folder);
     await folderWorker(folder);
     await writeFile(join(folder, 'notes.txt'), 'notes\n');
     await rename(folder, moved);
