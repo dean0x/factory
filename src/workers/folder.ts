@@ -3,7 +3,7 @@ import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { workerFolderHome } from '../core/home.js';
-import { requireOutsideWorkerSettings } from '../core/paths.js';
+import { isWrittenInside, requireOutsideWorkerSettings } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
 import { commandLines, commands, commandText, dirs, places, roles } from '../names.js';
@@ -65,7 +65,8 @@ export const requireWorkerFolder = async (
   const factory = await workerFolderHome(deps, home, folder);
   if (!factory.ok) return refuse(factory.error.message, `Check the ${places.list}.`);
   if (factory.value !== null) {
-    return refuse(`it is a reserved part of the ${places.folder} ${factory.value}`,
+    const relation = isWrittenInside(deps, folder, factory.value) ? 'it is or holds' : 'it is a reserved part of';
+    return refuse(`${relation} the ${places.folder} ${factory.value}`,
       `Use a folder outside the ${places.folder}, or in a project clone.`);
   }
   return ok(undefined);

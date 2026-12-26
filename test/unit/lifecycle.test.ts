@@ -586,6 +586,20 @@ describe('folder workers through the command', () => {
     expect(result.text).not.toContain(`Run "claude" once in ${HOME}`);
   });
 
+  it.each([true, false])('refuses a folder that holds another listed factory folder only while that one exists (exists: %s)', async (exists) => {
+    const made = await withFolder('worker');
+    const inner = `${FOLDER}/tools/factory`;
+    registerRoot(made.deps, inner, 'inner');
+    if (exists) made.deps.seed(`${inner}/factory.yaml`, '');
+    const before = outsideOf(made.deps);
+    const result = await run(made.deps, ['worker', 'resume', 'beta']);
+    expect(result.code, result.text).toBe(exists ? 4 : 0);
+    expect(countOf(made, 'split-window')).toBe(exists ? 0 : 1);
+    if (!exists) return;
+    expect(result.text).toContain(`it is or holds the factory folder ${inner}`);
+    expect(outsideOf(made.deps)).toEqual(before);
+  });
+
   it('permits a folder in a listed project clone', async () => {
     const made = await withFolder('worker');
     const clone = `${HOME}/project-clone`;

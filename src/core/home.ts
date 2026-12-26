@@ -5,7 +5,7 @@ import { layoutOf } from '../state/layout.js';
 import { parseJsonText, STATE_LABEL, STATE_SPEC } from '../state/load.js';
 import { readFileState } from '../migrate/inspect.js';
 import type { Deps } from './deps.js';
-import { deepestListedRootOf, entryOfHome, findHomeInIndex, homeHoldingFolder, indexPathOf, readHomeIndex } from './home-index.js';
+import { deepestListedRootOf, entryOfHome, findHomeInIndex, homeHoldingFolder, indexPathOf, listedRootIn, readHomeIndex } from './home-index.js';
 import { folderKeyOf, isInUserClaudeFolder, isWrittenInside, realPathOf, requireOutsideUserClaudeFolder } from './paths.js';
 import { err, ok, type Err, type Result } from './result.js';
 
@@ -349,6 +349,8 @@ export const workerFolderHome = async (deps: Deps, home: string, folder: string)
   if (!index.ok) return index;
   const entries = index.value === null ? ok([]) : await readHomeIndex(deps, index.value);
   if (!entries.ok) return failure(`${places.list} cannot be read: ${entries.error}`);
+  const inner = await listedRootIn(deps, entries.value, folder);
+  if (inner !== null) return ok(inner);
   const allowedIn = async (root: string, realRoot: string): Promise<boolean> => {
     if (isWrittenInside(deps, folder, realRoot)) return false;
     const { setupDir, stateDir, coordinatorDir, workCopiesDir } = layoutOf(realRoot);
