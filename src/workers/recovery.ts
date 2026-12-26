@@ -97,6 +97,10 @@ const invalidWarning = (folder: InvalidWorker): string =>
 const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: WorkerRecord): Promise<WorkerOutcome> => {
   const { home, config, proxyAnswers } = request;
   const { id } = record;
+  if ('folder' in record) {
+    deps.warn(`The ${roles.worker} ${id} did not start again: it uses a folder.`);
+    return 'skipped';
+  }
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) {
     deps.warn(skipWarning(home, id, `the last-seen line can not be read: ${seen.error.message}`));

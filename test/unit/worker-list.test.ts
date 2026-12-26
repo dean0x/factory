@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
-import { workerListOutput } from '../../src/commands/worker-list.js';
 import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { boardKeys, files, schemaIds, watchPoll, workerRowKeys, type HookEvent } from '../../src/names.js';
@@ -11,7 +10,6 @@ import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { readOwnLastSeen, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeHold } from '../../src/workers/hold.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
-import { readStatus } from '../../src/workers/status-read.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { runWorker } from '../helpers/package-registry.js';
@@ -21,7 +19,6 @@ import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/samp
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
-import { unknownPort } from '../helpers/unknown-port.js';
 
 const HOME = '/w/node';
 const NODE = sampleConfig().core.node.id;
@@ -126,7 +123,8 @@ const titleOf = (output: CommandOutput): string[] => (output.lines[0]?.text ?? '
 
 type JsonWorker = {
   readonly id: string;
-  readonly project: string;
+  readonly project: string | null;
+  readonly folder?: string;
   readonly pane: string | null;
   readonly dead: boolean;
   readonly state: string;
@@ -158,13 +156,20 @@ const snapshot = (deps: FakeDeps): string => JSON.stringify([...deps.files.entri
 
 describe('worker list: the table', () => {
   it('shows a dash for a worker without a project', async () => {
-    const { deps } = await make({ workers: [{ id: 'alpha' }, { id: 'beta' }] });
-    const read = await readStatus(deps, { home: HOME, config: sampleConfig(), workItems: unknownPort });
-    if (!read.ok) throw new Error(read.error.message);
-    const entries = read.value.entries.map((entry) => entry.id === 'alpha' ? { ...entry, project: null } : entry);
-    const output = workerListOutput(HOME, { ...read.value, entries });
+    const made = await make({ workers: [{ id: 'beta' }] });
+    const folder = '/owner/work';
+    made.deps.seed(workerPathsOf(HOME, 'alpha').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'alpha', folder, created_at: made.deps.now().toISOString(),
+    }));
+    const output = await listed(made);
     expect(rowsOf(output).map(({ project }) => project)).toEqual(['-', 'web']);
-    expect(jsonOf(output).workers.map(({ project }) => project)).toEqual([null, 'web']);
+    expect(jsonOf(output).workers).toMatchObject([{ id: 'alpha', project: null, folder }, { id: 'beta', project: 'web' }]);
+    expect(jsonOf(output).workers[1]).not.toHaveProperty('folder');
+    const sink = captureSink();
+    expect(await runCli(['status', '--home', HOME, '--json'], made.deps, sink)).toBe(0);
+    const { workers } = JSON.parse(sink.out.join(''));
+    expect(workers).toMatchObject([{ id: 'alpha', project: null, folder }, { id: 'beta', project: 'web' }]);
+    expect(workers[1]).not.toHaveProperty('folder');
   });
 
   it('shows the id, the project, the pane, the state, the context and the mark of each worker, in the order of the ids', async () => {

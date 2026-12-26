@@ -7,7 +7,7 @@ import { ok } from '../core/result.js';
 import { commands, hookNames, roles, schemaIds, workerListWords } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { readStatus, type StatusReport } from '../workers/status-read.js';
-import { boardRowOf, type WorkerStatus } from '../workers/status.js';
+import { boardRowOf, workerPlaceOf, type WorkerStatus } from '../workers/status.js';
 import type { WorkItemPort } from '../workers/work-items.js';
 
 export interface WorkerListOptions {
@@ -24,7 +24,7 @@ const paneText = (entry: WorkerStatus): string => {
 const cellsOf = (entry: WorkerStatus): readonly string[] =>
   [
     entry.id,
-    entry.project ?? '-',
+    'folder' in entry ? '-' : entry.project,
     paneText(entry),
     entry.state,
     entry.contextPct === null ? hookNames.unknownPercent : `${entry.contextPct}%`,
@@ -34,7 +34,7 @@ const cellsOf = (entry: WorkerStatus): readonly string[] =>
 /** The same fact rows serve the worker list and the whole board. */
 export const workerRowsOf = (entries: readonly WorkerStatus[]) => entries.map((entry) => ({
   id: entry.id,
-  project: entry.project,
+  ...workerPlaceOf(entry),
   pane: entry.pane,
   dead: entry.dead,
   state: entry.state,

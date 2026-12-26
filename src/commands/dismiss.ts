@@ -32,7 +32,7 @@ import { requireOtherPane } from '../workers/lifecycle.js';
 import { readPanes } from '../workers/panes.js';
 import { requireRecord } from '../workers/registry.js';
 import { readStatus } from '../workers/status-read.js';
-import type { WorkerStatus } from '../workers/status.js';
+import type { CopyWorkerStatus, WorkerStatus } from '../workers/status.js';
 import { unknownItem, type WorkItem, type WorkItemPort } from '../workers/work-items.js';
 
 export interface DismissOptions {
@@ -95,10 +95,9 @@ const openItemsOf = (work: WorkItem): readonly string[] => (work.state === 'know
  * The checks of the path and of the work for the workers of one run. Each clone is fetched once for the run: a later call for a
  * worker of the same clone uses the answer of the first fetch, so every worker of a clone is judged by one state of the remote.
  */
-const inspectorOf = (deps: Deps, home: string, config: FactoryConfig): ((entry: WorkerStatus) => Promise<CliResult<Inspected>>) => {
+const inspectorOf = (deps: Deps, home: string, config: FactoryConfig): ((entry: CopyWorkerStatus) => Promise<CliResult<Inspected>>) => {
   const fetched = new Map<string, CliResult<void>>();
   return async ({ id, project, workItem: work }) => {
-    if (project === null) return failure(`the ${roles.worker} ${id} has no project`);
     const plan = await planDismiss(deps, home, config, { id, project });
     if (!plan.ok) return plan;
     const { clone } = plan.value;
@@ -274,7 +273,7 @@ const checkTarget = async (deps: Deps, { home, config }: Facts, removal: Removal
   const { plan } = removal.inspected;
   const record = await requireRecord(deps, home, plan.id, commandText(commands.dismiss));
   if (!record.ok) return record;
-  if (record.value.project !== plan.project) return failure(`the project of the ${roles.worker} changed`);
+  if ('folder' in record.value || record.value.project !== plan.project) return failure(`the project of the ${roles.worker} changed`);
   const session = await lineSessionOf(deps, home, plan.id);
   if (!session.ok) return session;
   if (session.value !== removal.lineSession) return failure(`the session of the ${roles.worker} changed`);
@@ -348,11 +347,14 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   if (!loaded.ok) return loaded;
   const record = await requireRecord(deps, home, id, commandText(commands.dismiss));
   if (!record.ok) return record;
+  const folderRefusal = () => usageError(`cannot ${commands.dismiss} the ${roles.worker} ${id}: it uses a folder`);
+  if ('folder' in record.value) return folderRefusal();
   const read = await factsOf(deps, workItems, home, loaded.value, again);
   if (!read.ok) return read;
   const facts = read.value;
   const entry = facts.entries.find((candidate) => candidate.id === id);
   if (entry === undefined) return failure(`cannot read the state of the ${roles.worker} ${id}`, `Run "${commandText(again)}" again.`);
+  if ('folder' in entry) return folderRefusal();
   const checked = await inspectorOf(deps, home, loaded.value)(entry);
   if (!checked.ok) return checked;
   const inspected = checked.value;
@@ -432,11 +434,11 @@ const stateText = (entry: WorkerStatus): string => (entry.running ? entry.state 
  * work item that the board knows and that has no open item. The idle state alone never lists a worker, and a work item that is
  * unknown never does.
  */
-const listableOf = (entries: readonly WorkerStatus[]): readonly WorkerStatus[] =>
-  entries.filter((entry) => entry.idle && entry.noOpenWork);
+const listableOf = (entries: readonly WorkerStatus[]): readonly CopyWorkerStatus[] =>
+  entries.filter((entry): entry is CopyWorkerStatus => !('folder' in entry) && entry.idle && entry.noOpenWork);
 
 /** The picked worker as a refusal, or its checks: it must be listed, ready to end, and not be this pane. */
-const requirePick = (deps: Deps, id: string, listed: readonly WorkerStatus[], panes: readonly PaneRow[]): CliResult<WorkerStatus> => {
+const requirePick = (deps: Deps, id: string, listed: readonly CopyWorkerStatus[], panes: readonly PaneRow[]): CliResult<CopyWorkerStatus> => {
   const entry = listed.find((candidate) => candidate.id === id);
   if (entry === undefined) {
     return failure(

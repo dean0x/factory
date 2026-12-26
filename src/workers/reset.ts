@@ -20,6 +20,7 @@ import {
   schemaIds,
   sessionNames,
   tmuxNames,
+  typing,
   type ResetKind,
 } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
@@ -27,7 +28,7 @@ import { confirmReset } from './confirm.js';
 import { fetchClone, planDismiss, unpushedReasons } from './dismiss.js';
 import { promptStateOf, readOwnLastSeen, type LastSeen } from './last-seen.js';
 import { requireBoundPane, type BoundPane } from './panes.js';
-import { requireRecord, workerFolderOf, type WorkerRecord } from './registry.js';
+import { requireRecord, workerFolderOf, type CopyWorkerRecord } from './registry.js';
 import {
   paneProcessStart,
   requireLineAfterStart,
@@ -43,6 +44,7 @@ import { requireOneLivePane } from './stop.js';
  * types one fixed line into the pane of the worker, so it checks everything first, in a fixed order, and a refusal types nothing.
  * After the keys it waits for the hook line that proves the reset. The order, with the exit code of each refusal:
  *  1. the words of the command line: one worker id and one flag (exit 2), in `parseReset`;
+ *  Before the tmux check, a valid record with a folder gives exit 2.
  *  2. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4);
  *  3. the record of the worker (exit 2, exit 4);
  *  4. the one live pane of the worker, which a summon does not show in the view window (exit 2, exit 3);
@@ -148,7 +150,7 @@ export const requireOutOfView = (pane: BoundPane, { workerId }: WorkerTarget, ag
 /** The checks of the process of the pane and of the settings of the work copy. The value is the start of the pane process. */
 export const requireFreshSession = async (
   deps: Deps,
-  record: WorkerRecord,
+  record: CopyWorkerRecord,
   pane: BoundPane,
   again: string,
 ): Promise<CliResult<number>> => {
@@ -162,7 +164,7 @@ export const requireFreshSession = async (
 const requirePushed = async (
   deps: Deps,
   request: ResetRequest,
-  record: WorkerRecord,
+  record: CopyWorkerRecord,
   again: string,
 ): Promise<CliResult<void>> => {
   const { home, config, workerId } = request;
@@ -284,21 +286,19 @@ interface Checked {
 }
 
 /** The checks from the record of the worker to the line of its session. Nothing is typed. */
-const checkWorker = async (deps: Deps, request: ResetRequest, again: string): Promise<CliResult<Checked>> => {
-  const { home, config, workerId, kind } = request;
-  const record = await requireRecord(deps, home, workerId, commandText(commandLines.workerReset), flagText(resetKinds[kind].flag));
-  if (!record.ok) return record;
+const checkWorker = async (deps: Deps, request: ResetRequest, again: string, record: CopyWorkerRecord): Promise<CliResult<Checked>> => {
+  const { home, config, workerId } = request;
   const name = sessionNames.worker(config.core.node.id, workerId);
   if (!name.ok) return failure(name.error);
   const live = await requireLivePane(deps, request, again);
   if (!live.ok) return live;
   const placed = requireOutOfView(live.value, request, again);
   if (!placed.ok) return placed;
-  const start = await requireFreshSession(deps, record.value, live.value, again);
+  const start = await requireFreshSession(deps, record, live.value, again);
   if (!start.ok) return start;
   const roleTextChecked = await requireRoleText(deps, { home, config, retry: commandText(again) });
   if (!roleTextChecked.ok) return roleTextChecked;
-  const pushed = await requirePushed(deps, request, record.value, again);
+  const pushed = await requirePushed(deps, request, record, again);
   if (!pushed.ok) return pushed;
   const resumeAgeMs = await requireResumeNotes(deps, home, workerId, again);
   if (!resumeAgeMs.ok) return resumeAgeMs;
@@ -317,9 +317,20 @@ const checkWorker = async (deps: Deps, request: ResetRequest, again: string): Pr
 export const resetWorker = async (deps: Deps, request: ResetRequest): Promise<CliResult<ResetOutcome>> => {
   const { home, config, workerId, kind } = request;
   const again = resetLine(workerId, kind);
-  const session = await requireSession(deps, config.core.node.id, home, commandText(again));
+  const record = await requireRecord(deps, home, workerId, commandText(commandLines.workerReset), flagText(resetKinds[kind].flag));
+  const checkSession = () => requireSession(deps, config.core.node.id, home, commandText(again));
+  if (!record.ok) {
+    const session = await checkSession();
+    return session.ok ? record : session;
+  }
+  if ('folder' in record.value) {
+    const args = resetKinds[kind].newSession ? `${flagText(flags.clear)} TEXT` : `"${typing.lines.compact}"`;
+    const send = commandText(`${commands.send} ${workerId} ${args}`);
+    return usageError(`cannot reset the ${roles.worker} ${workerId}: it uses a folder`, `Run ${send}.`);
+  }
+  const session = await checkSession();
   if (!session.ok) return session;
-  const checked = await checkWorker(deps, request, again);
+  const checked = await checkWorker(deps, request, again, record.value);
   if (!checked.ok) return checked;
   const { pane, sessionId, resumeAgeMs, name } = checked.value;
   const typedAt = deps.now();

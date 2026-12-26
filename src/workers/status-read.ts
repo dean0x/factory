@@ -69,7 +69,7 @@ const doubtsOf = async (
     const { id } = record;
     const { row } = paneOf(panes ?? [], id);
     if (row === null || row.dead) continue;
-    const file = await hooksOffFileOf(deps, workerFolderOf(record));
+    const file = 'folder' in record ? ok(null) : await hooksOffFileOf(deps, workerFolderOf(record));
     const read = lines.get(id);
     const eventAt = read?.kind === 'line' ? read.line[lastSeen.keys.eventAt] : null;
     if (!file.ok) doubts.set(id, { kind: 'fault', reason: file.error.message });

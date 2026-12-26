@@ -393,6 +393,8 @@ A folder of `.factory/workers/` with no valid record is named in a warning, and 
 | `stalled` | `true` only when all three hold: the pane is live, `sessionState` is `busy`, and `activityAt` is older than 15 minutes. A time that is missing, that does not parse or that is in the future never gives `true`. A time that is exactly 15 minutes old does not give `true` either. |
 | `hold` | The hold word of `worker mark`: `parked`, `on-hold`, or `none` for a worker with no hold word. It is null only when the hold file of the worker can not be read, and a warning names the worker. No hook sets it. |
 
+For a worker with a folder, `worker list --json`, `status --json` and `board --json` show `project: null` and give its path in `folder`. A worker with a work copy has no `folder` key. The shared report shows `-` for a worker with a folder and does not include the path.
+
 `stalled` is a hint. A long tool call writes no hook event, so a worker in such a call reads as stalled. `worker watch` keeps its own rule for a busy worker.
 
 ```sh

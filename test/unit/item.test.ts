@@ -1437,6 +1437,20 @@ describe('item record: the checks of the PR, through the command', () => {
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
+  it('requires an explicit project for a worker with a folder', async () => {
+    const world = await listedWorld(answering(goodPr()));
+    world.repo.deps.seed(`${HOME}/.factory/workers/${WORKER}/worker.json`, JSON.stringify({
+      schema: 'factory.worker/v1', id: WORKER, folder: '/owner/work', created_at: world.repo.deps.now().toISOString(),
+    }));
+    const result = await recordLine(world);
+    expect(result.code, result.err).toBe(2);
+    expect(result.err).toContain('the worker alpha uses a folder, so record needs --project PROJECT');
+    expectUntouched(world.repo, MERGE_BOARD);
+    expect(world.gh.calls).toEqual([]);
+    valueOf(await runMerge(world, { project: 'web' }));
+    expect(world.repo.commits).toHaveLength(1);
+  });
+
   it.each(['OPEN', 'CLOSED'])('refuses a PR in the state %s and writes nothing', async (state) => {
     const world = await listedWorld(answering(goodPr({ state, mergedAt: null, mergeCommit: null })));
     const result = await recordLine(world);

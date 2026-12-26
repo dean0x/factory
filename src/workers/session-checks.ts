@@ -219,6 +219,9 @@ export interface LiveSessionRequest {
 export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
   const record = await readWorkerRecord(deps, request.home, request.workerId);
   if (!record.ok) return record;
+  if (record.value.state === 'valid' && 'folder' in record.value.record) {
+    return notReady(`cannot check the live session of the ${roles.worker} ${request.workerId}: it uses a folder`, 'No pane changed.');
+  }
   const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, workerFolderOf(record.value.record)) : ok(null);
   if (!file.ok) return file;
   if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });

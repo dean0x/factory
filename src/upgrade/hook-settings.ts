@@ -5,7 +5,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commands, commandText } from '../names.js';
 import { coordinatorSettingsOf, keptSettingsOf, settingsRequestOf, type KeptSettings, type SessionSettings } from '../state/session-settings.js';
-import { listWorkerRecords, workerFolderOf } from '../workers/registry.js';
+import { listWorkerRecords } from '../workers/registry.js';
 
 /**
  * The step of `upgrade` that brings the hook settings up to date (design 4.6): the settings file of the coordinator folder and of
@@ -36,8 +36,8 @@ const targetsOf = async (deps: Deps, home: string, idleCompaction: boolean): Pro
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return listed;
   const coordinator = coordinatorSettingsOf(home, commands.upgrade, idleCompaction);
-  return ok([coordinator, ...listed.value.workers.map(
-    (record): SessionSettings => ({ ...coordinator, folder: workerFolderOf(record), workerId: record.id }),
+  return ok([coordinator, ...listed.value.workers.flatMap((record): readonly SessionSettings[] =>
+    'folder' in record ? [] : [{ ...coordinator, folder: record.workCopy, workerId: record.id }],
   )]);
 };
 

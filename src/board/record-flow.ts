@@ -205,7 +205,10 @@ export const checkInputOf = async (
     return usageError(`${flagText(flags.project)} ${shown(action.project)} is not the project of the ${roles.worker} ${record.value.id}`);
   }
   if (projectId === undefined) {
-    return usageError(`the item ${action.id} names no ${roles.worker} with a record, so ${itemCommands.record} needs ${flagText(flags.project)} PROJECT`);
+    const reason = record.value === null
+      ? `the item ${action.id} names no ${roles.worker} with a record`
+      : `the ${roles.worker} ${record.value.id} uses a folder`;
+    return usageError(`${reason}, so ${itemCommands.record} needs ${flagText(flags.project)} PROJECT`);
   }
   const project = config.recipe.projects.find((candidate) => candidate.id === projectId);
   if (project === undefined) {

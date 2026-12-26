@@ -354,7 +354,7 @@ export const checkIdleCompaction = async (deps: Deps, home: string, state: DocSt
   const wanted = state.value.core.session.idle_compaction;
   const sessions = [
     { folder: layoutOf(home).coordinatorDir, name: `the ${roles.coordinator}`, restart: commands.reboot },
-    ...listed.value.workers.map((record) => ({
+    ...listed.value.workers.filter((record) => !('folder' in record)).map((record) => ({
       folder: workerFolderOf(record), name: `${roles.worker} ${record.id}`, restart: `${commands.restart} ${record.id}`,
     })),
   ];
@@ -721,13 +721,14 @@ export const checkRoleDelivery = async (
   if (workerFileTemplatesFor(config, null).length === 0) return check(id, 'ok', roleText.doctor.noWorkerFile);
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return failedFrom(id, listed.error);
+  const records = listed.value.workers.filter((record) => !('folder' in record));
   const gaps: string[] = [];
-  for (const record of listed.value.workers) {
+  for (const record of records) {
     const settings = await readHookSettings(deps, workerFolderOf(record));
     const gap = settings.ok ? hookGapOf(record, settings.value) : unreadGapOf(record, settings.error.message);
     if (gap !== null) gaps.push(gap);
   }
-  const copies = listed.value.workers.length;
+  const copies = records.length;
   const part = rolePartOf(await readRoleText(deps, { home, config }));
   const level = part.level === 'ok' && gaps.length > 0 ? 'warn' : part.level;
   const text = [`${roleText.doctor.hooks(copies - gaps.length, copies)}; ${part.role}.`, ...part.remedy, ...gaps];

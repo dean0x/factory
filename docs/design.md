@@ -351,7 +351,7 @@ Factory commands always use the repository of their own folder.
     board.json  waiting.json        # the items, the tracks, the queue and the open requests; the local files of the board (§4.10)
     decision-profile/               # format, index, principles, decisions
     roadmaps/  orders/  resume/
-    workers/<id>/worker.json        # the record of each worker: project, work copy, branch, created time; no process id; ignored
+    workers/<id>/worker.json        # worker record: work copy and branch for a project, or a folder of the user; ignored
     workers/<id>/last-session       # the id of the newest session of the worker, written by its hook (§4.6); ignored
     workers/<id>/inbox/             # the assignment folder of each worker: assignment files and resume notes; ignored (§4.12)
     reviews/                        # the review results that the coordinator keeps when a worker is freed; mode 700, made by `factory start`; ignored by the state repo (§4.11)

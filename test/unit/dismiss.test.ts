@@ -1708,6 +1708,38 @@ describe('dismiss --idle: the work items come from the board', () => {
 
   const BOARD_PORT = boardWorkItems(recipes);
 
+  const folderWorker = async (): Promise<Made> => {
+    const made = await withBoard(BOARD);
+    made.deps.seed('/owner/work/keep.txt', 'keep this file');
+    made.deps.seed(workerPathsOf(HOME, 'alpha').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'alpha', folder: '/owner/work', created_at: made.deps.now().toISOString(),
+    }));
+    return made;
+  };
+
+  it('refuses to dismiss a folder worker and changes nothing', async () => {
+    const made = await folderWorker();
+    const before = [...made.deps.files];
+    const sink = captureSink();
+    const code = await runCli(['dismiss', 'alpha', '--yes', '--force', '--home', HOME], made.deps, sink);
+    expect(code, sink.errors.join('')).toBe(2);
+    expect(sink.errors.join('')).toContain('cannot dismiss the worker alpha: it uses a folder');
+    expect(made.tmux.commands()).toEqual([]);
+    expect(made.git.commands()).toEqual([]);
+    expect([...made.deps.files]).toEqual(before);
+  });
+
+  it('lists the idle copy worker but not the idle folder worker', async () => {
+    const made = await folderWorker();
+    const before = [...made.deps.files];
+    const sink = captureSink();
+    expect(await runCli(['dismiss', '--idle', '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
+    const json: { readonly workers: readonly { readonly id: string }[] } = JSON.parse(sink.out.join(''));
+    expect(json.workers.map(({ id }) => id)).toEqual(['gamma']);
+    expect(made.events).toEqual([]);
+    expect([...made.deps.files]).toEqual(before);
+  });
+
   it('lists the workers that the board says have no open work, and not the worker with an item in progress', async () => {
     const made = await withBoard(BOARD);
     const output = await outputOf(made, { idle: true }, BOARD_PORT);

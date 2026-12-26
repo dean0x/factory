@@ -40,13 +40,13 @@ it('keeps the text and the version of each block', () => {
   expect(pins).toEqual([
     [
       ['coordinator', 14, 'claudeFile', '98631bb533a825db25a8eb6f39b852bdfdcf558696b490fd07838fb498b00394'],
-      ['context', 3, 'claudeFile', 'fbab30015dae15a812dc8d2c005dec3e4d3d078e3386b745f3d163e99310a9b6'],
+      ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
       ['worker', 9, 'workerFile', 'd4986022d9b4511ff28d75c526642f22d6cf92fe907f8604b45b9bbebd827b8f'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
     [
       ['manager', 6, 'claudeFile', '814078347f6e99bcf8bc34b97dcf496cac2e08fd32069d2157f95049ef88e890'],
-      ['context', 3, 'claudeFile', 'fbab30015dae15a812dc8d2c005dec3e4d3d078e3386b745f3d163e99310a9b6'],
+      ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
       ['worker', 9, 'workerFile', '7daee641085af8d65f4dc4e7e4acb847c8784b3c652969d9631ef7cea364b793'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
@@ -367,7 +367,8 @@ describe('the facts of the coordinator text', () => {
   it('tells how the watch, the clear and the compact work', () => {
     expect(coordinator).toContain('It ends at its first report, or after 24 hours with no change.');
     const context = bodyIn(layer1Blocks, 'context');
-    expect(context).toContain('To clear a worker, use `factory worker reset <id> --clear`. To compact it, use `factory worker reset <id> --compact`.');
+    expect(context).toContain('To clear a worker with a work copy, use `factory worker reset <id> --clear`. To compact it, use `factory worker reset <id> --compact`.');
+    expect(context).toContain('To clear a worker with a folder, use `factory send <id> --clear TEXT`.');
     expect(context).toContain('write the resume file `../.factory/resume/demo.md`, then run `factory self reset`');
   });
 });

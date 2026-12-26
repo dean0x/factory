@@ -105,6 +105,51 @@ describe('the folder and project of a worker', () => {
   });
 });
 
+describe('folder worker records', () => {
+  const id = 'with-folder';
+  const folder = '/owner/work';
+  const settingsBackup = '2030-01-02T03-04-05-678Z-claude-settings-worker-with-folder.json';
+  const file = { schema: schemaIds.workerRecord, id, folder, created_at: T0 };
+
+  it.each([{}, { settingsBackup }])('writes and reads a folder record beside an unchanged copy record (%j)', async (backup) => {
+    const deps = make();
+    expect((await writeWorkerRecord(deps, HOME, worker())).ok).toBe(true);
+    const folderWorker = { id, folder, ...backup };
+    const result = await writeWorkerRecord(deps, HOME, folderWorker);
+    expect(result).toEqual({ ok: true, value: { ...folderWorker, createdAt: T0 } });
+    const { workers } = await listOf(deps);
+    expect(workers.map((record) => [record.id, workerFolderOf(record), workerProjectOf(record)])).toEqual([
+      ['web-search', '/h/node/work-copies/web/web-search', 'web'], [id, folder, null],
+    ]);
+    expect(await readOf(deps, id)).toEqual({ state: 'valid', record: { ...folderWorker, createdAt: T0 } });
+    const backupKey = 'settingsBackup' in backup ? { settings_backup: backup.settingsBackup } : {};
+    expect(deps.files.get(recordPath(id))).toBe(`${JSON.stringify({ ...file, ...backupKey })}\n`);
+    expect(deps.files.get(recordPath('web-search'))).toBe(`${JSON.stringify(fileOf())}\n`);
+  });
+
+  it.each([
+    { project: 'web' },
+    { work_copy: '/h/node/work-copies/web/with-folder' },
+    { branch: 'worker/with-folder' },
+    { settings_backup: `elsewhere/${settingsBackup}` },
+    { settings_backup: settingsBackup.replace('with-folder', 'another') },
+  ])('refuses a folder record with %j and lists the other worker', async (change) => {
+    const deps = make();
+    seedRecord(deps);
+    deps.seed(recordPath(id), JSON.stringify({ ...file, ...change }));
+    expect(await readOf(deps, id)).toMatchObject({ state: 'invalid' });
+    expect((await listOf(deps)).workers.map((record) => record.id)).toEqual(['web-search']);
+  });
+
+  it('refuses to write a copy record that also names a folder', async () => {
+    const deps = make();
+    const mixed = { ...worker(), folder };
+    const before = snapshot(deps);
+    expect((await writeWorkerRecord(deps, HOME, mixed)).ok).toBe(false);
+    expect(snapshot(deps)).toBe(before);
+  });
+});
+
 describe('writeWorkerRecord', () => {
   it('writes the record of one worker to its own file, with the time of the clock, and returns it', async () => {
     const deps = make();

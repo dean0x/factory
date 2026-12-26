@@ -117,6 +117,7 @@ const checkWorker = async (
   record: WorkerRecord | undefined,
 ): Promise<CliResult<LastSeen | null>> => {
   const { home, again } = request;
+  if (record !== undefined && 'folder' in record) return usageError(`cannot start the ${roles.worker} ${id}: it uses a folder`);
   const live = await requireLivePane(deps, request, id);
   if (!live.ok) return live;
   const pane = live.value;

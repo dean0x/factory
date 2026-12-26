@@ -8,43 +8,59 @@ import { ok } from '../core/result.js';
 import { LINK_REMEDY } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import { commandLines, commandText, files, program, roles, schemaIds, workerRecord } from '../names.js';
+import { isWorkerSettingsBackup } from '../state/kept-texts.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
 
 /**
- * The registry of the workers (design 4.6). Each worker has one file in a folder of its own, named by its id. The file says
- * what the worker is: its project, its work copy, its branch and the time of its creation. It holds no process id, because
- * a process id says nothing about a worker after a restart. This module is the only writer and the only reader of the file.
+ * The registry of the workers (design 4.6). Each worker has one file in a folder of its own, named by its id.
+ * The file names a work copy or a folder of the user. This module is the only writer and reader of the file.
  */
 
 const keys = workerRecord.keys;
+const header = { [keys.schema]: z.literal(schemaIds.workerRecord), [keys.id]: slug };
 
-const recordSchema = z.strictObject({
-  [keys.schema]: z.literal(schemaIds.workerRecord),
-  [keys.id]: slug,
+const copyRecordSchema = z.strictObject({
+  ...header,
   [keys.project]: slug,
   [keys.workCopy]: absolutePath,
   [keys.branch]: branchName,
   [keys.createdAt]: z.iso.datetime(),
 });
 
-/** The record of one worker. */
-export interface WorkerRecord {
+const folderRecordSchema = z.strictObject({
+  ...header,
+  [keys.folder]: absolutePath,
+  [keys.createdAt]: z.iso.datetime(),
+  [keys.settingsBackup]: z.string().optional(),
+}).refine((file) => {
+  const name = file[keys.settingsBackup];
+  return name === undefined || isWorkerSettingsBackup(name, file[keys.id]);
+}, { path: [keys.settingsBackup], message: `not a settings backup name of this ${roles.worker}` });
+
+export interface CopyWorkerRecord {
   readonly id: string;
   readonly project: string;
-  /** The work copy of the worker: an absolute path. */
   readonly workCopy: string;
   readonly branch: string;
-  /** The time that the record was made, as an ISO text. */
   readonly createdAt: string;
 }
 
-export const workerFolderOf = (record: WorkerRecord): string => record.workCopy;
+export interface FolderWorkerRecord {
+  readonly id: string;
+  readonly folder: string;
+  readonly createdAt: string;
+  readonly settingsBackup?: string;
+}
 
-export const workerProjectOf = (record: WorkerRecord): string | null => record.project;
+export type WorkerRecord = CopyWorkerRecord | FolderWorkerRecord;
+
+export const workerFolderOf = (record: WorkerRecord): string => 'folder' in record ? record.folder : record.workCopy;
+
+export const workerProjectOf = (record: WorkerRecord): string | null => 'folder' in record ? null : record.project;
 
 /** What a caller gives to make a record. The write sets the schema id and the time. */
-export type NewWorker = Omit<WorkerRecord, 'createdAt'>;
+export type NewWorker = Omit<CopyWorkerRecord, 'createdAt'> | Omit<FolderWorkerRecord, 'createdAt'>;
 
 /**
  * What a read finds: a valid record, a file that is not valid and the reason, or no record. A file that is well formed but names
@@ -77,7 +93,7 @@ export interface WorkerList {
   readonly invalid: readonly InvalidWorker[];
 }
 
-const fileOf = (record: WorkerRecord): z.infer<typeof recordSchema> => ({
+const copyFileOf = (record: CopyWorkerRecord) => ({
   [keys.schema]: schemaIds.workerRecord,
   [keys.id]: record.id,
   [keys.project]: record.project,
@@ -86,31 +102,51 @@ const fileOf = (record: WorkerRecord): z.infer<typeof recordSchema> => ({
   [keys.createdAt]: record.createdAt,
 });
 
-const recordOf = (file: z.infer<typeof recordSchema>): WorkerRecord => ({
-  id: file[keys.id],
-  project: file[keys.project],
-  workCopy: file[keys.workCopy],
-  branch: file[keys.branch],
-  createdAt: file[keys.createdAt],
+const folderFileOf = (record: FolderWorkerRecord) => ({
+  [keys.schema]: schemaIds.workerRecord,
+  [keys.id]: record.id,
+  [keys.folder]: record.folder,
+  [keys.createdAt]: record.createdAt,
+  ...(record.settingsBackup === undefined ? {} : { [keys.settingsBackup]: record.settingsBackup }),
 });
+
+const folderRecordOf = (file: z.infer<typeof folderRecordSchema>): FolderWorkerRecord => {
+  const settingsBackup = file[keys.settingsBackup];
+  return {
+    id: file[keys.id],
+    folder: file[keys.folder],
+    createdAt: file[keys.createdAt],
+    ...(settingsBackup === undefined ? {} : { settingsBackup }),
+  };
+};
 
 const invalid = (reason: string): CliResult<WorkerRead> => ok({ state: 'invalid', reason });
 
 const mismatch = (reason: string): CliResult<WorkerRead> => ok({ state: 'invalid', reason, mismatch: true });
 
 /**
- * The record of a file text for the worker of this folder name, or the reason that the text is not a valid record. A record is
- * valid only when its work copy is exactly the path that the home, the project and the id give, and its branch is the branch of
- * the id: the file is the one place where a launch reads the folder to start a session in, so no other folder passes. The reason
- * names the expected value and never the written one.
+ * Read one of the two strict forms. A copy record must name the work copy and branch that Factory gives the worker.
+ * For a mismatch, the reason names the expected value and never the written one.
  */
 const readOfText = (text: string, id: string, home: string): CliResult<WorkerRead> => {
   const json = parseJsonText(text);
   if (!json.ok) return invalid(json.error);
-  const parsed = recordSchema.safeParse(json.value);
+  if (typeof json.value === 'object' && json.value !== null && keys.folder in json.value) {
+    const parsed = folderRecordSchema.safeParse(json.value);
+    if (!parsed.success) return invalid(describeIssues(parsed.error));
+    if (parsed.data[keys.id] !== id) return invalid('the id differs from the folder name');
+    return ok({ state: 'valid', record: folderRecordOf(parsed.data) });
+  }
+  const parsed = copyRecordSchema.safeParse(json.value);
   if (!parsed.success) return invalid(describeIssues(parsed.error));
   if (parsed.data[keys.id] !== id) return invalid('the id differs from the folder name');
-  const record = recordOf(parsed.data);
+  const record: CopyWorkerRecord = {
+    id: parsed.data[keys.id],
+    project: parsed.data[keys.project],
+    workCopy: parsed.data[keys.workCopy],
+    branch: parsed.data[keys.branch],
+    createdAt: parsed.data[keys.createdAt],
+  };
   const expectedCopy = workCopyOf(home, record.project, record.id);
   if (record.workCopy !== expectedCopy) return mismatch(`the work copy of the record is not ${expectedCopy}`);
   if (record.branch !== branchOf(record.id)) return mismatch(`the branch of the record is not ${branchOf(record.id)}`);
@@ -283,7 +319,17 @@ const ensureFolder = async (deps: Deps, path: string): Promise<CliResult<void>> 
  */
 export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWorker): Promise<CliResult<WorkerRecord>> => {
   const record: WorkerRecord = { ...worker, createdAt: deps.now().toISOString() };
-  const checked = recordSchema.safeParse(fileOf(record));
+  const checked = 'folder' in record
+    ? folderRecordSchema.safeParse({
+        ...folderFileOf(record),
+        ...(keys.project in record ? { [keys.project]: record.project } : {}),
+        ...('workCopy' in record ? { [keys.workCopy]: record.workCopy } : {}),
+        ...('branch' in record ? { [keys.branch]: record.branch } : {}),
+      })
+    : copyRecordSchema.safeParse({
+        ...copyFileOf(record),
+        ...('settingsBackup' in record ? { [keys.settingsBackup]: record.settingsBackup } : {}),
+      });
   if (!checked.success) return failure(`cannot record the ${roles.worker}: ${describeIssues(checked.error)}`);
   const paths = workerPathsOf(home, record.id);
   for (const folder of [layoutOf(home).workersDir, paths.dir]) {

@@ -8,7 +8,7 @@ import type { RecipeRegistry } from '../recipes/index.js';
 import { readNodeFacts, reportDocOf, type NodeFacts } from '../report/build.js';
 import { writeReportFile } from '../report/outbox.js';
 import { cleanRefreshText, readRefreshRun, refreshActingRemedy, refreshResultCommand } from '../workers/refresh-record.js';
-import { boardRowOf, shownStateOf, type WorkerStatus } from '../workers/status.js';
+import { boardRowOf, shownStateOf, workerPlaceOf, type WorkerStatus } from '../workers/status.js';
 import { evidenceOf, type WorkItem, type WorkItemPort } from '../workers/work-items.js';
 import { openBoard } from './board-open.js';
 
@@ -24,7 +24,7 @@ const workItemText = (workItem: WorkItem): string =>
 const cellsOf = (entry: WorkerStatus): readonly string[] =>
   [
     entry.id,
-    entry.project ?? '-',
+    'folder' in entry ? '-' : entry.project,
     shownStateOf(entry),
     workItemText(entry.workItem),
     entry.idle ? statusWords.idle.yes : statusWords.idle.no,
@@ -102,7 +102,7 @@ export const runStatus = async (
       running,
       workers: entries.map((entry) => ({
         id: entry.id,
-        project: entry.project,
+        ...workerPlaceOf(entry),
         pane: entry.pane,
         dead: entry.dead,
         state: shownStateOf(entry),

@@ -19,6 +19,14 @@ export const settingsSuffix = (workerId: string | null): string => {
   return `${keptTexts.settings}-${session}${claudeSettings.suffix}`;
 };
 
+const STAMP_PREFIX = new RegExp(`^${STAMP_PATTERN}-`);
+
+/** True only for a backup file name of the named worker. */
+export const isWorkerSettingsBackup = (name: string, id: string): boolean => {
+  const prefix = STAMP_PREFIX.exec(name)?.[0];
+  return prefix !== undefined && name.slice(prefix.length) === settingsSuffix(id);
+};
+
 const REPAIR_COPY = new RegExp(`^${STAMP_PATTERN}-${keptTexts.repair}-([0-9a-f]{16})-[1-9][0-9]{0,2}-[a-z0-9_.-]+$`);
 
 /** The names that factory gives, one pattern for each kind. An entry with another name is not ours. */

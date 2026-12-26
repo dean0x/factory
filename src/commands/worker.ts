@@ -531,6 +531,7 @@ const runResume = async (
 
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerResume));
   if (!record.ok) return record;
+  if ('folder' in record.value) return usageError(`cannot start the ${roles.worker} ${id}: it uses a folder`);
   const panes = await readWorkerPanes(deps, {
     home,
     session: config.core.node.id,

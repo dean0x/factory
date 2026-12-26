@@ -2020,6 +2020,8 @@ export const workerRecord = {
     workCopy: 'work_copy',
     branch: 'branch',
     createdAt: 'created_at',
+    folder: 'folder',
+    settingsBackup: 'settings_backup',
   },
   /** A reader refuses a file of more bytes than this. */
   maxBytes: 4_096,
@@ -2638,6 +2640,7 @@ export const templateValues: Readonly<Record<string, string>> = {
   replacedWord: watchWords.replaced,
   paneGoneWord: watchWords.kinds.gone,
   workerResetCommand: workerCommandText(workerCommands.reset),
+  sendCommand: commandText(commands.send),
   nodeSendCommand: `${commandText(commandLines.nodeSend)} <id> ${flagText(flags.file)} FILE`,
   selfResetCommand: commandText(`${commands.self} ${selfCommands.reset}`),
   noteCommand: commandText(commands.note),
