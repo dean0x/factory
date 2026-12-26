@@ -154,6 +154,8 @@ export interface WorkerLaunch {
   readonly lineConfirmed?: boolean;
   /** The absolute path of the old settings kept by this launch of a folder worker, when it kept one. */
   readonly settingsBackup?: string;
+  /** The keys of the user values that the launch replaced and kept in that backup. */
+  readonly settingsReplaced?: readonly string[];
 }
 
 export { requireWorkerFolder, resumeLine } from './folder.js';
@@ -278,9 +280,9 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
     ...(worker.folder === undefined ? {} : { folderRecord: worker }),
   });
   if (!settings.ok) return settings;
-  const settingsBackup = worker.folder !== undefined && settings.value.kind === 'written' ? settings.value.kept?.path : undefined;
+  const kept = worker.folder !== undefined && settings.value.kind === 'written' ? settings.value.kept : undefined;
   const launchError = (error: CliError): CliResult<never> =>
-    err(settingsBackup === undefined ? error : withErrorFacts(error, [`A copy of the file is in ${settingsBackup}.`]));
+    err(kept === undefined ? error : withErrorFacts(error, [`A copy of the file is in ${kept.path}.`]));
   // The line comes before the pane, so it shows also when the launch is not confirmed.
   if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
   const session = config.core.node.id;
@@ -291,25 +293,20 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const launchedAt = deps.now();
   const pane = await startPane(deps, session, workerId, folder, argv.value);
   if (!pane.ok) return launchError(pane.error);
-  const marked = await markPane(deps, { home, paneId: pane.value, workerId, resuming: resumeId !== undefined });
+  const paneRequest = {
+    home, paneId: pane.value, workerId, resuming: resumeId !== undefined,
+    ...(worker.folder === undefined ? {} : { folder }),
+  };
+  const marked = await markPane(deps, paneRequest);
   if (!marked.ok) return launchError(marked.error);
   const tileWarnings = await tilePanes(deps, session);
-  const confirmed = await confirmLaunch(deps, {
-    home,
-    ...(worker.folder === undefined ? {} : { folder }),
-    agent: config.core.session.agent,
-    paneId: pane.value,
-    workerId,
-    launchedAt,
-    resuming: resumeId !== undefined,
-    ...promptInput,
-  });
+  const confirmed = await confirmLaunch(deps, { ...paneRequest, agent: config.core.session.agent, launchedAt, ...promptInput });
   if (!confirmed.ok) return launchError(confirmed.error);
   return ok({
     paneId: pane.value,
     proxy: proxy.value.label,
     warnings: [...(proxy.value.warning === undefined ? [] : [proxy.value.warning]), ...tileWarnings],
-    ...(settingsBackup === undefined ? {} : { settingsBackup }),
+    ...(kept === undefined ? {} : { settingsBackup: kept.path, settingsReplaced: kept.replaced }),
     ...confirmed.value,
   });
 };

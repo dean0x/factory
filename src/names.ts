@@ -254,6 +254,7 @@ export const flags = {
   ownerName: 'owner-name',
   ownerGithub: 'owner-github',
   project: 'project',
+  in: 'in',
   recipe: 'recipe',
   layer: 'layer',
   yes: 'yes',

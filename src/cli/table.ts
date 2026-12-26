@@ -480,7 +480,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.worker,
     summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Point them to a closed ${requestWords.request}.`,
     usage: [
-      `${commandText(commandLines.workerNew)} ID ${flagText(flags.project)} PROJECT [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.workerNew)} ID (${flagText(flags.project)} PROJECT | ${flagText(flags.in)} FOLDER) [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerStop)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerResume)} ID [${flagText(flags.home)} DIR]`,
@@ -497,7 +497,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.project]: {
         type: 'string',
         placeholder: 'PROJECT',
-        description: `The id of the project that the ${roles.worker} works on. The ${roles.node} lists it in its config.`,
+        description: `With ${workerCommands.new}: make a work copy of this project. The ${roles.node} lists it in its config.`,
+      },
+      [flags.in]: {
+        type: 'string',
+        placeholder: 'FOLDER',
+        description: `With ${workerCommands.new}: start in an existing folder. Use an absolute path with no links.`,
       },
       [flags.assignment]: {
         type: 'string',
@@ -559,6 +564,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           home: given.string(flags.home),
           words: given.positionals(),
           project: given.string(flags.project),
+          folder: given.string(flags.in),
           duration: given.string(flags.for),
           clear: given.bool(flags.clear),
           compact: given.bool(flags.compact),

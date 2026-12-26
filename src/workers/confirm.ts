@@ -9,6 +9,7 @@ import { tmuxStep } from '../launch/tmux-run.js';
 import {
   capitalize,
   commandLines,
+  commands,
   commandText,
   flags,
   flagText,
@@ -46,13 +47,14 @@ export interface PaneFailureRequest {
   /** The id of the pane that the launch made. */
   readonly paneId: string;
   readonly workerId: string;
+  /** The path of the user's folder. Only a folder worker has this field. */
+  readonly folder?: string;
   /** True for a launch with `--resume`. The pane and the last-seen line must confirm it. */
   readonly resuming: boolean;
 }
 
 export interface LaunchConfirmRequest extends PaneFailureRequest {
   readonly agent: string;
-  readonly folder?: string;
   /** The time before the pane was made. A hook event counts only when it is after this time. */
   readonly launchedAt: Date;
   /** The positional prompt, if the launch has one. */
@@ -81,29 +83,27 @@ const SECONDS = (launchConfirm.attempts * launchConfirm.intervalMs) / MS_PER_SEC
 /** The file that points to the newest session of the worker, as a shell word: a person deletes it to start a new conversation. */
 const pointerFile = (home: string, workerId: string): string => shellWord(workerPathsOf(home, workerId).lastSessionFile);
 
-/**
- * The failure of a pane that is gone, ended, or not the launch of the worker. A failed resume names the usual cause, a pointer to a
- * session with no transcript, and the manual step that starts a new conversation. That step is a delete by hand: no command does it.
- * The launch uses it too for a pane that tmux removed before the launch could mark it: a program that ends at once is the same
- * failure at any step.
- */
+const folderRecovery = (workerId: string): string =>
+  `run "${commandFor(commands.dismiss, workerId)}" to see how to remove the ${roles.worker} and keep its folder.`;
+
+/** Name the same failure whether the pane ends before the mark or during the launch check. */
 export const paneFailure = (request: PaneFailureRequest, life: Exclude<PaneLife, 'running'>): CliResult<never> => {
-  const { home, paneId, workerId, resuming } = request;
+  const { home, folder, paneId, workerId, resuming } = request;
   const message = `the pane ${paneId} of the ${roles.worker} ${workerId} ${ENDINGS[life]}`;
   const again = commandFor(commandLines.workerResume, workerId);
-  return resuming
-    ? failure(
-        `resume failed: ${message}`,
-        `A usual cause is a pointer to a session that has no transcript. To start a new conversation, delete the file ${pointerFile(home, workerId)}. ` +
-          `Then run "${again}".`,
-      )
-    : failure(message, `Run "${again}" to try again.`);
+  if (!resuming) return failure(message, `Run "${again}" to try again.`);
+  const recovery = folder === undefined
+    ? `delete the file ${pointerFile(home, workerId)}. Then run "${again}".`
+    : folderRecovery(workerId);
+  return failure(`resume failed: ${message}`,
+    `A usual cause is a pointer to a session that has no transcript. To start a new conversation, ${recovery}`);
 };
 
 /** The steps after a person sees that the earlier conversation did not load. */
-const recoverySteps = ({ home, workerId }: LaunchConfirmRequest): string =>
-  `run "${commandFor(commandLines.workerStop, workerId)}", ` +
-  `delete the file ${pointerFile(home, workerId)}, and run "${commandFor(commandLines.workerResume, workerId)}" to start a new conversation.`;
+const recoverySteps = ({ home, folder, workerId }: LaunchConfirmRequest): string => folder === undefined
+  ? `run "${commandFor(commandLines.workerStop, workerId)}", ` +
+    `delete the file ${pointerFile(home, workerId)}, and run "${commandFor(commandLines.workerResume, workerId)}" to start a new conversation.`
+  : folderRecovery(workerId);
 
 /**
  * The pane runs, but the line of the new session did not come. This is a check verdict (exit 3), not a fault: the command can not

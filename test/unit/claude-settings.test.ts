@@ -322,6 +322,20 @@ describe('hook settings: the old text before a write that replaces a value of th
       .toMatchObject({ kept: { replaced: ['idleCompaction'] } });
   });
 
+  it.each([true, false])('keeps the status line and idle value %s in the same old text', async (idle) => {
+    const deps = makeDeps();
+    const old = `${JSON.stringify({ statusLine: { type: 'command', command: 'my-line' }, idleCompaction: idle }, null, 2)}\n`;
+    deps.seed(FILE, old);
+    const saved: string[] = [];
+    const keepOld = async (text: string) => {
+      saved.push(text);
+      return ok(KEPT);
+    };
+    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, idleCompaction: !idle, keepOld })));
+    expect(outcome).toMatchObject({ kept: { path: KEPT, replaced: ['statusLine', 'idleCompaction'] } });
+    expect(saved).toEqual([old]);
+  });
+
   it('keeps no backup for an idle boolean when the folder already has an own hook', async () => {
     const deps = makeDeps();
     deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: true }));

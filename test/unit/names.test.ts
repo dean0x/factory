@@ -127,7 +127,7 @@ const flat = (...groups: readonly Record<string, unknown>[]): string[] =>
  * A literal with two dashes (`--text`) still fails the flag check below.
  */
 const PLAIN_WORD_FLAGS: ReadonlySet<string> = new Set([
-  flags.text, flags.title, flags.stage, flags.file, flags.remove, flags.after, flags.usage, flags.full,
+  flags.text, flags.title, flags.stage, flags.file, flags.remove, flags.after, flags.usage, flags.full, flags.in,
 ]);
 
 /** Subcommands that are plain words too: `tree` is also the kind of an entry in a git tree. A literal that equals one of them is no breach. */
