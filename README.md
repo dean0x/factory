@@ -388,6 +388,7 @@ To end the worker, run `factory dismiss alpha`. It shows what it would do. With 
 
 - The last dismiss of a folder leaves the folder as it was before the first start, if nobody else changed the settings file. Factory writes the old bytes back. If there was no settings file, it removes the file, and `.claude` if it made it and nothing is in it.
 - If somebody changed the file, factory removes only its own hooks, status line and idle value, and gives your old values back. A value that you changed later stays, and one line says so. The new text of the file then has an indent of two spaces.
+- Factory deletes the backup when your old values are back in the file. If a later value of yours stays, the backup stays too, and the output names it.
 - If factory cannot prove that a write or a remove is safe, it leaves the file and says why in one line.
 - It does not check for changed files or for work that is not pushed, because the folder stays.
 - A busy session stops the command. An open item needs a yes or `--force`.
@@ -403,6 +404,8 @@ To end the worker, run `factory dismiss alpha`. It shows what it would do. With 
 - For a folder path with non-ASCII characters or more than 200 characters, `look` shows `-` for age and context size. `send` then cannot confirm that text arrived.
 - The folder check knows another Factory folder only if the factory list holds it.
 - Workers of two Factory folders in one folder do not know about each other. A `dismiss` in one can remove the entries of the other. The next start of that worker adds them again.
+- If the permissions of the folder or its settings file stop Factory from a read, `dismiss` does not end a live pane. End the pane first, then run `dismiss` again.
+- If two workers use one folder and a worker record changes or cannot be saved during `upgrade`, the settings file of the folder stays as it is, with a warning. The next start of a worker there or the next `upgrade` writes it.
 
 ### List the workers
 

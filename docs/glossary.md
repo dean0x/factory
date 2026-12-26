@@ -41,7 +41,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **hash**: A hash is a short code that changes when a text changes. The marker of a managed block holds the hash of its text.
 - **fixed rules** (was: core block): The fixed rules are the role text that the package gives to each session. Your setup text comes after them.
 - **security stop**: A security stop is a check that stops a command (exit 4) to keep your files and private data safe. It names the next step.
-- **backup file** (was: block backup): A backup file keeps the old text of a block that factory writes again. Its name shows the block and the time.
+- **backup file** (was: block backup): A backup file keeps the old text of a block or a settings file. Its name shows the time and the block or session.
 - **terminal window** (was: TTY): A terminal window is a window where you type commands. Some steps need one, because they ask you a question.
 - **last seen** (was: heartbeat): Last seen is a file for each session. It shows the last activity, the session id and the context percent.
 - **idle**: A worker is idle when its session waits at its prompt for longer than `limits.idle_after`. A short wait is not idle.

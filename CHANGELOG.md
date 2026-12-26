@@ -11,7 +11,9 @@ Factory can now start a worker in a folder that you already have, and it keeps y
 ### Added
 
 - `factory worker new ID --in FOLDER` starts a worker in a folder that exists. The folder needs no git repo. Factory writes only `.claude/settings.local.json` there.
-- Before Factory replaces a value of yours in that file, it saves the old file in `.factory/backups/`. `dismiss` gives back your status line and idle compaction value if the file still has the value of Factory.
+- Before the first write, Factory saves the old settings file in `.factory/backups/`. The last `dismiss` of the folder writes the old bytes back. If there was no file, it removes its own file, and `.claude` if Factory made it and it is empty.
+- If you changed the settings file later, the last `dismiss` removes only the entries of Factory. Your replaced values come back, and your later values stay.
+- `worker new --in` refuses a folder that holds the settings folder of Claude Code, and also your home folder and a folder inside a Factory folder (exit code 4). A project clone is allowed. The README lists each case.
 - Lists show `-` as the project of such a worker. The JSON of `worker list`, `status` and `board` gives `project: null` and the key `folder`.
 - For such a worker, use `factory send ID --clear "TEXT"`. `factory worker reset` is only for a worker with a work copy.
 - `factory note` saves a short note or shows the last ten notes of the session. For an older factory folder, run `factory upgrade` to add the ignore rule for coordinator notes.
@@ -20,6 +22,8 @@ Factory can now start a worker in a folder that you already have, and it keeps y
 ### Fixed
 
 - `upgrade` and `upgrade --dry-run` name all uncommitted template files in one message, not only the first.
+- The sessions of the coordinator and the workers start in the correct folder if its path has a `#`. A path with `##[` stops `start` and `worker new --in` with exit code 4.
+- After `start` makes the factory session, and after each start of a worker, Factory checks the folder of the new session. If the session is in another folder, Factory ends it and returns exit code 4.
 
 ### Known limits
 
@@ -28,11 +32,12 @@ Factory can now start a worker in a folder that you already have, and it keeps y
 - For a folder path with non-ASCII characters or more than 200 characters, `look` shows `-` for age and context size. `send` cannot confirm that text arrived there.
 - The folder check knows another Factory folder only if the factory list holds it.
 - Workers of two Factory folders in one folder do not know about each other.
-- If you change the status line between the starts of two workers in one folder, each worker can have its own backup. The last `dismiss` then gives back only the values of its own backup. The other backup file stays in `.factory/backups/` until a later cleanup.
+- If the permissions of the folder or its settings file stop Factory from a read, `dismiss` does not end a live pane. End the pane first, then run `dismiss` again.
+- If two workers use one folder and a worker record changes or cannot be saved during `upgrade`, the settings file of the folder stays as it is, with a warning. The next start of a worker there or the next `upgrade` writes it.
 
 ### Go back to 0.8.1
 
-Version 0.8.1 does not accept the record of a worker with a folder. Before you install 0.8.1, run `factory dismiss ID --yes` for each such worker with this version. If you do not, 0.8.1 cannot dismiss or start these workers, and its `reboot` ends their panes.
+Version 0.8.1 does not accept the record of a worker with a folder. Before you install 0.8.1, run `factory dismiss ID --yes` for each such worker with this version. If you do not, 0.8.1 cannot dismiss or start these workers, and its `reboot` ends their panes. The last `dismiss` of a folder also takes Factory out of its settings file.
 
 ## [0.8.1] - 2026-12-26
 
