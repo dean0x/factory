@@ -277,6 +277,10 @@ factory reboot
 
 The command stops every worker and starts each one again with its session id. Outside the factory session, it also ends the tmux session and starts it again. It prints the command that attaches.
 
+**Step 6. Look at the panes.** Place: the factory session.
+
+Claude Code can ask again if it may use a folder of the factory. The session waits until you answer. Look at the pane of the coordinator and of each worker, and answer the question there. Then the earlier conversation continues.
+
 ## 12. Known limits
 
 - **The board pane.** The right pane of the window `view` runs `factory item list --follow`, so it shows the board. If that program ends, the pane stays as it is, and nothing starts it again.
