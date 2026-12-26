@@ -208,7 +208,9 @@ const lstatInfo = async (path: string): Promise<CliResult<LinkInfo | null>> => {
  * The flags of the open of a file that is checked: read only, no link at the last part of the path (the error is ELOOP), and no wait
  * for a pipe that has no writer. The bytes of a regular file are not changed by the last flag.
  */
-const CHECKED_OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const NO_LINK_OR_WAIT = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const CHECKED_OPEN_FLAGS = constants.O_RDONLY | NO_LINK_OR_WAIT;
+const APPEND_OPEN_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | NO_LINK_OR_WAIT;
 /** The error code of an open that found a link at the last part of the path. */
 const LINK_CODE = 'ELOOP';
 const READ_CHUNK_BYTES = 65_536;
@@ -289,6 +291,22 @@ const readTail: Fs['readTail'] = async (path, maxBytes) => {
   if (file.state === 'absent') return ok(null);
   if (file.state !== 'opened' || file.text === null) return failure(`cannot read ${path}: ${file.state}`);
   return ok({ text: file.text, cut: file.info.size > maxBytes });
+};
+
+const appendLine: Fs['appendLine'] = async (path, line) => {
+  const opened = await attempt('open', path, () => open(path, APPEND_OPEN_FLAGS, 0o600));
+  if (!opened.ok) return opened;
+  const handle = opened.value;
+  try {
+    if (!(await handle.stat()).isFile()) return failure(`cannot append to ${path}: it is not a regular file`);
+    const bytes = Buffer.from(`${line}\n`, 'utf8');
+    const { bytesWritten } = await handle.write(bytes);
+    return bytesWritten === bytes.length ? ok(undefined) : failure(`cannot append the full line to ${path}`);
+  } catch (cause) {
+    return failure(`cannot append to ${path}: ${errorCode(cause)}`);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 };
 
 const linkKind = async (path: string): Promise<CliResult<LinkKind | null>> => {
@@ -446,6 +464,7 @@ const nodeFs: Fs = {
   lstatInfo,
   openChecked: (path, request) => openCheckedFile(path, request, false),
   readTail,
+  appendLine,
   lstat: linkKind,
   chmod: (path, mode) => attempt('change the mode of', path, () => chmod(path, mode)),
   realpath: resolved,

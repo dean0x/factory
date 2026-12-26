@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `factory note` saves a short note or shows the last ten notes of the session. For an older factory folder, run `factory upgrade` to add the ignore rule for coordinator notes.
+
 ## [0.8.1] - 2026-12-26
 
 Factory now starts a session again, also if that session never got a prompt. It tells you which session waits for your answer after a restart, and what would stop an update before you start it.

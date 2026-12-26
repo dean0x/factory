@@ -1,5 +1,5 @@
 import { err, ok, type Result } from '../core/result.js';
-import { boardKeys, dirs, files, marker, shareListLabel } from '../names.js';
+import { boardKeys, coordinatorNotesFile, dirs, files, marker, shareListLabel } from '../names.js';
 
 export const jsonText = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -25,7 +25,7 @@ export const MERGE_GITIGNORE_LINE = `${dirs.merge}/`;
 
 /**
  * The lines that a later version added to `STATE_GITIGNORE`: the registry of the workers, the inbox of the messages from a parent
- * node, the outbox, the review results and the merge store. An old state repo can lack these lines, and
+ * node, the outbox, the review results, the merge store and coordinator notes. An old state repo can lack these lines, and
  * `upgrade` adds each one that is missing. A later version adds its line to this list.
  */
 export const ADDED_GITIGNORE_LINES: readonly string[] = [
@@ -34,6 +34,7 @@ export const ADDED_GITIGNORE_LINES: readonly string[] = [
   OUTBOX_GITIGNORE_LINE,
   `${dirs.reviews}/`,
   MERGE_GITIGNORE_LINE,
+  `${dirs.resume}/${coordinatorNotesFile('*')}`,
 ];
 
 /** Machine data, such as backups and merge bases, is not part of the state repository. */

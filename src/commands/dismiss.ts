@@ -9,7 +9,7 @@ import { locateHomeFolder } from '../core/home.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import type { PaneRow } from '../launch/tmux.js';
-import { commandLines, commands, commandText, dismissWords, flags, flagText, lastSeen, roles, schemaIds, statusWords } from '../names.js';
+import { commandLines, commands, commandText, dismissWords, files, flags, flagText, lastSeen, roles, schemaIds, statusWords } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import {
   checkPushed,
@@ -17,14 +17,14 @@ import {
   fetchClone,
   freeWorker,
   ignoredIn,
-  inboxFilesIn,
+  workerFilesIn,
   planDismiss,
   requireEndable,
   stashNoteOf,
   type DismissPlan,
   type DismissStop,
   type FreedWorker,
-  type InboxList,
+  type WorkerFileList,
   type PushedCheck,
 } from '../workers/dismiss.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
@@ -174,8 +174,11 @@ const deletedLines = (list: IgnoredList, kind: string, verb: 'deletes' | 'delete
 const ignoredLines = (ignored: IgnoredList, verb: 'deletes' | 'deleted'): readonly OutLine[] =>
   deletedLines(ignored, dismissWords.fileKinds.ignored, verb);
 
-/** The files of the inbox of the worker that the removal of its record deletes. */
-const inboxLines = (inbox: InboxList, verb: 'deletes' | 'deleted'): readonly OutLine[] => deletedLines(inbox, dismissWords.fileKinds.inbox, verb);
+/** The inbox and notes files that the removal of the record deletes. */
+const workerFileLines = ({ inbox, hasNotes }: WorkerFileList, verb: 'deletes' | 'deleted'): readonly OutLine[] => [
+  ...deletedLines(inbox, dismissWords.fileKinds.inbox, verb),
+  ...(hasNotes ? [text(`The removal ${verb} 1 notes file: ${files.sessionNotes}.`)] : []),
+];
 
 /** What the pane of the worker is now, for the words "end" and "close": a live pane ends, and a pane that ended is closed. */
 const paneStep = (entry: WorkerStatus): 'end' | 'close' | null => {
@@ -196,7 +199,7 @@ const keptBranchLine = ({ plan, check }: Inspected): OutLine => {
 const unknownWorkLines = ({ plan, work }: Inspected): readonly OutLine[] =>
   work.state === 'known' ? [] : [text(`The board does not say if the ${roles.worker} ${plan.id} has open work.`)];
 
-const dryRunLines = (entry: WorkerStatus, inspected: Inspected, ignored: IgnoredList, inbox: InboxList): readonly OutLine[] => {
+const dryRunLines = (entry: WorkerStatus, inspected: Inspected, ignored: IgnoredList, workerFiles: WorkerFileList): readonly OutLine[] => {
   const { plan } = inspected;
   const step = paneStep(entry);
   const consents = consentsOf(inspected);
@@ -207,14 +210,14 @@ const dryRunLines = (entry: WorkerStatus, inspected: Inspected, ignored: Ignored
     text(`Would delete the record of the ${roles.worker} ${plan.id} and its last-seen line.`),
     keptBranchLine(inspected),
     ...ignoredLines(ignored, 'deletes'),
-    ...inboxLines(inbox, 'deletes'),
+    ...workerFileLines(workerFiles, 'deletes'),
     ...unknownWorkLines(inspected),
     ...consentLines(consents),
     text(`Nothing changed. Run "${commandText(consents.length > 0 ? forceLine(plan.id) : yesLine(plan.id))}" to do it.`),
   ];
 };
 
-const freedLines = (inspected: Inspected, freed: FreedWorker, ignored: IgnoredList, inbox: InboxList): readonly OutLine[] => {
+const freedLines = (inspected: Inspected, freed: FreedWorker, ignored: IgnoredList, workerFiles: WorkerFileList): readonly OutLine[] => {
   const { plan, work } = inspected;
   const { stopped } = freed;
   return [
@@ -222,7 +225,7 @@ const freedLines = (inspected: Inspected, freed: FreedWorker, ignored: IgnoredLi
     ...(stopped.kind === 'closed-dead' ? [text(`Closed the ended pane ${stopped.paneIds.join(', ')} of the ${roles.worker} ${plan.id}.`)] : []),
     text(`Removed the work copy ${plan.workCopy}.`),
     ...ignoredLines(ignored, 'deleted'),
-    ...inboxLines(inbox, 'deleted'),
+    ...workerFileLines(workerFiles, 'deleted'),
     text(`Deleted the record of the ${roles.worker} ${plan.id}.`),
     keptBranchLine(inspected),
     ...unknownWorkLines(inspected),
@@ -262,7 +265,7 @@ interface Removal {
   readonly inspected: Inspected;
   readonly lineSession: string | null;
   readonly ignored: IgnoredList;
-  readonly inbox: InboxList;
+  readonly workerFiles: WorkerFileList;
 }
 
 /** Check the target again under the lock. The worker can resume or change projects while the command waits. */
@@ -280,9 +283,10 @@ const checkTarget = async (deps: Deps, { home, config }: Facts, removal: Removal
   const ignored = await ignoredIn(deps, plan);
   if (!ignored.ok) return ignored;
   if (!isDeepStrictEqual(ignored.value, removal.ignored)) return failure('the list of ignored files changed');
-  const inbox = await inboxFilesIn(deps, home, plan.id);
-  if (!inbox.ok) return inbox;
-  return isDeepStrictEqual(inbox.value, removal.inbox) ? ok(undefined) : failure('the list of inbox files changed');
+  const workerFiles = await workerFilesIn(deps, home, plan.id);
+  if (!workerFiles.ok) return workerFiles;
+  if (!isDeepStrictEqual(workerFiles.value.inbox, removal.workerFiles.inbox)) return failure('the list of inbox files changed');
+  return workerFiles.value.hasNotes === removal.workerFiles.hasNotes ? ok(undefined) : failure('the notes file changed');
 };
 
 /** Check the board and the work copy again under the lock. Use the remote branches of the first fetch. */
@@ -376,10 +380,11 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   if (stops.length > 0) return blocked(stopLines(id, stops, consents));
   const ignored = await ignoredIn(deps, plan);
   if (!ignored.ok) return ignored;
-  const inbox = await inboxFilesIn(deps, home, id);
-  if (!inbox.ok) return inbox;
-  const deleted = { ignored: ignored.value.paths, inbox: inbox.value.paths };
-  if (!options.yes) return ok(outputOf(dryRunLines(entry, inspected, ignored.value, inbox.value), false, deleted));
+  const workerFiles = await workerFilesIn(deps, home, id);
+  if (!workerFiles.ok) return workerFiles;
+  const { inbox, hasNotes } = workerFiles.value;
+  const deleted = { ignored: ignored.value.paths, inbox: inbox.paths, ...(hasNotes ? { notes: [files.sessionNotes] } : {}) };
+  if (!options.yes) return ok(outputOf(dryRunLines(entry, inspected, ignored.value, workerFiles.value), false, deleted));
   if (consents.length > 0 && !options.force) {
     if (options.json || deps.promptTerminal() === null) return blocked(forceNeededLines(id, consents));
     const agreed = await askConsent(deps, id, consents);
@@ -391,10 +396,10 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   // The panes are read again: the worker can have a new pane after the wait for the answer.
   const panes = await readPanes(deps, facts.session, home, commandText(again));
   if (!panes.ok) return panes;
-  const removal = { inspected, lineSession: lineSession.value, ignored: ignored.value, inbox: inbox.value };
+  const removal = { inspected, lineSession: lineSession.value, ignored: ignored.value, workerFiles: workerFiles.value };
   const freed = await free(deps, workItems, { ...facts, panes: panes.value }, removal);
   if (!freed.ok) return freed;
-  return ok(outputOf(freedLines(inspected, freed.value, ignored.value, inbox.value), true, { ended: freed.value.stopped.kind !== 'no-pane', ...deleted }));
+  return ok(outputOf(freedLines(inspected, freed.value, ignored.value, workerFiles.value), true, { ended: freed.value.stopped.kind !== 'no-pane', ...deleted }));
 };
 
 /** True when the checks passed and the work is pushed. A check that failed counts as not pushed. */
@@ -463,15 +468,15 @@ const prepare = async (
   const lineSession = await lineSessionOf(deps, home, entry.id);
   if (!lineSession.ok) return lineSession;
   const worker = { entry, inspected: inspected.value, lineSession: lineSession.value };
-  if (!isPushed(inspected.value.check)) return ok({ ...worker, ignored: NO_IGNORED, inbox: NO_IGNORED });
+  if (!isPushed(inspected.value.check)) return ok({ ...worker, ignored: NO_IGNORED, workerFiles: { inbox: NO_IGNORED, hasNotes: false } });
   const ignored = await ignoredIn(deps, inspected.value.plan);
   if (!ignored.ok) return ignored;
   // A table with no count showed no file that the free deletes.
   if (!isDeepStrictEqual(shown ?? NO_IGNORED, ignored.value)) {
     return failure(`the list of ignored files of the ${roles.worker} ${entry.id} changed`, `Run "${commandText(IDLE_LINE)}" again.`);
   }
-  const inbox = await inboxFilesIn(deps, home, entry.id);
-  return inbox.ok ? ok({ ...worker, ignored: ignored.value, inbox: inbox.value }) : inbox;
+  const workerFiles = await workerFilesIn(deps, home, entry.id);
+  return workerFiles.ok ? ok({ ...worker, ignored: ignored.value, workerFiles: workerFiles.value }) : workerFiles;
 };
 
 /** What the free of the picked workers did: the lines, the ids freed and stuck, and the ignored files that each free deleted. */
@@ -489,7 +494,7 @@ const freePicks = async (deps: Deps, workItems: WorkItemPort, facts: Facts, pick
   const stuck: string[] = [];
   const ignoredBy = new Map<string, readonly string[]>();
   for (const pick of picks) {
-    const { entry, inspected, ignored, inbox } = pick;
+    const { entry, inspected, ignored, workerFiles } = pick;
     const { stops } = inspected.check;
     const consents = consentsOf(inspected);
     if (stops.length > 0 || consents.length > 0) {
@@ -502,7 +507,7 @@ const freePicks = async (deps: Deps, workItems: WorkItemPort, facts: Facts, pick
       const before = freed.length === 0 ? '' : `. Freed before this fault: ${freed.join(', ')}`;
       return err({ ...done.error, message: `${done.error.message}${before}` });
     }
-    lines.push(...freedLines(inspected, done.value, ignored, inbox));
+    lines.push(...freedLines(inspected, done.value, ignored, workerFiles));
     freed.push(entry.id);
     ignoredBy.set(entry.id, ignored.paths);
   }

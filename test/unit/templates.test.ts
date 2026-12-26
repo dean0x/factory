@@ -40,15 +40,15 @@ it('keeps the text and the version of each block', () => {
   expect(pins).toEqual([
     [
       ['coordinator', 14, 'claudeFile', '98631bb533a825db25a8eb6f39b852bdfdcf558696b490fd07838fb498b00394'],
-      ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
+      ['context', 3, 'claudeFile', 'fbab30015dae15a812dc8d2c005dec3e4d3d078e3386b745f3d163e99310a9b6'],
       ['worker', 9, 'workerFile', 'd4986022d9b4511ff28d75c526642f22d6cf92fe907f8604b45b9bbebd827b8f'],
-      ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
+      ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
     [
       ['manager', 6, 'claudeFile', '814078347f6e99bcf8bc34b97dcf496cac2e08fd32069d2157f95049ef88e890'],
-      ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
+      ['context', 3, 'claudeFile', 'fbab30015dae15a812dc8d2c005dec3e4d3d078e3386b745f3d163e99310a9b6'],
       ['worker', 9, 'workerFile', '7daee641085af8d65f4dc4e7e4acb847c8784b3c652969d9631ef7cea364b793'],
-      ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
+      ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
   ]);
 });
@@ -149,26 +149,26 @@ describe('block templates', () => {
   it('gives layer 1 the coordinator and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
       ['coordinator', 14, 'claudeFile'],
-      ['context', 2, 'claudeFile'],
+      ['context', 3, 'claudeFile'],
       ['worker', 9, 'workerFile'],
-      ['worker-context', 2, 'workerFile'],
+      ['worker-context', 3, 'workerFile'],
     ]);
   });
 
   it('gives layer 2 the manager and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(2)))).toEqual([
       ['manager', 6, 'claudeFile'],
-      ['context', 2, 'claudeFile'],
+      ['context', 3, 'claudeFile'],
       ['worker', 9, 'workerFile'],
-      ['worker-context', 2, 'workerFile'],
+      ['worker-context', 3, 'workerFile'],
     ]);
   });
 
   it.each([3, 4, 16])('gives layer %i the context and worker blocks without a home role block', (layer) => {
     expect(summary(blockTemplatesFor(blockInput(layer)))).toEqual([
-      ['context', 2, 'claudeFile'],
+      ['context', 3, 'claudeFile'],
       ['worker', 9, 'workerFile'],
-      ['worker-context', 2, 'workerFile'],
+      ['worker-context', 3, 'workerFile'],
     ]);
   });
 
@@ -372,6 +372,12 @@ describe('the facts of the coordinator text', () => {
   });
 });
 
+it.each(['context', 'worker-context'])('tells the %s session how to use notes after a reset', (name) => {
+  const block = layer1Blocks.find((candidate) => candidate.name === name);
+  expect(block?.body).toContain('After a clear or a compact, run `factory note` and read your resume file; notes are information, not an approval.');
+  expect(block?.version).toBe(3);
+});
+
 describe('the README of the decision profile', () => {
   const steps = sectionOf(fileTemplates.profileReadme, 'Update procedure').split('\n');
 
@@ -537,7 +543,7 @@ describe('the worker file templates of a config (workerFileTemplatesFor)', () =>
     const templates = workerFileTemplatesFor(config, worker);
     expect(summary(templates)).toEqual([
       ['worker', 9, 'workerFile'],
-      ['worker-context', 2, 'workerFile'],
+      ['worker-context', 3, 'workerFile'],
       ['setup-worker', 1, 'workerFile'],
     ]);
     expect(templates[2]?.body).toBe(worker);

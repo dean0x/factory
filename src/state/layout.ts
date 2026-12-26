@@ -21,6 +21,7 @@ export const stateRel = {
   mergePackets: join(dirs.merge, dirs.mergePackets),
   mergeClosing: join(dirs.merge, dirs.mergeClosing),
   workers: dirs.workers,
+  resume: dirs.resume,
   inbox: dirs.inbox,
   reviews: dirs.reviews,
   outbox: dirs.outbox,
@@ -68,6 +69,8 @@ export interface Layout {
   readonly mergeClosingDir: string;
   /** The folder of the workers: one folder for each worker. Git ignores it. */
   readonly workersDir: string;
+  /** The resume file and notes of the coordinator. */
+  readonly resumeDir: string;
   /** The folder of the message files that a parent node writes for this node. Git ignores it. */
   readonly inboxDir: string;
   /** The folder of the review results of the node: the kept place, because the free of a worker deletes its inbox. Git ignores it. */
@@ -122,6 +125,7 @@ export const layoutOf = (home: string): Layout => {
     mergePacketsDir: join(stateDir, stateRel.mergePackets),
     mergeClosingDir: join(stateDir, stateRel.mergeClosing),
     workersDir: join(stateDir, stateRel.workers),
+    resumeDir: join(stateDir, stateRel.resume),
     inboxDir: join(stateDir, stateRel.inbox),
     reviewsDir: join(stateDir, stateRel.reviews),
     outboxDir: join(stateDir, stateRel.outbox),
@@ -149,6 +153,8 @@ export interface WorkerPaths {
   readonly lastSessionFile: string;
   /** The hold word of the worker. No file: the worker has no hold word. */
   readonly holdFile: string;
+  /** The short notes of the worker, separate from its inbox. */
+  readonly notesFile: string;
   /** The folder of the messages for the worker. */
   readonly inboxDir: string;
 }
@@ -161,6 +167,7 @@ export const workerPathsOf = (home: string, id: string): WorkerPaths => {
     recordFile: join(dir, files.workerRecord),
     lastSessionFile: join(dir, files.workerLastSession),
     holdFile: join(dir, files.workerHold),
+    notesFile: join(dir, files.sessionNotes),
     inboxDir: join(dir, dirs.inbox),
   };
 };

@@ -73,6 +73,8 @@ export interface Fs {
   readTextLimited(path: string, maxBytes: number, decode?: TextDecode): Promise<CliResult<string>>;
   /** Read at most `maxBytes` from the end of a regular file, with a lenient decode. Null means the file does not exist. */
   readTail(path: string, maxBytes: number): Promise<CliResult<{ readonly text: string; readonly cut: boolean } | null>>;
+  /** Append the line and its LF in one write to a regular file. Follow no link at the file. Create a new file with mode 0600. */
+  appendLine(path: string, line: string): Promise<CliResult<void>>;
   writeText(path: string, text: string): Promise<CliResult<void>>;
   /**
    * Create a file that does not exist, with `mode`, and write the text. The value is true when this call created the

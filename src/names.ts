@@ -54,6 +54,7 @@ export const commands = {
   status: 'status',
   look: 'look',
   send: 'send',
+  note: 'note',
   report: 'report',
   dismiss: 'dismiss',
   node: 'node',
@@ -342,6 +343,8 @@ export const files = {
   workerHold: 'hold-word',
   /** The notes of a worker for its next turn, in its inbox folder: a reset needs them before it clears or compacts the session. */
   resume: 'resume.md',
+  /** The append-only notes of a session, separate from its resume file. */
+  sessionNotes: 'notes.md',
   /** The assignment of a worker, in its inbox folder: `worker new --assignment FILE` copies the text of FILE to this file. */
   assignment: 'assignment.md',
   /** The lessons of the coordinator, in the state folder: the state repo tracks the file, and only the coordinator writes it. */
@@ -1512,6 +1515,7 @@ export const selfResetWords = { queued: 'QUEUED:', after: 'the compact runs afte
 
 /** The name of the file with the resume notes of the coordinator of a node, in the folder `dirs.resume` of the state folder. */
 export const coordinatorResumeFile = (nodeId: string): string => `${nodeId}.md`;
+export const coordinatorNotesFile = (nodeId: string): string => `${nodeId}.${files.sessionNotes}`;
 
 /**
  * The limits of the lessons file of the coordinator. The file holds at most `maxEntries` entries and at most `maxBytes` bytes (about
@@ -2502,6 +2506,7 @@ export const schemaIds = {
   workerWatch: `${program}.worker-watch/v1`,
   workerMark: `${program}.worker-mark/v1`,
   selfReset: `${program}.self-reset/v1`,
+  note: `${program}.${commands.note}/v1`,
   layout: `${program}.layout/v1`,
   upgrade: `${program}.upgrade/v1`,
   packetApply: `${program}.packet-apply/v1`,
@@ -2635,6 +2640,7 @@ export const templateValues: Readonly<Record<string, string>> = {
   workerResetCommand: workerCommandText(workerCommands.reset),
   nodeSendCommand: `${commandText(commandLines.nodeSend)} <id> ${flagText(flags.file)} FILE`,
   selfResetCommand: commandText(`${commands.self} ${selfCommands.reset}`),
+  noteCommand: commandText(commands.note),
   decideCommand: commandText(commands.decide),
   requestCloseCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.madeBy)} NAME ${flagText(flags.decision)} TEXT`,
   itemMoveCommand: `${commandText(commandLines.itemMove)} <id> ${flagText(flags.stage)} <stage>`,

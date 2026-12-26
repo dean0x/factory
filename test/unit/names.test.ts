@@ -1492,11 +1492,11 @@ describe('the reads of live sessions and their files', () => {
     expect(calls).toEqual(['sessions/live.ts']);
   });
 
-  it('gives the transcript module the only call of the tail reader and the only transcript path', () => {
+  it('allows tail reads only of notes and transcripts, and keeps the transcript path in its module', () => {
     const reads = sources.filter(({ file }) => file !== 'core/deps.ts').flatMap(({ file, code }) =>
       callsOf(code, 'readTail').map(() => file),
     );
-    expect(reads).toEqual([transcript]);
+    expect(reads).toEqual(['commands/note.ts', transcript]);
     const projectPath = /\bsessionTranscript\.(?:projects|suffix)\b|['"`][^'"`\n]*\.claude\/projects\b/;
     expect(sources.filter(({ code }) => projectPath.test(code)).map(({ file }) => file)).toEqual([transcript]);
   });

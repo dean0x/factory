@@ -444,6 +444,24 @@ describe('dismiss ID: the dry run', () => {
       expect(textOf(output)).not.toContain('inbox');
     });
 
+    it('lists notes beside the inbox files and deletes only the dismissed worker notes', async () => {
+      const made = await make({ workers: [{ id: 'alpha' }, { id: 'beta' }] });
+      const alphaNotes = `${workerPathsOf(HOME, 'alpha').dir}/notes.md`;
+      const betaNotes = `${workerPathsOf(HOME, 'beta').dir}/notes.md`;
+      made.deps.seed(alphaNotes, 'Alpha note.\n');
+      made.deps.seed(betaNotes, 'Beta note.\n');
+      made.deps.seed(`${inboxOf('alpha')}/review.md`, 'Review.\n');
+      const before = [...made.deps.files];
+      const dryRun = await outputOf(made, { words: ['alpha'] });
+      expect(textOf(dryRun)).toContain('The removal deletes 1 inbox file: review.md.\nThe removal deletes 1 notes file: notes.md.');
+      expect([...made.deps.files]).toEqual(before);
+      const freed = await outputOf(made, { words: ['alpha'], yes: true });
+      expect(textOf(freed)).toContain('The removal deleted 1 notes file: notes.md.');
+      expect(freed.json).toMatchObject({ workers: [expect.objectContaining({ inbox: ['review.md'], notes: ['notes.md'] })] });
+      expect(made.deps.files.has(alphaNotes)).toBe(false);
+      expect(made.deps.files.get(betaNotes)).toBe('Beta note.\n');
+    });
+
     it('names the inbox files that a free deleted', async () => {
       const made = await make({ workers: [{ id: 'alpha' }] });
       made.deps.seed(`${inboxOf('alpha')}/review.md`, 'x');

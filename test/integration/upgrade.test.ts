@@ -68,6 +68,24 @@ describe('factory upgrade (built binary)', () => {
     expect(history.stdout).toBe('');
   });
 
+  it('keeps coordinator notes out of Git on init and after upgrade, but not the resume file', async () => {
+    await initNode();
+    const state = join(box.node, '.factory');
+    const check = (path: string) => box.git(state, ['check-ignore', path]);
+    expect((await check('resume/demo.notes.md')).code).toBe(0);
+    expect((await check('resume/demo.md')).code).toBe(1);
+    const ignore = join(state, '.gitignore');
+    await writeFile(ignore, (await box.read(ignore)).replace('resume/*.notes.md\n', ''));
+    expect((await box.git(state, ['add', '--', '.gitignore'])).code).toBe(0);
+    expect((await box.git(state, ['commit', '-q', '-m', 'Use the old ignore rules'])).code).toBe(0);
+    expect((await check('resume/demo.notes.md')).code).toBe(1);
+    const upgraded = await box.run(['upgrade', '--home', box.node]);
+    expect(upgraded.code, upgraded.stderr).toBe(0);
+    expect(upgraded.stdout).toContain('add the line resume/*.notes.md');
+    expect((await check('resume/demo.notes.md')).code).toBe(0);
+    expect((await check('resume/demo.md')).code).toBe(1);
+  });
+
   it('keeps the owner text and the merge base out of the commits through a clean merge', async () => {
     await initNode();
     const state = join(box.node, '.factory');
@@ -382,7 +400,7 @@ describe('factory upgrade (built binary)', () => {
       expect(upgraded.stdout).toContain(`block ${name}: version ${older} to ${current}`);
       expect(await box.read(claudePath)).toContain(`<!-- factory:begin ${name} v${current} sha256=`);
       const state = JSON.parse(await box.read(nodePath)) as { blocks: Record<string, number> };
-      expect(state.blocks).toMatchObject({ [name]: current, context: 2, worker: 9, 'worker-context': 2 });
+      expect(state.blocks).toMatchObject({ [name]: current, context: 3, worker: 9, 'worker-context': 3 });
       expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
     },
   );
@@ -900,7 +918,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect(names).toContain('orders');
     expect(await readdir(join(state, 'roles'))).toEqual(['worker.md']);
     const node = JSON.parse(await box.read(join(state, 'node.json'))) as Record<string, unknown>;
-    expect(node).toMatchObject({ schema_version: 2, blocks: { coordinator: 14, context: 2, worker: 9, 'worker-context': 2 } });
+    expect(node).toMatchObject({ schema_version: 2, blocks: { coordinator: 14, context: 3, worker: 9, 'worker-context': 3 } });
 
     const changes = await box.git(state, ['diff', '--name-status', '-M', 'HEAD~1', 'HEAD']);
     expect(changes.stdout).toContain('protocol.md');
@@ -913,7 +931,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     }
     expect((await box.git(state, ['show', 'HEAD:node.json'])).stdout).toBe(await box.read(join(state, 'node.json')));
     expect(node).toMatchObject({ blocks: { 'profile-format': 2, 'roadmaps-readme': 2 } });
-    expect(await box.read(join(state, '.gitignore'))).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\n');
+    expect(await box.read(join(state, '.gitignore'))).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\nresume/*.notes.md\n');
     expect(changes.stdout).toContain('.gitignore');
     expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
     expect((await box.git(state, ['config', 'core.hooksPath'])).code).toBe(1);

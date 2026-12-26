@@ -417,7 +417,9 @@ const NO_INBOX_FILES: InboxList = { paths: [], reachedCap: false };
  */
 export const inboxFilesIn = async (deps: Deps, home: string, id: string): Promise<CliResult<InboxList>> => {
   if (!isSlug(id)) return failure(`cannot read the inbox of the ${roles.worker}: the id is not a slug`);
-  const folder = workerPathsOf(home, id).inboxDir;
+  const { dir, inboxDir: folder } = workerPathsOf(home, id);
+  const plain = await requireNoLinks(deps, home, [dir]);
+  if (!plain.ok) return plain;
   const found = await deps.fs.lstat(folder);
   if (!found.ok) return found;
   if (found.value === null) return ok(NO_INBOX_FILES);
@@ -435,6 +437,19 @@ export const inboxFilesIn = async (deps: Deps, home: string, id: string): Promis
   const names = await deps.fs.listLimited(folder, dismissWords.maxInboxShown + 1);
   if (!names.ok) return names;
   return ok({ paths: names.value.slice(0, dismissWords.maxInboxShown), reachedCap: names.value.length > dismissWords.maxInboxShown });
+};
+
+export interface WorkerFileList {
+  readonly inbox: InboxList;
+  readonly hasNotes: boolean;
+}
+
+/** The files that the removal of the worker record deletes. Read only the kind of the notes path, not its text. */
+export const workerFilesIn = async (deps: Deps, home: string, id: string): Promise<CliResult<WorkerFileList>> => {
+  const inbox = await inboxFilesIn(deps, home, id);
+  if (!inbox.ok) return inbox;
+  const notes = await deps.fs.lstat(workerPathsOf(home, id).notesFile);
+  return notes.ok ? ok({ inbox: inbox.value, hasNotes: notes.value !== null }) : notes;
 };
 
 export interface FreeRequest {

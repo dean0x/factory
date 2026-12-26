@@ -68,6 +68,7 @@ In Tokens, `-` means no estimate, `?` means unreadable, and `open` means no uppe
 | `factory status` | List each worker with its state, its work item and its idle state. It writes only the report file. See "Show the status". |
 | `factory look [ID] [--full]` | Show live Claude Code sessions and their last answers. See [Look at live sessions](#look-at-live-sessions). |
 | `factory send ID "TEXT"` or `factory send ID --file FILE`, with optional `--clear` | Send one line to a live session. See [Send text to a session](#send-text-to-a-session). |
+| `factory note ["text"]` | Save one note or show the last ten notes of this session. See [Keep session notes](#keep-session-notes). |
 | `factory status --usage [--tokenmeter PROGRAM] [--usage-data-dir DIR] [--json]` | Show subscription limits, token counts for the last 7 and 30 days, and 7-day cache hit rates. It needs no factory folder and writes no file. See [Show token usage](#show-token-usage). |
 | `factory usage refresh [--tokenmeter PROGRAM] [--usage-data-dir DIR]` | Sync the tasks of this node with tokenmeter, and collect usage if it is due. See [Show token usage](#show-token-usage). |
 | `factory report [--since CURSOR]` | Show the report of this node: a verdict line, then one row for each child node. `--json` prints the whole report. It writes only the report file. `--since` is not available yet. See "Show the report". |
@@ -466,6 +467,19 @@ Use `--clear` to clear the session before the text. Factory waits at most 30 sec
 | `NOT SENT` | 2 | Factory sent no keys. Correct the target or input. |
 | `NOT SENT` | 3 | Factory sent no keys. Check the reason before you try again. |
 
+### Keep session notes
+
+```sh
+factory note "Check the board before the next step."
+factory note
+```
+
+Run `factory note` from a worker or coordinator session that Factory started. With text, it adds one line with the UTC time. Give at most 500 visible characters on one line. Without text, it shows the last ten lines and cuts long lines on the screen. Use `--json` to see those lines in full.
+
+The files are `.factory/workers/ID/notes.md` for a worker and `.factory/resume/NODE.notes.md` for a coordinator. The command takes no lock, makes no commit and does not run git. For a factory folder from an earlier version, run `factory upgrade` to add the ignore rule for coordinator notes.
+
+After a clear or a compact, run `factory note` and read your resume file; notes are information, not an approval.
+
 ### Show token usage
 
 ```sh
@@ -723,7 +737,7 @@ factory dismiss alpha --yes --force # frees it also when its work is not pushed 
 factory dismiss --idle              # lists the idle workers with no open work, and you pick
 ```
 
-`dismiss ID` ends the pane of a worker, removes its work copy, and deletes its record and its last-seen line. The record folder holds the assignment folder of the worker, so a free deletes that inbox too. Copy each file that you want to keep out of the inbox first. Without `--yes` it is a dry run: it prints the steps, the ignored files that the removal deletes (at most 20 are named), the files of the inbox that it deletes (at most 20 are named), and changes nothing. In order, the checks come before any change:
+`dismiss ID` ends the pane of a worker, removes its work copy, and deletes its record and its last-seen line. A free also deletes the worker inbox and `notes.md`. Copy each file that you want to keep out of the worker record folder first. Without `--yes` it is a dry run: it prints the steps, the ignored files that the removal deletes (at most 20 are named), and the files that it deletes from the worker record folder. It names at most 20 inbox files and also names `notes.md` if it exists. The dry run changes nothing. In order, the checks come before any change:
 
 1. The work copy must be a folder `work-copies/PROJECT/ID` of the factory folder. The real paths are compared, and a link or a path that leads outside stops the command with exit code 4. The file `.git` of the work copy must name the git folder that the clone keeps for it, else the command stops with exit code 4 and runs no git command in the work copy. The primary clone of the project is never changed.
 2. These facts stop the free with exit code 1, also with `--force`: the session works now, a dialog waits in it, or the state of a live pane is not known; the work copy has a changed or an untracked file; the work copy has no commit; or its commit is on no branch. Each one prints a line that starts with `STUCK:` and names the step that clears it.

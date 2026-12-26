@@ -869,7 +869,8 @@ describe('upgrade: the .gitignore of the state repo', () => {
   /** The lines that a state repo from before the registry of the workers holds. */
   const BEFORE_WORKERS = 'state/\nlocks/\nbackups/\n';
   /** The lines that upgrade adds to a state repo that holds none of them. */
-  const LINE = 'workers/\ninbox/\noutbox/\nreviews/\nmerge/\n';
+  const NOTES_RULE = 'resume/*.notes.md';
+  const LINE = `workers/\ninbox/\noutbox/\nreviews/\nmerge/\n${NOTES_RULE}\n`;
   const COMMIT = 'update-ref chore: upgrade the state';
 
   it('writes the ignore rule before saving bases on an old node', async () => {
@@ -909,7 +910,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(gitWrites(gitSince())).toEqual([]);
   });
 
-  it('adds the inbox, outbox, reviews and merge lines to a state repo that has the workers line, and lists each one', async () => {
+  it('adds and lists the missing lines in a state repo that has the workers line', async () => {
     const { deps } = await makeNode();
     deps.files.set(STATE_IGNORE, `${BEFORE_WORKERS}workers/\n`);
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
@@ -918,12 +919,13 @@ describe('upgrade: the .gitignore of the state repo', () => {
       '.factory/.gitignore: add the line outbox/. Your lines stay as they are.',
       '.factory/.gitignore: add the line reviews/. Your lines stay as they are.',
       '.factory/.gitignore: add the line merge/. Your lines stay as they are.',
+      `.factory/.gitignore: add the line ${NOTES_RULE}. Your lines stay as they are.`,
     ]);
     success(await upgrade(deps));
     expect(text(deps, STATE_IGNORE)).toBe(`${BEFORE_WORKERS}${LINE}`);
   });
 
-  it('adds only the outbox, reviews and merge lines to a state repo that has the inbox line, and lists each one', async () => {
+  it('adds and lists the missing lines in a state repo that has the inbox line', async () => {
     const { deps } = await makeNode();
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\n`;
     deps.files.set(STATE_IGNORE, mine);
@@ -932,12 +934,13 @@ describe('upgrade: the .gitignore of the state repo', () => {
       '.factory/.gitignore: add the line outbox/. Your lines stay as they are.',
       '.factory/.gitignore: add the line reviews/. Your lines stay as they are.',
       '.factory/.gitignore: add the line merge/. Your lines stay as they are.',
+      `.factory/.gitignore: add the line ${NOTES_RULE}. Your lines stay as they are.`,
     ]);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\nreviews/\nmerge/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\nreviews/\nmerge/\n${NOTES_RULE}\n`);
   });
 
-  it('adds only the reviews and merge lines, and lists both', async () => {
+  it('adds and lists the missing lines in a state repo that has the outbox line', async () => {
     const { deps } = await makeNode();
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n`;
     deps.files.set(STATE_IGNORE, mine);
@@ -945,9 +948,10 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(lineTexts(output).filter((line) => line.startsWith('.factory/.gitignore'))).toEqual([
       '.factory/.gitignore: add the line reviews/. Your lines stay as they are.',
       '.factory/.gitignore: add the line merge/. Your lines stay as they are.',
+      `.factory/.gitignore: add the line ${NOTES_RULE}. Your lines stay as they are.`,
     ]);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}reviews/\nmerge/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}reviews/\nmerge/\n${NOTES_RULE}\n`);
   });
 
   it('adds the reviews line again when a later line of the person takes the folder back into the repo', async () => {
@@ -968,6 +972,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
       '.factory/.gitignore: add the line outbox/. Your lines stay as they are.',
       '.factory/.gitignore: add the line reviews/. Your lines stay as they are.',
       '.factory/.gitignore: add the line merge/. Your lines stay as they are.',
+      `.factory/.gitignore: add the line ${NOTES_RULE}. Your lines stay as they are.`,
     ]);
     expect(output.json).toMatchObject({ stateGitignore: 'add' });
   });
@@ -977,7 +982,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n!inbox/\nreviews/\nmerge/\n`;
     deps.files.set(STATE_IGNORE, mine);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n${NOTES_RULE}\n`);
   });
 
   it('adds the outbox line again when a later line of the person takes the folder back into the repo', async () => {
@@ -985,7 +990,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n!outbox/\nreviews/\nmerge/\n`;
     deps.files.set(STATE_IGNORE, mine);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\n${NOTES_RULE}\n`);
   });
 
   it.each(['!inbox', '!/inbox/', '!inbox/**', '!*'])(
@@ -1012,7 +1017,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
       deps.files.set(STATE_IGNORE, mine);
       success(await upgrade(deps));
       const written = text(deps, STATE_IGNORE);
-      expect(written).toBe(`${mine}outbox/\n`);
+      expect(written).toBe(`${mine}outbox/\n${NOTES_RULE}\n`);
       const again = success(await upgrade(deps));
       expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
       expect(text(deps, STATE_IGNORE)).toBe(written);
@@ -1024,7 +1029,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\t\noutbox/\nreviews/\nmerge/\n`;
     deps.files.set(STATE_IGNORE, mine);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n${NOTES_RULE}\n`);
   });
 
   it('adds the workers line to a state repo that has none, and commits the file', async () => {
@@ -1079,11 +1084,11 @@ describe('upgrade: the .gitignore of the state repo', () => {
   });
 
   it.each([
-    ['in the middle of other lines', `state/\nworkers/\n*.tmp\ninbox/\noutbox/\nreviews/\nmerge/\nlocks/\n`],
-    ['with trailing blanks', 'state/\nworkers/  \ninbox/ \noutbox/  \nreviews/ \nmerge/ \n'],
-    ['in a file with CRLF line ends', 'state/\r\nworkers/\r\ninbox/\r\noutbox/\r\nreviews/\r\nmerge/\r\n'],
-    ['as the last line with no line break', 'state/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/'],
-    ['with a line of the person that takes the folder back and a later line that ignores it again', 'workers/\n!inbox/\ninbox/\n!outbox/\noutbox/\nreviews/\nmerge/\n'],
+    ['in the middle of other lines', `state/\nworkers/\n*.tmp\ninbox/\noutbox/\nreviews/\nmerge/\n${NOTES_RULE}\nlocks/\n`],
+    ['with trailing blanks', `state/\nworkers/  \ninbox/ \noutbox/  \nreviews/ \nmerge/ \n${NOTES_RULE} \n`],
+    ['in a file with CRLF line ends', `state/\n${LINE}`.replaceAll('\n', '\r\n')],
+    ['as the last line with no line break', `state/\n${LINE.trimEnd()}`],
+    ['with a line of the person that takes the folder back and a later line that ignores it again', `!inbox/\n!outbox/\n${LINE}`],
   ])('writes nothing when the lines are there already, %s', async (_name, mine) => {
     const { deps, gitSince } = await makeNode();
     deps.files.set(STATE_IGNORE, mine);
@@ -2895,7 +2900,7 @@ describe('upgrade: a node of schema 1', () => {
       },
     });
 
-    expect(text(deps, `${HOME}/.factory/.gitignore`)).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\n');
+    expect(text(deps, `${HOME}/.factory/.gitignore`)).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\nresume/*.notes.md\n');
     expect(output.lines.at(-1)?.text).toBe('Changed 11 files. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
     expect(output.json).toMatchObject({ committed: true, config: { from: 1, to: C }, state: { from: 1, to: S }, stateGitignore: 'add' });
     expect(gitWrites(gitSince())).toEqual([
@@ -4712,9 +4717,9 @@ describe('upgrade: older role blocks', () => {
 
   const changes = [
     'block coordinator: version 11 to 14',
-    'block context: add version 2',
+    'block context: add version 3',
     'block worker: version 7 to 9',
-    'block worker-context: add version 2',
+    'block worker-context: add version 3',
   ];
 
   it('adds the context blocks and updates the earlier versions so doctor reports all blocks intact', async () => {
@@ -4736,7 +4741,7 @@ describe('upgrade: older role blocks', () => {
       level: 'ok', text: '6 managed blocks are intact',
     });
     const state = parseJsonText(text(deps, NODE_JSON));
-    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 14, context: 2, worker: 9, 'worker-context': 2 } });
+    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 14, context: 3, worker: 9, 'worker-context': 3 } });
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 

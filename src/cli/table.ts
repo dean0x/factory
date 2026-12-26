@@ -14,6 +14,7 @@ import { runLook } from '../commands/look.js';
 import { runReboot, runRestart, runShutdown } from '../commands/lifecycle.js';
 import { runMachine } from '../commands/machine.js';
 import { runNode } from '../commands/node.js';
+import { runNote } from '../commands/note.js';
 import { runQueue } from '../commands/queue.js';
 import { runEpic } from '../commands/epic.js';
 import { runRefreshCommand } from '../commands/refresh.js';
@@ -568,6 +569,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         },
         registry,
       ),
+  },
+  {
+    name: commands.note,
+    summary: 'Save one note or show the last ten notes of this session.',
+    usage: `${commandText(commands.note)} ["text"]`,
+    positionals: true,
+    options: {},
+    run: (given, deps) => runNote(deps, given.positionals(), registry),
   },
   {
     name: commands.self,

@@ -39,10 +39,11 @@ These figures use the same measure as the job table. They are not additional job
 |---|---|---|
 | `factory look` | Nine live sessions | 52 |
 | `factory send` | A confirmed send to `a1` | 2 |
+| `factory note` | Ten notes cut to 120 characters each | 303 |
 | `factory pr watch --retry` | The same pull request as row 13, with the rerun count | 32 |
 
 ## Worker role text
 
 The sample software worker block (version 9) uses 211 tokens with no setup text.
-With the source line and context rules, the full sample uses 274 tokens.
+With the source line and context rules, the full sample uses 303 tokens.
 These estimates use the same rule as the table: divide the character count by 4 and round up.
