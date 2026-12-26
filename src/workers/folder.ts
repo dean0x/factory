@@ -1,5 +1,5 @@
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { workerFolderHome } from '../core/home.js';
@@ -35,16 +35,29 @@ const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workC
   );
 };
 
+const subjectOf = (id: string, folder: string): string => `the folder ${folder} of the ${roles.worker} ${id}`;
+
+const rerunOf = (again: string): string => `Then run "${commandText(again)}" again.`;
+
+/** The end of each remedy for a folder of a user. For `reboot` it also names the way out. */
+const retryOf = (id: string, again: string): string =>
+  again === commands.reboot ? `Or run "${commandText(commands.dismiss)} ${id}". ${rerunOf(again)}` : rerunOf(again);
+
+/** A fault of the settings file of a folder of a user, with the name of its worker. The kind of the error stays. */
+export const folderSettingsFault = (id: string, folder: string, again: string, error: CliError): CliError => {
+  // The hint of a settings check ends with the sentence to run the command again. The end with the way out takes its place.
+  const remedy = error.hint?.replace(rerunOf(again), '').trimEnd() ?? 'Check the settings file.';
+  return { ...error, message: `cannot use ${subjectOf(id, folder)}: ${error.message}`, hint: `${remedy} ${retryOf(id, again)}` };
+};
+
 /** Check the folder before a launch or a step that uses its settings. A refusal changes nothing. */
 export const requireWorkerFolder = async (
   deps: Deps, home: string, worker: WorkerLocation, again: string = resumeLine(worker.id),
 ): Promise<CliResult<void>> => {
   const { id, folder } = worker;
   if (folder === undefined) return requireWorkCopy(deps, home, id, worker.workCopy);
-  const subject = `the folder ${folder} of the ${roles.worker} ${id}`;
-  const retry = again === commands.reboot
-    ? `Or run "${commandText(commands.dismiss)} ${id}". Then run "${commandText(again)}" again.`
-    : `Then run "${commandText(again)}" again.`;
+  const subject = subjectOf(id, folder);
+  const retry = retryOf(id, again);
   const refuse = (reason: string, remedy: string) => safetyRefusal(`cannot use ${subject}: ${reason}`, `${remedy} ${retry}`);
   if (!isAbsolute(folder) || folder.includes('\0') || resolve(folder) !== folder) {
     return refuse('it must be an absolute path with no extra parts', 'Use the full path of the folder.');

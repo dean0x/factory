@@ -8,6 +8,7 @@ import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, env, files, roles, type CommandName } from '../names.js';
 import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
 import { readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
+import { folderSettingsFault } from './folder.js';
 import { chooseProxy, requireWorkerFolder, type ProxyAnswers, type ProxyWish } from './launch.js';
 import { readCoordinatorPane, type BoundPane } from './panes.js';
 import { workerFolderOf, type WorkerRecord } from './registry.js';
@@ -73,7 +74,9 @@ const requireLaunchable = async (
     home, folder, command: again, idleCompaction,
     ...(record.folder === undefined ? {} : { folderWorker: true }),
   });
-  if (!settings.ok) return settings;
+  if (!settings.ok) {
+    return record.folder === undefined ? settings : err(folderSettingsFault(record.id, record.folder, again, settings.error));
+  }
   return requireRoleText(deps, { home, config, retry: commandText(again) });
 };
 

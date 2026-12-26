@@ -519,6 +519,43 @@ describe('folder workers through the command', () => {
     expectNothingStopped(made);
   });
 
+  const BETA_SETTINGS = `${FOLDER}/.claude/settings.local.json`;
+  const WAY_OUT = 'Or run "factory dismiss beta". Then run "factory reboot" again.';
+  it.each([
+    { command: ['reboot'], name: 'is not JSON', code: 1, hint: `Fix the file, or move it away. ${WAY_OUT}` },
+    { command: ['reboot'], name: 'is a link', code: 4, hint: `Replace the link with a real file. ${WAY_OUT}` },
+    { command: ['reboot'], name: 'is a folder', code: 1, hint: `Check the settings file. ${WAY_OUT}` },
+    { command: ['restart', 'beta'], name: 'is not JSON', code: 1, hint: 'Fix the file, or move it away. Then run "factory restart beta" again.' },
+    { command: ['restart', 'beta'], name: 'is a link', code: 4, hint: 'Replace the link with a real file. Then run "factory restart beta" again.' },
+  ])('names the worker when $command finds that the settings file $name', async ({ command, name, code, hint }) => {
+    const made = await withFolder(command[0] ?? '', name === 'is a link' ? { [BETA_SETTINGS]: '/owner/other.json' } : undefined);
+    if (name === 'is not JSON') made.deps.seed(BETA_SETTINGS, 'not JSON\n');
+    if (name === 'is a folder') {
+      await made.deps.fs.remove(BETA_SETTINGS);
+      made.deps.seedDir(BETA_SETTINGS);
+    }
+    const before = outsideOf(made.deps);
+    const result = await run(made.deps, command);
+    expect(result.code, result.text).toBe(code);
+    expect(result.text).toContain(`cannot use the folder ${FOLDER} of the worker beta: `);
+    expect(result.text).toContain(BETA_SETTINGS);
+    expect(result.text).toContain(hint);
+    expect(result.text.split('Then run')).toHaveLength(2);
+    expect(outsideOf(made.deps)).toEqual(before);
+    expectNothingStopped(made);
+    expect(countOf(made, 'split-window')).toBe(0);
+  });
+
+  it('keeps the text of a settings fault of a worker with a work copy', async () => {
+    const made = await withFolder('reboot');
+    made.deps.seed(`${COPIES}/alpha/.claude/settings.local.json`, 'not JSON\n');
+    const result = await run(made.deps, ['reboot']);
+    expect(result.code, result.text).toBe(1);
+    expect(result.text).toContain('Fix the file, or move it away. Then run "factory reboot" again.');
+    expect(result.text).not.toMatch(/cannot use the folder|factory dismiss/);
+    expectNothingStopped(made);
+  });
+
   it('names the kept settings in full sentences when a restart starts no pane', async () => {
     const made = await withFolder('restart', undefined, undefined, [], 'split-window');
     made.deps.seed(`${FOLDER}/.claude/settings.local.json`, JSON.stringify({ statusLine: { type: 'command', command: 'my-line' } }));
