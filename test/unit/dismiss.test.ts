@@ -2496,6 +2496,27 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(workerOf(output)).toMatchObject({ settingsState: 'changed', givenBack: [given], stays: [kept] });
   });
 
+  it('deletes the backup when each replaced value is back in a file with a later key of the user', async () => {
+    const made = await folderNode({ settings: launched({ later: 'mine' }) });
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(dry)).toContain(`Would delete the backup ${BACKUP}, which is not needed then.`);
+    const output = await free(made);
+    expect(JSON.parse(made.deps.files.get(SETTINGS) ?? 'null')).toEqual({ ...(JSON.parse(OLD) as object), later: 'mine' });
+    expect(textOf(output)).toContain(`Deleted the backup ${BACKUP}, which is not needed then.`);
+    expect(made.deps.files.has(BACKUP)).toBe(false);
+    expect(workerOf(output)).toMatchObject({ settingsState: 'changed', givenBack: ['statusLine', 'idleCompaction'], stays: [] });
+  });
+
+  it('keeps the backup when a changed file holds no entry of factory, because the command writes nothing', async () => {
+    const present = jsonText({ ...(JSON.parse(OLD) as object), later: 'mine' });
+    const made = await folderNode({ settings: present });
+    const output = await free(made);
+    expect(made.deps.files.get(SETTINGS)).toBe(present);
+    expect(textOf(output)).toContain(`The backup ${BACKUP} stays.`);
+    expect(made.deps.files.get(BACKUP)).toBe(OLD);
+    expect(workerOf(output)).toMatchObject({ settingsState: 'changed', givenBack: [], stays: [] });
+  });
+
   it.each([
     ['no status line and no idle value', jsonText({ model: 'opus' })],
     ['the status line of Factory', jsonText({ model: 'opus', statusLine: ownSettingsEntries.statusLine })],

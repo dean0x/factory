@@ -52,7 +52,7 @@ export interface FolderDismissPlan {
   readonly folderThere: boolean;
   /** The path of the backup that the record names, or null for no name and for a backup that is gone. */
   readonly backup: string | null;
-  /** True when the dismiss removes that backup: its text is in the file again, or another worker holds a copy. */
+  /** True when the dismiss removes that backup: the return uses it up (`usesBackup`), or another worker holds a copy. */
   readonly backupSpent: boolean;
   /** The other worker of the folder that gets the facts, with the text of the backup for its own copy, or null. */
   readonly heir: { readonly worker: FolderWorkerRecord; readonly facts: SettingsFacts; readonly text: string | null } | null;
@@ -70,6 +70,13 @@ const sharedReason = (others: readonly FolderWorkerRecord[], unread: readonly In
   if (unread.length === 0) return null;
   return `cannot read the record of ${unread.map(({ name }) => name).join(', ')}, so another ${roles.worker} can use this folder`;
 };
+
+/**
+ * True when the return uses up the backup: the old text is in the file again, or the write gives back each replaced value and no
+ * value of the user stands in its place.
+ */
+const usesBackup = ({ state, write, stays }: ReturnPlan): boolean =>
+  state === 'as-before' || (state === 'changed' && write !== null && stays.length === 0);
 
 /** What the facts say that the file was before factory. A backup that cannot be read is a failure. */
 const beforeFactoryOf = async (deps: Deps, home: string, { before }: SettingsFacts): Promise<CliResult<BeforeFactory>> => {
@@ -128,7 +135,7 @@ export const planFolderDismiss = async (deps: Deps, home: string, record: Folder
     settingsFile: hookSettingsPlaceOf(record.folder).file,
     folderThere: folder.ok && folder.value !== null,
     backup,
-    backupSpent: backup !== null && (heir !== null || (settings.kind === 'return' && settings.plan.state === 'as-before')),
+    backupSpent: backup !== null && (heir !== null || (settings.kind === 'return' && usesBackup(settings.plan))),
     heir,
     copyFault,
     settings,
