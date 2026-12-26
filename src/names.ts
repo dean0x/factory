@@ -1167,32 +1167,24 @@ export const paneBinding = { maxStartCommandChars: 32_768, maxWords: 1_024 } as 
  */
 export const summonLimits = { defaultFor: '15m', minMinutes: 1, maxMinutes: 120, tokenBytes: 16 } as const;
 
-/** The signs that mark the chosen entry of a dialog list in a screen of the agent program. */
-const dialogPointers = ['❯', '>'] as const;
-
 /**
  * The typed input of one line into a pane (design 4.12). `lines` are the only lines that a command types. `keys` are the only
- * key names: one clears the input line before the text, one ends the line. A text longer than `maxChars` is refused. The search
- * for the question of a new session reads the bottom `captureLines` lines of a capture. It sees a dialog list when one line starts with a pointer
- * from `pointers`, then digits and a dot, and a second line starts with digits and a dot. Both patterns allow spaces and the
- * box-drawing signs (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
+ * key names: one clears the input line before the text, one ends the line. A text longer than `maxChars` is refused.
+ * `choicePointer` is a line that starts with a pointer sign, then digits and a dot. It allows spaces and the box-drawing signs
+ * (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
  * The input box has a top rule that can show a session name and a plain bottom rule. The normal prompt sign has a no-break
  * space after it, and the sign of a selected choice has a usual space. The footer of a dialog names the keys Enter and Esc, or
- * says that Esc leaves the dialog. `esc to interrupt` below the input box of a busy session is no such footer.
+ * says that Esc leaves the dialog. `esc to interrupt` below the input box of a busy session is no such footer. The question about
+ * an added folder has choices with no digits, and it shows the folder path below its footer, from the `addedFolder` line on.
  */
 export const typing = {
   lines: { clear: '/clear', compact: '/compact' },
   keys: { clearLine: 'C-u', enter: 'Enter' },
   maxChars: 300,
   maxTextChars: 4_000,
-  captureLines: 20,
-  pointers: dialogPointers,
-  optionList: {
-    pointerLine: new RegExp(`^[ ─-╿]*(?:${dialogPointers.join('|')}) *[0-9]+\\.`, 'u'),
-    numberedLine: /^[ ─-╿]*[0-9]+\./u,
-  },
+  choicePointer: /^[ ─-╿]*[❯>] *[0-9]+\./u,
   inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u },
-  dialogFooter: { pattern: /\benter\b.*\besc\b|\besc\b.*\benter\b|\besc to (?:cancel|close|dismiss|exit|go back)\b/iu, lines: 3 },
+  dialogFooter: { pattern: /\benter\b.*\besc\b|\besc\b.*\benter\b|\besc to (?:cancel|close|dismiss|exit|go back)\b/iu, lines: 3, addedFolder: /^ *Adding: /u },
 } as const;
 
 /**
@@ -1458,18 +1450,16 @@ export const refreshText = {
 export const launchConfirm = { attempts: 10, intervalMs: 1_000, event: 'SessionStart' } as const;
 
 /**
- * Claude Code asks about each folder the owner has not trusted: the work copy or a folder of `--add-dir`.
+ * Claude Code asks about each folder the owner has not trusted: the folder of the session or a folder of `--add-dir`.
  * The session holds back every hook until the owner answers, so no `launchConfirm.event` line comes.
- * Only a resume with no confirmation reads the screen, once. The check needs a dialog with choices.
- * `pattern` matches both whole words "trust" and "folder", in any case, on a choice line or the line directly above the choices.
- * The terminal text has no public specification, so the two words are a guess until a live check confirms them.
- * `capture-pane -p` has no `-J`, so a pane narrower than about 29 columns can split the words across rows and keep the usual result.
- * A match keeps the reason from the last check and gives the owner the trust remedy.
- * It changes the error for `worker resume` and `restart` and the worker warning for `start` and `reboot`.
- * A false match changes the remedy but not the exit code for `worker resume`, `restart` (both 3) or `start` (0).
- * For `reboot`, a false match can change exit code 1 to 3 if every worker that did not start again matches.
+ * The words count only in a dialog that `readScreenState` finds. `question` can wrap at any space, because `capture-pane -p` does not
+ * join lines. `choice` is one line of the list. Text of an earlier conversation with the same question above another dialog
+ * is a false match. For a worker it changes the remedy, and it can change exit code 1 of `reboot` to 3.
  */
-export const trustQuestion = { pattern: /^(?=.*\btrust\b)(?=.*\bfolder\b)/im } as const;
+export const trustQuestion = {
+  question: /\b(?:is\s+this\s+a\s+\w+\s+you\s+created\s+or\s+one\s+you\s+trust|do\s+you\s+trust\s+(?:the\s+files\s+in\s+)?this\s+folder)\b/iu,
+  choice: /^[ ─-╿]*(?:[❯>] *)?[0-9]+\. *yes, i trust this folder\b/imu,
+} as const;
 
 export const homeTrustWords = {
   notice: (folder: string): string =>

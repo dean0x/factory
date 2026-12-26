@@ -1,7 +1,8 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { createFakeDeps, exited, registerRoot } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { captureSink } from '../helpers/sink.js';
 import { tokensOf } from '../helpers/token-budget.js';
 
@@ -14,10 +15,13 @@ const session = (pane: number, name: string | null, status = 'idle', waitingFor?
 type Row = ReturnType<typeof session>;
 const pathOf = (row: Row) => `/placeholder/user/.claude/projects/-placeholder-project/${row.sessionId}.jsonl`;
 
-const fixture = (rows: readonly Row[], listCode = 0) => createFakeDeps({
+/** `agents` holds the lines of the marked panes, and `screens` holds the screen of each pane. */
+const fixture = (rows: readonly Row[], listCode = 0, agents: readonly string[] = [], screens: Readonly<Record<string, string>> = {}) => createFakeDeps({
   cwd: project, env: { HOME: '/placeholder/user' }, now,
-  run: ({ command }) => {
+  run: ({ command, args }) => {
     if (command === 'claude') return exited(listCode, JSON.stringify(rows));
+    if (command === 'tmux' && args[0] === 'capture-pane') return exited(0, screens[args.at(-1) ?? ''] ?? '');
+    if (command === 'tmux' && args.some((word) => word.includes('session_name'))) return exited(0, agents.join('\n'));
     if (command === 'tmux') return exited(0, rows.map(({ pid }) => `%${pid - 4100}|${pid}|0|`).join('\n'));
     if (command === 'ps') return exited(0, rows.map(({ pid }) => `${pid} 1 S`).join('\n'));
     return exited(1);
@@ -69,6 +73,35 @@ it('lists all interactive sessions without a factory folder, in state and age or
     '',
   ].join('\n') });
   expect(tokensOf(result.out)).toBe(52);
+});
+
+describe('a session that waits on a folder question', () => {
+  const agents = ['%5|4105|0|demo|1|', '%6|4106|0|demo|0|alpha', '%7|4107|0|demo|0|beta', '%1|4101|0|demo|0|gamma'];
+  const question = recordedScreen('add-folder');
+  const waiting = () => fixture([session(1, 'demo_gamma')], 0, agents, { '%5': recordedScreen('trust'), '%6': question, '%1': question });
+
+  it('shows each one with its pane, and reads no pane of a listed session', async () => {
+    const deps = waiting();
+    expect(await look([], deps)).toEqual({ code: 0, err: '', out: [
+      'demo waiting - - folder question in pane %5; answer it there',
+      'demo_alpha waiting - - folder question in pane %6; answer it there',
+      'demo_gamma idle - - -',
+      '',
+    ].join('\n') });
+    expect(deps.calls.filter(({ args }) => args[0] === 'capture-pane').map(({ args }) => args.at(-1))).toEqual(['%5', '%6', '%7']);
+    expect(JSON.parse((await look(['--json'], waiting())).out)).toMatchObject({ sessions: [{ name: 'demo', pane: '%5', state: 'waiting' }, {}, {}] });
+  });
+
+  it('shows it when Claude Code lists no session', async () => {
+    expect((await look([], fixture([], 0, agents, { '%6': question }))).out).toContain('demo_alpha waiting');
+  });
+
+  it.each(['%6', 'demo_alpha', 'alpha'])('finds it by the ID %s', async (id) => {
+    const deps = waiting();
+    seedConfig(deps, project);
+    registerRoot(deps, project, 'demo');
+    expect((await look([id], deps)).out).toBe('demo_alpha waiting - - folder question in pane %6; answer it there\n');
+  });
 });
 
 it('prints a short line when there are no sessions', async () => {

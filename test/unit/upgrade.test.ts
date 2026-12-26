@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { inspectBlocks, recordedBlockNames, type BlockStatus } from '../../src/blocks/status.js';
 import { sha256Hex, parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
-import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
+import { exitCodeFor, exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import { checkNodeBlocks } from '../../src/commands/doctor.js';
@@ -2498,10 +2498,11 @@ describe('upgrade: when the state repo holds changes of the owner', () => {
     ]);
   });
 
-  it('does not look at the state repo in a dry run', async () => {
-    const { deps, gitSince } = await makeNode({ run: statusIs('M  board.md') });
-    expect(success(await upgrade(deps, newer, { dryRun: true })).json).toMatchObject({ changed: true, dryRun: true });
-    expect(gitSince().some((command) => command.startsWith('status'))).toBe(false);
+  it('ignores in a dry run a change that does not stop the real run', async () => {
+    const { deps } = await makeNode({ run: statusIs('M  board.md') });
+    const output = success(await upgrade(deps, newer, { dryRun: true }));
+    expect(output.json).toMatchObject({ changed: true, dryRun: true });
+    expect(output).toMatchObject({ failed: false, warnings: [] });
   });
 
   it('stops when git cannot give the status', async () => {
@@ -2619,7 +2620,15 @@ describe('upgrade: template files', () => {
       const before = snapshot(deps);
       const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
         ? { ...item, text: 'New rule.\nShared line.\nOld end.\nLast line.\n' } : item) } : spec;
-      const error = refusal(await upgrade(deps, checked === road ? both : input, { overwrite: [...overwrite] }));
+      const plan = checked === road ? both : input;
+      const dry = late ? null : success(await upgrade(deps, plan, { overwrite: [...overwrite], dryRun: true }));
+      const error = refusal(await upgrade(deps, plan, { overwrite: [...overwrite] }));
+      if (dry !== null) {
+        const next = error.hint === undefined ? '' : ` ${error.hint}`;
+        expect(dry).toMatchObject({ failed: true, exitCode: exitCodeFor(error) });
+        expect(dry.warnings).toContain(`${error.message}. A real run stops here.${next}`);
+        expect(lineTexts(dry).at(-1)).toBe('Dry run: no file was changed.');
+      }
       if (late) {
         expect(error.message).toBe(`${label} changed during the run`);
         expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory upgrade" again.');

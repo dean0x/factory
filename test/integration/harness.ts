@@ -85,6 +85,9 @@ const tmuxDirOf = (root: string): string => join(root, 'tmux');
 /** The socket of the tmux server of a sandbox. A tmux that gets TMUX_TMPDIR puts its socket below `tmux-<uid>`. */
 export const tmuxSocketOf = (root: string): string => join(tmuxDirOf(root), `tmux-${process.getuid?.() ?? 0}`, 'default');
 
+/** The shell line of a fake agent that shows an empty input box, so a start does not wait for a folder question. */
+export const INPUT_BOX = "printf '%s\\n' '────────' '❯\u00a0' '────────'";
+
 /** What the fake agent prints for `--version` in every sandbox: the oldest version that has the messages between sessions. */
 export const FAKE_AGENT_VERSION = '2.1.224 (Claude Code)';
 

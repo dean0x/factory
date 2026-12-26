@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFi
 import { join, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, type RunResult, type Sandbox } from './harness.js';
+import { DIST, INPUT_BOX, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { loadNote, scaled } from './load.js';
 
@@ -62,6 +62,7 @@ const fakeClaude = (dir: string): string =>
     'if [ -n "$resume" ]; then',
     `  printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"resume"}' "$resume" | '${process.execPath}' '${DIST}' hook SessionStart`,
     'fi',
+    INPUT_BOX,
     'echo launched >> "$dir/launches"',
     'exec sleep 300',
     '',

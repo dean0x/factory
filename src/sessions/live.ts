@@ -5,9 +5,10 @@ import type { Deps } from '../core/deps.js';
 import { isMissingHome, locateHomeFolder, type NodeIdReader } from '../core/home.js';
 import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
-import { allPaneListArgs, parsePaneList, type PaneRow } from '../launch/tmux.js';
+import { agentPaneListArgs, allPaneListArgs, parseAgentPanes, parsePaneList, type PaneRow, type TmuxArgs } from '../launch/tmux.js';
 import { agentSessionList, flags, flagText, sessionNames, values, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
+import { showsTrustQuestion } from '../workers/confirm.js';
 
 const pidSchema = z.number().int().positive().max(2_147_483_647);
 const stateSchema = z.enum(agentSessionList.states);
@@ -50,14 +51,20 @@ const readRows = async (deps: Deps): Promise<CliResult<readonly z.infer<typeof r
 
 const noTmuxServer = /^(?:no server running\b|error connecting to [^\r\n]+ \((?:No such file or directory|Connection refused)\))/;
 
-const readPaneIds = async (deps: Deps): Promise<CliResult<ReadonlyMap<number, string | null>>> => {
-  const list = await deps.run(toolNames.tmux, allPaneListArgs(), { inheritEnv: true, timeoutMs: agentSessionList.timeoutMs });
-  if (!list.ok) return list.error.message === `cannot run ${toolNames.tmux}: ENOENT` ? ok(new Map()) : list;
+/** The text of one pane list. No tmux and no server give an empty list. */
+const readPaneList = async (deps: Deps, args: TmuxArgs): Promise<CliResult<string>> => {
+  const list = await deps.run(toolNames.tmux, args, { inheritEnv: true, timeoutMs: agentSessionList.timeoutMs });
+  if (!list.ok) return list.error.message === `cannot run ${toolNames.tmux}: ENOENT` ? ok('') : list;
   if (list.value.exitCode !== 0) {
-    return noTmuxServer.test(list.value.stderr) ? ok(new Map()) : failure('cannot read the list of panes');
+    return noTmuxServer.test(list.value.stderr) ? ok('') : failure('cannot read the list of panes');
   }
-  if (list.value.stdout.length > agentSessionList.maxChars) return failure('cannot read the list of panes');
-  const rows = parsePaneList(list.value.stdout);
+  return list.value.stdout.length > agentSessionList.maxChars ? failure('cannot read the list of panes') : ok(list.value.stdout);
+};
+
+const readPaneIds = async (deps: Deps): Promise<CliResult<ReadonlyMap<number, string | null>>> => {
+  const list = await readPaneList(deps, allPaneListArgs());
+  if (!list.ok) return list;
+  const rows = parsePaneList(list.value);
   if (!rows.ok) return failure(`cannot read the list of panes: ${rows.error}`);
   const panes = new Map<number, string | null>();
   for (const row of rows.value) addPane(panes, row);
@@ -116,6 +123,27 @@ export const listLiveSessions = async (deps: Deps): Promise<CliResult<readonly L
       stat: process?.stat ?? null, paneId: paneId ?? null,
     };
   }));
+};
+
+/**
+ * The coordinators and workers on this tmux server that wait on a folder question. Claude Code gives them no list row before the
+ * answer, so their pane is the source, and they have no session id. `listed` holds the sessions with a row: their panes are not read.
+ */
+export const listQuestionSessions = async (deps: Deps, listed: readonly LiveSession[]): Promise<CliResult<readonly LiveSession[]>> => {
+  const list = await readPaneList(deps, agentPaneListArgs());
+  if (!list.ok) return list;
+  const known = new Set(listed.map(({ paneId }) => paneId));
+  const panes = new Map(parseAgentPanes(list.value).filter(({ paneId }) => !known.has(paneId)).map((pane) => [pane.paneId, pane]));
+  const found: LiveSession[] = [];
+  for (const { paneId, pid, node, worker } of [...panes.values()].slice(0, agentSessionList.maxRows)) {
+    if (!(await showsTrustQuestion(deps, paneId))) continue;
+    const name = worker === null ? sessionNames.coordinator(node) : sessionNames.worker(node, worker);
+    found.push({
+      pid, cwd: '', sessionId: '', name: name.ok ? name.value : null, state: agentSessionList.states.waiting,
+      waitingFor: `folder question in pane ${paneId}; answer it there`, stat: null, paneId,
+    });
+  }
+  return ok(found);
 };
 
 /** Read the node id for a short worker name. Only an absent implicit home is not an error. */

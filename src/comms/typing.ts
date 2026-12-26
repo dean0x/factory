@@ -99,37 +99,6 @@ const screenLines = (screen: string): readonly string[] => {
   return lines.slice(0, end);
 };
 
-const bottomLines = (screen: string): readonly string[] => screenLines(screen).slice(-typing.captureLines);
-
-/**
- * Reads the question of a new session. Before keys, `requireTypedScreen` is the check.
- *
- * True when the bottom lines hold a list of choices of a dialog: one line starts with a pointer, then digits and a dot, and
- * another line starts with digits and a dot. A pointer line never starts with a digit, so the two lines are two lines. A numbered
- * list with no pointer line, for example the end of an answer, is no dialog. With a line check, the choices must be consecutive.
- * One choice line or the prompt directly above the choices must pass the line check.
- */
-export const showsChoiceList = (screen: string, matchesDialogLine?: (line: string) => boolean): boolean => {
-  let pointer = false;
-  let numbered = false;
-  let matches = matchesDialogLine === undefined;
-  for (const line of bottomLines(screen)) {
-    const isPointer = typing.optionList.pointerLine.test(line);
-    const isNumbered = typing.optionList.numberedLine.test(line);
-    if (isPointer || isNumbered) {
-      pointer ||= isPointer;
-      numbered ||= isNumbered;
-      matches ||= matchesDialogLine?.(line) ?? false;
-      if (pointer && numbered && matches) return true;
-    } else if (matchesDialogLine !== undefined) {
-      pointer = false;
-      numbered = false;
-      matches = matchesDialogLine(line);
-    }
-  }
-  return false;
-};
-
 /** Read only the last pair of rules. A dialog can end with the top rule but has no bottom rule after it. */
 const readInputBox = (lines: readonly string[]): { kind: 'normal' | 'other'; below: readonly string[] } | null => {
   const { rule, bottomRule, prompt } = typing.inputBox;
@@ -138,11 +107,33 @@ const readInputBox = (lines: readonly string[]): { kind: 'normal' | 'other'; bel
   return { kind: prompt.test(lines[start + 1] ?? '') ? 'normal' : 'other', below: lines.slice(end + 1) };
 };
 
-/** True for a selected choice or a footer that names the keys of a dialog. */
+const lastIndexWhere = (lines: readonly string[], pattern: RegExp): number =>
+  lines.map((line) => pattern.test(line)).lastIndexOf(true);
+
+/** True for a selected choice or a footer that names the keys of a dialog. A long folder path can stand below the footer. */
 const mayShowDialog = (lines: readonly string[]): boolean => {
-  const { pattern, lines: footerLines } = typing.dialogFooter;
-  return lines.some((line) => typing.optionList.pointerLine.test(line)) ||
-    lines.filter((line) => line.trim() !== '').slice(-footerLines).some((line) => pattern.test(line));
+  const { pattern, lines: footerLines, addedFolder } = typing.dialogFooter;
+  const added = lastIndexWhere(lines, addedFolder);
+  const above = added === -1 ? lines : lines.slice(0, added);
+  return lines.some((line) => typing.choicePointer.test(line)) ||
+    above.filter((line) => line.trim() !== '').slice(-footerLines).some((line) => pattern.test(line));
+};
+
+export type ScreenState =
+  | { readonly kind: 'prompt' | 'other-prompt' | 'no-box' }
+  /** `text` starts below the last rule above the dialog. */
+  | { readonly kind: 'dialog'; readonly text: string };
+
+/** What a screen of the agent program shows. Ignore the talk above an input box. */
+export const readScreenState = (screen: string): ScreenState => {
+  const lines = screenLines(screen);
+  const box = readInputBox(lines);
+  if (box?.kind === 'other') return { kind: 'other-prompt' };
+  const part = box?.below ?? lines;
+  if (mayShowDialog(part)) {
+    return { kind: 'dialog', text: part.slice(lastIndexWhere(part, typing.inputBox.rule) + 1).join('\n') };
+  }
+  return { kind: box === null ? 'no-box' : 'prompt' };
 };
 
 /**
@@ -176,23 +167,31 @@ const requireNoMode = async (readTmux: ReadTmux, pane: string, thenAgain: string
 
 type PromptCheck = 'require-normal' | 'allow-missing';
 
-/** Check the prompt and dialog state with one capture. Ignore the talk above a normal input box. */
+/** Check the prompt and dialog state with one capture. */
 const requireTypedScreen = async (readTmux: ReadTmux, pane: string, thenAgain: string, prompt: PromptCheck): Promise<CliResult<void>> => {
   const capture = capturePaneArgs(pane);
   if (!capture.ok) return failure(capture.error);
   const screen = await readTmux(capture.value);
   if (!screen.ok) return screen;
-  const lines = screenLines(screen.value);
-  const box = readInputBox(lines);
   const clearBox = `Look at pane ${pane} and clear its input box. ${thenAgain}`;
-  if (box?.kind === 'other') return notReady(`the input box of pane ${pane} is not at its normal prompt`, clearBox);
-  if (mayShowDialog(box?.below ?? lines)) {
-    return notReady(
-      `the pane ${pane} shows a dialog or a text that looks like one`,
-      `Look at pane ${pane} and answer the dialog there. ${thenAgain}`,
-    );
+  const { kind } = readScreenState(screen.value);
+  switch (kind) {
+    case 'prompt':
+      return ok(undefined);
+    case 'other-prompt':
+      return notReady(`the input box of pane ${pane} is not at its normal prompt`, clearBox);
+    case 'dialog':
+      return notReady(
+        `the pane ${pane} shows a dialog or a text that looks like one`,
+        `Look at pane ${pane} and answer the dialog there. ${thenAgain}`,
+      );
+    case 'no-box':
+      return prompt === 'require-normal' ? notReady('no input box was found', clearBox) : ok(undefined);
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
   }
-  return box === null && prompt === 'require-normal' ? notReady('no input box was found', clearBox) : ok(undefined);
 };
 
 const requirePaneId = (pane: string): CliResult<void> =>

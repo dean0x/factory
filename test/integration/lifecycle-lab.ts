@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, expect } from 'vitest';
 import { shellWord } from '../../src/core/shell-word.js';
 import { refreshText } from '../../src/names.js';
-import { DIST, makeSandbox, removeOpenSandboxes, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
+import { DIST, INPUT_BOX, makeSandbox, removeOpenSandboxes, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
 import { loadNote, scaled } from './load.js';
 
 /**
@@ -83,6 +83,7 @@ const fakeClaude = (dir: string): string =>
     '  echo launched >> "$dir/launches-$FACTORY_SESSION"',
     '  exec sleep 300',
     'fi',
+    INPUT_BOX,
     'resume=""',
     'continue=no',
     'prev=""',

@@ -5,7 +5,7 @@ import { ok } from '../core/result.js';
 import { agentSessionList, commands, flags, flagText, roles, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { HIDDEN_KEY, pathHasToken } from '../safety/secrets.js';
-import { listLiveSessions, type LiveSession } from '../sessions/live.js';
+import { listLiveSessions, listQuestionSessions, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer } from '../sessions/transcript.js';
 import { findSession, panesOf } from './session-target.js';
 
@@ -90,14 +90,15 @@ const rowOrder = (left: LookRow, right: LookRow): number => {
   return stateOrder[left.state] - stateOrder[right.state];
 };
 
-const readRows = async (deps: Deps, sessions: readonly LiveSession[], full: boolean) => {
+/** `unlisted` holds the sessions that Claude Code does not list yet. They have no session file. */
+const readRows = async (deps: Deps, sessions: readonly LiveSession[], unlisted: readonly LiveSession[], full: boolean) => {
   const now = deps.now().getTime();
   const rows: LookRow[] = [];
   const warnings: string[] = [];
   let answer: FullAnswer | null = null;
   // The list has a fixed cap. Read one file at a time to bound memory use.
   for (const session of sessions) {
-    const read = await readLastAnswer(deps, session);
+    const read = unlisted.includes(session) ? ok(null) : await readLastAnswer(deps, session);
     const summary = read.ok ? read.value : null;
     const clean = cleanText(summary?.answer?.text ?? '');
     const atMs = summary?.answer?.atMs ?? null;
@@ -125,7 +126,9 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
   if (full && id === undefined) return usageError(`${flagText(flags.full)} needs a session ID`);
   const listed = await listLiveSessions(deps);
   if (!listed.ok) return listed;
-  let selected = listed.value;
+  const waiting = await listQuestionSessions(deps, listed.value);
+  if (!waiting.ok) return waiting;
+  let selected: readonly LiveSession[] = [...listed.value, ...waiting.value];
   const shared: string[] = [];
   if (id !== undefined) {
     const target = await findSession(deps, selected, id, registry, commands.look);
@@ -136,7 +139,7 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
       shared.push(`this is the session in ${panesOf([session])}; the ID is also the ID of the ${roles.worker} in ${panesOf(workers)}`);
     }
   }
-  const { rows, warnings: unread, answer } = await readRows(deps, selected, full);
+  const { rows, warnings: unread, answer } = await readRows(deps, selected, waiting.value, full);
   const warnings = [...shared, ...unread];
   const lines = id === undefined ? listLines(rows) : rows.map((row) => textLine(ownLine(row, !full)));
   return ok({

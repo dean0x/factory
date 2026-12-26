@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { files } from '../../src/names.js';
-import { makeSandbox, removeOpenSandboxes, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
+import { INPUT_BOX, makeSandbox, removeOpenSandboxes, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
 import { loadNote, scaled } from './load.js';
 
 /**
@@ -29,7 +29,7 @@ const EXIT_STEPS = scaled(100);
 const SLOT_PANE = '=demo:view.{right}';
 
 /** A fake `claude` that answers the version check and then waits, so that the coordinator pane stays. */
-const FAKE_CLAUDE = ['#!/bin/sh', 'case "$1" in --version) echo "2.1.224 (Claude Code)"; exit 0;; esac', 'exec sleep 300', ''].join('\n');
+const FAKE_CLAUDE = ['#!/bin/sh', 'case "$1" in --version) echo "2.1.224 (Claude Code)"; exit 0;; esac', INPUT_BOX, 'exec sleep 300', ''].join('\n');
 
 let box: Sandbox;
 let tmuxEnv: Record<string, string>;

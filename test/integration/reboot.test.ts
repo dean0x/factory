@@ -87,6 +87,16 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     expect(await lab.launchCount('beta')).toBe(2);
   }, LIFECYCLE_CASE_MS);
 
+  it('names the pane of a coordinator that waits on a folder question', async () => {
+    await lab.node();
+    expect((await lab.factory('shutdown')).code).toBe(0);
+    await writeFile(join(lab.outDir, 'trust-question-demo'), '');
+
+    const result = await lab.factory('reboot');
+    const pane = await lab.coordinatorPane();
+    expect(result.stderr).toContain(`The coordinator waits on a folder question. Answer the folder question in pane ${pane}.`);
+  }, LIFECYCLE_CASE_MS);
+
   it('exits 3 and stops nothing when one worker has no session id that it may resume', async () => {
     await lab.node();
     const before = await lab.workerPanes();

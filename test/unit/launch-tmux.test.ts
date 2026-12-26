@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { coordinatorLaunchWords } from '../../src/commands/start.js';
 import {
+  agentPaneListArgs,
   allPaneListArgs,
   capturePaneArgs,
   chainedArgs,
@@ -16,6 +17,7 @@ import {
   paneReadArgs,
   parseCoordinatorPane,
   parsePaneBind,
+  parseAgentPanes,
   parsePaneList,
   parsePaneMode,
   parsePaneListSoft,
@@ -63,6 +65,21 @@ describe('the pane id check', () => {
 describe('the tmux call that lists the panes', () => {
   it('lists all panes of the server with no pane options', () => {
     expect(allPaneListArgs()).toEqual(['list-panes', '-a', '-F', '#{pane_id}|#{pane_pid}|#{pane_dead}|']);
+  });
+
+  it('lists the marks of all panes of the server', () => {
+    expect(agentPaneListArgs()).toEqual(['list-panes', '-a', '-F',
+      '#{pane_id}|#{pane_pid}|#{pane_dead}|#{session_name}|#{==:#{@node},#{session_name}}|#{@worker}']);
+  });
+
+  it('reads only the live panes of a coordinator or a worker', () => {
+    expect(parseAgentPanes([
+      '%0|4100|0|demo|1|', '%1|4101|0|demo|0|', '%2|4102|0|demo|0|alpha', '%3|4103|1|demo|0|beta', '%4||1|demo|1|',
+      '%5|4105|0|demo|0|bad mark', '%6|4106|0|demo|0|a|b', 'text', '',
+    ].join('\n'))).toEqual([
+      { paneId: '%0', pid: 4100, node: 'demo', worker: null },
+      { paneId: '%2', pid: 4102, node: 'demo', worker: 'alpha' },
+    ]);
   });
 
   it('lists every pane of the session, with a separator that no valid field holds', () => {

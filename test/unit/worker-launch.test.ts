@@ -19,6 +19,7 @@ import {
 import { createFakeDeps, exited, type FakeDeps, type FetchHandler, type RunCall } from '../helpers/fake-deps.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, seedSetupText, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { tmuxHandler, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { atWait, endsPane, startsSession, withProgram, type Program } from '../helpers/worker-program.js';
 
@@ -1008,6 +1009,8 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
   it.each([
     ['earlier conversation text with "trusted" and "trust", and no "folder" on those lines', 'The work copy is trusted now.\nTrust comes from the git root.\n> '],
     ['"trust" and "folder" on two different lines', 'Do you trust it?\nThe folder is the work copy.\n> 1. Yes\n  2. No\n'],
+    ['an earlier question above the rule of another dialog', `${recordedScreen('add-folder')}────────\n Proceed?\n ❯ 1. Yes\n   2. No\n`],
+    ['the question in the talk above an input box', `${recordedScreen('trust')}\n────────\n❯\u00a0\n────────\n`],
     ['an earlier quote above unrelated choices', 'Earlier answer: "Yes, I trust this folder".\nProceed?\n> 1. Yes\n  2. No\n'],
     ['"trusted" and "folder" above choices', 'The trusted folder list is empty.\n> 1. Yes\n  2. No\n'],
     ['"trust" and "folders" above choices', 'Do you trust these folders?\n> 1. Yes\n  2. No\n'],
@@ -1021,8 +1024,13 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
     expect(error.hint).not.toContain('trust');
   });
 
-  it('names the trust question when one line of the screen holds "Trust this folder"', async () => {
-    const made = make({ tmux: { newPaneScreen: 'Trust this folder in Claude Code?\n> 1. Yes\n  2. No\n' }, program: noLine });
+  it.each([
+    ['the question about the session folder', recordedScreen('trust')],
+    ['the question about an added folder', recordedScreen('add-folder')],
+    ['a question that wraps in a narrow pane', 'Is this a directory\nyou created or one\nyou trust?\n❯ No, start without it\n  Yes, add it\nenter to confirm · esc to exit\n'],
+    ['the words of an older question', 'Do you trust the files in this folder?\n❯ 1. Yes\n  2. No\n'],
+  ])('names %s', async (_name, screen) => {
+    const made = make({ tmux: { newPaneScreen: screen }, program: noLine });
     const error = await failed(made, { resumeId: UUID });
     expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.hint).toBe(`${TRUST_REMEDY} Run "claude" once in ${HOME} and choose "Yes, I trust this folder". ${FALLBACK}`);
