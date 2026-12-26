@@ -2,7 +2,7 @@ import { hasCode, trustQuestionWait, type CliError, type CliResult } from '../cl
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { commands, commandText, homeTrustWords, lastSeen, roles } from '../names.js';
+import { commands, commandText, homeTrustWords, roles } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { chooseConversation, type ConversationChoice } from './conversation.js';
 import { readOwnCoordinatorSession, readOwnLastSeen } from './last-seen.js';
@@ -19,8 +19,6 @@ import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './regi
  * skipped with a warning that names the command to start it by hand.
  */
 
-const keys = lastSeen.keys;
-
 const coordinatorWarning = (home: string, reason: string): string =>
   `The earlier conversation of the ${roles.coordinator} is NOT resumed: ${reason} (${layoutOf(home).coordinatorLastSessionFile}). ` +
   'A new conversation starts.';
@@ -29,7 +27,7 @@ const coordinatorWarning = (home: string, reason: string): string =>
  * The session that the coordinator resumes. The pointer in the run-time folder is a hint, so the id counts only when the line
  * that it names records the id of the node (`readOwnCoordinatorSession`). No pointer gives a new conversation with no warning.
  * A pointer that is not valid, a line that is not the line of the node, and a pointer that can not be read each give a new
- * conversation and one warning. So does an id whose conversation is not on disk (`chooseConversation`). This call never fails: a
+ * conversation and one warning. So does a session that never got a prompt (`chooseConversation`). This call never fails: a
  * coordinator that can not resume still starts.
  */
 export const coordinatorResumeOf = async (deps: Deps, home: string, nodeId: string): Promise<ConversationChoice> => {
@@ -39,7 +37,7 @@ export const coordinatorResumeOf = async (deps: Deps, home: string, nodeId: stri
   }
   switch (read.value.state) {
     case 'valid':
-      return chooseConversation(deps, `the ${roles.coordinator}`, read.value.sessionId);
+      return chooseConversation(deps, { home, workerId: null, line: read.value.line });
     case 'absent':
       return { resumeId: null, warning: null };
     case 'invalid':
@@ -64,7 +62,7 @@ export interface RecoveryRequest {
 export interface RecoveryReport {
   /** The workers whose pane runs and whose session wrote its line. */
   readonly resumed: readonly string[];
-  /** The workers whose pane runs with a new conversation, because their saved conversation is not on disk. */
+  /** The workers whose pane runs with a new conversation, because their session never got a prompt. */
   readonly started: readonly string[];
   /** The workers with no usable id, and the folders with no valid record. Nothing started for them. */
   readonly skipped: readonly string[];
@@ -108,7 +106,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
     deps.warn(skipWarning(home, id, seen.value.reason));
     return 'skipped';
   }
-  const { resumeId, warning } = await chooseConversation(deps, `the ${roles.worker} ${id}`, seen.value.line[keys.sessionId]);
+  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line: seen.value.line });
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home,
@@ -136,7 +134,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
  * - the id comes from the pointer and the line of the worker (`readOwnLastSeen`): a pointer that is absent or not valid, a line
  *   of another session, a line with no session marker (an old hook) and a pointer that another worker shares are not owned.
  *   The worker is skipped with one warning that names the worker, its pointer file and the command that starts it;
- * - an owned id whose conversation is not on disk gives a new conversation and one warning (`chooseConversation`);
+ * - an owned session that never got a prompt gives a new conversation and one warning (`chooseConversation`);
  * - the launch writes the hook settings of the work copy before the pane (`resumeWorker`), asks the proxy of the worker at most
  *   once for the run (`proxyAnswers`) and waits for the session to write its line. A launch that fails, or that is not confirmed,
  *   is one warning that names the worker. It is not tried again, and the run goes on. A pane that the launch made stays. A worker

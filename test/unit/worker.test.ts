@@ -7,7 +7,7 @@ import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
+import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent, type HookStartSource } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
@@ -1305,6 +1305,8 @@ interface SeedLine {
   readonly session: string;
   /** The last hook event. Null: the line holds only a context percent. Default: Stop. */
   readonly event?: HookEvent | null;
+  /** The source of a session start. Default: the line has none. */
+  readonly source?: HookStartSource;
   /** The session marker of the line. Null: the line has none. Default: alpha. */
   readonly marker?: string | null;
   /** The time of the event. Default: `SEEN_AT`, which is the time of the fake clock at the start of a run. */
@@ -1334,6 +1336,7 @@ const lineText = (line: SeedLine): string => {
     event_at: event === null ? null : (line.at ?? SEEN_AT),
     context_pct: event === null ? 40 : null,
     pct_at: event === null ? SEEN_AT : null,
+    ...(line.source === undefined ? {} : { start_source: line.source }),
     ...(marker === null ? {} : { session_marker: marker }),
   })}\n`;
 };
@@ -1672,7 +1675,7 @@ describe('worker resume: a conversation that is not on disk', () => {
     const program: Program = async ({ deps }) => {
       await writeWorkerSession(deps, HOME, 'alpha', NEW_SESSION);
     };
-    const made = await withWorkers({ program }, { saved: false });
+    const made = await withWorkers({ program }, { saved: false, lines: [{ session: ALPHA_SESSION, event: 'SessionStart', source: 'startup' }] });
     const output = await resumed(made);
     expect(launchWords(made)).not.toContain('--resume');
     expect(output.json).toMatchObject({ resumed: false, sessionId: null });
@@ -1680,6 +1683,15 @@ describe('worker resume: a conversation that is not on disk', () => {
     expect(output.warnings).toEqual([expect.stringMatching(/^A new conversation starts for the worker alpha: [^\n]*$/)]);
     expect(output.warnings[0]).toContain(ALPHA_SESSION);
     expect(made.deps.files.get(POINTER_FILE)?.trim()).toBe(NEW_SESSION);
+  });
+
+  it('still resumes a session that had a prompt, for example when the pane uses another Claude Code folder', async () => {
+    const made = await withWorkers({}, { saved: false });
+    const output = await resumed(made);
+    const words = launchWords(made);
+    expect(words[words.indexOf('--resume') + 1]).toBe(ALPHA_SESSION);
+    expect(output.json).toMatchObject({ resumed: true, sessionId: ALPHA_SESSION });
+    expect(output.warnings).toEqual([expect.stringContaining(`does not find the conversation ${ALPHA_SESSION} of the worker alpha`)]);
   });
 
   it('still resumes a conversation that can not be read, and names it', async () => {

@@ -31,7 +31,7 @@ import {
   type PromptHandler,
   type RunCall,
 } from '../helpers/fake-deps.js';
-import { CLAUDE_ENV, seedConversations } from '../helpers/conversation.js';
+import { CLAUDE_ENV, lastEventOf, seedConversations } from '../helpers/conversation.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { recordedScreen } from '../helpers/screens.js';
@@ -1358,7 +1358,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       const marker = seed.markers !== undefined && id in seed.markers ? seed.markers[id] : id;
       if (pointer in byResume && !lines.has(pointer)) {
         lines.add(pointer);
-        must(await writeLastSeen(deps, HOME, pointer, { kind: 'event', event: 'Stop' }, marker === null ? undefined : marker));
+        must(await writeLastSeen(deps, HOME, pointer, lastEventOf(seed.unsaved?.includes(pointer) !== true), marker === null ? undefined : marker));
       }
     }
     for (const [id, text] of Object.entries(seed.settings ?? {})) deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, text);
@@ -1366,7 +1366,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     if (seed.coordinator === 'owned' || seed.coordinator === 'line-of-a-worker') {
       must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
       const marker = seed.coordinator === 'owned' ? 'demo' : 'alpha';
-      must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, { kind: 'event', event: 'Stop' }, marker));
+      must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(seed.unsaved?.includes(COORDINATOR_SESSION) !== true), marker));
     }
     seedConversations(deps, ...[...Object.values(SESSION), COORDINATOR_SESSION].filter((id) => seed.unsaved?.includes(id) !== true));
     if (seed.mark !== undefined) deps.seed(MARK_FILE, seed.mark);

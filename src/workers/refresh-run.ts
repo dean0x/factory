@@ -216,7 +216,7 @@ const resumeStoppedWorker = async (
     return ok(sessionFault(roles.worker, id, failure(`the ${roles.worker} already has a live pane`).error, remedy));
   }
   const sessionId = seen.value.line[keys.sessionId];
-  const { resumeId, warning } = await chooseConversation(deps, `the ${roles.worker} ${id}`, sessionId);
+  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line: seen.value.line });
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home, config, retry, workerId: id, workCopy, proxyAnswers, deadPanes: bound.value.dead,
@@ -318,6 +318,9 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   });
   const words = await wordsFor(seen.value.sessionId);
   if (!words.ok) return fault(words.error);
+  // Both launches are ready before the stop, so a fault of their words stops nothing.
+  const newWords = await wordsFor(null);
+  if (!newWords.ok) return fault(newWords.error);
   const marked = await saved(quiet, request, { kind: 'acting', role: roles.coordinator, id: node });
   if (!marked.ok) return marked;
   // The marker write can wait for the record lock. Check the pane and idle state after it.
@@ -345,11 +348,10 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   const stopped = await terminatePane(quiet, current.value, commands.start);
   if (!stopped.ok) return ok(withNotices(recoveryFault(stopped.error), [...notices]));
   // The session can save its conversation until it ends, so the search comes after the stop.
-  const { resumeId, warning } = await chooseConversation(quiet, `the ${roles.coordinator}`, seen.value.sessionId);
+  const { resumeId, warning } = await chooseConversation(quiet, { home, workerId: null, line: latest.value.line });
   if (warning !== null) quiet.warn(warning);
-  const finalWords = resumeId === null ? await wordsFor(null) : words;
-  if (!finalWords.ok) return ok(withNotices(recoveryFault(finalWords.error), [...notices]));
-  const launched = await respawnCoordinator(quiet, request, current.value, seen.value.sessionId, finalWords.value);
+  const launchWords = resumeId === null ? newWords.value : words.value;
+  const launched = await respawnCoordinator(quiet, request, current.value, seen.value.sessionId, launchWords);
   const outcome = launched.ok ? running(roles.coordinator, node, resumeId) : recoveryFault(launched.error);
   const launchNotices = proxy.value.warning === undefined ? [] : [proxy.value.warning];
   return ok(withNotices(outcome, [...launchNotices, ...notices]));

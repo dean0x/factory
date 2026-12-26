@@ -20,7 +20,7 @@ import {
   type FetchHandler,
   type RunCall,
 } from '../helpers/fake-deps.js';
-import { CLAUDE_ENV, seedConversations } from '../helpers/conversation.js';
+import { CLAUDE_ENV, lastEventOf, seedConversations } from '../helpers/conversation.js';
 import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
@@ -201,14 +201,14 @@ const markText = (machine: string): string =>
     [activeMachine.keys.at]: '2029-12-31T10:00:00.000Z',
   })}\n`;
 
-const seedWorker = async (deps: FakeDeps, id: Id, spec: WorkerSpec): Promise<void> => {
+const seedWorker = async (deps: FakeDeps, id: Id, spec: WorkerSpec, prompted: boolean): Promise<void> => {
   must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
   deps.seedDir(`${COPIES}/${id}`);
   deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, spec.settings ?? `${JSON.stringify(ownSettingsEntries, null, 2)}\n`);
   if (spec.event === null) return;
   deps.seed(workerPathsOf(HOME, id).lastSessionFile, `${SESSION[id]}\n`);
   const marker = spec.marker === undefined ? id : spec.marker;
-  must(await writeLastSeen(deps, HOME, SESSION[id], { kind: 'event', event: spec.event ?? 'Stop' }, marker === null ? undefined : marker));
+  must(await writeLastSeen(deps, HOME, SESSION[id], spec.event === undefined ? lastEventOf(prompted) : { kind: 'event', event: spec.event }, marker === null ? undefined : marker));
 };
 
 /** A factory folder with a running session, the three workers of the setup, and the files that the checks of `start` read. */
@@ -292,11 +292,11 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   deps.seed(SETTINGS_FILE, setup.hookSettings ?? OWN_SETTINGS);
   for (const project of config.recipe.projects) deps.seedDir(`${HOME}/${project.path}`);
   registerRoot(deps, HOME, config.core.node.id);
-  for (const id of worked) await seedWorker(deps, id, specs[id] ?? {});
+  for (const id of worked) await seedWorker(deps, id, specs[id] ?? {}, setup.unsaved?.includes(SESSION[id]) !== true);
   seedConversations(deps, ...[...Object.values(SESSION), COORDINATOR_SESSION].filter((id) => setup.unsaved?.includes(id) !== true));
   if (setup.coordinatorResumes === true) {
     must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
-    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, { kind: 'event', event: 'Stop' }, NODE));
+    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(setup.unsaved?.includes(COORDINATOR_SESSION) !== true), NODE));
   }
   if (setup.mark !== undefined) {
     deps.seed(MACHINE_ID_FILE, `${OWN_MACHINE}\n`);

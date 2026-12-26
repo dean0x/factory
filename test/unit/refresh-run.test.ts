@@ -148,7 +148,9 @@ const make = async (setup: Setup = {}) => {
   seedConversations(deps, ...[ALPHA, BETA, NEXT, COORDINATOR].filter((id) => setup.unsaved?.includes(id) !== true));
   seedOwnHooks(deps, FILES.coordinatorDir);
   value(await writeCoordinatorSession(deps, HOME, COORDINATOR));
-  await hook(deps, COORDINATOR, NODE, 'Stop');
+  const firstHook = (session: string, marker: string, event: HookEvent) =>
+    setup.unsaved?.includes(session) === true ? hook(deps, session, marker, 'SessionStart', 'startup') : hook(deps, session, marker, event);
+  await firstHook(COORDINATOR, NODE, 'Stop');
   for (const [id, event] of Object.entries(events)) {
     const session = workerSession.get(id);
     if (session === undefined) throw new Error('fixture has no worker session');
@@ -156,7 +158,7 @@ const make = async (setup: Setup = {}) => {
     seedOwnHooks(deps, workCopy);
     value(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy, branch: `worker/${id}` }));
     value(await writeWorkerSession(deps, HOME, id, session));
-    await hook(deps, session, id, event);
+    await firstHook(session, id, event);
   }
   const skipped = setup.skipped ?? [];
   const scheduled = value(await scheduleRefreshRun(deps, HOME, {

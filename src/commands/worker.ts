@@ -23,7 +23,6 @@ import {
   flags,
   flagText,
   homeTrustWords,
-  lastSeen,
   maxEchoChars,
   program,
   roles,
@@ -470,14 +469,14 @@ const runStop = async (
  * The session that a resume continues. A program in a worker pane can write the pointer to its own last session, so the pointer
  * counts only when the line belongs to this worker (`readOwnLastSeen`): the session of the coordinator and the session of another
  * worker never pass. The caller stops first when a pane of the worker runs (`requireNoLivePane`), so no live pane holds the session.
- * Any other state starts a new conversation, with a warning that says that the earlier one is NOT resumed. An owned id whose
- * conversation is not on disk also starts a new one (`chooseConversation`).
+ * Any other state starts a new conversation, with a warning that says that the earlier one is NOT resumed. So does an owned session
+ * that never got a prompt (`chooseConversation`).
  */
 const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ConversationChoice>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
-    return ok(await chooseConversation(deps, `the ${roles.worker} ${id}`, seen.value.line[lastSeen.keys.sessionId]));
+    return ok(await chooseConversation(deps, { home, workerId: id, line: seen.value.line }));
   }
   const cause =
     seen.value.why === 'no-line'

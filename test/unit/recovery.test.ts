@@ -10,7 +10,7 @@ import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-s
 import { coordinatorResumeOf, noPaneWarning, recoverWorkers, workersWithoutPane, type RecoveryReport } from '../../src/workers/recovery.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import type { CheckedOpenRequest } from '../../src/core/deps.js';
-import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
+import { CLAUDE_ENV, conversationFile, lastEventOf, seedConversations } from '../helpers/conversation.js';
 import { createFakeDeps, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, seedSetupText, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
@@ -130,7 +130,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     // Two pointers can name one session: the first worker writes its line, and the line stays.
     if (pointer in byResume && !lines.has(pointer)) {
       lines.add(pointer);
-      must(await writeLastSeen(deps, HOME, pointer, { kind: 'event', event: 'Stop' }, marker === null ? undefined : marker));
+      must(await writeLastSeen(deps, HOME, pointer, lastEventOf(setup.unsaved?.includes(pointer) !== true), marker === null ? undefined : marker));
     }
   }
   for (const [id, text] of Object.entries(setup.settings ?? {})) deps.seed(FOLDER_SETTINGS(id), text);
@@ -173,11 +173,11 @@ describe('the session that the coordinator resumes after a kill of the server', 
   const bare = (): FakeDeps => createFakeDeps({ env: { PATH: '/bin', ...CLAUDE_ENV } });
 
   /** The pointer, the conversation and the last-seen line of the coordinator session, with the marker of the writer. */
-  const seeded = async (marker: string | null = NODE): Promise<FakeDeps> => {
+  const seeded = async (marker: string | null = NODE, prompted = true): Promise<FakeDeps> => {
     const deps = bare();
     seedConversations(deps, COORDINATOR_SESSION);
     must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
-    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, { kind: 'event', event: 'Stop' }, marker === null ? undefined : marker));
+    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(prompted), marker === null ? undefined : marker));
     return deps;
   };
 
@@ -186,13 +186,22 @@ describe('the session that the coordinator resumes after a kill of the server', 
     expect(await coordinatorResumeOf(deps, HOME, NODE)).toEqual({ resumeId: COORDINATOR_SESSION, warning: null });
   });
 
-  it('starts a new conversation, with one line that names the id, when the conversation is not on disk', async () => {
-    const deps = await seeded();
+  it('starts a new conversation, with one line that names the id, when the session never got a prompt', async () => {
+    const deps = await seeded(NODE, false);
     deps.files.delete(conversationFile(COORDINATOR_SESSION));
     const choice = await coordinatorResumeOf(deps, HOME, NODE);
     expect(choice.resumeId).toBeNull();
     expect(choice.warning).toMatch(/^A new conversation starts for the coordinator: [^\n]*$/);
     expect(choice.warning).toContain(COORDINATOR_SESSION);
+  });
+
+  it('keeps the id of a session that finished a turn when its conversation is not found, and names the pointer file', async () => {
+    const deps = await seeded();
+    deps.files.delete(conversationFile(COORDINATOR_SESSION));
+    const choice = await coordinatorResumeOf(deps, HOME, NODE);
+    expect(choice.resumeId).toBe(COORDINATOR_SESSION);
+    expect(choice.warning).toContain(`does not find the conversation ${COORDINATOR_SESSION} of the coordinator`);
+    expect(choice.warning).toContain(`delete the file ${POINTER}.`);
   });
 
   it('keeps the id of a conversation that can not be read, and names it', async () => {

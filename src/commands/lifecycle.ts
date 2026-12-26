@@ -199,7 +199,7 @@ const restartOutput = (input: {
  * that passed the owner check, a known case, a work copy whose settings file the launch can write (exit 4 or exit 1), a role text that
  * has no fault (exit 1), and the proxy of the worker (exit 1). After these checks the worker stops (`stopWorker`) and
  * starts again (`resumeWorker`), with the answer of the proxy check. A fault of a check stops no worker. The conversation is looked
- * for after the stop, because the session can save it until then. One that is not on disk gives a new one (`chooseConversation`).
+ * for after the stop, because the session can save it until then. A session that never got a prompt gives a new one (`chooseConversation`).
  */
 export const runRestart = async (
   deps: Deps,
@@ -228,8 +228,8 @@ export const runRestart = async (
   const panes = listed.value.filter((row) => row.worker === id);
   const checked = await checkTargets(deps, { home, config, session, again, panes, launches: [record.value] });
   if (!checked.ok) return checked;
-  const sessionId = checked.value.get(id);
-  if (sessionId === undefined) {
+  const line = checked.value.get(id);
+  if (line === undefined) {
     return failure(`no session id was checked for the ${roles.worker} ${id}`, `Run "${commandText(again)}" again.`);
   }
   const proxyAnswers = newProxyAnswers();
@@ -238,7 +238,7 @@ export const runRestart = async (
 
   const stopped = await stopWorker(deps, { home, session, workerId: id, panes, again });
   if (!stopped.ok) return stopped;
-  const { resumeId, warning } = await chooseConversation(deps, `the ${roles.worker} ${id}`, sessionId);
+  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line });
   // The line comes before the launch, so it shows also when the launch fails.
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {

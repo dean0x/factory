@@ -1346,6 +1346,9 @@ export const sessionStartState = {
   compact: 'busy',
 } as const satisfies Readonly<Record<HookStartSource, HookState>>;
 
+/** The sources of a session start that begin an empty conversation. */
+export const emptyStartSources: readonly HookStartSource[] = ['startup', 'clear'];
+
 /** State for each hook event. SessionStart here is the default for lines with no source. */
 export const eventState = {
   SessionStart: 'prompt',
