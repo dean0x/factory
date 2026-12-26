@@ -395,9 +395,9 @@ const checkTarget = async (deps: Deps, { home, config }: Facts, removal: Removal
   return requireSameFiles(deps, home, plan.id, removal.workerFiles);
 };
 
-/** The error of a check that runs under the lock: a stop for safety stays one, and every other fault says that nothing was freed. */
-const notFreed = (id: string, error: { readonly kind?: string; readonly message: string }): CliResult<never> =>
-  failure(`${error.message}, so the ${roles.worker} ${id} was not freed`, `Check the cause. Then run "${commandText(dismissLine(id))}" again.`);
+/** The failure of a check that runs under the lock. The caller returns a stop for safety as it is. */
+const notFreed = (id: string, reason: string): CliResult<never> =>
+  failure(`${reason}, so the ${roles.worker} ${id} was not freed`, `Check the cause. Then run "${commandText(dismissLine(id))}" again.`);
 
 /** The board again: a known work item stays known, and no open item is new. The value is what the board says now. */
 const workAgain = async (deps: Deps, workItems: WorkItemPort, home: string, id: string, first: WorkItem): Promise<Result<WorkItem, string>> => {
@@ -416,7 +416,7 @@ const recheck = async (deps: Deps, workItems: WorkItemPort, facts: Facts, remova
   const { home } = facts;
   const first = removal.inspected;
   const { plan, remoteFault } = first;
-  const stopped = (reason: string): CliResult<never> => notFreed(plan.id, { message: reason });
+  const stopped = (reason: string): CliResult<never> => notFreed(plan.id, reason);
   const board = await workAgain(deps, workItems, home, plan.id, first.work);
   if (!board.ok) return stopped(board.error);
   const work = board.value;
@@ -447,11 +447,11 @@ const recheckFolder = async (
   shown: { readonly lineSession: string | null; readonly workerFiles: WorkerFileList },
 ): Promise<CliResult<void>> => {
   const board = await workAgain(deps, workItems, home, entry.id, entry.workItem);
-  if (!board.ok) return notFreed(entry.id, { message: board.error });
+  if (!board.ok) return notFreed(entry.id, board.error);
   const session = await requireSameSession(deps, home, entry.id, shown.lineSession);
   const same = session.ok ? await requireSameFiles(deps, home, entry.id, shown.workerFiles) : session;
   if (same.ok || same.error.kind === 'safety') return same;
-  return notFreed(entry.id, same.error);
+  return notFreed(entry.id, same.error.message);
 };
 
 /** Asks one question for every reason that needs consent. The default answer is no. */
