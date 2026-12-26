@@ -5,7 +5,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commands, commandText } from '../names.js';
 import { coordinatorSettingsOf, keptSettingsOf, settingsRequestOf, type KeptSettings, type SessionSettings } from '../state/session-settings.js';
-import { listWorkerRecords, workCopyOf } from '../workers/registry.js';
+import { listWorkerRecords, workerFolderOf } from '../workers/registry.js';
 
 /**
  * The step of `upgrade` that brings the hook settings up to date (design 4.6): the settings file of the coordinator folder and of
@@ -31,13 +31,13 @@ export interface HookApplied {
 
 const text = (line: string): OutLine => ({ level: 'text', text: line });
 
-/** The folders to check: the coordinator, then the work copy of each valid record, in the order of the ids. */
+/** The folders to check: the coordinator, then the folder of each valid record, in the order of the ids. */
 const targetsOf = async (deps: Deps, home: string, idleCompaction: boolean): Promise<CliResult<readonly SessionSettings[]>> => {
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return listed;
   const coordinator = coordinatorSettingsOf(home, commands.upgrade, idleCompaction);
   return ok([coordinator, ...listed.value.workers.map(
-    ({ id, project }): SessionSettings => ({ ...coordinator, folder: workCopyOf(home, project, id), workerId: id }),
+    (record): SessionSettings => ({ ...coordinator, folder: workerFolderOf(record), workerId: record.id }),
   )]);
 };
 

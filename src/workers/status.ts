@@ -4,7 +4,7 @@ import { keys, lastSeen, roles, statusWords, watchPoll, workerListWords, workerR
 import type { Hold, HoldRead } from './hold.js';
 import { promptStateOf, type LastSeen } from './last-seen.js';
 import type { MachineLimits } from './machine.js';
-import type { WorkerRecord } from './registry.js';
+import { workerProjectOf, type WorkerRecord } from './registry.js';
 import { hooksOffReason } from './session-checks.js';
 import { unknownItem, type WorkItem } from './work-items.js';
 
@@ -42,7 +42,7 @@ export type SessionDoubt =
 /** One worker of the table: its record, its pane, what its last-seen line says, its work item and whether it is idle. */
 export interface WorkerStatus {
   readonly id: string;
-  readonly project: string;
+  readonly project: string | null;
   /** The pane that carries the mark of the worker, or null for no pane. */
   readonly pane: string | null;
   readonly dead: boolean;
@@ -186,7 +186,7 @@ const entryOf = (
   const eventAt = line === null ? null : line[lastSeen.keys.eventAt];
   const entry: WorkerStatus = {
     id: record.id,
-    project: record.project,
+    project: workerProjectOf(record),
     pane: pane.row?.paneId ?? null,
     dead: pane.row?.dead ?? false,
     running,

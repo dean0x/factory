@@ -24,7 +24,7 @@ const workItemText = (workItem: WorkItem): string =>
 const cellsOf = (entry: WorkerStatus): readonly string[] =>
   [
     entry.id,
-    entry.project,
+    entry.project ?? '-',
     shownStateOf(entry),
     workItemText(entry.workItem),
     entry.idle ? statusWords.idle.yes : statusWords.idle.no,

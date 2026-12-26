@@ -8,7 +8,7 @@ import { isRecord } from '../migrate/inspect.js';
 import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { OwnSessionRead } from './last-seen.js';
-import { readCheckedFile, readWorkerRecord, type NamedPath } from './registry.js';
+import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath } from './registry.js';
 
 /**
  * The checks that `worker reset` and `self reset` share before they type a line into a session pane. Each check stands alone and
@@ -219,7 +219,7 @@ export interface LiveSessionRequest {
 export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
   const record = await readWorkerRecord(deps, request.home, request.workerId);
   if (!record.ok) return record;
-  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, record.value.record.workCopy) : ok(null);
+  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, workerFolderOf(record.value.record)) : ok(null);
   if (!file.ok) return file;
   if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });
   const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;

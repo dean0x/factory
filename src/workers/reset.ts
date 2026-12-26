@@ -27,7 +27,7 @@ import { confirmReset } from './confirm.js';
 import { fetchClone, planDismiss, unpushedReasons } from './dismiss.js';
 import { promptStateOf, readOwnLastSeen, type LastSeen } from './last-seen.js';
 import { requireBoundPane, type BoundPane } from './panes.js';
-import { requireRecord, type WorkerRecord } from './registry.js';
+import { requireRecord, workerFolderOf, type WorkerRecord } from './registry.js';
 import {
   paneProcessStart,
   requireLineAfterStart,
@@ -154,7 +154,7 @@ export const requireFreshSession = async (
 ): Promise<CliResult<number>> => {
   const start = await paneProcessStart(deps, pane.pid, again);
   if (!start.ok) return start;
-  const hooks = await requireOwnHooks(deps, { folder: record.workCopy, then: lineFor(commands.restart, record.id), worker: record.id });
+  const hooks = await requireOwnHooks(deps, { folder: workerFolderOf(record), then: lineFor(commands.restart, record.id), worker: record.id });
   return hooks.ok ? start : hooks;
 };
 

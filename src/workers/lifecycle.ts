@@ -10,7 +10,7 @@ import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
 import { readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
 import { chooseProxy, requireWorkCopy, type ProxyAnswers, type ProxyWish } from './launch.js';
 import { readCoordinatorPane, type BoundPane } from './panes.js';
-import type { WorkerRecord } from './registry.js';
+import { workerFolderOf, type WorkerRecord } from './registry.js';
 import { requireRoleText } from './role-text.js';
 import { readLiveSession } from './session-checks.js';
 import { readWorkerPanes } from './slot.js';
@@ -65,10 +65,11 @@ const requireLaunchable = async (
   record: WorkerRecord,
 ): Promise<CliResult<void>> => {
   const { home, config, again } = request;
-  const folder = await requireWorkCopy(deps, home, record.id, record.workCopy);
-  if (!folder.ok) return folder;
+  const folder = workerFolderOf(record);
+  const checked = await requireWorkCopy(deps, home, record.id, folder);
+  if (!checked.ok) return checked;
   const { idle_compaction: idleCompaction } = config.core.session;
-  const settings = await requireHookTarget(deps, { home, folder: record.workCopy, command: again, idleCompaction });
+  const settings = await requireHookTarget(deps, { home, folder, command: again, idleCompaction });
   if (!settings.ok) return settings;
   return requireRoleText(deps, { home, config, retry: commandText(again) });
 };

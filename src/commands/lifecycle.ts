@@ -32,7 +32,7 @@ import {
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
 import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
-import { listWorkerRecords, requireRecord } from '../workers/registry.js';
+import { listWorkerRecords, requireRecord, workerFolderOf } from '../workers/registry.js';
 import { stopWorker, type StopOutcome } from '../workers/stop.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { coordinatorResumeLine, renderStartFiles, requireSessionGit, startAgain } from './start.js';
@@ -245,7 +245,7 @@ export const runRestart = async (
     home,
     config,
     workerId: id,
-    workCopy: record.value.workCopy,
+    workCopy: workerFolderOf(record.value),
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
     proxyAnswers,

@@ -39,6 +39,10 @@ export interface WorkerRecord {
   readonly createdAt: string;
 }
 
+export const workerFolderOf = (record: WorkerRecord): string => record.workCopy;
+
+export const workerProjectOf = (record: WorkerRecord): string | null => record.project;
+
 /** What a caller gives to make a record. The write sets the schema id and the time. */
 export type NewWorker = Omit<WorkerRecord, 'createdAt'>;
 

@@ -92,7 +92,7 @@ import { openPacketRemedy, readPacketStatus, type CurrentInputs, type PacketRepo
 import { planBlock } from '../upgrade/plan.js';
 import { keptSetupRemedy, planTextlessSetup, textlessPlace, type TextlessSetup } from '../upgrade/retired-blocks.js';
 import { resumeLine } from '../workers/launch.js';
-import { listWorkerRecords, workCopyOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
+import { listWorkerRecords, workerFolderOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultError, type RoleRead } from '../workers/role-text.js';
 import { readHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
@@ -355,7 +355,7 @@ export const checkIdleCompaction = async (deps: Deps, home: string, state: DocSt
   const sessions = [
     { folder: layoutOf(home).coordinatorDir, name: `the ${roles.coordinator}`, restart: commands.reboot },
     ...listed.value.workers.map((record) => ({
-      folder: workCopyOf(home, record.project, record.id), name: `${roles.worker} ${record.id}`, restart: `${commands.restart} ${record.id}`,
+      folder: workerFolderOf(record), name: `${roles.worker} ${record.id}`, restart: `${commands.restart} ${record.id}`,
     })),
   ];
   const gaps: string[] = [];
@@ -723,7 +723,7 @@ export const checkRoleDelivery = async (
   if (!listed.ok) return failedFrom(id, listed.error);
   const gaps: string[] = [];
   for (const record of listed.value.workers) {
-    const settings = await readHookSettings(deps, workCopyOf(home, record.project, record.id));
+    const settings = await readHookSettings(deps, workerFolderOf(record));
     const gap = settings.ok ? hookGapOf(record, settings.value) : unreadGapOf(record, settings.error.message);
     if (gap !== null) gaps.push(gap);
   }

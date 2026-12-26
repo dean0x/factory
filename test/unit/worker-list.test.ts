@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
+import { workerListOutput } from '../../src/commands/worker-list.js';
 import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { boardKeys, files, schemaIds, watchPoll, workerRowKeys, type HookEvent } from '../../src/names.js';
@@ -10,6 +11,7 @@ import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { readOwnLastSeen, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeHold } from '../../src/workers/hold.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { readStatus } from '../../src/workers/status-read.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { runWorker } from '../helpers/package-registry.js';
@@ -19,6 +21,7 @@ import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/samp
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
+import { unknownPort } from '../helpers/unknown-port.js';
 
 const HOME = '/w/node';
 const NODE = sampleConfig().core.node.id;
@@ -154,6 +157,16 @@ const jsonOf = (output: CommandOutput) =>
 const snapshot = (deps: FakeDeps): string => JSON.stringify([...deps.files.entries()].sort()) + [...deps.dirs].sort().join(',');
 
 describe('worker list: the table', () => {
+  it('shows a dash for a worker without a project', async () => {
+    const { deps } = await make({ workers: [{ id: 'alpha' }, { id: 'beta' }] });
+    const read = await readStatus(deps, { home: HOME, config: sampleConfig(), workItems: unknownPort });
+    if (!read.ok) throw new Error(read.error.message);
+    const entries = read.value.entries.map((entry) => entry.id === 'alpha' ? { ...entry, project: null } : entry);
+    const output = workerListOutput(HOME, { ...read.value, entries });
+    expect(rowsOf(output).map(({ project }) => project)).toEqual(['-', 'web']);
+    expect(jsonOf(output).workers.map(({ project }) => project)).toEqual([null, 'web']);
+  });
+
   it('shows the id, the project, the pane, the state, the context and the mark of each worker, in the order of the ids', async () => {
     const made = await make({
       workers: [

@@ -11,6 +11,8 @@ import {
   readWorkerRecord,
   removeWorkerRecord,
   requireRecord,
+  workerFolderOf,
+  workerProjectOf,
   writeWorkerRecord,
   type NewWorker,
   type WorkerList,
@@ -87,6 +89,18 @@ describe('the paths of a worker', () => {
 
   it('names the record file in names.ts', () => {
     expect(files.workerRecord).toBe('worker.json');
+  });
+});
+
+describe('the folder and project of a worker', () => {
+  it('returns the folder stored in the record', () => {
+    expect(workerFolderOf).toBeTypeOf('function');
+    expect(workerFolderOf({ ...worker(), createdAt: T0 })).toBe('/h/node/work-copies/web/web-search');
+  });
+
+  it('returns the project stored in the record', () => {
+    expect(workerProjectOf).toBeTypeOf('function');
+    expect(workerProjectOf({ ...worker(), createdAt: T0 })).toBe('web');
   });
 });
 

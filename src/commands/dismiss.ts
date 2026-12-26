@@ -98,6 +98,7 @@ const openItemsOf = (work: WorkItem): readonly string[] => (work.state === 'know
 const inspectorOf = (deps: Deps, home: string, config: FactoryConfig): ((entry: WorkerStatus) => Promise<CliResult<Inspected>>) => {
   const fetched = new Map<string, CliResult<void>>();
   return async ({ id, project, workItem: work }) => {
+    if (project === null) return failure(`the ${roles.worker} ${id} has no project`);
     const plan = await planDismiss(deps, home, config, { id, project });
     if (!plan.ok) return plan;
     const { clone } = plan.value;
@@ -525,7 +526,7 @@ const stashWarningsOf = async (deps: Deps, picks: readonly PickedWorker[]): Prom
 /** A worker of the list step: the row of the table, and the entry of the JSON. */
 interface ListedWorker {
   readonly id: string;
-  readonly project: string;
+  readonly project: string | null;
   readonly state: string;
   readonly pushed: boolean;
   /** The count of the ignored files that the free deletes, or null when they are not read. At the cap it is the cap, and `ignoredMore` is true. */
@@ -634,7 +635,7 @@ const dismissIdle = async (deps: Deps, options: DismissOptions, registry: Recipe
   const table = tableLines(
     Object.values(dismissWords.columns),
     workers.map(({ id, project, state, pushed }) =>
-      [id, project, state, pushed ? dismissWords.pushed.yes : dismissWords.pushed.no, countOf(ignored.get(id) ?? null)].map((cell) => displayLine(cell)),
+      [id, project ?? '-', state, pushed ? dismissWords.pushed.yes : dismissWords.pushed.no, countOf(ignored.get(id) ?? null)].map((cell) => displayLine(cell)),
     ),
   );
   return pickAndFree(deps, workItems, facts.value, { table, workers, json, ignored }, options.json);

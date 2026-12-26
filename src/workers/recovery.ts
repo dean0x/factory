@@ -8,7 +8,7 @@ import { chooseConversation, type ConversationChoice } from './conversation.js';
 import { readOwnCoordinatorSession, readOwnLastSeen } from './last-seen.js';
 import { resumeLine, resumeWorker, type ProxyAnswers } from './launch.js';
 import { listPanes } from './panes.js';
-import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './registry.js';
+import { listWorkerRecords, workerFolderOf, type InvalidWorker, type WorkerRecord } from './registry.js';
 
 /**
  * The recovery after the tmux server was killed (design 4.11, "After a machine restart"): `start` makes the session again, and
@@ -112,7 +112,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
     home,
     config,
     workerId: id,
-    workCopy: record.workCopy,
+    workCopy: workerFolderOf(record),
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
     proxyAnswers,

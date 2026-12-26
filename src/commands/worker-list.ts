@@ -24,7 +24,7 @@ const paneText = (entry: WorkerStatus): string => {
 const cellsOf = (entry: WorkerStatus): readonly string[] =>
   [
     entry.id,
-    entry.project,
+    entry.project ?? '-',
     paneText(entry),
     entry.state,
     entry.contextPct === null ? hookNames.unknownPercent : `${entry.contextPct}%`,

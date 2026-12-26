@@ -281,11 +281,11 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  * The caller makes the work copy and the record, and it checks that the tmux session is its own.
  */
 export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Promise<CliResult<WorkerLaunch>> => {
-  const { home, config, workerId, workCopy, resumeId, prompt } = request;
+  const { home, config, workerId, workCopy: folder, resumeId, prompt } = request;
   const promptInput = prompt === undefined ? {} : { prompt };
   if (!isSlug(workerId)) return failure(`the launch refuses a ${roles.worker} id that is not a slug`);
-  const folder = await requireWorkCopy(deps, home, workerId, workCopy);
-  if (!folder.ok) return folder;
+  const checked = await requireWorkCopy(deps, home, workerId, folder);
+  if (!checked.ok) return checked;
   const role = await requireRoleText(deps, { home, config, retry: resumeCommand(workerId) });
   if (!role.ok) return role;
 
@@ -307,7 +307,7 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   if (!argv.ok) return failure(argv.error);
 
   const { idle_compaction: idleCompaction } = config.core.session;
-  const settings = await settleSessionSettings(deps, { home, folder: workCopy, workerId, command: resumeLine(workerId), idleCompaction });
+  const settings = await settleSessionSettings(deps, { home, folder, workerId, command: resumeLine(workerId), idleCompaction });
   if (!settings.ok) return settings;
   // The line comes before the pane, so it shows also when the launch is not confirmed.
   if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
@@ -317,7 +317,7 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
     if (!ready.ok) return ready;
   }
   const launchedAt = deps.now();
-  const pane = await startPane(deps, session, workerId, workCopy, argv.value);
+  const pane = await startPane(deps, session, workerId, folder, argv.value);
   if (!pane.ok) return pane;
   const marked = await markPane(deps, { home, paneId: pane.value, workerId, resuming: resumeId !== undefined });
   if (!marked.ok) return marked;

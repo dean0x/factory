@@ -10,7 +10,7 @@ import { durationBounds, keys, lastSeen, roles } from '../names.js';
 import { readHold, type HoldRead } from './hold.js';
 import { readOwnLastSeen } from './last-seen.js';
 import { readPanes } from './panes.js';
-import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './registry.js';
+import { listWorkerRecords, workerFolderOf, type InvalidWorker, type WorkerRecord } from './registry.js';
 import { hooksOffFileOf, isLineAfterStart } from './session-checks.js';
 import { buildStatus, paneOf, type LineRead, type SessionDoubt, type WorkerStatus } from './status.js';
 import type { WorkItem, WorkItemPort } from './work-items.js';
@@ -65,10 +65,11 @@ const doubtsOf = async (
 ): Promise<{ readonly doubts: ReadonlyMap<string, SessionDoubt>; readonly warning: string | null }> => {
   const doubts = new Map<string, SessionDoubt>();
   const events: { readonly id: string; readonly pid: number; readonly eventAt: string }[] = [];
-  for (const { id, workCopy } of records) {
+  for (const record of records) {
+    const { id } = record;
     const { row } = paneOf(panes ?? [], id);
     if (row === null || row.dead) continue;
-    const file = await hooksOffFileOf(deps, workCopy);
+    const file = await hooksOffFileOf(deps, workerFolderOf(record));
     const read = lines.get(id);
     const eventAt = read?.kind === 'line' ? read.line[lastSeen.keys.eventAt] : null;
     if (!file.ok) doubts.set(id, { kind: 'fault', reason: file.error.message });

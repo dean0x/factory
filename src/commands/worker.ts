@@ -44,7 +44,7 @@ import { launchWorker, resumeLine, resumeWorker } from '../workers/launch.js';
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
-import { branchOf, readWorkerRecord, requireRecord, workCopyOf, writeWorkerRecord } from '../workers/registry.js';
+import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
 import { checkRelayIds, relayOutput, relayWorker } from '../workers/relay.js';
 import { parseReset, resetOutput, resetWorker } from '../workers/reset.js';
 import { requireRoleText } from '../workers/role-text.js';
@@ -314,7 +314,7 @@ const makeWorker = async (
   const exclude = await ensureCloneExclude(deps, clone);
   if (!exclude.ok) return { ...exclude, error: keptCopy(exclude.error, plan, home, true) };
   for (const line of machineWarnings(await gatherMachine(deps, home, config.core.limits))) deps.warn(line);
-  const launched = await launchWorker(deps, { home, config, workerId: id, workCopy, retry: resumeLine(id) });
+  const launched = await launchWorker(deps, { home, config, workerId: id, workCopy: workerFolderOf(record.value), retry: resumeLine(id) });
   if (!launched.ok) return { ...launched, error: keptCopy(launched.error, plan, home, false) };
   return ok(launched.value);
 };
@@ -548,7 +548,7 @@ const runResume = async (
     home,
     config,
     workerId: id,
-    workCopy: record.value.workCopy,
+    workCopy: workerFolderOf(record.value),
     retry: resumeLine(id),
     deadPanes: panes.value.dead,
     ...(sessionId === null ? {} : { resumeId: sessionId }),
