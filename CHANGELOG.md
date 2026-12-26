@@ -2,11 +2,22 @@
 
 ## [Unreleased]
 
-Factory can now start a worker in a folder that you already have, and it keeps your files there. A session can also save short notes for later.
+## [0.9.0] - 2026-12-26
+
+You can now start a worker in a folder that you already have, and save short notes that a session reads after a clear or a compact.
 
 - **Work in your own folder.** `factory worker new ID --in FOLDER` starts a worker there, with no work copy and no branch.
 - **Your folder stays.** `factory dismiss` ends such a worker. It never deletes, moves or empties the folder.
-- **Notes for later.** `factory note` keeps short notes that a session can read after a clear or a compact.
+- **Notes for later.** `factory note` saves a short note. A session can read its last notes after a clear or a compact.
+
+**To update**
+
+If you come from 0.7.0 or an earlier version, read "Before you update" in the notes of 0.8.0 first.
+
+1. Install the new version: `npm install --global @dean0x/factory@latest`.
+2. In the factory folder, run `factory upgrade --dry-run`. If it names an edit, follow the Git instructions in its message. Run it again until it names none.
+3. Run `factory upgrade`.
+4. In a terminal window outside the factory session, run `factory reboot`. If it names a pane, answer the question in that pane.
 
 ### Added
 
@@ -16,7 +27,7 @@ Factory can now start a worker in a folder that you already have, and it keeps y
 - `worker new --in` refuses a folder that holds the settings folder of Claude Code, and also your home folder and a folder inside a Factory folder (exit code 4). A project clone is allowed. The README lists each case.
 - Lists show `-` as the project of such a worker. The JSON of `worker list`, `status` and `board` gives `project: null` and the key `folder`.
 - For such a worker, use `factory send ID --clear "TEXT"`. `factory worker reset` is only for a worker with a work copy.
-- `factory note` saves a short note or shows the last ten notes of the session. For an older factory folder, run `factory upgrade` to add the ignore rule for coordinator notes.
+- `factory note` saves a short note or shows the last ten notes of the session. `factory upgrade` adds the ignore rule for coordinator notes.
 - The coordinator and worker texts tell a session to run `factory note` after a clear or a compact.
 
 ### Fixed
@@ -37,7 +48,18 @@ Factory can now start a worker in a folder that you already have, and it keeps y
 
 ### Go back to 0.8.1
 
-Version 0.8.1 does not accept the record of a worker with a folder. Before you install 0.8.1, run `factory dismiss ID --yes` for each such worker with this version. If you do not, 0.8.1 cannot dismiss or start these workers, and its `reboot` ends their panes. The last `dismiss` of a folder also takes Factory out of its settings file.
+Version 0.8.1 does not accept the record of a worker with a folder, or the new texts for the sessions. Do these steps in order.
+
+1. With 0.9.0, run `factory dismiss ID --yes` for each worker with a folder. The last `dismiss` of a folder also takes Factory out of its settings file.
+2. Move `coordinator/CLAUDE.md` and `.factory/roles/worker.md` to a safe place outside the factory folder. Then commit the move of the worker file: `git -C .factory commit -m "Move the worker file" -- roles/worker.md`.
+3. Install 0.8.1: `npm install --global @dean0x/factory@0.8.1`.
+4. In the factory folder, run `factory upgrade --overwrite coordinator --overwrite context --overwrite setup --overwrite worker --overwrite worker-context --overwrite setup-worker`. This makes the two files again.
+5. If you wrote text outside the managed blocks of a moved file, copy only that text into the new file.
+6. In a terminal window outside the factory session, run `factory reboot`.
+
+If you do not do step 1, 0.8.1 cannot dismiss or start these workers, and its `reboot` ends their panes. Your folder and your files stay, but the hooks and the status line of Factory stay in the settings file. To remove them, install 0.9.0 again and run `factory dismiss ID --yes`.
+
+If you do not do steps 2 to 5, `factory upgrade` of 0.8.1 stops with exit code 1. The texts then tell the sessions to run `factory note`, which 0.8.1 does not have.
 
 ## [0.8.1] - 2026-12-26
 
