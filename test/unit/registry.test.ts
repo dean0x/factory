@@ -96,13 +96,11 @@ describe('the paths of a worker', () => {
 
 describe('the folder and project of a worker', () => {
   it('returns the folder stored in the record', () => {
-    expect(workerFolderOf).toBeTypeOf('function');
     const record = { ...worker(), createdAt: T0 };
     expect(workerFolderOf(record)).toBe('/h/node/work-copies/web/web-search');
   });
 
   it('returns the project stored in the record', () => {
-    expect(workerProjectOf).toBeTypeOf('function');
     expect(workerProjectOf({ ...worker(), createdAt: T0 })).toBe('web');
   });
 });
