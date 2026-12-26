@@ -44,6 +44,6 @@ These figures use the same measure as the job table. They are not additional job
 
 ## Worker role text
 
-The sample software worker block (version 9) uses 211 tokens with no setup text.
-With the source line and context rules, the full sample uses 303 tokens.
+The sample software worker block (version 10) uses 226 tokens with no setup text.
+With the source line and context rules, the full sample uses 318 tokens.
 These estimates use the same rule as the table: divide the character count by 4 and round up.

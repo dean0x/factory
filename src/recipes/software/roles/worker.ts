@@ -15,6 +15,6 @@ export const WORKER_LINES: readonly string[] = [
   '',
   '## Review results',
   '',
-  '- A dismiss deletes your work copy, its ignored files and your inbox folder. Put each review result in a file in the inbox folder. Name it in your report.',
+  '- A dismiss deletes your inbox folder. It also deletes a work copy that {{program}} made, with its ignored files. A folder of the user stays. Put each review result in a file in the inbox folder. Name it in your report.',
   '- The {{coordinator}} keeps the file in `{{reviewsDir}}`. Files not copied there are lost at dismiss.',
 ];
