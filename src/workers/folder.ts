@@ -43,7 +43,7 @@ export const requireWorkerFolder = async (
   if (folder === undefined) return requireWorkCopy(deps, home, id, worker.workCopy);
   const subject = `the folder ${folder} of the ${roles.worker} ${id}`;
   const retry = again === commands.reboot
-    ? `Repair the folder, or run "${commandText(commands.dismiss)} ${id}". Then run "${commandText(again)}" again.`
+    ? `Or run "${commandText(commands.dismiss)} ${id}". Then run "${commandText(again)}" again.`
     : `Then run "${commandText(again)}" again.`;
   const refuse = (reason: string, remedy: string) => safetyRefusal(`cannot use ${subject}: ${reason}`, `${remedy} ${retry}`);
   if (!isAbsolute(folder) || folder.includes('\0') || resolve(folder) !== folder) {

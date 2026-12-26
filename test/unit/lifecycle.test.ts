@@ -509,6 +509,15 @@ describe('folder workers through the command', () => {
     });
   });
 
+  it('names the two ways out one time when a reboot finds that the folder is gone', async () => {
+    const made = await withFolder('reboot');
+    await made.deps.fs.remove(FOLDER);
+    const result = await run(made.deps, ['reboot']);
+    expect(result.code, result.text).toBe(1);
+    expect(result.text).toContain('Restore the folder. Or run "factory dismiss beta". Then run "factory reboot" again.');
+    expectNothingStopped(made);
+  });
+
   it.each(['worker', 'restart', 'reboot', 'start'])('starts the worker in its folder with %s', async (command) => {
     const made = await withFolder(command);
     const words = command === 'worker' ? [command, 'resume', 'beta'] : command === 'restart' ? [command, 'beta'] : [command];
