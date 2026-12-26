@@ -537,7 +537,7 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
     return writeInFolder(
       deps,
       { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode: info.value?.mode ?? localFileModes.private },
-      `${JSON.stringify(settings, null, 2)}\n`,
+      settingsText(settings),
     );
   };
   const written = await write();
@@ -546,8 +546,102 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
   return ok({ kind: 'written', ...facts, kept: { path: path.value, replaced } });
 };
 
-/** The keys of the two values of the user that a dismiss of a worker with a folder can give back. */
+/** The keys of the two values of the user that factory replaces. */
 export type GiveBackKey = typeof claudeSettingKeys.statusLine | typeof claudeSettingKeys.idleCompaction;
+
+/** True for the same keys, values and order of keys. The layout of a text is not part of it. */
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The groups of one event with no group that a write added: each group that is equal to the own group of the event goes, but as many
+ * stay as the old text held.
+ */
+const withoutOwnGroups = (groups: readonly unknown[], old: readonly unknown[], event: string): readonly unknown[] => {
+  const isOwn = (group: unknown): boolean => isDeepStrictEqual(group, ownGroupOf(event));
+  const added = new Set(groups.flatMap((group, index) => (isOwn(group) ? [index] : [])).slice(old.filter(isOwn).length));
+  return groups.filter((_group, index) => !added.has(index));
+};
+
+/**
+ * The hooks of a settings object with no group that a write added, or undefined when the hooks object goes. A list or the object
+ * goes only when this step empties it and the old settings had none.
+ */
+const withoutOwnHooks = (present: Settings, old: Settings): unknown => {
+  const hooks = present[claudeSettingKeys.hooks];
+  const oldHooks = old[claudeSettingKeys.hooks];
+  if (!isRecord(hooks)) return hooks;
+  const before = isRecord(oldHooks) ? oldHooks : NO_SETTINGS;
+  const events: readonly string[] = hookNames.events;
+  let removed = false;
+  const left = Object.entries(hooks).flatMap(([event, groups]): [string, unknown][] => {
+    if (!events.includes(event) || !Array.isArray(groups)) return [[event, groups]];
+    const oldGroups = groupsOfEvent(before, event) ?? [];
+    const stay = withoutOwnGroups(groups, oldGroups, event);
+    if (stay.length === groups.length) return [[event, groups]];
+    removed = true;
+    return stay.length === 0 && !Object.hasOwn(before, event) ? [] : [[event, stay]];
+  });
+  if (!removed) return hooks;
+  return left.length === 0 && !Object.hasOwn(old, claudeSettingKeys.hooks) ? undefined : Object.fromEntries(left);
+};
+
+/** A settings object with no entry of factory, and what became of the two values of the user. */
+export interface Undone {
+  readonly settings: Readonly<Record<string, unknown>>;
+  /** The values of the user that are in their keys again. */
+  readonly givenBack: readonly GiveBackKey[];
+  /** The values that are not the written one and not the old one: a later change of the user. They stay. */
+  readonly stays: readonly GiveBackKey[];
+}
+
+/**
+ * The settings of a file with each entry removed that a write of factory added, and only while it still has exactly the value of
+ * factory. `old` is what the file held before factory, with no key for a file that was not there, and `idle` is the written idle
+ * value. A value that factory replaced comes back in its place. Every other key keeps its value and its order.
+ */
+export const withoutOwnEntries = (present: Settings, old: Settings, idle: boolean): Undone => {
+  const hooks = withoutOwnHooks(present, old);
+  let settings: Settings = hooks === undefined
+    ? withoutKey(present, claudeSettingKeys.hooks)
+    : { ...present, ...(Object.hasOwn(present, claudeSettingKeys.hooks) ? { [claudeSettingKeys.hooks]: hooks } : {}) };
+  const givenBack: GiveBackKey[] = [];
+  const stays: GiveBackKey[] = [];
+  const written = [
+    [claudeSettingKeys.statusLine, ownSettingsEntries.statusLine],
+    [claudeSettingKeys.idleCompaction, idle],
+  ] as const;
+  for (const [key, value] of written) {
+    if (!isDeepStrictEqual(present[key], value)) {
+      if (!isDeepStrictEqual(present[key], old[key])) stays.push(key);
+    } else if (Object.hasOwn(old, key)) {
+      settings = { ...settings, [key]: old[key] };
+      if (!isDeepStrictEqual(old[key], value)) givenBack.push(key);
+    } else {
+      settings = withoutKey(settings, key);
+    }
+  }
+  return { settings, givenBack, stays };
+};
+
+/** The text of a settings file as factory writes it. */
+const settingsText = (settings: Settings): string => `${JSON.stringify(settings, null, 2)}\n`;
+
+/**
+ * What a file holds of the user after somebody else changed it: the text `present` with no entry of factory, when `prior` is what
+ * the file held before factory. Null when that is `prior` again, so its bytes stand. A text with no entry of factory keeps its bytes.
+ */
+export const textAfterUserChange = (
+  present: { readonly text: string; readonly file: string }, prior: { readonly text: string; readonly file: string }, idle: boolean,
+  command: string,
+): CliResult<string | null> => {
+  const now = parseSettings(present.text, present.file, command);
+  if (!now.ok) return now;
+  const before = parseSettings(prior.text, prior.file, command);
+  if (!before.ok) return before;
+  const { settings } = withoutOwnEntries(now.value.settings, before.value.settings, idle);
+  if (sameJson(settings, before.value.settings)) return ok(null);
+  return ok(sameJson(settings, now.value.settings) ? present.text : settingsText(settings));
+};
 
 /** Why a value stays as it is: a later change of the user, the old value is there already, or the old text holds no value of the user. */
 export type StayReason = 'changed' | 'already' | 'no-old-value';

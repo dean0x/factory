@@ -11,6 +11,8 @@ import {
   ownSettingsEntriesFor,
   requireHookTarget,
   planGiveBack,
+  textAfterUserChange,
+  withoutOwnEntries,
   writeGiveBack,
   type HookSettingsOutcome,
   type HookSettingsRequest,
@@ -1153,5 +1155,97 @@ describe('the give back of the values of the user', () => {
     if (present !== null) deps.seed(FILE, present);
     const planned = await planGiveBack(deps, giveBack, { text: old, file: OLD_FILE });
     expect(errorOf(planned).message).toContain(message);
+  });
+});
+
+describe('the settings with no entry of factory', () => {
+  const OWN = ownSettingsEntries.statusLine;
+  const MINE = { type: 'command', command: 'my-line' };
+  const ownHooks = ownSettingsEntries.hooks;
+  const mineGroup = { hooks: [{ type: 'command', command: 'my-hook' }] };
+  const written = (old: Record<string, unknown>): Record<string, unknown> =>
+    ({ ...old, hooks: ownHooks, statusLine: OWN, idleCompaction: false });
+
+  it('removes each entry that factory added, and keeps each other key in its order', () => {
+    const old = { model: 'opus', env: { A: '1' } };
+    const undone = withoutOwnEntries(written(old), old, false);
+    expect(JSON.stringify(undone.settings)).toBe(JSON.stringify(old));
+    expect([undone.givenBack, undone.stays]).toEqual([[], []]);
+  });
+
+  it('gives the old status line and idle value back in their places', () => {
+    const old = { statusLine: MINE, model: 'opus', idleCompaction: true };
+    const present = { statusLine: OWN, model: 'opus', idleCompaction: false, hooks: ownHooks };
+    const undone = withoutOwnEntries(present, old, false);
+    expect(JSON.stringify(undone.settings)).toBe(JSON.stringify(old));
+    expect(undone.givenBack).toEqual(['statusLine', 'idleCompaction']);
+  });
+
+  it.each([
+    ['a status line that the user changed', { statusLine: { command: 'later' } }, ['statusLine']],
+    ['an idle value that the user changed', { idleCompaction: 'never' }, ['idleCompaction']],
+  ])('keeps %s', (_name, change, stays) => {
+    const old = { statusLine: MINE, idleCompaction: true };
+    const present = { ...written(old), ...change };
+    const undone = withoutOwnEntries(present, old, false);
+    expect(undone.settings).toEqual({ ...old, ...change });
+    expect(undone.stays).toEqual(stays);
+  });
+
+  it('takes the written idle value, not the value of another run, as the value of factory', () => {
+    const undone = withoutOwnEntries({ idleCompaction: true }, { idleCompaction: false }, true);
+    expect([undone.settings, undone.givenBack]).toEqual([{ idleCompaction: false }, ['idleCompaction']]);
+  });
+
+  it('keeps as many groups of its own shape as the old text held, and each group of the user', () => {
+    const own = ownHooks['Stop']?.[0];
+    const old = { hooks: { Stop: [own] } };
+    const present = { hooks: { Stop: [own, mineGroup, own], PreCompact: [mineGroup, ...(ownHooks['PreCompact'] ?? [])] } };
+    expect(withoutOwnEntries(present, old, false).settings).toEqual({ hooks: { Stop: [own, mineGroup], PreCompact: [mineGroup] } });
+  });
+
+  it('keeps an empty list and an empty hooks object that the old text held', () => {
+    expect(withoutOwnEntries({ hooks: ownHooks }, { hooks: { Stop: [] } }, false).settings).toEqual({ hooks: { Stop: [] } });
+    expect(withoutOwnEntries({ hooks: ownHooks }, { hooks: {} }, false).settings).toEqual({ hooks: {} });
+  });
+
+  it('keeps an empty list and an empty hooks object from which it removes nothing', () => {
+    const present = { hooks: { Stop: [] } };
+    expect(withoutOwnEntries(present, {}, false).settings).toEqual(present);
+    expect(withoutOwnEntries({ hooks: {} }, {}, false).settings).toEqual({ hooks: {} });
+  });
+
+  it.each([
+    ['a hooks value that is not an object', { hooks: 'all' }],
+    ['a list that is not a list', { hooks: { Stop: 'all' } }],
+    ['an own command under another matcher', { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: ownHooks['Stop']?.[0]?.hooks }] } }],
+  ])('keeps %s', (_name, present) => {
+    expect(withoutOwnEntries(present, {}, false).settings).toEqual(present);
+  });
+});
+
+describe('the text of the user after a change of the settings file', () => {
+  const OWN = ownSettingsEntries.statusLine;
+  const prior = '{"model":"opus"}';
+  const textOf = (present: string, old = prior): string | null => {
+    const result = textAfterUserChange({ text: present, file: FILE }, { text: old, file: '/h/old.json' }, false, commands.dismiss);
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value;
+  };
+
+  it('gives null when only the entries of factory and the layout differ', () => {
+    expect(textOf(`{ "model": "opus", "statusLine": ${JSON.stringify(OWN)}, "idleCompaction": false }`)).toBeNull();
+  });
+
+  it('keeps the bytes of a text that holds no entry of factory', () => {
+    expect(textOf('{\r\n\t"model": "sonnet"}')).toBe('{\r\n\t"model": "sonnet"}');
+  });
+
+  it('writes the text again with no entry of factory', () => {
+    expect(textOf(JSON.stringify({ model: 'sonnet', statusLine: OWN }))).toBe('{\n  "model": "sonnet"\n}\n');
+  });
+
+  it('fails for an old text that is no settings object', () => {
+    expect(textAfterUserChange({ text: '{}', file: FILE }, { text: 'no JSON', file: '/h/old.json' }, false, commands.dismiss).ok).toBe(false);
   });
 });
