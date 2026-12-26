@@ -380,6 +380,7 @@ Factory refuses these folders with exit code 4:
 - A folder in the settings folder of Claude Code, a folder that holds that settings folder, and your home folder. This also applies if you moved that settings folder or made it a link.
 - A Factory folder, a folder that holds one, and a folder inside one. A project clone is allowed.
 - A folder that a link leads to, and a path that is not a full path.
+- A folder with `##[` in its path. The session would start in another folder.
 
 A path that is not a folder gives exit code 1.
 
