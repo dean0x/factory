@@ -28,6 +28,7 @@ Factory can now start a worker in a folder that you already have, and it keeps y
 - For a folder path with non-ASCII characters or more than 200 characters, `look` shows `-` for age and context size. `send` cannot confirm that text arrived there.
 - The folder check knows another Factory folder only if the factory list holds it.
 - Workers of two Factory folders in one folder do not know about each other.
+- If you change the status line between the starts of two workers in one folder, each worker can have its own backup. The last `dismiss` then gives back only the values of its own backup. The other backup file stays in `.factory/backups/` until a later cleanup.
 
 ### Go back to 0.8.1
 
