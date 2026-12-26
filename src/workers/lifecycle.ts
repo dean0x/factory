@@ -56,7 +56,7 @@ export const requireOtherPane = (deps: Deps, id: string, pane: { readonly paneId
     : ok(undefined);
 
 /**
- * The work copy, the settings file that the launch writes and the role text, checked before a stop so that the launch after the stop
+ * The folder of the worker, the settings file that the launch writes and the role text, checked before a stop so that the launch after it
  * has no reason to fail: a fault of any of them stops no worker. `again` is the command that a person runs after the fix.
  */
 const requireLaunchable = async (
@@ -88,7 +88,7 @@ export interface TargetCheck {
   readonly again: string;
   /** The list of the panes of the session. Empty when no session runs. */
   readonly panes: readonly PaneRow[];
-  /** The workers that start again after the stop. Their ids and work copies are checked too. */
+  /** The workers that start again after the stop. Their ids and folders are checked too. */
   readonly launches: readonly WorkerRecord[];
   /**
    * For refresh, which reads the hook settings and the process start after these checks, with its own remedy. The stop checks both
@@ -111,7 +111,8 @@ const requireLivePane = async (deps: Deps, request: TargetCheck, id: string): Pr
 /**
  * The checks of one worker, in this order: the panes of the worker (exit 4 or exit 2), the session id that it resumes (exit 3),
  * for a live pane that the caller does not run in it (exit 2) and the case of the session that runs now (exit 3), then the work copy, its settings
- * file and its role text (exit 4 or exit 1). The value is the line of the session to resume, or null for a worker that does not start again.
+ * file and its role text (exit 4 or exit 1). For a folder of the user, these last checks come first. The value is the line of the session to
+ * resume, or null for a worker that does not start again.
  */
 const checkWorker = async (
   deps: Deps,
@@ -150,8 +151,8 @@ const checkWorker = async (
 /**
  * Checks every worker that will stop or start again, before the first stop, and changes nothing. Every pane that carries the mark
  * of a worker must be a pane that the launch made, and a worker has at most one live pane. A worker with a live pane needs a
- * known case of its session. A worker that starts again needs a session id that passed the owner check, a work copy that is its
- * folder, a settings file that the launch can write, and a role text with no fault. The first fault is the result, and
+ * known case of its session. A worker that starts again needs a session id that passed the owner check, a work copy that is its folder or a
+ * folder of the user that is fit, a settings file that the launch can write, and a role text with no fault. The first fault is the result, and
  * no worker has stopped then. The value is the line of the session to resume for each worker that starts again.
  */
 export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, LastSeen>>> => {

@@ -43,7 +43,7 @@ export interface WorkerLaunchInput extends SessionInput {
   readonly nodeId: string;
   /**
    * The id of the worker: a slug. It is `FACTORY_SESSION`, and it names the folder of the worker in the state folder. The
-   * caller starts the session in the work copy of the worker, because the working folder is not part of the argument list.
+   * caller starts the session in the folder of the worker, because the working folder is not part of the argument list.
    */
   readonly workerId: string;
 }

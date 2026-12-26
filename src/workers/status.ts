@@ -31,7 +31,7 @@ export type LineRead =
   | { readonly kind: 'fault'; readonly reason: string };
 
 /**
- * Why the last event of a worker with a live pane does not say what its session does now: the settings of the work copy turn every
+ * Why the last event of a worker with a live pane does not say what its session does now: the settings of its folder turn every
  * hook off, the event is not from the process of the pane, or a fault of the file system hides the settings.
  */
 export type SessionDoubt =

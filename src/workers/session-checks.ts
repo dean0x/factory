@@ -116,7 +116,7 @@ export const requireResumeFile = async (deps: Deps, request: ResumeFileRequest):
 };
 
 export interface SettingsRequest {
-  /** The session folder: the work copy of a worker, or the coordinator folder. */
+  /** The session folder: the work copy or folder of a worker, or the coordinator folder. */
   readonly folder: string;
   /** The command that starts the session again, without the program name: for example `restart alpha` or `reboot`. */
   readonly then: string;
@@ -226,8 +226,8 @@ export interface LiveSessionRequest {
 
 /**
  * The last-seen line of a worker with a live pane, as a fact about the session that runs now. The state is unknown when the settings
- * of the work copy turn every hook off, and when the event is older than the start second of the process. A worker with no valid
- * record has no known work copy, so only the time counts. The failure is a fault of the file system only.
+ * of its folder turn every hook off, and when the event is older than the start second of the process. A worker with no valid
+ * record has no known folder, so only the time counts. The failure is a fault of the file system only.
  */
 export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
   const record = await readWorkerRecord(deps, request.home, request.workerId);

@@ -554,7 +554,7 @@ const requireNoLivePane = (panes: readonly BoundPane[], id: string): CliResult<v
  * 3. the session to resume. No valid line, or a line that does not belong to the worker, gives no `--resume` and one warning;
  * 4. `resumeWorker` closes the old panes of the worker whose programs ended, by their ids (a pane that a summon left in the slot
  *    goes back first, and the board comes back into the slot), then launches by the same path as `worker new` (it writes the hook
- *    settings of the work copy).
+ *    settings of the work copy or folder).
  */
 const runResume = async (
   deps: Deps,

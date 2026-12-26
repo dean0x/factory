@@ -251,14 +251,14 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
 };
 
 /**
- * Starts the program of a worker in a new pane of the workers window, in its work copy. In order:
- * 1. the work copy, which must be exactly the folder of this worker below the work copies folder with no link in its path (a failure
- *    is exit 4, and nothing starts);
+ * Starts the program of a worker in a new pane of the workers window, in its work copy or its folder of the user. In order:
+ * 1. the folder check (`requireWorkerFolder`): a work copy must be exactly the folder of this worker below the work copies folder with
+ *    no link in its path, and a folder of the user must be fit for a worker (a failure is exit 4 or exit 1, and nothing starts);
  * 2. the role text, which must have no fault (exit 1). The launch does not wait for the first session start, so this
  *    check is where a launch with no role text fails, before any pane;
  * 3. the proxy of the worker, with its health check;
  * 4. the argument list, with auto mode, the resume id when there is one, the session name and the prompt when there is one;
- * 5. the hook settings of the work copy, which bring the role text to the session: an entry that is not there is written. A line says
+ * 5. the hook settings of that folder, which bring the role text to the session: an entry that is not there is written. A line says
  *    when the user turned every hook off there, and the launch goes on;
  * 6. the pane, and the worker mark on the pane id;
  * 7. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
@@ -266,7 +266,7 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  *    needs an own SessionStart, or a later launch event if it has a prompt. A pane that ends is exit 1. A resume that the line
  *    does not confirm is exit 3 with "resume not confirmed", and a pane that shows a folder trust question then gets a remedy that
  *    names the pane and `worker watch --ready`. Nothing is typed or undone: the pane stays for a person to read.
- * The caller makes the work copy and the record, and it checks that the tmux session is its own.
+ * The caller makes the record, and the work copy if there is one, and it checks that the tmux session is its own.
  */
 export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Promise<CliResult<WorkerLaunch>> => {
   const { home, config, worker, resumeId, prompt } = request;

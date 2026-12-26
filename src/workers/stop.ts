@@ -227,7 +227,7 @@ const endProcess = async (deps: Deps, row: BoundPane, way: StopWay, workerId: st
  *    pane and the process, and nothing is sent. A case that the request does not allow (`allowed`) is exit 1, and nothing is sent;
  * 4. the pane is read and bound again right before the signal: the pane id and the pid come from this read, and a read that
  *    fails the binding is a security stop (exit 4);
- * 5. the settings of the work copy and the start of the process are read (`readLiveSession`). With every hook off, or with an event
+ * 5. the settings of the worker folder and the start of the process are read (`readLiveSession`). With every hook off, or with an event
  *    from before this process, the state is not known (exit 3), and nothing is sent;
  * 6. the way of the table for the case ends the process, and the command waits for its end. A pane that ended already gets no signal;
  * 7. the pane is closed by its id. When a summon put the pane in the slot of the view window, the board goes back into the slot
