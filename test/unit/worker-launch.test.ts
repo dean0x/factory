@@ -259,8 +259,8 @@ describe('the settings backup of a folder worker', () => {
     const error = await failed({ ...made, deps: { ...deps, fs } }, change);
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(recordFile);
-    expect(error.message).toContain(backup);
-    expect(deps.files.get(backup)).toBe(old);
+    expect(error.message.includes(backup)).toBe(state === 'changed before rename');
+    expect(deps.files.get(backup)).toBe(state === 'changed before rename' ? old : undefined);
     expect(deps.files.get(settings)).toBe(old);
     expect(deps.files.get(recordFile)).toBe(state === 'gone' ? undefined : replacement);
     expect(wordsOf(made.tmux)).toEqual([]);

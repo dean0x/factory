@@ -10,7 +10,7 @@ import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } fro
 import { tmuxStep } from '../launch/tmux-run.js';
 import { commands, commandText, env, keys, roles, roleText, tmuxNames, values, workerRecord } from '../names.js';
 import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
-import { layoutOf } from '../state/layout.js';
+import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { settleSessionSettings, type SessionSettings } from '../state/session-settings.js';
 import { withStateLock } from '../state/state-lock.js';
 import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
@@ -41,9 +41,8 @@ const settleLaunchSettings = async (
     if (!read.ok) return read;
     const now = read.value.state === 'valid' ? read.value.record : null;
     const same = now !== null && now.folder === worker.folder && now.createdAt === worker.createdAt;
-    // A record with a backup takes no new name, so no later check sees that it changed.
-    if (!same && worker.settingsBackup !== undefined) return failure(`the record of the ${roles.worker} ${workerId} changed or is gone`);
-    return settleSessionSettings(deps, { ...settings, folderRecord: same ? now : worker });
+    if (!same) return failure(`cannot start the ${roles.worker} ${workerId}: ${workerPathsOf(home, workerId).recordFile} changed or is gone`);
+    return settleSessionSettings(deps, { ...settings, folderRecord: now });
   });
 };
 
