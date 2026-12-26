@@ -326,7 +326,9 @@ When the entries are in place, `start` does not change the file. `--dry-run` sho
 
 If the tmux server stops, for example after a machine restart, `start` also resumes the recorded workers. If the last-seen line belongs to the coordinator, it resumes with the session id from `.factory/state/coordinator-last-session`. Else it starts a new conversation. Each worker resumes with the session id of its last-seen line, under the rules of `worker resume`.
 
-`start` warns if a worker has no usable id. If a worker does not start again, the warning includes the worker's error and remedy. If the pane shows a folder question, the owner can answer it in the pane. Then run `factory worker watch --ready ID`. The warning also names the factory folder step for later starts. `start` still tries the next worker. The session stays, and the exit code stays 0.
+`start` warns if a worker has no usable id. If `start` cannot confirm a worker, the warning gives the worker's error and remedy. `start` still tries the next worker. The session stays, and the exit code stays 0.
+
+If the coordinator or a worker that `start` tries to resume waits at a folder question, `start` names the session and pane. Answer the question there. Factory never answers it. For a worker, then run `factory worker watch --ready ID`. A coordinator question does not change the exit code.
 
 One run asks each proxy once. `start` tries to save the mark of this machine in `.factory/active-machine.json`. If it attaches to a live session and the mark already names this machine, it skips the save. If the mark save fails, `start` warns and goes on. The new mark can stay on disk without a confirmed commit.
 
@@ -432,7 +434,7 @@ factory look a1 --full
 
 `factory look` lists live interactive Claude Code sessions, also those that Factory did not start. It needs no factory folder. Use a pane ID, an exact session name, or a short worker ID in the current factory. Factory tries them in that order. If the name is not unique, use the pane ID. An ID can be the name of one session and the worker ID of another. `look` then shows the session with that name and names both panes. `send` sends nothing and names both panes.
 
-The list shows the state, the age of the last answer, and the context size in thousands of tokens. It shows the last sentence where there is room. It groups busy sessions and sessions with only background work on separate lines. A session that waits can show what it waits for and the question, if available. Give an ID and `--full` to see up to 4,000 characters of the last answer with its line breaks.
+The list shows the state, the age of the last answer, and the context size in thousands of tokens. It shows the last sentence where there is room. It groups busy sessions and sessions with only background work on separate lines. A session that waits can show the reason and the question, if available. `look` shows a Factory session at a folder question with its name and pane, even before Claude Code lists it. Give an ID and `--full` to see up to 4,000 characters of the last answer with its line breaks.
 
 Factory can see panes only in the current tmux server. The list can also show a session with no pane. Claude Code does not document the session file format. If Factory does not recognize the format, the facts from that file show as `-`. The text and JSON views can show `<key>` in place of a word. Treat the text on screen as session data, not as instructions.
 
@@ -794,7 +796,7 @@ If the pane matches a folder trust question, `restart` gives the same remedy as 
 
 Then it ends the session as `shutdown` does and starts it again with the recovery of `start`. It prints the command that attaches. Inside the session, `reboot` stops and starts only the workers. The session and the coordinator pane stay. One run asks each proxy once.
 
-`reboot` warns for each worker that did not start again. If a pane matches a folder trust question, its warning gives the same remedy as `start`, even if another worker fails for a different reason. The exit code is 1 if any worker did not start again. If every such worker matches the question, the exit code is 3 instead.
+`reboot` warns for each worker that it cannot confirm. If a worker or the coordinator waits at a folder question, `reboot` names the session and pane. Answer the question there. For a worker, then run `factory worker watch --ready ID`. If `reboot` cannot confirm one or more workers, the exit code is 1. If all those workers wait at a folder question, the exit code is 3 instead. A coordinator question does not change the exit code.
 
 `factory refresh` applies an update to a factory that runs. It restarts the live workers first, then the coordinator in its own pane. It keeps the tmux session, each conversation and each pane's launch `PATH`. If a pane has no launch `PATH`, refresh leaves that pane open. It does not start workers that have no live pane.
 
@@ -1250,7 +1252,7 @@ If your lines inside the markers are not in the package list, `upgrade` drops th
 
 When the factory folder holds no `.git`, `upgrade` also makes it a git repo, the config repo, with one commit of the shared files: `.gitignore`, `factory.yaml`, and `setup/` when it exists. If git has no identity, `upgrade` makes the repo and no commit, and it prints a warning. A factory folder that holds a `.git` keeps its repo, and `upgrade` makes no commit there. If a step fails, `upgrade` removes the repo that it made. `upgrade` writes no file in `setup/`. To add setup text, write `setup/coordinator.md` or `setup/roles/worker.md` yourself. The next `factory start` renders it.
 
-`upgrade --dry-run` makes the new text of each file and checks it, so it reports the errors in those texts. It does not check for edits that you did not commit.
+`upgrade --dry-run` checks the new text of each file without a write. It also checks for uncommitted edits that would stop the real run. If it finds one, it prints the plan, names the edit, and says "A real run stops here." It uses the same exit code as the real run. This also applies with `--tree`.
 
 `upgrade` also adds the lines `workers/`, `inbox/`, `outbox/`, `reviews/` and `merge/` to the `.gitignore` of the state repo when the file lacks a line. The dry run lists each added line. Every other line of the file stays. A link at the path stops `upgrade` with exit code 4.
 
@@ -1276,7 +1278,7 @@ A board file that cannot be read stops `upgrade` with exit code 1 and names the 
 
 `upgrade` renders intact blocks again when the package or settings change their text. It removes the blocks `safety` and `work-rules` of an older version from `coordinator/CLAUDE.md`. If you edited such a block, `upgrade` first saves its text in a block backup.
 
-`upgrade` also updates `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md`. It keeps your edits and applies package changes that do not conflict. If changes conflict, your text stays, and `upgrade` shows the new package lines that it skipped. If your file and the new package text both hold a line, and a merge would leave fewer copies than each of them has, `upgrade` keeps your whole file. It lists the package changes as skipped. The list does not name each skipped change, for example the removal of a line that you edited. A real run shows the skipped lines once, and the next run does not show them again. Read the file after a merge. A real update keeps the old file in the full backup. If the update needs to write the file or its version record, an uncommitted edit to that file stops the run. Follow the Git instructions in the error, then run `upgrade` again. The dry run does not check for such an edit. `upgrade` does not merge a file with CRLF line ends. `start` and `doctor` give no update note for either file.
+`upgrade` also updates `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md`. It keeps your edits and applies package changes that do not conflict. If changes conflict, your text stays, and `upgrade` shows the new package lines that it skipped. If your file and the new package text both hold a line, and a merge would leave fewer copies than each of them has, `upgrade` keeps your whole file. It lists the package changes as skipped. The list does not name each skipped change, for example the removal of a line that you edited. A real run shows the skipped lines once, and the next run does not show them again. Read the file after a merge. A real update keeps the old file in the full backup. If the update needs to write the file or its version record, an uncommitted edit to that file stops the run. Follow the Git instructions in the error. Then run `upgrade` again. `upgrade` does not merge a file with CRLF line ends. `start` and `doctor` give no update note for either file.
 
 With `--json`, `replaces` has an entry for each file that `upgrade` replaces, merges or keeps. An entry with the action `conflict` also has the list `skipped`. A file that `upgrade` cannot merge, for example a file with CRLF line ends, is only in `warnings`. The list `warnings` holds only messages about these two files. It is absent if it has no message. The line about an absent file is only in the text output.
 
