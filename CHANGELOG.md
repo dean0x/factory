@@ -2,11 +2,39 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
+Factory now tells you which session waits for your answer after a restart, and what would stop an update before you start it.
+
+- **Find the session that waits.** If Claude Code asks a question about a folder, `factory start` and `factory reboot` name the session and its pane. `factory look` shows it as waiting.
+- **Know before you update.** `factory upgrade --dry-run` names each edit that you did not commit and that would stop the real run.
+
+**To update**
+
+If you come from 0.7.0 or an earlier version, read "Before you update" in the notes of 0.8.0 first.
+
+1. Install the new version: `npm install --global @dean0x/factory@latest`.
+2. In the factory folder, run `factory upgrade --dry-run`. If it names an edit, follow the Git instructions in its message.
+3. Run `factory upgrade`.
+4. In a terminal window outside the factory session, run `factory reboot`. If it names a pane, answer the question in that pane.
+
+### Changed
+
+- `upgrade --dry-run` returns the same exit code as the real run if an uncommitted edit would stop that run. Before, it returned 0. This also applies with `--tree`.
+- `reboot` also returns 3, not 1, if each worker that it could not confirm waits at the question about an added folder.
+- A folder question of the coordinator gives a warning in `start` and `reboot`. It does not change the exit code.
+
 ### Fixed
 
-- `start` and `reboot` name the pane if a Claude Code session waits at a folder question. `look` shows the session as waiting and names the pane.
-- `upgrade --dry-run` names uncommitted edits that stop an upgrade. For these edits, it returns the same exit code as the real run.
-- The help for a folder question no longer quotes the answer of Claude Code, because the words change between versions.
+- `start` and `reboot` also find the question about an added folder and the question "Trust this repository?".
+- `look` shows a coordinator or a worker that waits at a folder question, also before Claude Code lists the session.
+- The help for a folder question does not quote the answer of Claude Code, because the words change between versions.
+
+### Known limits
+
+- Factory does not answer a folder question. The session waits until you answer in its pane.
+- `factory worker list` shows a worker that waits at this question as `unknown`. Use `factory look` to see the question.
+- If the coordinator had no turn yet, it can end after `reboot` with "No conversation found". To start a new conversation, remove the tmux session with the command that `factory start` shows. Then delete `.factory/state/coordinator-last-session` and run `factory start` again.
 
 ## [0.8.0] - 2026-12-26
 
