@@ -194,14 +194,14 @@ const oldNode = async () => {
     return result.stdout;
   };
   await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'old state ignore file', '--', '.gitignore');
-  return { state, ignore, oldIgnore, roleFile, oldText, current, role, git, head: await git('rev-parse', 'HEAD') };
+  return { state, ignore, oldIgnore, newIgnore: `${oldIgnore}merge/\n`, roleFile, oldText, current, role, git, head: await git('rev-parse', 'HEAD') };
 };
 
 const ignoreNotice = 'warning: Added merge/ to .factory/.gitignore, so Git ignores the stored package texts.';
 
 describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', () => {
   it('starts an old node and commits only the ignore file, then makes no second change', async () => {
-    const { state, ignore, roleFile, role, current, git, head } = await oldNode();
+    const { state, ignore, newIgnore, roleFile, role, current, git, head } = await oldNode();
     await writeFile(join(state, 'tracked'), 'original\n');
     await git('add', '--', 'tracked');
     await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'track a separate file', '--', 'tracked');
@@ -212,7 +212,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(started.code, started.stderr).toBe(0);
     expect(started.stderr.split('\n').filter((line) => line.startsWith('warning: Added '))).toEqual([ignoreNotice]);
     expect(await waitForLaunch()).toEqual(['launched']);
-    expect(await box.read(ignore)).toBe(STATE_GITIGNORE);
+    expect(await box.read(ignore)).toBe(newIgnore);
     expect(await box.read(roleFile)).toBe(current);
     const base = join(state, 'merge', 'bases', role.sha);
     expect(await box.read(base)).toBe(role.body);
@@ -227,7 +227,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(JSON.parse(second.stdout)).toMatchObject({ started: false });
     expect(second.stderr).not.toContain(ignoreNotice);
     expect(await git('rev-parse', 'HEAD')).toBe(firstHead);
-    expect(await box.read(ignore)).toBe(STATE_GITIGNORE);
+    expect(await box.read(ignore)).toBe(newIgnore);
     expect(await box.read(roleFile)).toBe(current);
     expect(await box.read(base)).toBe(role.body);
   });
@@ -288,15 +288,15 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
   });
 
   it('adds the ignore line while another file is staged, and leaves the staged entry as it is', async () => {
-    const { state, ignore, roleFile, current, git, head } = await oldNode();
+    const { state, ignore, newIgnore, roleFile, current, git, head } = await oldNode();
     await writeFile(join(state, 'mine'), 'staged by the owner\n');
     await git('add', '--', 'mine');
     const entry = await git('ls-files', '--stage', '--', 'mine');
     const started = await startFactory('--yes');
     expect(started.code, started.stderr).toBe(0);
-    expect(await box.read(ignore)).toBe(STATE_GITIGNORE);
+    expect(await box.read(ignore)).toBe(newIgnore);
     expect(await box.read(roleFile)).toBe(current);
-    expect(await git('show', 'HEAD:.gitignore')).toBe(STATE_GITIGNORE);
+    expect(await git('show', 'HEAD:.gitignore')).toBe(newIgnore);
     expect(await git('log', '--format=', '--name-only', `${head.trim()}..HEAD`, '--', 'mine')).toBe('');
     expect(await git('ls-files', '--stage', '--', 'mine')).toBe(entry);
     expect(await git('status', '--porcelain')).toBe('A  mine\n');
