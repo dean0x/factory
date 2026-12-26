@@ -3,7 +3,7 @@ import { failure } from '../../src/cli/errors.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { launchConfirm, roleText, tmuxNames } from '../../src/names.js';
+import { launchConfirm, roleText, schemaIds, tmuxNames } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish } from '../../src/workers/launch.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
@@ -259,6 +259,22 @@ describe('the session that the coordinator resumes after a kill of the server', 
 });
 
 describe('the recovery of the workers: each worker with a usable id', () => {
+  it.each([false, true])('starts a new conversation in the folder when the saved conversation is absent (prompted: %s)', async (prompted) => {
+    const made = await make({ workers: ['alpha', 'beta'], unsaved: [SESSION['beta'] ?? ''] });
+    const folder = '/owner/work';
+    const deps = { ...made.deps, env: { ...made.deps.env, HOME: '/owner' } };
+    deps.seedDir('/owner/.claude');
+    seedOwnHooks(deps, folder);
+    deps.seed(workerPathsOf(HOME, 'beta').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'beta', folder, created_at: deps.now().toISOString(),
+    }));
+    must(await writeLastSeen(deps, HOME, SESSION['beta'] ?? '', lastEventOf(prompted), 'beta'));
+
+    expect(await recovered({ ...made, deps })).toEqual({ resumed: ['alpha'], started: ['beta'], skipped: [], failed: [] });
+    expect(workerPanes(made).map((pane) => pane.cwd)).toEqual([`${COPIES}/alpha`, folder]);
+    expect(resumesOf(made)).toEqual({ alpha: SESSION['alpha'], beta: undefined });
+  });
+
   it('resumes each recorded worker with its own session id, and reports them in the order of the ids', async () => {
     const made = await make();
     expect(await recovered(made)).toEqual({ resumed: ['alpha', 'beta', 'gamma'], started: [], skipped: [], failed: [] });

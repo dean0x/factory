@@ -273,7 +273,7 @@ const checkTarget = async (deps: Deps, { home, config }: Facts, removal: Removal
   const { plan } = removal.inspected;
   const record = await requireRecord(deps, home, plan.id, commandText(commands.dismiss));
   if (!record.ok) return record;
-  if ('folder' in record.value || record.value.project !== plan.project) return failure(`the project of the ${roles.worker} changed`);
+  if (record.value.folder !== undefined || record.value.project !== plan.project) return failure(`the project of the ${roles.worker} changed`);
   const session = await lineSessionOf(deps, home, plan.id);
   if (!session.ok) return session;
   if (session.value !== removal.lineSession) return failure(`the session of the ${roles.worker} changed`);
@@ -348,7 +348,7 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   const record = await requireRecord(deps, home, id, commandText(commands.dismiss));
   if (!record.ok) return record;
   const folderRefusal = () => usageError(`cannot ${commands.dismiss} the ${roles.worker} ${id}: it uses a folder`);
-  if ('folder' in record.value) return folderRefusal();
+  if (record.value.folder !== undefined) return folderRefusal();
   const read = await factsOf(deps, workItems, home, loaded.value, again);
   if (!read.ok) return read;
   const facts = read.value;

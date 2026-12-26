@@ -192,7 +192,7 @@ const entryOf = (
   const eventAt = line === null ? null : line[lastSeen.keys.eventAt];
   const entry: WorkerStatus = {
     id: record.id,
-    ...('folder' in record ? { folder: record.folder } : { project: record.project }),
+    ...(record.folder !== undefined ? { folder: record.folder } : { project: record.project }),
     pane: pane.row?.paneId ?? null,
     dead: pane.row?.dead ?? false,
     running,

@@ -97,6 +97,8 @@ export interface HookSettingsTarget extends HookSettingsPlace {
   readonly home: string;
   /** The value of `session.idle_compaction`. The file gets this value in the key `idleCompaction`. */
   readonly idleCompaction: boolean;
+  /** A folder of the user: its own permission rules stay. */
+  readonly folderWorker?: true;
 }
 
 export interface HookSettingsRequest extends HookSettingsTarget {
@@ -394,7 +396,7 @@ const changeOf = async (deps: Deps, existing: Settings, file: string, target: Ho
   const oldIdle = existing[claudeSettingKeys.idleCompaction];
   const statusLine = statusLineLines(oldStatusLine);
   const idle = idleCompactionLines(oldIdle, target.idleCompaction);
-  const cleaned = await removeOldRules(deps, existing, target);
+  const cleaned = target.folderWorker === true ? { settings: existing, lines: [] } : await removeOldRules(deps, existing, target);
   return ok({
     settings: {
       ...cleaned.settings,

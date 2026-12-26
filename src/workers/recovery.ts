@@ -6,9 +6,9 @@ import { commands, commandText, homeTrustWords, roles } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { chooseConversation, type ConversationChoice } from './conversation.js';
 import { readOwnCoordinatorSession, readOwnLastSeen } from './last-seen.js';
-import { resumeLine, resumeWorker, type ProxyAnswers } from './launch.js';
+import { requireWorkerFolder, resumeLine, resumeWorker, type ProxyAnswers } from './launch.js';
 import { listPanes } from './panes.js';
-import { listWorkerRecords, workerFolderOf, type InvalidWorker, type WorkerRecord } from './registry.js';
+import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './registry.js';
 
 /**
  * The recovery after the tmux server was killed (design 4.11, "After a machine restart"): `start` makes the session again, and
@@ -97,9 +97,12 @@ const invalidWarning = (folder: InvalidWorker): string =>
 const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: WorkerRecord): Promise<WorkerOutcome> => {
   const { home, config, proxyAnswers } = request;
   const { id } = record;
-  if ('folder' in record) {
-    deps.warn(`The ${roles.worker} ${id} did not start again: it uses a folder.`);
-    return 'skipped';
+  if (record.folder !== undefined) {
+    const checked = await requireWorkerFolder(deps, home, record);
+    if (!checked.ok) {
+      deps.warn(failedWarning(id, checked.error));
+      return 'failed';
+    }
   }
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) {
@@ -110,13 +113,14 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
     deps.warn(skipWarning(home, id, seen.value.reason));
     return 'skipped';
   }
-  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line: seen.value.line });
+  const { resumeId, warning } = await chooseConversation(deps, {
+    home, workerId: id, line: seen.value.line, folderWorker: record.folder !== undefined,
+  });
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home,
     config,
-    workerId: id,
-    workCopy: workerFolderOf(record),
+    worker: record,
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
     proxyAnswers,

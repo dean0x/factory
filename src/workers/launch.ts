@@ -1,21 +1,20 @@
-import { basename, dirname, isAbsolute } from 'node:path';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig, ProxyConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { notOwnLocalFile } from '../core/own-local.js';
 import { ok } from '../core/result.js';
-import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
 import { toolNames } from '../core/tools.js';
 import { workerLaunchArgv } from '../launch/argv.js';
 import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, dirs, env, keys, places, roles, roleText, tmuxNames, values } from '../names.js';
+import { commands, commandText, env, keys, roles, roleText, tmuxNames, values } from '../names.js';
 import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
 import { settleSessionSettings } from '../state/session-settings.js';
 import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
 import { closePane, type BoundPane } from './panes.js';
-import { workCopyOf } from './registry.js';
+import { requireWorkerFolder, resumeCommand, resumeLine } from './folder.js';
+import { workerFolderOf, type WorkerLocation } from './registry.js';
 import { requireRoleText } from './role-text.js';
 import { closeWorkerPane } from './slot.js';
 
@@ -130,10 +129,8 @@ export interface WorkerLaunchRequest {
   /** The node home, the root of the config repo: an absolute path. */
   readonly home: string;
   readonly config: FactoryConfig;
-  /** The id of the worker: a slug. It is the value of the worker mark of the pane. */
-  readonly workerId: string;
-  /** The work copy of the worker: an absolute folder. The program of the pane starts there. */
-  readonly workCopy: string;
+  /** The id and folder of the worker. The pane starts in this folder. */
+  readonly worker: WorkerLocation;
   /** The id of the earlier session to resume: a UUID. Absent for a new worker. */
   readonly resumeId?: string;
   /** One positional prompt for the session. */
@@ -157,45 +154,10 @@ export interface WorkerLaunch {
   readonly lineConfirmed?: boolean;
 }
 
-/** The command that starts a stopped worker again, without the program name: for the retry of a launch. */
-export const resumeLine = (workerId: string): string => `${commandLines.workerResume} ${workerId}`;
-
-/** The command that starts a stopped worker again. */
-const resumeCommand = (workerId: string): string => commandText(resumeLine(workerId));
+export { requireWorkerFolder, resumeLine } from './folder.js';
 
 /** The way out of a failed launch, for the end of a remedy line: start the worker again. */
 const tryAgain = (workerId: string): string => `"${resumeCommand(workerId)}" to try again`;
-
-/**
- * The work copy must be the folder of this worker: exactly `work-copies/<project>/<id>` of the factory folder, as the path is
- * written, and a folder. A path in another place, a path of another worker and a path with a dot-dot part are a security stop
- * (exit 4), because the folder of the launch is the main permission scope of the session. No part of the path from the work copies
- * folder down may be a link (exit 4). tmux starts a pane in another folder when the folder of `-c` is missing, and the program would
- * then run outside the work copy, so a folder that is not there is a failure. A command that stops a worker before it launches
- * the worker again runs this check, and `requireHookTarget`, before the stop.
- */
-export const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workCopy: string): Promise<CliResult<void>> => {
-  if (!isAbsolute(workCopy)) return failure(`the work copy of the ${roles.worker} ${workerId} is not an absolute path`);
-  const project = basename(dirname(workCopy));
-  if (!isSlug(project) || workCopy !== workCopyOf(home, project, workerId)) {
-    return safetyRefusal(
-      `the work copy of the ${roles.worker} ${workerId} is not the folder ${dirs.workCopies}/<project>/${workerId} of this ${places.folder}, so the launch starts no session there`,
-      `Check the record of the ${roles.worker}. Then run "${resumeCommand(workerId)}" again.`,
-    );
-  }
-  const linked = await requireNoLinks(deps, home, [workCopy]);
-  if (!linked.ok) return linked;
-  const kind = await deps.fs.lstat(workCopy);
-  if (!kind.ok) return kind;
-  if (kind.value === 'dir') return ok(undefined);
-  if (kind.value === 'link') {
-    return safetyRefusal(`the work copy of the ${roles.worker} ${workerId} became a link`, LINK_REMEDY);
-  }
-  return failure(
-    `the work copy ${workCopy} of the ${roles.worker} ${workerId} is not a folder`,
-    `Restore the folder. Then run ${tryAgain(workerId)}.`,
-  );
-};
 
 /**
  * The remedy for a split that failed. The usual cause is a window with no room: every split halves one pane, and a window that is
@@ -281,10 +243,12 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  * The caller makes the work copy and the record, and it checks that the tmux session is its own.
  */
 export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Promise<CliResult<WorkerLaunch>> => {
-  const { home, config, workerId, workCopy: folder, resumeId, prompt } = request;
+  const { home, config, worker, resumeId, prompt } = request;
+  const workerId = worker.id;
+  const folder = workerFolderOf(worker);
   const promptInput = prompt === undefined ? {} : { prompt };
   if (!isSlug(workerId)) return failure(`the launch refuses a ${roles.worker} id that is not a slug`);
-  const checked = await requireWorkCopy(deps, home, workerId, folder);
+  const checked = await requireWorkerFolder(deps, home, worker, request.retry);
   if (!checked.ok) return checked;
   const role = await requireRoleText(deps, { home, config, retry: resumeCommand(workerId) });
   if (!role.ok) return role;
@@ -307,7 +271,10 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   if (!argv.ok) return failure(argv.error);
 
   const { idle_compaction: idleCompaction } = config.core.session;
-  const settings = await settleSessionSettings(deps, { home, folder, workerId, command: resumeLine(workerId), idleCompaction });
+  const settings = await settleSessionSettings(deps, {
+    home, folder, workerId, command: resumeLine(workerId), idleCompaction,
+    ...(worker.folder === undefined ? {} : { folderWorker: true }),
+  });
   if (!settings.ok) return settings;
   // The line comes before the pane, so it shows also when the launch is not confirmed.
   if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
@@ -324,6 +291,7 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const tileWarnings = await tilePanes(deps, session);
   const confirmed = await confirmLaunch(deps, {
     home,
+    ...(worker.folder === undefined ? {} : { folder }),
     agent: config.core.session.agent,
     paneId: pane.value,
     workerId,
@@ -355,6 +323,10 @@ export interface WorkerResumeRequest extends WorkerLaunchRequest {
  */
 export const resumeWorker = async (deps: Deps, request: WorkerResumeRequest): Promise<CliResult<WorkerLaunch>> => {
   const { deadPanes = [], ...launch } = request;
+  if (deadPanes.length > 0 && launch.worker.folder !== undefined) {
+    const checked = await requireWorkerFolder(deps, launch.home, launch.worker, launch.retry);
+    if (!checked.ok) return checked;
+  }
   for (const pane of deadPanes) {
     const closed = await closeWorkerPane(deps, launch.config.core.node.id, pane.paneId);
     if (!closed.ok) return closed;

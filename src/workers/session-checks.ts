@@ -8,7 +8,8 @@ import { isRecord } from '../migrate/inspect.js';
 import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { OwnSessionRead } from './last-seen.js';
-import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath } from './registry.js';
+import { requireWorkerFolder } from './folder.js';
+import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath, type WorkerRecord } from './registry.js';
 
 /**
  * The checks that `worker reset` and `self reset` share before they type a line into a session pane. Each check stands alone and
@@ -183,13 +184,22 @@ export const readHookSettings = async (deps: Deps, folder: string): Promise<CliR
   });
 };
 
+/** Read the hook settings of a recorded worker. Check a folder of the user before access. */
+export const readWorkerHookSettings = async (deps: Deps, home: string, worker: WorkerRecord): Promise<CliResult<HookSettingsRead>> => {
+  if (worker.folder !== undefined) {
+    const checked = await requireWorkerFolder(deps, home, worker);
+    if (!checked.ok) return checked;
+  }
+  return readHookSettings(deps, workerFolderOf(worker));
+};
+
 /** Why no hook event comes from a session with this settings file. */
 export const hooksOffReason = (file: string): string =>
   `${claudeSettingKeys.disableAllHooks} is true in ${file}, so Claude Code runs no hook`;
 
 /** The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system only. */
-export const hooksOffFileOf = async (deps: Deps, folder: string): Promise<CliResult<string | null>> => {
-  const read = await readHookSettings(deps, folder);
+export const hooksOffFileOf = async (deps: Deps, home: string, worker: WorkerRecord): Promise<CliResult<string | null>> => {
+  const read = await readWorkerHookSettings(deps, home, worker);
   if (!read.ok) return read;
   return ok(read.value.state === 'plain' && read.value.hooksOff ? read.value.file : null);
 };
@@ -219,10 +229,7 @@ export interface LiveSessionRequest {
 export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
   const record = await readWorkerRecord(deps, request.home, request.workerId);
   if (!record.ok) return record;
-  if (record.value.state === 'valid' && 'folder' in record.value.record) {
-    return notReady(`cannot check the live session of the ${roles.worker} ${request.workerId}: it uses a folder`, 'No pane changed.');
-  }
-  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, workerFolderOf(record.value.record)) : ok(null);
+  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, request.home, record.value.record) : ok(null);
   if (!file.ok) return file;
   if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });
   const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;

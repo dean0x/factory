@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
 import { files, schemaIds, workerRecord } from '../../src/names.js';
@@ -14,6 +14,7 @@ import {
   workerFolderOf,
   workerProjectOf,
   writeWorkerRecord,
+  type CopyWorkerRecord,
   type NewWorker,
   type WorkerList,
   type WorkerRead,
@@ -24,7 +25,7 @@ const HOME = '/h/node';
 const WORKERS = '/h/node/.factory/workers';
 const T0 = '2030-01-02T03:04:05.678Z';
 
-const worker = (change: Partial<NewWorker> = {}): NewWorker => ({
+const worker = (change: Partial<Omit<CopyWorkerRecord, 'createdAt'>> = {}): Omit<CopyWorkerRecord, 'createdAt'> => ({
   id: 'web-search',
   project: 'web',
   workCopy: '/h/node/work-copies/web/web-search',
@@ -96,7 +97,8 @@ describe('the paths of a worker', () => {
 describe('the folder and project of a worker', () => {
   it('returns the folder stored in the record', () => {
     expect(workerFolderOf).toBeTypeOf('function');
-    expect(workerFolderOf({ ...worker(), createdAt: T0 })).toBe('/h/node/work-copies/web/web-search');
+    const record = { ...worker(), createdAt: T0 };
+    expect(workerFolderOf(record)).toBe('/h/node/work-copies/web/web-search');
   });
 
   it('returns the project stored in the record', () => {
@@ -141,12 +143,8 @@ describe('folder worker records', () => {
     expect((await listOf(deps)).workers.map((record) => record.id)).toEqual(['web-search']);
   });
 
-  it('refuses to write a copy record that also names a folder', async () => {
-    const deps = make();
-    const mixed = { ...worker(), folder };
-    const before = snapshot(deps);
-    expect((await writeWorkerRecord(deps, HOME, mixed)).ok).toBe(false);
-    expect(snapshot(deps)).toBe(before);
+  it('does not accept a mixed worker type in the writer', () => {
+    expectTypeOf<{ id: string; project: string; workCopy: string; branch: string; folder: string }>().not.toExtend<NewWorker>();
   });
 });
 

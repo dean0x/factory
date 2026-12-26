@@ -1408,6 +1408,19 @@ describe('doctor: idle compaction', () => {
   const seedValue = (deps: FakeDeps, folder: string, idleCompaction: unknown): void =>
     deps.seed(settingsFileOf(folder), JSON.stringify({ ...ownSettingsEntries, idleCompaction }));
 
+  it('checks the idle value and the hooks of a folder worker beside a copy worker', async () => {
+    const deps = await initialized({ env: { HOME: '/owner' } });
+    const folder = '/owner/work';
+    deps.seedDir('/owner/.claude');
+    await withWorker(deps);
+    seedValue(deps, copy, false);
+    expect((await writeWorkerRecord(deps, HOME, { id: 'beta', folder })).ok).toBe(true);
+    seedValue(deps, folder, true);
+    expect(await findingOf(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('worker beta') });
+    const role = await checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME));
+    expect(role).toMatchObject({ level: 'ok', text: expect.stringContaining('every hook event in 2 of 2 worker folders') });
+  });
+
   it.each([false, true])('shows the config value %s when every own session file agrees', async (idle) => {
     const deps = await initialized();
     const config = sampleConfig();

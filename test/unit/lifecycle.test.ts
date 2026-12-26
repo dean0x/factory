@@ -16,6 +16,7 @@ import {
   exited,
   registerRoot,
   withFailingWrites,
+  withFsWatch,
   type FakeDeps,
   type FetchHandler,
   type RunCall,
@@ -402,6 +403,124 @@ const expectNothingStopped = (made: Made): void => {
   expect(countOf(made, 'kill-pane')).toBe(0);
   expect(countOf(made, 'kill-session')).toBe(0);
 };
+
+describe('folder workers through the command', () => {
+  const FOLDER = '/owner/work';
+  const USER_CLAUDE = '/owner/.claude';
+  const REAL_CLAUDE = '/private-config/.claude';
+  const MOVED_CLAUDE = '/claude';
+  const OTHER_COPY = `${OTHER_HOME}/work-copies/web/other`;
+  const seedFolder = (deps: FakeDeps, folder: string): void => {
+    deps.seed(workerPathsOf(HOME, 'beta').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'beta', folder, created_at: deps.now().toISOString(),
+    }));
+  };
+  const withFolder = async (command: string, links?: Readonly<Record<string, string>>, newPaneScreen?: string) => {
+    const workers = { alpha: {}, beta: { pane: command === 'worker' ? 'none' : 'live' } } as const;
+    const made = await make({
+      workers,
+      ...(command === 'start' ? { sessions: {} } : {}),
+      ...(links === undefined ? {} : { links }),
+      ...(newPaneScreen === undefined ? {} : { newPaneScreen, program: async () => {} }),
+    });
+    made.deps.seedDir(USER_CLAUDE);
+    made.deps.seed(`${FOLDER}/.claude/settings.local.json`, OWN_SETTINGS);
+    seedFolder(made.deps, FOLDER);
+    return { ...made, deps: { ...made.deps, env: { ...made.deps.env, HOME: '/owner' } } };
+  };
+  const run = async (deps: FakeDeps, words: readonly string[]) => {
+    const sink = captureSink();
+    const code = await runCli([...words, '--home', HOME], deps, sink);
+    return { code, text: sink.errors.join('') + '\n' + deps.warned.join('\n') };
+  };
+  describe.each([['worker', 'resume', 'beta'], ['restart', 'beta'], ['reboot'], ['start']].map((words) => ({ words })))('$words', ({ words }) => {
+    it.each([
+      { name: 'a relative path', folder: 'owner/work', code: 4, reason: 'absolute' },
+      { name: 'an unclean path', folder: `${FOLDER}/.`, code: 4, reason: 'absolute' },
+      { name: 'a missing folder', folder: FOLDER, code: 1, reason: 'not a folder' },
+      { name: 'a file in place of the folder', folder: FOLDER, code: 1, reason: 'not a folder' },
+      { name: 'a linked parent', folder: '/alias/work', links: { '/alias': '/owner' }, code: 4, reason: FOLDER },
+      { name: 'a linked folder', folder: '/alias', links: { '/alias': FOLDER }, code: 4, reason: FOLDER },
+      { name: 'the factory folder', folder: HOME, code: 4, reason: 'Factory' },
+      { name: 'the parent of the factory folder', folder: '/w', code: 4, reason: 'Factory' },
+      { name: 'the setup folder', folder: `${HOME}/setup`, code: 4, reason: 'Factory' },
+      { name: 'the state folder', folder: STATE_DIR, code: 4, reason: 'Factory' },
+      { name: 'the coordinator folder', folder: COORDINATOR, code: 4, reason: 'Factory' },
+      { name: 'a work copy', folder: `${COPIES}/alpha`, code: 4, reason: 'Factory' },
+      { name: 'another factory work copy', folder: OTHER_COPY, code: 4, reason: OTHER_HOME },
+      { name: 'the user Claude folder', folder: USER_CLAUDE, code: 4, reason: 'Claude Code' },
+      { name: 'the parent of the user Claude folder', folder: '/owner', code: 4, reason: 'Claude Code' },
+      { name: 'the parent of the real user Claude folder', folder: '/private-config', links: { [USER_CLAUDE]: REAL_CLAUDE }, code: 4, reason: REAL_CLAUDE },
+      { name: 'the moved Claude folder', folder: `${MOVED_CLAUDE}/nested`, code: 4, reason: 'Claude Code' },
+      { name: 'the real path of the moved Claude folder', folder: '/moved-config', links: { [MOVED_CLAUDE]: '/moved-config' }, code: 4, reason: 'Claude Code' },
+      { name: 'a missing user Claude folder', folder: FOLDER, code: 4, reason: USER_CLAUDE },
+    ])('refuses $name and starts no pane for it', async ({ name, folder, links, code, reason }) => {
+      const made = await withFolder(words[0] ?? '', links);
+      made.deps.seedDir(REAL_CLAUDE);
+      made.deps.seedDir(folder);
+      made.deps.seed(`${OTHER_HOME}/factory.yaml`, '');
+      registerRoot(made.deps, OTHER_HOME, 'other');
+      seedFolder(made.deps, folder);
+      if (name === 'a missing folder') await made.deps.fs.remove(folder);
+      if (name === 'a file in place of the folder') made.deps.seed(folder, 'not a folder');
+      if (name === 'a missing user Claude folder') await made.deps.fs.remove(USER_CLAUDE);
+      const result = await run(made.deps, words);
+      expect(result.code, result.text).toBe(words[0] === 'start' ? 0 : code);
+      expect(result.text).toContain('worker beta');
+      expect(result.text).toContain(folder);
+      expect(result.text.toLowerCase()).toContain(reason.toLowerCase());
+      const remedy = words[0] === 'reboot' ? 'dismiss beta' : words[0] === 'restart' ? 'restart beta' : 'worker resume beta';
+      expect(result.text).toContain(`factory ${remedy}`);
+      expectNothingStopped(made);
+      if (words[0] === 'start') {
+        expect(made.deps.warned.filter((warning) => warning.includes('worker beta'))).toHaveLength(1);
+        expect(workerPanes(made).map((pane) => pane.cwd)).toEqual([`${COPIES}/alpha`]);
+      } else {
+        expect(countOf(made, 'split-window')).toBe(0);
+      }
+    });
+  });
+
+  it.each(['worker', 'restart', 'reboot', 'start'])('starts the worker in its folder with %s', async (command) => {
+    const made = await withFolder(command);
+    const words = command === 'worker' ? [command, 'resume', 'beta'] : command === 'restart' ? [command, 'beta'] : [command];
+    const result = await run(made.deps, words);
+    expect(result.code, result.text).toBe(0);
+    expect(workerPanes(made).find((pane) => pane.options[tmuxNames.optionWorker] === 'beta')?.cwd).toBe(FOLDER);
+  });
+
+  it('resolves the linked default Claude folder without a read, list or open call there', async () => {
+    const made = await withFolder('worker', { [USER_CLAUDE]: REAL_CLAUDE });
+    made.deps.seedDir(REAL_CLAUDE);
+    const calls: string[] = [];
+    const watched = withFsWatch(made.deps, (method, path) => {
+      if ([USER_CLAUDE, REAL_CLAUDE].some((root) => path === root || path.startsWith(`${root}/`))) calls.push(`${method} ${path}`);
+    });
+    const result = await run(watched, ['worker', 'resume', 'beta']);
+    expect(result.code, result.text).toBe(0);
+    expect(calls).toContain(`realpath ${USER_CLAUDE}`);
+    expect(calls.filter((call) => /^(read|open|list)/.test(call))).toEqual([]);
+  });
+
+  it('names the folder of the worker in the trust remedy', async () => {
+    const made = await withFolder('worker', undefined, recordedScreen('add-folder'));
+    const result = await run(made.deps, ['worker', 'resume', 'beta']);
+    expect(result.code, result.text).toBe(3);
+    expect(result.text).toContain(`Run "claude" once in ${FOLDER}`);
+    expect(result.text).not.toContain(`Run "claude" once in ${HOME}`);
+  });
+
+  it('permits a folder in a listed project clone', async () => {
+    const made = await withFolder('worker');
+    const clone = `${HOME}/project-clone`;
+    registerRoot(made.deps, HOME, NODE, [clone]);
+    made.deps.seed(`${clone}/src/.claude/settings.local.json`, OWN_SETTINGS);
+    seedFolder(made.deps, `${clone}/src`);
+    const result = await run(made.deps, ['worker', 'resume', 'beta']);
+    expect(result.code, result.text).toBe(0);
+    expect(workerPanes(made).find((pane) => pane.options[tmuxNames.optionWorker] === 'beta')?.cwd).toBe(`${clone}/src`);
+  });
+});
 
 describe.each(['restart', 'reboot'] as const)('%s: linked folders', (command) => {
   it('exits 4 for a linked work copy, shows the current remedy, and starts no pane', async () => {

@@ -92,9 +92,9 @@ import { openPacketRemedy, readPacketStatus, type CurrentInputs, type PacketRepo
 import { planBlock } from '../upgrade/plan.js';
 import { keptSetupRemedy, planTextlessSetup, textlessPlace, type TextlessSetup } from '../upgrade/retired-blocks.js';
 import { resumeLine } from '../workers/launch.js';
-import { listWorkerRecords, workerFolderOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
+import { listWorkerRecords, workerHasId, type WorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultError, type RoleRead } from '../workers/role-text.js';
-import { readHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
+import { readHookSettings, readWorkerHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
 import { rootCheckResults, scanRoot } from './root-content.js';
@@ -354,13 +354,14 @@ export const checkIdleCompaction = async (deps: Deps, home: string, state: DocSt
   const wanted = state.value.core.session.idle_compaction;
   const sessions = [
     { folder: layoutOf(home).coordinatorDir, name: `the ${roles.coordinator}`, restart: commands.reboot },
-    ...listed.value.workers.filter((record) => !('folder' in record)).map((record) => ({
-      folder: workerFolderOf(record), name: `${roles.worker} ${record.id}`, restart: `${commands.restart} ${record.id}`,
+    ...listed.value.workers.map((record) => ({
+      record, name: `${roles.worker} ${record.id}`, restart: `${commands.restart} ${record.id}`,
     })),
   ];
   const gaps: string[] = [];
   for (const session of sessions) {
-    const read = await readHookSettings(deps, session.folder);
+    const read = 'record' in session
+      ? await readWorkerHookSettings(deps, home, session.record) : await readHookSettings(deps, session.folder);
     const found = read.ok && read.value.state === 'plain' ? read.value : null;
     if (found !== null && (!found.hasOwnHook || found.idleCompaction === wanted)) continue;
     const reason = found === null ? 'not read' : `idle value does not match ${idleCompactionKeyPath}`;
@@ -721,17 +722,17 @@ export const checkRoleDelivery = async (
   if (workerFileTemplatesFor(config, null).length === 0) return check(id, 'ok', roleText.doctor.noWorkerFile);
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return failedFrom(id, listed.error);
-  const records = listed.value.workers.filter((record) => !('folder' in record));
+  const records = listed.value.workers;
   const gaps: string[] = [];
   for (const record of records) {
-    const settings = await readHookSettings(deps, workerFolderOf(record));
+    const settings = await readWorkerHookSettings(deps, home, record);
     const gap = settings.ok ? hookGapOf(record, settings.value) : unreadGapOf(record, settings.error.message);
     if (gap !== null) gaps.push(gap);
   }
-  const copies = records.length;
   const part = rolePartOf(await readRoleText(deps, { home, config }));
   const level = part.level === 'ok' && gaps.length > 0 ? 'warn' : part.level;
-  const text = [`${roleText.doctor.hooks(copies - gaps.length, copies)}; ${part.role}.`, ...part.remedy, ...gaps];
+  const hooks = roleText.doctor.hooks(records.length - gaps.length, records.length, records.some((record) => record.folder !== undefined));
+  const text = [`${hooks}; ${part.role}.`, ...part.remedy, ...gaps];
   return check(id, level, text.join(' '));
 };
 

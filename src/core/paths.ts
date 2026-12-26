@@ -136,6 +136,37 @@ export const requireOutsideSettings = async (deps: Deps, path: string, command: 
   );
 };
 
+/** A folder worker must not use the user settings or put its own settings there. */
+export const requireOutsideWorkerSettings = async (deps: Deps, folder: string): Promise<CliResult<void>> => {
+  const home = deps.env[env.userHome];
+  const standard = userClaudeFolderOf(deps);
+  if (home === undefined || standard === null || !isAbsolute(home) || home.includes('\0')) {
+    return safetyRefusal(`cannot find the default settings folder of Claude Code`, `Set ${env.userHome} to an absolute path.`);
+  }
+  const configured = deps.env[env.claudeConfigDir] || null;
+  if (configured !== null && (!isAbsolute(configured) || configured.includes('\0'))) {
+    return safetyRefusal(`${env.claudeConfigDir} is not an absolute path`, `Set ${env.claudeConfigDir} to an absolute path.`);
+  }
+  const ownClaude = join(folder, dirs.claude);
+  const conflict = (path: string): boolean => isWrittenInside(deps, path, folder) || isWrittenInside(deps, path, ownClaude);
+  const refuse = (path: string) => safetyRefusal(
+    `it uses the settings folder of Claude Code ${path}`,
+    'Use a folder that keeps its settings separate from the settings of Claude Code.',
+  );
+  if (conflict(standard)) return refuse(standard);
+  if (configured !== null && conflict(configured)) return refuse(configured);
+
+  const real = await deps.fs.realpath(standard);
+  if (!real.ok) return safetyRefusal(`cannot resolve the settings folder of Claude Code ${standard}`, `Restore ${standard}.`);
+  if (conflict(real.value)) return refuse(real.value);
+  if (configured !== null && resolve(configured) !== standard) {
+    const moved = await deps.fs.realpath(configured);
+    if (!moved.ok) return safetyRefusal(`cannot resolve the settings folder of Claude Code ${configured}`, `Check ${env.claudeConfigDir}.`);
+    if (conflict(moved.value)) return refuse(moved.value);
+  }
+  return ok(undefined);
+};
+
 /** Treat a user folder that we cannot locate as a possible match. The caller handles a target that does not exist. */
 export const leadsToUserClaudeFolder = async (deps: Deps, path: string): Promise<boolean> => {
   if (hasRelativeSettingsFolder(deps)) return true;

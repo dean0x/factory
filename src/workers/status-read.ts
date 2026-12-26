@@ -10,7 +10,7 @@ import { durationBounds, keys, lastSeen, roles } from '../names.js';
 import { readHold, type HoldRead } from './hold.js';
 import { readOwnLastSeen } from './last-seen.js';
 import { readPanes } from './panes.js';
-import { listWorkerRecords, workerFolderOf, type InvalidWorker, type WorkerRecord } from './registry.js';
+import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './registry.js';
 import { hooksOffFileOf, isLineAfterStart } from './session-checks.js';
 import { buildStatus, paneOf, type LineRead, type SessionDoubt, type WorkerStatus } from './status.js';
 import type { WorkItem, WorkItemPort } from './work-items.js';
@@ -58,7 +58,7 @@ const linesOf = async (deps: Deps, home: string, records: readonly WorkerRecord[
  * bounds the count of the workers.
  */
 const doubtsOf = async (
-  deps: Deps,
+  deps: Deps, home: string,
   records: readonly WorkerRecord[],
   panes: readonly PaneRow[] | null,
   lines: ReadonlyMap<string, LineRead>,
@@ -69,7 +69,7 @@ const doubtsOf = async (
     const { id } = record;
     const { row } = paneOf(panes ?? [], id);
     if (row === null || row.dead) continue;
-    const file = 'folder' in record ? ok(null) : await hooksOffFileOf(deps, workerFolderOf(record));
+    const file = await hooksOffFileOf(deps, home, record);
     const read = lines.get(id);
     const eventAt = read?.kind === 'line' ? read.line[lastSeen.keys.eventAt] : null;
     if (!file.ok) doubts.set(id, { kind: 'fault', reason: file.error.message });
@@ -131,7 +131,7 @@ export const readStatus = async (deps: Deps, request: StatusRequest): Promise<Cl
 
   const workers = records.value.workers;
   const lines = await linesOf(deps, home, workers);
-  const { doubts, warning: startWarning } = await doubtsOf(deps, workers, panes.value, lines);
+  const { doubts, warning: startWarning } = await doubtsOf(deps, home, workers, panes.value, lines);
   const holds = await holdsOf(deps, home, workers);
   const items = await itemsOf(deps, home, workers, workItems);
   const built = buildStatus({

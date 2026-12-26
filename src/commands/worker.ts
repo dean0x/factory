@@ -40,11 +40,11 @@ import { readAssignment } from '../workers/assignment.js';
 import { ensureCloneExclude } from '../workers/exclude.js';
 import { holdOf, markWords, writeHold } from '../workers/hold.js';
 import { chooseConversation, type ConversationChoice } from '../workers/conversation.js';
-import { launchWorker, resumeLine, resumeWorker } from '../workers/launch.js';
+import { launchWorker, requireWorkerFolder, resumeLine, resumeWorker } from '../workers/launch.js';
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
-import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
+import { branchOf, readWorkerRecord, requireRecord, workCopyOf, writeWorkerRecord } from '../workers/registry.js';
 import { checkRelayIds, relayOutput, relayWorker } from '../workers/relay.js';
 import { parseReset, resetOutput, resetWorker } from '../workers/reset.js';
 import { requireRoleText } from '../workers/role-text.js';
@@ -314,7 +314,7 @@ const makeWorker = async (
   const exclude = await ensureCloneExclude(deps, clone);
   if (!exclude.ok) return { ...exclude, error: keptCopy(exclude.error, plan, home, true) };
   for (const line of machineWarnings(await gatherMachine(deps, home, config.core.limits))) deps.warn(line);
-  const launched = await launchWorker(deps, { home, config, workerId: id, workCopy: workerFolderOf(record.value), retry: resumeLine(id) });
+  const launched = await launchWorker(deps, { home, config, worker: record.value, retry: resumeLine(id) });
   if (!launched.ok) return { ...launched, error: keptCopy(launched.error, plan, home, false) };
   return ok(launched.value);
 };
@@ -472,11 +472,11 @@ const runStop = async (
  * Any other state starts a new conversation, with a warning that says that the earlier one is NOT resumed. So does an owned session
  * that never got a prompt (`chooseConversation`).
  */
-const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ConversationChoice>> => {
+const chooseSession = async (deps: Deps, home: string, id: string, folderWorker: boolean): Promise<CliResult<ConversationChoice>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
-    return ok(await chooseConversation(deps, { home, workerId: id, line: seen.value.line }));
+    return ok(await chooseConversation(deps, { home, workerId: id, line: seen.value.line, folderWorker }));
   }
   const cause =
     seen.value.why === 'no-line'
@@ -531,7 +531,10 @@ const runResume = async (
 
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerResume));
   if (!record.ok) return record;
-  if ('folder' in record.value) return usageError(`cannot start the ${roles.worker} ${id}: it uses a folder`);
+  if (record.value.folder !== undefined) {
+    const checked = await requireWorkerFolder(deps, home, record.value);
+    if (!checked.ok) return checked;
+  }
   const panes = await readWorkerPanes(deps, {
     home,
     session: config.core.node.id,
@@ -541,15 +544,14 @@ const runResume = async (
   if (!panes.ok) return panes;
   const running = requireNoLivePane(panes.value.live, id);
   if (!running.ok) return running;
-  const chosen = await chooseSession(deps, home, id);
+  const chosen = await chooseSession(deps, home, id, record.value.folder !== undefined);
   if (!chosen.ok) return chosen;
   const { resumeId: sessionId, warning } = chosen.value;
 
   const launched = await resumeWorker(deps, {
     home,
     config,
-    workerId: id,
-    workCopy: workerFolderOf(record.value),
+    worker: record.value,
     retry: resumeLine(id),
     deadPanes: panes.value.dead,
     ...(sessionId === null ? {} : { resumeId: sessionId }),
@@ -569,7 +571,15 @@ const runResume = async (
       sessionId,
       proxy: launched.value.proxy,
     },
-    warnings: [...notes, ...(warning === null ? [] : [warning]), ...launched.value.warnings],
+    warnings: [
+      ...notes,
+      ...(warning === null ? [] : [warning]),
+      ...launched.value.warnings,
+      ...(sessionId === null && record.value.folder !== undefined ? [
+        homeTrustWords.workerNew(launched.value.paneId, id),
+        homeTrustWords.remedy(record.value.folder, config.core.session.agent),
+      ] : []),
+    ],
     failed: false,
   });
 };

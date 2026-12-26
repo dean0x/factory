@@ -65,7 +65,7 @@ const make = async (world: World = {}): Promise<Made> => {
 };
 
 const launch = (made: Made) =>
-  launchWorker(made.deps, { home: HOME, config: sampleConfig(), workerId: WORKER, workCopy: COPY, retry: commandLines.workerNew });
+  launchWorker(made.deps, { home: HOME, config: sampleConfig(), worker: { id: WORKER, workCopy: COPY }, retry: commandLines.workerNew });
 
 const panesMade = (made: Made): readonly string[] => made.tmux.commands().filter((command) => command.startsWith('split-window'));
 

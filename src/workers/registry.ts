@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { z } from 'zod';
-import { absolutePath, branchName, isSlug, slug } from '../config/primitives.js';
+import { absolutePath, branchName, isSlug, pathText, slug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps, TextDecode } from '../core/deps.js';
@@ -30,7 +30,7 @@ const copyRecordSchema = z.strictObject({
 
 const folderRecordSchema = z.strictObject({
   ...header,
-  [keys.folder]: absolutePath,
+  [keys.folder]: pathText,
   [keys.createdAt]: z.iso.datetime(),
   [keys.settingsBackup]: z.string().optional(),
 }).refine((file) => {
@@ -44,6 +44,8 @@ export interface CopyWorkerRecord {
   readonly workCopy: string;
   readonly branch: string;
   readonly createdAt: string;
+  readonly folder?: never;
+  readonly settingsBackup?: never;
 }
 
 export interface FolderWorkerRecord {
@@ -51,13 +53,21 @@ export interface FolderWorkerRecord {
   readonly folder: string;
   readonly createdAt: string;
   readonly settingsBackup?: string;
+  readonly project?: never;
+  readonly workCopy?: never;
+  readonly branch?: never;
 }
 
 export type WorkerRecord = CopyWorkerRecord | FolderWorkerRecord;
 
-export const workerFolderOf = (record: WorkerRecord): string => 'folder' in record ? record.folder : record.workCopy;
+type LocationKey = typeof keys.id | 'workCopy' | 'folder';
 
-export const workerProjectOf = (record: WorkerRecord): string | null => 'folder' in record ? null : record.project;
+/** The record fields needed to find and check the folder of a worker. */
+export type WorkerLocation = Pick<CopyWorkerRecord, LocationKey> | Pick<FolderWorkerRecord, LocationKey>;
+
+export const workerFolderOf = (record: WorkerLocation): string => record.folder ?? record.workCopy;
+
+export const workerProjectOf = (record: WorkerRecord): string | null => record.project ?? null;
 
 /** What a caller gives to make a record. The write sets the schema id and the time. */
 export type NewWorker = Omit<CopyWorkerRecord, 'createdAt'> | Omit<FolderWorkerRecord, 'createdAt'>;
@@ -319,17 +329,9 @@ const ensureFolder = async (deps: Deps, path: string): Promise<CliResult<void>> 
  */
 export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWorker): Promise<CliResult<WorkerRecord>> => {
   const record: WorkerRecord = { ...worker, createdAt: deps.now().toISOString() };
-  const checked = 'folder' in record
-    ? folderRecordSchema.safeParse({
-        ...folderFileOf(record),
-        ...(keys.project in record ? { [keys.project]: record.project } : {}),
-        ...('workCopy' in record ? { [keys.workCopy]: record.workCopy } : {}),
-        ...('branch' in record ? { [keys.branch]: record.branch } : {}),
-      })
-    : copyRecordSchema.safeParse({
-        ...copyFileOf(record),
-        ...('settingsBackup' in record ? { [keys.settingsBackup]: record.settingsBackup } : {}),
-      });
+  const checked = record.folder !== undefined
+    ? folderRecordSchema.safeParse(folderFileOf(record))
+    : copyRecordSchema.safeParse(copyFileOf(record));
   if (!checked.success) return failure(`cannot record the ${roles.worker}: ${describeIssues(checked.error)}`);
   const paths = workerPathsOf(home, record.id);
   for (const folder of [layoutOf(home).workersDir, paths.dir]) {

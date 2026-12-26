@@ -172,6 +172,21 @@ describe('worker list: the table', () => {
     expect(workers[1]).not.toHaveProperty('folder');
   });
 
+  it('shows a doubt for a folder worker whose hooks are off', async () => {
+    const made = await make({ workers: [{ id: 'alpha', line: { event: 'Stop' } }, { id: 'beta' }], panes: [pane('alpha')] });
+    const folder = '/owner/work';
+    const file = `${folder}/.claude/settings.local.json`;
+    const deps = { ...made.deps, env: { ...made.deps.env, HOME: '/owner' } };
+    deps.seedDir('/owner/.claude');
+    deps.seed(file, '{"disableAllHooks":true}');
+    deps.seed(workerPathsOf(HOME, 'alpha').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'alpha', folder, created_at: deps.now().toISOString(),
+    }));
+    const output = await listed({ ...made, deps });
+    expect(rowsOf(output)[0]?.state).toBe('unknown');
+    expect(output.warnings).toContainEqual(expect.stringContaining(`disableAllHooks is true in ${file}`));
+  });
+
   it('shows the id, the project, the pane, the state, the context and the mark of each worker, in the order of the ids', async () => {
     const made = await make({
       workers: [

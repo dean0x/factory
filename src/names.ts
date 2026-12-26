@@ -2433,7 +2433,8 @@ export const roleText = {
   doctor: {
     /** The line of a node that has no worker file: it has no role text to deliver. */
     noWorkerFile: `this layer has no ${roles.worker} file, so no role text is delivered`,
-    hooks: (withHooks: number, copies: number): string => `every hook event in ${withHooks} of ${copies} work copies`,
+    hooks: (withHooks: number, total: number, hasFolderWorker: boolean): string =>
+      `every hook event in ${withHooks} of ${total} ${hasFolderWorker ? 'worker folders' : 'work copies'}`,
     size: (chars: number): string => `role text ${chars} of ${ROLE_TEXT_MAX_CHARS} characters`,
     /** A work copy whose hook settings lack the own hook of these events. */
     gap: (id: string, events: readonly HookEvent[]): string =>

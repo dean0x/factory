@@ -111,8 +111,7 @@ const make = (setup: Setup = {}): Made => {
 const request =(change: Partial<WorkerLaunchRequest> = {}): WorkerLaunchRequest => ({
   home: HOME,
   config: configWith(),
-  workerId: 'alpha',
-  workCopy: COPY,
+  worker: { id: 'alpha', workCopy: COPY },
   retry: 'worker new',
   ...change,
 });
@@ -252,7 +251,7 @@ describe('the launch of a worker: the pane and the argument list', () => {
 
   it.each([['Alpha'], ['a b'], ['-a'], ['__proto__'], ['']])('refuses the worker id %j, which is not a slug, before any call', async (workerId) => {
     const made = make();
-    const error = await failed(made, { workerId, config: configWith({ session: 'local' }) });
+    const error = await failed(made, { worker: { id: workerId, workCopy: COPY }, config: configWith({ session: 'local' }) });
     expect(error.kind).toBe('failure');
     expect(error.message).toContain('not a slug');
     expect(made.events).toEqual([]);
@@ -260,7 +259,7 @@ describe('the launch of a worker: the pane and the argument list', () => {
 
   it('refuses a work copy that is not an absolute path before any call', async () => {
     const made = make();
-    const error = await failed(made, { workCopy: 'work-copies/web/alpha' });
+    const error = await failed(made, { worker: { id: 'alpha', workCopy: 'work-copies/web/alpha' } });
     expect(error.kind).toBe('failure');
     expect(error.message).toContain('not an absolute path');
     expect(made.events).toEqual([]);
@@ -304,7 +303,7 @@ describe('the launch of a worker: the pane and the argument list', () => {
       ['a folder outside the factory folder', '/elsewhere/web/alpha'],
     ])('stops with exit 4 for %s, and starts nothing', async (_name, workCopy) => {
       const made = make({ work: [workCopy, COPY] });
-      const error = await failed(made, { workCopy });
+      const error = await failed(made, { worker: { id: 'alpha', workCopy } });
       expect(exitCodeOf[error.kind]).toBe(4);
       expect(error.message).toContain('work copy');
       expect(error.message).toContain('work-copies/');
@@ -364,7 +363,7 @@ describe('the launch of a worker: the window workers stays tiled', () => {
     // Three splits fit in a window that is never tiled. Each launch tiles the window again.
     const made = make({ tmux: { splitsBeforeTile: 3 }, work: IDS.map(copyOf) });
     for (const id of IDS) {
-      await launched(made, { proxy: null }, { workerId: id, workCopy: copyOf(id) });
+      await launched(made, { proxy: null }, { worker: { id, workCopy: copyOf(id) } });
     }
     expect(made.tmux.panes().filter((pane) => pane.window === 'workers')).toHaveLength(1 + IDS.length);
     expect(made.tmux.layouts()).toEqual({ 'demo:workers': 'tiled' });
@@ -373,7 +372,7 @@ describe('the launch of a worker: the window workers stays tiled', () => {
   it('runs the tile call after the mark of each launch and before the next split', async () => {
     const made = make({ work: [COPY, COPY_BETA] });
     await launched(made, { proxy: null });
-    await launched(made, { proxy: null }, { workerId: 'beta', workCopy: COPY_BETA });
+    await launched(made, { proxy: null }, { worker: { id: 'beta', workCopy: COPY_BETA } });
     expect(made.events).toEqual([
       'tmux split-window',
       'tmux set-option',
@@ -492,7 +491,7 @@ describe('the launch of a worker: the proxy', () => {
   });
 
   describe('one request for each proxy in a run', () => {
-    const second = (): Partial<WorkerLaunchRequest> => ({ workerId: 'beta', workCopy: COPY_BETA });
+    const second = (): Partial<WorkerLaunchRequest> => ({ worker: { id: 'beta', workCopy: COPY_BETA } });
 
     it('checks a proxy that two workers share once, when the launches share the answers of the run', async () => {
       const made = make({ work: [COPY, COPY_BETA] });

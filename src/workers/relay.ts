@@ -9,7 +9,7 @@ import {
 } from '../names.js';
 import { confirmRelay } from './confirm.js';
 import { readOwnLastSeen, type LastSeen } from './last-seen.js';
-import { requireRecord, type CopyWorkerRecord } from './registry.js';
+import { requireRecord, type WorkerRecord } from './registry.js';
 import {
   requireFreshSession, requireIdleSession, requireLivePane, requireOutOfView, requireSamePane, type WorkerTarget,
 } from './reset.js';
@@ -65,12 +65,12 @@ const requireClosedRequest = async (readState: ReadState, id: string): Promise<C
   }
 };
 
-const checkRelayPane = async (deps: Deps, target: WorkerTarget, record: CopyWorkerRecord, again: string) => {
+const checkRelayPane = async (deps: Deps, target: WorkerTarget, record: WorkerRecord, again: string) => {
   const live = await requireLivePane(deps, target, again);
   if (!live.ok) return live;
   const placed = requireOutOfView(live.value, target, again);
   if (!placed.ok) return placed;
-  const start = await requireFreshSession(deps, record, live.value, again);
+  const start = await requireFreshSession(deps, target.home, record, live.value, again);
   if (!start.ok) return start;
   const session = await requireIdleSession(deps, target, live.value.paneId, start.value, again);
   return session.ok ? ok({ pane: live.value, idle: session.value }) : session;
@@ -105,7 +105,6 @@ export const relayWorker = async (deps: Deps, request: RelayRequest, readState: 
   const again = `${commandLines.workerRelay} ${workerId} ${tail}`;
   const worker = await requireRecord(deps, home, workerId, commandText(commandLines.workerRelay), tail);
   if (!worker.ok) return worker;
-  if ('folder' in worker.value) return usageError(`cannot relay to the ${roles.worker} ${workerId}: it uses a folder`);
   const closed = await requireClosedRequest(readState, id);
   if (!closed.ok) return closed;
   const line = relayLineOf(id);

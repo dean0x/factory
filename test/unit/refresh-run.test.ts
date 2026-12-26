@@ -53,6 +53,7 @@ const workerPane = (id: string, pid: number): PaneFixture & { readonly command: 
 });
 
 interface Setup {
+  readonly alphaFolder?: string;
   readonly events?: Readonly<Record<string, HookEvent>>;
   readonly tmux?: TmuxFixture;
   readonly coordinatorPane?: boolean;
@@ -80,7 +81,7 @@ const make = async (setup: Setup = {}) => {
   });
   const base = createFakeDeps({
     os: 'darwin', termEndsAfterChecks: setup.termStays === true ? 31 : 0,
-    env: { ...STATE_ENV, ...CLAUDE_ENV, PATH: '/bin', FACTORY_HOME: '/test/other', FACTORY_SESSION: 'foreign', TMUX_PANE: '%0' },
+    env: { ...STATE_ENV, ...CLAUDE_ENV, PATH: '/bin', HOME: '/owner', FACTORY_HOME: '/test/other', FACTORY_SESSION: 'foreign', TMUX_PANE: '%0' },
     fetch: () => failure('no answer'),
   });
   const trace: string[] = [];
@@ -142,6 +143,7 @@ const make = async (setup: Setup = {}) => {
       return base.terminate(pid);
     },
   };
+  deps.seedDir('/owner/.claude');
   deps.seedDir(FILES.stateDir);
   deps.seedDir(`${HOME}/web`);
   deps.seedDir(`${CLAUDE_ENV.CLAUDE_CONFIG_DIR}/projects`);
@@ -155,8 +157,9 @@ const make = async (setup: Setup = {}) => {
     const session = workerSession.get(id);
     if (session === undefined) throw new Error('fixture has no worker session');
     const workCopy = `${HOME}/work-copies/web/${id}`;
-    seedOwnHooks(deps, workCopy);
-    value(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy, branch: `worker/${id}` }));
+    const folder = id === 'alpha' ? setup.alphaFolder : undefined;
+    seedOwnHooks(deps, folder ?? workCopy);
+    value(await writeWorkerRecord(deps, HOME, folder === undefined ? { id, project: 'web', workCopy, branch: `worker/${id}` } : { id, folder }));
     value(await writeWorkerSession(deps, HOME, id, session));
     await firstHook(session, id, event);
   }
@@ -228,6 +231,19 @@ describe('refresh runner', () => {
     expect(refreshExitCode(record)).toBe(0);
     expect(lab.deps.terminated).toEqual([WORKER_PID, COORDINATOR_PID]);
     expect(lab.calls.filter((call) => found(call, 'capture-pane') || found(call, 'send-keys'))).toEqual([]);
+  });
+
+  it('refreshes a folder worker beside a copy worker in their own folders', async () => {
+    const folder = '/owner/work';
+    const lab = await make({ events: { alpha: 'Stop', beta: 'Stop' }, alphaFolder: folder });
+    const result = await finish(lab);
+    expect(result.outcomes).toEqual([
+      { role: 'worker', id: 'alpha', status: 'resumed' },
+      { role: 'worker', id: 'beta', status: 'resumed' },
+      { role: 'coordinator', id: NODE, status: 'resumed' },
+    ]);
+    expect(lab.log.panes().filter((pane) => pane.session === NODE && pane.options['@worker'] !== undefined).map((pane) => pane.cwd))
+      .toEqual([folder, `${HOME}/work-copies/web/beta`]);
   });
 
   it('resumes a live worker beside a dead board pane without a pid', async () => {

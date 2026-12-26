@@ -5170,6 +5170,42 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     return node;
   };
 
+  const USER_FOLDER = '/owner/work';
+  const USER_SETTINGS = `${USER_FOLDER}/.claude/settings.local.json`;
+  const putFolderWorker = async (deps: FakeDeps, folder = USER_FOLDER): Promise<FakeDeps> => {
+    deps.seedDir('/owner/.claude');
+    deps.seed(`${folder}/.claude/settings.local.json`, OLD_TEXT);
+    const written = await writeWorkerRecord(deps, HOME, { id: 'folder-worker', folder });
+    expect(written.ok).toBe(true);
+    return { ...deps, env: { ...deps.env, HOME: '/owner' } };
+  };
+
+  it.each([true, false])('updates the folder worker with the copy workers (dry run: %s)', async (dryRun) => {
+    const node = await olderFactory();
+    const deps = await putFolderWorker(node.deps);
+    const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+    expect(output.json).toMatchObject({ hookSettings: [...ALL_FILES, USER_SETTINGS] });
+    expect(text(deps, USER_SETTINGS)).toBe(dryRun ? OLD_TEXT : settingsText(ownSettingsEntries));
+  });
+
+  describe.each([true, false])('a fault of a folder worker (dry run: %s)', (dryRun) => {
+    it.each(['forbidden folder', 'linked settings', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
+      const links = fault === 'linked settings' ? { [USER_SETTINGS]: '/owner/elsewhere.json' } : undefined;
+      const node = await olderFactory(links === undefined ? {} : { links });
+      const folder = fault === 'forbidden folder' ? `${HOME}/setup` : USER_FOLDER;
+      const deps = await putFolderWorker(node.deps, folder);
+      const file = `${folder}/.claude/settings.local.json`;
+      if (fault === 'bad JSON') deps.seed(file, '{');
+      const before = deps.files.get(file);
+      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+      const warnings = deps.warned.filter((line) => line.includes('folder-worker'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(folder);
+      expect(deps.files.get(file)).toBe(before);
+    });
+  });
+
   it('removes the Edit rules of an older version for the coordinator and each work copy, and names each rule', async () => {
     const { deps } = await olderFactory();
     for (const file of ALL_FILES) {

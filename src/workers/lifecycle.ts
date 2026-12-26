@@ -8,7 +8,7 @@ import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, env, files, roles, type CommandName } from '../names.js';
 import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
 import { readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
-import { chooseProxy, requireWorkCopy, type ProxyAnswers, type ProxyWish } from './launch.js';
+import { chooseProxy, requireWorkerFolder, type ProxyAnswers, type ProxyWish } from './launch.js';
 import { readCoordinatorPane, type BoundPane } from './panes.js';
 import { workerFolderOf, type WorkerRecord } from './registry.js';
 import { requireRoleText } from './role-text.js';
@@ -66,10 +66,13 @@ const requireLaunchable = async (
 ): Promise<CliResult<void>> => {
   const { home, config, again } = request;
   const folder = workerFolderOf(record);
-  const checked = await requireWorkCopy(deps, home, record.id, folder);
+  const checked = await requireWorkerFolder(deps, home, record, again);
   if (!checked.ok) return checked;
   const { idle_compaction: idleCompaction } = config.core.session;
-  const settings = await requireHookTarget(deps, { home, folder, command: again, idleCompaction });
+  const settings = await requireHookTarget(deps, {
+    home, folder, command: again, idleCompaction,
+    ...(record.folder === undefined ? {} : { folderWorker: true }),
+  });
   if (!settings.ok) return settings;
   return requireRoleText(deps, { home, config, retry: commandText(again) });
 };
@@ -117,7 +120,10 @@ const checkWorker = async (
   record: WorkerRecord | undefined,
 ): Promise<CliResult<LastSeen | null>> => {
   const { home, again } = request;
-  if (record !== undefined && 'folder' in record) return usageError(`cannot start the ${roles.worker} ${id}: it uses a folder`);
+  if (record?.folder !== undefined) {
+    const launchable = await requireLaunchable(deps, request, record);
+    if (!launchable.ok) return launchable;
+  }
   const live = await requireLivePane(deps, request, id);
   if (!live.ok) return live;
   const pane = live.value;
@@ -134,7 +140,7 @@ const checkWorker = async (
     const known = requireStopCase(id, current.value, pane, again);
     if (!known.ok) return known;
   }
-  if (record !== undefined) {
+  if (record !== undefined && record.folder === undefined) {
     const launchable = await requireLaunchable(deps, request, record);
     if (!launchable.ok) return launchable;
   }

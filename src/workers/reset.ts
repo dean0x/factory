@@ -28,7 +28,8 @@ import { confirmReset } from './confirm.js';
 import { fetchClone, planDismiss, unpushedReasons } from './dismiss.js';
 import { promptStateOf, readOwnLastSeen, type LastSeen } from './last-seen.js';
 import { requireBoundPane, type BoundPane } from './panes.js';
-import { requireRecord, workerFolderOf, type CopyWorkerRecord } from './registry.js';
+import { requireWorkerFolder } from './folder.js';
+import { requireRecord, workerFolderOf, type CopyWorkerRecord, type WorkerRecord } from './registry.js';
 import {
   paneProcessStart,
   requireLineAfterStart,
@@ -147,15 +148,20 @@ export const requireOutOfView = (pane: BoundPane, { workerId }: WorkerTarget, ag
       )
     : ok(undefined);
 
-/** The checks of the process of the pane and of the settings of the work copy. The value is the start of the pane process. */
+/** The checks of the process of the pane and of the settings of its folder. The value is the start of the pane process. */
 export const requireFreshSession = async (
   deps: Deps,
-  record: CopyWorkerRecord,
+  home: string,
+  record: WorkerRecord,
   pane: BoundPane,
   again: string,
 ): Promise<CliResult<number>> => {
   const start = await paneProcessStart(deps, pane.pid, again);
   if (!start.ok) return start;
+  if (record.folder !== undefined) {
+    const checked = await requireWorkerFolder(deps, home, record);
+    if (!checked.ok) return checked;
+  }
   const hooks = await requireOwnHooks(deps, { folder: workerFolderOf(record), then: lineFor(commands.restart, record.id), worker: record.id });
   return hooks.ok ? start : hooks;
 };
@@ -294,7 +300,7 @@ const checkWorker = async (deps: Deps, request: ResetRequest, again: string, rec
   if (!live.ok) return live;
   const placed = requireOutOfView(live.value, request, again);
   if (!placed.ok) return placed;
-  const start = await requireFreshSession(deps, record, live.value, again);
+  const start = await requireFreshSession(deps, request.home, record, live.value, again);
   if (!start.ok) return start;
   const roleTextChecked = await requireRoleText(deps, { home, config, retry: commandText(again) });
   if (!roleTextChecked.ok) return roleTextChecked;
@@ -323,7 +329,7 @@ export const resetWorker = async (deps: Deps, request: ResetRequest): Promise<Cl
     const session = await checkSession();
     return session.ok ? record : session;
   }
-  if ('folder' in record.value) {
+  if (record.value.folder !== undefined) {
     const args = resetKinds[kind].newSession ? `${flagText(flags.clear)} TEXT` : `"${typing.lines.compact}"`;
     const send = commandText(`${commands.send} ${workerId} ${args}`);
     return usageError(`cannot reset the ${roles.worker} ${workerId}: it uses a folder`, `Run ${send}.`);

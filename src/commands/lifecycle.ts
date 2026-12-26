@@ -32,7 +32,7 @@ import {
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
 import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
-import { listWorkerRecords, requireRecord, workerFolderOf } from '../workers/registry.js';
+import { listWorkerRecords, requireRecord } from '../workers/registry.js';
 import { stopWorker, type StopOutcome } from '../workers/stop.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { coordinatorResumeLine, renderStartFiles, requireSessionGit, startAgain } from './start.js';
@@ -238,14 +238,15 @@ export const runRestart = async (
 
   const stopped = await stopWorker(deps, { home, session, workerId: id, panes, again });
   if (!stopped.ok) return stopped;
-  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line });
+  const { resumeId, warning } = await chooseConversation(deps, {
+    home, workerId: id, line, folderWorker: record.value.folder !== undefined,
+  });
   // The line comes before the launch, so it shows also when the launch fails.
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home,
     config,
-    workerId: id,
-    workCopy: workerFolderOf(record.value),
+    worker: record.value,
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
     proxyAnswers,

@@ -1,11 +1,12 @@
-import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
 import { ensureHookSettings, holdsOwnHook } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { commands, commandText } from '../names.js';
+import { commands, commandText, roles } from '../names.js';
 import { coordinatorSettingsOf, keptSettingsOf, settingsRequestOf, type KeptSettings, type SessionSettings } from '../state/session-settings.js';
-import { listWorkerRecords } from '../workers/registry.js';
+import { requireWorkerFolder } from '../workers/folder.js';
+import { listWorkerRecords, workerFolderOf } from '../workers/registry.js';
 
 /**
  * The step of `upgrade` that brings the hook settings up to date (design 4.6): the settings file of the coordinator folder and of
@@ -36,9 +37,32 @@ const targetsOf = async (deps: Deps, home: string, idleCompaction: boolean): Pro
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return listed;
   const coordinator = coordinatorSettingsOf(home, commands.upgrade, idleCompaction);
-  return ok([coordinator, ...listed.value.workers.flatMap((record): readonly SessionSettings[] =>
-    'folder' in record ? [] : [{ ...coordinator, folder: record.workCopy, workerId: record.id }],
-  )]);
+  return ok([coordinator, ...listed.value.workers.map((record): SessionSettings => ({
+    ...coordinator, folder: workerFolderOf(record), workerId: record.id,
+    ...(record.folder === undefined ? {} : { folderWorker: true }),
+  }))]);
+};
+
+const checkFolder = (deps: Deps, target: SessionSettings): Promise<CliResult<void>> => {
+  if (target.folderWorker !== true) return Promise.resolve(ok(undefined));
+  if (target.workerId === null) return Promise.resolve(failure(`the ${roles.worker} with a folder has no id`));
+  return requireWorkerFolder(deps, target.home, { id: target.workerId, folder: target.folder }, target.command);
+};
+
+const warnFolder = (deps: Deps, target: SessionSettings, error: CliError): void => {
+  deps.warn(`Skipped the hook settings of the ${roles.worker} ${target.workerId} in ${target.folder}. ` +
+    [asSentence(error.message), error.hint].filter(Boolean).join(' '));
+};
+
+const planTarget = async (deps: Deps, target: SessionSettings): Promise<CliResult<HookChange | null>> => {
+  const folder = await checkFolder(deps, target);
+  if (!folder.ok) return folder;
+  const holds = await holdsOwnHook(deps, target);
+  if (!holds.ok) return holds;
+  if (!holds.value) return ok(null);
+  const outcome = await ensureHookSettings(deps, settingsRequestOf(deps, target, true));
+  if (!outcome.ok) return outcome;
+  return ok(outcome.value.kind === 'would-write' ? { ...target, file: outcome.value.file, change: outcome.value.change } : null);
 };
 
 /**
@@ -55,12 +79,13 @@ export const planHookSettings = async (
   if (!targets.ok) return targets;
   const changes: HookChange[] = [];
   for (const target of targets.value) {
-    const holds = await holdsOwnHook(deps, target);
-    if (!holds.ok) return holds;
-    if (!holds.value) continue;
-    const outcome = await ensureHookSettings(deps, settingsRequestOf(deps, target, true));
-    if (!outcome.ok) return outcome;
-    if (outcome.value.kind === 'would-write') changes.push({ ...target, file: outcome.value.file, change: outcome.value.change });
+    const change = await planTarget(deps, target);
+    if (!change.ok) {
+      if (target.folderWorker !== true) return change;
+      warnFolder(deps, target, change.error);
+    } else if (change.value !== null) {
+      changes.push(change.value);
+    }
   }
   return ok(changes);
 };
@@ -90,8 +115,13 @@ export const applyHookSettings = async (
   const changed: string[] = [];
   const lines: OutLine[] = [];
   for (const change of changes) {
-    const outcome = await ensureHookSettings(deps, settingsRequestOf(deps, change, false));
-    if (!outcome.ok) return stoppedBy(outcome.error, changed);
+    const folder = await checkFolder(deps, change);
+    const outcome = folder.ok ? await ensureHookSettings(deps, settingsRequestOf(deps, change, false)) : folder;
+    if (!outcome.ok) {
+      if (change.folderWorker !== true) return stoppedBy(outcome.error, changed);
+      warnFolder(deps, change, outcome.error);
+      continue;
+    }
     if (outcome.value.kind !== 'written') continue;
     const { file } = outcome.value;
     const kept = keptSettingsOf(change.home, outcome.value);
