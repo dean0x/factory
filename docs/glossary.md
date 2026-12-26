@@ -12,7 +12,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **owner**: The owner is the person whose decisions a node carries.
 - **project**: A project is one unit of work that a node manages.
 - **layer**: A layer is the level of a node, counted from the bottom. Layer 0 is the workers. Each layer has its own role.
-- **worker** (was: cell): A worker is a session in one work copy. It does all the steps for one track of one project.
+- **worker** (was: cell): A worker is a session in one work copy or one folder of yours. It does all the steps for one track of one project.
 - **coordinator**: A coordinator is a node on layer 1. It runs the factory for its owner and gives assignments to workers.
 - **recipe**: A recipe is the kind of work that a factory does, such as software or marketing.
 - **setup** (was: variant): A setup is one named way to run a recipe. It adds text and scripts to the fixed rules. The config key stays `recipe.variant`.
