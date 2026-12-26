@@ -20,6 +20,7 @@ import {
   cancelRefreshRun, cleanRefreshText, failUnclaimedRefreshRun, readRefreshRun, refreshActingRemedy, refreshResultCommand, refreshRunIsLive, scheduleRefreshRun,
   type RefreshCaller, type RefreshFault, type RefreshRole, type RefreshRunRecord, type RefreshWorkerPlan,
 } from '../workers/refresh-record.js';
+import { requireWorkerFolder } from '../workers/folder.js';
 import { withOwnProxies } from '../workers/launch.js';
 import { refreshExitCode, runRefresh, type RefreshTarget } from '../workers/refresh-run.js';
 import { readWorkerRecord } from '../workers/registry.js';
@@ -107,6 +108,11 @@ const checkWorker = async (
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
+    if (record.value.record.folder !== undefined) {
+      // The read below checks the folder too. This check comes first, so that the remedy names this command.
+      const folder = await requireWorkerFolder(deps, home, record.value.record, commands.refresh);
+      if (!folder.ok) return folder;
+    }
     const current = await readLiveSession(deps, { home, workerId: id, pid: live.value.pid }, seen.value);
     if (!current.ok) return current;
     return ok({ ...row, state: current.value.state === 'valid' ? stateOf(current.value.line) : 'unknown', resume: 'owned' });
