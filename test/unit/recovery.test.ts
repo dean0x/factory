@@ -9,6 +9,8 @@ import { chooseProxy, newProxyAnswers, sessionProxyWish } from '../../src/worker
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { coordinatorResumeOf, noPaneWarning, recoverWorkers, workersWithoutPane, type RecoveryReport } from '../../src/workers/recovery.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import type { CheckedOpenRequest } from '../../src/core/deps.js';
+import { CLAUDE_ENV, conversationFile, lastEventOf, seedConversations } from '../helpers/conversation.js';
 import { createFakeDeps, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, seedSetupText, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
@@ -59,6 +61,8 @@ interface Setup {
   readonly settings?: Readonly<Record<string, string>>;
   /** What the program of a new pane does. Default: each resume starts the session of its worker. */
   readonly program?: Program;
+  /** The sessions whose conversation is not on disk. Default: each known session has one. */
+  readonly unsaved?: readonly string[];
   readonly fetch?: FetchHandler;
   readonly links?: Record<string, string>;
 }
@@ -99,7 +103,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   const { handler, log } = tmuxHandler({ sessions: { demo: HOME }, ...setup.tmux });
   const events: string[] = [];
   const base = createFakeDeps({
-    env: { PATH: '/bin', ...STATE_ENV },
+    env: { PATH: '/bin', ...STATE_ENV, ...CLAUDE_ENV },
     run: (call) => {
       events.push(`tmux ${call.args[0]}`);
       return handler(call);
@@ -126,10 +130,11 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     // Two pointers can name one session: the first worker writes its line, and the line stays.
     if (pointer in byResume && !lines.has(pointer)) {
       lines.add(pointer);
-      must(await writeLastSeen(deps, HOME, pointer, { kind: 'event', event: 'Stop' }, marker === null ? undefined : marker));
+      must(await writeLastSeen(deps, HOME, pointer, lastEventOf(setup.unsaved?.includes(pointer) !== true), marker === null ? undefined : marker));
     }
   }
   for (const [id, text] of Object.entries(setup.settings ?? {})) deps.seed(FOLDER_SETTINGS(id), text);
+  seedConversations(deps, ...Object.values(SESSION).filter((id) => setup.unsaved?.includes(id) !== true));
   const program = setup.program ?? startsSessions(HOME, byResume);
   events.splice(0);
   deps.warned.splice(0);
@@ -165,19 +170,47 @@ const splits = (made: Made): number => made.tmux.commands().filter((command) => 
 describe('the session that the coordinator resumes after a kill of the server', () => {
   const POINTER = layoutOf(HOME).coordinatorLastSessionFile;
 
-  const bare = (): FakeDeps => createFakeDeps({ env: { PATH: '/bin' } });
+  const bare = (): FakeDeps => createFakeDeps({ env: { PATH: '/bin', ...CLAUDE_ENV } });
 
-  /** The pointer and the last-seen line of the coordinator session, with the marker of the writer. */
-  const seeded = async (marker: string | null = NODE): Promise<FakeDeps> => {
+  /** The pointer, the conversation and the last-seen line of the coordinator session, with the marker of the writer. */
+  const seeded = async (marker: string | null = NODE, prompted = true): Promise<FakeDeps> => {
     const deps = bare();
+    seedConversations(deps, COORDINATOR_SESSION);
     must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
-    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, { kind: 'event', event: 'Stop' }, marker === null ? undefined : marker));
+    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(prompted), marker === null ? undefined : marker));
     return deps;
   };
 
   it('gives the id of the pointer when the line of that session belongs to the node', async () => {
     const deps = await seeded();
     expect(await coordinatorResumeOf(deps, HOME, NODE)).toEqual({ resumeId: COORDINATOR_SESSION, warning: null });
+  });
+
+  it('starts a new conversation, with one line that names the id, when the session never got a prompt', async () => {
+    const deps = await seeded(NODE, false);
+    deps.files.delete(conversationFile(COORDINATOR_SESSION));
+    const choice = await coordinatorResumeOf(deps, HOME, NODE);
+    expect(choice.resumeId).toBeNull();
+    expect(choice.warning).toMatch(/^A new conversation starts for the coordinator: [^\n]*$/);
+    expect(choice.warning).toContain(COORDINATOR_SESSION);
+  });
+
+  it('keeps the id of a session that finished a turn when its conversation is not found, and names the pointer file', async () => {
+    const deps = await seeded();
+    deps.files.delete(conversationFile(COORDINATOR_SESSION));
+    const choice = await coordinatorResumeOf(deps, HOME, NODE);
+    expect(choice.resumeId).toBe(COORDINATOR_SESSION);
+    expect(choice.warning).toContain(`does not find the conversation ${COORDINATOR_SESSION} of the coordinator`);
+    expect(choice.warning).toContain(`delete the file ${POINTER}.`);
+  });
+
+  it('keeps the id of a conversation that can not be read, and names it', async () => {
+    const deps = await seeded();
+    const denied = { ...deps, fs: { ...deps.fs, openChecked: async (path: string, request: CheckedOpenRequest) =>
+      path === conversationFile(COORDINATOR_SESSION) ? failure(`cannot open ${path}: EACCES`) : deps.fs.openChecked(path, request) } };
+    const choice = await coordinatorResumeOf(denied, HOME, NODE);
+    expect(choice.resumeId).toBe(COORDINATOR_SESSION);
+    expect(choice.warning).toContain(`${conversationFile(COORDINATOR_SESSION)}: EACCES`);
   });
 
   it('starts a new conversation, with no warning, when there is no pointer', async () => {
@@ -228,10 +261,20 @@ describe('the session that the coordinator resumes after a kill of the server', 
 describe('the recovery of the workers: each worker with a usable id', () => {
   it('resumes each recorded worker with its own session id, and reports them in the order of the ids', async () => {
     const made = await make();
-    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'beta', 'gamma'], skipped: [], failed: [] });
+    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'beta', 'gamma'], started: [], skipped: [], failed: [] });
     expect(workersOf(made)).toEqual(['alpha', 'beta', 'gamma']);
     expect(resumesOf(made)).toEqual(SESSION);
     expect(made.deps.warned).toEqual([]);
+  });
+
+  it('starts a worker whose conversation is not on disk with a new one, names it, and resumes the others', async () => {
+    const made = await make({ unsaved: [SESSION['beta'] ?? ''] });
+    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], started: ['beta'], skipped: [], failed: [] });
+    expect(workersOf(made)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(made.deps.warned).toEqual([
+      expect.stringMatching(/^A new conversation starts for the worker beta: [^\n]*$/),
+      expect.stringContaining('factory worker watch --ready beta'),
+    ]);
   });
 
   it('resumes one worker at a time: the confirm of one worker ends before the next pane', async () => {
@@ -253,13 +296,13 @@ describe('the recovery of the workers: each worker with a usable id', () => {
 
   it('does nothing, and makes no tmux call, when no worker has a record', async () => {
     const made = await make({ workers: [] });
-    expect(await recovered(made)).toEqual({ resumed: [], skipped: [], failed: [] });
+    expect(await recovered(made)).toEqual({ resumed: [], started: [], skipped: [], failed: [] });
     expect(made.events).toEqual([]);
   });
 
   it('prints each warning that a launch returns, and counts the worker as resumed', async () => {
     const made = await make({ tmux: { failing: 'select-layout' } });
-    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'beta', 'gamma'], skipped: [], failed: [] });
+    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'beta', 'gamma'], started: [], skipped: [], failed: [] });
     expect(made.deps.warned).toHaveLength(IDS.length);
     expect(made.deps.warned[0]).toContain('not tiled');
   });
@@ -278,7 +321,7 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
     'skips the worker with one warning, and starts no conversation for it, for %s',
     async (_name, setup, reason) => {
       const made = await make(setup);
-      expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], skipped: ['beta'], failed: [] });
+      expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], started: [], skipped: ['beta'], failed: [] });
       expect(workersOf(made)).toEqual(['alpha', 'gamma']);
       expect(splits(made)).toBe(2);
       expect(made.deps.warned).toHaveLength(1);
@@ -292,7 +335,7 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
 
   it('skips both workers whose pointers name one session', async () => {
     const made = await make({ pointers: { beta: SESSION['alpha'] ?? '' } });
-    expect(await recovered(made)).toEqual({ resumed: ['gamma'], skipped: ['alpha', 'beta'], failed: [] });
+    expect(await recovered(made)).toEqual({ resumed: ['gamma'], started: [], skipped: ['alpha', 'beta'], failed: [] });
     expect(made.deps.warned).toHaveLength(2);
   });
 
@@ -306,7 +349,7 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
         fs: { ...made.deps.fs, lstat: async (path) => (path === pointer ? failure(`cannot read ${path}: EACCES`) : made.deps.fs.lstat(path)) },
       },
     };
-    expect(await recovered(failing)).toEqual({ resumed: [], skipped: ['alpha'], failed: [] });
+    expect(await recovered(failing)).toEqual({ resumed: [], started: [], skipped: ['alpha'], failed: [] });
     expect(failing.deps.warned).toHaveLength(1);
     expect(failing.deps.warned[0]).toContain('EACCES');
     expect(splits(made)).toBe(0);
@@ -315,7 +358,7 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
   it('skips a folder with no valid record, names the folder, and goes on', async () => {
     const made = await make({ workers: ['alpha'] });
     made.deps.seed(`${layoutOf(HOME).workersDir}/zeta/worker.json`, 'not json');
-    expect(await recovered(made)).toEqual({ resumed: ['alpha'], skipped: ['zeta'], failed: [] });
+    expect(await recovered(made)).toEqual({ resumed: ['alpha'], started: [], skipped: ['zeta'], failed: [] });
     expect(made.deps.warned).toHaveLength(1);
     expect(made.deps.warned[0]).toContain('zeta');
   });
@@ -324,7 +367,7 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
 describe('the recovery of the workers: a launch that fails does not stop the run', () => {
   it('reports the failed worker by name, resumes the next ones, and does not try again', async () => {
     const made = await make({ program: endsPaneFor(SESSION['alpha'] ?? '') });
-    expect(await recovered(made)).toEqual({ resumed: ['beta', 'gamma'], skipped: [], failed: ['alpha'] });
+    expect(await recovered(made)).toEqual({ resumed: ['beta', 'gamma'], started: [], skipped: [], failed: ['alpha'] });
     expect(made.deps.warned).toHaveLength(1);
     expect(made.deps.warned[0]).toContain('alpha');
     expect(made.deps.warned[0]).toContain('factory worker resume alpha');
@@ -341,7 +384,7 @@ describe('the recovery of the workers: a launch that fails does not stop the run
 
   it('keeps the pane of a resume that the line of the new session does not confirm, warns, and goes on', async () => {
     const made = await make({ program: silentFor(SESSION['alpha'] ?? '') });
-    expect(await recovered(made)).toEqual({ resumed: ['beta', 'gamma'], skipped: [], failed: ['alpha'] });
+    expect(await recovered(made)).toEqual({ resumed: ['beta', 'gamma'], started: [], skipped: [], failed: ['alpha'] });
     expect(made.deps.warned).toHaveLength(1);
     expect(made.deps.warned[0]).toContain('resume not confirmed');
     expect(made.deps.warned[0]).toContain('alpha');
@@ -355,7 +398,7 @@ describe('the recovery of the workers: a launch that fails does not stop the run
 describe('the recovery of the workers: the settings of the work copy', () => {
   it('starts no pane for a work copy whose settings file can not get the hooks, warns with the file and the remedy, and goes on', async () => {
     const made = await make({ settings: { beta: '[]' } });
-    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], skipped: [], failed: ['beta'] });
+    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: ['beta'] });
     expect(made.deps.warned).toHaveLength(1);
     const [warning = ''] = made.deps.warned;
     expect(warning).toContain('beta');
@@ -390,7 +433,7 @@ describe('the recovery of the workers: the role text of each worker', () => {
   it('starts no worker when the setup file has a fault: one warning for each worker, and the report names all of them', async () => {
     const made = await make();
     seedFaultySetup(made.deps, HOME);
-    expect(await recovered(made)).toEqual({ resumed: [], skipped: [], failed: ['alpha', 'beta', 'gamma'] });
+    expect(await recovered(made)).toEqual({ resumed: [], started: [], skipped: [], failed: ['alpha', 'beta', 'gamma'] });
     expect(made.deps.warned).toHaveLength(3);
     for (const [index, id] of IDS.entries()) expect(made.deps.warned[index]).toContain(`${id} did not start again`);
     expect(made.deps.warned[0]).toContain(FAULTY_SETUP_MESSAGE);
@@ -454,6 +497,7 @@ describe('the recovery of the workers: the proxy is asked once for each run', ()
     const made = await make({ fetch: silent });
     expect(await recovered(made, configWith({ session: 'local' }))).toEqual({
       resumed: [],
+      started: [],
       skipped: [],
       failed: ['alpha', 'beta', 'gamma'],
     });

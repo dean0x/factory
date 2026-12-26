@@ -218,7 +218,7 @@ const resultOutput = (record: RefreshRunRecord, missedClaim: boolean, warnings: 
   const lines: OutLine[] = [text(`Refresh ${runId}: ${state}`)];
   for (const outcome of outcomes) {
     const session = `${outcome.role} ${outcome.id}`;
-    lines.push(outcome.status === 'resumed' ? text(`${session}: resumed`)
+    lines.push(outcome.warning === undefined ? text(`${session}: ${outcome.status}`)
       : text(`${session}: ${outcome.warning} ${outcome.remedy}`));
     for (const notice of outcome.notices ?? []) lines.push(text(`${session}: ${notice}`));
   }

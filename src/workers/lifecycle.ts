@@ -5,9 +5,9 @@ import { requireHookTarget } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { killSessionArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, env, files, lastSeen, roles, type CommandName } from '../names.js';
+import { commandLines, commands, commandText, env, files, roles, type CommandName } from '../names.js';
 import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
-import { readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
+import { readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
 import { chooseProxy, requireWorkCopy, type ProxyAnswers, type ProxyWish } from './launch.js';
 import { readCoordinatorPane, type BoundPane } from './panes.js';
 import type { WorkerRecord } from './registry.js';
@@ -27,8 +27,6 @@ import { requireOneLivePane, requireStopCase, stopWorker, terminatePane } from '
  * same way, before the session ends (`endSession`).
  */
 
-const keys = lastSeen.keys;
-
 /** The ids of the workers that have a pane in the list, live or ended, in order of the ids. */
 export const workersWithPanes = (panes: readonly PaneRow[]): readonly string[] =>
   [...new Set(panes.flatMap((row) => (row.worker === null ? [] : [row.worker])))].sort();
@@ -39,10 +37,10 @@ export const runsInside = (deps: Deps, panes: readonly PaneRow[]): boolean => {
   return own !== undefined && panes.some((row) => row.paneId === own);
 };
 
-/** The id of the session that a worker resumes: only an id that passed the owner check (exit 3 for any other state). */
-const resumeIdOf = (id: string, seen: OwnSessionRead): CliResult<string> =>
+/** The line of the session that a worker resumes: only a line that passed the owner check (exit 3 for any other state). */
+const resumeLineOf = (id: string, seen: OwnSessionRead): CliResult<LastSeen> =>
   seen.state === 'valid'
-    ? ok(seen.line[keys.sessionId])
+    ? ok(seen.line)
     : notReady(
         `the ${roles.worker} ${id} has no session id that it may resume: ${seen.reason}`,
         `To start it with a new conversation, end its pane. Then run "${commandText(commandLines.workerResume)} ${id}".`,
@@ -109,14 +107,14 @@ const requireLivePane = async (deps: Deps, request: TargetCheck, id: string): Pr
 /**
  * The checks of one worker, in this order: the panes of the worker (exit 4 or exit 2), the session id that it resumes (exit 3),
  * for a live pane that the caller does not run in it (exit 2) and the case of the session that runs now (exit 3), then the work copy, its settings
- * file and its role text (exit 4 or exit 1). The value is the id to resume, or null for a worker that does not start again.
+ * file and its role text (exit 4 or exit 1). The value is the line of the session to resume, or null for a worker that does not start again.
  */
 const checkWorker = async (
   deps: Deps,
   request: TargetCheck,
   id: string,
   record: WorkerRecord | undefined,
-): Promise<CliResult<string | null>> => {
+): Promise<CliResult<LastSeen | null>> => {
   const { home, again } = request;
   const live = await requireLivePane(deps, request, id);
   if (!live.ok) return live;
@@ -124,7 +122,7 @@ const checkWorker = async (
   if (pane === null && record === undefined) return ok(null);
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
-  const resume = record === undefined ? ok(null) : resumeIdOf(id, seen.value);
+  const resume = record === undefined ? ok(null) : resumeLineOf(id, seen.value);
   if (!resume.ok) return resume;
   if (pane !== null) {
     const other = requireOtherPane(deps, id, pane, again);
@@ -146,18 +144,18 @@ const checkWorker = async (
  * of a worker must be a pane that the launch made, and a worker has at most one live pane. A worker with a live pane needs a
  * known case of its session. A worker that starts again needs a session id that passed the owner check, a work copy that is its
  * folder, a settings file that the launch can write, and a role text with no fault. The first fault is the result, and
- * no worker has stopped then. The value is the id to resume for each worker that starts again.
+ * no worker has stopped then. The value is the line of the session to resume for each worker that starts again.
  */
-export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, string>>> => {
+export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, LastSeen>>> => {
   const records = new Map(request.launches.map((record) => [record.id, record] as const));
   const ids = [...new Set([...workersWithPanes(request.panes), ...records.keys()])].sort();
-  const resumeIds = new Map<string, string>();
+  const lines = new Map<string, LastSeen>();
   for (const id of ids) {
     const checked = await checkWorker(deps, request, id, records.get(id));
     if (!checked.ok) return checked;
-    if (checked.value !== null) resumeIds.set(id, checked.value);
+    if (checked.value !== null) lines.set(id, checked.value);
   }
-  return ok(resumeIds);
+  return ok(lines);
 };
 
 /**

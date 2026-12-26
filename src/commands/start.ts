@@ -325,6 +325,7 @@ export const coordinatorResumeLine = (): OutLine =>
 const recoveryLines = (plan: StartPlan, recovery: Recovery): readonly OutLine[] => [
   ...(plan.resumeId === null ? [] : [coordinatorResumeLine()]),
   ...(recovery === null || recovery.resumed.length === 0 ? [] : [text(`Resumed the ${roles.worker}s: ${recovery.resumed.join(', ')}.`)]),
+  ...(recovery === null || recovery.started.length === 0 ? [] : [text(`Started with a new conversation: ${recovery.started.join(', ')}.`)]),
 ];
 
 const reachOf = (deps: Deps): Reach => {

@@ -20,6 +20,7 @@ import {
   type FetchHandler,
   type RunCall,
 } from '../helpers/fake-deps.js';
+import { CLAUDE_ENV, lastEventOf, seedConversations } from '../helpers/conversation.js';
 import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
@@ -96,6 +97,8 @@ interface Setup {
   readonly sessions?: TmuxFixture['sessions'];
   /** True: the pointer of the coordinator holds a session id that the coordinator may resume. Default: no pointer. */
   readonly coordinatorResumes?: boolean;
+  /** The sessions whose conversation is not on disk. Default: each known session has one. */
+  readonly unsaved?: readonly string[];
   /** Panes of other sessions of the fixture. */
   readonly otherPanes?: readonly PaneFixture[];
   /** The command runs in this pane of the session: the pane of the coordinator, the board pane, or the pane of a worker. Default: outside the session. */
@@ -198,14 +201,14 @@ const markText = (machine: string): string =>
     [activeMachine.keys.at]: '2029-12-31T10:00:00.000Z',
   })}\n`;
 
-const seedWorker = async (deps: FakeDeps, id: Id, spec: WorkerSpec): Promise<void> => {
+const seedWorker = async (deps: FakeDeps, id: Id, spec: WorkerSpec, prompted: boolean): Promise<void> => {
   must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
   deps.seedDir(`${COPIES}/${id}`);
   deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, spec.settings ?? `${JSON.stringify(ownSettingsEntries, null, 2)}\n`);
   if (spec.event === null) return;
   deps.seed(workerPathsOf(HOME, id).lastSessionFile, `${SESSION[id]}\n`);
   const marker = spec.marker === undefined ? id : spec.marker;
-  must(await writeLastSeen(deps, HOME, SESSION[id], { kind: 'event', event: spec.event ?? 'Stop' }, marker === null ? undefined : marker));
+  must(await writeLastSeen(deps, HOME, SESSION[id], spec.event === undefined ? lastEventOf(prompted) : { kind: 'event', event: spec.event }, marker === null ? undefined : marker));
 };
 
 /** A factory folder with a running session, the three workers of the setup, and the files that the checks of `start` read. */
@@ -236,7 +239,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   const base = createFakeDeps({
     cwd: '/w',
     os: 'darwin',
-    env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...from },
+    env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...CLAUDE_ENV, ...from },
     run: (call) => {
       if (call.command === 'git') {
         events.push(`git ${subcommandOf(call)}`);
@@ -289,10 +292,11 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   deps.seed(SETTINGS_FILE, setup.hookSettings ?? OWN_SETTINGS);
   for (const project of config.recipe.projects) deps.seedDir(`${HOME}/${project.path}`);
   registerRoot(deps, HOME, config.core.node.id);
-  for (const id of worked) await seedWorker(deps, id, specs[id] ?? {});
+  for (const id of worked) await seedWorker(deps, id, specs[id] ?? {}, setup.unsaved?.includes(SESSION[id]) !== true);
+  seedConversations(deps, ...[...Object.values(SESSION), COORDINATOR_SESSION].filter((id) => setup.unsaved?.includes(id) !== true));
   if (setup.coordinatorResumes === true) {
     must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
-    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, { kind: 'event', event: 'Stop' }, NODE));
+    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(setup.unsaved?.includes(COORDINATOR_SESSION) !== true), NODE));
   }
   if (setup.mark !== undefined) {
     deps.seed(MACHINE_ID_FILE, `${OWN_MACHINE}\n`);
@@ -839,6 +843,28 @@ describe('restart', () => {
     expect(output.json).toMatchObject({ schema: schemaIds.restart, id: 'beta', stopped: true, sessionId: SESSION.beta });
   });
 
+  it('starts a new conversation for a worker that never got a prompt', async () => {
+    const made = await make({ unsaved: [SESSION.beta] });
+    const output = await succeeded(restart(made, 'beta'));
+    expect(made.deps.terminated).toEqual([PID.beta]);
+    expect(resumesOf(made)).toMatchObject({ beta: undefined });
+    expect(textOf(output)).toContain('Started the worker beta in the pane');
+    expect(textOf(output)).toContain('It starts a new conversation.');
+    expect(made.deps.warned.join('\n')).toContain(`holds no conversation ${SESSION.beta}`);
+    expect(output.json).toMatchObject({ id: 'beta', stopped: true, sessionId: null });
+  });
+
+  it('resumes a conversation that the worker saves while it stops', async () => {
+    const made = await make({ unsaved: [SESSION.beta] });
+    const deps: FakeDeps = { ...made.deps, terminate: (pid) => {
+      seedConversations(made.deps, SESSION.beta);
+      return made.deps.terminate(pid);
+    } };
+    const output = await succeeded(restart({ ...made, deps }, 'beta'));
+    expect(resumesOf(made)).toMatchObject({ beta: SESSION.beta });
+    expect(output.json).toMatchObject({ sessionId: SESSION.beta });
+  });
+
   it('starts a worker that has no pane, with its session id, and stops nothing', async () => {
     const made = await make({ workers: { alpha: { pane: 'none' } } });
     const output = await succeeded(restart(made, 'alpha'));
@@ -1066,7 +1092,7 @@ describe('reboot', () => {
       inSession: false,
       started: true,
       stopped: ['alpha', 'beta', 'gamma'],
-      workers: { resumed: ['alpha', 'beta', 'gamma'], skipped: [], failed: [] },
+      workers: { resumed: ['alpha', 'beta', 'gamma'], started: [], skipped: [], failed: [] },
     });
     expect(textOf(output)).toContain('Started the session demo again.');
     expect(textOf(output)).toContain('Attach with: tmux attach -t demo');
@@ -1294,7 +1320,7 @@ describe('reboot', () => {
         workers: { alpha: { settings: oldSettings }, beta: { settings: oldSettings }, gamma: { settings: oldSettings } },
       });
       const output = await succeeded(reboot({ ...made, deps: { ...made.deps, env: { ...made.deps.env, ...extra } } }));
-      expect(output.json).toMatchObject({ started: true, workers: { resumed: [...IDS], skipped: [], failed: [] } });
+      expect(output.json).toMatchObject({ started: true, workers: { resumed: [...IDS], started: [], skipped: [], failed: [] } });
       expect(resumesOf(made)).toEqual(SESSION);
       for (const folder of [COORDINATOR, ...IDS.map((id) => `${COPIES}/${id}`)]) {
         expect(made.deps.files.get(`${folder}/.claude/settings.local.json`)).toBe(OWN_SETTINGS);
@@ -1353,7 +1379,7 @@ describe('reboot', () => {
     const output = await succeeded(reboot(made));
     expect(countOf(made, 'kill-session')).toBe(0);
     expect(countOf(made, 'new-session')).toBe(1);
-    expect(output.json).toMatchObject({ workers: { resumed: ['alpha'], skipped: ['beta'] } });
+    expect(output.json).toMatchObject({ workers: { resumed: ['alpha'], started: [], skipped: ['beta'] } });
     expect(made.deps.warned.join(' ')).toContain('beta');
   });
 
@@ -1365,7 +1391,7 @@ describe('reboot', () => {
     const made = await make({ program: silentBeta });
     const output = await succeeded(reboot(made));
     expect(output.failed).toBe(true);
-    expect(output.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], failed: ['beta'] } });
+    expect(output.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], started: [], failed: ['beta'] } });
     expect(textOf(output)).toContain('Did not start again: beta.');
     expect(countOf(made, 'kill-session')).toBe(1);
   });
@@ -1535,7 +1561,7 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     const output = await succeeded(reboot(made));
     expect(output.failed).toBe(true);
     expect(output.exitCode).toBe(3);
-    expect(output.json['workers']).toEqual({ resumed: ['alpha', 'gamma'], skipped: [], failed: ['beta'] });
+    expect(output.json['workers']).toEqual({ resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: ['beta'] });
     expect(textOf(output)).toContain('Did not start again: beta.');
     expect(made.deps.warned.join('\n')).toContain(trustRemedy(newPaneOf(made, 'beta'), 'beta'));
     expect(made.tmux.typed()).toEqual([]);
@@ -1546,7 +1572,7 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     const output = await succeeded(reboot(made));
     expect(output.failed).toBe(true);
     expect(output.exitCode).toBe(3);
-    expect(output.json['workers']).toEqual({ resumed: ['alpha'], skipped: [], failed: ['beta', 'gamma'] });
+    expect(output.json['workers']).toEqual({ resumed: ['alpha'], started: [], skipped: [], failed: ['beta', 'gamma'] });
     expect(made.deps.warned).toEqual(expect.arrayContaining([
       expect.stringContaining(trustRemedy(newPaneOf(made, 'beta'), 'beta')),
       expect.stringContaining(trustRemedy(newPaneOf(made, 'gamma'), 'gamma')),
@@ -1556,7 +1582,7 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
   it('reboot in the coordinator pane exits 3 when each worker that did not start again waits on the question', async () => {
     const made = await make({ from: 'coordinator', newPaneScreen: TRUST_SCREEN, program: silentBeta });
     const output = await succeeded(reboot(made));
-    expect(output.json).toMatchObject({ inSession: true, workers: { resumed: ['alpha', 'gamma'], skipped: [], failed: ['beta'] } });
+    expect(output.json).toMatchObject({ inSession: true, workers: { resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: ['beta'] } });
     expect(output.failed).toBe(true);
     expect(output.exitCode).toBe(3);
     expect(made.deps.warned.join('\n')).toContain(trustRemedy(newPaneOf(made, 'beta'), 'beta'));
@@ -1578,7 +1604,7 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     const output = await succeeded(reboot(made));
     expect(output.failed).toBe(true);
     expect(output.exitCode).toBeUndefined();
-    expect(output.json['workers']).toEqual({ resumed: [resumed], skipped: [], failed: failedIds });
+    expect(output.json['workers']).toEqual({ resumed: [resumed], started: [], skipped: [], failed: failedIds });
   });
 
   it('reboot keeps exit 1 when the new pane of a worker that did not start again shows no trust question', async () => {

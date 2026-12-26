@@ -59,7 +59,7 @@ const refreshWarning = async (deps: Deps, home: string): Promise<string | null> 
   if (run === null) return null;
   const { acting, actingRole, fault, outcomes, runId, state, token } = run;
   const unfinished = state === 'scheduled' || state === 'waiting' || state === 'acting-coordinator';
-  const hasFaults = fault !== null || outcomes.some((outcome) => outcome.status !== 'resumed');
+  const hasFaults = fault !== null || outcomes.some((outcome) => 'warning' in outcome);
   const count = outcomes.reduce((total, outcome) => total + (outcome.notices?.length ?? 0), 0);
   if (!unfinished && state !== 'failed' && !hasFaults && count === 0 && acting === null) return null;
   const status = unfinished ? `unfinished (${state})` : state;

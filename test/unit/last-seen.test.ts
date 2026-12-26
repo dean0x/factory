@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
-import { eventState, hookNames, lastSeen, schemaIds, type HookEvent } from '../../src/names.js';
+import { eventState, hookNames, lastSeen, schemaIds, type HookEvent, type HookStartSource } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import {
+  neverPrompted,
   parsePercent,
   promptStateOf,
   readLastSeen,
@@ -17,6 +18,7 @@ import {
   writeWorkerSession,
   type CoordinatorSessionRead,
   type LastSeen,
+  type LastSeenChange,
   type LastSeenRead,
   type OwnSessionRead,
 } from '../../src/workers/last-seen.js';
@@ -1291,5 +1293,40 @@ describe('the session pointer of the coordinator', () => {
       };
       expect(await readOwnCoordinatorResume(broken, HOME, NODE_ID)).toEqual(failure('cannot stat: EIO'));
     });
+  });
+});
+
+describe('a session that never got a prompt', () => {
+  const start = (source?: HookStartSource): LastSeenChange =>
+    ({ kind: 'event', event: 'SessionStart', ...(source === undefined ? {} : { startSource: source }) });
+  const stop: LastSeenChange = { kind: 'event', event: 'Stop' };
+  const lineAfter = async (changes: readonly LastSeenChange[]) => {
+    const deps = createFakeDeps();
+    let line: LastSeen | null = null;
+    for (const change of changes) {
+      const written = await writeLastSeen(deps, HOME, ID, change);
+      if (!written.ok) throw new Error(written.error.message);
+      line = written.value;
+    }
+    if (line === null) throw new Error('no change was given');
+    return line;
+  };
+
+  it.each([
+    ['a new start', [start('startup')]],
+    ['a clear', [start('clear')]],
+  ])('is proved by %s', async (_name, changes) => {
+    expect(neverPrompted(await lineAfter(changes))).toBe(true);
+  });
+
+  it.each<[string, readonly LastSeenChange[]]>([
+    ['a start with no source', [start()]],
+    ['a resume', [start('resume')]],
+    ['a compact', [start('compact')]],
+    ['a prompt', [start('startup'), { kind: 'event', event: 'UserPromptSubmit' }]],
+    ['a finished turn', [start('startup'), stop]],
+    ['a finished turn before a later start', [stop, start('startup')]],
+  ])('is not proved by %s', async (_name, changes) => {
+    expect(neverPrompted(await lineAfter(changes))).toBe(false);
   });
 });

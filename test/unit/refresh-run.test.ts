@@ -12,6 +12,7 @@ import {
 } from '../../src/workers/refresh-record.js';
 import { actCoordinator, actWorker, pollOnce, refreshExitCode, runRefresh } from '../../src/workers/refresh-run.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
@@ -62,6 +63,8 @@ interface Setup {
   readonly termStays?: boolean;
   readonly newProcess?: number;
   readonly timing?: 'normal' | 'frozen';
+  /** The sessions that never got a prompt: Claude Code saved no conversation for them. */
+  readonly unsaved?: readonly string[];
 }
 
 const make = async (setup: Setup = {}) => {
@@ -77,7 +80,7 @@ const make = async (setup: Setup = {}) => {
   });
   const base = createFakeDeps({
     os: 'darwin', termEndsAfterChecks: setup.termStays === true ? 31 : 0,
-    env: { ...STATE_ENV, PATH: '/bin', FACTORY_HOME: '/test/other', FACTORY_SESSION: 'foreign', TMUX_PANE: '%0' },
+    env: { ...STATE_ENV, ...CLAUDE_ENV, PATH: '/bin', FACTORY_HOME: '/test/other', FACTORY_SESSION: 'foreign', TMUX_PANE: '%0' },
     fetch: () => failure('no answer'),
   });
   const trace: string[] = [];
@@ -141,9 +144,13 @@ const make = async (setup: Setup = {}) => {
   };
   deps.seedDir(FILES.stateDir);
   deps.seedDir(`${HOME}/web`);
+  deps.seedDir(`${CLAUDE_ENV.CLAUDE_CONFIG_DIR}/projects`);
+  seedConversations(deps, ...[ALPHA, BETA, NEXT, COORDINATOR].filter((id) => setup.unsaved?.includes(id) !== true));
   seedOwnHooks(deps, FILES.coordinatorDir);
   value(await writeCoordinatorSession(deps, HOME, COORDINATOR));
-  await hook(deps, COORDINATOR, NODE, 'Stop');
+  const firstHook = (session: string, marker: string, event: HookEvent) =>
+    setup.unsaved?.includes(session) === true ? hook(deps, session, marker, 'SessionStart', 'startup') : hook(deps, session, marker, event);
+  await firstHook(COORDINATOR, NODE, 'Stop');
   for (const [id, event] of Object.entries(events)) {
     const session = workerSession.get(id);
     if (session === undefined) throw new Error('fixture has no worker session');
@@ -151,7 +158,7 @@ const make = async (setup: Setup = {}) => {
     seedOwnHooks(deps, workCopy);
     value(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy, branch: `worker/${id}` }));
     value(await writeWorkerSession(deps, HOME, id, session));
-    await hook(deps, session, id, event);
+    await firstHook(session, id, event);
   }
   const skipped = setup.skipped ?? [];
   const scheduled = value(await scheduleRefreshRun(deps, HOME, {
@@ -232,6 +239,38 @@ describe('refresh runner', () => {
       outcomes: [{ role: 'worker', id: 'alpha', status: 'resumed' }, { role: 'coordinator', id: NODE, status: 'resumed' }],
     });
     expect(lab.deps.terminated).toEqual([WORKER_PID, COORDINATOR_PID]);
+  });
+
+  it('starts a new conversation for a worker and a coordinator that never got a prompt', async () => {
+    const lab = await make({ unsaved: [ALPHA, COORDINATOR] });
+    lab.onSleep(async () => {
+      if (!lab.log.panes().some((pane) => pane.options['@worker'] === 'alpha' && !pane.command.includes('--resume') && pane.command.includes(refreshText.continue))) return;
+      value(await writeWorkerSession(lab.deps, HOME, 'alpha', NEXT));
+      await hook(lab.deps, NEXT, 'alpha', 'UserPromptSubmit');
+    });
+    const record = await finish(lab);
+    expect(record.outcomes).toEqual([
+      { role: 'worker', id: 'alpha', status: 'started', notices: [expect.stringContaining(`holds no conversation ${ALPHA}`)] },
+      { role: 'coordinator', id: NODE, status: 'started', notices: [expect.stringContaining(`holds no conversation ${COORDINATOR}`)] },
+    ]);
+    expect(refreshExitCode(record)).toBe(0);
+    const launches = resumes(lab);
+    expect(launches).toHaveLength(2);
+    for (const { args } of launches) {
+      expect(args).not.toContain('--resume');
+      expect(args).toContain(refreshText.continue);
+    }
+  });
+
+  it('resumes a conversation that the session saves while it stops', async () => {
+    const lab = await make({ unsaved: [ALPHA, COORDINATOR] });
+    const deps: FakeDeps = { ...lab.deps, terminate: (pid) => {
+      lab.deps.seed(conversationFile(pid === WORKER_PID ? ALPHA : COORDINATOR), '{}\n');
+      return lab.deps.terminate(pid);
+    } };
+    const record = value(await runRefresh(deps, lab.request));
+    expect(record.outcomes.map(({ status }) => status)).toEqual(['resumed', 'resumed']);
+    expect(resumes(lab).map(({ args }) => args[args.indexOf('--resume') + 1])).toEqual([ALPHA, COORDINATOR]);
   });
 
   it('reads the pane list once per poll and polls busy workers again after ten seconds', async () => {

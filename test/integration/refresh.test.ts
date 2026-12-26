@@ -1,9 +1,9 @@
-import { access, realpath, writeFile } from 'node:fs/promises';
+import { access, realpath, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { refreshText, refreshWait } from '../../src/names.js';
 import { wordsOfStartCommand } from '../../src/workers/binding.js';
-import { DIST, tmuxSocketOf } from './harness.js';
+import { conversationFileOf, DIST, tmuxSocketOf } from './harness.js';
 import { expectLaunchRule, hasTmux, isAlive, LIFECYCLE_CASE_MS, SESSIONS, useLab, type Marker } from './lifecycle-lab.js';
 import { scaled } from './load.js';
 
@@ -76,6 +76,21 @@ describe.skipIf(!hasTmux)('factory refresh (built binary, separate tmux server)'
     expect(isAlive(before.pid)).toBe(false);
     expect(await board()).toEqual(boardBefore);
     expect(await lab.hasSession('demo')).toBe(true);
+  }, LIFECYCLE_CASE_MS);
+
+  it('starts a new conversation for a worker and a coordinator that never got a prompt, and resumes the other worker', async () => {
+    await lab.node();
+    for (const marker of ['demo', 'alpha'] as const) await unlink(conversationFileOf(lab.box, SESSIONS[marker]));
+
+    const result = await lab.factory('refresh');
+
+    expect(result.code, `${result.stdout}${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain('worker alpha: started');
+    expect(result.stdout).toContain('coordinator demo: started');
+    expect(result.stdout).toContain('A new conversation starts for the worker alpha:');
+    for (const marker of ['demo', 'alpha'] as const) expect(await lab.argvOf(marker)).not.toContain('--resume');
+    await expectResumed('beta');
+    expect(await lab.livePaneOf('alpha')).toBeDefined();
   }, LIFECYCLE_CASE_MS);
 
   it('schedules one runner from the coordinator pane and waits for a new Stop before it restarts that pane', async () => {

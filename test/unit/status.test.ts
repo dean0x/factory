@@ -987,6 +987,19 @@ describe('status: the refresh run record', () => {
     expect(status.warnings).toEqual([expect.stringMatching(/refresh run .*done.*2 notices.*"factory refresh --result"/)]);
   });
 
+  it('names no fault for a session that started with a new conversation', async () => {
+    const made = await make();
+    const { deps, token } = await claim(made);
+    expect((await updateRefreshRun(deps, HOME, token, {
+      kind: 'outcome', outcome: { role: 'worker', id: 'alpha', status: 'started', notices: ['A new conversation starts.'] },
+    })).ok).toBe(true);
+    expect((await updateRefreshRun(deps, HOME, token, { kind: 'done' })).ok).toBe(true);
+
+    const { warnings } = await statusOf(made);
+
+    expect(warnings).toEqual([expect.stringMatching(/refresh run .*done \(1 notice\)/)]);
+  });
+
   it('names the acting worker and its resume command even after cancellation', async () => {
     const made = await make();
     const { deps, token } = await claim(made);

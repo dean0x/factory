@@ -7,7 +7,7 @@ import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
+import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent, type HookStartSource } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
@@ -26,6 +26,7 @@ import {
   type PromptHandler,
   type RunCall,
 } from '../helpers/fake-deps.js';
+import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
 import { runWorker } from '../helpers/package-registry.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedSetupText } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
@@ -221,7 +222,7 @@ const make = (setup: Setup = {}): Made => {
   base = createFakeDeps({
     cwd: '/w',
     os: 'darwin',
-    env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...setup.env },
+    env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...CLAUDE_ENV, ...setup.env },
     run: (call) => {
       if (call.command === 'git') {
         if (call.args[2] === 'worktree') events.push('git worktree-add');
@@ -1284,6 +1285,7 @@ const NEW_PANE = '%7';
 /** The coordinator pane of the session in that fixture. */
 const COORDINATOR_PANE = '%4';
 const ALPHA_SESSION = 'a3f1c2d4-1b2c-4d5e-8f90-123456789abc';
+const NEW_SESSION = 'd6c4f5a7-4e5f-4081-9c23-4567890abcde';
 const BETA_SESSION = 'b4a2d3e5-2c3d-4e6f-9a01-23456789abcd';
 const COORDINATOR_SESSION = '0b6c1f9e-2d3a-4b5c-8d7e-9f0a1b2c3d4e';
 const SEEN_AT = '2030-01-02T03:04:05.678Z';
@@ -1303,6 +1305,8 @@ interface SeedLine {
   readonly session: string;
   /** The last hook event. Null: the line holds only a context percent. Default: Stop. */
   readonly event?: HookEvent | null;
+  /** The source of a session start. Default: the line has none. */
+  readonly source?: HookStartSource;
   /** The session marker of the line. Null: the line has none. Default: alpha. */
   readonly marker?: string | null;
   /** The time of the event. Default: `SEEN_AT`, which is the time of the fake clock at the start of a run. */
@@ -1316,6 +1320,8 @@ interface Seeded {
   readonly pointer?: string | null;
   /** The session that the pointer of the worker beta names. Default: beta has no pointer. */
   readonly betaPointer?: string;
+  /** False: the conversation of the session of alpha is not on disk. */
+  readonly saved?: boolean;
   /** The lines of the heartbeat folder. Default: one idle line of the session of alpha, with the marker alpha. */
   readonly lines?: readonly SeedLine[];
 }
@@ -1330,6 +1336,7 @@ const lineText = (line: SeedLine): string => {
     event_at: event === null ? null : (line.at ?? SEEN_AT),
     context_pct: event === null ? 40 : null,
     pct_at: event === null ? SEEN_AT : null,
+    ...(line.source === undefined ? {} : { start_source: line.source }),
     ...(marker === null ? {} : { session_marker: marker }),
   })}\n`;
 };
@@ -1350,6 +1357,7 @@ const withWorkers = async (setup: Setup = {}, change: Seeded = {}): Promise<Made
   }
   deps.seedDir(COPY);
   deps.seed(SETTINGS_FILE, OWN_SETTINGS);
+  if (change.saved !== false) seedConversations(deps, ALPHA_SESSION);
   const pointer = change.pointer === undefined ? ALPHA_SESSION : change.pointer;
   if (pointer !== null) must(await writeWorkerSession(deps, HOME, 'alpha', pointer));
   if (change.betaPointer !== undefined) must(await writeWorkerSession(deps, HOME, 'beta', change.betaPointer));
@@ -1657,6 +1665,45 @@ describe('worker resume: the hook settings', () => {
     expect(code, sink.errors.join('')).toBe(0);
     expect(made.deps.files.get(SETTINGS_FILE)).toBe(OWN_SETTINGS);
     expect(made.events).toContain('tmux split-window');
+  });
+});
+
+describe('worker resume: a conversation that is not on disk', () => {
+  const POINTER_FILE = `${layoutOf(HOME).stateDir}/workers/alpha/last-session`;
+
+  it('starts a new conversation, says so in one line and saves the id of the new session', async () => {
+    const program: Program = async ({ deps }) => {
+      await writeWorkerSession(deps, HOME, 'alpha', NEW_SESSION);
+    };
+    const made = await withWorkers({ program }, { saved: false, lines: [{ session: ALPHA_SESSION, event: 'SessionStart', source: 'startup' }] });
+    const output = await resumed(made);
+    expect(launchWords(made)).not.toContain('--resume');
+    expect(output.json).toMatchObject({ resumed: false, sessionId: null });
+    expect(plainText(output)).toContain('It starts a new conversation.');
+    expect(output.warnings).toEqual([expect.stringMatching(/^A new conversation starts for the worker alpha: [^\n]*$/)]);
+    expect(output.warnings[0]).toContain(ALPHA_SESSION);
+    expect(made.deps.files.get(POINTER_FILE)?.trim()).toBe(NEW_SESSION);
+  });
+
+  it('still resumes a session that had a prompt, for example when the pane uses another Claude Code folder', async () => {
+    const made = await withWorkers({}, { saved: false });
+    const output = await resumed(made);
+    const words = launchWords(made);
+    expect(words[words.indexOf('--resume') + 1]).toBe(ALPHA_SESSION);
+    expect(output.json).toMatchObject({ resumed: true, sessionId: ALPHA_SESSION });
+    expect(output.warnings).toEqual([expect.stringContaining(`does not find the conversation ${ALPHA_SESSION} of the worker alpha`)]);
+  });
+
+  it('still resumes a conversation that can not be read, and names it', async () => {
+    const made = await withWorkers(
+      { links: { [conversationFile(ALPHA_SESSION)]: '/elsewhere' }, seed: { [conversationFile(NEW_SESSION)]: '{}\n' } },
+      { saved: false },
+    );
+    const output = await resumed(made);
+    const words = launchWords(made);
+    expect(words[words.indexOf('--resume') + 1]).toBe(ALPHA_SESSION);
+    expect(output.warnings).toEqual([expect.stringContaining(`can not read the conversation ${ALPHA_SESSION} of the worker alpha`)]);
+    expect(made.deps.files.get(POINTER_FILE)?.trim()).toBe(ALPHA_SESSION);
   });
 });
 
