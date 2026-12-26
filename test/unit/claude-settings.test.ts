@@ -10,6 +10,8 @@ import {
   ownSettingsEntries,
   ownSettingsEntriesFor,
   requireHookTarget,
+  planGiveBack,
+  writeGiveBack,
   type HookSettingsOutcome,
   type HookSettingsRequest,
 } from '../../src/core/claude-settings.js';
@@ -1096,5 +1098,60 @@ describe('hook settings: the idle compaction value', () => {
     expect(outcomeOf(await ensureHookSettings(deps, request())).kind).toBe('written');
     expect(deps.warned.join('\n')).toContain(LINE);
     expect(stored(deps)).toEqual(EXPECTED_ENTRIES);
+  });
+});
+
+describe('hook settings: the hooks that a dismiss leaves in a folder of the user', () => {
+  it.each([true, false])('keeps an idle value of %s of the user when the hooks are left from a removed worker', async (idle) => {
+    const deps = makeDeps();
+    deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: idle }));
+    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, hooksLeftOver: true, idleCompaction: !idle })));
+    expect(outcome).toMatchObject({ kept: { replaced: ['idleCompaction'] } });
+  });
+});
+
+describe('the give back of the values of the user', () => {
+  const OLD_FILE = '/h/factory/backups/old-settings.json';
+  const MINE = { type: 'command', command: 'my-line' };
+  const OWN = ownSettingsEntries.statusLine;
+  const giveBack = { folder: FOLDER, home: '/h/factory', command: commands.dismiss, idleCompaction: false };
+  const planFor = async (present: Record<string, unknown>, old: Record<string, unknown>) => {
+    const deps = makeDeps();
+    deps.seed(FILE, JSON.stringify(present));
+    const planned = await planGiveBack(deps, giveBack, { text: JSON.stringify(old), file: OLD_FILE });
+    if (!planned.ok) throw new Error(planned.error.message);
+    return { deps, plan: planned.value };
+  };
+
+  it('gives back the two values that the program wrote, and keeps the order of every key', async () => {
+    const present = { model: 'opus', statusLine: OWN, env: { A: '1' }, idleCompaction: false, later: true };
+    const { deps, plan } = await planFor(present, { statusLine: MINE, idleCompaction: true, model: 'sonnet' });
+    expect([plan.givenBack, plan.stays]).toEqual([['statusLine', 'idleCompaction'], []]);
+    expect((await writeGiveBack(deps, giveBack, plan)).ok).toBe(true);
+    expect(deps.files.get(FILE)).toBe(`${JSON.stringify({ ...present, statusLine: MINE, idleCompaction: true }, null, 2)}\n`);
+  });
+
+  it.each([
+    { name: 'a later change of the user', present: { statusLine: { command: 'later' }, idleCompaction: 'never' }, old: { statusLine: MINE, idleCompaction: true }, why: 'changed' },
+    { name: 'a key that the user removed', present: {}, old: { statusLine: MINE, idleCompaction: true }, why: 'changed' },
+    { name: 'the old value in the file already', present: { statusLine: MINE, idleCompaction: true }, old: { statusLine: MINE, idleCompaction: true }, why: 'already' },
+    { name: 'no value of the user in the old text', present: { statusLine: OWN, idleCompaction: false }, old: { statusLine: OWN }, why: 'no-old-value' },
+  ])('gives nothing back and writes nothing for $name', async ({ present, old, why }) => {
+    const { deps, plan } = await planFor(present, old);
+    expect(plan.stays).toEqual([{ key: 'statusLine', why }, { key: 'idleCompaction', why }]);
+    const before = snapshot(deps);
+    expect((await writeGiveBack(deps, giveBack, plan)).ok).toBe(true);
+    expect(snapshot(deps)).toBe(before);
+  });
+
+  it.each([
+    { name: 'the settings file is gone', present: null, old: '{}', message: 'is gone' },
+    { name: 'the settings file holds a list', present: '[]', old: '{}', message: 'is not a JSON object' },
+    { name: 'the old text is not JSON', present: '{}', old: 'no JSON', message: 'is not a JSON object' },
+  ])('plans nothing when $name', async ({ present, old, message }) => {
+    const deps = makeDeps();
+    if (present !== null) deps.seed(FILE, present);
+    const planned = await planGiveBack(deps, giveBack, { text: old, file: OLD_FILE });
+    expect(errorOf(planned).message).toContain(message);
   });
 });
