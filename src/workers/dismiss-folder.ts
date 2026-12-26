@@ -1,41 +1,49 @@
 import { join } from 'node:path';
 import { asSentence, failure, type CliError, type CliResult } from '../cli/errors.js';
-import type { FactoryConfig } from '../config/schema.js';
-import { hookSettingsPlaceOf, planGiveBack, writeGiveBack, type GiveBackPlan, type GiveBackRequest } from '../core/claude-settings.js';
+import {
+  applySettingsReturn,
+  hookSettingsPlaceOf,
+  planSettingsReturn,
+  type BeforeFactory,
+  type ReturnDone,
+  type ReturnPlan,
+  type ReturnRequest,
+} from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
 import type { PaneRow } from '../launch/tmux.js';
-import { commands, commandText, dirs, dismissStopCases, flags, flagText, maxFileBytes, program, roles } from '../names.js';
+import { commands, commandText, dismissStopCases, flags, flagText, program, roles } from '../names.js';
 import { layoutOf } from '../state/layout.js';
-import { keepSettings } from '../state/session-settings.js';
+import { readSettingsBackup, recordSettings } from '../state/session-settings.js';
 import { withStateLock } from '../state/state-lock.js';
 import { dismissLine, stoppedStep } from './dismiss.js';
 import { requireWorkerFolder } from './folder.js';
 import { removeLastSeen } from './last-seen.js';
 import {
   listWorkerRecords,
-  readCheckedFile,
   removeWorkerRecord,
   requireRecord,
   workersInFolder,
   type FolderWorkerRecord,
   type InvalidWorker,
+  type SettingsFacts,
 } from './registry.js';
 import { stopWorker, type StopOutcome } from './stop.js';
 
 /**
- * The dismiss of a worker with a folder of the user. Factory did not make that folder, so this path removes, moves and empties
- * nothing there, and it runs no git command. It ends the pane, gives back the status line and the idle compaction value in the
- * settings file, and removes the record of the worker as the last step.
+ * The dismiss of a worker with a folder of the user. Factory did not make that folder, so this path removes nothing there that
+ * factory did not make, moves and empties nothing, and runs no git command there. It ends the pane, takes factory out of the
+ * settings file when no other worker can use the folder, and removes the record of the worker. With another worker in the folder,
+ * that worker gets the facts of the settings file, so the last dismiss gives the file back.
  */
 
-/** What the dismiss does with the two values of the user in the settings file of the folder. */
-export type GiveBack =
+/** What the dismiss does with the settings file of the folder. */
+export type SettingsReturn =
   /** The folder, the settings file or the backup failed a check: nothing is written below the folder. */
   | { readonly kind: 'untouched'; readonly reason: string }
-  /** There is nothing to give back now: no backup, or another worker can use the folder. */
+  /** There is nothing to do with the file now: no facts, or another worker can use the folder. */
   | { readonly kind: 'none'; readonly reason: string }
-  | { readonly kind: 'values'; readonly plan: GiveBackPlan; readonly request: GiveBackRequest };
+  | { readonly kind: 'return'; readonly plan: ReturnPlan; readonly request: ReturnRequest };
 
 export interface FolderDismissPlan {
   readonly folder: string;
@@ -44,14 +52,16 @@ export interface FolderDismissPlan {
   readonly folderThere: boolean;
   /** The path of the backup that the record names, or null for no name and for a backup that is gone. */
   readonly backup: string | null;
-  /** The other worker of the folder that gets a copy of the backup, with the text of the copy, or null. */
-  readonly heir: { readonly worker: FolderWorkerRecord; readonly text: string } | null;
-  /** Why the other worker can get no copy, or null. */
+  /** True when the dismiss removes that backup: its text is in the file again, or another worker holds a copy. */
+  readonly backupSpent: boolean;
+  /** The other worker of the folder that gets the facts, with the text of the backup for its own copy, or null. */
+  readonly heir: { readonly worker: FolderWorkerRecord; readonly facts: SettingsFacts; readonly text: string | null } | null;
+  /** Why the other worker can get no facts, or null. */
   readonly copyFault: string | null;
-  readonly giveBack: GiveBack;
+  readonly settings: SettingsReturn;
 }
 
-/** Why no value is given back while another worker can use the folder, or null. A record that cannot be read can name the folder. */
+/** Why the file stays as it is while another worker can use the folder, or null. A record that cannot be read can name the folder. */
 const sharedReason = (others: readonly FolderWorkerRecord[], unread: readonly InvalidWorker[]): string | null => {
   if (others.length > 0) {
     const ids = others.map(({ id }) => id).join(', ');
@@ -61,80 +71,67 @@ const sharedReason = (others: readonly FolderWorkerRecord[], unread: readonly In
   return `cannot read the record of ${unread.map(({ name }) => name).join(', ')}, so another ${roles.worker} can use this folder`;
 };
 
-/** The text of the backup, read with no link in its path. */
-const readBackup = async (deps: Deps, home: string, path: string): Promise<CliResult<string>> => {
-  const { stateDir, backupsDir } = layoutOf(home);
-  const read = await readCheckedFile(
-    deps,
-    [{ path: stateDir, what: 'the state folder' }, { path: backupsDir, what: `the ${dirs.backups} folder` }],
-    { path, what: 'the backup' },
-    maxFileBytes,
-    'fatal',
-  );
-  if (!read.ok) return read;
-  if (read.value.state === 'text') return ok(read.value.text);
-  return failure(read.value.state === 'absent' ? `the backup ${path} is gone` : `cannot read the backup ${path}: ${read.value.reason}`);
+/** What the facts say that the file was before factory. A backup that cannot be read is a failure. */
+const beforeFactoryOf = async (deps: Deps, home: string, { before }: SettingsFacts): Promise<CliResult<BeforeFactory>> => {
+  if ('made' in before) return ok({ kind: 'no-file', madeFolder: before.made === 'folder' });
+  const text = await readSettingsBackup(deps, home, before.backup);
+  return text.ok ? ok({ kind: 'text', text: text.value, file: join(layoutOf(home).backupsDir, before.backup) }) : text;
 };
 
-/** The checks of the folder, of the settings file and of the backup, and the change that the give back makes. It writes nothing. */
-const giveBackOf = async (
-  deps: Deps, home: string, config: FactoryConfig, record: FolderWorkerRecord, shared: string | null,
-): Promise<GiveBack> => {
-  const untouched = (error: CliError): GiveBack => ({ kind: 'untouched', reason: error.message });
+/** The checks of the folder, of the settings file and of the backup, and the change that takes factory out. It writes nothing. */
+const settingsReturnOf = async (deps: Deps, home: string, record: FolderWorkerRecord, shared: string | null): Promise<SettingsReturn> => {
+  if (shared !== null) return { kind: 'none', reason: shared };
+  const facts = record.settings;
+  if (facts === undefined) {
+    return { kind: 'none', reason: `${program} recorded no write of the settings file for the ${roles.worker} ${record.id}` };
+  }
+  const untouched = (error: CliError): SettingsReturn => ({ kind: 'untouched', reason: error.message });
   const checked = await requireWorkerFolder(deps, home, record, dismissLine(record.id));
   if (!checked.ok) return untouched(checked.error);
-  const { file } = hookSettingsPlaceOf(record.folder);
-  const found = await deps.fs.lstat(file);
-  if (!found.ok) return untouched(found.error);
-  if (found.value === null) return { kind: 'untouched', reason: `the settings file ${file} is gone` };
-  if (shared !== null) return { kind: 'none', reason: shared };
-  if (record.settingsBackup === undefined) {
-    return { kind: 'none', reason: `${program} kept no backup of the settings file for the ${roles.worker} ${record.id}` };
-  }
-  const oldFile = join(layoutOf(home).backupsDir, record.settingsBackup);
-  const text = await readBackup(deps, home, oldFile);
-  if (!text.ok) return untouched(text.error);
-  const request: GiveBackRequest = {
-    home,
-    folder: record.folder,
-    command: `${dismissLine(record.id)} ${flagText(flags.yes)}`,
-    idleCompaction: config.core.session.idle_compaction,
-  };
-  const plan = await planGiveBack(deps, request, { text: text.value, file: oldFile });
-  return plan.ok ? { kind: 'values', plan: plan.value, request } : untouched(plan.error);
+  const before = await beforeFactoryOf(deps, home, facts);
+  if (!before.ok) return untouched(before.error);
+  const request: ReturnRequest = { home, folder: record.folder, command: `${dismissLine(record.id)} ${flagText(flags.yes)}` };
+  const plan = await planSettingsReturn(deps, request, before.value, facts);
+  return plan.ok ? { kind: 'return', plan: plan.value, request } : untouched(plan.error);
 };
 
 /**
  * What a dismiss of this worker does with the folder. It reads only. While another record names the folder, or a record cannot be
- * read, nothing is given back. Another worker of the folder that has no backup then gets a copy of this one, so a record names the
- * old values of the user. A record names only a backup of its own worker, so the file itself does not change hands.
+ * read, the settings file stays. When this worker holds the facts and no other worker of the folder does, one of them gets the
+ * facts, with a backup of its own, because a record names only a backup of its own worker.
  */
-export const planFolderDismiss = async (
-  deps: Deps, home: string, config: FactoryConfig, record: FolderWorkerRecord,
-): Promise<CliResult<FolderDismissPlan>> => {
+export const planFolderDismiss = async (deps: Deps, home: string, record: FolderWorkerRecord): Promise<CliResult<FolderDismissPlan>> => {
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return listed;
   const others = workersInFolder(deps, listed.value.workers, record.folder).filter(({ id }) => id !== record.id);
   const folder = await deps.fs.lstat(record.folder);
+  const facts = record.settings;
+  const name = facts !== undefined && 'backup' in facts.before ? facts.before.backup : null;
   let backup: string | null = null;
-  if (record.settingsBackup !== undefined) {
-    const path = join(layoutOf(home).backupsDir, record.settingsBackup);
+  if (name !== null) {
+    const path = join(layoutOf(home).backupsDir, name);
     const found = await deps.fs.lstat(path);
     if (!found.ok) return found;
     backup = found.value === null ? null : path;
   }
-  const next = backup === null ? undefined : others.find((other) => other.settingsBackup === undefined);
-  const copied = next === undefined || backup === null ? null : await readBackup(deps, home, backup);
+  let heir: FolderDismissPlan['heir'] = null;
+  let copyFault: string | null = null;
+  const [next] = others;
+  if (facts !== undefined && next !== undefined && others.every(({ settings }) => settings === undefined)) {
+    const text = name === null ? ok(null) : await readSettingsBackup(deps, home, name);
+    if (text.ok) heir = { worker: next, facts, text: text.value };
+    else copyFault = `the ${roles.worker} ${next.id} gets no copy of the backup: ${text.error.message}`;
+  }
+  const settings = await settingsReturnOf(deps, home, record, sharedReason(others, listed.value.invalid));
   return ok({
     folder: record.folder,
     settingsFile: hookSettingsPlaceOf(record.folder).file,
     folderThere: folder.ok && folder.value !== null,
     backup,
-    heir: next !== undefined && copied?.ok === true ? { worker: next, text: copied.value } : null,
-    copyFault: next !== undefined && copied?.ok === false
-      ? `the ${roles.worker} ${next.id} gets no copy of the backup: ${copied.error.message}`
-      : null,
-    giveBack: await giveBackOf(deps, home, config, record, sharedReason(others, listed.value.invalid)),
+    backupSpent: backup !== null && (heir !== null || (settings.kind === 'return' && settings.plan.state === 'as-before')),
+    heir,
+    copyFault,
+    settings,
   });
 };
 
@@ -142,7 +139,6 @@ export interface FolderFreeRequest {
   readonly home: string;
   /** The tmux session of the node: the id of the node. */
   readonly session: string;
-  readonly config: FactoryConfig;
   readonly workerId: string;
   /** The list of the panes of the session that the command read once, or null when no session runs. */
   readonly panes: readonly PaneRow[] | null;
@@ -158,6 +154,10 @@ export interface FreedFolderWorker {
   readonly plan: FolderDismissPlan;
   /** The path of the copy of the backup that another worker got, or null. */
   readonly copy: string | null;
+  /** What happened with the folder `.claude`, or null when the free did not touch the folder. */
+  readonly returned: ReturnDone | null;
+  /** Why a backup that is spent stays, or null. */
+  readonly backupFault: string | null;
 }
 
 /** The same error with what is done and what is left. A second run does the steps that are left. */
@@ -167,15 +167,21 @@ const withStepsLeft = (error: CliError, workerId: string, done: readonly string[
   hint: error.hint ?? `Run "${commandText(`${dismissLine(workerId)} ${flagText(flags.yes)}`)}" again.`,
 });
 
+/** The step that a return of the settings file has done, or none when it changed nothing. */
+const returnedStep = ({ write, remove, givenBack }: ReturnPlan): readonly string[] => {
+  if (write === null && !remove) return [];
+  return [givenBack.length === 0 ? `took ${program} out of the settings file` : `gave back your value of ${givenBack.join(' and ')}`];
+};
+
 /**
  * Frees a worker with a folder after every check passed. In order: the pane ends (`stopWorker`). Then, under the state lock, so
- * that no launch writes the settings of a folder between the steps: the check of the request; another worker of the folder gets a
- * copy of the backup; the values of the user are given back; the last-seen line and the record folder are deleted. A step that
- * fails stops the free, and the record stays.
+ * that no launch writes the settings of a folder between the steps: the check of the request; another worker of the folder gets
+ * the facts and a copy of the backup; factory goes out of the settings file; the last-seen line and the record folder are
+ * deleted; a spent backup is removed. A step that fails stops the free, and the record stays. A backup that stays is a warning.
  */
 export const freeFolderWorker = async (deps: Deps, request: FolderFreeRequest): Promise<CliResult<FreedFolderWorker>> => {
-  const { home, session, config, workerId, panes, lineSession, beforeRemoval } = request;
-  const giveBackStep = 'give back the values of the user';
+  const { home, session, workerId, panes, lineSession, beforeRemoval } = request;
+  const giveBackStep = 'give back the settings file';
   const recordStep = `delete the record of the ${roles.worker} ${workerId}`;
   const done: string[] = [];
   const stopped: CliResult<StopOutcome> =
@@ -194,23 +200,25 @@ export const freeFolderWorker = async (deps: Deps, request: FolderFreeRequest): 
     if (!current.ok) return current;
     const record = current.value;
     if (record.folder === undefined) return failure(`the record of the ${roles.worker} ${workerId} changed`);
-    const planned = await planFolderDismiss(deps, home, config, record);
+    const planned = await planFolderDismiss(deps, home, record);
     if (!planned.ok) return planned;
-    const { heir, giveBack } = planned.value;
+    const { heir, settings, backup, backupSpent } = planned.value;
     let copy: string | null = null;
     if (heir !== null) {
-      const kept = await keepSettings(deps, {
-        home, folder: heir.worker.folder, workerId: heir.worker.id, folderRecord: heir.worker,
-        command: `${dismissLine(workerId)} ${flagText(flags.yes)}`, idleCompaction: config.core.session.idle_compaction,
-      }, heir.text);
+      const facts = heir.text === null ? heir.facts : { ...heir.facts, before: { text: heir.text } };
+      const kept = await recordSettings(deps, home, heir.worker, facts, `${dismissLine(workerId)} ${flagText(flags.yes)}`);
       if (!kept.ok) return kept;
       copy = kept.value;
-      done.push(`put a copy of the backup in ${copy} for the ${roles.worker} ${heir.worker.id}`);
+      done.push(copy === null
+        ? `gave the facts of the settings file to the ${roles.worker} ${heir.worker.id}`
+        : `put a copy of the backup in ${copy} for the ${roles.worker} ${heir.worker.id}`);
     }
-    if (giveBack.kind === 'values' && giveBack.plan.givenBack.length > 0) {
-      const written = await writeGiveBack(deps, giveBack.request, giveBack.plan);
-      if (!written.ok) return written;
-      done.push(`gave back your value of ${giveBack.plan.givenBack.join(' and ')}`);
+    let returned: ReturnDone | null = null;
+    if (settings.kind === 'return') {
+      const applied = await applySettingsReturn(deps, settings.request, settings.plan);
+      if (!applied.ok) return applied;
+      returned = applied.value;
+      done.push(...returnedStep(settings.plan));
     }
     left = [recordStep];
     if (lineSession !== null) {
@@ -219,7 +227,9 @@ export const freeFolderWorker = async (deps: Deps, request: FolderFreeRequest): 
       done.push('deleted the last-seen line');
     }
     const removed = await removeWorkerRecord(deps, home, workerId);
-    return removed.ok ? ok({ plan: planned.value, copy }) : removed;
+    if (!removed.ok) return removed;
+    const gone = backup === null || !backupSpent ? ok(undefined) : await deps.fs.removeFile(backup);
+    return ok({ plan: planned.value, copy, returned, backupFault: gone.ok ? null : gone.error.message });
   };
   const result = await withStateLock(deps, layoutOf(home), steps);
   return result.ok

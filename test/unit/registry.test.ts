@@ -112,11 +112,17 @@ describe('folder worker records', () => {
   const folder = '/owner/work';
   const settingsBackup = '2030-01-02T03-04-05-678Z-claude-settings-worker-with-folder.json';
   const file = { schema: schemaIds.workerRecord, id, folder, created_at: T0 };
+  const sha256 = 'a'.repeat(64);
+  const written = { settings_sha256: sha256, settings_idle: false };
 
-  it.each([{}, { settingsBackup }])('writes and reads a folder record beside an unchanged copy record (%j)', async (backup) => {
+  it.each([
+    [{}, {}],
+    [{ settings: { before: { backup: settingsBackup }, sha256, idle: false } }, { settings_backup: settingsBackup, ...written }],
+    [{ settings: { before: { made: 'folder' as const }, sha256, idle: false } }, { settings_made: 'folder', ...written }],
+  ])('writes and reads a folder record beside an unchanged copy record (%j)', async (facts, stored) => {
     const deps = make();
     expect((await writeWorkerRecord(deps, HOME, worker())).ok).toBe(true);
-    const folderWorker = { id, folder, ...backup };
+    const folderWorker = { id, folder, ...facts };
     const result = await writeWorkerRecord(deps, HOME, folderWorker);
     expect(result).toEqual({ ok: true, value: { ...folderWorker, createdAt: T0 } });
     const { workers } = await listOf(deps);
@@ -124,8 +130,7 @@ describe('folder worker records', () => {
       ['web-search', '/h/node/work-copies/web/web-search', 'web'], [id, folder, null],
     ]);
     expect(await readOf(deps, id)).toEqual({ state: 'valid', record: { ...folderWorker, createdAt: T0 } });
-    const backupKey = 'settingsBackup' in backup ? { settings_backup: backup.settingsBackup } : {};
-    expect(deps.files.get(recordPath(id))).toBe(`${JSON.stringify({ ...file, ...backupKey })}\n`);
+    expect(deps.files.get(recordPath(id))).toBe(`${JSON.stringify({ ...file, ...stored })}\n`);
     expect(deps.files.get(recordPath('web-search'))).toBe(`${JSON.stringify(fileOf())}\n`);
   });
 
@@ -133,8 +138,14 @@ describe('folder worker records', () => {
     { project: 'web' },
     { work_copy: '/h/node/work-copies/web/with-folder' },
     { branch: 'worker/with-folder' },
-    { settings_backup: `elsewhere/${settingsBackup}` },
-    { settings_backup: settingsBackup.replace('with-folder', 'another') },
+    { settings_backup: `elsewhere/${settingsBackup}`, ...written },
+    { settings_backup: settingsBackup.replace('with-folder', 'another'), ...written },
+    { settings_backup: settingsBackup, settings_made: 'file', ...written },
+    { settings_backup: settingsBackup },
+    { settings_made: 'file', settings_sha256: sha256 },
+    { settings_made: 'all', ...written },
+    { settings_made: 'file', settings_sha256: 'short', settings_idle: false },
+    written,
   ])('refuses a folder record with %j and lists the other worker', async (change) => {
     const deps = make();
     seedRecord(deps);

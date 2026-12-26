@@ -11,15 +11,14 @@ import {
   ownSettingsEntries,
   ownSettingsEntriesFor,
   requireHookTarget,
-  planGiveBack,
   planSettingsReturn,
   textAfterUserChange,
   withoutOwnEntries,
-  writeGiveBack,
   type HookSettingsOutcome,
   type BeforeFactory,
   type HookSettingsRequest,
   type ReturnPlan,
+  type SettingsWrite,
 } from '../../src/core/claude-settings.js';
 import { sha256Hex } from '../../src/blocks/managed.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -89,7 +88,7 @@ const request = (overrides: Partial<HookSettingsRequest> = {}): HookSettingsRequ
   dryRun: false,
   command: commands.start,
   idleCompaction: false,
-  keepOld: async () => ok(KEPT),
+  beforeWrite: async () => ok(KEPT),
   ...overrides,
 });
 
@@ -306,20 +305,20 @@ describe('hook settings: the change', () => {
 describe('hook settings: the old text before a write that replaces a value of the user', () => {
   const OLD = '{ "statusLine": { "type": "command", "command": "my-line" },\n  "model": "opus" }';
 
-  it('gives the bytes of the file to the keeper before the first write, and names the path and the key', async () => {
+  it('gives the write to the step before the first write, and names the path and the key', async () => {
     const log: string[] = [];
-    const kept: string[] = [];
+    const writes: SettingsWrite[] = [];
     const deps = makeDeps();
     deps.seed(FILE, OLD);
-    const keepOld = async (text: string): Promise<CliResult<string>> => {
+    const beforeWrite = async (write: SettingsWrite): Promise<CliResult<string>> => {
       log.push('keep');
-      kept.push(text);
+      writes.push(write);
       return ok(KEPT);
     };
-    expect(outcomeOf(await ensureHookSettings(logged(deps, log), request({ keepOld })))).toEqual({
+    expect(outcomeOf(await ensureHookSettings(logged(deps, log), request({ beforeWrite })))).toEqual({
       kind: 'written', file: FILE, kept: { path: KEPT, replaced: ['statusLine'] },
     });
-    expect(kept).toEqual([OLD]);
+    expect(writes).toEqual([{ old: OLD, next: deps.files.get(FILE), replaced: ['statusLine'] }]);
     expect(log.slice(0, 2)).toEqual(['warn', 'keep']);
     expect(stored(deps)).toEqual({ model: 'opus', ...EXPECTED_ENTRIES });
   });
@@ -335,12 +334,12 @@ describe('hook settings: the old text before a write that replaces a value of th
     const deps = makeDeps();
     const old = `${JSON.stringify({ statusLine: { type: 'command', command: 'my-line' }, idleCompaction: idle }, null, 2)}\n`;
     deps.seed(FILE, old);
-    const saved: string[] = [];
-    const keepOld = async (text: string) => {
-      saved.push(text);
+    const saved: (string | null)[] = [];
+    const beforeWrite = async (write: SettingsWrite) => {
+      saved.push(write.old);
       return ok(KEPT);
     };
-    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, idleCompaction: !idle, keepOld })));
+    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, idleCompaction: !idle, beforeWrite })));
     expect(outcome).toMatchObject({ kept: { path: KEPT, replaced: ['statusLine', 'idleCompaction'] } });
     expect(saved).toEqual([old]);
   });
@@ -350,6 +349,16 @@ describe('hook settings: the old text before a write that replaces a value of th
     deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: true }));
     const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true })));
     expect(outcome).toEqual({ kind: 'written', file: FILE });
+  });
+
+  it.each([
+    [false, true, ['idleCompaction']],
+    [true, false, []],
+  ])('takes an idle value that differs from the written one (%s) for a value of the user', async (writtenIdle, _fits, replaced) => {
+    const deps = makeDeps();
+    deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: true }));
+    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, writtenIdle })));
+    expect(outcome.kind === 'written' ? (outcome.kept?.replaced ?? []) : null).toEqual(replaced);
   });
 
   it('keeps the old text for an idle compaction value that is not a boolean', async () => {
@@ -362,27 +371,24 @@ describe('hook settings: the old text before a write that replaces a value of th
     ['there is no file', null],
     ['the file has another key only', { model: 'opus' }],
     ['the idle compaction value is the other boolean', { ...EXPECTED_ENTRIES, idleCompaction: true }],
-  ])('keeps no old text when %s', async (_name, content) => {
+  ])('keeps no old text of the coordinator when %s', async (_name, content) => {
     const deps = makeDeps();
+    deps.seedDir('/h/factory/.factory');
     if (content !== null) deps.seed(FILE, JSON.stringify(content));
-    let calls = 0;
-    const keepOld = async (): Promise<CliResult<string>> => {
-      calls += 1;
-      return ok(KEPT);
-    };
-    expect(outcomeOf(await ensureHookSettings(deps, request({ keepOld })))).toEqual({ kind: 'written', file: FILE });
-    expect(calls).toBe(0);
+    const result = await settleSessionSettings(deps, { ...request({ home: '/h/factory' }), workerId: null });
+    expect(outcomeOf(result)).toEqual({ kind: 'written', file: FILE });
+    expect([...deps.files.keys()].filter((path) => path.startsWith('/h/factory/.factory/backups/'))).toEqual([]);
   });
 
   it('keeps a later edit if the file changes during the backup', async () => {
     const deps = makeDeps();
     deps.seed(FILE, OLD);
     const edit = '{"model":"other","permissions":{"deny":["Edit(/notes)"]}}';
-    const keepOld = async () => {
+    const beforeWrite = async () => {
       deps.seed(FILE, edit);
       return ok(KEPT);
     };
-    const result = await ensureHookSettings(deps, request({ keepOld }));
+    const result = await ensureHookSettings(deps, request({ beforeWrite }));
     expect(errorOf(result).message).toContain('the file changed');
     expect(JSON.stringify(result)).toContain(`A copy of the file is in ${KEPT}.`);
     expect(deps.files.get(FILE)).toBe(edit);
@@ -411,7 +417,7 @@ describe('hook settings: the old text before a write that replaces a value of th
     const log: string[] = [];
     const deps = makeDeps();
     deps.seed(FILE, OLD);
-    const error = errorOf(await ensureHookSettings(logged(deps, log), request({ keepOld: async () => failure('no space for the backup') })));
+    const error = errorOf(await ensureHookSettings(logged(deps, log), request({ beforeWrite: async () => failure('no space for the backup') })));
     expect(error.message).toBe('no space for the backup');
     expect(deps.files.get(FILE)).toBe(OLD);
     expect(log).toEqual(['warn']);
@@ -430,10 +436,10 @@ describe('hook settings: the old text before a write that replaces a value of th
   it('keeps nothing in a dry run', async () => {
     const deps = makeDeps();
     deps.seed(FILE, OLD);
-    const keepOld = async (): Promise<CliResult<string>> => {
+    const beforeWrite = async (): Promise<CliResult<string>> => {
       throw new Error('a dry run must not keep a text');
     };
-    expect(outcomeOf(await ensureHookSettings(deps, request({ keepOld, dryRun: true }))).kind).toBe('would-write');
+    expect(outcomeOf(await ensureHookSettings(deps, request({ beforeWrite, dryRun: true }))).kind).toBe('would-write');
   });
 });
 
@@ -944,6 +950,17 @@ describe('hook settings: with the real file system', () => {
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ model: 'opus', ...EXPECTED_ENTRIES });
   });
 
+  it('keeps the whole mode of a file of a folder of the user, also the bits that the umask takes', async () => {
+    const { session, deps } = await fresh();
+    const folder = join(session, '.claude');
+    await mkdir(folder);
+    const file = join(folder, 'settings.local.json');
+    await writeFile(file, '{"model":"opus"}', 'utf8');
+    await chmod(file, 0o666);
+    expect(outcomeOf(await ensureHookSettings(deps, request({ folder: session, folderWorker: true }))).kind).toBe('written');
+    expect((await lstat(file)).mode & 0o777).toBe(0o666);
+  });
+
   it('writes once, and a second call finds the entries in place', async () => {
     const { session, deps } = await fresh();
     await ensureHookSettings(deps, request({ folder: session }));
@@ -1105,61 +1122,6 @@ describe('hook settings: the idle compaction value', () => {
     expect(outcomeOf(await ensureHookSettings(deps, request())).kind).toBe('written');
     expect(deps.warned.join('\n')).toContain(LINE);
     expect(stored(deps)).toEqual(EXPECTED_ENTRIES);
-  });
-});
-
-describe('hook settings: the hooks that a dismiss leaves in a folder of the user', () => {
-  it.each([true, false])('keeps an idle value of %s of the user when the hooks are left from a removed worker', async (idle) => {
-    const deps = makeDeps();
-    deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: idle }));
-    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, hooksLeftOver: true, idleCompaction: !idle })));
-    expect(outcome).toMatchObject({ kept: { replaced: ['idleCompaction'] } });
-  });
-});
-
-describe('the give back of the values of the user', () => {
-  const OLD_FILE = '/h/factory/backups/old-settings.json';
-  const MINE = { type: 'command', command: 'my-line' };
-  const OWN = ownSettingsEntries.statusLine;
-  const giveBack = { folder: FOLDER, home: '/h/factory', command: commands.dismiss, idleCompaction: false };
-  const planFor = async (present: Record<string, unknown>, old: Record<string, unknown>) => {
-    const deps = makeDeps();
-    deps.seed(FILE, JSON.stringify(present));
-    const planned = await planGiveBack(deps, giveBack, { text: JSON.stringify(old), file: OLD_FILE });
-    if (!planned.ok) throw new Error(planned.error.message);
-    return { deps, plan: planned.value };
-  };
-
-  it('gives back the two values that the program wrote, and keeps the order of every key', async () => {
-    const present = { model: 'opus', statusLine: OWN, env: { A: '1' }, idleCompaction: false, later: true };
-    const { deps, plan } = await planFor(present, { statusLine: MINE, idleCompaction: true, model: 'sonnet' });
-    expect([plan.givenBack, plan.stays]).toEqual([['statusLine', 'idleCompaction'], []]);
-    expect((await writeGiveBack(deps, giveBack, plan)).ok).toBe(true);
-    expect(deps.files.get(FILE)).toBe(`${JSON.stringify({ ...present, statusLine: MINE, idleCompaction: true }, null, 2)}\n`);
-  });
-
-  it.each([
-    { name: 'a later change of the user', present: { statusLine: { command: 'later' }, idleCompaction: 'never' }, old: { statusLine: MINE, idleCompaction: true }, why: 'changed' },
-    { name: 'a key that the user removed', present: {}, old: { statusLine: MINE, idleCompaction: true }, why: 'changed' },
-    { name: 'the old value in the file already', present: { statusLine: MINE, idleCompaction: true }, old: { statusLine: MINE, idleCompaction: true }, why: 'already' },
-    { name: 'no value of the user in the old text', present: { statusLine: OWN, idleCompaction: false }, old: { statusLine: OWN }, why: 'no-old-value' },
-  ])('gives nothing back and writes nothing for $name', async ({ present, old, why }) => {
-    const { deps, plan } = await planFor(present, old);
-    expect(plan.stays).toEqual([{ key: 'statusLine', why }, { key: 'idleCompaction', why }]);
-    const before = snapshot(deps);
-    expect((await writeGiveBack(deps, giveBack, plan)).ok).toBe(true);
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it.each([
-    { name: 'the settings file is gone', present: null, old: '{}', message: 'is gone' },
-    { name: 'the settings file holds a list', present: '[]', old: '{}', message: 'is not a JSON object' },
-    { name: 'the old text is not JSON', present: '{}', old: 'no JSON', message: 'is not a JSON object' },
-  ])('plans nothing when $name', async ({ present, old, message }) => {
-    const deps = makeDeps();
-    if (present !== null) deps.seed(FILE, present);
-    const planned = await planGiveBack(deps, giveBack, { text: old, file: OLD_FILE });
-    expect(errorOf(planned).message).toContain(message);
   });
 });
 

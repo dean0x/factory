@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliResult } from '../../src/cli/errors.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
+import { sha256Hex } from '../../src/blocks/managed.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
@@ -207,7 +208,9 @@ describe('the settings backup of a folder worker', () => {
     await deps.fs.chmod(recordFile, 0o640);
     expect(await launched(made, { proxy: null }, change)).toMatchObject({ settingsBackup: backup });
     expect(deps.files.get(backup)).toBe(old);
-    expect(JSON.parse(deps.files.get(recordFile) ?? 'null')).toEqual({ ...before, settings_backup: backup.split('/').at(-1) });
+    expect(JSON.parse(deps.files.get(recordFile) ?? 'null')).toEqual({
+      ...before, settings_backup: backup.split('/').at(-1), settings_sha256: sha256Hex(deps.files.get(settings) ?? ''), settings_idle: !idle,
+    });
     expect(await deps.fs.statInfo(recordFile)).toMatchObject({ value: { mode: 0o640 } });
     expect(deps.files.get(copyFile)).toBe(copyBefore);
     expect(JSON.parse(deps.files.get(settings) ?? 'null')).toMatchObject({ idleCompaction: !idle, permissions });

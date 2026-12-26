@@ -99,20 +99,31 @@ export interface HookSettingsTarget extends HookSettingsPlace {
   readonly home: string;
   /** The value of `session.idle_compaction`. The file gets this value in the key `idleCompaction`. */
   readonly idleCompaction: boolean;
-  /** A folder of the user: its own permission rules stay. */
+  /** A folder of the user: its own permission rules stay, and a write keeps the exact mode of the file. */
   readonly folderWorker?: true;
   /**
-   * For a folder of the user: the hooks of the program in its settings file can be left from a worker that a dismiss removed. So
-   * they do not prove that the program wrote the idle value, and a true or false there is a value of the user.
+   * For a folder of the user: the idle value that the program wrote there, when a record holds it. Another true or false value in
+   * the file is then a value of the user.
    */
-  readonly hooksLeftOver?: true;
+  readonly writtenIdle?: boolean;
+}
+
+/** A write that is about to happen: the text of the file, the new text and the keys whose value of the user it replaces. */
+export interface SettingsWrite {
+  /** Null when there is no file. */
+  readonly old: string | null;
+  readonly next: string;
+  readonly replaced: readonly string[];
 }
 
 export interface HookSettingsRequest extends HookSettingsTarget {
   /** True for a dry run: the call checks the target and returns the change. It writes nothing. */
   readonly dryRun: boolean;
-  /** Keeps the old text of the file before a write that replaces a value of the user, and gives its path. A failure stops the write. */
-  readonly keepOld: (text: string) => Promise<CliResult<string>>;
+  /**
+   * Keeps what a later step needs, before each write. The value is the path of a file that holds the old values, or null when it
+   * kept none. A failure stops the write.
+   */
+  readonly beforeWrite: (write: SettingsWrite) => Promise<CliResult<string | null>>;
 }
 
 /** The old text of a settings file: its path, and the keys whose value the write replaced. */
@@ -261,7 +272,10 @@ interface Change {
   readonly settings: Settings;
   /** One line for each entry that the write adds, replaces or removes. Empty when the entries are in place. */
   readonly lines: readonly string[];
-  /** The keys with a value of the user that the write replaces: a status line, or an idle compaction value that is not a boolean. */
+  /**
+   * The keys with a value of the user that the write replaces: a status line, an idle compaction value that is not a boolean, and
+   * in a folder of the user also a true or false that the program did not write.
+   */
   readonly replaced: readonly string[];
 }
 
@@ -408,7 +422,8 @@ const changeOf = async (deps: Deps, existing: Settings, file: string, target: Ho
   const idle = idleCompactionLines(oldIdle, target.idleCompaction);
   const replacesOwnerIdle = oldIdle !== undefined && idle.length > 0 && (
     typeof oldIdle !== 'boolean'
-    || (target.folderWorker === true && (target.hooksLeftOver === true || !holdsAnyOwnCommand(existing)))
+    || (target.folderWorker === true
+      && (target.writtenIdle === undefined ? !holdsAnyOwnCommand(existing) : oldIdle !== target.writtenIdle))
   );
   const cleaned = target.folderWorker === true ? { settings: existing, lines: [] } : await removeOldRules(deps, existing, target);
   return ok({
@@ -511,8 +526,8 @@ export const holdsOwnHook = async (deps: Deps, place: HookSettingsPlace): Promis
  * a link, a real path outside the session folder
  * or inside the user settings folder is a stop (exit 4), and a file that is not a JSON object is a failure (exit 1) that leaves its
  * bytes. Entries in place need no write. Else the call shows the change with its target and writes it, and every other key stays.
- * Before a write that replaces a value of the user, `keepOld` keeps the old text. When it fails, the file stays as it is. A dry run
- * returns the change and writes nothing. The key that turns every hook off stays as it is, and the outcome names it.
+ * Before the write, `beforeWrite` keeps what it must. When it fails, the file stays as it is. A dry run returns the change and
+ * writes nothing. The key that turns every hook off stays as it is, and the outcome names it.
  */
 export const ensureHookSettings = async (deps: Deps, request: HookSettingsRequest): Promise<CliResult<HookSettingsOutcome>> => {
   const planned = await planChange(deps, request);
@@ -526,7 +541,9 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
   deps.warn(shown);
   const info = text === null ? ok(null) : await deps.fs.statInfo(target.file);
   if (!info.ok) return info;
-  const path = text !== null && replaced.length > 0 ? await request.keepOld(text) : ok(null);
+  const mode = info.value?.mode ?? localFileModes.private;
+  const next = settingsText(settings);
+  const path = await request.beforeWrite({ old: text, next, replaced });
   if (!path.ok) return path;
   // Claude Code can save a permission rule while the backup is made. Do not replace that edit.
   const current = await readTarget(deps, request);
@@ -537,14 +554,15 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
     }
     return writeInFolder(
       deps,
-      { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode: info.value?.mode ?? localFileModes.private },
-      settingsText(settings),
+      { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode },
+      next,
+      // The umask of the run takes bits from a new file, so the file of the user gets its own mode again.
+      request.folderWorker === true ? (temporary) => deps.fs.chmod(temporary, mode) : undefined,
     );
   };
   const written = await write();
-  if (path.value === null) return written.ok ? ok({ kind: 'written', ...facts }) : written;
-  if (!written.ok) return err(withErrorFacts(written.error, [`A copy of the file is in ${path.value}.`]));
-  return ok({ kind: 'written', ...facts, kept: { path: path.value, replaced } });
+  if (!written.ok) return path.value === null ? written : err(withErrorFacts(written.error, [`A copy of the file is in ${path.value}.`]));
+  return ok({ kind: 'written', ...facts, ...(path.value === null || replaced.length === 0 ? {} : { kept: { path: path.value, replaced } }) });
 };
 
 /** The keys of the two values of the user that factory replaces. */
@@ -642,93 +660,6 @@ export const textAfterUserChange = (
   const { settings } = withoutOwnEntries(now.value.settings, before.value.settings, idle);
   if (sameJson(settings, before.value.settings)) return ok(null);
   return ok(sameJson(settings, now.value.settings) ? present.text : settingsText(settings));
-};
-
-/** Why a value stays as it is: a later change of the user, the old value is there already, or the old text holds no value of the user. */
-export type StayReason = 'changed' | 'already' | 'no-old-value';
-
-/** What the give back does with each of the two values. */
-export interface GiveBackValues {
-  readonly givenBack: readonly GiveBackKey[];
-  readonly stays: readonly { readonly key: GiveBackKey; readonly why: StayReason }[];
-}
-
-export interface GiveBackRequest extends HookSettingsPlace {
-  /** The node home. */
-  readonly home: string;
-  /** The value of `session.idle_compaction`: the idle value that the program writes. */
-  readonly idleCompaction: boolean;
-}
-
-export interface GiveBackPlan extends GiveBackValues {
-  /** The text that the plan read. */
-  readonly text: string;
-  /** The settings with each old value in its place. Every other key keeps its value and its order. */
-  readonly settings: Readonly<Record<string, unknown>>;
-}
-
-/** The value that the program writes, and the value of the old text when it is a value of the user. */
-const giveBackValue = (
-  current: Settings, old: Settings, key: GiveBackKey, written: unknown,
-): StayReason | 'give' => {
-  if (!Object.hasOwn(old, key) || isDeepStrictEqual(old[key], ownSettingsEntries.statusLine)) return 'no-old-value';
-  if (isDeepStrictEqual(current[key], old[key])) return 'already';
-  return isDeepStrictEqual(current[key], written) ? 'give' : 'changed';
-};
-
-/**
- * What a give back changes in the settings file of the session folder: the status line and the idle compaction value, and each only
- * when the old text holds a value of the user and the file still holds the value that the program writes. The checks of the target
- * are those of a settings write. A folder or a file that is not there, a link, and a file or an old text that is no JSON object are
- * failures or stops. The call writes nothing.
- */
-export const planGiveBack = async (
-  deps: Deps, request: GiveBackRequest, old: { readonly text: string; readonly file: string },
-): Promise<CliResult<GiveBackPlan>> => {
-  const read = await readTarget(deps, request);
-  if (!read.ok) return read;
-  const { target, content } = read.value;
-  if (content === null) return failure(`${target.file} is gone`);
-  const kept = parseSettings(old.text, old.file, request.command);
-  if (!kept.ok) return kept;
-  const keys = [
-    [claudeSettingKeys.statusLine, ownSettingsEntries.statusLine],
-    [claudeSettingKeys.idleCompaction, request.idleCompaction],
-  ] as const;
-  const found = keys.map(([key, written]) => ({ key, result: giveBackValue(content.settings, kept.value.settings, key, written) }));
-  const givenBack = found.filter(({ result }) => result === 'give').map(({ key }) => key);
-  return ok({
-    text: content.text,
-    givenBack,
-    stays: found.flatMap(({ key, result }) => (result === 'give' ? [] : [{ key, why: result }])),
-    settings: { ...content.settings, ...Object.fromEntries(givenBack.map((key) => [key, kept.value.settings[key]])) },
-  });
-};
-
-/**
- * Write the values of the plan into the settings file, in a folder that exists, with the mode of the file. The write does not follow
- * a link, and it stops when the text of the file is not the text that the plan read. With no value to give back, nothing is written.
- */
-export const writeGiveBack = async (deps: Deps, request: GiveBackRequest, plan: GiveBackPlan): Promise<CliResult<void>> => {
-  if (plan.givenBack.length === 0) return ok(undefined);
-  const { folder, claudeFolder, file } = targetOf(request.folder);
-  const info = await deps.fs.statInfo(file);
-  if (!info.ok) return info;
-  const mode = info.value?.mode ?? localFileModes.private;
-  return writeInFolder(
-    deps,
-    { parent: folder, folder: claudeFolder, name: localSettingsFile, mode, existingFolder: true },
-    `${JSON.stringify(plan.settings, null, 2)}\n`,
-    async (temporary) => {
-      const exact = await deps.fs.chmod(temporary, mode);
-      if (!exact.ok) return exact;
-      const current = await readTarget(deps, request);
-      if (!current.ok) return current;
-      return current.value.content?.text === plan.text
-        ? ok(undefined)
-        : failure(`cannot write ${file}: the file changed`, `Check the file. ${again(request.command)}`);
-    },
-  );
 };
 
 /** What the settings file was before factory wrote it: the text of a backup, or no file. */

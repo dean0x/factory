@@ -35,10 +35,18 @@ const folderRecordSchema = z.strictObject({
   [keys.folder]: pathText,
   [keys.createdAt]: z.iso.datetime(),
   [keys.settingsBackup]: z.string().optional(),
+  [keys.settingsMade]: z.enum(workerRecord.settingsMade).optional(),
+  [keys.settingsSha256]: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  [keys.settingsIdle]: z.boolean().optional(),
 }).refine((file) => {
   const name = file[keys.settingsBackup];
   return name === undefined || isWorkerSettingsBackup(name, file[keys.id]);
-}, { path: [keys.settingsBackup], message: `not a settings backup name of this ${roles.worker}` });
+}, { path: [keys.settingsBackup], message: `not a settings backup name of this ${roles.worker}` })
+  .refine((file) => {
+    const before = [file[keys.settingsBackup], file[keys.settingsMade]].filter((value) => value !== undefined).length;
+    const written = [file[keys.settingsSha256], file[keys.settingsIdle]].filter((value) => value !== undefined).length;
+    return (before === 0 && written === 0) || (before === 1 && written === 2);
+  }, { path: [keys.settingsSha256], message: 'the settings facts are not whole' });
 
 export interface CopyWorkerRecord {
   readonly id: string;
@@ -47,14 +55,25 @@ export interface CopyWorkerRecord {
   readonly branch: string;
   readonly createdAt: string;
   readonly folder?: never;
-  readonly settingsBackup?: never;
+  readonly settings?: never;
+}
+
+/** What factory keeps about the settings file of a folder of the user, so that the last dismiss can give the file back. */
+export interface SettingsFacts {
+  /** What the file was before factory: the name of the backup of its text, or what factory made when there was no file. */
+  readonly before: { readonly backup: string } | { readonly made: (typeof workerRecord.settingsMade)[number] };
+  /** The SHA-256 of the text that factory wrote last. */
+  readonly sha256: string;
+  /** The idle compaction value in that text. */
+  readonly idle: boolean;
 }
 
 export interface FolderWorkerRecord {
   readonly id: string;
   readonly folder: string;
   readonly createdAt: string;
-  readonly settingsBackup?: string;
+  /** Only in the record of one worker of a folder: the one that holds the facts of its settings file. */
+  readonly settings?: SettingsFacts;
   readonly project?: never;
   readonly workCopy?: never;
   readonly branch?: never;
@@ -119,21 +138,37 @@ const copyFileOf = (record: CopyWorkerRecord) => ({
   [keys.createdAt]: record.createdAt,
 });
 
+const settingsKeysOf = ({ before, sha256, idle }: SettingsFacts) => ({
+  ...('backup' in before ? { [keys.settingsBackup]: before.backup } : { [keys.settingsMade]: before.made }),
+  [keys.settingsSha256]: sha256,
+  [keys.settingsIdle]: idle,
+});
+
 const folderFileOf = (record: FolderWorkerRecord) => ({
   [keys.schema]: schemaIds.workerRecord,
   [keys.id]: record.id,
   [keys.folder]: record.folder,
   [keys.createdAt]: record.createdAt,
-  ...(record.settingsBackup === undefined ? {} : { [keys.settingsBackup]: record.settingsBackup }),
+  ...(record.settings === undefined ? {} : settingsKeysOf(record.settings)),
 });
 
+const settingsFactsOf = (file: z.infer<typeof folderRecordSchema>): SettingsFacts | null => {
+  const backup = file[keys.settingsBackup];
+  const made = file[keys.settingsMade];
+  const sha256 = file[keys.settingsSha256];
+  const idle = file[keys.settingsIdle];
+  if (sha256 === undefined || idle === undefined) return null;
+  if (backup !== undefined) return { before: { backup }, sha256, idle };
+  return made === undefined ? null : { before: { made }, sha256, idle };
+};
+
 const folderRecordOf = (file: z.infer<typeof folderRecordSchema>): FolderWorkerRecord => {
-  const settingsBackup = file[keys.settingsBackup];
+  const settings = settingsFactsOf(file);
   return {
     id: file[keys.id],
     folder: file[keys.folder],
     createdAt: file[keys.createdAt],
-    ...(settingsBackup === undefined ? {} : { settingsBackup }),
+    ...(settings === null ? {} : { settings }),
   };
 };
 
@@ -355,13 +390,13 @@ export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWor
   return inbox.ok ? ok(record) : inbox;
 };
 
-/** Set the first backup name only if the folder record still matches the one that the caller read. */
-export const setWorkerSettingsBackup = async (
-  deps: Deps, home: string, expected: FolderWorkerRecord, name: string,
+/** Set the settings facts of a folder record only if it still is the record that the caller read. */
+export const setWorkerSettings = async (
+  deps: Deps, home: string, expected: FolderWorkerRecord, settings: SettingsFacts,
 ): Promise<CliResult<void>> => {
   const { id } = expected;
-  const next = folderRecordSchema.safeParse(folderFileOf({ ...expected, settingsBackup: name }));
-  if (!next.success) return failure(`cannot set the settings backup of the ${roles.worker}: ${describeIssues(next.error)}`);
+  const next = folderRecordSchema.safeParse(folderFileOf({ ...expected, settings }));
+  if (!next.success) return failure(`cannot set the settings facts of the ${roles.worker}: ${describeIssues(next.error)}`);
   const { dir, recordFile } = workerPathsOf(home, id);
   const plain = await requireNoLinks(deps, home, [recordFile]);
   if (!plain.ok) return plain;
@@ -374,8 +409,7 @@ export const setWorkerSettingsBackup = async (
   if (!read.ok) return read;
   if (read.value.state !== 'valid') return changed();
   const { record } = read.value;
-  if (record.folder !== expected.folder || record.createdAt !== expected.createdAt ||
-      record.settingsBackup !== undefined || expected.settingsBackup !== undefined) return changed();
+  if (record.folder === undefined || JSON.stringify(folderFileOf(record)) !== JSON.stringify(folderFileOf(expected))) return changed();
   const info = await deps.fs.lstatInfo(recordFile);
   if (!info.ok) return info;
   if (info.value?.kind !== 'file') return changed();
@@ -450,5 +484,6 @@ export const workerSettingsBackupsOf = async (deps: Deps, home: string): Promise
   if (!listed.ok) return listed;
   const [invalid] = listed.value.invalid;
   if (invalid !== undefined) return failure(`${roles.worker} ${invalid.name}: ${invalid.reason}`);
-  return ok(new Set(listed.value.workers.flatMap(({ settingsBackup }) => settingsBackup === undefined ? [] : [settingsBackup])));
+  return ok(new Set(listed.value.workers.flatMap(({ settings }) =>
+    settings !== undefined && 'backup' in settings.before ? [settings.before.backup] : [])));
 };

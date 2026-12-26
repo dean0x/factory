@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { failure, usageError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, printable, tableLines, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
-import type { StayReason } from '../core/claude-settings.js';
+import { hookSettingsPlaceOf, type ReturnDone, type ReturnPlan } from '../core/claude-settings.js';
 import type { IgnoredList } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { err, ok, type Result } from '../core/result.js';
@@ -258,61 +258,98 @@ const freedLines = (inspected: Inspected, freed: FreedWorker, ignored: IgnoredLi
   ];
 };
 
-/** Why a value of the user stays as it is in the settings file. */
-const STAY_WORDS: Readonly<Record<StayReason, string>> = {
-  changed: `it is not the value that ${program} writes`,
-  already: 'it has the value of the backup',
-  'no-old-value': 'the backup holds no value of yours for it',
-};
-
-/** What the dismiss does with each value of the user, or why it gives none back. */
-const giveBackLines = ({ settingsFile, giveBack }: FolderDismissPlan, dryRun: boolean): readonly OutLine[] => {
-  if (giveBack.kind === 'untouched') {
-    return [warn(`No value is given back, and ${program} writes nothing in ${settingsFile}: ${giveBack.reason}.`)];
-  }
-  if (giveBack.kind === 'none') return [text(`No value is given back: ${giveBack.reason}.`)];
-  const { givenBack, stays } = giveBack.plan;
+/** What the return of the settings file does, for a dry run and after a free. `claudeFolder` is the folder that holds it. */
+const returnLines = (settingsFile: string, claudeFolder: string, plan: ReturnPlan, done: ReturnDone | null): readonly OutLine[] => {
+  const dryRun = done === null;
+  const file = `The settings file ${settingsFile}`;
+  const removedFolder = `Removed the folder ${claudeFolder}, which ${program} made.`;
+  const state = (): string => {
+    switch (plan.state) {
+      case 'as-before':
+        if (plan.present === null) return `There was no settings file ${settingsFile} before ${program}, and there is none now.`;
+        return `${file} ${dryRun ? 'would be' : 'is'} back as it was.`;
+      case 'removed':
+        return `${dryRun ? 'Would remove' : 'Removed'} the settings file ${settingsFile}, which ${program} made.`;
+      case 'deleted':
+        return `${file} is not there. ${capitalize(program)} does not make it again.`;
+      case 'changed':
+        if (plan.write === null) return `${file} holds no entry of ${program}, so ${program} writes nothing there.`;
+        return dryRun
+          ? `Would remove the entries of ${program} from ${settingsFile}. Your later changes would stay.`
+          : `Removed the entries of ${program} from ${settingsFile}. Your later changes stay.`;
+    }
+  };
+  const folder = (): readonly OutLine[] => {
+    if (!plan.removeFolder) return [];
+    if (done === null) return [text(`Would remove the folder ${claudeFolder}, which ${program} made, if nothing else is in it.`)];
+    return [text(done.folderRemoved ? removedFolder : `The folder ${claudeFolder} stays: ${done.folderStays}.`)];
+  };
   return [
-    ...(givenBack.length === 0 ? [] : [text(`${dryRun ? 'Would give back' : 'Gave back'} your value of ${givenBack.join(' and ')}.`)]),
-    ...stays.map(({ key, why }) => text(`${key} stays as it is: ${STAY_WORDS[why]}.`)),
+    text(state()),
+    ...(plan.givenBack.length === 0 ? [] : [text(`${dryRun ? 'Would give back' : 'Gave back'} your value of ${plan.givenBack.join(' and ')}.`)]),
+    ...plan.stays.map((key) => text(`${key} stays as it is: it is not the value that ${program} writes.`)),
+    ...folder(),
   ];
 };
 
-/** What keeps the values of the backup after the dismiss: the copy of another worker of the folder, or nothing. */
-const afterBackup = ({ heir }: FolderDismissPlan, copy: string | null): string => {
-  if (heir === null) return 'No record names it after the dismiss, so a later cleanup can remove it.';
-  const record = `The record of the ${roles.worker} ${heir.worker.id}`;
-  return copy === null ? `${record} would name a copy of it.` : `${record} names a copy of it now: ${copy}.`;
+/** What the dismiss does with the settings file, or why it does nothing there. */
+const settingsLines = ({ folder, settingsFile, settings }: FolderDismissPlan, done: ReturnDone | null): readonly OutLine[] => {
+  if (settings.kind === 'untouched') {
+    return [warn(`No value is given back, and ${program} writes nothing in ${settingsFile}: ${settings.reason}.`)];
+  }
+  if (settings.kind === 'none') return [text(`No value is given back: ${settings.reason}.`)];
+  return returnLines(settingsFile, hookSettingsPlaceOf(folder).claudeFolder, settings.plan, done);
 };
 
-/** The folder, the settings file and the backup that stay, and what happens to the values of the user. */
-const folderLines = (plan: FolderDismissPlan, dryRun: boolean, copy: string | null): readonly OutLine[] => {
-  const { folder, settingsFile, folderThere, backup, copyFault, giveBack } = plan;
+/** What happens to the backup of the record, and to the facts that another worker of the folder gets. */
+const backupLines = ({ backup, backupSpent, heir }: FolderDismissPlan, dryRun: boolean, copy: string | null): readonly OutLine[] => {
+  const record = heir === null ? '' : `The record of the ${roles.worker} ${heir.worker.id}`;
+  if (backup === null) {
+    return heir === null ? [] : [text(`${record} ${dryRun ? 'would hold' : 'holds'} the facts of the settings file now.`)];
+  }
+  const copied = heir === null
+    ? []
+    : [text(copy === null ? `${record} would name a copy of the backup.` : `${record} names a copy of the backup now: ${copy}.`)];
+  if (!backupSpent) {
+    return [...copied, text(`The backup ${backup} stays. No record names it after the dismiss, so a later cleanup can remove it.`)];
+  }
+  return [...copied, text(`${dryRun ? 'Would delete' : 'Deleted'} the backup ${backup}, which is not needed then.`)];
+};
+
+/** The folder and the settings file, and what happens to them. `freed` is null for a dry run. */
+const folderLines = (plan: FolderDismissPlan, freed: FreedFolderWorker | null): readonly OutLine[] => {
+  const { folder, folderThere, copyFault } = plan;
+  const backupFault = freed?.backupFault ?? null;
   return [
     ...(folderThere ? [text(`The folder ${folder} and its files stay.`)] : []),
-    ...(giveBack.kind === 'untouched' ? [] : [text(`The settings file ${settingsFile} stays, with the hooks of ${program}.`)]),
-    ...(backup === null ? [] : [text(`The backup ${backup} stays. ${afterBackup(plan, copy)}`)]),
+    ...settingsLines(plan, freed?.returned ?? null),
+    ...(backupFault === null
+      ? backupLines(plan, freed === null, freed?.copy ?? null)
+      : [warn(asSentence(`The backup ${plan.backup} stays: ${backupFault}`))]),
     ...(copyFault === null ? [] : [warn(`${capitalize(copyFault)}.`)]),
-    ...giveBackLines(plan, dryRun),
   ];
 };
 
 /** The same facts for the JSON document. */
-const folderFacts = ({ settingsFile, backup, heir, giveBack }: FolderDismissPlan, copy: string | null) => ({
-  settingsFile,
-  settingsBackup: backup,
-  backupNamedBy: heir?.worker.id ?? null,
-  backupCopy: copy,
-  givenBack: giveBack.kind === 'values' ? giveBack.plan.givenBack : [],
-  stays: giveBack.kind === 'values' ? giveBack.plan.stays.map(({ key, why }) => ({ value: key, why })) : [],
-  notGivenBack: giveBack.kind === 'values' ? null : giveBack.reason,
-});
+const folderFacts = ({ settingsFile, backup, heir, settings }: FolderDismissPlan, copy: string | null) => {
+  const returned = settings.kind === 'return' ? settings.plan : null;
+  return {
+    settingsFile,
+    settingsBackup: backup,
+    backupNamedBy: backup === null ? null : (heir?.worker.id ?? null),
+    backupCopy: copy,
+    settingsState: returned?.state ?? null,
+    givenBack: returned?.givenBack ?? [],
+    stays: returned?.stays ?? [],
+    notGivenBack: settings.kind === 'return' ? null : settings.reason,
+  };
+};
 
 const folderDryRunLines = (
   entry: WorkerStatus, plan: FolderDismissPlan, workerFiles: WorkerFileList, consents: readonly string[],
 ): readonly OutLine[] => [
   ...paneStepLines(entry),
-  ...folderLines(plan, true, null),
+  ...folderLines(plan, null),
   text(`Would delete the record of the ${roles.worker} ${entry.id} and its last-seen line.`),
   ...workerFileLines(workerFiles, 'deletes'),
   ...unknownWorkLines(entry.id, entry.workItem),
@@ -322,7 +359,7 @@ const folderDryRunLines = (
 
 const folderFreedLines = (entry: WorkerStatus, freed: FreedFolderWorker, workerFiles: WorkerFileList): readonly OutLine[] => [
   ...stoppedLines(freed.stopped, entry.id),
-  ...folderLines(freed.plan, false, freed.copy),
+  ...folderLines(freed.plan, freed),
   ...workerFileLines(workerFiles, 'deleted'),
   text(`Deleted the record of the ${roles.worker} ${entry.id}.`),
   ...unknownWorkLines(entry.id, entry.workItem),
@@ -530,7 +567,7 @@ const dismissFolder = async (
   if (!workerFiles.ok) return workerFiles;
   const deleted = workerFileFacts(workerFiles.value);
   if (!options.yes) {
-    const plan = await planFolderDismiss(deps, home, config, record);
+    const plan = await planFolderDismiss(deps, home, record);
     if (!plan.ok) return plan;
     const lines = folderDryRunLines(entry, plan.value, workerFiles.value, consents);
     return ok(outputOf(lines, false, { ...folderFacts(plan.value, null), ...deleted }));
@@ -545,7 +582,7 @@ const dismissFolder = async (
   if (!panes.ok) return panes;
   const shown = { lineSession: lineSession.value, workerFiles: workerFiles.value };
   const freed = await freeFolderWorker(deps, {
-    home, session: facts.value.session, config, workerId: id, panes: panes.value, lineSession: lineSession.value,
+    home, session: facts.value.session, workerId: id, panes: panes.value, lineSession: lineSession.value,
     beforeRemoval: () => recheckFolder(deps, workItems, home, entry, shown),
   });
   if (!freed.ok) return freed;

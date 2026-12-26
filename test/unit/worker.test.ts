@@ -5,6 +5,7 @@ import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
+import { sha256Hex } from '../../src/blocks/managed.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent, type HookStartSource } from '../../src/names.js';
@@ -699,7 +700,10 @@ describe('worker new --in', () => {
     const before = { git: made.deps.calls.length, events: made.events.length, record: made.deps.files.get(RECORD.replace('/alpha/', '/beta/')) };
     const result = await runNewCli(made);
     expect(result.code, result.error).toBe(0);
-    expect(recordOf(made)).toEqual({ schema: schemaIds.workerRecord, id: 'alpha', folder: FOLDER, created_at: expect.any(String) });
+    expect(recordOf(made)).toEqual({
+      schema: schemaIds.workerRecord, id: 'alpha', folder: FOLDER, created_at: expect.any(String),
+      settings_made: 'file', settings_sha256: sha256Hex(OWN_SETTINGS), settings_idle: false,
+    });
     expect(made.deps.files.get(RECORD.replace('/alpha/', '/beta/'))).toBe(before.record);
     expect(made.deps.dirs.has(COPY)).toBe(false);
     expect(made.deps.dirs.has(INBOX)).toBe(true);
@@ -2612,7 +2616,7 @@ describe('worker new --in: the dismiss of a worker of the folder', () => {
     }
   });
 
-  it('takes no hook of Factory as a proof from a worker that had no session and has no backup', async () => {
+  it('keeps the whole old file, also when it holds the hooks of Factory and another worker holds no facts', async () => {
     const made = userFolder({ ...ownSettingsEntries, idleCompaction: true });
     expect((await writeWorkerRecord(made.deps, HOME, { id: 'gamma', folder: FOLDER })).ok).toBe(true);
     await ran(made);
@@ -2631,27 +2635,30 @@ describe('worker new --in: the dismiss of a worker of the folder', () => {
     if (next[1] === 'resume') await endPane(made, 'alpha');
     const config = sampleConfig();
     seedConfig(made.deps, HOME, { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: true } } });
+    made.deps.advance(1000);
     await ran(made, next);
     expect(settingsOf(made)['idleCompaction']).toBe(true);
-    expect(recordFor(made, 'alpha')['settings_backup']).toBeUndefined();
-    if (next[1] === 'new') expect(recordFor(made, 'beta')['settings_backup']).toBeUndefined();
+    expect(backupOf(made, 'alpha')).toEqual({ model: 'opus' });
+    expect(recordFor(made, 'alpha')['settings_idle']).toBe(true);
+    if (next[1] === 'new') expect(recordFor(made, 'beta')).not.toHaveProperty('settings_idle');
   });
 
   it('loses no value when the first worker is dismissed between the record and the settings of the second', async () => {
     const made = userFolder();
+    const later = { type: 'command', command: 'later-line' };
     await ran(made);
     let text = '';
     const racing = during(made, 'mkdir', (path) => path === BETA_INBOX, async () => {
       text = await dismissed(made);
       made.deps.advance(1000);
       // A later change of the user, which the second worker replaces in its turn.
-      made.deps.seed(FOLDER_SETTINGS, JSON.stringify({ ...settingsOf(made), statusLine: { type: 'command', command: 'later-line' } }));
+      made.deps.seed(FOLDER_SETTINGS, JSON.stringify({ ...settingsOf(made), statusLine: later }));
     });
     await ran(racing, NEW_BETA);
     expect(text).toContain('No value is given back: the worker beta uses this folder too.');
-    expect(backupOf(made, 'beta')).toMatchObject(OLD);
+    expect(backupOf(made, 'beta')).toEqual({ ...OLD, statusLine: later });
     await dismissed(made, 'beta');
-    expect(settingsOf(made)).toMatchObject(OLD);
+    expect(settingsOf(made)).toEqual({ ...OLD, statusLine: later });
   });
 
   it('writes no settings of a second worker while the first gives the values back', async () => {

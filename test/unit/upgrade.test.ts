@@ -5200,7 +5200,8 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   const putFolderWorker = async (deps: FakeDeps, folder = USER_FOLDER, settingsBackup?: string): Promise<FakeDeps> => {
     deps.seedDir('/owner/.claude');
     deps.seed(`${folder}/.claude/settings.local.json`, OLD_TEXT);
-    const written = await writeWorkerRecord(deps, HOME, { id: 'folder-worker', folder, ...(settingsBackup === undefined ? {} : { settingsBackup }) });
+    const settings = settingsBackup === undefined ? {} : { settings: { before: { backup: settingsBackup }, sha256: sha256Hex(OLD_TEXT), idle: false } };
+    const written = await writeWorkerRecord(deps, HOME, { id: 'folder-worker', folder, ...settings });
     expect(written.ok).toBe(true);
     return { ...deps, env: { ...deps.env, HOME: '/owner' } };
   };
@@ -5238,6 +5239,23 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
       expect(JSON.parse(text(deps, recordFile))).toMatchObject({ settings_backup: firstBackup.split('/').at(-1) });
       expect(text(deps, USER_SETTINGS)).toBe(settingsText(ownSettingsEntries));
     }
+  });
+
+  it('writes no settings of a folder whose record is gone when the write comes', async () => {
+    const { deps: base } = await olderFactory();
+    const deps = await putFolderWorker(base);
+    const fs = { ...deps.fs, writeTextExclusive: (...args: Parameters<typeof deps.fs.writeTextExclusive>) => {
+      // The record goes after the plan: the write of the coordinator settings comes before the folder.
+      if (args[0].startsWith(`${COORDINATOR_SETTINGS}.tmp-`)) deps.files.delete(recordFile);
+      return deps.fs.writeTextExclusive(...args);
+    } };
+    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    expect(text(deps, USER_SETTINGS)).toBe(OLD_TEXT);
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+    expect(deps.warned.filter((line) => line.startsWith('Skipped the hook settings of the worker folder-worker'))).toEqual([
+      expect.stringContaining('changed or is gone'),
+    ]);
+    expect([...deps.files.keys()].filter((path) => path.includes('claude-settings-worker-folder-worker'))).toEqual([]);
   });
 
   it.each([false, true])('keeps worker settings backups as required on prune (unreadable record: %s)', async (unreadable) => {

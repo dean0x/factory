@@ -2029,7 +2029,12 @@ export const workerRecord = {
     createdAt: 'created_at',
     folder: 'folder',
     settingsBackup: 'settings_backup',
+    settingsMade: 'settings_made',
+    settingsSha256: 'settings_sha256',
+    settingsIdle: 'settings_idle',
   },
+  /** What factory made in a folder of the user that had no settings file: the file alone, or the folder `.claude` too. */
+  settingsMade: ['file', 'folder'],
   /** A reader refuses a file of more bytes than this. */
   maxBytes: 4_096,
   /** A list reads at most this many entries of the workers folder. More is a failure, and the list is not cut short. */
