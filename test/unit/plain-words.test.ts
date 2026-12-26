@@ -365,7 +365,7 @@ describe('the allow list', () => {
 });
 
 describe('the docs that the docs change reads', () => {
-  it('reads the six docs of the docs change, the intent trace and the quick-start guide included', () => {
+  it('reads the eight docs, the intent trace, the quick-start guide and the two pages of the README links included', () => {
     expect([...SCANNED_DOCS]).toEqual([
       'design.md',
       'roadmap-v2.md',
@@ -373,6 +373,8 @@ describe('the docs that the docs change reads', () => {
       'intent-trace.md',
       'glossary.md',
       'quick-start.md',
+      'commands.md',
+      'data-and-costs.md',
     ]);
   });
 

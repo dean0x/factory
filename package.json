@@ -1,7 +1,7 @@
 {
   "name": "@dean0x/factory",
   "version": "0.9.0",
-  "description": "Set up and run a node of Claude Code sessions.",
+  "description": "The most efficient way to run a team of Claude Code sessions. One conversation, one coordinator, many workers, each on its own branch.",
   "license": "MIT",
   "repository": {
     "type": "git",

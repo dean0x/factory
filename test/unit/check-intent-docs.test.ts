@@ -47,10 +47,10 @@ const change = async (name: string, edit: (text: string) => string, folder: stri
 /** The checks that failed, by number. */
 const failedChecks = (out: string): string[] => [...out.matchAll(/^FAIL (\d+)/gm)].map((match) => match[1] ?? '');
 
-it('does not mark check or pr merge as unbuilt in the README or design', () => {
+it('does not mark check or pr merge as unbuilt in the README, the commands page or design', () => {
   const unbuiltCommand =
     /(?:`(?:factory )?(?:check|pr merge)`|\b(?:factory check|pr merge)\b|^\s*(?:[-*] +)?(?:the command +)?check\b)(?: +(?:is|are) +| *[:|–—-] *)not (?:yet )?built\b/i;
-  for (const name of ['README.md', 'docs/design.md']) {
+  for (const name of ['README.md', 'docs/commands.md', 'docs/design.md']) {
     const lines = readFileSync(join(ROOT, name), 'utf8').split('\n');
     expect(lines.filter((line) => unbuiltCommand.test(line)), name).toEqual([]);
   }
@@ -1125,7 +1125,7 @@ describe('docs of the board of each track', () => {
   const design = docsText('design.md');
   const roadmap = docsText('roadmap-v2.md');
   const glossary = docsText('glossary.md');
-  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  const commandsPage = docsText('commands.md');
   const changelog = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');
   const part = (text: string, from: string, to: string): string => text.split(from)[1]?.split(to)[0] ?? '';
 
@@ -1201,10 +1201,10 @@ describe('docs of the board of each track', () => {
     expect(notes.filter((note) => !rows.has(note))).toEqual([]);
   });
 
-  it('tells in the README and in design 4.2 that --json removes only hidden characters from string values', () => {
+  it('tells on the commands page and in design 4.2 that --json removes only hidden characters from string values', () => {
     const sentence =
       'In `--json` output, only control, bidi and invisible characters are removed from string values. A line break stays as an escape, and no string is cut to a width.';
-    expect(readme).toContain(sentence);
+    expect(commandsPage).toContain(sentence);
     expect(part(design, '### 4.2 Commands', '### 4.3 ')).toContain(sentence);
   });
 
@@ -1217,20 +1217,20 @@ describe('docs of the board of each track', () => {
     expect(item).toContain('The local board part states this as a limit.');
   });
 
-  it('lists the read form in the README command table and leaves the answer form and guide as they are', () => {
-    const commands = part(readme, '## Commands', '\n### Make a factory');
+  it('lists the read form in the table of the commands page and leaves the answer form and guide as they are', () => {
+    const commands = part(commandsPage, '## Commands', '\n### Make a factory');
     expect(commands).toMatch(/^\| `factory decide read <D-n>/m);
     expect(commands).not.toMatch(/^\| `factory decide <D-n>/m);
     expect(docsText('quick-start.md')).not.toContain('factory decide');
   });
 
-  it('keeps the count of the doctor checks the same in the README as in the program, and keeps the count of the released 0.2.0', () => {
+  it('keeps the count of the doctor checks the same on the commands page as in the program, and keeps the count of the released 0.2.0', () => {
     expect(Object.values(checkIds)).toHaveLength(30);
-    expect(readme).toContain('`factory doctor` has 29 standard checks and one optional check, `doc-folders`.');
+    expect(commandsPage).toContain('`factory doctor` has 29 standard checks and one optional check, `doc-folders`.');
     expect(part(changelog, '## [0.2.0] - ', '\n## 0.1.0 (not released)')).toContain('`factory doctor` runs 33 checks.');
-    expect(readme).toContain(`- \`${checkIds.boardSize}\`:`);
-    expect(readme).toContain('- `idle-compaction`:');
-    expect(readme).toContain(`- \`${checkIds.packets}\`:`);
+    expect(commandsPage).toContain(`- \`${checkIds.boardSize}\`:`);
+    expect(commandsPage).toContain('- `idle-compaction`:');
+    expect(commandsPage).toContain(`- \`${checkIds.packets}\`:`);
   });
 
   it('gives the return steps in order and states the limits for new requests', () => {
@@ -1267,14 +1267,14 @@ describe('docs of decide and of the read of a decision', () => {
   const docsText = (name: string): string => readFileSync(join(ROOT, 'docs', name), 'utf8');
   const design = docsText('design.md');
   const roadmap = docsText('roadmap-v2.md');
-  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  const commandsPage = docsText('commands.md');
   const part = (text: string, from: string, to: string): string => text.split(from)[1]?.split(to)[0] ?? '';
   const lineStarting = (text: string, start: string): string => text.split('\n').find((line) => line.startsWith(start)) ?? '';
   const PAGE_ANSWER =
     'The review desk page only reads. A page answer is a board event: it shows and wakes, and it records nothing. `factory decide` and `factory request close --decision` record a decision.';
 
-  it('README documents the read form and its exit codes', () => {
-    const section = part(readme, '### Read a decision', '\n### ');
+  it('the commands page documents the read form and its exit codes', () => {
+    const section = part(commandsPage, '### Read a decision', '\n### ');
     expect(section).toContain('`factory decide read <D-n> [--json] [--home DIR]`');
     expect(lineStarting(section, '| 0 |')).toContain('The request is closed.');
     expect(lineStarting(section, '| 1 |')).toContain('The request is open');
@@ -1287,22 +1287,22 @@ describe('docs of decide and of the read of a decision', () => {
     for (const code of ['| 0 | The request is closed.', '| 1 | The request is open', '| 2 | No id, a bad id, an unknown id']) expect(section).toContain(code);
   });
 
-  it('README names the answer form of decide with its flags, and says that it asks no question', () => {
-    const section = part(readme, '### Answer a decision', '\n### ');
+  it('the commands page names the answer form of decide with its flags, and says that it asks no question', () => {
+    const section = part(commandsPage, '### Answer a decision', '\n### ');
     expect(section).toContain('`factory decide <D-n> <option> [--made-by NAME] [--note TEXT] [--since TIME] [--home DIR]`');
     expect(section).toContain('It records the answer at once and asks no question.');
     expect(section).toContain('You can run it in a terminal window and in a session.');
   });
 
-  it('README names what an answer writes, and says that a request has one answer', () => {
-    const section = part(readme, '### Answer a decision', '\n### ');
+  it('the commands page names what an answer writes, and says that a request has one answer', () => {
+    const section = part(commandsPage, '### Answer a decision', '\n### ');
     expect(section).toContain('It writes one row in `decision-log.json`, one profile record');
     expect(section).toContain('`--made-by NAME` stores the name in the key `given_by` of the log row.');
     expect(section).toContain('A request has one answer. `decide` on a closed request exits with code 2 and changes nothing.');
   });
 
-  it('README keeps no sentence that puts decide in a later milestone', () => {
-    expect(readme).not.toContain('The command `factory decide` comes in FAC-M5');
+  it('the commands page keeps no sentence that puts decide in a later milestone', () => {
+    expect(commandsPage).not.toContain('The command `factory decide` comes in FAC-M5');
   });
 
   it('design 4.10 names what an answer writes, where decide runs, and that a request has one answer', () => {
@@ -1350,8 +1350,8 @@ describe('docs of decide and of the read of a decision', () => {
     expect(hosted).toContain('the row in the decision log and the profile record come first, and then the item gets one comment that names the CLI');
   });
 
-  it('README says which commands record a decision, and that a page answer records nothing', () => {
-    expect(part(readme, '### Answer a decision', '\n### ')).toContain(PAGE_ANSWER);
+  it('the commands page says which commands record a decision, and that a page answer records nothing', () => {
+    expect(part(commandsPage, '### Answer a decision', '\n### ')).toContain(PAGE_ANSWER);
   });
 
   it('npm run check:docs passes on the docs of the repo', () => {

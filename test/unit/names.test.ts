@@ -988,15 +988,15 @@ describe('the name of the worker window in the docs that a user reads', () => {
    * The README and the docs that explain the tool name the window `workers`. The old name `bench` stays only where the
    * design and the glossary quote it as an old word: `docs/design.md` (its history rows) and `docs/glossary.md`.
    */
-  const USER_DOCS = ['README.md', 'docs/roadmap-v2.md', 'docs/token-budget.md', 'docs/quick-start.md'];
+  const USER_DOCS = ['README.md', 'docs/commands.md', 'docs/data-and-costs.md', 'docs/roadmap-v2.md', 'docs/token-budget.md', 'docs/quick-start.md'];
   const textOf = (name: string): string => readFileSync(join(__dirname, '..', '..', name), 'utf8');
 
   it.each(USER_DOCS)('does not name the old window bench in %s', (name) => {
     expect(textOf(name).match(/\bbench\b/gi) ?? []).toEqual([]);
   });
 
-  it('names the window workers in the README', () => {
-    expect(textOf('README.md')).toContain(`window \`${tmuxNames.windowWorkers}\``);
+  it.each(['README.md', 'docs/commands.md'])('names the window workers in %s', (name) => {
+    expect(textOf(name)).toContain(`window \`${tmuxNames.windowWorkers}\``);
   });
 });
 

@@ -131,7 +131,7 @@ describe('the deny list: the texts about a packet', () => {
   });
 
   /** A paragraph, a table row and a list item are each one line in these files. */
-  it.each(['README.md', 'docs/design.md', 'docs/glossary.md', 'docs/roadmap-v2.md', 'docs/intent-trace.md'])(
+  it.each(['docs/commands.md', 'docs/design.md', 'docs/glossary.md', 'docs/roadmap-v2.md', 'docs/intent-trace.md'])(
     'finds no denied word in the parts of %s about a merge or a packet',
     (path) => {
       const lines = readFileSync(join(__dirname, '..', '..', path), 'utf8').split('\n');
