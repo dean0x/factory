@@ -314,7 +314,7 @@ A rule that includes the merge folder, a link, or a file that is not plain text 
 
 Before a new coordinator starts, `start` can open one short Claude Code session in the factory folder. Claude Code can ask if you trust this folder. Answer in your terminal. Factory does not answer. Your SessionStart hooks and MCP servers run once in that short session.
 
-Factory keeps a local record only if the short session exits with code 0. The record does not prove that the folder is trusted. If the record exists, `init` and `start` skip the step. A dry run, `--json`, or a `start` that only attaches also skips it. Without a terminal, or if the step fails, Factory gives a warning and continues. Run `claude` once in the factory folder and choose **Yes, I trust this folder**. One answer for that folder covers the folders of the factory sessions.
+Factory keeps a local record only if the short session exits with code 0. The record does not prove that the folder is trusted. If the record exists, `init` and `start` skip the step. A dry run, `--json`, or a `start` that only attaches also skips it. Without a terminal, or if the step fails, Factory gives a warning and continues. Run `claude` once in the factory folder and answer yes there if you trust the folder. One answer for that folder covers the folders of the factory sessions.
 
 The coordinator never inherits `ANTHROPIC_BASE_URL` from the shell. Its proxy comes only from the config (see "Config files"). The board pane of the slot and the shells of the worker window get no `ANTHROPIC_BASE_URL` either: `start` removes it from the environment of the session, and from no other session. `start` also sets `FACTORY_SESSION` to the node id in the environment of the session, so the board pane and the shells of the worker window carry it like the coordinator does.
 
@@ -814,7 +814,7 @@ factory refresh --cancel
 
 `--dry-run` shows the sessions, their state, the order, the caller mode, the wait limits and any warnings. It changes nothing. `--result` shows the latest run, session notices and any faults with their remedies. `factory status` shows the notice count. Only one run can be active for each factory. `--cancel` stops the run from starting more restarts. A worker restart in progress can finish. You cannot cancel after the coordinator restart starts.
 
-A folder question at a session start holds that resume. `refresh` never answers the question. If a worker waits at a folder question, the coordinator does not restart. To prevent repeat questions, run `claude` once in the factory folder and choose **Yes, I trust this folder**. The background tasks, crons and watches of each restarted session end.
+A folder question at a session start holds that resume. `refresh` never answers the question. If a worker waits at a folder question, the coordinator does not restart. To prevent repeat questions, run `claude` once in the factory folder and answer yes there if you trust the folder. The background tasks, crons and watches of each restarted session end.
 
 ### Summon a worker
 

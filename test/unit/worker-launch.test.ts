@@ -1034,7 +1034,7 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
     const made = make({ tmux: { newPaneScreen: screen }, program: noLine });
     const error = await failed(made, { resumeId: UUID });
     expect(exitCodeOf[error.kind]).toBe(3);
-    expect(error.hint).toBe(`${TRUST_REMEDY} Run "claude" once in ${HOME} and choose "Yes, I trust this folder". ${FALLBACK}`);
+    expect(error.hint).toBe(`${TRUST_REMEDY} Run "claude" once in ${HOME} and answer yes there if you trust the folder. ${FALLBACK}`);
   });
 
   it('keeps the "resume not confirmed" result (exit 3) when the capture of the screen fails', async () => {

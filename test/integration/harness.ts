@@ -110,7 +110,7 @@ const HOOK_NOTICE = /warning: This changes the settings of Claude Code in [^\n]*
 export const withoutHookNotice = (stderr: string): string => stderr.replace(HOOK_NOTICE, '');
 
 export const homeTrustWarning = (home: string): string =>
-  `warning: Run "claude" once in ${home} and choose "Yes, I trust this folder".\n`;
+  `warning: Run "claude" once in ${home} and answer yes there if you trust the folder.\n`;
 
 const SANDBOX_PREFIX = 'factory-it-';
 const OWNER_PID = 'owner.pid';

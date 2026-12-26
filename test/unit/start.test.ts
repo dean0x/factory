@@ -218,7 +218,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
 };
 
 const homeTrustRecord = `${RUNTIME_DIR}/home-trust-done`;
-const homeTrustRemedy = `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`;
+const homeTrustRemedy = `Run "claude" once in ${HOME} and answer yes there if you trust the folder.`;
 const startFactory = async (deps: FakeDeps, options: Partial<StartOptions> = {}) =>
   runStart(deps, { home: HOME, dryRun: false, ...options });
 

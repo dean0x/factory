@@ -1466,7 +1466,7 @@ export const homeTrustWords = {
     `Claude Code can ask if you trust ${folder}. Answer in this terminal. Factory does not answer. ` +
     `This opens one short Claude Code session in ${folder}. Your SessionStart hooks and MCP servers run once.`,
   remedy: (folder: string, agent: string = values.agent): string =>
-    `Run "${agent}" once in ${folder} and choose "Yes, I trust this folder".`,
+    `Run "${agent}" once in ${folder} and answer yes there if you trust the folder.`,
   workerNew: (paneId: string, id: string): string =>
     `If a folder question appears, the ${roles.owner} answers it once in the pane ${paneId}. ` +
     `Then run "${commandText(commandLines.workerWatch)} ${flagText(flags.ready)} ${id}".`,

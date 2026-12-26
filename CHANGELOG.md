@@ -6,6 +6,7 @@
 
 - `start` and `reboot` name the pane if a Claude Code session waits at a folder question. `look` shows the session as waiting and names the pane.
 - `upgrade --dry-run` names uncommitted edits that stop an upgrade. For these edits, it returns the same exit code as the real run.
+- The help for a folder question no longer quotes the answer of Claude Code, because the words change between versions.
 
 ## [0.8.0] - 2026-12-26
 

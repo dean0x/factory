@@ -97,7 +97,7 @@ describe('init in an own folder: the keys and the store of an earlier version', 
 describe('init: the home trust step', () => {
   const record = `${HOME}/.factory/state/home-trust-done`;
   const args = ['init', '--yes', '--home', HOME, '--owner-name', 'Test Owner'];
-  const remedy = `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`;
+  const remedy = `Run "claude" once in ${HOME} and answer yes there if you trust the folder.`;
 
   it('opens the step after setup and skips it on a repeat init', async () => {
     const { deps } = setup({}, {

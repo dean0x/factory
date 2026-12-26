@@ -438,7 +438,7 @@ describe('worker new: the work, in order', () => {
     expect(plainText(output)).toBe(
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\nIt runs in the pane %3 of the window workers.\n' +
         'If a folder question appears, the owner answers it once in the pane %3. Then run "factory worker watch --ready alpha". ' +
-        `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".\n`,
+        `Run "claude" once in ${HOME} and answer yes there if you trust the folder.\n`,
     );
     expect(output.json).toEqual({
       schema: 'factory.worker-new/v1',
@@ -471,7 +471,7 @@ describe('worker new: a node on a layer of 2 or more holds workers', () => {
 describe('worker new: the output is short', () => {
   it('names the home trust step and the watch command', async () => {
     const output = await succeeded(make());
-    expect(plainText(output)).toContain(`Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`);
+    expect(plainText(output)).toContain(`Run "claude" once in ${HOME} and answer yes there if you trust the folder.`);
     expect(plainText(output)).toContain('Then run "factory worker watch --ready alpha".');
   });
 
@@ -530,7 +530,7 @@ describe('worker new --assignment: the source check and the copy', () => {
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\n' +
         'It runs in the pane %3 of the window workers.\n' +
         'If a folder question appears, the owner answers it once in the pane %3. Then run "factory worker watch --ready alpha". ' +
-        `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".\n` +
+        `Run "claude" once in ${HOME} and answer yes there if you trust the folder.\n` +
         'Copied the assignment to .factory/workers/alpha/inbox/assignment.md.\n',
     );
     expect(withFile.json).toMatchObject({ assignment: ASSIGNMENT });

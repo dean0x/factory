@@ -822,7 +822,7 @@ describe('refresh runner', () => {
     const run = await finish(lab);
     expect(run.outcomes).toEqual([expect.objectContaining({
       id: NODE, status: 'trust-wait',
-      remedy: expect.stringContaining(`Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`),
+      remedy: expect.stringContaining(`Run "claude" once in ${HOME} and answer yes there if you trust the folder.`),
     })]);
     const [outcome] = run.outcomes;
     const remedy = outcome?.status === 'trust-wait' ? outcome.remedy : '';
