@@ -7,9 +7,13 @@ import { readFileState } from '../migrate/inspect.js';
 import type { Deps } from './deps.js';
 import { deepestListedRootOf, entryOfHome, findHomeInIndex, homeHoldingFolder, indexPathOf, readHomeIndex } from './home-index.js';
 import { folderKeyOf, isInUserClaudeFolder, realPathOf, requireOutsideUserClaudeFolder } from './paths.js';
-import { ok, type Err, type Result } from './result.js';
+import { err, ok, type Err, type Result } from './result.js';
 
 const MAX_WALK_LEVELS = 64;
+const noFactoryHome = Symbol('noFactoryHome');
+
+/** True only when the home search finds no Factory folder. */
+export const isMissingHome = (error: CliError): boolean => noFactoryHome in error;
 
 /** The oldest schema version of the config file. Only `upgrade` may count such a file with no entry. */
 const OLDEST_SCHEMA = 1;
@@ -281,11 +285,12 @@ const chosenHome = async (
   const indexed = await findHomeInIndex(deps, command);
   if (!indexed.ok) return indexed;
   if (indexed.value !== null) return ok({ home: indexed.value, source: 'index' });
-  return usageError(
+  const missing = usageError(
     `no ${files.config} found in this folder or in a parent folder, and no ${places.folder} in the ${places.list} lists this folder ` +
       'or the git repo of this folder',
     `Run "${commandText(commands.init)}" here, or use ${flagText(flags.home)} DIR.`,
   );
+  return err({ ...missing.error, [noFactoryHome]: true });
 };
 
 /**

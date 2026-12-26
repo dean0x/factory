@@ -8,6 +8,8 @@ export interface OutLine {
   readonly text: string;
   /** Keep the full command on one line. */
   readonly fullWidth?: boolean;
+  /** Keep an outcome that tells the caller if an act took effect, also with --quiet. */
+  readonly alwaysPrint?: boolean;
 }
 
 export interface JsonDoc {
@@ -101,7 +103,7 @@ export const renderInternalError = (cause: unknown): string =>
   `error: internal error: ${printable(cause instanceof Error ? cause.message : 'unknown')}\n`;
 
 export const renderText =(output: CommandOutput, style: Style, quiet: boolean): string => {
-  const shown = output.lines.filter((line) => !quiet || line.level === 'warn' || line.level === 'fail');
+  const shown = output.lines.filter((line) => !quiet || line.alwaysPrint || line.level === 'warn' || line.level === 'fail');
   return shown.map((line) => `${style.paint(line.level, printable(line.text), line.fullWidth ? undefined : output.width)}\n`).join('');
 };
 

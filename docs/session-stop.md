@@ -132,6 +132,40 @@ The cost is the field `total_cost_usd` of the result line of the run. The print 
 - **The program blocks a standalone foreground `sleep N`** in the Bash tool ("Blocked: standalone sleep"). A test with a foreground tool in flight needs another slow command.
 - **The program stops its own background tasks** when the session ends, and the resumed session knows them as stopped. This holds for `kill -TERM` and for `/exit` with the default option. After `kill -INT` the tool processes were gone, but no resume followed.
 
+## Typed text and the session list
+
+One test session measured how a typed text arrives, for `factory look` and `factory send`. It ran on 2026-12-25 with Claude Code 2.1.358 (haiku) and tmux 3.6b on macOS, in its own tmux server and a scratch folder. It had the launch environment of "The runs". `test/fixtures/claude/agents.json` and `test/fixtures/claude/transcript.jsonl` have the form of the answers, with text that was made up.
+
+| Point | Result |
+|---|---|
+| `send-keys -l` with the text, then Enter, in one tmux run | Texts of 28 to 50 characters were submitted. Each text of 64 to 4,000 characters stayed in the input box: the program takes the fast keys as a paste, and the Enter becomes a new line. A second Enter, later and alone, submitted it. |
+| One tmux run: `load-buffer` from stdin, `C-u`, `paste-buffer -p -d` and Enter | Each text of 28 to 4,000 characters was submitted once, also with non-ASCII text, `@` and a final `;`. A final `;` needs no escape. No buffer stayed. |
+| Record of a text for an idle session | A `user` record with the text, less than 1 second after the Enter key. White space at the end is cut. |
+| Record of a pasted text with more than 800 characters | The text is between `<pasted_content id="ID">` and `</pasted_content id="ID">`, each on its own line. 800 characters have no such lines, and 820 have them. |
+| Record of a text for a busy session | A `queue-operation` record `enqueue` with the text at once. When the session reads the text, a record `remove` and an `attachment` record `queued_command` follow. The time of the attachment is the time of the Enter key. |
+| Queue records of a notice of a background task | `enqueue` has the text of the notice, and `dequeue` has no text. |
+| A first `/` in a pasted text | `/clear` ran as a command. |
+| `C-u` at an empty shell prompt | It returned the input box to the normal prompt. |
+| `C-u` at a shell prompt with a draft | It cleared the draft but kept the shell prompt. |
+| Text at the shell prompt | The session treats the text as a shell command. Typed lines need the normal prompt. |
+| `C-u` on a draft with two lines | It cleared the last line only. The first line went with the new text, in one record. |
+| `/clear` in an idle session | New session id and new session file. The process id and the name stay. The new id was in the first read of the list after the keys, with `idle`, and a text that was typed directly after it arrived. The hooks were SessionEnd with the reason `clear`, then SessionStart with the source `clear`. |
+| Background work after the end of a turn | The list says `busy`, and the last answer has `stop_reason: end_turn`. After the work ended, the list said `idle`. |
+| A question of the program | The list says `waiting` with `input needed`. The question was not in the session file while the dialog was open. |
+| The folder trust dialog at the first start | The list has no row for the session yet. |
+| `ps -o stat=` of the session | `S+` at the prompt and while a tool runs. After Ctrl-Z it is `T` without `+`, and the list still says `idle`. After `fg` it is `S+`. |
+| `claude --settings FILE` with command hooks | SessionStart, UserPromptSubmit, Stop and SessionEnd ran. The hook commands were a test script. |
+| First text in a new session (2026-12-26, Claude Code 2.1.358) | Claude Code wrote about 380 to 450 kB of start records after the first text. The text record was near the start of the file, outside the last 256 KiB. |
+
+On 2026-12-26, the built program sent a short text and a text of 3,997 characters to the test session. It reported `QUEUED` for a text to a busy session. It also sent a text to the new session after `--clear`.
+
+More results from the same day:
+
+- Enter directly after a final backslash does not submit the text. It stays in the input box. With one space after the backslash, Enter submits it.
+- A text with an emoji of several joined characters arrives whole.
+- A sent text that starts with `1.` looks like a selected choice. The input box has a no-break space after its prompt sign, and a selected choice has a usual space.
+- A dialog replaces the input box. The recorded screens are in `test/fixtures/claude/screens/`. `trust.txt` is written by hand from the known words of that dialog.
+
 ## Not tested
 
 - The facts 2, 3 and 4 of `kill -INT` in both cases. Fact 1 is `yes` in both cases.

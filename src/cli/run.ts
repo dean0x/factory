@@ -106,6 +106,15 @@ export const runCli = async (
 
   const parsed = parseFlags(rest, { ...globalOptions, ...command.options }, command.positionals === true, command.terminator);
   if (!parsed.ok) {
+    if (command.invalidFlags !== undefined) {
+      const stop = rest.indexOf('--');
+      const optionWords = stop === -1 ? rest : rest.slice(0, stop);
+      const output = command.invalidFlags(rest);
+      await sink.stdout(optionWords.includes(flagText(flags.json))
+        ? renderJson(output.json)
+        : renderText(output, detectStyle(deps.env, sink.isTTY, false), false));
+      return EXIT_USAGE;
+    }
     const message = command.usageMessage?.(parsed.error.message) ?? parsed.error.message;
     await sink.stderr(
       renderError({ ...parsed.error, message, hint: `Run "${commandText(command.name)} ${flagText(flags.help)}".` }),

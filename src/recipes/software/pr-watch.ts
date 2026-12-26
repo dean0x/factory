@@ -9,6 +9,7 @@ import { commands, commandText, flags, flagText } from '../../names.js';
 import type { RecipeHost } from '../entry.js';
 import { checkSchema, countsOf, totalOf, type Counts } from './check-runs.js';
 import { githubRepoOf, mergeCheck, parsePrNumber, runPrView, type PrReader } from './github-pr.js';
+import { checksAfterRerun, proveRetry, rerunJob, rerunState } from './pr-retry.js';
 import {
   prCommands,
   prFlags,
@@ -22,8 +23,7 @@ import {
 
 /*
  * `pr watch` reads the checks of one PR at one head, one `gh pr view` call at a time, and says in one fixed word what happened.
- * It is a read only watch: it never merges, never approves and never prints text of gh. A pass is a fact about the checks at the
- * head. It is no proof that the PR may merge.
+ * The watch can start a job again only with the retry option. It never prints text of gh. A pass does not show that the PR can merge.
  */
 
 /** The four fields of `gh pr view --json` for the watch. A PR with no checks can give null for the list. */
@@ -114,6 +114,7 @@ interface WatchRequest {
   readonly number: number;
   /** The head to watch, from the head flag. Null: the head of the first good read. */
   readonly head: string | null;
+  readonly retry: boolean;
 }
 
 /** How a watch ended. `head` is the pinned head, or null when no read gave one. `counts` are those of the last good read. */
@@ -122,10 +123,14 @@ interface Outcome {
   readonly head: string | null;
   readonly counts: Counts | null;
   readonly reads: number;
+  readonly retry: { readonly reruns: number; readonly rerunsNotConfirmed: number } | null;
 }
 
+const readLimit = (retry: boolean): number => prWatchPoll.reads * (retry ? 1 + prWatchPoll.maxReruns : 1);
+
 /**
- * The loop: at most `prWatchPoll.reads` reads, `intervalMs` apart. The first good read pins the head and the review decision. A read
+ * Each set has at most `prWatchPoll.reads` reads, `intervalMs` apart. A write starts a new set.
+ * The first good PR read pins the head and the review decision. A read
  * failure counts toward `failuresInRow`, and a good read resets that count. A stop ends the loop at the next check, which comes
  * before each read and ends a wait at once.
  *
@@ -141,33 +146,75 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
   let emptyReads = 0;
   let pinnedHeadShown = false;
   let lagReads = 0;
-  const ended = (result: PrWatchResult, reads: number): Outcome => ({ result, head, counts, reads });
+  let reads = 0;
+  let reruns = 0;
+  let rerunsNotConfirmed = 0;
+  const started = new Map<string, string>();
+  const changedRuns = new Set<string>();
+  const ended = (result: PrWatchResult): Outcome => ({
+    result, head, counts, reads, retry: request.retry ? { reruns, rerunsNotConfirmed } : null,
+  });
+  const maxReads = readLimit(request.retry);
 
-  for (let reads = 1; reads <= prWatchPoll.reads; reads += 1) {
-    if (reads > 1) await stop.wait(prWatchPoll.intervalMs);
-    if (stop.ended()) return ended('stopped', reads - 1);
+  for (let phaseReads = 0; reads < maxReads && phaseReads < prWatchPoll.reads;) {
+    if (reads > 0) await stop.wait(prWatchPoll.intervalMs);
+    if (stop.ended()) return ended('stopped');
+    reads += 1;
+    phaseReads += 1;
+    failures += 1;
     const snapshot = await readSnapshot(deps, request.repo, request.number);
     if (snapshot === null) {
-      failures += 1;
-      if (failures >= prWatchPoll.failuresInRow) return ended('unreadable', reads);
+      if (failures >= prWatchPoll.failuresInRow) return ended('unreadable');
       continue;
     }
-    failures = 0;
     head ??= snapshot.headRefOid;
     if (snapshot.headRefOid === head) {
       pinnedHeadShown = true;
     } else if (!pinnedHeadShown && lagReads < prWatchPoll.headLagReads) {
       lagReads += 1;
+      failures = 0;
       continue;
     }
     review ??= snapshot.reviewDecision;
-    counts = countsOf(snapshot.statusCheckRollup ?? []);
-    if (reads <= prWatchPoll.zeroChecksReads && totalOf(counts) === 0) emptyReads += 1;
+    const checks = checksAfterRerun(request.repo, snapshot.statusCheckRollup ?? [], started);
+    const nextCounts = countsOf(checks);
+    if (reads <= prWatchPoll.zeroChecksReads && totalOf(nextCounts) === 0) emptyReads += 1;
     const noChecks = reads === prWatchPoll.zeroChecksReads && emptyReads === prWatchPoll.zeroChecksReads;
-    const event = eventOf(snapshot, head, review, counts, noChecks);
-    if (event !== null) return ended(event, reads);
+    let event = eventOf(snapshot, head, review, nextCounts, noChecks);
+    const rerunsLeft = prWatchPoll.maxReruns - reruns;
+    if (event === 'failed' && request.retry && rerunsLeft > 0) {
+      const proof = await proveRetry(deps, { repo: request.repo, head }, checks, rerunsLeft, stop.ended);
+      if (stop.ended()) return ended('stopped');
+      if (proof.kind === 'unreadable') {
+        if (failures >= prWatchPoll.failuresInRow) return ended('unreadable');
+        continue;
+      }
+      if (proof.kind === 'pending') event = null;
+      if (proof.kind === 'proven') {
+        reruns += 1;
+        phaseReads = 0;
+        changedRuns.add(proof.job.runId);
+        // A write that gh reports as failed can still have started the job. The next read shows it.
+        const write = await rerunJob(deps, proof);
+        if (write.ok) started.set(proof.job.jobId, proof.job.runId);
+        else rerunsNotConfirmed += 1;
+        event = null;
+      }
+    }
+    if (event === 'passed' && changedRuns.size > 0) {
+      const state = await rerunState(deps, request.repo, changedRuns, stop.ended);
+      if (stop.ended()) return ended('stopped');
+      if (state === 'unreadable') {
+        if (failures >= prWatchPoll.failuresInRow) return ended('unreadable');
+        continue;
+      }
+      if (state === 'pending') event = null;
+    }
+    counts = nextCounts;
+    failures = 0;
+    if (event !== null) return ended(event);
   }
-  return ended('no-change', prWatchPoll.reads);
+  return ended('no-change');
 };
 
 const watchPr = async (deps: Deps, request: WatchRequest): Promise<Outcome> => {
@@ -222,6 +269,8 @@ const UNREADABLE_REMEDY = `Check that ${toolNames.gh} is installed and signed in
  */
 const outputOf = (outcome: Outcome, number: number): CommandOutput => {
   const labels = prWatchLabels;
+  const { retry } = outcome;
+  const notConfirmed = retry !== null && retry.rerunsNotConfirmed > 0 ? ` (${retry.rerunsNotConfirmed} ${labels.notConfirmed})` : '';
   const first = [prWatchWords[outcome.result], String(number), ...(outcome.head === null ? [] : [outcome.head])].join(' ');
   const lines: readonly OutLine[] = [
     { level: LEVELS[outcome.result], text: first },
@@ -233,7 +282,10 @@ const outputOf = (outcome: Outcome, number: number): CommandOutput => {
             text: `${labels.checks}: ${labels.passed} ${outcome.counts.passed}, ${labels.failed} ${outcome.counts.failed}, ${labels.pending} ${outcome.counts.pending}`,
           },
         ]),
-    { level: 'text', text: `${labels.reads}: ${outcome.reads} ${labels.of} ${prWatchPoll.reads}` },
+    { level: 'text', text: `${labels.reads}: ${outcome.reads} ${labels.of} ${readLimit(retry !== null)}` },
+    ...(retry === null ? [] : [
+      { level: 'text' as const, text: `${labels.reruns}: ${retry.reruns} ${labels.of} ${prWatchPoll.maxReruns}${notConfirmed}` },
+    ]),
     ...(outcome.result === 'unreadable' ? [{ level: 'text' as const, text: UNREADABLE_REMEDY }] : []),
   ];
   const code = EXIT_CODES[outcome.result];
@@ -246,6 +298,7 @@ const outputOf = (outcome: Outcome, number: number): CommandOutput => {
       head: outcome.head,
       counts: outcome.counts,
       reads: outcome.reads,
+      ...(retry ?? {}),
     },
     warnings: [],
     failed: code !== EXIT_PASSED,
@@ -291,12 +344,17 @@ export const runWatch = async (host: RecipeHost, deps: Deps, words: readonly str
   const args = parseWatchArgs(words, given);
   if (!args.ok) return args;
   const { number, head } = args.value;
+  const retry = given.bool(prFlags.retry);
   const home = await host.locateNode(deps, args.value.home, commands.pr);
   if (!home.ok) return home;
   const project = await host.loadProject(deps, home.value, args.value.projectId, commands.pr);
   if (!project.ok) return project;
   const repo = githubRepoOf(project.value.url ?? '', READER);
   if (!repo.ok) return usageError(repo.error.message, repo.error.hint);
-  if (!(await onPath(deps, toolNames.gh))) return ok(outputOf({ result: 'unreadable', head, counts: null, reads: 0 }, number));
-  return ok(outputOf(await watchPr(deps, { repo: repo.value, number, head }), number));
+  if (!(await onPath(deps, toolNames.gh))) {
+    return ok(outputOf({
+      result: 'unreadable', head, counts: null, reads: 0, retry: retry ? { reruns: 0, rerunsNotConfirmed: 0 } : null,
+    }, number));
+  }
+  return ok(outputOf(await watchPr(deps, { repo: repo.value, number, head, retry }), number));
 };

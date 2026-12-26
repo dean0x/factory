@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
-import { relayLineOf, typeLine, typeRelayLine, type TypedLine } from '../../src/comms/typing.js';
+import { checkFreeText, relayLineOf, typeLine, typeRelayLine, typeText, type TypedLine } from '../../src/comms/typing.js';
+import type { Deps } from '../../src/core/deps.js';
 import { typing } from '../../src/names.js';
 import { createFakeDeps, exited, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
+import { recordedScreen as recorded } from '../helpers/screens.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
 const PANE = '%7';
@@ -17,14 +19,14 @@ const notFixed = (line: string): TypedLine => line as TypedLine;
 type Wrap = (handler: RunHandler) => RunHandler;
 
 /** A fake tmux with one pane that shows `screen`. A `wrap` can change what a call gets before the fake sees it. */
-const setup = (screen: string | undefined = undefined, wrap: Wrap = (handler) => handler, inMode = false) => {
+const setup = (screen = recorded('numbered'), wrap: Wrap = (handler) => handler, inMode = false) => {
   const { handler, log } = tmuxHandler({
     sessions: { demo: '/w/node' },
-    panes: [{ id: PANE, session: 'demo', ...(screen === undefined ? {} : { screen }) }],
+    panes: [{ id: PANE, session: 'demo', screen }],
     ...(inMode ? { panesInMode: [PANE] } : {}),
   });
   const deps = createFakeDeps({ run: wrap(handler) });
-  const sent = (): RunCall[] => deps.calls.filter((call) => call.args[0] === 'send-keys');
+  const sent = (): RunCall[] => deps.calls.filter((call) => call.args.includes('send-keys'));
   return { deps, log, sent };
 };
 
@@ -130,6 +132,175 @@ describe('the typing builder makes one tmux run', () => {
   });
 });
 
+const passBind = async () => ({ ok: true, value: undefined }) as const;
+const SAMPLE_TEXT = 'Text that must stay out of errors; kill-server';
+const PASTE_BUFFER = /^factory-input-[a-f0-9]{32}$/;
+const FOR_NOW = 'not-typed';
+
+const expectNoKeys = (world: ReturnType<typeof setup>) => {
+  expect(world.sent()).toEqual([]);
+  expect(world.log.typed()).toEqual([]);
+};
+
+const callOrder = (world: ReturnType<typeof setup>) => world.deps.calls.map(({ args }) =>
+  args[0] === 'display-message' ? args.at(-1) : args[0],
+);
+
+describe('free text input', () => {
+  it.each([
+    ['empty', '  '], ['shell mode', '  !Secret'], ['LF', 'a\nb'], ['CR', 'a\rb'], ['TAB', 'a\tb'],
+    ['C0', 'a\x01b'], ['DEL', 'a\x7fb'], ['C1', 'a\x85b'], ['too long', 'a'.repeat(4_001)],
+  ])('refuses %s before any tmux call', async (_name, input) => {
+    const world = setup();
+    const checked = checkFreeText(input);
+    expect(checked.ok).toBe(false);
+    const outcome = await typeText(world.deps, 'not a pane', input, AGAIN, { rebind: passBind });
+    expect(outcome).toEqual({ kind: 'bad-input', error: errorOf(checked) });
+    expect(JSON.stringify(outcome)).not.toContain(JSON.stringify(input));
+    expect(world.deps.calls).toEqual([]);
+    expectNoKeys(world);
+  });
+
+  it.each(['/command', '@name', '#note', 'été;', '👩\u200d💻 ❤\ufe0f', '🌳'.repeat(4_000)])('keeps the text after trim (%#. case)', (input) => {
+    const result = checkFreeText(`  ${input}  `);
+    expect(result.ok && result.value === input).toBe(true);
+  });
+
+  it('checks single input, mode and screen, then binds, dates and loads from stdin in the submit run', async () => {
+    const order: (string | undefined)[] = [];
+    const { deps, log, sent } = setup(undefined, (handler) => (call) => {
+      order.push(call.args[0] === 'display-message' ? call.args.at(-1) : call.args[0]);
+      return handler(call);
+    });
+    const afterBind = new Date(deps.now().getTime() + 10);
+    const outcome = await typeText({ ...deps, now: () => { order.push('clock'); return deps.now(); } },
+      PANE, ` ${SAMPLE_TEXT} `, AGAIN, { timeoutMs: 300, rebind: () => {
+        order.push('bind');
+        deps.advance(10);
+        return passBind();
+      } });
+    expect(outcome).toEqual({ kind: 'typed', typedAt: afterBind });
+    expect(order).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane', 'bind', 'clock', 'load-buffer']);
+    const name = deps.calls[3]?.args[2];
+    expect(name).toMatch(PASTE_BUFFER);
+    expect(deps.calls[3]?.input).toBe(SAMPLE_TEXT);
+    expect(deps.calls.every(({ args, timeoutMs }) => !args.join(' ').includes(SAMPLE_TEXT) && timeoutMs === 300)).toBe(true);
+    expect(sent().map(({ args }) => args)).toEqual([[
+      'load-buffer', '-b', name, '-', ';',
+      'send-keys', '-t', PANE, 'C-u', ';',
+      'paste-buffer', '-p', '-d', '-b', name, '-t', PANE, ';',
+      'send-keys', '-t', PANE, 'Enter',
+    ]]);
+    expect(log.typed()).toEqual([KEY_CLEAR, text(SAMPLE_TEXT), KEY_ENTER]);
+  });
+
+  it('uses a new buffer name for every call', async () => {
+    const world = setup();
+    for (const input of ['first', 'second']) await typeText(world.deps, PANE, input, AGAIN, { rebind: passBind });
+    const names = world.deps.calls.filter(({ args }) => args[0] === 'load-buffer').map(({ args }) => args[2]);
+    expect(new Set(names).size).toBe(2);
+  });
+
+  it.each([
+    ['#{pane_synchronized}', exited(0, '1'), 'single-pane input', ['#{pane_synchronized}']],
+    ['#{pane_in_mode}', exited(0, '1'), 'mode of tmux', ['#{pane_synchronized}', '#{pane_in_mode}']],
+    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
+  ] as const)('types nothing when %s does not pass with %j', async (command, answer, reason, calls) => {
+    const world = setup(undefined, (handler) => (call) => call.args.includes(command) ? answer : handler(call));
+    const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { rebind: passBind });
+    expectNoKeys(world);
+    expect(callOrder(world)).toEqual(calls);
+    expect(outcome).toMatchObject({ kind: FOR_NOW, error: { message: expect.stringContaining(reason) } });
+    expect(JSON.stringify(outcome)).not.toContain(SAMPLE_TEXT);
+  });
+
+  it.each([['one\\', 'one\\ '], ['one\\\\', 'one\\\\ '], ['one\\ two', 'one\\ two']])(
+    'puts a space after a final backslash, so that Enter submits (%j)', async (input, loaded) => {
+      const world = setup();
+      expect((await typeText(world.deps, PANE, input, AGAIN, { rebind: passBind })).kind).toBe('typed');
+      expect(world.deps.calls.find(({ args }) => args[0] === 'load-buffer')?.input).toBe(loaded);
+    },
+  );
+
+  it('rejects a malformed pane id before any tmux call', async () => {
+    const world = setup();
+    expect(await typeText(world.deps, 'demo', SAMPLE_TEXT, AGAIN, { rebind: passBind })).toMatchObject({ kind: FOR_NOW });
+    expect(world.deps.calls).toEqual([]);
+    expectNoKeys(world);
+  });
+
+  it('keeps the second check error and neither loads nor types text', async () => {
+    const world = setup();
+    const refused = failure('the target process changed');
+    const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { rebind: async () => {
+      expect(callOrder(world)).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']);
+      return refused;
+    } });
+    expectNoKeys(world);
+    expect(world.deps.calls).toHaveLength(3);
+    expect(outcome.kind === FOR_NOW && outcome.error === refused.error).toBe(true);
+  });
+
+  it.each([
+    ['nonzero exit', exited(1, '', SAMPLE_TEXT), null, 'load-buffer failed'],
+    ['timeout', failure(`timed out after ${SAMPLE_TEXT}`), 'send-keys', 'load-buffer could not complete'],
+    ['nonzero exit and failed delete', exited(1, '', SAMPLE_TEXT), 'delete-buffer', 'load-buffer failed'],
+  ] as const)('deletes the buffer and clears once after a chain with %s', async (_name, answer, failCleanup, reason) => {
+    const world = setup(undefined, (handler) => (call) => {
+      if (call.args.includes('paste-buffer')) {
+        handler({ ...call, args: call.args.slice(0, 4) });
+        return answer;
+      }
+      if (call.args[0] === failCleanup) return exited(1, '', SAMPLE_TEXT);
+      return handler(call);
+    });
+    const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { timeoutMs: 300, rebind: passBind });
+    expect(outcome).toMatchObject({ kind: 'unconfirmed', error: { message: expect.stringContaining(reason) } });
+    const name = world.deps.calls[3]?.args[2];
+    expect(world.deps.calls.slice(4).map(({ args }) => args)).toEqual([['delete-buffer', '-b', name], ['send-keys', '-t', PANE, 'C-u']]);
+    expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 300)).toBe(true);
+    const result = JSON.stringify(outcome);
+    expect(result).not.toContain(SAMPLE_TEXT);
+    expect(result.includes('may still hold text')).toBe(failCleanup === 'send-keys');
+    expect(result.includes(`input line of pane ${PANE} was cleared, with any draft in it`)).toBe(failCleanup !== 'send-keys');
+  });
+});
+
+describe('fixed text with a second check', () => {
+  it('checks single input, mode and screen, then types with the short key chain', async () => {
+    const world = setup();
+    const beforeKeys = ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane'];
+    const outcome = await typeLine(world.deps, PANE, typing.lines.clear, AGAIN, { timeoutMs: 100, rebind: () => {
+      expect(callOrder(world)).toEqual(beforeKeys);
+      return passBind();
+    } });
+    expect(outcome).toEqual({ kind: 'typed', typedAt: world.deps.now() });
+    expect(callOrder(world)).toEqual([...beforeKeys, 'send-keys']);
+    expect(world.log.typed()).toEqual([KEY_CLEAR, text('/clear'), KEY_ENTER]);
+    expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 100)).toBe(true);
+  });
+
+  it('types no clear when the second check refuses', async () => {
+    const world = setup();
+    const refused = failure('the target session changed');
+    const outcome = await typeLine(world.deps, PANE, typing.lines.clear, AGAIN, { rebind: async () => refused });
+    expectNoKeys(world);
+    expect(outcome.kind === FOR_NOW && outcome.error === refused.error).toBe(true);
+    expect(callOrder(world)).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']);
+  });
+
+  it('does not bind or type clear when input is shared', async () => {
+    const world = setup(undefined, (handler) => (call) => call.args.includes('#{pane_synchronized}') ? exited(0, '1') : handler(call));
+    const outcome = await typeLine(world.deps, PANE, typing.lines.clear, AGAIN, { rebind: () => {
+      throw new Error('a refused target cannot reach the second check');
+    } });
+    expectNoKeys(world);
+    expect(outcome).toMatchObject({ kind: FOR_NOW, error: { message: expect.stringContaining('single-pane input') } });
+    expect(callOrder(world)).toEqual(['#{pane_synchronized}']);
+  });
+});
+
 describe('the relay types the line that points to a closed request', () => {
   const built = relayLineOf('D-3');
   if (!built.ok) throw new Error(built.error.message);
@@ -147,7 +318,7 @@ describe('the relay types the line that points to a closed request', () => {
     expect(error.hint).toContain('D-1');
   });
 
-  it('types one literal line in one run and dates it after the final bind', async () => {
+  it('pastes one line in one run and dates it after the final bind', async () => {
     const order: string[] = [];
     const { deps, log, sent } = setup(undefined, (handler) => (call) => {
       const [verb = ''] = call.args;
@@ -162,13 +333,16 @@ describe('the relay types the line that points to a closed request', () => {
     };
     const result = await typeRelayLine({ ...deps, now: () => { order.push('clock'); return deps.now(); } }, PANE, line, AGAIN, rebind);
     expect(result).toEqual({ ok: true, value: afterBind });
-    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', '#{pane_synchronized}', 'bind', 'clock', 'send-keys']);
+    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', '#{pane_synchronized}', 'bind', 'clock', 'load-buffer']);
     expect(log.typed()).toEqual([KEY_CLEAR, text(line), KEY_ENTER]);
-    expect(sent()[0]?.args).toEqual([
+    const name = deps.calls[3]?.args[2];
+    expect(name).toMatch(PASTE_BUFFER);
+    expect(sent()[0]).toMatchObject({ input: line, timeoutMs: 15_000, args: [
+      'load-buffer', '-b', name, '-', ';',
       'send-keys', '-t', PANE, 'C-u', ';',
-      'send-keys', '-t', PANE, '-l', '--', line, ';',
+      'paste-buffer', '-p', '-d', '-b', name, '-t', PANE, ';',
       'send-keys', '-t', PANE, 'Enter',
-    ]);
+    ] });
   });
 
   it('refuses a target that is not a pane id before any tmux call', async () => {
@@ -188,7 +362,7 @@ describe('the relay types the line that points to a closed request', () => {
   it('refuses a choice list', async () => {
     const { deps, sent } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n');
     const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'not-ready', message: expect.stringContaining('numbered list of choices'), hint: expect.stringContaining(AGAIN) });
+    expect(error).toMatchObject({ kind: 'not-ready', message: expect.stringContaining('shows a dialog'), hint: expect.stringContaining(AGAIN) });
     expect(sent()).toEqual([]);
   });
 
@@ -206,10 +380,10 @@ describe('the relay types the line that points to a closed request', () => {
 
   it('clears the input line once if the relay key run fails', async () => {
     const { deps, log, sent } = setup(undefined, (handler) => (call) =>
-      call.args.includes(line) ? exited(1, '', `cannot type: ${line}`) : handler(call),
+      call.args.includes('paste-buffer') ? exited(1, '', `cannot type: ${line}`) : handler(call),
     );
     const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'failure', message: expect.stringContaining('send-keys') });
+    expect(error).toMatchObject({ kind: 'failure', message: expect.stringContaining('load-buffer') });
     expect(sent()).toHaveLength(2);
     expect(log.typed()).toEqual([KEY_CLEAR]);
   });
@@ -221,6 +395,7 @@ describe('the capture refuses a dialog list', () => {
   it.each([
     ['a pointer line and numbered lines', DIALOG],
     ['the pointer sign >', 'Do you want to proceed?\n> 1. Yes\n  2. No\n'],
+    ['one pointer line and no other numbered line', 'Pick:\n❯ 1. Yes\n'],
     ['spaces before the pointer', '   ❯ 1. Yes\n   2. No\n'],
     ['the numbered line before the pointer line', '  1. Yes\n❯ 2. No\n'],
     ['a pointer line, no space after the pointer, and a numbered line with no space before it', '❯1. Yes\n2. No\n'],
@@ -249,11 +424,9 @@ describe('the capture refuses a dialog list', () => {
   it.each([
     ['an answer that ends with a numbered list and an empty prompt', 'The steps:\n1. first\n2. second\n3. third\n\n❯ \n'],
     ['a numbered list and the prompt sign >', '1. first\n2. second\n> \n'],
-    ['one pointer line and no other numbered line', 'Pick:\n❯ 1. Yes\n'],
     ['a pointer with no digits and a numbered line', '❯ Yes\n  2. No\n'],
     ['a pointer sign inside a line and numbered lines', 'a > 1. b\n2. c\n'],
     ['a digit with no dot after the pointer', '❯ 1 Yes\n2 No\n'],
-    ['a numbered line after other text', 'x 1. a\n❯ 2. b\n'],
     ['an empty screen', ''],
     ['an idle prompt inside a box and no numbered choice', '╭────────────╮\n│ >          │\n╰────────────╯\n'],
     ['a boxed numbered list and a boxed prompt with no digits', '│ 1. first   │\n│ 2. second  │\n│ > ask      │\n'],
@@ -263,12 +436,88 @@ describe('the capture refuses a dialog list', () => {
     expect((await typeLine(deps, PANE, typing.lines.compact, AGAIN)).ok).toBe(true);
     expect(log.typed()).toEqual([KEY_CLEAR, text('/compact'), KEY_ENTER]);
   });
+});
 
-  it('reads only the bottom 20 lines of the screen', async () => {
-    const above = `❯ 1. Yes\n  2. No\n${'x\n'.repeat(typing.captureLines)}`;
-    const inside = `❯ 1. Yes\n  2. No\n${'x\n'.repeat(typing.captureLines - 2)}`;
-    expect((await typeLine(setup(above).deps, PANE, typing.lines.clear, AGAIN)).ok).toBe(true);
-    expect(exitCodeOf[errorOf(await typeLine(setup(inside).deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(3);
+describe('the dialog check before each typed line', () => {
+  const relayLine = relayLineOf('D-3');
+  if (!relayLine.ok) throw new Error('no relay line');
+  /** Each entry that types: free text, a clear with a second check, a reset line and the relay line. */
+  const sendEntries = [
+    ['free text', (deps: Deps) => typeText(deps, PANE, 'text', AGAIN, { rebind: passBind })],
+    ['clear with a second check', (deps: Deps) => typeLine(deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind })],
+  ] as const;
+  const entries = [
+    ...sendEntries,
+    ['reset', (deps: Deps) => typeLine(deps, PANE, typing.lines.compact, AGAIN)],
+    ['relay', (deps: Deps) => typeRelayLine(deps, PANE, relayLine.value, AGAIN, passBind)],
+  ] as const;
+  const expectNoInput = (world: ReturnType<typeof setup>) => {
+    expectNoKeys(world);
+    expect(world.deps.calls.some(({ args }) => args.some((word) => word.endsWith('-buffer')))).toBe(false);
+  };
+
+  describe.each(entries)('%s requires the normal prompt in an input box', (_name, type) => {
+    it.each([
+      ['the recorded shell prompt', recorded('shell-mode')],
+      ['choices with no numbers between two rules', '────\n❯ Small\n  Large\n Enter to confirm · Esc to cancel\n────\n'],
+      ['choices between two rules', '────\n❯ 1. Yes\n  2. No\n────\n'],
+    ])('refuses %s', async (_case, screen) => {
+      const world = setup(screen);
+      expect(await type(world.deps)).toMatchObject({ error: {
+        kind: 'not-ready',
+        message: 'the input box of pane %7 is not at its normal prompt',
+        hint: `Look at pane %7 and clear its input box. ${AGAIN}`,
+      } });
+      expectNoInput(world);
+    });
+  });
+
+  describe.each(sendEntries)('%s requires an input box', (_name, type) => {
+    it.each(['', 'A line without an input box.'])('refuses the screen %j', async (screen) => {
+      const world = setup(screen);
+      expect(await type(world.deps)).toMatchObject({ kind: 'not-typed', error: {
+        kind: 'not-ready', message: 'no input box was found',
+      } });
+      expectNoInput(world);
+    });
+  });
+  const box = (draft = '', below = '  manual mode on') => `──── a1 ─\n❯\u00a0${draft}\n────────\n${below}\n`;
+  const refused = 'the pane %7 shows a dialog or a text that looks like one';
+
+  it.each([
+    ['a permission question', recorded('permission')],
+    ['a wrapped choice', recorded('wrapped')],
+    ['a question with descriptions', recorded('question')],
+    ['a question that fills a small pane', recorded('question-small')],
+    ['the trust question', recorded('trust')],
+    ['a selected choice far above the end', `❯ 1. Red\n${'     about red\n'.repeat(30)}  2. Blue\n`],
+    ['a selected choice with the other choices out of view', '❯ 4. Green\n     about green\n'],
+    ['a dialog with no numbers', ' Pick a model\n ❯ Small\n   Large\n\n Enter to confirm · Esc to cancel\n'],
+    ['a settings list', ' Theme  Dark ›\n Language  English ›\n\n  ↓ to navigate · ↑ to switch tabs · esc to go back\n'],
+    ['a dialog below an input box in the talk', `${box()}\n${recorded('permission')}`],
+    ['choices directly below the input box', box('', '❯ 1. Yes\n  2. No')],
+    ['a dialog footer below the input box', box('', '  Enter to confirm · Esc to cancel')],
+    ['numbered text and no input box', '❯ 1. Reply\n\n⏺ 1. Apple\n  2. Pear\n'],
+  ])('refuses %s', async (_name, screen) => {
+    const error = { message: refused, hint: `Look at pane %7 and answer the dialog there. ${AGAIN}` };
+    for (const [, type] of entries) {
+      const world = setup(screen);
+      expect(await type(world.deps)).toMatchObject({ error });
+      expectNoKeys(world);
+    }
+  });
+
+  it.each([
+    ['a sent text and an answer that start with "1."', recorded('numbered')],
+    ['a busy session after a text that starts with "1."', recorded('busy')],
+    ['a dialog in the talk above the input box', `${recorded('permission')}\n${box()}`],
+    ['a draft that starts with "1."', box('1. a draft\n  2. more')],
+  ])('types below %s', async (_name, screen) => {
+    for (const [, type] of entries) {
+      const world = setup(screen);
+      expect(await type(world.deps)).not.toHaveProperty('error');
+      expect(world.sent()).toHaveLength(1);
+    }
   });
 });
 

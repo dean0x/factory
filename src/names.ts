@@ -52,6 +52,8 @@ export const commands = {
   reboot: 'reboot',
   refresh: 'refresh',
   status: 'status',
+  look: 'look',
+  send: 'send',
   report: 'report',
   dismiss: 'dismiss',
   node: 'node',
@@ -266,6 +268,7 @@ export const flags = {
   decision: 'decision',
   ref: 'ref',
   head: 'head',
+  retry: 'retry',
   file: 'file',
   field: 'field',
   title: 'title',
@@ -275,6 +278,7 @@ export const flags = {
   stage: 'stage',
   all: 'all',
   follow: 'follow',
+  full: 'full',
   width: 'width',
   usage: 'usage',
   tokenmeter: 'tokenmeter',
@@ -1168,21 +1172,27 @@ const dialogPointers = ['❯', '>'] as const;
 
 /**
  * The typed input of one line into a pane (design 4.12). `lines` are the only lines that a command types. `keys` are the only
- * key names: one clears the input line before the text, one ends the line. A text longer than `maxChars` is refused. The check
- * of the screen reads the bottom `captureLines` lines of a capture. It sees a dialog list when one line starts with a pointer
+ * key names: one clears the input line before the text, one ends the line. A text longer than `maxChars` is refused. The search
+ * for the question of a new session reads the bottom `captureLines` lines of a capture. It sees a dialog list when one line starts with a pointer
  * from `pointers`, then digits and a dot, and a second line starts with digits and a dot. Both patterns allow spaces and the
  * box-drawing signs (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
+ * The input box has a top rule that can show a session name and a plain bottom rule. The normal prompt sign has a no-break
+ * space after it, and the sign of a selected choice has a usual space. The footer of a dialog names the keys Enter and Esc, or
+ * says that Esc leaves the dialog. `esc to interrupt` below the input box of a busy session is no such footer.
  */
 export const typing = {
   lines: { clear: '/clear', compact: '/compact' },
   keys: { clearLine: 'C-u', enter: 'Enter' },
   maxChars: 300,
+  maxTextChars: 4_000,
   captureLines: 20,
   pointers: dialogPointers,
   optionList: {
     pointerLine: new RegExp(`^[ ─-╿]*(?:${dialogPointers.join('|')}) *[0-9]+\\.`, 'u'),
     numberedLine: /^[ ─-╿]*[0-9]+\./u,
   },
+  inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u },
+  dialogFooter: { pattern: /\benter\b.*\besc\b|\besc\b.*\benter\b|\besc to (?:cancel|close|dismiss|exit|go back)\b/iu, lines: 3 },
 } as const;
 
 /**
@@ -1938,6 +1948,18 @@ export const statuslineTextOf = (percent: number | null): string => `context ${p
 /** The prefix of the status line in a factory session. */
 export const statuslinePrefixOf = (id: string, layer: number): string => `${id} ${keys.node.layer} ${layer}`;
 
+/** The read of the live sessions of the agent program. */
+export const agentSessionList = {
+  subcommand: 'agents', timeoutMs: 2000, maxRows: 256, maxChars: 1024 * 1024,
+  states: { idle: 'idle', busy: 'busy', waiting: 'waiting', unknown: 'unknown' },
+} as const;
+
+/** The file of a session in the user folder of Claude Code. */
+export const sessionTranscript = {
+  projects: 'projects', suffix: '.jsonl', questionTool: 'AskUserQuestion', turnEnd: 'end_turn',
+  tailBytes: 256 * 1024, largerTailBytes: 1024 * 1024,
+} as const;
+
 const refuseSessionId = (what: string): Result<never, string> => err(`the session name refuses ${what} that is not a slug`);
 
 /**
@@ -2463,6 +2485,8 @@ export const schemaIds = {
   refresh: `${program}.${commands.refresh}/v1`,
   refreshRun: `${program}.${commands.refresh}-run/v1`,
   status: `${program}.status/v1`,
+  look: `${program}.${commands.look}/v1`,
+  send: `${program}.${commands.send}/v1`,
   usage: `${program}.usage/v1`,
   usageRefresh: `${program}.usage-refresh/v1`,
   report: `${program}.report/v1`,

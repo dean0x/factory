@@ -20,6 +20,7 @@ import { createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps } from
 import { gitHandler } from '../helpers/git-fake.js';
 import { runWorker } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
@@ -79,7 +80,7 @@ const validRelay = async (setup: Setup = {}) => {
       if (call.command === 'ps') return exited(0, '10:00\n');
       if (call.command === 'git') return git.handler(call);
       if (call.command !== 'tmux') return failure('unexpected command');
-      if (call.args[0] === 'send-keys') order.push('keys');
+      if (call.args.includes('send-keys')) order.push('keys');
       if (call.args[0] === 'capture-pane') order.push('screen');
       if (call.args.includes('#{pane_synchronized}')) order.push('single input');
       const result = server.handler(call);
@@ -110,7 +111,7 @@ const validRelay = async (setup: Setup = {}) => {
 
 type World = Awaited<ReturnType<typeof validRelay>>;
 
-const sendCalls = (world: World) => world.tmux.calls.filter(({ args }) => args[0] === 'send-keys');
+const sendCalls = (world: World) => world.tmux.calls.filter(({ args }) => args.includes('send-keys'));
 
 const expectRefusal = (result: CliResult<unknown>, code: number, message: string, remedy: string | undefined) => {
   expect(result.ok).toBe(false);
@@ -213,10 +214,10 @@ describe('worker relay, through the command', () => {
     refusal('a pane process change', 3, 'process of the pane %3 changed', 'Look at the pane %3 in tmux', { setup: { rebind: { field: 1, value: '4778' } } }),
     refusal('a pane end during the checks', 3, 'ended while the checks ran', 'factory worker resume alpha', { setup: { rebind: { field: 2, value: '1' } } }),
     refusal('a pane in tmux mode', 3, 'is in a mode of tmux', 'Press q', { setup: { tmux: { panesInMode: [PANE] } } }),
-    refusal('a numbered list of choices', 3, 'numbered list of choices', 'answer the dialog there', {
-      setup: { pane: { screen: 'Choose:\n❯ 1. Yes\n  2. No' } },
+    refusal('a permission question', 3, 'shows a dialog', 'answer the dialog there', {
+      setup: { pane: { screen: recordedScreen('permission') } },
     }),
-    refusal('a key run fault', 1, 'send-keys failed', undefined, {
+    refusal('a key run fault', 1, 'load-buffer failed', undefined, {
       setup: { tmux: { failing: 'send-keys' } }, keyCalls: 2,
     }),
     refusal('no later turn', 3, 'typed, not confirmed', 'factory worker summon alpha', { keyCalls: 1 }),
@@ -235,7 +236,7 @@ it('shows the exact relay usage in worker help', () => {
   expect(commandTable.find(({ name }) => name === 'worker')?.usage).toContain('factory worker relay ID --decision D-n [--home DIR]');
 });
 
-it('types one literal line for the confirmed decision and prints only its identifiers', async () => {
+it('pastes one line for the confirmed decision and prints only its identifiers', async () => {
   const world = await validRelay();
   const result = await confirms(world);
   expect(result.ok, result.ok ? undefined : result.error.message).toBe(true);
@@ -330,6 +331,7 @@ it.each([
   const world = await validRelay({ rebind });
   await refuses(world, code, message, hint);
   expect(world.order).toEqual(['bind', 'last seen', 'screen', 'single input', 'bind']);
+  expect(world.tmux.calls.some(({ args }) => args.includes('load-buffer') || args.includes('delete-buffer'))).toBe(false);
 });
 
 it('refuses tmux mode', async () => {
@@ -393,7 +395,7 @@ it('makes one clean-up call after the key run fails and does not poll for confir
   expect(result.ok).toBe(false);
   if (!result.ok) {
     expect(exitCodeOf[result.error.kind]).toBe(1);
-    expect(result.error.message).toContain('send-keys failed');
+    expect(result.error.message).toContain('load-buffer failed');
   }
   expect(sendCalls(world)).toHaveLength(2);
   expect(sendCalls(world)[1]?.args).toEqual(['send-keys', '-t', PANE, 'C-u']);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { coordinatorLaunchWords } from '../../src/commands/start.js';
 import {
+  allPaneListArgs,
   capturePaneArgs,
   chainedArgs,
   coordinatorReadArgs,
@@ -60,6 +61,10 @@ describe('the pane id check', () => {
 });
 
 describe('the tmux call that lists the panes', () => {
+  it('lists all panes of the server with no pane options', () => {
+    expect(allPaneListArgs()).toEqual(['list-panes', '-a', '-F', '#{pane_id}|#{pane_pid}|#{pane_dead}|']);
+  });
+
   it('lists every pane of the session, with a separator that no valid field holds', () => {
     expect(paneListArgs('demo')).toEqual([
       'list-panes',

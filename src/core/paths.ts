@@ -89,6 +89,14 @@ export const isInUserClaudeFolder = (deps: Deps, path: string): boolean => {
   return userFolder !== null && isWrittenInside(deps, userFolder, path);
 };
 
+/** The folder of the current Claude Code config, or null when its location is not known. */
+export const activeClaudeFolderOf = (deps: Deps): string | null => {
+  const configured = deps.env[env.claudeConfigDir];
+  if (configured !== undefined && configured !== '') return isAbsolute(configured) && !configured.includes('\0') ? configured : null;
+  const home = deps.env[env.userHome];
+  return home !== undefined && isAbsolute(home) && !home.includes('\0') ? userClaudeFolderOf(deps) : null;
+};
+
 /** True when the variable of the configured user folder holds a relative path: the folder is then not known. */
 const hasRelativeSettingsFolder = (deps: Deps): boolean => {
   const configured = deps.env[env.claudeConfigDir];

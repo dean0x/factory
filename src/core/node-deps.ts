@@ -221,17 +221,16 @@ interface HandleRead {
 }
 
 /**
- * Read from the open file until its end, or until `maxBytes` plus one byte are read. The count of the bytes stays when a read fails.
- * Each step reads at least one byte or stops, so the loop has the fixed bound `maxBytes + 1`.
+ * Read from the open file until its end or the byte limit. Each step reads at least one byte or stops.
+ * The count of the bytes stays when a read fails.
  */
-const readHandleBounded = async (handle: FileHandle, maxBytes: number): Promise<HandleRead> => {
+const readHandleBounded = async (handle: FileHandle, limit: number, start: number | null): Promise<HandleRead> => {
   const chunks: Buffer[] = [];
   let size = 0;
-  const limit = maxBytes + 1;
   try {
     while (size < limit) {
       const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, limit - size));
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, start === null ? null : start + size);
       if (bytesRead === 0) break;
       chunks.push(chunk.subarray(0, bytesRead));
       size += bytesRead;
@@ -244,13 +243,15 @@ const readHandleBounded = async (handle: FileHandle, maxBytes: number): Promise<
 
 /** Check the open file by its own facts, and read it when it passes and the request has a cap. The handle stays open for the caller. */
 const checkOpenFile = async (
-  handle: FileHandle, path: string, request: CheckedOpenRequest,
+  handle: FileHandle, path: string, request: CheckedOpenRequest, tail: boolean,
 ): Promise<CheckedOpen> => {
   const info = infoOf(await handle.stat());
-  const fault = checkedFaultOf(request, info);
+  const fault = checkedFaultOf(tail ? { ...request, maxBytes: null } : request, info);
   if (fault !== null) return { state: 'refused', fault, info, bytes: 0 };
   if (request.maxBytes === null) return { state: 'opened', info, text: null, bytes: 0 };
-  const read = await readHandleBounded(handle, request.maxBytes);
+  const start = tail ? Math.max(0, info.size - request.maxBytes) : null;
+  const limit = tail ? Math.min(info.size, request.maxBytes) : request.maxBytes + 1;
+  const read = await readHandleBounded(handle, limit, start);
   if (read.size > request.maxBytes) return { state: 'refused', fault: 'size', info, bytes: read.size };
   if (read.failed) return { state: 'unreadable', info, bytes: read.size };
   const bytes = Buffer.concat(read.chunks);
@@ -259,7 +260,7 @@ const checkOpenFile = async (
   return text.ok ? { state: 'opened', info, text: text.value, bytes: read.size } : { state: 'unreadable', info, bytes: read.size };
 };
 
-const openChecked = async (path: string, request: CheckedOpenRequest): Promise<CliResult<CheckedOpen>> => {
+const openCheckedFile = async (path: string, request: CheckedOpenRequest, tail: boolean): Promise<CliResult<CheckedOpen>> => {
   const { maxBytes } = request;
   if (maxBytes !== null && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
     return failure(`cannot read ${path}: the cap ${maxBytes} is not a whole number, 0 or more`);
@@ -273,12 +274,21 @@ const openChecked = async (path: string, request: CheckedOpenRequest): Promise<C
     return MISSING_CODES.includes(code) ? ok({ state: 'absent' }) : failure(`cannot open ${path}: ${code}`);
   }
   try {
-    return ok(await checkOpenFile(handle, path, request));
+    return ok(await checkOpenFile(handle, path, request, tail));
   } catch (cause) {
     return failure(`cannot read ${path}: ${errorCode(cause)}`);
   } finally {
     await handle.close().catch(() => undefined);
   }
+};
+
+const readTail: Fs['readTail'] = async (path, maxBytes) => {
+  const read = await openCheckedFile(path, { uid: null, access: 'content', maxBytes }, true);
+  if (!read.ok) return read;
+  const file = read.value;
+  if (file.state === 'absent') return ok(null);
+  if (file.state !== 'opened' || file.text === null) return failure(`cannot read ${path}: ${file.state}`);
+  return ok({ text: file.text, cut: file.info.size > maxBytes });
 };
 
 const linkKind = async (path: string): Promise<CliResult<LinkKind | null>> => {
@@ -434,7 +444,8 @@ const nodeFs: Fs = {
   },
   statInfo,
   lstatInfo,
-  openChecked,
+  openChecked: (path, request) => openCheckedFile(path, request, false),
+  readTail,
   lstat: linkKind,
   chmod: (path, mode) => attempt('change the mode of', path, () => chmod(path, mode)),
   realpath: resolved,

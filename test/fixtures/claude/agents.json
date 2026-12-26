@@ -1,0 +1,6 @@
+[
+  { "pid": 4101, "cwd": "/placeholder/project", "kind": "interactive", "startedAt": 1798230180350, "sessionId": "00000000-0000-4000-8000-000000000001", "name": "alpha", "status": "idle" },
+  { "pid": 4102, "cwd": "/placeholder/project", "kind": "interactive", "startedAt": 1798230180351, "sessionId": "00000000-0000-4000-8000-000000000002", "name": "beta", "status": "busy" },
+  { "pid": 4103, "cwd": "/placeholder/project", "kind": "interactive", "startedAt": 1798230180352, "sessionId": "00000000-0000-4000-8000-000000000003", "name": "gamma", "status": "waiting", "waitingFor": "input needed" },
+  { "id": "job-1", "cwd": "/placeholder/project", "kind": "background", "startedAt": 1798230180353, "sessionId": "00000000-0000-4000-8000-000000000004", "name": "alpha", "state": "blocked" }
+]

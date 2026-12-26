@@ -17,8 +17,8 @@ const detailOf = (stderr: string): string => {
   return line === undefined ? '' : `: ${line}`;
 };
 
-export const tmuxCall = (deps: Deps, args: TmuxArgs) =>
-  deps.run(toolNames.tmux, args, { inheritEnv: true, timeoutMs: TMUX_TIMEOUT_MS });
+export const tmuxCall = (deps: Deps, args: TmuxArgs, timeoutMs = TMUX_TIMEOUT_MS, input?: string) =>
+  deps.run(toolNames.tmux, args, { inheritEnv: true, timeoutMs, ...(input === undefined ? {} : { input }) });
 
 /** A tmux call that must work. The result is its output. */
 export const tmuxStep = async (deps: Deps, args: TmuxArgs): Promise<CliResult<string>> => {

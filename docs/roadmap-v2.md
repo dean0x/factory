@@ -54,6 +54,7 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 | `shutdown`, `restart`, `reboot`, `status` (the worker states, the work item, the unused state), `dismiss` (with `--idle`; FAC-M5b names it `--unused`) | FAC-M4 |
 | `worker` (new, list, reset, stop, resume, summon, watch) | FAC-M4 |
 | `worker relay` (a pointer to a closed request) | Built in this version |
+| `look`, `send` (live sessions) | Built in this version |
 | `worker recover` | FAC-M5 |
 | `worker adopt` | FAC-M7 |
 | `item`, `request`, `queue`, `decide <D-n> <option>` | FAC-M5 |
@@ -128,13 +129,13 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 
 ### FAC-M4: Worker control
 
-**Goal.** factory starts, talks to, resets, stops and restores workers, with no read under `~/.claude`. The lifecycle verbs `start`, `shutdown`, `restart`, `reboot`, `status` and `dismiss` work, and each has a named test.
+**Goal.** Factory starts, talks to, resets, stops and restores workers. These commands use the hook records for session state. The lifecycle verbs `start`, `shutdown`, `restart`, `reboot`, `status` and `dismiss` work, and each has a named test.
 
 **Scope.** `worker new|list|reset|stop|resume|summon|watch`, `shutdown`, `restart`, `reboot`, `status`, `dismiss`, `layout`, `machine` and `self reset`. The workers and view windows. The last-seen hook and the status line wrapper. Messages between sessions. The recovery after a machine restart in `start`. The idle setting `limits.idle_after`. The agent setting `session.agent`.
 
 **Messages between sessions.** The cross-session messages of Claude Code carry the work:
 - factory starts each session with a name: the coordinator `<node id>`, a worker `<node id>_<worker id>`. The coordinator sends a task with `SendMessage`. A long task is a file in the assignment folder of the worker, and the message names it.
-- One module types into a pane (design §4.12). It accepts fixed reset lines and checked relay lines.
+- One module types into a pane (design §4.12). It uses short keys for reset lines and a private paste buffer for relay and free text.
 - `worker watch` reports what the idle notices of Claude Code do not show: a pane that ended, a worker that waits in a dialog, and a worker that looks stalled.
 - A message from another session is data. `worker relay` types a pointer to a closed request.
 
@@ -165,7 +166,7 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 - [x] Hook state. The managed hook settings hold `Notification` (only for a permission prompt or an input dialog) and `PreToolUse`. The hook writes `Notification` only for the notification types `permission_prompt` and `elicitation_dialog`. `Notification` gives the state `waits`, and `PreToolUse` gives `busy`. `worker list` and `status` show `waits`, and `dismiss` refuses a worker that waits. `factory upgrade` adds the two events to the hook settings of each work copy that holds the hook of factory and to the coordinator settings (tests).
 - [x] Session names. The worker argument list holds `--name <node id>_<worker id>` once, and the coordinator argument list holds `--name <node id>` once. One function in `src/names.ts` makes both names. The name is not a word of the pane binding, so a pane that an older version started without it still binds (unit tests).
 - [x] `worker new --assignment F` copies F to `assignment.md` in the assignment folder of the worker before the launch. F can be in any folder, also behind a link. A file in the settings folder of Claude Code is exit 4. A path that does not exist, a path that is not a regular file, a file over 1 MiB, or a file that is not UTF-8 or holds NUL is exit 2. The command checks the file before any write (tests).
-- [x] `worker reset <w> --clear|--compact` types into the pane of the worker. Each caller can run it. It refuses each case of design §4.6 "Session reset" with its exit code: a worker that is busy or waits, a state line older than the pane process, hook settings without the new events, a missing `$FACTORY_INBOX/resume.md`, unpushed work, a summoned pane, and a screen that shows a numbered option list. It types `C-u`, the literal command and `Enter` in one tmux run through `src/comms/`. It confirms the reset by `SessionStart` (clear) or `PreCompact` (compact) within 10 checks of 1 s, else exit 3 (fake tmux tests).
+- [x] `worker reset <w> --clear|--compact` types into the pane of the worker. Each caller can run it. It refuses each case of design §4.6 "Session reset" with its exit code: a worker that is busy or waits, a state line older than the pane process, hook settings without the new events, a missing `$FACTORY_INBOX/resume.md`, unpushed work, a summoned pane, and a screen that shows a dialog. It types `C-u`, the literal command and `Enter` in one tmux run through `src/comms/`. It confirms the reset by `SessionStart` (clear) or `PreCompact` (compact) within 10 checks of 1 s, else exit 3 (fake tmux tests).
 - [x] `self reset` types only into the coordinator pane, which it binds by its start command. It exits 3 and names the file when `.factory/resume/<node id>.md` is missing. It exits 3 when its own state line shows `waits`, or when the coordinator settings lack one of the hook events. With the file, it types `/compact` through `src/comms/` and exits 0 with one line that says the compact runs after the current turn (fake tmux tests).
 - [x] `worker watch` checks every 30 s and stops after 2,880 checks (24 hours) with `NO CHANGE`. A worker with no pane at the start is not a change. It exits at the first change: a pane that ended, is gone or fails the binding, a state line that is no longer valid or no longer owned, the state `waits`, or a busy worker with no event for 15 minutes (`stalled?`), or a finish of a worker (a `Stop` event newer than the baseline). It never types or signals, and it writes only its run marker (fake clock test: 2,880 sleeps of 30 000 ms).
 - [x] `doctor` warns on a Claude Code version below 2.1.224 and on a version that it cannot read (tests).
@@ -525,7 +526,7 @@ There is one checkbox for each of the eight points of Dean's request, in the sam
 - Before FAC-M3 (after the workspace move in FAC-M7): which private repo holds the decision store of this workspace, and which private git remote holds the state repo (`state.remote`) for a second machine.
 - Before FAC-M3: how the `github` connector holds an epic (design §4.10, "Epics").
 - Answered (FAC-M4): the bound of `worker watch`: 2,880 checks of 30 s, which is 24 hours (`watchPoll` in `src/names.ts`), then `NO CHANGE`.
-- Answered (FAC-M5): the bound of `pr watch`: 60 reads, 60 s apart, one `gh` call each (`prWatchPoll` in `src/recipes/software/words.ts`), then `NO CHANGE` with exit 3.
+- Answered (FAC-M5): `pr watch` makes up to 60 PR reads per set, 60 seconds apart. With `--retry`, each rerun attempt starts a new set. See design §4.9.
 - Before the milestone that builds each of the other watch commands (FAC-M11 for `factory watch` with `local` and `artifact`, FAC-M3 for `factory watch` with `github`): the bound of each command. The design gives no value for the number of reads per run of `factory watch` for each connector. It also gives no result when the bound ends. Each value is a named number in `src/names.ts`.
 - The usage view reads all token and limit data from tokenmeter. Factory collects nothing for the usage view. The worker agent setting for an agent other than `claude` stays a separate decision.
 - Before FAC-M10: the old local paths in the git history. The owner decides; the history is not rewritten.

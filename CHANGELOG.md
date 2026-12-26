@@ -25,6 +25,9 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - `request update` corrects an open request without a new ID. `request rank` changes its place. Information requests can have no options.
 - Requests accept factory paths, named folder docs and HTTPS links. `request doc --remove` removes an exact link. Fields can use `target: request` or the one-line kind `text`.
 - Request rows in `request list --json` and `board --json` include `changedAt`. Give it to `request close --since TIME` to stop the close if the request changed after that time.
+- `look` shows live Claude Code sessions, their state, context size and last answers. Some words can show as `<key>`.
+- `send` gives text to a live session and reports if it arrived. Use `--clear` to clear the session first or `--file` to send a file path. If Factory cannot confirm the clear, it says that the text was not sent. It refuses an ID that is both a session name and the ID of a worker in another pane.
+- `pr watch --retry` starts a job again if GitHub confirms that it got no runner. It reports how many rerun attempts GitHub did not confirm.
 
 ### Removed
 
@@ -54,8 +57,8 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 **Workers and child factories**
 
 - `dismiss ID --yes` works for each caller. It asks one question if work is not pushed or an item is open. `--force` answers it. Changed files always stop it: commit them, or delete them yourself. The branch always stays.
-- `worker stop`, `worker reset`, `worker summon`, `worker watch`, `self reset` and `refresh` work for each caller. A reset still waits for an idle session.
-- `worker relay` shows a worker the closed request that it must read.
+- `worker stop`, `worker reset`, `worker summon`, `worker watch`, `self reset` and `refresh` work for each caller. A worker reset still waits for an idle session. Neither reset types a line at a different input prompt.
+- `worker relay` shows a worker the closed request that it must read. It types nothing at a different input prompt.
 - A task file for `worker new` and `node send` can be in any folder, except your `.claude` folder.
 - `node send` works for each caller and also for a child whose inbox Git does not ignore.
 
@@ -109,6 +112,8 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 
 - The token totals no longer show `?` when tokenmeter also reports Devin use. The limits no longer show `?` when it reports eight providers.
 - The message for a doc link to `factory.local.yaml` shows its full reason.
+- `worker relay` submits its line with current Claude Code versions.
+- `worker reset`, `self reset` and `worker relay` also type nothing at a dialog with long or wrapped choices.
 - With Git 2.55 or newer, a save in `.factory` runs no hook that a Git config file names.
 
 ### Return to 0.7.0

@@ -1,6 +1,6 @@
 const TOKEN_PREFIXES: readonly RegExp[] = [
   /sk-ant-[A-Za-z0-9_-]{4,}/,
-  /gh[po]_[A-Za-z0-9]{8,}/,
+  /gh[pousr]_[A-Za-z0-9]{8,}/,
   /github_pat_[A-Za-z0-9_]{8,}/,
   /xox[abp]-[A-Za-z0-9-]{8,}/,
   /AKIA[A-Z0-9]{8,}/,
@@ -9,7 +9,7 @@ const TOKEN_PREFIXES: readonly RegExp[] = [
 
 const HEX_RUN = /[0-9a-fA-F]{40,}/;
 const BASE64_RUN = /[A-Za-z0-9+/_-]{40,}/g;
-const HIDDEN_KEY = '<key>';
+export const HIDDEN_KEY = '<key>';
 const PART_RUN = /[A-Za-z0-9+_-]{40,}/g;
 const MIN_RANDOM_CHARS = 16;
 const MIN_CHANGE_SHARE = 0.4;

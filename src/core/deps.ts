@@ -71,6 +71,8 @@ export interface Fs {
    * decode is `lenient` when the call names none.
    */
   readTextLimited(path: string, maxBytes: number, decode?: TextDecode): Promise<CliResult<string>>;
+  /** Read at most `maxBytes` from the end of a regular file, with a lenient decode. Null means the file does not exist. */
+  readTail(path: string, maxBytes: number): Promise<CliResult<{ readonly text: string; readonly cut: boolean } | null>>;
   writeText(path: string, text: string): Promise<CliResult<void>>;
   /**
    * Create a file that does not exist, with `mode`, and write the text. The value is true when this call created the

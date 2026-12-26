@@ -1,0 +1,21 @@
+❯ Use the AskUserQuestion tool now. Ask which box colour to use, with the options Red, Blue and Green. Give each option a description of 30 words.
+
+⏺ Which box colour should I use?
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Box colour
+
+  Which box colour should I use?
+  ❯ 1. Red
+       Red is a strong, warm colour that draws the eye quickly. It suits warnings, urgent notices, or any box that should stand out clearly from the content
+       around it on the page or screen.
+    2. Blue
+       Blue is a calm, cool colour that feels trustworthy and professional. It suits informational boxes, links, or neutral notices, and it stays easy to read
+       against both light and dark backgrounds.
+    3. Green
+       Green is a fresh, positive colour often linked to success and confirmation. It suits completed states, safe actions, or tips, and it signals that
+       something is working as intended or ready to use.
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── session ─

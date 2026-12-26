@@ -1,0 +1,21 @@
+{
+  "job": {
+    "id": 456,
+    "run_id": 123,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "completed",
+    "conclusion": "cancelled",
+    "runner_id": 0,
+    "steps": []
+  },
+  "run": {
+    "id": 123,
+    "status": "completed"
+  },
+  "annotations": [
+    {
+      "annotation_level": "failure",
+      "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+    }
+  ]
+}

@@ -1,15 +1,30 @@
-import { failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { failure, notReady, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { ok } from '../core/result.js';
+import { err, ok } from '../core/result.js';
 import { capturePaneArgs, chainedArgs, isPaneId, paneModeArgs, paneSyncArgs, parsePaneMode, type TmuxArgs } from '../launch/tmux.js';
 import { tmuxCall, tmuxStep } from '../launch/tmux-run.js';
 import { boardIds, commandLines, commandText, relayWords, typing } from '../names.js';
 
-/**
- * Only this module holds the tmux input verb. It types fixed lines and the line that points to a closed request.
- * Both entries check the line before any tmux call. No entry accepts an arbitrary line.
- */
+/** Only this module holds the tmux input verbs. Free text and relay lines go through stdin, not through tmux arguments. */
 const SEND_KEYS = 'send-keys';
+const LOAD_BUFFER = 'load-buffer';
+const PASTE_BUFFER = 'paste-buffer';
+const DELETE_BUFFER = 'delete-buffer';
+const BUFFER_PREFIX = 'factory-input-';
+const BUFFER_NAME_BYTES = 16;
+
+export type TypingOutcome =
+  | { readonly kind: 'bad-input'; readonly error: CliError }
+  | { readonly kind: 'not-typed'; readonly error: CliError }
+  | { readonly kind: 'unconfirmed'; readonly error: CliError }
+  | { readonly kind: 'typed'; readonly typedAt: Date };
+
+export interface TypingOptions {
+  /** Check the target directly before the keys. The error must not contain the text to type. */
+  readonly rebind: () => Promise<CliResult<unknown>>;
+  /** Limit each tmux call, including each clean-up call. The default is 15 seconds. */
+  readonly timeoutMs?: number;
+}
 
 /** One of the fixed lines that the module types. */
 export type TypedLine = (typeof typing.lines)[keyof typeof typing.lines];
@@ -21,10 +36,23 @@ type RelayLine = string & { readonly [relayLineBrand]: true };
 
 /** The signs from space to tilde: the printable ASCII signs, with no control sign and no new line. */
 const PRINTABLE = /^[ -~]+$/;
+const CONTROL_CHARACTER = /\p{Cc}/u;
+
+/** Check and trim the text before any pane or session reads. */
+export const checkFreeText = (input: string): CliResult<string> => {
+  const text = input.trim();
+  const max = typing.maxTextChars;
+  if (text === '') return usageError('the text to type is empty');
+  if (text.startsWith('!')) return usageError('the text to type starts with an exclamation mark');
+  if (text.length > max * 2 || (text.length > max && [...text].length > max)) {
+    return usageError(`the text to type has more than ${max} characters`);
+  }
+  return CONTROL_CHARACTER.test(text) ? usageError('the text to type has a control character') : ok(text);
+};
 
 const TRAILING_RETURN = /\r$/;
 
-/** The reason that a line is not allowed, or null. A final semicolon would end the tmux command and start another one. */
+/** The restrictions for fixed lines and the generated relay line. */
 const lineProblem = (line: string): string | null => {
   if (line === '') return 'is empty';
   if (!PRINTABLE.test(line)) return 'has a sign that is not a printable ASCII sign';
@@ -47,26 +75,35 @@ const sendWords = (pane: string, ...words: readonly string[]): readonly string[]
 /** The clean-up call: it clears the input line of the pane. */
 const clearArgs = (pane: string): TmuxArgs => chainedArgs([sendWords(pane, typing.keys.clearLine)]);
 
-/** Clear the input line, type the text as it is, end the line. One tmux run, so no other input comes between the three calls. */
-const typeArgs = (pane: string, line: TypedLine | RelayLine): TmuxArgs =>
-  chainedArgs([
-    sendWords(pane, typing.keys.clearLine),
-    sendWords(pane, '-l', '--', line),
-    sendWords(pane, typing.keys.enter),
-  ]);
+/** Clear the input line, type the text as it is, then end the line. */
+const submitWords = (pane: string, input: readonly string[]): readonly (readonly string[])[] =>
+  [sendWords(pane, typing.keys.clearLine), input, sendWords(pane, typing.keys.enter)];
 
-/**
- * The bottom lines of a screen: the last `typing.captureLines` lines that are left after the empty lines at the end are cut. A
- * dialog can stand in the upper part of a tall pane, with empty rows below it.
- */
-const bottomLines = (screen: string): readonly string[] => {
+const typeArgs = (pane: string, line: TypedLine): TmuxArgs => chainedArgs(submitWords(pane, sendWords(pane, '-l', '--', line)));
+
+type ReadTmux = (args: TmuxArgs) => Promise<CliResult<string>>;
+
+/** Do not forward tmux output that could hold pane input. */
+const quietStep = async (deps: Deps, args: TmuxArgs, timeoutMs?: number, input?: string): Promise<CliResult<string>> => {
+  const result = await tmuxCall(deps, args, timeoutMs, input);
+  if (!result.ok) return failure(`tmux ${args[0]} could not complete`);
+  const { exitCode, stdout } = result.value;
+  return exitCode === 0 ? ok(stdout) : failure(`tmux ${args[0]} failed (exit code ${exitCode})`);
+};
+
+/** The lines of a screen without the empty lines at the end. A dialog can stand in the upper part of a tall pane. */
+const screenLines = (screen: string): readonly string[] => {
   const lines = screen.split('\n').map((line) => line.replace(TRAILING_RETURN, ''));
   let end = lines.length;
   while (end > 0 && (lines[end - 1] ?? '').trim() === '') end -= 1;
-  return lines.slice(Math.max(0, end - typing.captureLines), end);
+  return lines.slice(0, end);
 };
 
+const bottomLines = (screen: string): readonly string[] => screenLines(screen).slice(-typing.captureLines);
+
 /**
+ * Reads the question of a new session. Before keys, `requireTypedScreen` is the check.
+ *
  * True when the bottom lines hold a list of choices of a dialog: one line starts with a pointer, then digits and a dot, and
  * another line starts with digits and a dot. A pointer line never starts with a digit, so the two lines are two lines. A numbered
  * list with no pointer line, for example the end of an answer, is no dialog. With a line check, the choices must be consecutive.
@@ -93,15 +130,30 @@ export const showsChoiceList = (screen: string, matchesDialogLine?: (line: strin
   return false;
 };
 
+/** Read only the last pair of rules. A dialog can end with the top rule but has no bottom rule after it. */
+const readInputBox = (lines: readonly string[]): { kind: 'normal' | 'other'; below: readonly string[] } | null => {
+  const { rule, bottomRule, prompt } = typing.inputBox;
+  const [start, end] = lines.flatMap((line, index) => rule.test(line) ? [index] : []).slice(-2);
+  if (start === undefined || end === undefined || end <= start + 1 || !bottomRule.test(lines[end] ?? '')) return null;
+  return { kind: prompt.test(lines[start + 1] ?? '') ? 'normal' : 'other', below: lines.slice(end + 1) };
+};
+
+/** True for a selected choice or a footer that names the keys of a dialog. */
+const mayShowDialog = (lines: readonly string[]): boolean => {
+  const { pattern, lines: footerLines } = typing.dialogFooter;
+  return lines.some((line) => typing.optionList.pointerLine.test(line)) ||
+    lines.filter((line) => line.trim() !== '').slice(-footerLines).some((line) => pattern.test(line));
+};
+
 /**
  * Reads whether the pane is in a mode of tmux, for example the copy mode. The keys of a pane in a mode go to the mode, not to the
  * session. A failed read, and an answer with no text (tmux has no such pane), are exit 1. The answer `0` passes. Any other answer
  * is exit 3.
  */
-const requireNoMode = async (deps: Deps, pane: string, thenAgain: string): Promise<CliResult<void>> => {
+const requireNoMode = async (readTmux: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
   const read = paneModeArgs(pane);
   if (!read.ok) return failure(read.error);
-  const answer = await tmuxStep(deps, read.value);
+  const answer = await readTmux(read.value);
   if (!answer.ok) return answer;
   const mode = parsePaneMode(answer.value);
   switch (mode) {
@@ -122,83 +174,161 @@ const requireNoMode = async (deps: Deps, pane: string, thenAgain: string): Promi
   }
 };
 
-/**
- * One capture of the screen before the keys: a screen that shows a list of choices is exit 3, because a dialog may
- * take the keys. A failed capture is exit 1 (also for a pane that does not exist).
- */
-const requireNoChoiceList = async (deps: Deps, pane: string, thenAgain: string): Promise<CliResult<void>> => {
+type PromptCheck = 'require-normal' | 'allow-missing';
+
+/** Check the prompt and dialog state with one capture. Ignore the talk above a normal input box. */
+const requireTypedScreen = async (readTmux: ReadTmux, pane: string, thenAgain: string, prompt: PromptCheck): Promise<CliResult<void>> => {
   const capture = capturePaneArgs(pane);
   if (!capture.ok) return failure(capture.error);
-  const screen = await tmuxStep(deps, capture.value);
+  const screen = await readTmux(capture.value);
   if (!screen.ok) return screen;
-  return showsChoiceList(screen.value)
-    ? notReady(
-        `the pane ${pane} shows a numbered list of choices, so a dialog may wait there`,
-        `Look at pane ${pane} and answer the dialog there. ${thenAgain}`,
-      )
-    : ok(undefined);
+  const lines = screenLines(screen.value);
+  const box = readInputBox(lines);
+  const clearBox = `Look at pane ${pane} and clear its input box. ${thenAgain}`;
+  if (box?.kind === 'other') return notReady(`the input box of pane ${pane} is not at its normal prompt`, clearBox);
+  if (mayShowDialog(box?.below ?? lines)) {
+    return notReady(
+      `the pane ${pane} shows a dialog or a text that looks like one`,
+      `Look at pane ${pane} and answer the dialog there. ${thenAgain}`,
+    );
+  }
+  return box === null && prompt === 'require-normal' ? notReady('no input box was found', clearBox) : ok(undefined);
 };
 
-/**
- * Types one of the fixed lines into a pane and ends it with Enter. `thenAgain` is the clause that ends each remedy of an exit 3,
- * and it names the command that the caller runs again. The checks run in this order, and a refusal types nothing:
- * the line (printable ASCII, at most `typing.maxChars` signs, no final semicolon, one of `typing.lines`) and the pane id, which
- * are exit 1; one read of the mode of the pane, which is exit 1 when it fails and exit 3 for a pane in a mode of tmux, because the
- * keys would not reach the session; one capture of the screen, which is the last read before the keys, and it is exit 1 when it
- * fails (also for a pane that does not exist); a screen that shows a list of choices, which is exit 3, because a dialog may take the
- * keys. The keys go in one tmux run. If the run fails, exactly one clean-up call clears the input line, and the result is exit 1.
- * A mode or a dialog that opens after its read and before the keys is not seen.
- */
-export const typeLine = async (deps: Deps, pane: string, line: TypedLine, thenAgain: string): Promise<CliResult<void>> => {
-  const problem = lineProblem(line);
-  if (problem !== null) return failure(`the line to type is refused: it ${problem}`);
-  if (!FIXED_LINES.includes(line)) return failure('the line to type is refused: it is not one of the fixed lines');
-  const ready = await requireTypedPane(deps, pane, thenAgain);
-  return ready.ok ? sendCheckedLine(deps, pane, line) : ready;
+const requirePaneId = (pane: string): CliResult<void> =>
+  isPaneId(pane) ? ok(undefined) : failure('the target of the typed line is not a pane id');
+
+const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string, prompt: PromptCheck): Promise<CliResult<void>> => {
+  const mode = await requireNoMode(read, pane, thenAgain);
+  return mode.ok ? requireTypedScreen(read, pane, thenAgain, prompt) : mode;
 };
 
-/** Relay keys must go to one pane. An absent flag or an unreadable flag gives no such assurance. */
-const requireSingleInput = async (deps: Deps, pane: string): Promise<CliResult<void>> => {
+/** An absent or unreadable flag gives no assurance that only one pane gets the keys. */
+const requireSingleInput = async (read: ReadTmux, pane: string): Promise<CliResult<void>> => {
   const args = paneSyncArgs(pane);
   if (!args.ok) return failure(args.error);
-  const read = await tmuxCall(deps, args.value);
-  return read.ok && read.value.exitCode === 0 && read.value.stdout.trim() === '0'
-    ? ok(undefined)
-    : safetyRefusal(
-        `cannot confirm single-pane input for pane ${pane}`,
-        `Check that synchronize-panes is off for pane ${pane}. Then retry with "${commandText(commandLines.workerRelay)}".`,
-      );
+  const synced = await read(args.value);
+  return synced.ok && synced.value.trim() === '0' ? ok(undefined) : failure(`cannot confirm single-pane input for pane ${pane}`);
 };
 
-/** Check the screen, bind the target once more, then submit. Date the submit, not its checks. */
+const notTyped = (error: CliError): TypingOutcome => ({ kind: 'not-typed', error });
+
+type Submission =
+  | { readonly kind: 'buffered'; readonly text: string }
+  | { readonly kind: 'fixed'; readonly line: TypedLine };
+
+interface PreparedInput {
+  readonly args: TmuxArgs;
+  readonly buffer?: string;
+}
+
+const deleteBuffer = (deps: Deps, buffer: string, timeoutMs?: number) =>
+  quietStep(deps, [DELETE_BUFFER, '-b', buffer], timeoutMs);
+
+const prepareInput = (deps: Deps, pane: string, input: Submission): CliResult<PreparedInput> => {
+  if (input.kind === 'fixed') return ok({ args: typeArgs(pane, input.line) });
+  const random = deps.randomHex(BUFFER_NAME_BYTES);
+  if (!random.ok) return random;
+  const buffer = `${BUFFER_PREFIX}${random.value}`;
+  const paste = [PASTE_BUFFER, '-p', '-d', '-b', buffer, '-t', pane];
+  const args = chainedArgs([[LOAD_BUFFER, '-b', buffer, '-'], ...submitWords(pane, paste)]);
+  return ok({ args, buffer });
+};
+
+/** The buffer clean-up fails when no buffer is left, so only the `C-u` tells if the line is clear. */
+const clearFailedLine = async (
+  deps: Deps, pane: string, error: CliError, timeoutMs?: number,
+): Promise<CliError> => {
+  const cleaned = await tmuxCall(deps, clearArgs(pane), timeoutMs);
+  return cleaned.ok && cleaned.value.exitCode === 0
+    ? { ...error, message: `${error.message}; the input line of pane ${pane} was cleared, with any draft in it` }
+    : failure(`${error.message}; the input line of pane ${pane} may still hold text`).error;
+};
+
+/** Take the time after the last target check. Load and submit in one tmux run, with no retry. */
+const submitChecked = async (deps: Deps, pane: string, input: Submission, options: TypingOptions): Promise<TypingOutcome> => {
+  const { rebind, timeoutMs } = options;
+  const prepared = prepareInput(deps, pane, input);
+  if (!prepared.ok) return notTyped(prepared.error);
+  const { args, buffer } = prepared.value;
+  const bound = await rebind();
+  if (!bound.ok) return notTyped(bound.error);
+  const typedAt = deps.now();
+  const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
+  if (sent.ok) return { kind: 'typed', typedAt };
+  if (buffer !== undefined) await deleteBuffer(deps, buffer, timeoutMs);
+  return { kind: 'unconfirmed', error: await clearFailedLine(deps, pane, sent.error, timeoutMs) };
+};
+
+const typeWithRebind = async (
+  deps: Deps, pane: string, input: Submission, thenAgain: string, options: TypingOptions,
+): Promise<TypingOutcome> => {
+  const target = requirePaneId(pane);
+  if (!target.ok) return notTyped(target.error);
+  const read = (args: TmuxArgs) => quietStep(deps, args, options.timeoutMs);
+  const single = await requireSingleInput(read, pane);
+  if (!single.ok) return notTyped(single.error);
+  const ready = await requireTypedPane(read, pane, thenAgain, 'require-normal');
+  return ready.ok ? submitChecked(deps, pane, input, options) : notTyped(ready.error);
+};
+
+/** Free text uses bracketed paste so that the following Enter submits even a long line. */
+export const typeText = async (
+  deps: Deps, pane: string, input: string, thenAgain: string, options: TypingOptions,
+): Promise<TypingOutcome> => {
+  const text = checkFreeText(input);
+  if (!text.ok) return { kind: 'bad-input', error: text.error };
+  // Claude Code reads Enter directly after a backslash as a new line in the draft.
+  const loaded = text.value.endsWith('\\') ? `${text.value} ` : text.value;
+  return typeWithRebind(deps, pane, { kind: 'buffered', text: loaded }, thenAgain, options);
+};
+
+const checkFixedLine = (line: TypedLine): CliResult<void> => {
+  const problem = lineProblem(line);
+  if (problem !== null) return failure(`the line to type is refused: it ${problem}`);
+  return FIXED_LINES.includes(line) ? ok(undefined) : failure('the line to type is refused: it is not one of the fixed lines');
+};
+
+/** Fixed short lines stay as literal keys. A caller with a second check also requires single-pane input. */
+export function typeLine(deps: Deps, pane: string, line: TypedLine, thenAgain: string, options: TypingOptions): Promise<TypingOutcome>;
+export function typeLine(deps: Deps, pane: string, line: TypedLine, thenAgain: string, options?: undefined): Promise<CliResult<void>>;
+export async function typeLine(
+  deps: Deps, pane: string, line: TypedLine, thenAgain: string, options?: TypingOptions,
+): Promise<CliResult<void> | TypingOutcome> {
+  const checked = checkFixedLine(line);
+  if (options !== undefined) {
+    if (!checked.ok) return { kind: 'bad-input', error: checked.error };
+    return typeWithRebind(deps, pane, { kind: 'fixed', line }, thenAgain, options);
+  }
+  if (!checked.ok) return checked;
+  const target = requirePaneId(pane);
+  if (!target.ok) return target;
+  const ready = await requireTypedPane((args) => tmuxStep(deps, args), pane, thenAgain, 'allow-missing');
+  if (!ready.ok) return ready;
+  const typed = await tmuxStep(deps, typeArgs(pane, line));
+  return typed.ok ? ok(undefined) : err(await clearFailedLine(deps, pane, typed.error));
+}
+
+/** Relay keeps its check order and exit codes. It uses the same paste path as free text. */
 export const typeRelayLine = async (
   deps: Deps,
   pane: string,
   line: RelayLine,
   thenAgain: string,
-  rebind: () => Promise<CliResult<unknown>>,
+  rebind: TypingOptions['rebind'],
 ): Promise<CliResult<Date>> => {
-  const ready = await requireTypedPane(deps, pane, thenAgain);
+  const target = requirePaneId(pane);
+  if (!target.ok) return target;
+  const read = (args: TmuxArgs) => tmuxStep(deps, args);
+  const ready = await requireTypedPane(read, pane, thenAgain, 'allow-missing');
   if (!ready.ok) return ready;
-  const single = await requireSingleInput(deps, pane);
-  if (!single.ok) return single;
-  const bound = await rebind();
-  if (!bound.ok) return bound;
-  const typedAt = deps.now();
-  const typed = await sendCheckedLine(deps, pane, line);
-  return typed.ok ? ok(typedAt) : typed;
-};
-
-const requireTypedPane = async (deps: Deps, pane: string, thenAgain: string): Promise<CliResult<void>> => {
-  if (!isPaneId(pane)) return failure('the target of the typed line is not a pane id');
-  const mode = await requireNoMode(deps, pane, thenAgain);
-  return mode.ok ? requireNoChoiceList(deps, pane, thenAgain) : mode;
-};
-
-const sendCheckedLine = async (deps: Deps, pane: string, line: TypedLine | RelayLine): Promise<CliResult<void>> => {
-  const typed = await tmuxStep(deps, typeArgs(pane, line));
-  if (typed.ok) return ok(undefined);
-  const cleaned = await tmuxCall(deps, clearArgs(pane));
-  if (cleaned.ok && cleaned.value.exitCode === 0) return typed;
-  return failure(`${typed.error.message}; the input line of pane ${pane} may still hold text`);
+  const single = await requireSingleInput(read, pane);
+  if (!single.ok) {
+    return safetyRefusal(
+      single.error.message,
+      `Check that synchronize-panes is off for pane ${pane}. Then retry with "${commandText(commandLines.workerRelay)}".`,
+    );
+  }
+  const typed = await submitChecked(deps, pane, { kind: 'buffered', text: line }, { rebind });
+  return typed.kind === 'typed' ? ok(typed.typedAt) : err(typed.error);
 };

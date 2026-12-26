@@ -109,7 +109,7 @@ export interface TmuxLog {
   modes(): Readonly<Record<string, string>>;
   /** Every run of a shell text by `runShell`, with the exit code of the shell, in order. */
   shellRuns(): readonly ShellRun[];
-  /** The input that `send-keys` calls typed into panes, in order: one item for each key name or each text. A call that fails types nothing. */
+  /** The input that reaches panes, in order: one item for each key name, literal text or paste. */
   typed(): readonly TypedInput[];
 }
 
@@ -376,6 +376,7 @@ export const tmuxHandler = (
   const modeScreens = new Map<string, string>();
   const runs: ShellRun[] = [];
   const typedInput: TypedInput[] = [];
+  const buffers = new Map<string, string>();
   /** The splits of each window since its last `select-layout`, by `session:window`. */
   const splitsSinceTile = new Map<string, number>();
 
@@ -529,7 +530,7 @@ export const tmuxHandler = (
 
   const cantFindPane = (target: string) => exited(1, '', `can't find pane: ${target}\n`);
 
-  const execute = (command: readonly string[]): ReturnType<RunHandler> => {
+  const execute = (command: readonly string[], input?: string): ReturnType<RunHandler> => {
     const [word, ...rest] = command;
     if (word === '-V') return exited(0, `${version}\n`);
     if (word === fixture.failing) return exited(1, '', `${word} failed\n`);
@@ -681,6 +682,24 @@ export const tmuxHandler = (
       case 'kill-session':
         dropSession(targetSession(command));
         return exited(0);
+      case 'load-buffer': {
+        const name = after(rest, '-b');
+        if (name === '' || command.at(-1) !== '-' || input === undefined) return exited(1, '', 'the fake loads a named buffer from stdin\n');
+        buffers.set(name, input);
+        return exited(0);
+      }
+      case 'paste-buffer': {
+        const pane = resolvePane(targetOf(command));
+        if (pane === undefined) return cantFindPane(targetOf(command));
+        const name = after(rest, '-b');
+        const text = buffers.get(name);
+        if (text === undefined) return exited(1, '', 'no buffer\n');
+        typedInput.push({ pane: pane.id, literal: true, text });
+        if (hasFlag(command, '-d')) buffers.delete(name);
+        return exited(0);
+      }
+      case 'delete-buffer':
+        return buffers.delete(after(rest, '-b')) ? exited(0) : exited(1, '', 'no buffer\n');
       case 'send-keys': {
         const pane = resolvePane(targetOf(command));
         if (pane === undefined) return cantFindPane(targetOf(command));
@@ -719,7 +738,7 @@ export const tmuxHandler = (
     const chain = chainOf(call.args);
     let result = exited(0);
     for (const command of chain) {
-      result = execute(command);
+      result = execute(command, call.input);
       if (!result.ok || result.value.exitCode !== 0) return result;
     }
     const created = chain.find((command) => command[0] === 'new-session');

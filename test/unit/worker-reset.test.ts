@@ -18,6 +18,7 @@ import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedSetupText, SETUP_WORKER } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
@@ -677,10 +678,11 @@ describe('the bind right before the keys, and the line of the session (refusals 
 });
 
 describe('the capture (refusal 18)', () => {
-  it('a numbered list of choices on the screen is exit 3, after one capture and with no key, and the remedy ends with the command to run again', async () => {
-    const world = await make({ screen: DIALOG_SCREEN });
+  it('a permission question on the screen is exit 3, after one capture and with no key, and the remedy ends with the command to run again', async () => {
+    const world = await make({ screen: recordedScreen('permission') });
     const error = await refused(world, `Look at pane ${PANE} and answer the dialog there. Then run "${AGAIN_CLEAR}" again.`);
     expect(codeOf(error)).toBe(3);
+    expect(error.message).toContain('shows a dialog');
     expect(world.tmux.commands().filter((command) => command.startsWith('capture-pane'))).toHaveLength(1);
   });
 
@@ -750,7 +752,7 @@ describe('the state of the pane and the notes', () => {
 
   it.each([
     ['a dialog in the last-seen line', 'waits for an answer', 1, {}, (world: World) => world.deps.seed(lineFile(SESSION), lineText('Notification', NOW - MINUTE))],
-    ['a numbered list of choices on the screen', 'shows a numbered list of choices', 3, { screen: DIALOG_SCREEN }, () => undefined],
+    ['a numbered list of choices on the screen', 'shows a dialog', 3, { screen: DIALOG_SCREEN }, () => undefined],
   ] as const)('stops for %s and types no keys', async (_name, reason, code, setup, change) => {
     const world = await make(setup);
     change(world);
@@ -823,7 +825,7 @@ describe('the order of the checks', () => {
     world.deps.seed(lineFile(SESSION), lineText('Stop', START - 1));
     expect(await next()).toContain('not later than the start');
     world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE));
-    expect(await next()).toContain('numbered list');
+    expect(await next()).toContain('shows a dialog');
     expectNothingTyped(world);
   });
 });

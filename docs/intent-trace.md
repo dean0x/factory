@@ -33,7 +33,7 @@ How to read the table:
 | The owner chooses the merge rule | §4.4, §6.1 | FAC-M5: `pr merge` uses the merge method of the project in `factory.yaml` (test). The branch rules on GitHub decide if the merge is possible | covered |
 | Test the ways to stop a session, then use the best one | §4.11 | FAC-M4: the rule for "safe" and 12 rows in `docs/session-stop.md` (`scripts/check-session-stop.sh`); `worker stop` uses `kill -TERM`, the safe way for idle and busy; a worker whose session state is not known exits 3 | covered |
 | Workers in their own window; the view has the coordinator and one slot | §4.11 | FAC-M5: tmux tests on a separate tmux server (`worker new`, `worker summon`, return of the board). FAC-M7: the adopt | covered |
-| No read under `~/.claude`; a hook replaces them | §4.6, §6 | FAC-M4: static test (no source file or template names such a path); hook test | covered |
+| Worker state comes from the hook. Only one module reads the end of session files, and one reads the session list. Factory writes neither. | §4.6, §6 | Hook test; `test/unit/names.test.ts` checks the session read boundaries | covered |
 | The hook gives session id, last activity and context percent | §4.6 | FAC-M4: fixtures from the installed Claude Code; the hook parses them; the status line wrapper passes the output of the owner's command through | covered |
 | Remove the "avoid reads" instruction | §4.6 | FAC-M4: static test on the templates | covered |
 | One general core; the recipe decides the kind of factory | §4.9, §4.4 | FAC-M2: schema split. FAC-M6: dependency test and the test recipe `document` | covered |

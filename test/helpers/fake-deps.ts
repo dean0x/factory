@@ -289,6 +289,18 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         // The fake keeps decoded text, so the paths in `invalidUtf8` stand for bytes that only a lenient decode can read.
         return decode === 'fatal' && invalidUtf8.has(path) ? failure(`cannot read ${path}: the bytes are not valid UTF-8`) : ok(text);
       },
+      readTail: async (path, maxBytes) => {
+        if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+          return failure(`cannot read ${path}: the cap ${maxBytes} is not a whole number, 0 or more`);
+        }
+        const checked = await fake.fs.openChecked(path, { uid: null, access: 'content', maxBytes: null });
+        if (!checked.ok) return checked;
+        if (checked.value.state === 'absent') return ok(null);
+        if (checked.value.state !== 'opened') return failure(`cannot read ${path}: ${checked.value.state}`);
+        const bytes = Buffer.from(files.get(path) ?? '');
+        const start = Math.max(0, bytes.length - maxBytes);
+        return ok({ text: bytes.subarray(start).toString('utf8'), cut: start > 0 });
+      },
       writeText: async (path, text) => {
         if (!dirs.has(posix.dirname(path))) return enoent('write', path);
         setFile(path, text);
