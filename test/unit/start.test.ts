@@ -141,7 +141,7 @@ const gitAnswer = (setup: Setup, mark = setup.stateRepo?.mark, { handler } = git
   const command = withoutStateWords(call.args).slice(2).join(' ');
   if (setup.stateRepo !== undefined && call.args[1] === STATE_DIR) {
     if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
-    if (command === 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.stateRepo.status ?? '');
+    if (command === '--no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.stateRepo.status ?? '');
     if (command === 'config user.name' || command === 'config user.email') return exited(0, 'Git User\n');
     if (command === 'rev-parse --absolute-git-dir') return exited(0, `${GIT_DIR}\n`);
     if (command.startsWith('config --list --show-scope') && setup.stateRepo.configListExit !== undefined) {
@@ -606,6 +606,22 @@ describe('start: a coordinator that waits on a folder question', () => {
     const output = await succeeded(deps);
     expect(output.warnings).toEqual([warning]);
     expect(output.failed).toBe(false);
+    expect(tmux.typed()).toEqual([]);
+  });
+
+  it('names the pane when the question appears after the client switch', async () => {
+    const { deps, tmux } = make({ tty: true, env: { TMUX: '/example/tmux/default,1,0' } });
+    let reads = 0;
+    const delayed: FakeDeps = {
+      ...deps,
+      run: async (command, args, options) => {
+        if (command === 'tmux' && args[0] === 'capture-pane' && ++reads > 1) {
+          return exited(0, recordedScreen('add-folder'));
+        }
+        return deps.run(command, args, options);
+      },
+    };
+    expect((await succeeded(delayed)).warnings).toEqual([warning]);
     expect(tmux.typed()).toEqual([]);
   });
 

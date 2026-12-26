@@ -1086,7 +1086,7 @@ describe('upgrade merge', () => {
     const saved = git.log.saves(layout.stateDir);
     if (outcome === 'filter') {
       expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('roles/worker.md') } });
-      expect(git.log.commands().some((command) => command.startsWith('status '))).toBe(false);
+      expect(git.log.calls.some(({ args }) => args.includes('status'))).toBe(false);
       expect(read(deps, layout.stateGitignoreFile)).toBe(ignore);
       expect(read(deps, layout.workerMd)).toBe(worker);
       return;

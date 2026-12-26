@@ -343,6 +343,10 @@ describe('upgrade --tree', () => {
       { id: 'leaf', state: 'not reached', result: null, reason: treeReasons.notReached },
     ]);
     expect(exitCode).toBe(1);
+    if (state === 'fail') {
+      const { stdout } = await cli(deps, '--dry-run', '--yes');
+      expect(stdout).toContain('.factory/roadmaps/README.md has uncommitted changes. A real run stops here.');
+    }
     expect(snapshot(deps)).toEqual(before);
   });
 

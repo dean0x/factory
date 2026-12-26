@@ -591,8 +591,9 @@ export const runStart = async (
   const ended = planned === null && (await coordinatorEnded(deps, id));
   const attached = await reach(deps, how, id);
   if (!attached.ok) return attached;
-  // Only a new coordinator that no person sees needs time to show a question.
-  const questions = await coordinatorQuestionWarnings(deps, { home, config }, planned !== null && how === 'print' ? launchConfirm.attempts : 1);
+  // Give a new coordinator time to show a question. The attach call returns only after the person leaves.
+  const questionChecks = planned !== null && how !== 'attach' ? launchConfirm.attempts : 1;
+  const questions = await coordinatorQuestionWarnings(deps, { home, config }, questionChecks);
 
   return ok({
     lines: [

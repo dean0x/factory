@@ -171,7 +171,7 @@ const gitLine = (call: RunCall): string => {
 };
 
 const gitWrites = (commands: readonly string[]): string[] =>
-  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|ls-tree|--literal-pathspecs (?:ls-tree|ls-files)|--no-literal-pathspecs ls-files)\b/.test(command));
+  commands.filter((command) => !/^(?:config|rev-parse|(?:--no-optional-locks )?status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|ls-tree|--literal-pathspecs (?:ls-tree|ls-files)|--no-literal-pathspecs ls-files)\b/.test(command));
 
 /** The git commands that set or unset a setting. `gitWrites` leaves them out, and a read of the whole config (`config --list`) is no write. */
 const settingWrites = (commands: readonly string[]): string[] =>
@@ -747,9 +747,10 @@ describe('upgrade: the state lock', () => {
     let current: FakeDeps | undefined;
     const { deps } = await makeNode({
       run: (inner) => (call) => {
-        const command = withoutStateWords(call.args).slice(2).join(' ');
-        if (command.startsWith('status') || command.startsWith('update-ref')) {
-          held.push([command.startsWith('status') ? 'status' : 'commit', current?.files.has(LOCK_FILE) ?? false]);
+        const words = withoutStateWords(call.args).slice(2);
+        const status = words.includes('status');
+        if (status || words[0] === 'update-ref') {
+          held.push([status ? 'status' : 'commit', current?.files.has(LOCK_FILE) ?? false]);
         }
         return inner(call);
       },
@@ -2788,7 +2789,7 @@ describe('upgrade: a node of schema 1', () => {
     const error = refusal(await upgrade(deps));
     expect(exitCodeOf[error.kind]).toBe(4);
     expect(error.message).toContain(`${path} (filter: "driver")`);
-    expect(gitSince().some((line) => line.startsWith('status'))).toBe(false);
+    expect(gitSince().some((line) => line.startsWith('--no-optional-locks status '))).toBe(false);
     expect(snapshot(deps)).toEqual(before);
     expect(deps.dirs.has(BACKUP)).toBe(false);
   });
