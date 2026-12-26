@@ -2680,3 +2680,114 @@ describe('worker new --in: the dismiss of a worker of the folder', () => {
     expect(settingsOf(made)).toMatchObject(OLD);
   });
 });
+
+describe('worker new --in: the folder after the last dismiss of its workers', () => {
+  const CLAUDE = `${FOLDER}/.claude`;
+  const KEEP = { [`${FOLDER}/keep.txt`]: 'keep these bytes\n' };
+  const NOTES = { [`${CLAUDE}/CLAUDE.md`]: 'keep this text\n' };
+  const MINE = '{"statusLine":{"type":"command","command":"my-line"},"model":"opus","idleCompaction":true}';
+  const argsOf = (id: string): readonly string[] => FOLDER_ARGS.map((word) => (word === 'alpha' ? id : word));
+
+  /** A folder of the user with this settings file, or with none, and the given other files. */
+  const folderWith = async (settings: string | null, others: Readonly<Record<string, string>> = KEEP, setup: Setup = {}): Promise<Made> => {
+    const made = make({
+      program: startsSession(HOME, 'alpha'), ...setup, env: { HOME: '/person' },
+      seed: { ...others, ...(settings === null ? {} : { [FOLDER_SETTINGS]: settings }) },
+    });
+    if (settings !== null) expect((await made.deps.fs.chmod(FOLDER_SETTINGS, 0o640)).ok).toBe(true);
+    return made;
+  };
+  /** Each path below the folder with its bytes and its mode, so a new folder or a lost one shows too. */
+  const snapshotOf = async ({ deps }: Made): Promise<readonly unknown[]> =>
+    Promise.all([...deps.dirs, ...deps.files.keys()].filter((path) => path.startsWith(`${FOLDER}/`)).sort().map(async (path) => {
+      const info = await deps.fs.statInfo(path);
+      return [path, deps.files.get(path) ?? null, info.ok ? info.value?.mode : null];
+    }));
+  const start = async (made: Made, id: string): Promise<void> => {
+    made.deps.advance(1000);
+    const result = await runNewCli(made, argsOf(id));
+    expect(result.code, result.error).toBe(0);
+  };
+  const dismiss = async (made: Made, id: string): Promise<string> => {
+    const session = `00000000-0000-4000-8000-${id.padStart(12, '0').replace(/[^0-9]/g, '1')}`;
+    expect((await writeWorkerSession(made.deps, HOME, id, session)).ok).toBe(true);
+    expect((await writeLastSeen(made.deps, HOME, session, { kind: 'event', event: 'Stop' }, id)).ok).toBe(true);
+    made.deps.advance(1000);
+    const result = await runNewCli(made, ['dismiss', id, '--yes', '--home', HOME]);
+    expect(result.code, result.error).toBe(0);
+    return result.text;
+  };
+  const setIdle = (made: Made, idle: boolean): void => {
+    const config = sampleConfig();
+    seedConfig(made.deps, HOME, { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: idle } } });
+  };
+
+  it.each<[string, string | null, Readonly<Record<string, string>>]>([
+    ['a compact file', MINE, KEEP],
+    ['a file with CRLF line ends', '{\r\n  "model": "opus",\r\n  "idleCompaction": true\r\n}\r\n', KEEP],
+    ['a file with no final new line', '{\n\t"statusLine": {"type":"command","command":"my-line"}\n}', KEEP],
+    ['a file with escapes and large numbers', '{"s":"\\u00e9 a\\/b","n":9007199254740993,"f":1.0,"idleCompaction":false}', KEEP],
+    ['a file with other keys only', '{ "permissions": { "allow": [ "Read" ] } }\n', KEEP],
+    ['a file with hooks of the user', '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-hook"}]}],"PreCompact":[]}}', KEEP],
+    ['no settings file and no folder .claude', null, KEEP],
+    ['no settings file and another file in .claude', null, { ...KEEP, ...NOTES }],
+  ])('has the same bytes, list and modes as before the start, for %s', async (_name, settings, others) => {
+    const made = await folderWith(settings, others);
+    const before = await snapshotOf(made);
+    await start(made, 'alpha');
+    expect(await snapshotOf(made)).not.toEqual(before);
+    await dismiss(made, 'alpha');
+    expect(await snapshotOf(made)).toEqual(before);
+  });
+
+  it.each<[string, readonly string[], readonly string[]]>([
+    ['two workers, first one first', ['alpha', 'beta'], ['alpha', 'beta']],
+    ['two workers, last one first', ['alpha', 'beta'], ['beta', 'alpha']],
+    ['three workers', ['alpha', 'beta', 'gamma'], ['alpha', 'gamma', 'beta']],
+    ['three workers, the holder last', ['alpha', 'beta', 'gamma'], ['gamma', 'beta', 'alpha']],
+  ])('has the same bytes after the last dismiss of %s', async (_name, started, ended) => {
+    for (const settings of [MINE, null]) {
+      const made = await folderWith(settings);
+      const before = await snapshotOf(made);
+      for (const id of started) await start(made, id);
+      for (const id of ended) await dismiss(made, id);
+      expect(await snapshotOf(made), String(settings)).toEqual(before);
+    }
+  });
+
+  it('keeps a later status line of the user after a restart and a dismiss', async () => {
+    const made = await folderWith(MINE);
+    const later = { type: 'command', command: 'later-line' };
+    await succeeded(made, { words: ['new', 'keep'] });
+    await start(made, 'alpha');
+    const launched = JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null') as Record<string, unknown>;
+    made.deps.seed(FOLDER_SETTINGS, JSON.stringify({ ...launched, statusLine: later }));
+    for (const pane of made.tmux.panes().filter((candidate) => candidate.options['@worker'] === 'alpha')) {
+      expect((await made.deps.run('tmux', ['kill-pane', '-t', pane.id])).ok).toBe(true);
+    }
+    made.deps.advance(1000);
+    const resumed = await runNewCli(made, ['worker', 'resume', 'alpha', '--home', HOME]);
+    expect(resumed.code, resumed.error).toBe(0);
+    await dismiss(made, 'alpha');
+    expect(JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null')).toEqual({ ...(JSON.parse(MINE) as object), statusLine: later });
+  });
+
+  it('gives the idle value of the user back after a change of the config before the dismiss', async () => {
+    const made = await folderWith(MINE);
+    const before = await snapshotOf(made);
+    await start(made, 'alpha');
+    setIdle(made, true);
+    await dismiss(made, 'alpha');
+    expect(await snapshotOf(made)).toEqual(before);
+  });
+
+  it('leaves no folder .claude after a start that failed at the settings write', async () => {
+    const made = await folderWith(null, KEEP, { failWrite: `${FOLDER_SETTINGS}.tmp-4242-0` });
+    const before = await snapshotOf(made);
+    const failed = await runNewCli(made, argsOf('alpha'));
+    expect(failed.error).toContain('disk full');
+    expect(await made.deps.fs.lstat(CLAUDE)).toEqual(ok('dir'));
+    await dismiss(made, 'alpha');
+    expect(await snapshotOf(made)).toEqual(before);
+  });
+});
