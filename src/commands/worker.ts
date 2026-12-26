@@ -472,11 +472,11 @@ const runStop = async (
  * Any other state starts a new conversation, with a warning that says that the earlier one is NOT resumed. So does an owned session
  * that never got a prompt (`chooseConversation`).
  */
-const chooseSession = async (deps: Deps, home: string, id: string, folderWorker: boolean): Promise<CliResult<ConversationChoice>> => {
+const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ConversationChoice>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
-    return ok(await chooseConversation(deps, { home, workerId: id, line: seen.value.line, folderWorker }));
+    return ok(await chooseConversation(deps, { home, workerId: id, line: seen.value.line }));
   }
   const cause =
     seen.value.why === 'no-line'
@@ -544,7 +544,7 @@ const runResume = async (
   if (!panes.ok) return panes;
   const running = requireNoLivePane(panes.value.live, id);
   if (!running.ok) return running;
-  const chosen = await chooseSession(deps, home, id, record.value.folder !== undefined);
+  const chosen = await chooseSession(deps, home, id);
   if (!chosen.ok) return chosen;
   const { resumeId: sessionId, warning } = chosen.value;
 

@@ -113,9 +113,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
     deps.warn(skipWarning(home, id, seen.value.reason));
     return 'skipped';
   }
-  const { resumeId, warning } = await chooseConversation(deps, {
-    home, workerId: id, line: seen.value.line, folderWorker: record.folder !== undefined,
-  });
+  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line: seen.value.line });
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home,

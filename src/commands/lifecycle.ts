@@ -238,9 +238,7 @@ export const runRestart = async (
 
   const stopped = await stopWorker(deps, { home, session, workerId: id, panes, again });
   if (!stopped.ok) return stopped;
-  const { resumeId, warning } = await chooseConversation(deps, {
-    home, workerId: id, line, folderWorker: record.value.folder !== undefined,
-  });
+  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line });
   // The line comes before the launch, so it shows also when the launch fails.
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {

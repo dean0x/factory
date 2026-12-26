@@ -218,9 +218,7 @@ const resumeStoppedWorker = async (
     return ok(sessionFault(roles.worker, id, failure(`the ${roles.worker} already has a live pane`).error, remedy));
   }
   const sessionId = seen.value.line[keys.sessionId];
-  const { resumeId, warning } = await chooseConversation(deps, {
-    home, workerId: id, line: seen.value.line, folderWorker: worker.folder !== undefined,
-  });
+  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line: seen.value.line });
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home, config, retry, worker, proxyAnswers, deadPanes: bound.value.dead,
