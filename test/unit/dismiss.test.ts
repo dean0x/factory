@@ -1958,21 +1958,24 @@ describe('freeWorker: the check before the removal', () => {
   });
 });
 
-describe('dismiss ID --yes: the check right before the removal', () => {
-  const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);
-  const BOARD_PORT = boardWorkItems(recipes);
-  const alpha = copyOf('alpha');
-  /** The board of a worker that finished: its one item is closed, and it can hold the head of the merged pull request. */
-  const closedBoard = (more: Readonly<Record<string, unknown>> = {}): string => boardText([itemRecord('B-1', { status: 'done', lane: 'alpha', ...more })]);
+const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);
+const BOARD_PORT = boardWorkItems(recipes);
+/** The board of a worker that finished: its one item is closed, and it can hold the head of the merged pull request. */
+const closedBoard = (more: Readonly<Record<string, unknown>> = {}): string => boardText([itemRecord('B-1', { status: 'done', lane: 'alpha', ...more })]);
+const withOpen = (...ids: readonly string[]): string =>
+  boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' }), ...ids.map((id) => itemRecord(id, { status: 'doing', lane: 'alpha' }))]);
 
-  /** The machine changes with `change` right after the pane of the worker ended, before the second check. */
-  const changingDeps = (made: Made, change: (made: Made) => void): FakeDeps => ({
-    ...made.deps,
-    terminate: (pid) => {
-      change(made);
-      return made.deps.terminate(pid);
-    },
-  });
+/** The machine changes with `change` right after the pane of the worker ended, before the second check. */
+const changingDeps = (made: Made, change: (made: Made) => void): FakeDeps => ({
+  ...made.deps,
+  terminate: (pid) => {
+    change(made);
+    return made.deps.terminate(pid);
+  },
+});
+
+describe('dismiss ID --yes: the check right before the removal', () => {
+  const alpha = copyOf('alpha');
 
   const world = async (setup: Partial<Setup> = {}, board: string | null = closedBoard()): Promise<Made> => {
     const made = await make({ workers: [{ id: 'alpha' }], config: sampleConfigWithBoard(), ...setup });
@@ -1990,9 +1993,6 @@ describe('dismiss ID --yes: the check right before the removal', () => {
     expect(await recordState(made, 'alpha')).toBe('valid');
     expect(lineExists(made, 'alpha')).toBe(true);
   };
-
-  const withOpen = (...ids: readonly string[]): string =>
-    boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' }), ...ids.map((id) => itemRecord(id, { status: 'doing', lane: 'alpha' }))]);
 
   it('stops when the board gives the worker an open item after the first check, also with --force', async () => {
     for (const force of [false, true]) {
@@ -2074,6 +2074,13 @@ describe('dismiss ID --yes: the check right before the removal', () => {
     const made = await world();
     const file = `${workerPathsOf(HOME, 'alpha').inboxDir}/late.md`;
     await expectStopped(made, ({ deps }) => deps.seed(file, 'notes'), 'the list of inbox files changed', { force: true });
+    expect(made.deps.files.get(file)).toBe('notes');
+  });
+
+  it('keeps a notes file that arrived after the first check', async () => {
+    const made = await world();
+    const file = workerPathsOf(HOME, 'alpha').notesFile;
+    await expectStopped(made, ({ deps }) => deps.seed(file, 'notes'), 'the notes file changed', { force: true });
     expect(made.deps.files.get(file)).toBe('notes');
   });
 
@@ -2181,7 +2188,6 @@ describe('dismiss ID --yes: the check right before the removal', () => {
 
 describe('the checks of dismiss', () => {
   const alpha = copyOf('alpha');
-  const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);
   /** The worker alpha on a node of the factory list. */
   const listedMake = async (setup: Setup = {}): Promise<Made> => {
     const config = setup.config ?? sampleConfig();
@@ -2625,6 +2631,26 @@ describe('dismiss ID: a worker with a folder', () => {
     expect([...made.deps.files]).toEqual(before);
     expect(made.events).toEqual([]);
     expect(hasPane(made, 'alpha')).toBe(true);
+  });
+
+  it.each([
+    { name: 'an inbox file', path: `${workerPathsOf(HOME, 'alpha').inboxDir}/late.md`, late: 'late', reason: 'the list of inbox files changed' },
+    { name: 'a notes file', path: workerPathsOf(HOME, 'alpha').notesFile, late: 'late', reason: 'the notes file changed' },
+    { name: 'a session pointer', path: workerPathsOf(HOME, 'alpha').lastSessionFile, late: `${sessionOf(2)}\n`, reason: 'the session of the worker changed' },
+    { name: 'an open item', path: BOARD_FILE, late: withOpen('B-2'), reason: 'the worker alpha has new open work: B-2' },
+  ])('keeps the record, the settings file and $name that comes after the first check', async ({ path, late, reason }) => {
+    const made = await folderNode({ config: sampleConfigWithBoard() });
+    made.deps.seed(BOARD_FILE, closedBoard());
+    const deps = changingDeps(made, (machine) => machine.deps.seed(path, late));
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true, force: true }, BOARD_PORT);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain(reason);
+    expect(error.message).toContain('the worker alpha was not freed');
+    expect(error.message).toContain('Done before this fault: ended the pane');
+    expect(made.deps.files.get(path)).toBe(late);
+    expect(made.deps.files.get(SETTINGS)).toBe(launched());
+    expect(made.deps.files.get(BACKUP)).toBe(OLD);
+    expect(await recordState(made, 'alpha')).toBe('valid');
   });
 
   /** The same node on a machine where `lstat` fails for `denied` and for each path below it, as for a folder with no permission. */
