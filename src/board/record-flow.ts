@@ -9,7 +9,7 @@ import {
   itemCommands, requestWords, roles, workLookupReasons,
 } from '../names.js';
 import type { CheckedRecord, RecordCheck, RecordCheckInput } from '../recipes/entry.js';
-import { branchOf, readWorkerRecord, type WorkerRecord } from '../workers/registry.js';
+import { branchOf, readWorkerRecord, workerProjectOf, type WorkerRecord } from '../workers/registry.js';
 import type { BoardItem, ItemRecorded, LocalBoard } from './contract.js';
 import { checkItemId, formerWorkersOf } from './edit.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
@@ -199,12 +199,16 @@ export const checkInputOf = async (
 ): Promise<CliResult<RecordCheckInput>> => {
   const record = worker === null ? ok(null) : await recordOf(deps, home, worker);
   if (!record.ok) return record;
-  if (record.value !== null && action.project !== undefined && action.project !== record.value.project) {
+  const recordedProject = record.value === null ? null : workerProjectOf(record.value);
+  const projectId = recordedProject ?? action.project;
+  if (record.value !== null && action.project !== undefined && action.project !== projectId) {
     return usageError(`${flagText(flags.project)} ${shown(action.project)} is not the project of the ${roles.worker} ${record.value.id}`);
   }
-  const projectId = record.value?.project ?? action.project;
   if (projectId === undefined) {
-    return usageError(`the item ${action.id} names no ${roles.worker} with a record, so ${itemCommands.record} needs ${flagText(flags.project)} PROJECT`);
+    const reason = record.value === null
+      ? `the item ${action.id} names no ${roles.worker} with a record`
+      : `the ${roles.worker} ${record.value.id} uses a folder`;
+    return usageError(`${reason}, so ${itemCommands.record} needs ${flagText(flags.project)} PROJECT`);
   }
   const project = config.recipe.projects.find((candidate) => candidate.id === projectId);
   if (project === undefined) {

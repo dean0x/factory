@@ -268,6 +268,17 @@ describe('report builder: the document', () => {
     });
   });
 
+  it('uses a dash for a worker without a project', async () => {
+    const facts = await factsOf(await fixtureOf({ workers: [{ id: 'alpha' }, { id: 'beta' }] }));
+    const entries = facts.status.entries.map((entry) => {
+      if (entry.id !== 'alpha' || !('project' in entry)) return entry;
+      const { project: _project, ...row } = entry;
+      return { ...row, folder: '/owner/work' };
+    });
+    const report = valueOf(reportDocOf({ ...facts, status: { ...facts.status, entries } }));
+    expect(report.workers.map(({ project }) => project)).toEqual(['-', 'web']);
+  });
+
   it('gives the state of each worker, its work item and its idle state', async () => {
     const fixture = await fixtureOf({
       items,

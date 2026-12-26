@@ -5,13 +5,15 @@ import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
+import { sha256Hex } from '../../src/blocks/managed.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent, type HookStartSource } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
-import { writeWorkerSession } from '../../src/workers/last-seen.js';
+import { requireWorkerFolder } from '../../src/workers/folder.js';
+import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
@@ -666,9 +668,184 @@ describe('worker new: the command line', () => {
     expect((await usage({ words: ['new', ...args] })).message).toContain('takes one argument');
   });
 
-  it('needs the project flag', async () => {
+  it('names both location flags when neither is given', async () => {
     const error = await usage({ project: undefined });
-    expect(error.message).toContain('--project');
+    expect(error.message).toContain('exactly one of --project and --in');
+  });
+});
+
+const FOLDER = '/work/folder with spaces';
+const FOLDER_SETTINGS = `${FOLDER}/.claude/settings.local.json`;
+const FOLDER_FILES = { [`${FOLDER}/keep.txt`]: 'keep these bytes\n', [`${FOLDER}/.claude/CLAUDE.md`]: 'keep this text\n' };
+const FOLDER_ARGS = ['worker', 'new', 'alpha', '--in', FOLDER, '--home', HOME] as const;
+
+const inFolder = (setup: Setup = {}): Made => make({
+  ...setup,
+  env: { HOME: '/person', ...setup.env },
+  seed: { ...FOLDER_FILES, ...setup.seed },
+});
+
+const folderFilesExceptSettings = (files: ReadonlyMap<string, string>) =>
+  [...files].filter(([path]) => path.startsWith(`${FOLDER}/`) && path !== FOLDER_SETTINGS);
+
+const runNewCli = async (made: Made, args: readonly string[] = FOLDER_ARGS) => {
+  const sink = captureSink();
+  const code = await runCli(args, made.deps, sink);
+  return { code, text: sink.out.join(''), error: sink.errors.join('') };
+};
+
+describe('worker new --in', () => {
+  it('starts in the folder, keeps its files, and makes no Git changes beside a copy worker', async () => {
+    const made = inFolder();
+    await succeeded(made, { words: ['new', 'beta'] });
+    const before = { git: made.deps.calls.length, events: made.events.length, record: made.deps.files.get(RECORD.replace('/alpha/', '/beta/')) };
+    const result = await runNewCli(made);
+    expect(result.code, result.error).toBe(0);
+    expect(recordOf(made)).toEqual({
+      schema: schemaIds.workerRecord, id: 'alpha', folder: FOLDER, created_at: expect.any(String),
+      settings_made: 'file', settings_sha256: sha256Hex(OWN_SETTINGS), settings_idle: false,
+    });
+    expect(made.deps.files.get(RECORD.replace('/alpha/', '/beta/'))).toBe(before.record);
+    expect(made.deps.dirs.has(COPY)).toBe(false);
+    expect(made.deps.dirs.has(INBOX)).toBe(true);
+    expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: FOLDER, options: { '@worker': 'alpha' } });
+    expect(made.deps.files.get(FOLDER_SETTINGS)).toBe(OWN_SETTINGS);
+    expect(folderFilesExceptSettings(made.deps.files)).toEqual(folderFilesExceptSettings(made.files));
+    const gitCalls = made.deps.calls.slice(before.git).filter((call) => call.command === 'git');
+    expect(gitCalls.map((call) => call.args[2]).filter((verb) => !['ls-files', 'check-ignore', 'rev-parse'].includes(verb ?? ''))).toEqual([]);
+    expect(made.events.slice(before.events).some((event) => event.includes(EXCLUDE))).toBe(false);
+    expect(result.text).toContain(`Settings file: ${FOLDER_SETTINGS}.`);
+    expect(result.text).toContain(`Run "claude" once in ${FOLDER}`);
+    expect(result.text).not.toContain('Replaced');
+  });
+
+  it('accepts an assignment and a second worker in the same folder', async () => {
+    const source = '/work/task.md';
+    const made = inFolder({ seed: { [source]: 'Do the task.\n' } });
+    const first = await runNewCli(made, [...FOLDER_ARGS, '--assignment', source]);
+    expect(first.code, first.error).toBe(0);
+    expect(made.deps.files.get(`${INBOX}/assignment.md`)).toBe('Do the task.\n');
+    expect(first.text).toContain('Copied the assignment');
+    const second = await runNewCli(made, FOLDER_ARGS.map((word) => word === 'alpha' ? 'beta' : word));
+    expect(second.code, second.error).toBe(0);
+    expect(made.tmux.panes().filter((pane) => pane.cwd === FOLDER).map((pane) => pane.options['@worker'])).toEqual(['alpha', 'beta']);
+    expect(second.text).not.toContain('Replaced');
+  });
+
+  it.each([
+    ['both flags', [...FOLDER_ARGS, '--project', 'web']],
+    ['no flag', ['worker', 'new', 'alpha', '--home', HOME]],
+  ])('refuses %s before any write', async (_case, args) => {
+    const made = inFolder();
+    const result = await runNewCli(made, args);
+    expect(result.code, result.error).toBe(2);
+    expect(result.error).toContain('exactly one of --project and --in');
+    expectNothingChanged(made);
+  });
+
+  it.each([
+    { path: '/person/.claude', settings: '/person/.claude', moved: false },
+    { path: '/work/claude-real', settings: '/person/.claude', moved: false },
+    { path: '/work/moved', settings: '/work/moved', moved: true },
+    { path: '/work/claude-real', settings: '/work/moved', moved: true },
+  ])('refuses $path when the settings folder is $settings', async ({ path, settings, moved }) => {
+    const made = inFolder({
+      env: { CLAUDE_CONFIG_DIR: moved ? settings : undefined },
+      seed: { [settings]: null, [`${path}/keep.txt`]: 'keep these bytes\n' },
+      links: path === settings ? {} : { [settings]: path },
+    });
+    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
+    expect(result.code, result.error).toBe(4);
+    expect(result.error).toContain('it uses the settings folder of Claude Code');
+    expectNothingChanged(made);
+  });
+
+  it.each([
+    { path: 'relative-folder', reason: 'absolute path' },
+    { path: '/work/folder-link', reason: 'a link leads to it' },
+    { path: '/work/missing-folder', reason: 'is not a folder' },
+    { path: `${HOME}/setup`, reason: 'a reserved part' },
+  ])('refuses $path before any write', async ({ path, reason }) => {
+    const made = inFolder({ links: { '/work/folder-link': FOLDER }, seed: { '/work/folder-link': null, [`${HOME}/setup`]: null } });
+    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
+    expect(result.code, result.error).toBe(path === '/work/missing-folder' ? 1 : 4);
+    expect(result.error).toContain(reason);
+    expectNothingChanged(made);
+  });
+
+  it.each([`${FOLDER}/`, `${FOLDER}//`])('records the folder with no slash at the end for %s', async (typed) => {
+    const made = inFolder();
+    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? typed : word));
+    expect(result.code, result.error).toBe(0);
+    expect(recordOf(made)['folder']).toBe(FOLDER);
+    expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: FOLDER, options: { '@worker': 'alpha' } });
+  });
+
+  it.each([
+    { path: '/work/folder-link/', code: 4, reason: 'a link leads to it' },
+    { path: '/', code: 4, reason: 'it holds the settings folder of Claude Code' },
+    { path: '//', code: 4, reason: 'absolute path' },
+    { path: `${FOLDER}/./`, code: 4, reason: 'absolute path' },
+    { path: 'relative-folder/', code: 4, reason: 'absolute path' },
+  ])('still refuses $path with a slash at the end', async ({ path, code, reason }) => {
+    const made = inFolder({ links: { '/work/folder-link': FOLDER }, seed: { '/work/folder-link': null } });
+    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
+    expect(result.code, result.error).toBe(code);
+    expect(result.error).toContain(reason);
+    expectNothingChanged(made);
+  });
+
+  it('refuses a settings file that is not JSON before any write', async () => {
+    const made = inFolder({ seed: { [FOLDER_SETTINGS]: 'not JSON\n' } });
+    const result = await runNewCli(made);
+    expect(result.code, result.error).toBe(1);
+    expect(result.error).toContain(FOLDER_SETTINGS);
+    expect(result.error).toContain(`factory worker new alpha --in '${FOLDER}'`);
+    expectNothingChanged(made);
+  });
+
+  it.each([true, false])('names the backup of the status line and the idle value %s in text and JSON', async (idle) => {
+    const config = sampleConfig();
+    const setup = { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: !idle } } };
+    const old = JSON.stringify({ statusLine: { type: 'command', command: 'my-line' }, idleCompaction: idle, model: 'opus' });
+    const made = inFolder({ config: setup, seed: { [FOLDER_SETTINGS]: old } });
+    const result = await runNewCli(made);
+    expect(result.code, result.error).toBe(0);
+    expect(recordOf(made)).toMatchObject({ settings_backup: expect.stringMatching(/claude-settings-worker-alpha\.json$/) });
+    const backup = join(layoutOf(HOME).backupsDir, String(recordOf(made)['settings_backup']));
+    expect(made.deps.files.get(backup)).toBe(old);
+    expect(JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null')).toEqual({ ...ownSettingsEntries, idleCompaction: !idle, model: 'opus' });
+    expect(result.text).toContain(`Replaced your value of statusLine and idleCompaction in ${FOLDER_SETTINGS}.`);
+    expect(result.text).toContain(backup);
+    const json = await runNewCli(inFolder({ config: setup, seed: { [FOLDER_SETTINGS]: old } }), [...FOLDER_ARGS, '--json']);
+    expect(json.code, json.error).toBe(0);
+    expect(JSON.parse(json.text)).toEqual({
+      schema: schemaIds.workerNew, id: 'alpha', project: null, folder: FOLDER,
+      pane: FIRST_NEW_PANE, proxy: null, assignment: null, settingsFile: FOLDER_SETTINGS, settingsBackup: backup,
+    });
+  });
+
+  it('does not report an idle value change when that value stays the same', async () => {
+    const made = inFolder({ seed: { [FOLDER_SETTINGS]: JSON.stringify({ statusLine: { command: 'my-line' }, idleCompaction: false }) } });
+    const result = await runNewCli(made);
+    expect(result.code, result.error).toBe(0);
+    expect(result.text).toContain(`Replaced your value of statusLine in ${FOLDER_SETTINGS}.`);
+    expect(result.text).not.toContain('idleCompaction');
+  });
+
+  it('refuses --in on another worker subcommand', async () => {
+    const made = inFolder();
+    const result = await runNewCli(made, ['worker', 'list', '--in', FOLDER, '--home', HOME]);
+    expect(result.code, result.error).toBe(2);
+    expect(result.error).toContain('--in belongs to new only');
+    expectNothingChanged(made);
+  });
+
+  it('shows that --in needs an absolute path without links', async () => {
+    const result = await runNewCli(inFolder(), ['worker', '--help']);
+    expect(result.code, result.error).toBe(0);
+    expect(result.text).toContain('--in FOLDER');
+    expect(result.text).toContain('Use an absolute path with no links.');
   });
 });
 
@@ -1161,6 +1338,191 @@ describe('worker new: a proxy that does not answer', () => {
     expect(made.deps.fetched).toHaveLength(1);
     const split = made.tmux.calls.find((call) => call.args[0] === 'split-window')?.args ?? [];
     expect(split.some((arg) => arg.includes(`ANTHROPIC_BASE_URL=${PROXY_URL}`))).toBe(false);
+  });
+});
+
+describe('worker new --in: a folder that holds the settings folder of Claude Code', () => {
+  const PROJECTS = '/work/projects';
+  const APART = '/work/apart';
+  const newIn = async (setup: Setup) => {
+    const made = inFolder({ ...setup, seed: { [`${PROJECTS}/keep.txt`]: 'keep these bytes\n', ...setup.seed } });
+    return { made, result: await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? PROJECTS : word)) };
+  };
+  /** A settings folder at or behind a path below `base`. */
+  const settingsAt: readonly (readonly [string, (base: string) => Setup])[] = [
+    ['the default settings folder', (base) => ({ env: { HOME: `${base}/person` }, seed: { [`${base}/person/.claude`]: null } })],
+    ['a moved settings folder', (base) => ({ env: { CLAUDE_CONFIG_DIR: `${base}/moved` }, seed: { [`${base}/moved`]: null } })],
+    ['the target of a linked default settings folder', (base) => ({
+      links: { '/person/.claude': `${base}/real` }, seed: { '/person/.claude': null, [`${base}/real`]: null },
+    })],
+    ['the target of a linked moved settings folder', (base) => ({
+      env: { CLAUDE_CONFIG_DIR: '/moved' }, links: { '/moved': `${base}/real` }, seed: { '/moved': null, [`${base}/real`]: null },
+    })],
+  ];
+
+  it.each(settingsAt)('accepts a folder that is apart from %s', async (_name, setupAt) => {
+    const { result } = await newIn(setupAt(APART));
+    expect(result.code, result.error).toBe(0);
+  });
+
+  it.each(settingsAt)('refuses a folder that holds %s before any write', async (_name, setupAt) => {
+    const { made, result } = await newIn(setupAt(PROJECTS));
+    expect(result.code, result.error).toBe(4);
+    expect(result.error).toContain('it holds the settings folder of Claude Code');
+    expect(result.error).toContain('factory worker new alpha --in');
+    expectNothingChanged(made);
+  });
+});
+
+describe('the folder check: a refusal for a settings folder says the command to run again one time', () => {
+  const AGAIN = 'worker resume alpha';
+  const RERUN = `Then run "factory ${AGAIN}" again.`;
+  const APART = '/work/own';
+  interface Refusal {
+    readonly name: string;
+    readonly env: Readonly<Record<string, string>>;
+    readonly folder?: string;
+    readonly unresolved?: string;
+    readonly remedy: string;
+  }
+
+  it.each<Refusal>([
+    { name: 'HOME is not absolute', env: { HOME: 'person' }, remedy: 'Set HOME to an absolute path.' },
+    {
+      name: 'CLAUDE_CONFIG_DIR is not absolute', env: { HOME: '/person', CLAUDE_CONFIG_DIR: 'moved' },
+      remedy: 'Set CLAUDE_CONFIG_DIR to an absolute path.',
+    },
+    {
+      name: 'the folder holds a settings folder', env: { HOME: '/work/person' }, folder: '/work',
+      remedy: 'Use a folder that keeps its settings separate from the settings of Claude Code.',
+    },
+    { name: 'a settings folder cannot be resolved', env: { HOME: '/person' }, unresolved: '/person/.claude', remedy: 'Restore /person/.claude.' },
+    {
+      name: 'the moved settings folder cannot be resolved', env: { HOME: '/person', CLAUDE_CONFIG_DIR: '/moved' }, unresolved: '/moved',
+      remedy: 'Check CLAUDE_CONFIG_DIR.',
+    },
+  ])('when $name', async ({ env, folder = APART, unresolved, remedy }) => {
+    const base = createFakeDeps({ env });
+    base.seedDir(folder);
+    base.seedDir('/person/.claude');
+    base.seedDir('/moved');
+    const realpath = async (path: string) => (path === unresolved ? failure(`cannot resolve ${path}`) : base.fs.realpath(path));
+    const result = await requireWorkerFolder({ ...base, fs: { ...base.fs, realpath } }, HOME, { id: 'alpha', folder }, AGAIN);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', hint: `${remedy} ${RERUN}` } });
+  });
+
+  it('names the two ways out and then the command one time for a reboot', async () => {
+    const deps = createFakeDeps({ env: { HOME: 'person' } });
+    const result = await requireWorkerFolder(deps, HOME, { id: 'alpha', folder: APART }, 'reboot');
+    expect(result).toMatchObject({ ok: false, error: {
+      hint: 'Set HOME to an absolute path. Or run "factory dismiss alpha". Then run "factory reboot" again.',
+    } });
+  });
+});
+
+describe('worker new --in: a folder name that holds a hash sign', () => {
+  const argsFor = (folder: string): string[] => FOLDER_ARGS.map((word) => (word === FOLDER ? folder : word));
+  const ODD = '/work/a##[b';
+  const hold = (folder: string): Made => inFolder({ seed: { [`${folder}/keep.txt`]: 'keep these bytes\n' } });
+  const oddRecord = async (): Promise<Made> => {
+    const made = hold(ODD);
+    expect((await writeWorkerRecord(made.deps, HOME, { id: 'alpha', folder: ODD })).ok).toBe(true);
+    return made;
+  };
+
+  it.each(['/work/C#Stuff', '/work/#S', '/work/#(x)', '/work/a#', '/work/a##b', '/work/a#[b', '/work/x;'])(
+    'starts the pane in exactly the folder %s', async (folder) => {
+      const made = hold(folder);
+      const result = await runNewCli(made, argsFor(folder));
+      expect(result.code, result.error).toBe(0);
+      expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: folder, options: { '@worker': 'alpha' } });
+    },
+  );
+
+  it('refuses a folder with two hash signs before [ before any write', async () => {
+    const made = hold(ODD);
+    const before = { files: new Map(made.deps.files), dirs: new Set(made.deps.dirs) };
+    const result = await runNewCli(made, argsFor(ODD));
+    expect(result.code, result.error).toBe(4);
+    expect(result.error).toContain(`cannot use the folder ${ODD} of the worker alpha: the session would start in another folder`);
+    expect(result.error).toContain('factory worker new alpha --in');
+    expect(new Map(made.deps.files)).toEqual(before.files);
+    expect(new Set(made.deps.dirs)).toEqual(before.dirs);
+    expect(made.events).not.toContain('tmux split-window');
+  });
+
+  it('refuses the resume of a record with such a folder, and starts no pane', async () => {
+    const made = await oddRecord();
+    const result = await runNewCli(made, ['worker', 'resume', 'alpha', '--home', HOME]);
+    expect(result.code, result.error).toBe(4);
+    expect(result.error).toContain('the session would start in another folder');
+    expect(made.events).not.toContain('tmux split-window');
+  });
+
+  it('stops a worker of such a folder', async () => {
+    const made = await oddRecord();
+    const result = await runNewCli(made, ['worker', 'stop', 'alpha', '--home', HOME]);
+    expect(result.code, result.error).toBe(0);
+  });
+
+  it('dismisses a worker of such a folder and leaves the folder as it is', async () => {
+    const made = await oddRecord();
+    const before = [...made.deps.files].filter(([path]) => path.startsWith(`${ODD}/`));
+    const result = await runNewCli(made, ['dismiss', 'alpha', '--yes', '--home', HOME]);
+    expect(result.code, result.error).toBe(0);
+    expect(made.deps.files.has(RECORD)).toBe(false);
+    expect([...made.deps.files].filter(([path]) => path.startsWith(`${ODD}/`))).toEqual(before);
+  });
+});
+
+describe('worker new --in: a failure after the record exists', () => {
+  const config = sampleConfig();
+  const badModel = { ...config, core: { ...config.core, session: { ...config.core.session, model: 'not valid' } } };
+
+  it.each([
+    { fault: 'inbox', setup: { seed: { [INBOX]: 'in the way\n' } }, message: `cannot write in ${INBOX}`, pane: false },
+    { fault: 'assignment', setup: { seed: { '/work/task.md': 'Do the task.' }, failWrite: `${INBOX}/assignment.md.tmp-4242-0` }, message: 'disk full', pane: false },
+    { fault: 'launch arguments', setup: { config: badModel }, message: 'a model name with a space', pane: false },
+    { fault: 'settings write', setup: { failWrite: `${FOLDER_SETTINGS}.tmp-4242-0` }, message: 'disk full', pane: false },
+    { fault: 'proxy', setup: { config: withSessionProxy(sampleConfig()), fetch: () => failure('no answer') }, message: 'does not answer', pane: false },
+    { fault: 'split', setup: { tmux: { failing: 'split-window' } }, message: 'split-window failed', pane: true },
+    { fault: 'mark', setup: { tmux: { failing: 'set-option' } }, message: `the pane ${FIRST_NEW_PANE} was closed`, pane: true },
+    { fault: 'pane gone before its mark', setup: { tmux: { newPanesGoneAtOnce: true } }, message: 'is gone after the start', pane: true },
+    { fault: 'pane ended', setup: { tmux: { newPanesEndAtOnce: true } }, message: 'ended after the start', pane: true },
+    { fault: 'pane gone during the check', setup: { program: atWait(1, endsPane) }, message: 'is gone after the start', pane: true },
+  ] satisfies readonly { fault: string; setup: Setup; message: string; pane: boolean }[])(
+    'keeps the folder and gives a command instead of manual removal on $fault failure', async ({ fault, setup, message, pane }) => {
+      const made = inFolder(setup);
+      const args = fault === 'assignment' ? [...FOLDER_ARGS, '--assignment', '/work/task.md'] : FOLDER_ARGS;
+      const result = await runNewCli(made, args);
+      expect(result.code, result.error).toBe(1);
+      expect(result.error).toContain(message);
+      expect(result.error).toContain(`The record of the worker alpha and its folder ${FOLDER} stay.`);
+      expect(result.error).toContain('factory dismiss alpha');
+      expect(result.error).not.toMatch(/worktree remove|branch -D|delete the (?:file|folder)/i);
+      expect(made.deps.files.has(RECORD)).toBe(true);
+      expect(made.events.includes('tmux split-window')).toBe(pane);
+      expect(made.tmux.panes().some((entry) => entry.cwd === FOLDER && !entry.dead)).toBe(false);
+      expect(folderFilesExceptSettings(made.deps.files)).toEqual(folderFilesExceptSettings(made.files));
+    },
+  );
+
+  it.each([
+    { fault: 'folder', change: (deps: FakeDeps) => deps.seed(FOLDER, 'not a folder anymore'), message: `the folder ${FOLDER} of the worker alpha is not a folder` },
+    { fault: 'role text', change: (deps: FakeDeps) => seedFaultySetup(deps, HOME), message: FAULTY_SETUP_MESSAGE },
+  ])('does not start when the $fault becomes unusable at the record write', async ({ change, message }) => {
+    const made = inFolder();
+    const deps = withFsWatch(made.deps, (method, path) => {
+      if (method === 'writeTextExclusive' && path === RECORD) change(made.deps);
+    });
+    const result = await runNewCli({ ...made, deps });
+    expect(result.code, result.error).toBe(1);
+    expect(result.error).toContain(message);
+    expect(result.error).toContain('factory dismiss alpha');
+    expect(result.error).not.toMatch(/worktree remove|branch -D|delete the (?:file|folder)/i);
+    expect(made.deps.files.has(RECORD)).toBe(true);
+    expect(made.deps.files.has(FOLDER_SETTINGS)).toBe(false);
+    expect(made.events).not.toContain('tmux split-window');
   });
 });
 
@@ -1941,8 +2303,10 @@ describe('worker resume: the command says Resumed only when the session wrote it
   });
 
   it('counts a pane that tmux can not read as gone, and fails the resume', async () => {
-    const made = await withWorkers({ tmux: { failing: 'display-message' } });
-    const error = await resumeFailed(made);
+    const made = await withWorkers();
+    const run: FakeDeps['run'] = (...args) =>
+      args[1][0] === 'display-message' ? Promise.resolve(exited(1, '', 'no pane\n')) : made.deps.run(...args);
+    const error = await resumeFailed({ ...made, deps: { ...made.deps, run } });
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('is gone');
   });
@@ -1960,6 +2324,16 @@ describe('worker resume: the command says Resumed only when the session wrote it
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(`the pane ${FIRST_NEW_PANE} of the worker alpha is gone`);
     expect(error.hint).toBe('Run "factory worker resume alpha" to try again.');
+  });
+
+  it('names the folder of the worker in the trust remedy', async () => {
+    const screen = 'Quick safety check: Is this a project you created or one you trust?\n> 1. Yes, I trust this folder\n  2. No, exit\n';
+    const made = await withWorkers({ env: { HOME: '/person' }, tmux: { newPaneScreen: screen }, program: () => undefined,
+      seed: { [FOLDER]: null } }, { record: false });
+    expect((await writeWorkerRecord(made.deps, HOME, { id: 'alpha', folder: FOLDER })).ok).toBe(true);
+    const error = await notConfirmed(made);
+    expect(error.hint).toContain(`Run "claude" once in ${FOLDER}`);
+    expect(made.tmux.typed()).toEqual([]);
   });
 
   it(
@@ -2151,6 +2525,25 @@ describe('worker stop and resume: a record that is not the record of its worker 
   });
 });
 
+describe('worker stop and resume: a worker with a folder', () => {
+  it('ends the session and starts it again in the folder with the saved conversation, and leaves the copy worker', async () => {
+    const betaPane = alphaPane({ id: '%11', options: { '@worker': 'beta' }, pid: 4102, command: launchWordsOf(HOME, 'beta') });
+    const made = await withWorkers(
+      { env: { HOME: '/person' }, seed: { [FOLDER]: null, [FOLDER_SETTINGS]: OWN_SETTINGS }, tmux: { panes: [alphaPane(), betaPane] } },
+      { record: false },
+    );
+    expect((await writeWorkerRecord(made.deps, HOME, { id: 'alpha', folder: FOLDER })).ok).toBe(true);
+    expect(await stopped(made)).toMatchObject({ failed: false, json: { id: 'alpha', outcome: 'stopped' } });
+    expect(await resumed(made)).toMatchObject({ failed: false });
+    const pane = made.tmux.panes().find(({ options }) => options['@worker'] === 'alpha');
+    expect(pane?.cwd).toBe(FOLDER);
+    expect(pane?.command[pane.command.indexOf('--resume') + 1]).toBe(ALPHA_SESSION);
+    expect(made.deps.terminated).toEqual([ALPHA_PID]);
+    expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);
+    expect(made.tmux.panes().find(({ options }) => options['@worker'] === 'beta')).toMatchObject({ id: '%11', pid: 4102 });
+  });
+});
+
 describe('worker resume: linked folders', () => {
   it('exits 4 for a linked work copy, shows the current remedy, and starts no pane', async () => {
     const made = await withWorkers({ links: { [COPY]: '/elsewhere/folder' }, seed: { '/elsewhere/folder': null } });
@@ -2197,5 +2590,261 @@ describe('worker resume: the code of a setup file with a fault', () => {
     seedSetupText(made.deps, HOME, 'x'.repeat(maxSetupTextBytes + 1));
     expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(1);
     expect(made.events).not.toContain('tmux split-window');
+  });
+});
+
+describe('worker new --in: the dismiss of a worker of the folder', () => {
+  const MINE = { type: 'command', command: 'my-line' };
+  const OLD = { statusLine: MINE, idleCompaction: true, model: 'opus' };
+  const NEW_BETA = FOLDER_ARGS.map((word) => word === 'alpha' ? 'beta' : word);
+  const BETA_INBOX = `${HOME}/.factory/workers/beta/inbox`;
+
+  const userFolder = (old: Readonly<Record<string, unknown>> = OLD): Made =>
+    inFolder({ seed: { [FOLDER_SETTINGS]: JSON.stringify(old) }, program: startsSession(HOME, 'alpha') });
+  const settingsOf = (made: Made): Record<string, unknown> => JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null') as Record<string, unknown>;
+  const recordFor = (made: Made, id: string): Record<string, unknown> =>
+    JSON.parse(made.deps.files.get(RECORD.replace('/alpha/', `/${id}/`)) ?? 'null') as Record<string, unknown>;
+  const backupOf = (made: Made, id: string): unknown => {
+    const name = recordFor(made, id)['settings_backup'];
+    return name === undefined ? undefined : JSON.parse(made.deps.files.get(join(layoutOf(HOME).backupsDir, String(name))) ?? 'null');
+  };
+  const ran = async (made: Made, args: readonly string[] = FOLDER_ARGS): Promise<void> => {
+    const result = await runNewCli(made, args);
+    expect(result.code, result.error).toBe(0);
+  };
+  const endPane = async (made: Made, id: string): Promise<void> => {
+    for (const pane of made.tmux.panes().filter((candidate) => candidate.options['@worker'] === id)) {
+      expect((await made.deps.run('tmux', ['kill-pane', '-t', pane.id])).ok).toBe(true);
+    }
+  };
+  let sessions = 0;
+  /** One hook event of the session of a worker, so that it waits at its prompt. */
+  const waits = async (made: Made, id: string): Promise<void> => {
+    sessions += 1;
+    const session = `00000000-0000-4000-8000-${String(sessions).padStart(12, '0')}`;
+    expect((await writeWorkerSession(made.deps, HOME, id, session)).ok).toBe(true);
+    expect((await writeLastSeen(made.deps, HOME, session, { kind: 'event', event: 'Stop' }, id)).ok).toBe(true);
+  };
+  const dismissed = async (made: Made, id = 'alpha'): Promise<string> => {
+    await waits(made, id);
+    const result = await runNewCli(made, ['dismiss', id, '--yes', '--home', HOME]);
+    expect(result.code, result.error).toBe(0);
+    return result.text;
+  };
+  /** The deps in which `act` runs once, to its end, before the first matching file call. */
+  const during = (made: Made, method: 'mkdir' | 'writeTextExclusive', match: (path: string) => boolean, act: () => Promise<void>): Made => {
+    let done = false;
+    const original = made.deps.fs[method] as (path: string, ...rest: readonly unknown[]) => Promise<unknown>;
+    const fs = {
+      ...made.deps.fs,
+      [method]: async (path: string, ...rest: readonly unknown[]) => {
+        if (!done && match(path)) {
+          done = true;
+          await act();
+        }
+        return original(path, ...rest);
+      },
+    };
+    return { ...made, deps: { ...made.deps, fs } as FakeDeps };
+  };
+
+  it.each([
+    ['a status line and an idle value', OLD],
+    ['only an idle value', { idleCompaction: true, model: 'opus' }],
+  ])('gives %s of the user back after each dismiss, also in a second use of the folder', async (_name, old) => {
+    const made = userFolder(old);
+    for (const use of [1, 2]) {
+      made.deps.advance(1000);
+      await ran(made);
+      expect(settingsOf(made), `use ${use}`).toMatchObject({ statusLine: ownSettingsEntries.statusLine, idleCompaction: false });
+      expect(backupOf(made, 'alpha'), `use ${use}`).toMatchObject(old);
+      await dismissed(made);
+      expect(settingsOf(made), `use ${use}`).toMatchObject(old);
+    }
+  });
+
+  it('keeps the whole old file, also when it holds the hooks of Factory and another worker holds no facts', async () => {
+    const made = userFolder({ ...ownSettingsEntries, idleCompaction: true });
+    expect((await writeWorkerRecord(made.deps, HOME, { id: 'gamma', folder: FOLDER })).ok).toBe(true);
+    await ran(made);
+    expect(backupOf(made, 'alpha')).toMatchObject({ idleCompaction: true });
+  });
+
+  it.each([
+    ['this worker', 'alpha', ['worker', 'resume', 'alpha', '--home', HOME]],
+    ['another worker of the folder', 'alpha', NEW_BETA],
+  ])('keeps an idle value of Factory out of the values of the user after a session of %s', async (_name, id, next) => {
+    const made = userFolder({ model: 'opus' });
+    // A worker with a work copy keeps the tmux session up.
+    await succeeded(made, { words: ['new', 'keep'] });
+    await ran(made);
+    await waits(made, id);
+    if (next[1] === 'resume') await endPane(made, 'alpha');
+    const config = sampleConfig();
+    seedConfig(made.deps, HOME, { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: true } } });
+    made.deps.advance(1000);
+    await ran(made, next);
+    expect(settingsOf(made)['idleCompaction']).toBe(true);
+    expect(backupOf(made, 'alpha')).toEqual({ model: 'opus' });
+    expect(recordFor(made, 'alpha')['settings_idle']).toBe(true);
+    if (next[1] === 'new') expect(recordFor(made, 'beta')).not.toHaveProperty('settings_idle');
+  });
+
+  it('loses no value when the first worker is dismissed between the record and the settings of the second', async () => {
+    const made = userFolder();
+    const later = { type: 'command', command: 'later-line' };
+    await ran(made);
+    let text = '';
+    const racing = during(made, 'mkdir', (path) => path === BETA_INBOX, async () => {
+      text = await dismissed(made);
+      made.deps.advance(1000);
+      // A later change of the user, which the second worker replaces in its turn.
+      made.deps.seed(FOLDER_SETTINGS, JSON.stringify({ ...settingsOf(made), statusLine: later }));
+    });
+    await ran(racing, NEW_BETA);
+    expect(text).toContain('No value is given back: the worker beta uses this folder too.');
+    expect(backupOf(made, 'beta')).toEqual({ ...OLD, statusLine: later });
+    await dismissed(made, 'beta');
+    expect(settingsOf(made)).toEqual({ ...OLD, statusLine: later });
+  });
+
+  it('writes no settings of a second worker while the first gives the values back', async () => {
+    const made = userFolder();
+    await succeeded(made, { words: ['new', 'keep'] });
+    await ran(made);
+    let second = { code: -1, error: '' };
+    const racing = during(made, 'writeTextExclusive', (path) => path.startsWith(`${FOLDER_SETTINGS}.tmp-`), async () => {
+      second = await runNewCli(made, NEW_BETA);
+    });
+    await dismissed(racing);
+    expect(second.code).not.toBe(0);
+    expect(second.error).toContain('lock');
+    expect(settingsOf(made)).toMatchObject(OLD);
+    made.deps.advance(1000);
+    await ran(made, ['worker', 'resume', 'beta', '--home', HOME]);
+    expect(backupOf(made, 'beta')).toMatchObject(OLD);
+    await dismissed(made, 'beta');
+    expect(settingsOf(made)).toMatchObject(OLD);
+  });
+});
+
+describe('worker new --in: the folder after the last dismiss of its workers', () => {
+  const CLAUDE = `${FOLDER}/.claude`;
+  const KEEP = { [`${FOLDER}/keep.txt`]: 'keep these bytes\n' };
+  const NOTES = { [`${CLAUDE}/CLAUDE.md`]: 'keep this text\n' };
+  const MINE = '{"statusLine":{"type":"command","command":"my-line"},"model":"opus","idleCompaction":true}';
+  const argsOf = (id: string): readonly string[] => FOLDER_ARGS.map((word) => (word === 'alpha' ? id : word));
+
+  /** A folder of the user with this settings file, or with none, and the given other files. */
+  const folderWith = async (settings: string | null, others: Readonly<Record<string, string>> = KEEP, setup: Setup = {}): Promise<Made> => {
+    const made = make({
+      program: startsSession(HOME, 'alpha'), ...setup, env: { HOME: '/person' },
+      seed: { ...others, ...(settings === null ? {} : { [FOLDER_SETTINGS]: settings }) },
+    });
+    if (settings !== null) expect((await made.deps.fs.chmod(FOLDER_SETTINGS, 0o640)).ok).toBe(true);
+    return made;
+  };
+  /** Each path below the folder with its bytes and its mode, so a new folder or a lost one shows too. */
+  const snapshotOf = async ({ deps }: Made): Promise<readonly unknown[]> =>
+    Promise.all([...deps.dirs, ...deps.files.keys()].filter((path) => path.startsWith(`${FOLDER}/`)).sort().map(async (path) => {
+      const info = await deps.fs.statInfo(path);
+      return [path, deps.files.get(path) ?? null, info.ok ? info.value?.mode : null];
+    }));
+  const start = async (made: Made, id: string): Promise<void> => {
+    made.deps.advance(1000);
+    const result = await runNewCli(made, argsOf(id));
+    expect(result.code, result.error).toBe(0);
+  };
+  const dismiss = async (made: Made, id: string): Promise<string> => {
+    const session = `00000000-0000-4000-8000-${id.padStart(12, '0').replace(/[^0-9]/g, '1')}`;
+    expect((await writeWorkerSession(made.deps, HOME, id, session)).ok).toBe(true);
+    expect((await writeLastSeen(made.deps, HOME, session, { kind: 'event', event: 'Stop' }, id)).ok).toBe(true);
+    made.deps.advance(1000);
+    const result = await runNewCli(made, ['dismiss', id, '--yes', '--home', HOME]);
+    expect(result.code, result.error).toBe(0);
+    return result.text;
+  };
+  const setIdle = (made: Made, idle: boolean): void => {
+    const config = sampleConfig();
+    seedConfig(made.deps, HOME, { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: idle } } });
+  };
+
+  it.each<[string, string | null, Readonly<Record<string, string>>]>([
+    ['a compact file', MINE, KEEP],
+    ['a file with CRLF line ends', '{\r\n  "model": "opus",\r\n  "idleCompaction": true\r\n}\r\n', KEEP],
+    ['a file with no final new line', '{\n\t"statusLine": {"type":"command","command":"my-line"}\n}', KEEP],
+    ['a file with escapes and large numbers', '{"s":"\\u00e9 a\\/b","n":9007199254740993,"f":1.0,"idleCompaction":false}', KEEP],
+    ['a file with other keys only', '{ "permissions": { "allow": [ "Read" ] } }\n', KEEP],
+    ['a file with hooks of the user', '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-hook"}]}],"PreCompact":[]}}', KEEP],
+    ['no settings file and no folder .claude', null, KEEP],
+    ['no settings file and another file in .claude', null, { ...KEEP, ...NOTES }],
+  ])('has the same bytes, list and modes as before the start, for %s', async (_name, settings, others) => {
+    const made = await folderWith(settings, others);
+    const before = await snapshotOf(made);
+    await start(made, 'alpha');
+    expect(await snapshotOf(made)).not.toEqual(before);
+    await dismiss(made, 'alpha');
+    expect(await snapshotOf(made)).toEqual(before);
+  });
+
+  it.each<[string, readonly string[], readonly string[]]>([
+    ['two workers, first one first', ['alpha', 'beta'], ['alpha', 'beta']],
+    ['two workers, last one first', ['alpha', 'beta'], ['beta', 'alpha']],
+    ['three workers', ['alpha', 'beta', 'gamma'], ['alpha', 'gamma', 'beta']],
+    ['three workers, the holder last', ['alpha', 'beta', 'gamma'], ['gamma', 'beta', 'alpha']],
+  ])('has the same bytes after the last dismiss of %s', async (_name, started, ended) => {
+    for (const settings of [MINE, null]) {
+      const made = await folderWith(settings);
+      const before = await snapshotOf(made);
+      for (const id of started) await start(made, id);
+      for (const id of ended) await dismiss(made, id);
+      expect(await snapshotOf(made), String(settings)).toEqual(before);
+    }
+  });
+
+  it('keeps a later status line of the user after a restart and a dismiss', async () => {
+    const made = await folderWith(MINE);
+    const later = { type: 'command', command: 'later-line' };
+    await succeeded(made, { words: ['new', 'keep'] });
+    await start(made, 'alpha');
+    const launched = JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null') as Record<string, unknown>;
+    made.deps.seed(FOLDER_SETTINGS, JSON.stringify({ ...launched, statusLine: later }));
+    for (const pane of made.tmux.panes().filter((candidate) => candidate.options['@worker'] === 'alpha')) {
+      expect((await made.deps.run('tmux', ['kill-pane', '-t', pane.id])).ok).toBe(true);
+    }
+    made.deps.advance(1000);
+    const resumed = await runNewCli(made, ['worker', 'resume', 'alpha', '--home', HOME]);
+    expect(resumed.code, resumed.error).toBe(0);
+    await dismiss(made, 'alpha');
+    expect(JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null')).toEqual({ ...(JSON.parse(MINE) as object), statusLine: later });
+  });
+
+  it('gives the idle value of the user back after a change of the config before the dismiss', async () => {
+    const made = await folderWith(MINE);
+    const before = await snapshotOf(made);
+    await start(made, 'alpha');
+    setIdle(made, true);
+    await dismiss(made, 'alpha');
+    expect(await snapshotOf(made)).toEqual(before);
+  });
+
+  it('gives the idle value of the user back after a change of the config, also when the user changed the file', async () => {
+    const made = await folderWith(MINE);
+    await start(made, 'alpha');
+    const launched = JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null') as Record<string, unknown>;
+    made.deps.seed(FOLDER_SETTINGS, JSON.stringify({ ...launched, theme: 'dark' }));
+    setIdle(made, true);
+    await dismiss(made, 'alpha');
+    expect(JSON.parse(made.deps.files.get(FOLDER_SETTINGS) ?? 'null')).toEqual({ ...(JSON.parse(MINE) as object), theme: 'dark' });
+  });
+
+  it('leaves no folder .claude after a start that failed at the settings write', async () => {
+    const made = await folderWith(null, KEEP, { failWrite: `${FOLDER_SETTINGS}.tmp-4242-0` });
+    const before = await snapshotOf(made);
+    const failed = await runNewCli(made, argsOf('alpha'));
+    expect(failed.error).toContain('disk full');
+    expect(await made.deps.fs.lstat(CLAUDE)).toEqual(ok('dir'));
+    await dismiss(made, 'alpha');
+    expect(await snapshotOf(made)).toEqual(before);
   });
 });

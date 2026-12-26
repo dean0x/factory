@@ -12,7 +12,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **owner**: The owner is the person whose decisions a node carries.
 - **project**: A project is one unit of work that a node manages.
 - **layer**: A layer is the level of a node, counted from the bottom. Layer 0 is the workers. Each layer has its own role.
-- **worker** (was: cell): A worker is a session in one work copy. It does all the steps for one track of one project.
+- **worker** (was: cell): A worker is a session in one work copy or one folder of yours. It does all the steps for one track of one project.
 - **coordinator**: A coordinator is a node on layer 1. It runs the factory for its owner and gives assignments to workers.
 - **recipe**: A recipe is the kind of work that a factory does, such as software or marketing.
 - **setup** (was: variant): A setup is one named way to run a recipe. It adds text and scripts to the fixed rules. The config key stays `recipe.variant`.
@@ -41,7 +41,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **hash**: A hash is a short code that changes when a text changes. The marker of a managed block holds the hash of its text.
 - **fixed rules** (was: core block): The fixed rules are the role text that the package gives to each session. Your setup text comes after them.
 - **security stop**: A security stop is a check that stops a command (exit 4) to keep your files and private data safe. It names the next step.
-- **backup file** (was: block backup): A backup file keeps the old text of a block that factory writes again. Its name shows the block and the time.
+- **backup file** (was: block backup): A backup file keeps the old text of a block or a settings file. Its name shows the time and the block or session.
 - **terminal window** (was: TTY): A terminal window is a window where you type commands. Some steps need one, because they ask you a question.
 - **last seen** (was: heartbeat): Last seen is a file for each session. It shows the last activity, the session id and the context percent.
 - **idle**: A worker is idle when its session waits at its prompt for longer than `limits.idle_after`. A short wait is not idle.

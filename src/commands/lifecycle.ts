@@ -1,5 +1,5 @@
 import { err, ok } from '../core/result.js';
-import { exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
@@ -166,7 +166,7 @@ export const runShutdown = async (
 const notStarted = (error: CliError, id: string, stopped: StopOutcome): CliError => {
   const hint = error.hint ?? `Run "${commandText(resumeLine(id))}" to try again.`;
   const message =
-    stopped.kind === 'no-pane' ? error.message : `${error.message}. The ${roles.worker} ${id} stopped and did not start again`;
+    stopped.kind === 'no-pane' ? error.message : `${asSentence(error.message)} The ${roles.worker} ${id} stopped and did not start again`;
   return { ...error, message, hint };
 };
 
@@ -196,7 +196,7 @@ const restartOutput = (input: {
  * `restart ID`: stops one worker and starts it again with its session id. The other workers keep their panes. In order: the checks
  * of `start` for the root and the tools (exit 4) and the session (exit 3, which names `start`, or exit 4 for a session of another
  * folder); the record of the worker (exit 2); one list of the panes; then the checks of this worker before the stop: a session id
- * that passed the owner check, a known case, a work copy whose settings file the launch can write (exit 4 or exit 1), a role text that
+ * that passed the owner check, a known case, a folder whose settings file the launch can write (exit 4 or exit 1), a role text that
  * has no fault (exit 1), and the proxy of the worker (exit 1). After these checks the worker stops (`stopWorker`) and
  * starts again (`resumeWorker`), with the answer of the proxy check. A fault of a check stops no worker. The conversation is looked
  * for after the stop, because the session can save it until then. A session that never got a prompt gives a new one (`chooseConversation`).
@@ -244,8 +244,7 @@ export const runRestart = async (
   const launched = await resumeWorker(deps, {
     home,
     config,
-    workerId: id,
-    workCopy: record.value.workCopy,
+    worker: record.value,
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
     proxyAnswers,

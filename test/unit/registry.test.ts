@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
 import { files, schemaIds, workerRecord } from '../../src/names.js';
@@ -11,7 +11,10 @@ import {
   readWorkerRecord,
   removeWorkerRecord,
   requireRecord,
+  workerFolderOf,
+  workerProjectOf,
   writeWorkerRecord,
+  type CopyWorkerRecord,
   type NewWorker,
   type WorkerList,
   type WorkerRead,
@@ -22,7 +25,7 @@ const HOME = '/h/node';
 const WORKERS = '/h/node/.factory/workers';
 const T0 = '2030-01-02T03:04:05.678Z';
 
-const worker = (change: Partial<NewWorker> = {}): NewWorker => ({
+const worker = (change: Partial<Omit<CopyWorkerRecord, 'createdAt'>> = {}): Omit<CopyWorkerRecord, 'createdAt'> => ({
   id: 'web-search',
   project: 'web',
   workCopy: '/h/node/work-copies/web/web-search',
@@ -74,19 +77,83 @@ const stored = (deps: FakeDeps, id = 'web-search'): unknown => JSON.parse(deps.f
 const snapshot = (deps: FakeDeps): string => JSON.stringify([...deps.files.entries()].sort()) + [...deps.dirs].sort().join(',');
 
 describe('the paths of a worker', () => {
-  it('puts the record, the session pointer, the hold word and the inbox in a folder named by the id, below the workers folder of the state folder', () => {
+  it('puts the record, the session pointer, the hold word, the notes and the inbox in a folder named by the id, below the workers folder of the state folder', () => {
     expect(layoutOf(HOME).workersDir).toBe(WORKERS);
     expect(workerPathsOf(HOME, 'web-search')).toEqual({
       dir: `${WORKERS}/web-search`,
       recordFile: `${WORKERS}/web-search/worker.json`,
       lastSessionFile: `${WORKERS}/web-search/last-session`,
       holdFile: `${WORKERS}/web-search/hold-word`,
+      notesFile: `${WORKERS}/web-search/notes.md`,
       inboxDir: `${WORKERS}/web-search/inbox`,
     });
   });
 
   it('names the record file in names.ts', () => {
     expect(files.workerRecord).toBe('worker.json');
+  });
+});
+
+describe('the folder and project of a worker', () => {
+  it('returns the folder stored in the record', () => {
+    const record = { ...worker(), createdAt: T0 };
+    expect(workerFolderOf(record)).toBe('/h/node/work-copies/web/web-search');
+  });
+
+  it('returns the project stored in the record', () => {
+    expect(workerProjectOf({ ...worker(), createdAt: T0 })).toBe('web');
+  });
+});
+
+describe('folder worker records', () => {
+  const id = 'with-folder';
+  const folder = '/owner/work';
+  const settingsBackup = '2030-01-02T03-04-05-678Z-claude-settings-worker-with-folder.json';
+  const file = { schema: schemaIds.workerRecord, id, folder, created_at: T0 };
+  const sha256 = 'a'.repeat(64);
+  const written = { settings_sha256: sha256, settings_idle: false };
+
+  it.each([
+    [{}, {}],
+    [{ settings: { before: { backup: settingsBackup }, sha256, idle: false } }, { settings_backup: settingsBackup, ...written }],
+    [{ settings: { before: { made: 'folder' as const }, sha256, idle: false } }, { settings_made: 'folder', ...written }],
+  ])('writes and reads a folder record beside an unchanged copy record (%j)', async (facts, stored) => {
+    const deps = make();
+    expect((await writeWorkerRecord(deps, HOME, worker())).ok).toBe(true);
+    const folderWorker = { id, folder, ...facts };
+    const result = await writeWorkerRecord(deps, HOME, folderWorker);
+    expect(result).toEqual({ ok: true, value: { ...folderWorker, createdAt: T0 } });
+    const { workers } = await listOf(deps);
+    expect(workers.map((record) => [record.id, workerFolderOf(record), workerProjectOf(record)])).toEqual([
+      ['web-search', '/h/node/work-copies/web/web-search', 'web'], [id, folder, null],
+    ]);
+    expect(await readOf(deps, id)).toEqual({ state: 'valid', record: { ...folderWorker, createdAt: T0 } });
+    expect(deps.files.get(recordPath(id))).toBe(`${JSON.stringify({ ...file, ...stored })}\n`);
+    expect(deps.files.get(recordPath('web-search'))).toBe(`${JSON.stringify(fileOf())}\n`);
+  });
+
+  it.each([
+    { project: 'web' },
+    { work_copy: '/h/node/work-copies/web/with-folder' },
+    { branch: 'worker/with-folder' },
+    { settings_backup: `elsewhere/${settingsBackup}`, ...written },
+    { settings_backup: settingsBackup.replace('with-folder', 'another'), ...written },
+    { settings_backup: settingsBackup, settings_made: 'file', ...written },
+    { settings_backup: settingsBackup },
+    { settings_made: 'file', settings_sha256: sha256 },
+    { settings_made: 'all', ...written },
+    { settings_made: 'file', settings_sha256: 'short', settings_idle: false },
+    written,
+  ])('refuses a folder record with %j and lists the other worker', async (change) => {
+    const deps = make();
+    seedRecord(deps);
+    deps.seed(recordPath(id), JSON.stringify({ ...file, ...change }));
+    expect(await readOf(deps, id)).toMatchObject({ state: 'invalid' });
+    expect((await listOf(deps)).workers.map((record) => record.id)).toEqual(['web-search']);
+  });
+
+  it('does not accept a mixed worker type in the writer', () => {
+    expectTypeOf<{ id: string; project: string; workCopy: string; branch: string; folder: string }>().not.toExtend<NewWorker>();
   });
 });
 

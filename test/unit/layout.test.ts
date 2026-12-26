@@ -89,7 +89,9 @@ describe('layout: the windows', () => {
   it('makes the same two windows as start: a session that start made keeps both, and its workers window is tiled', async () => {
     const made = await makeSlot({ tmux: { sessions: {} } });
     const program = ['/opt/bin/node', '/opt/lib/factory.js'] as const;
-    for (const step of startSteps({ id: NODE, home: HOME, coordinatorDir: COORDINATOR_DIR, launch: ['claude'], program })) {
+    const steps = startSteps({ id: NODE, home: HOME, coordinatorDir: COORDINATOR_DIR, launch: ['claude'], program });
+    if (!steps.ok) throw new Error(steps.error);
+    for (const step of steps.value) {
       expect(made.serverCall(step).exitCode).toBe(0);
     }
     expect(windowNames(made)).toEqual(['view', 'workers']);

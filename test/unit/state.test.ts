@@ -159,6 +159,7 @@ describe('layout', () => {
       mergePacketsDir: '/h/node/.factory/merge/packets',
       mergeClosingDir: '/h/node/.factory/merge/closing',
       workersDir: '/h/node/.factory/workers',
+      resumeDir: '/h/node/.factory/resume',
       inboxDir: '/h/node/.factory/inbox',
       reviewsDir: '/h/node/.factory/reviews',
       outboxDir: '/h/node/.factory/outbox',
@@ -305,14 +306,16 @@ describe('ignoresLine: when git ignores the inbox by the state .gitignore', () =
 
 describe('the .gitignore of the state repo: the merge folder', () => {
   const BEFORE_MERGE = 'state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\n';
+  const NOTES_RULE = 'resume/*.notes.md';
 
   it('ignores the merge folder from the start', () => {
-    expect(STATE_GITIGNORE).toBe(`${BEFORE_MERGE}merge/\n`);
+    expect(STATE_GITIGNORE).toBe(`${BEFORE_MERGE}merge/\n${NOTES_RULE}\n`);
     expect(ignoresLine(STATE_GITIGNORE, 'merge/')).toBe(true);
   });
 
   it('adds only the missing merge line', () => {
-    expect(withAddedLines(BEFORE_MERGE)).toEqual({ text: `${BEFORE_MERGE}merge/\n`, added: ['merge/'] });
+    const current = `${BEFORE_MERGE}${NOTES_RULE}\n`;
+    expect(withAddedLines(current)).toEqual({ text: `${current}merge/\n`, added: ['merge/'] });
   });
 
   it('plans the merge line after a wildcard negation', async () => {
@@ -321,8 +324,8 @@ describe('the .gitignore of the state repo: the merge folder', () => {
     const original = `${BEFORE_MERGE}!*\n`;
     deps.seed(layout.stateGitignoreFile, original);
     const plan = await planStateGitignore(deps, layout);
-    const text = `${original}workers/\ninbox/\noutbox/\nreviews/\nmerge/\n`;
-    expect(plan).toMatchObject({ ok: true, value: { action: 'add', text, added: ['workers/', 'inbox/', 'outbox/', 'reviews/', 'merge/'] } });
+    const text = `${original}workers/\ninbox/\noutbox/\nreviews/\nmerge/\n${NOTES_RULE}\n`;
+    expect(plan).toMatchObject({ ok: true, value: { action: 'add', text, added: ['workers/', 'inbox/', 'outbox/', 'reviews/', 'merge/', NOTES_RULE] } });
     expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
     if (!plan.ok || plan.value.text === null) throw new Error('expected planned ignore text');
     const body = 'Role text.';
@@ -354,7 +357,7 @@ describe('the .gitignore of the state repo: the merge folder', () => {
     const original = `${STATE_GITIGNORE}\n!/merge/local-only\r\n!merge/\n`.replace(/(?<!\r)\n/g, '\r\n');
     deps.seed(layout.stateGitignoreFile, original);
     expect(await planStateGitignore(deps, layout)).toMatchObject({ ok: false, error: {
-      kind: 'safety', message: '.factory/.gitignore has a rule on line 10 that includes the merge folder',
+      kind: 'safety', message: '.factory/.gitignore has a rule on line 11 that includes the merge folder',
       hint: 'Remove that line, then run "factory upgrade" again.',
     } });
     expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);

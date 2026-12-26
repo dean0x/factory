@@ -813,7 +813,7 @@ describe('upgrade merge', () => {
     const result = await upgrade(atLock(deps, () => deps.seed(layout.stateGitignoreFile, negated)));
     const error = errorOf(result);
     expect(exitCodeFor(error)).toBe(4);
-    expect(error.message).toBe('.factory/.gitignore has a rule on line 9 that includes the merge folder');
+    expect(error.message).toBe(`.factory/.gitignore has a rule on line ${negated.split('\n').indexOf(rule) + 1} that includes the merge folder`);
     expect(error.hint).toBe('Remove that line, then run "factory upgrade" again.');
     expect(read(deps, layout.stateGitignoreFile)).toBe(negated);
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(owner);

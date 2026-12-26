@@ -9,6 +9,7 @@ import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { pruneKeptTexts } from '../../src/state/kept-texts.js';
+import { workerSettingsBackupsOf } from '../../src/workers/registry.js';
 import { captureSink } from '../helpers/sink.js';
 import { DIST, makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
@@ -474,7 +475,7 @@ it('keeps every edit when a second undo follows a stop after the first restore',
 it('keeps all twelve records from one undo when a later prune has no current copies', async () => {
   const records = await dirtyRecords(12);
   expect(await repair(true)).toMatchObject({ code: 0 });
-  expect(await pruneKeptTexts(deps, box.node, [])).toEqual([]);
+  expect(await pruneKeptTexts(deps, box.node, [], () => workerSettingsBackupsOf(deps, box.node))).toEqual([]);
   expect((await copyTexts()).sort()).toEqual(records.sort());
 });
 
@@ -490,7 +491,7 @@ it.each(['oldest', 'none'] as const)('prunes whole undo runs and keeps the prese
     runs.push(names);
   }
   const current = present === 'oldest' ? [`.factory/backups/${runs[0]?.[0]}`] : [];
-  expect(await pruneKeptTexts(deps, box.node, current)).toEqual([]);
+  expect(await pruneKeptTexts(deps, box.node, current, () => workerSettingsBackupsOf(deps, box.node))).toEqual([]);
   expect((await copies()).sort()).toEqual(runs.slice(present === 'oldest' ? 0 : 1).flat().sort());
 });
 

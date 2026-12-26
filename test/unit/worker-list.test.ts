@@ -123,7 +123,8 @@ const titleOf = (output: CommandOutput): string[] => (output.lines[0]?.text ?? '
 
 type JsonWorker = {
   readonly id: string;
-  readonly project: string;
+  readonly project: string | null;
+  readonly folder?: string;
   readonly pane: string | null;
   readonly dead: boolean;
   readonly state: string;
@@ -154,6 +155,38 @@ const jsonOf = (output: CommandOutput) =>
 const snapshot = (deps: FakeDeps): string => JSON.stringify([...deps.files.entries()].sort()) + [...deps.dirs].sort().join(',');
 
 describe('worker list: the table', () => {
+  it('shows a dash for a worker without a project', async () => {
+    const made = await make({ workers: [{ id: 'beta' }] });
+    const folder = '/owner/work';
+    made.deps.seed(workerPathsOf(HOME, 'alpha').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'alpha', folder, created_at: made.deps.now().toISOString(),
+    }));
+    const output = await listed(made);
+    expect(rowsOf(output).map(({ project }) => project)).toEqual(['-', 'web']);
+    expect(jsonOf(output).workers).toMatchObject([{ id: 'alpha', project: null, folder }, { id: 'beta', project: 'web' }]);
+    expect(jsonOf(output).workers[1]).not.toHaveProperty('folder');
+    const sink = captureSink();
+    expect(await runCli(['status', '--home', HOME, '--json'], made.deps, sink)).toBe(0);
+    const { workers } = JSON.parse(sink.out.join(''));
+    expect(workers).toMatchObject([{ id: 'alpha', project: null, folder }, { id: 'beta', project: 'web' }]);
+    expect(workers[1]).not.toHaveProperty('folder');
+  });
+
+  it('shows a doubt for a folder worker whose hooks are off', async () => {
+    const made = await make({ workers: [{ id: 'alpha', line: { event: 'Stop' } }, { id: 'beta' }], panes: [pane('alpha')] });
+    const folder = '/owner/work';
+    const file = `${folder}/.claude/settings.local.json`;
+    const deps = { ...made.deps, env: { ...made.deps.env, HOME: '/owner' } };
+    deps.seedDir('/owner/.claude');
+    deps.seed(file, '{"disableAllHooks":true}');
+    deps.seed(workerPathsOf(HOME, 'alpha').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'alpha', folder, created_at: deps.now().toISOString(),
+    }));
+    const output = await listed({ ...made, deps });
+    expect(rowsOf(output)[0]?.state).toBe('unknown');
+    expect(output.warnings).toContainEqual(expect.stringContaining(`disableAllHooks is true in ${file}`));
+  });
+
   it('shows the id, the project, the pane, the state, the context and the mark of each worker, in the order of the ids', async () => {
     const made = await make({
       workers: [

@@ -70,7 +70,7 @@ const checkRelayPane = async (deps: Deps, target: WorkerTarget, record: WorkerRe
   if (!live.ok) return live;
   const placed = requireOutOfView(live.value, target, again);
   if (!placed.ok) return placed;
-  const start = await requireFreshSession(deps, record, live.value, again);
+  const start = await requireFreshSession(deps, target.home, record, live.value, again);
   if (!start.ok) return start;
   const session = await requireIdleSession(deps, target, live.value.paneId, start.value, again);
   return session.ok ? ok({ pane: live.value, idle: session.value }) : session;

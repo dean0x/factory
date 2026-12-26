@@ -54,6 +54,7 @@ export const commands = {
   status: 'status',
   look: 'look',
   send: 'send',
+  note: 'note',
   report: 'report',
   dismiss: 'dismiss',
   node: 'node',
@@ -253,6 +254,7 @@ export const flags = {
   ownerName: 'owner-name',
   ownerGithub: 'owner-github',
   project: 'project',
+  in: 'in',
   recipe: 'recipe',
   layer: 'layer',
   yes: 'yes',
@@ -342,6 +344,8 @@ export const files = {
   workerHold: 'hold-word',
   /** The notes of a worker for its next turn, in its inbox folder: a reset needs them before it clears or compacts the session. */
   resume: 'resume.md',
+  /** The append-only notes of a session, separate from its resume file. */
+  sessionNotes: 'notes.md',
   /** The assignment of a worker, in its inbox folder: `worker new --assignment FILE` copies the text of FILE to this file. */
   assignment: 'assignment.md',
   /** The lessons of the coordinator, in the state folder: the state repo tracks the file, and only the coordinator writes it. */
@@ -1453,6 +1457,12 @@ export const refreshText = {
 export const launchConfirm = { attempts: 10, intervalMs: 1_000, event: 'SessionStart' } as const;
 
 /**
+ * The reads of the folder of a new pane. tmux starts the program in the folder of its server and then changes the folder, so one
+ * read can come too early. A pane that shows another folder at each read did not start in its folder.
+ */
+export const paneFolderCheck = { reads: 20, intervalMs: 100 } as const;
+
+/**
  * Claude Code asks about each folder the owner has not trusted: the folder of the session or a folder of `--add-dir`.
  * The session holds back every hook until the owner answers, so no `launchConfirm.event` line comes.
  * The words count only in a dialog that `readScreenState` finds. `question` can wrap at any space, because `capture-pane -p` does not
@@ -1512,6 +1522,7 @@ export const selfResetWords = { queued: 'QUEUED:', after: 'the compact runs afte
 
 /** The name of the file with the resume notes of the coordinator of a node, in the folder `dirs.resume` of the state folder. */
 export const coordinatorResumeFile = (nodeId: string): string => `${nodeId}.md`;
+export const coordinatorNotesFile = (nodeId: string): string => `${nodeId}.${files.sessionNotes}`;
 
 /**
  * The limits of the lessons file of the coordinator. The file holds at most `maxEntries` entries and at most `maxBytes` bytes (about
@@ -2016,7 +2027,14 @@ export const workerRecord = {
     workCopy: 'work_copy',
     branch: 'branch',
     createdAt: 'created_at',
+    folder: 'folder',
+    settingsBackup: 'settings_backup',
+    settingsMade: 'settings_made',
+    settingsSha256: 'settings_sha256',
+    settingsIdle: 'settings_idle',
   },
+  /** What factory made in a folder of the user that had no settings file: the file alone, or the folder `.claude` too. */
+  settingsMade: ['file', 'folder'],
   /** A reader refuses a file of more bytes than this. */
   maxBytes: 4_096,
   /** A list reads at most this many entries of the workers folder. More is a failure, and the list is not cut short. */
@@ -2393,6 +2411,9 @@ export const setupFaults = {
 
 const ROLE_TEXT_MAX_CHARS = 9_000;
 
+/** The words for the session folder of a worker: the work copy that Factory made, or the folder of the user. */
+type WorkerPlace = 'work copy' | 'folder';
+
 /**
  * The role text that a session of a worker gets at its start (`hook SessionStart`): the cap, the fixed lines and the words of
  * each fault. The text is the package worker rules and the setup text of the worker. It is never cut, because Claude Code cuts a
@@ -2421,21 +2442,23 @@ export const roleText = {
   hooksOff: (id: string, file: string): string =>
     `The ${roles.worker} ${id} gets no role text: ${claudeSettingKeys.disableAllHooks} is true in ${file}.`,
   /**
-   * The words of the doctor check of the role delivery (`checkIds.roleDelivery`). The line counts the work copies that hold the
+   * The words of the doctor check of the role delivery (`checkIds.roleDelivery`). The line counts the worker folders that hold the
    * own hook of every event that a launch needs, and gives the size of the role text. Each finding gives one remedy.
    */
   doctor: {
     /** The line of a node that has no worker file: it has no role text to deliver. */
     noWorkerFile: `this layer has no ${roles.worker} file, so no role text is delivered`,
-    hooks: (withHooks: number, copies: number): string => `every hook event in ${withHooks} of ${copies} work copies`,
+    hooks: (withHooks: number, total: number, hasFolderWorker: boolean): string =>
+      `every hook event in ${withHooks} of ${total} ${hasFolderWorker ? 'worker folders' : 'work copies'}`,
     size: (chars: number): string => `role text ${chars} of ${ROLE_TEXT_MAX_CHARS} characters`,
-    /** A work copy whose hook settings lack the own hook of these events. */
-    gap: (id: string, events: readonly HookEvent[]): string =>
-      `${id}: the hook settings of the work copy lack the hook of these events: ${events.join(', ')}.`,
-    /** A work copy with a link at the session folder, its `.claude` folder or the hook settings file. */
-    linkGap: (id: string, part: 'file' | 'folder'): string => `${id}: the hook settings ${part} of the work copy is a link, and the check does not read it.`,
-    /** A work copy whose hook settings the check cannot read. `reason` is the read fault. */
-    unreadGap: (id: string, reason: string): string => `${id}: the hook settings of the work copy are not checked (${reason}).`,
+    /** A worker whose hook settings lack the own hook of these events. `place` is its work copy or its folder. */
+    gap: (id: string, place: WorkerPlace, events: readonly HookEvent[]): string =>
+      `${id}: the hook settings of the ${place} lack the hook of these events: ${events.join(', ')}.`,
+    /** A worker with a link at the session folder, its `.claude` folder or the hook settings file. */
+    linkGap: (id: string, place: WorkerPlace, part: 'file' | 'folder'): string =>
+      `${id}: the hook settings ${part} of the ${place} is a link, and the check does not read it.`,
+    /** A worker whose hook settings the check cannot read. `reason` is the read fault. */
+    unreadGap: (id: string, place: WorkerPlace, reason: string): string => `${id}: the hook settings of the ${place} are not checked (${reason}).`,
     remedies: {
       /** Each start of the worker adds the missing hooks. `resume` is the command that starts the worker again. */
       resume: (resume: string): string => `The next start of the ${roles.worker} adds them. Stop the ${roles.worker} if it runs, then run "${resume}".`,
@@ -2502,6 +2525,7 @@ export const schemaIds = {
   workerWatch: `${program}.worker-watch/v1`,
   workerMark: `${program}.worker-mark/v1`,
   selfReset: `${program}.self-reset/v1`,
+  note: `${program}.${commands.note}/v1`,
   layout: `${program}.layout/v1`,
   upgrade: `${program}.upgrade/v1`,
   packetApply: `${program}.packet-apply/v1`,
@@ -2633,8 +2657,10 @@ export const templateValues: Readonly<Record<string, string>> = {
   replacedWord: watchWords.replaced,
   paneGoneWord: watchWords.kinds.gone,
   workerResetCommand: workerCommandText(workerCommands.reset),
+  sendCommand: commandText(commands.send),
   nodeSendCommand: `${commandText(commandLines.nodeSend)} <id> ${flagText(flags.file)} FILE`,
   selfResetCommand: commandText(`${commands.self} ${selfCommands.reset}`),
+  noteCommand: commandText(commands.note),
   decideCommand: commandText(commands.decide),
   requestCloseCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.madeBy)} NAME ${flagText(flags.decision)} TEXT`,
   itemMoveCommand: `${commandText(commandLines.itemMove)} <id> ${flagText(flags.stage)} <stage>`,

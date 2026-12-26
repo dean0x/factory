@@ -1,9 +1,10 @@
 import { failure, notReady, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
+import { folderKeyOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
-import { commands, commandText, keys, places, roles } from '../names.js';
-import { coordinatorEndedArgs, hasSessionArgs, showHomeArgs, type TmuxArgs } from './tmux.js';
+import { commands, commandText, keys, paneFolderCheck, places, roles } from '../names.js';
+import { coordinatorEndedArgs, hasSessionArgs, parsePaneFolder, showHomeArgs, type TmuxArgs } from './tmux.js';
 
 const TMUX_TIMEOUT_MS = 15_000;
 const MAX_DETAIL_CHARS = 200;
@@ -39,6 +40,24 @@ export const sessionExists = async (deps: Deps, id: string): Promise<boolean> =>
 export const coordinatorEnded = async (deps: Deps, id: string): Promise<boolean> => {
   const result = await tmuxCall(deps, coordinatorEndedArgs(id));
   return result.ok && result.value.exitCode === 0 && result.value.stdout.trim() === '1';
+};
+
+/**
+ * True when the program of a new pane is not in the asked folder. When tmux can not use the folder of a call, it starts the program
+ * in another folder and reports no error. A pane that is gone, or whose program ended, has no folder: the answer is false, and the
+ * check of the launch tells about that pane. A read that fails proves no folder, so it counts as another folder. `args` is the call
+ * from `paneFolderArgs` or `coordinatorFolderArgs`.
+ */
+export const startedElsewhere = async (deps: Deps, args: TmuxArgs, folder: string): Promise<boolean> => {
+  const asked = await folderKeyOf(deps, folder);
+  for (let read = 1; read <= paneFolderCheck.reads; read += 1) {
+    if (read > 1) await deps.sleep(paneFolderCheck.intervalMs);
+    const result = await tmuxCall(deps, args);
+    if (!result.ok || result.value.exitCode !== 0) continue;
+    const found = parsePaneFolder(result.value.stdout);
+    if (found === null || (found !== '' && (await folderKeyOf(deps, found)) === asked)) return false;
+  }
+  return true;
 };
 
 /** The session is of this home when its option holds this home, also through a link. */

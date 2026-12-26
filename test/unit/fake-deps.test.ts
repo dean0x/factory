@@ -18,6 +18,27 @@ describe('fake deps: a read from the end', () => {
   });
 });
 
+describe('fake deps: an append of one line', () => {
+  it('creates a private file and appends without it replacing the first line', async () => {
+    const deps = createFakeDeps();
+    deps.seedDir('/notes');
+    const file = '/notes/notes.md';
+    expect(await deps.fs.appendLine(file, 'First')).toEqual({ ok: true, value: undefined });
+    expect(await deps.fs.appendLine(file, 'Second')).toEqual({ ok: true, value: undefined });
+    expect(deps.files.get(file)).toBe('First\nSecond\n');
+    expect(deps.modes.get(file)).toBe(0o600);
+  });
+
+  it('does not follow a link or replace a folder', async () => {
+    const deps = createFakeDeps({ links: { '/link': '/notes' } });
+    deps.seed('/notes', 'First\n');
+    deps.seedDir('/folder');
+    expect(await deps.fs.appendLine('/link', 'Second')).toMatchObject({ ok: false });
+    expect(await deps.fs.appendLine('/folder', 'Second')).toMatchObject({ ok: false });
+    expect(deps.files.get('/notes')).toBe('First\n');
+  });
+});
+
 describe('fake deps: run with the terminal', () => {
   it('records the options and the extra environment of each call, and no options for a call that gave none', async () => {
     const deps = createFakeDeps();

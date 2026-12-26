@@ -8,7 +8,8 @@ import { isRecord } from '../migrate/inspect.js';
 import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { OwnSessionRead } from './last-seen.js';
-import { readCheckedFile, readWorkerRecord, type NamedPath } from './registry.js';
+import { requireWorkerFolder } from './folder.js';
+import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath, type WorkerRecord } from './registry.js';
 
 /**
  * The checks that `worker reset` and `self reset` share before they type a line into a session pane. Each check stands alone and
@@ -115,7 +116,7 @@ export const requireResumeFile = async (deps: Deps, request: ResumeFileRequest):
 };
 
 export interface SettingsRequest {
-  /** The session folder: the work copy of a worker, or the coordinator folder. */
+  /** The session folder: the work copy or folder of a worker, or the coordinator folder. */
   readonly folder: string;
   /** The command that starts the session again, without the program name: for example `restart alpha` or `reboot`. */
   readonly then: string;
@@ -183,13 +184,25 @@ export const readHookSettings = async (deps: Deps, folder: string): Promise<CliR
   });
 };
 
+/** Read the hook settings of a recorded worker. Check a folder of the user before access. */
+export const readWorkerHookSettings = async (deps: Deps, home: string, worker: WorkerRecord): Promise<CliResult<HookSettingsRead>> => {
+  if (worker.folder !== undefined) {
+    const checked = await requireWorkerFolder(deps, home, worker);
+    if (!checked.ok) return checked;
+  }
+  return readHookSettings(deps, workerFolderOf(worker));
+};
+
 /** Why no hook event comes from a session with this settings file. */
 export const hooksOffReason = (file: string): string =>
   `${claudeSettingKeys.disableAllHooks} is true in ${file}, so Claude Code runs no hook`;
 
-/** The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system only. */
-export const hooksOffFileOf = async (deps: Deps, folder: string): Promise<CliResult<string | null>> => {
-  const read = await readHookSettings(deps, folder);
+/**
+ * The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system only. A
+ * folder that is gone, a link, or not fit for a launch does not keep its session: a stop and a dismiss can still end it.
+ */
+export const hooksOffFileOf = async (deps: Deps, worker: WorkerRecord): Promise<CliResult<string | null>> => {
+  const read = await readHookSettings(deps, workerFolderOf(worker));
   if (!read.ok) return read;
   return ok(read.value.state === 'plain' && read.value.hooksOff ? read.value.file : null);
 };
@@ -213,13 +226,13 @@ export interface LiveSessionRequest {
 
 /**
  * The last-seen line of a worker with a live pane, as a fact about the session that runs now. The state is unknown when the settings
- * of the work copy turn every hook off, and when the event is older than the start second of the process. A worker with no valid
- * record has no known work copy, so only the time counts. The failure is a fault of the file system only.
+ * of its folder turn every hook off, and when the event is older than the start second of the process. A worker with no valid
+ * record has no known folder, so only the time counts. The failure is a fault of the file system only.
  */
 export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
   const record = await readWorkerRecord(deps, request.home, request.workerId);
   if (!record.ok) return record;
-  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, record.value.record.workCopy) : ok(null);
+  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, record.value.record) : ok(null);
   if (!file.ok) return file;
   if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });
   const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;

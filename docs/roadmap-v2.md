@@ -55,6 +55,7 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 | `worker` (new, list, reset, stop, resume, summon, watch) | FAC-M4 |
 | `worker relay` (a pointer to a closed request) | Built in this version |
 | `look`, `send` (live sessions) | Built in this version |
+| `note` (short session notes) | Built in this version |
 | `worker recover` | FAC-M5 |
 | `worker adopt` | FAC-M7 |
 | `item`, `request`, `queue`, `decide <D-n> <option>` | FAC-M5 |

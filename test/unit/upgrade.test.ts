@@ -12,7 +12,7 @@ import { checkNodeBlocks } from '../../src/commands/doctor.js';
 import { parseYamlText } from '../../src/config/load.js';
 import { CONFIG_SCHEMA_VERSION, mixConfigValue } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { stateConfigValue } from '../../src/core/git.js';
+import { changeStateIndex, stateBlobId, stateConfigValue } from '../../src/core/git.js';
 import {
   applyRecords, blockNames, boardKeys, commands, env, files, hookNames, ignoredKeys, roleText, setupBlockNames,
   maxFileBytes, mergeLimits, stateLock,
@@ -25,7 +25,7 @@ import { parseJsonText } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { backup, restoreWithOutcome, writeAll, type Written } from '../../src/upgrade/apply.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
-import { layoutOf } from '../../src/state/layout.js';
+import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { isChange, planBlock, planBoardQueueKey } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import { finisher, type UpgradeFile, type UpgradeSpec } from '../../src/upgrade/spec.js';
@@ -869,7 +869,8 @@ describe('upgrade: the .gitignore of the state repo', () => {
   /** The lines that a state repo from before the registry of the workers holds. */
   const BEFORE_WORKERS = 'state/\nlocks/\nbackups/\n';
   /** The lines that upgrade adds to a state repo that holds none of them. */
-  const LINE = 'workers/\ninbox/\noutbox/\nreviews/\nmerge/\n';
+  const NOTES_RULE = 'resume/*.notes.md';
+  const LINE = `workers/\ninbox/\noutbox/\nreviews/\nmerge/\n${NOTES_RULE}\n`;
   const COMMIT = 'update-ref chore: upgrade the state';
 
   it('writes the ignore rule before saving bases on an old node', async () => {
@@ -909,7 +910,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(gitWrites(gitSince())).toEqual([]);
   });
 
-  it('adds the inbox, outbox, reviews and merge lines to a state repo that has the workers line, and lists each one', async () => {
+  it('adds and lists the missing lines in a state repo that has the workers line', async () => {
     const { deps } = await makeNode();
     deps.files.set(STATE_IGNORE, `${BEFORE_WORKERS}workers/\n`);
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
@@ -918,12 +919,13 @@ describe('upgrade: the .gitignore of the state repo', () => {
       '.factory/.gitignore: add the line outbox/. Your lines stay as they are.',
       '.factory/.gitignore: add the line reviews/. Your lines stay as they are.',
       '.factory/.gitignore: add the line merge/. Your lines stay as they are.',
+      `.factory/.gitignore: add the line ${NOTES_RULE}. Your lines stay as they are.`,
     ]);
     success(await upgrade(deps));
     expect(text(deps, STATE_IGNORE)).toBe(`${BEFORE_WORKERS}${LINE}`);
   });
 
-  it('adds only the outbox, reviews and merge lines to a state repo that has the inbox line, and lists each one', async () => {
+  it('adds and lists the missing lines in a state repo that has the inbox line', async () => {
     const { deps } = await makeNode();
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\n`;
     deps.files.set(STATE_IGNORE, mine);
@@ -932,12 +934,13 @@ describe('upgrade: the .gitignore of the state repo', () => {
       '.factory/.gitignore: add the line outbox/. Your lines stay as they are.',
       '.factory/.gitignore: add the line reviews/. Your lines stay as they are.',
       '.factory/.gitignore: add the line merge/. Your lines stay as they are.',
+      `.factory/.gitignore: add the line ${NOTES_RULE}. Your lines stay as they are.`,
     ]);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\nreviews/\nmerge/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\nreviews/\nmerge/\n${NOTES_RULE}\n`);
   });
 
-  it('adds only the reviews and merge lines, and lists both', async () => {
+  it('adds and lists the missing lines in a state repo that has the outbox line', async () => {
     const { deps } = await makeNode();
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n`;
     deps.files.set(STATE_IGNORE, mine);
@@ -945,9 +948,10 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(lineTexts(output).filter((line) => line.startsWith('.factory/.gitignore'))).toEqual([
       '.factory/.gitignore: add the line reviews/. Your lines stay as they are.',
       '.factory/.gitignore: add the line merge/. Your lines stay as they are.',
+      `.factory/.gitignore: add the line ${NOTES_RULE}. Your lines stay as they are.`,
     ]);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}reviews/\nmerge/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}reviews/\nmerge/\n${NOTES_RULE}\n`);
   });
 
   it('adds the reviews line again when a later line of the person takes the folder back into the repo', async () => {
@@ -968,6 +972,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
       '.factory/.gitignore: add the line outbox/. Your lines stay as they are.',
       '.factory/.gitignore: add the line reviews/. Your lines stay as they are.',
       '.factory/.gitignore: add the line merge/. Your lines stay as they are.',
+      `.factory/.gitignore: add the line ${NOTES_RULE}. Your lines stay as they are.`,
     ]);
     expect(output.json).toMatchObject({ stateGitignore: 'add' });
   });
@@ -977,7 +982,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n!inbox/\nreviews/\nmerge/\n`;
     deps.files.set(STATE_IGNORE, mine);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n${NOTES_RULE}\n`);
   });
 
   it('adds the outbox line again when a later line of the person takes the folder back into the repo', async () => {
@@ -985,7 +990,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n!outbox/\nreviews/\nmerge/\n`;
     deps.files.set(STATE_IGNORE, mine);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\n${NOTES_RULE}\n`);
   });
 
   it.each(['!inbox', '!/inbox/', '!inbox/**', '!*'])(
@@ -1012,7 +1017,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
       deps.files.set(STATE_IGNORE, mine);
       success(await upgrade(deps));
       const written = text(deps, STATE_IGNORE);
-      expect(written).toBe(`${mine}outbox/\n`);
+      expect(written).toBe(`${mine}outbox/\n${NOTES_RULE}\n`);
       const again = success(await upgrade(deps));
       expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
       expect(text(deps, STATE_IGNORE)).toBe(written);
@@ -1024,7 +1029,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     const mine = `${BEFORE_WORKERS}workers/\ninbox/\t\noutbox/\nreviews/\nmerge/\n`;
     deps.files.set(STATE_IGNORE, mine);
     success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n`);
+    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n${NOTES_RULE}\n`);
   });
 
   it('adds the workers line to a state repo that has none, and commits the file', async () => {
@@ -1079,11 +1084,11 @@ describe('upgrade: the .gitignore of the state repo', () => {
   });
 
   it.each([
-    ['in the middle of other lines', `state/\nworkers/\n*.tmp\ninbox/\noutbox/\nreviews/\nmerge/\nlocks/\n`],
-    ['with trailing blanks', 'state/\nworkers/  \ninbox/ \noutbox/  \nreviews/ \nmerge/ \n'],
-    ['in a file with CRLF line ends', 'state/\r\nworkers/\r\ninbox/\r\noutbox/\r\nreviews/\r\nmerge/\r\n'],
-    ['as the last line with no line break', 'state/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/'],
-    ['with a line of the person that takes the folder back and a later line that ignores it again', 'workers/\n!inbox/\ninbox/\n!outbox/\noutbox/\nreviews/\nmerge/\n'],
+    ['in the middle of other lines', `state/\nworkers/\n*.tmp\ninbox/\noutbox/\nreviews/\nmerge/\n${NOTES_RULE}\nlocks/\n`],
+    ['with trailing blanks', `state/\nworkers/  \ninbox/ \noutbox/  \nreviews/ \nmerge/ \n${NOTES_RULE} \n`],
+    ['in a file with CRLF line ends', `state/\n${LINE}`.replaceAll('\n', '\r\n')],
+    ['as the last line with no line break', `state/\n${LINE.trimEnd()}`],
+    ['with a line of the person that takes the folder back and a later line that ignores it again', `!inbox/\n!outbox/\n${LINE}`],
   ])('writes nothing when the lines are there already, %s', async (_name, mine) => {
     const { deps, gitSince } = await makeNode();
     deps.files.set(STATE_IGNORE, mine);
@@ -2651,6 +2656,31 @@ describe('upgrade: template files', () => {
     },
   );
 
+  it('names both edited template files in one message, each with its own step, and writes nothing', async () => {
+    const state = `${HOME}/.factory`;
+    const { deps, gitSince } = await fixture(base, undefined, base);
+    deps.seed(file, owner);
+    deps.seed(`${state}/${road}`, owner);
+    // The second edit is staged, so the index and the file agree, and both differ from the last commit.
+    const id = await stateBlobId(deps, state, owner, true);
+    if (!id.ok) throw new Error(id.error.message);
+    expect(await changeStateIndex(deps, state, new Map([[road, { mode: '100644', id: id.value }]]), null)).toMatchObject({ ok: true });
+    const before = snapshot(deps);
+    const writes = gitWrites(gitSince());
+    const step = (checked: string) =>
+      `Run "${command} add -f -- ${checked} && ${command} commit -m 'Keep my edit' -- ${checked}".`;
+    const message = `${label} has uncommitted changes`;
+    const hint = `${step(path)}\n.factory/${road} has uncommitted changes. ${step(road)} Then run "factory upgrade" again.`;
+    const dry = success(await upgrade(deps, both, { dryRun: true }));
+    expect(dry).toMatchObject({ failed: true, exitCode: exitCodeOf.failure });
+    expect(dry.warnings).toContain(`${message}. A real run stops here. ${hint}`);
+    expect(refusal(await upgrade(deps, both))).toEqual({ kind: 'failure', message, hint });
+    expect(snapshot(deps)).toEqual(before);
+    expect(deps.dirs.has(BACKUP)).toBe(false);
+    expect(gitWrites(gitSince())).toEqual(writes);
+    expect(settingWrites(gitSince())).toEqual([]);
+  });
+
   it.each(['hook write', 'lost lock', 'part undo', 'full undo'] as const)(
     'reports the conflict only if the changes stay after %s', async (fault) => {
       const lock = join(layoutOf(HOME).locksDir, stateLock.name + stateLock.lock.suffix);
@@ -2895,7 +2925,7 @@ describe('upgrade: a node of schema 1', () => {
       },
     });
 
-    expect(text(deps, `${HOME}/.factory/.gitignore`)).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\n');
+    expect(text(deps, `${HOME}/.factory/.gitignore`)).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\nresume/*.notes.md\n');
     expect(output.lines.at(-1)?.text).toBe('Changed 11 files. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
     expect(output.json).toMatchObject({ committed: true, config: { from: 1, to: C }, state: { from: 1, to: S }, stateGitignore: 'add' });
     expect(gitWrites(gitSince())).toEqual([
@@ -4712,9 +4742,9 @@ describe('upgrade: older role blocks', () => {
 
   const changes = [
     'block coordinator: version 11 to 14',
-    'block context: add version 2',
-    'block worker: version 7 to 9',
-    'block worker-context: add version 2',
+    'block context: add version 3',
+    'block worker: version 7 to 10',
+    'block worker-context: add version 3',
   ];
 
   it('adds the context blocks and updates the earlier versions so doctor reports all blocks intact', async () => {
@@ -4736,7 +4766,7 @@ describe('upgrade: older role blocks', () => {
       level: 'ok', text: '6 managed blocks are intact',
     });
     const state = parseJsonText(text(deps, NODE_JSON));
-    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 14, context: 2, worker: 9, 'worker-context': 2 } });
+    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 14, context: 3, worker: 10, 'worker-context': 3 } });
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 
@@ -5164,6 +5194,142 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     await seedWorker(node.deps, 'beta', OLD_TEXT);
     return node;
   };
+
+  const USER_FOLDER = '/owner/work';
+  const USER_SETTINGS = `${USER_FOLDER}/.claude/settings.local.json`;
+  const putFolderWorker = async (deps: FakeDeps, folder = USER_FOLDER, settingsBackup?: string): Promise<FakeDeps> => {
+    deps.seedDir('/owner/.claude');
+    deps.seed(`${folder}/.claude/settings.local.json`, OLD_TEXT);
+    const settings = settingsBackup === undefined ? {} : { settings: { before: { backup: settingsBackup }, sha256: sha256Hex(OLD_TEXT), idle: false } };
+    const written = await writeWorkerRecord(deps, HOME, { id: 'folder-worker', folder, ...settings });
+    expect(written.ok).toBe(true);
+    return { ...deps, env: { ...deps.env, HOME: '/owner' } };
+  };
+
+  it.each([true, false])('updates the folder worker with the copy workers (dry run: %s)', async (dryRun) => {
+    const node = await olderFactory();
+    const deps = await putFolderWorker(node.deps);
+    const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+    expect(output.json).toMatchObject({ hookSettings: [...ALL_FILES, USER_SETTINGS] });
+    expect(text(deps, USER_SETTINGS)).toBe(dryRun ? OLD_TEXT : settingsText(ownSettingsEntries));
+  });
+
+  const recordFile = workerPathsOf(HOME, 'folder-worker').recordFile;
+  const firstBackup = `${BACKUP}-claude-settings-worker-folder-worker.json`;
+  const ownerLine = { type: 'command', command: 'my-line' };
+
+  it.each([false, true])('keeps the old settings and names the backup in the record on upgrade (fault: %s)', async (fault) => {
+    const { deps: base } = await olderFactory();
+    const deps = await putFolderWorker(base);
+    const before = text(deps, recordFile);
+    const old = settingsText({ ...FOUR_EVENTS, statusLine: ownerLine });
+    deps.seed(USER_SETTINGS, old);
+    const fs = { ...deps.fs, rename: (from: string, to: string) => fault && to === recordFile
+      ? Promise.resolve(failure('disk full')) : deps.fs.rename(from, to) };
+    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    expect(text(deps, firstBackup)).toBe(old);
+    expect(output.json).toMatchObject({ hookSettings: fault ? ALL_FILES : [...ALL_FILES, USER_SETTINGS] });
+    if (fault) {
+      expect(text(deps, recordFile)).toBe(before);
+      expect(text(deps, USER_SETTINGS)).toBe(old);
+      const warnings = deps.warned.filter((line) => line.startsWith('Skipped the hook settings of the worker folder-worker'));
+      expect(warnings).toEqual([expect.stringContaining(firstBackup)]);
+      expect(warnings[0]).toContain('disk full');
+    } else {
+      expect(JSON.parse(text(deps, recordFile))).toMatchObject({ settings_backup: firstBackup.split('/').at(-1) });
+      expect(text(deps, USER_SETTINGS)).toBe(settingsText(ownSettingsEntries));
+    }
+  });
+
+  it('writes no settings of a folder whose record is gone when the write comes', async () => {
+    const { deps: base } = await olderFactory();
+    const deps = await putFolderWorker(base);
+    const fs = { ...deps.fs, writeTextExclusive: (...args: Parameters<typeof deps.fs.writeTextExclusive>) => {
+      // The record goes after the plan: the write of the coordinator settings comes before the folder.
+      if (args[0].startsWith(`${COORDINATOR_SETTINGS}.tmp-`)) deps.files.delete(recordFile);
+      return deps.fs.writeTextExclusive(...args);
+    } };
+    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    expect(text(deps, USER_SETTINGS)).toBe(OLD_TEXT);
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+    expect(deps.warned.filter((line) => line.startsWith('Skipped the hook settings of the worker folder-worker'))).toEqual([
+      expect.stringContaining('changed or is gone'),
+    ]);
+    expect([...deps.files.keys()].filter((path) => path.includes('claude-settings-worker-folder-worker'))).toEqual([]);
+  });
+
+  it.each([false, true])('keeps worker settings backups as required on prune (unreadable record: %s)', async (unreadable) => {
+    const { deps: base } = await olderFactory();
+    const deps = await putFolderWorker(base, USER_FOLDER, firstBackup.split('/').at(-1));
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: ownerLine }));
+    const backups = layoutOf(HOME).backupsDir;
+    const decoy = `${backups}/2029-01-01T00-00-00-000Z-claude-settings-worker-alpha.json`;
+    const later = Array.from({ length: 11 }, (_, index) => `${backups}/2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-alpha.json`);
+    const before = [decoy, firstBackup, ...later].map((path) => [path, `Old settings for ${path}`] as const);
+    for (const [path, bytes] of before) deps.seed(path, bytes);
+    const fs = { ...deps.fs, readTextLimited: (...args: Parameters<typeof deps.fs.readTextLimited>) =>
+      unreadable && args[0] === recordFile ? Promise.resolve(failure('cannot read the worker record')) : deps.fs.readTextLimited(...args) };
+
+    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    for (const [path, bytes] of before) {
+      expect(deps.files.get(path)).toBe(!unreadable && (path === decoy || path === later[0]) ? undefined : bytes);
+    }
+    const problems = output.lines.filter(({ text }) => text.includes('cannot read the worker record'));
+    expect(problems).toHaveLength(unreadable ? 1 : 0);
+  });
+
+  describe.each([true, false])('a fault of a folder worker (dry run: %s)', (dryRun) => {
+    const linksOf: Readonly<Record<string, Record<string, string>>> = {
+      'linked settings': { [USER_SETTINGS]: '/owner/elsewhere.json' },
+      'linked folder': { [USER_FOLDER]: '/owner/elsewhere' },
+    };
+    it.each(['forbidden folder', 'linked settings', 'linked folder', 'gone folder', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
+      const links = linksOf[fault];
+      const node = await olderFactory(links === undefined ? {} : { links });
+      const folder = fault === 'forbidden folder' ? `${HOME}/setup` : USER_FOLDER;
+      const deps = await putFolderWorker(node.deps, folder);
+      const file = `${folder}/.claude/settings.local.json`;
+      if (fault === 'bad JSON') deps.seed(file, '{');
+      if (fault === 'gone folder') expect((await deps.fs.remove(folder)).ok).toBe(true);
+      const before = deps.files.get(file);
+      const userFiles = () => [...deps.files].filter(([path]) => path.startsWith('/owner/'));
+      const usersBefore = userFiles();
+      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+      const warnings = deps.warned.filter((line) => line.includes('folder-worker'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(folder);
+      expect(deps.files.get(file)).toBe(before);
+      expect(userFiles()).toEqual(usersBefore);
+    });
+  });
+
+  describe('two workers in one folder', () => {
+    const putTwoWorkers = async (): Promise<FakeDeps> => {
+      const node = await olderFactory();
+      const deps = await putFolderWorker(node.deps);
+      expect((await writeWorkerRecord(deps, HOME, { id: 'second-worker', folder: USER_FOLDER })).ok).toBe(true);
+      return deps;
+    };
+
+    it.each([true, false])('changes the settings file of the folder one time (dry run: %s)', async (dryRun) => {
+      const deps = await putTwoWorkers();
+      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      expect(output.json).toMatchObject({ hookSettings: [...ALL_FILES, USER_SETTINGS] });
+      expect(lineTexts(output).filter((line) => line.includes(USER_SETTINGS))).toHaveLength(1);
+      expect(deps.warned.filter((line) => line.startsWith('Skipped'))).toEqual([]);
+    });
+
+    it.each([true, false])('gives one clear warning for each worker when the folder is gone (dry run: %s)', async (dryRun) => {
+      const deps = await putTwoWorkers();
+      expect((await deps.fs.remove(USER_FOLDER)).ok).toBe(true);
+      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+      expect(deps.warned.filter((line) => line.startsWith('Skipped'))).toEqual(['folder-worker', 'second-worker'].map((id) =>
+        `Skipped the hook settings of the worker ${id}: the folder ${USER_FOLDER} of the worker ${id} is not a folder. ` +
+        'Restore the folder. Then run "factory upgrade" again.'));
+    });
+  });
 
   it('removes the Edit rules of an older version for the coordinator and each work copy, and names each rule', async () => {
     const { deps } = await olderFactory();

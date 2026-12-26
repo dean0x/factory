@@ -31,7 +31,7 @@ export type LineRead =
   | { readonly kind: 'fault'; readonly reason: string };
 
 /**
- * Why the last event of a worker with a live pane does not say what its session does now: the settings of the work copy turn every
+ * Why the last event of a worker with a live pane does not say what its session does now: the settings of its folder turn every
  * hook off, the event is not from the process of the pane, or a fault of the file system hides the settings.
  */
 export type SessionDoubt =
@@ -39,10 +39,8 @@ export type SessionDoubt =
   | { readonly kind: 'not-current' }
   | { readonly kind: 'fault'; readonly reason: string };
 
-/** One worker of the table: its record, its pane, what its last-seen line says, its work item and whether it is idle. */
-export interface WorkerStatus {
+interface WorkerStatusFacts {
   readonly id: string;
-  readonly project: string;
   /** The pane that carries the mark of the worker, or null for no pane. */
   readonly pane: string | null;
   readonly dead: boolean;
@@ -69,6 +67,14 @@ export interface WorkerStatus {
   /** True when the board knows the work item of the worker and the worker has no open item. */
   readonly noOpenWork: boolean;
 }
+
+export type CopyWorkerStatus = WorkerStatusFacts & { readonly project: string };
+
+/** One row for a worker with a work copy or a folder of the user. */
+export type WorkerStatus = CopyWorkerStatus | (WorkerStatusFacts & { readonly folder: string });
+
+export const workerPlaceOf = (entry: WorkerStatus) =>
+  'folder' in entry ? { project: null, folder: entry.folder } : { project: entry.project };
 
 export interface StatusInput {
   readonly records: readonly WorkerRecord[];
@@ -186,7 +192,7 @@ const entryOf = (
   const eventAt = line === null ? null : line[lastSeen.keys.eventAt];
   const entry: WorkerStatus = {
     id: record.id,
-    project: record.project,
+    ...(record.folder !== undefined ? { folder: record.folder } : { project: record.project }),
     pane: pane.row?.paneId ?? null,
     dead: pane.row?.dead ?? false,
     running,

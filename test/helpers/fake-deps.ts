@@ -301,6 +301,15 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         const start = Math.max(0, bytes.length - maxBytes);
         return ok({ text: bytes.subarray(start).toString('utf8'), cut: start > 0 });
       },
+      appendLine: async (path, line) => {
+        if (Object.hasOwn(options.links ?? {}, path)) return failure(`cannot open ${path}: ELOOP`);
+        if (!dirs.has(posix.dirname(path))) return enoent('open', path);
+        if (dirs.has(path)) return failure(`cannot open ${path}: EISDIR`);
+        const before = files.get(path);
+        setFile(path, `${before ?? ''}${line}\n`, before === undefined ? undefined : inodeOf(path));
+        if (before === undefined) modes.set(path, PRIVATE_FILE_MODE);
+        return ok(undefined);
+      },
       writeText: async (path, text) => {
         if (!dirs.has(posix.dirname(path))) return enoent('write', path);
         setFile(path, text);

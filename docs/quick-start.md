@@ -180,7 +180,7 @@ After `factory start`, your terminal window is inside tmux. To type the next com
 
 ## 8. Make the first worker
 
-A worker is a Claude Code session in its own work copy of one project. The factory session must run, so run `factory start` first.
+In this guide, a worker is a Claude Code session in its own work copy of one project. You can also start a worker in a folder of yours. See the README. The factory session must run, so run `factory start` first.
 
 **Step 1. Write the assignment.** Place: the factory folder. Make a plain text file under `.factory/orders/`, for example `.factory/orders/assignment-1.md`. Write in it what the worker must do. The file can have at most 1 MiB.
 

@@ -805,6 +805,42 @@ describe('node deps: fs', () => {
     });
   });
 
+  describe('an append of one line', () => {
+    it('creates a private file and keeps both concurrent lines', async () => {
+      const file = fresh('notes.md');
+      const first = 'first '.repeat(70).trim();
+      const second = 'second '.repeat(70).trim();
+      const writes = await Promise.all([deps.fs.appendLine(file, first), deps.fs.appendLine(file, second)]);
+      expect(writes).toEqual([{ ok: true, value: undefined }, { ok: true, value: undefined }]);
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+      expect((await readFile(file, 'utf8')).split('\n').sort()).toEqual(['', first, second]);
+    });
+
+    it('does not change the target of a link', async () => {
+      const file = fresh('note-target');
+      const link = fresh('note-link');
+      await writeFile(file, 'Kept text.\n');
+      await symlink(file, link);
+      expect(await deps.fs.appendLine(link, 'New text.')).toMatchObject({ ok: false });
+      expect(await readFile(file, 'utf8')).toBe('Kept text.\n');
+    });
+
+    it('refuses a folder', async () => {
+      const folder = fresh('note-dir');
+      await mkdir(folder);
+      expect(await deps.fs.appendLine(folder, 'New text.')).toMatchObject({ ok: false });
+      expect((await lstat(folder)).isDirectory()).toBe(true);
+    });
+
+    it('refuses a pipe without it waiting for a reader', async () => {
+      const file = fresh('note-pipe');
+      const made = await deps.run('mkfifo', [file]);
+      expect(made.ok && made.value.exitCode).toBe(0);
+      expect(await deps.fs.appendLine(file, 'New text.')).toMatchObject({ ok: false });
+      expect((await lstat(file)).isFIFO()).toBe(true);
+    });
+  });
+
   describe('a read with a size limit', () => {
     it('reads a file that is exactly as large as the limit', async () => {
       const file = fresh('limit-exact.txt');

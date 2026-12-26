@@ -174,6 +174,7 @@ export const checkTemplateFileBytes = async (
   const blobs = await Promise.all(changes.map(async ({ template, original }) => ({
     template, id: original === null ? ok(null) : await stateBlobId(deps, layout.stateDir, original, false),
   })));
+  const openEdits: { readonly message: string; readonly step: string }[] = [];
   for (const { template, id } of blobs) {
     if (!id.ok) return failure(`${pathOf(template)}: ${id.error.message}`);
     const old = ready.oldEntries.get(template.path);
@@ -181,11 +182,16 @@ export const checkTemplateFileBytes = async (
     const index = await readStateIndex(deps, layout.stateDir, [template.path]);
     if (!index.ok) return failure(`${pathOf(template)}: ${index.error.message}`);
     const staged = index.value.get(template.path);
-    const hint = templateEditHint(layout.stateDir, template.path, id.value === null,
-      !sameEntry(staged, old) && (staged?.id ?? null) !== id.value) + tryUpgradeAgain(overwrite);
-    const message = `${pathOf(template)} has uncommitted changes`;
-    onOpenEdit?.(`${message}. ${hint}`);
-    return failure(message, hint);
+    openEdits.push({
+      message: `${pathOf(template)} has uncommitted changes`,
+      step: templateEditHint(layout.stateDir, template.path, id.value === null,
+        !sameEntry(staged, old) && (staged?.id ?? null) !== id.value),
+    });
   }
-  return ok(undefined);
+  const [first, ...others] = openEdits;
+  if (first === undefined) return ok(undefined);
+  // The first file is the reason of the error. Each other file follows with its own step, and the retry comes one time.
+  const hint = [first.step, ...others.map(({ message, step }) => `${message}. ${step}`)].join('\n') + tryUpgradeAgain(overwrite);
+  onOpenEdit?.(`${first.message}. ${hint}`);
+  return failure(first.message, hint);
 };

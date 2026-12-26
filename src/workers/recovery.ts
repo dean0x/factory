@@ -1,4 +1,4 @@
-import { hasCode, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, hasCode, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
@@ -6,7 +6,7 @@ import { commands, commandText, homeTrustWords, roles } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { chooseConversation, type ConversationChoice } from './conversation.js';
 import { readOwnCoordinatorSession, readOwnLastSeen } from './last-seen.js';
-import { resumeLine, resumeWorker, type ProxyAnswers } from './launch.js';
+import { requireWorkerFolder, resumeLine, resumeWorker, type ProxyAnswers } from './launch.js';
 import { listPanes } from './panes.js';
 import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './registry.js';
 
@@ -87,7 +87,7 @@ const skipWarning = (home: string, id: string, reason: string): string =>
   `Its pointer file is ${workerPathsOf(home, id).lastSessionFile}. Run "${commandText(resumeLine(id))}" to start it again.`;
 
 const failedWarning = (id: string, error: CliError): string =>
-  `The ${roles.worker} ${id} did not start again: ${error.message}. ` +
+  `The ${roles.worker} ${id} did not start again: ${asSentence(error.message)} ` +
   (error.hint ?? `Run "${commandText(resumeLine(id))}" to try again.`);
 
 const invalidWarning = (folder: InvalidWorker): string =>
@@ -97,6 +97,13 @@ const invalidWarning = (folder: InvalidWorker): string =>
 const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: WorkerRecord): Promise<WorkerOutcome> => {
   const { home, config, proxyAnswers } = request;
   const { id } = record;
+  if (record.folder !== undefined) {
+    const checked = await requireWorkerFolder(deps, home, record);
+    if (!checked.ok) {
+      deps.warn(failedWarning(id, checked.error));
+      return 'failed';
+    }
+  }
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) {
     deps.warn(skipWarning(home, id, `the last-seen line can not be read: ${seen.error.message}`));
@@ -111,8 +118,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
   const launched = await resumeWorker(deps, {
     home,
     config,
-    workerId: id,
-    workCopy: record.workCopy,
+    worker: record,
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
     proxyAnswers,
@@ -135,7 +141,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
  *   of another session, a line with no session marker (an old hook) and a pointer that another worker shares are not owned.
  *   The worker is skipped with one warning that names the worker, its pointer file and the command that starts it;
  * - an owned session that never got a prompt gives a new conversation and one warning (`chooseConversation`);
- * - the launch writes the hook settings of the work copy before the pane (`resumeWorker`), asks the proxy of the worker at most
+ * - the launch writes the hook settings of the worker folder before the pane (`resumeWorker`), asks the proxy of the worker at most
  *   once for the run (`proxyAnswers`) and waits for the session to write its line. A launch that fails, or that is not confirmed,
  *   is one warning that names the worker. It is not tried again, and the run goes on. A pane that the launch made stays. A worker
  *   whose pane waits on a folder trust question is one of the failed workers, and `waitsOnTrust` names it too.

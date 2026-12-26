@@ -60,6 +60,9 @@ const writesLine = (event: HookEvent, sessionId = SESSION): Program => async ({ 
 };
 
 interface Setup {
+  /** The links of the fake file system. A test can add one after the setup. */
+  readonly links?: Record<string, string>;
+  readonly folder?: string;
   readonly pane?: Partial<PaneFixture>;
   readonly tmux?: TmuxFixture;
   readonly rebind?: { readonly field: number; readonly value: string };
@@ -75,7 +78,7 @@ const validRelay = async (setup: Setup = {}) => {
   if (!bind.ok) throw new Error(bind.error);
   let binds = 0;
   const deps = withFsWatch(createFakeDeps({ cwd: '/w', os: 'darwin', now: new Date(IDLE_AT),
-    env: { PATH: '/bin', [env.stateHome]: '/state', [env.tmuxPane]: '%2', [env.session]: 'beta' },
+    env: { PATH: '/bin', HOME: '/owner', [env.stateHome]: '/state', [env.tmuxPane]: '%2', [env.session]: 'beta' }, links: setup.links ?? {},
     run: (call) => {
       if (call.command === 'ps') return exited(0, '10:00\n');
       if (call.command === 'git') return git.handler(call);
@@ -96,9 +99,13 @@ const validRelay = async (setup: Setup = {}) => {
   }), (method, path) => {
     if (method === 'readTextLimited' && path === LAST_SEEN) order.push('last seen');
   });
-  deps.seed(SETTINGS, JSON.stringify(ownSettingsEntries));
-  deps.mtimes.set(SETTINGS, NOW - 3_600_000);
-  valueOf(await writeWorkerRecord(deps, HOME, { id: WORKER, project: 'web', workCopy: COPY, branch: `worker/${WORKER}` }));
+  const folder = setup.folder;
+  const settings = folder === undefined ? SETTINGS : hookSettingsPlaceOf(folder).file;
+  deps.seedDir('/owner/.claude');
+  deps.seed(settings, JSON.stringify(ownSettingsEntries));
+  deps.mtimes.set(settings, NOW - 3_600_000);
+  valueOf(await writeWorkerRecord(deps, HOME, folder === undefined
+    ? { id: WORKER, project: 'web', workCopy: COPY, branch: `worker/${WORKER}` } : { id: WORKER, folder }));
   valueOf(await writeWorkerSession(deps, HOME, WORKER, SESSION));
   valueOf(await writeLastSeen(deps, HOME, SESSION, { kind: 'event', event: 'Stop' }, WORKER));
   await deps.sleep(60_000);
@@ -255,6 +262,22 @@ it('pastes one line for the confirmed decision and prints only its identifiers',
   expect(output.lines[0]).toMatchObject({ level: 'ok', text: 'Pointed the worker alpha to D-1 in pane %3.' });
   expect(output.json).toEqual({ schema: 'factory.worker-relay/v1', id: WORKER, decision: 'D-1', pane: PANE, confirmed: true });
   expect(JSON.stringify(output)).not.toMatch(/Private|\.factory/);
+});
+
+it('relays to a worker with only a folder', async () => {
+  const world = await validRelay({ folder: '/owner/work' });
+  valueOf(await writeWorkerRecord(world.deps, HOME, { id: 'beta', project: 'web', workCopy: `${HOME}/work-copies/web/beta`, branch: 'worker/beta' }));
+  expect(await confirms(world)).toMatchObject({ ok: true, value: { workerId: WORKER, paneId: PANE } });
+  expect(world.tmux.typed()).toContainEqual({ pane: PANE, literal: true, text: EXPECTED_LINE });
+  expect(world.deps.terminated).toEqual([]);
+});
+
+it('refuses a relay to a folder that became a link, and types nothing', async () => {
+  const links: Record<string, string> = {};
+  const world = await validRelay({ folder: '/owner/work', links });
+  links['/owner/work'] = '/owner/moved';
+  await refuses(world, 4, 'a link leads to it', 'factory worker resume alpha');
+  expect(world.tmux.typed()).toEqual([]);
 });
 
 it('matches the measured size and stays within the budget for a relay', async () => {

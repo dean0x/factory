@@ -10,6 +10,7 @@ import { ok } from '../core/result.js';
 import { LINK_REMEDY, requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { commandLines, commandText, dirs, keptTexts, maxFileBytes, stateRepair } from '../names.js';
+import { workerSettingsBackupsOf } from '../workers/registry.js';
 import { decisionRecordIdOf } from './decision-path.js';
 import { keepText, pruneKeptTexts } from './kept-texts.js';
 import { repairPaths, type Layout } from './layout.js';
@@ -379,7 +380,10 @@ export const undoRepair = async (deps: Deps, layout: Layout, findLost: FindLostA
     const result = await finishUndo(deps, layout, survey.value, copies, done, answers);
     if (copiedAndRestored(result) && (await held()).ok) {
       const plain = await requireNoLinks(deps, layout.home, [layout.backupsDir]);
-      if (plain.ok) for (const warning of await pruneKeptTexts(deps, layout.home, copies)) deps.warn(warning);
+      if (plain.ok) {
+        const problems = await pruneKeptTexts(deps, layout.home, copies, () => workerSettingsBackupsOf(deps, layout.home));
+        for (const warning of problems) deps.warn(warning);
+      }
     }
     return ok(result);
   }, commandLines.stateRepairUndo);

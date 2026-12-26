@@ -13,7 +13,7 @@ import {
 import { actCoordinator, actWorker, pollOnce, refreshExitCode, runRefresh } from '../../src/workers/refresh-run.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
-import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, missingProgram, registerRoot, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
@@ -53,6 +53,9 @@ const workerPane = (id: string, pid: number): PaneFixture & { readonly command: 
 });
 
 interface Setup {
+  readonly alphaFolder?: string;
+  /** The links of the file system. A test can add one after the run is scheduled. */
+  readonly links?: Record<string, string>;
   readonly events?: Readonly<Record<string, HookEvent>>;
   readonly tmux?: TmuxFixture;
   readonly coordinatorPane?: boolean;
@@ -80,8 +83,9 @@ const make = async (setup: Setup = {}) => {
   });
   const base = createFakeDeps({
     os: 'darwin', termEndsAfterChecks: setup.termStays === true ? 31 : 0,
-    env: { ...STATE_ENV, ...CLAUDE_ENV, PATH: '/bin', FACTORY_HOME: '/test/other', FACTORY_SESSION: 'foreign', TMUX_PANE: '%0' },
+    env: { ...STATE_ENV, ...CLAUDE_ENV, PATH: '/bin', HOME: '/owner', FACTORY_HOME: '/test/other', FACTORY_SESSION: 'foreign', TMUX_PANE: '%0' },
     fetch: () => failure('no answer'),
+    ...(setup.links === undefined ? {} : { links: setup.links }),
   });
   const trace: string[] = [];
   const calls: RunCall[] = [];
@@ -142,6 +146,7 @@ const make = async (setup: Setup = {}) => {
       return base.terminate(pid);
     },
   };
+  deps.seedDir('/owner/.claude');
   deps.seedDir(FILES.stateDir);
   deps.seedDir(`${HOME}/web`);
   deps.seedDir(`${CLAUDE_ENV.CLAUDE_CONFIG_DIR}/projects`);
@@ -155,8 +160,9 @@ const make = async (setup: Setup = {}) => {
     const session = workerSession.get(id);
     if (session === undefined) throw new Error('fixture has no worker session');
     const workCopy = `${HOME}/work-copies/web/${id}`;
-    seedOwnHooks(deps, workCopy);
-    value(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy, branch: `worker/${id}` }));
+    const folder = id === 'alpha' ? setup.alphaFolder : undefined;
+    seedOwnHooks(deps, folder ?? workCopy);
+    value(await writeWorkerRecord(deps, HOME, folder === undefined ? { id, project: 'web', workCopy, branch: `worker/${id}` } : { id, folder }));
     value(await writeWorkerSession(deps, HOME, id, session));
     await firstHook(session, id, event);
   }
@@ -228,6 +234,49 @@ describe('refresh runner', () => {
     expect(refreshExitCode(record)).toBe(0);
     expect(lab.deps.terminated).toEqual([WORKER_PID, COORDINATOR_PID]);
     expect(lab.calls.filter((call) => found(call, 'capture-pane') || found(call, 'send-keys'))).toEqual([]);
+  });
+
+  it('refreshes a folder worker beside a copy worker in their own folders', async () => {
+    const folder = '/owner/work';
+    const lab = await make({ events: { alpha: 'Stop', beta: 'Stop' }, alphaFolder: folder });
+    const result = await finish(lab);
+    expect(result.outcomes).toEqual([
+      { role: 'worker', id: 'alpha', status: 'resumed' },
+      { role: 'worker', id: 'beta', status: 'resumed' },
+      { role: 'coordinator', id: NODE, status: 'resumed' },
+    ]);
+    expect(lab.log.panes().filter((pane) => pane.session === NODE && pane.options['@worker'] !== undefined).map((pane) => pane.cwd))
+      .toEqual([folder, `${HOME}/work-copies/web/beta`]);
+    expect(resumes(lab).map(({ args }) => args[args.indexOf('--resume') + 1])).toEqual([ALPHA, BETA, COORDINATOR]);
+  });
+
+  it.each([
+    ['became a link', 'a link leads to it'],
+    ['is gone', 'is not a folder'],
+    ['lies in a factory folder', 'it is a reserved part of the factory folder /owner'],
+  ] as const)('starts no pane for a folder worker whose folder %s, and refreshes the copy worker', async (state, reason) => {
+    const folder = '/owner/work';
+    const links: Record<string, string> = {};
+    const lab = await make({ events: { alpha: 'Stop', beta: 'Stop' }, alphaFolder: folder, links });
+    if (state === 'became a link') {
+      lab.deps.seedDir('/owner/elsewhere');
+      links[folder] = '/owner/elsewhere';
+    }
+    if (state === 'is gone') value(await lab.deps.fs.remove(folder));
+    if (state === 'lies in a factory folder') {
+      lab.deps.seed('/owner/factory.yaml', '');
+      registerRoot(lab.deps, '/owner', 'other');
+    }
+    const filesOfOwner = () => [...lab.deps.files].filter(([path]) => path.startsWith('/owner/'));
+    const before = filesOfOwner();
+    const record = await finish(lab);
+    expect(refreshExitCode(record)).toBe(1);
+    expectFault(record, 'alpha', reason, 'factory refresh');
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', warning: expect.stringContaining('worker alpha') }));
+    expect(record.outcomes).toContainEqual({ role: 'worker', id: 'beta', status: 'resumed' });
+    expect(lab.deps.terminated).not.toContain(WORKER_PID);
+    expect(resumes(lab).map(({ args }) => args[args.indexOf('--resume') + 1])).toEqual([BETA, COORDINATOR]);
+    expect(filesOfOwner()).toEqual(before);
   });
 
   it('resumes a live worker beside a dead board pane without a pid', async () => {

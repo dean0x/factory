@@ -226,6 +226,23 @@ describe.skipIf(!hasTmux)('factory worker new (built binary, separate tmux serve
     expect(await outOf('config-dir')).toBe(claudeFolderOf(box));
   });
 
+  it('starts a marked pane in the given folder without a work copy or branch', async () => {
+    const clone = await startedNode();
+    const folder = join(await realpath(box.root), 'folder with spaces');
+    const keep = join(folder, 'keep.txt');
+    await mkdir(folder);
+    await writeFile(keep, 'keep these bytes\n');
+    const before = await snapshotOf(keep);
+    const result = await workerNew('alpha', '--in', folder);
+    expect(result.code, result.stderr).toBe(0);
+    await waitForLaunches(2);
+    expect(await outOf('cwd')).toBe(folder);
+    expect((await workerPanes()).filter((line) => line.endsWith(' alpha'))).toHaveLength(1);
+    expect(await snapshotOf(keep)).toEqual(before);
+    expect((await readdir(folder, { recursive: true })).sort()).toEqual(['.claude', '.claude/settings.local.json', 'keep.txt']);
+    expect((await box.git(clone, ['branch', '--list', 'worker/alpha'])).stdout).toBe('');
+  });
+
   it('keeps every entry of the Claude folder and of the Claude file of the test home as it was, and the status line of the user out of the config', async () => {
     const home = box.env['HOME'] ?? '';
     expect(home.startsWith(`${box.root}${sep}`)).toBe(true);

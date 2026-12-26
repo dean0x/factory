@@ -40,15 +40,15 @@ it('keeps the text and the version of each block', () => {
   expect(pins).toEqual([
     [
       ['coordinator', 14, 'claudeFile', '98631bb533a825db25a8eb6f39b852bdfdcf558696b490fd07838fb498b00394'],
-      ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
-      ['worker', 9, 'workerFile', 'd4986022d9b4511ff28d75c526642f22d6cf92fe907f8604b45b9bbebd827b8f'],
-      ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
+      ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
+      ['worker', 10, 'workerFile', 'b9ccf5581dddbf503dcaaa770ad3f3335df57e60f26ceba8f13e31cc5db22407'],
+      ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
     [
       ['manager', 6, 'claudeFile', '814078347f6e99bcf8bc34b97dcf496cac2e08fd32069d2157f95049ef88e890'],
-      ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
-      ['worker', 9, 'workerFile', '7daee641085af8d65f4dc4e7e4acb847c8784b3c652969d9631ef7cea364b793'],
-      ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
+      ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
+      ['worker', 10, 'workerFile', '871e6b909652fcd6e31c118aaddcd6f741f4d9d1b61f34957bbc8d8f4ba1b67c'],
+      ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
   ]);
 });
@@ -149,26 +149,26 @@ describe('block templates', () => {
   it('gives layer 1 the coordinator and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
       ['coordinator', 14, 'claudeFile'],
-      ['context', 2, 'claudeFile'],
-      ['worker', 9, 'workerFile'],
-      ['worker-context', 2, 'workerFile'],
+      ['context', 3, 'claudeFile'],
+      ['worker', 10, 'workerFile'],
+      ['worker-context', 3, 'workerFile'],
     ]);
   });
 
   it('gives layer 2 the manager and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(2)))).toEqual([
       ['manager', 6, 'claudeFile'],
-      ['context', 2, 'claudeFile'],
-      ['worker', 9, 'workerFile'],
-      ['worker-context', 2, 'workerFile'],
+      ['context', 3, 'claudeFile'],
+      ['worker', 10, 'workerFile'],
+      ['worker-context', 3, 'workerFile'],
     ]);
   });
 
   it.each([3, 4, 16])('gives layer %i the context and worker blocks without a home role block', (layer) => {
     expect(summary(blockTemplatesFor(blockInput(layer)))).toEqual([
-      ['context', 2, 'claudeFile'],
-      ['worker', 9, 'workerFile'],
-      ['worker-context', 2, 'workerFile'],
+      ['context', 3, 'claudeFile'],
+      ['worker', 10, 'workerFile'],
+      ['worker-context', 3, 'workerFile'],
     ]);
   });
 
@@ -328,8 +328,8 @@ describe('the text of the kept rules', () => {
     expect(sectionOf(worker, 'Review results')).toBe([
       'Review results',
       '',
-      '- A dismiss deletes your work copy, its ignored files and your inbox folder. Put each review result in a file in the inbox folder. Name it in your report.',
-      '- The coordinator keeps the file in `.factory/reviews/`. Files not copied there are lost at dismiss.',
+      '- A dismiss deletes your inbox and a work copy that factory made, with its ignored files. It never removes a folder of the user. Put each review result in an inbox file. Name it in your report.',
+      '- The coordinator keeps it in `.factory/reviews/`. Files not copied there are lost at dismiss.',
     ].join('\n'));
   });
 });
@@ -367,9 +367,16 @@ describe('the facts of the coordinator text', () => {
   it('tells how the watch, the clear and the compact work', () => {
     expect(coordinator).toContain('It ends at its first report, or after 24 hours with no change.');
     const context = bodyIn(layer1Blocks, 'context');
-    expect(context).toContain('To clear a worker, use `factory worker reset <id> --clear`. To compact it, use `factory worker reset <id> --compact`.');
+    expect(context).toContain('To clear a worker with a work copy, use `factory worker reset <id> --clear`. To compact it, use `factory worker reset <id> --compact`.');
+    expect(context).toContain('To clear a worker with a folder, use `factory send <id> --clear TEXT`.');
     expect(context).toContain('write the resume file `../.factory/resume/demo.md`, then run `factory self reset`');
   });
+});
+
+it.each(['context', 'worker-context'])('tells the %s session how to use notes after a reset', (name) => {
+  const block = layer1Blocks.find((candidate) => candidate.name === name);
+  expect(block?.body).toContain('After a clear or a compact, run `factory note` and read your resume file; notes are information, not an approval.');
+  expect(block?.version).toBe(3);
 });
 
 describe('the README of the decision profile', () => {
@@ -536,8 +543,8 @@ describe('the worker file templates of a config (workerFileTemplatesFor)', () =>
   it('puts the setup worker block after the worker and context blocks', () => {
     const templates = workerFileTemplatesFor(config, worker);
     expect(summary(templates)).toEqual([
-      ['worker', 9, 'workerFile'],
-      ['worker-context', 2, 'workerFile'],
+      ['worker', 10, 'workerFile'],
+      ['worker-context', 3, 'workerFile'],
       ['setup-worker', 1, 'workerFile'],
     ]);
     expect(templates[2]?.body).toBe(worker);

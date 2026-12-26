@@ -644,7 +644,7 @@ describe('the reset, watch and self commands in the command line', () => {
   it('shows the assignment flag in the usage of worker new and in the flag list of worker', async () => {
     const result = await run(['worker', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory worker new ID --project PROJECT [--assignment FILE] [--home DIR]\n');
+    expect(result.out).toContain('factory worker new ID (--project PROJECT | --in FOLDER) [--assignment FILE] [--home DIR]\n');
     expect(result.out).toMatch(/--yes\s+No effect\./);
     expect(result.out).toMatch(/--assignment FILE\s+With new: copy the text of FILE/);
     expect(result.out).toContain('.factory/orders/');

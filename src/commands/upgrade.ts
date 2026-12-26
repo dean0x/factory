@@ -107,6 +107,7 @@ import {
 import { applyHookSettings, hookPlanLines, keptSettingsLine, planHookSettings } from '../upgrade/hook-settings.js';
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
 import { checkTemplateFileBytes, planTemplateFiles, type TemplateFileChange } from '../upgrade/template-files.js';
+import { workerSettingsBackupsOf } from '../workers/registry.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
 import { registrationFault, runActionTree, treeConfigFault, treeFaultOf, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
@@ -527,7 +528,7 @@ const upgradeAt = async (
       return err(withErrorFacts(applied.error, facts.map(({ text }) => text)));
     }
     const kept = keptSettings.map(({ path }) => path);
-    const pruneLines = kept.length === 0 ? [] : prunedLines(await pruneKeptTexts(deps, home, kept));
+    const pruneLines = kept.length === 0 ? [] : prunedLines(await pruneKeptTexts(deps, home, kept, () => workerSettingsBackupsOf(deps, home)));
     return done([...hookLines, ...applied.value.lines, ...pruneLines], null, false, [], applied.value.changed);
   }
 
@@ -798,7 +799,7 @@ const upgradeAt = async (
   }
   const oldTexts = await pruneKeptTexts(deps, home, [
     ...savedBlocks.map(({ path }) => path), ...keptSettings.map(({ path }) => path),
-  ]);
+  ], () => workerSettingsBackupsOf(deps, home));
   return done(
     [
       ...valueLines(backupPath),

@@ -22,7 +22,7 @@ import {
   claimRefreshRun, readOwnRefreshRun, readRefreshRun, refreshCoordinatorRemedy, refreshNoticeLimit, refreshResultCommand, updateRefreshRun,
   type RefreshFault, type RefreshOutcome, type RefreshRole, type RefreshRunChange, type RefreshRunRecord,
 } from './refresh-record.js';
-import { requireRecord } from './registry.js';
+import { requireRecord, workerFolderOf, type WorkerRecord } from './registry.js';
 import { requireLineAfterStart, requireOwnHooks } from './session-checks.js';
 import { readWorkerPanes } from './slot.js';
 import { stopWorker, terminatePane } from './stop.js';
@@ -152,7 +152,8 @@ export const actWorker = async (
   const checked = await checkTargets(quiet, { home, config, session, again: AGAIN, panes: workerPanes, launches: [record.value], skipsCurrentCheck: true });
   if (!checked.ok) return fault(checked.error);
   // The idle gate of refresh reads the state events, so the session needs every hook before the stop.
-  const hooks = await requireOwnHooks(quiet, { folder: record.value.workCopy, then: AGAIN, worker: id });
+  const folder = workerFolderOf(record.value);
+  const hooks = await requireOwnHooks(quiet, { folder, then: AGAIN, worker: id });
   if (!hooks.ok) return fault(hooks.error);
   const proxyAnswers = newProxyAnswers();
   const proxy = await chooseProxy(quiet, config, workerProxyWish(config, id, AGAIN), proxyAnswers);
@@ -178,7 +179,7 @@ export const actWorker = async (
   }
   if (!stopped.ok) return fault(stopped.error);
   const launchDeps = { ...quiet, env: { ...quiet.env, [env.path]: path.value } };
-  const launched = await resumeStoppedWorker(launchDeps, request, id, record.value.workCopy, proxyAnswers);
+  const launched = await resumeStoppedWorker(launchDeps, request, record.value, proxyAnswers);
   if (!launched.ok) return launched;
   const launchNotices = launched.value.notices ?? (proxy.value.warning === undefined ? [] : [proxy.value.warning]);
   return ok(withNotices(launched.value, [...launchNotices, ...notices]));
@@ -196,11 +197,12 @@ const requireStoppedResume = async (deps: Deps, target: RefreshTarget, id: strin
 };
 
 const resumeStoppedWorker = async (
-  deps: Deps, request: RefreshRequest, id: string, workCopy: string,
+  deps: Deps, request: RefreshRequest, worker: WorkerRecord,
   proxyAnswers: ReturnType<typeof newProxyAnswers>,
 ): Promise<CliResult<RefreshOutcome>> => {
   const { home, config } = request;
   const session = nodeOf(request);
+  const id = worker.id;
   const retry = resumeLine(id);
   const remedy = resumeRemedy(id);
   const seen = await readOwnLastSeen(deps, home, id);
@@ -219,7 +221,7 @@ const resumeStoppedWorker = async (
   const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line: seen.value.line });
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
-    home, config, retry, workerId: id, workCopy, proxyAnswers, deadPanes: bound.value.dead,
+    home, config, retry, worker, proxyAnswers, deadPanes: bound.value.dead,
     ...(resumeId === null ? {} : { resumeId }),
     prompt: refreshText.continue, beforeStart: () => requireStoppedResume(deps, request, id, sessionId),
   });

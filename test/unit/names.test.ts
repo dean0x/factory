@@ -127,7 +127,7 @@ const flat = (...groups: readonly Record<string, unknown>[]): string[] =>
  * A literal with two dashes (`--text`) still fails the flag check below.
  */
 const PLAIN_WORD_FLAGS: ReadonlySet<string> = new Set([
-  flags.text, flags.title, flags.stage, flags.file, flags.remove, flags.after, flags.usage, flags.full,
+  flags.text, flags.title, flags.stage, flags.file, flags.remove, flags.after, flags.usage, flags.full, flags.in,
 ]);
 
 /** Subcommands that are plain words too: `tree` is also the kind of an entry in a git tree. A literal that equals one of them is no breach. */
@@ -1492,11 +1492,11 @@ describe('the reads of live sessions and their files', () => {
     expect(calls).toEqual(['sessions/live.ts']);
   });
 
-  it('gives the transcript module the only call of the tail reader and the only transcript path', () => {
+  it('allows tail reads only of notes and transcripts, and keeps the transcript path in its module', () => {
     const reads = sources.filter(({ file }) => file !== 'core/deps.ts').flatMap(({ file, code }) =>
       callsOf(code, 'readTail').map(() => file),
     );
-    expect(reads).toEqual([transcript]);
+    expect(reads).toEqual(['commands/note.ts', transcript]);
     const projectPath = /\bsessionTranscript\.(?:projects|suffix)\b|['"`][^'"`\n]*\.claude\/projects\b/;
     expect(sources.filter(({ code }) => projectPath.test(code)).map(({ file }) => file)).toEqual([transcript]);
   });

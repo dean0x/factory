@@ -120,20 +120,72 @@ const settingsFolderAt = async (deps: Deps, path: string): Promise<CliResult<str
   return ok(isWrittenInside(deps, folder.value, path) ? configured : null);
 };
 
+/** The sentence that ends a remedy: the command that the person runs again. */
+export const rerunOf = (again: string): string => `Then run "${commandText(again)}" again.`;
+
 /** Check a settings write or backup against the default folder and the folder that the session uses. */
 export const requireOutsideSettings = async (deps: Deps, path: string, command: string): Promise<CliResult<void>> => {
   if (hasRelativeSettingsFolder(deps)) {
     return safetyRefusal(
       `${env.claudeConfigDir} is not an absolute path`,
-      `Set ${env.claudeConfigDir} to an absolute path. Then run "${commandText(command)}" again.`,
+      `Set ${env.claudeConfigDir} to an absolute path. ${rerunOf(command)}`,
     );
   }
   const folder = await settingsFolderAt(deps, path);
   if (!folder.ok) return folder;
   return folder.value === null ? ok(undefined) : safetyRefusal(
     `cannot write ${path}: it is inside the settings folder of Claude Code ${folder.value}`,
-    `Claude Code owns that folder. Use a folder outside it. Then run "${commandText(command)}" again.`,
+    `Claude Code owns that folder. Use a folder outside it. ${rerunOf(command)}`,
   );
+};
+
+/**
+ * A folder worker must not use the user settings, put its own settings there, or hold them below its folder. Each remedy
+ * ends with the command `again`.
+ */
+export const requireOutsideWorkerSettings = async (deps: Deps, folder: string, again: string): Promise<CliResult<void>> => {
+  const rerun = rerunOf(again);
+  const home = deps.env[env.userHome];
+  const standard = userClaudeFolderOf(deps);
+  if (home === undefined || standard === null || !isAbsolute(home) || home.includes('\0')) {
+    return safetyRefusal(`cannot find the default settings folder of Claude Code`, `Set ${env.userHome} to an absolute path. ${rerun}`);
+  }
+  const configured = deps.env[env.claudeConfigDir] || null;
+  if (configured !== null && (!isAbsolute(configured) || configured.includes('\0'))) {
+    return safetyRefusal(`${env.claudeConfigDir} is not an absolute path`, `Set ${env.claudeConfigDir} to an absolute path. ${rerun}`);
+  }
+  const ownClaude = join(folder, dirs.claude);
+  /** How the folder meets a settings folder: it `uses` that folder, it `holds` that folder below it, or null for neither. */
+  const relationTo = (path: string): 'uses' | 'holds' | null => {
+    if (isWrittenInside(deps, path, folder) || isWrittenInside(deps, path, ownClaude)) return 'uses';
+    return isWrittenInside(deps, folder, path) ? 'holds' : null;
+  };
+  const refusalFor = (path: string) => {
+    const relation = relationTo(path);
+    return relation === null ? null : safetyRefusal(
+      `it ${relation} the settings folder of Claude Code ${path}`,
+      `Use a folder that keeps its settings separate from the settings of Claude Code. ${rerun}`,
+    );
+  };
+  const written = refusalFor(standard) ?? (configured === null ? null : refusalFor(configured));
+  if (written !== null) return written;
+
+  const resolveFolder = async (path: string): Promise<CliResult<string>> => {
+    const entry = await deps.fs.lstat(path);
+    if (!entry.ok) return entry;
+    return entry.value === null ? realPathOf(deps, path) : deps.fs.realpath(path);
+  };
+  const folders = configured === null || resolve(configured) === standard ? [standard] : [standard, configured];
+  for (const path of folders) {
+    const real = await resolveFolder(path);
+    if (!real.ok) {
+      const hint = path === standard ? `Restore ${standard}.` : `Check ${env.claudeConfigDir}.`;
+      return safetyRefusal(`cannot resolve the settings folder of Claude Code ${path}`, `${hint} ${rerun}`);
+    }
+    const refused = refusalFor(real.value);
+    if (refused !== null) return refused;
+  }
+  return ok(undefined);
 };
 
 /** Treat a user folder that we cannot locate as a possible match. The caller handles a target that does not exist. */

@@ -7,6 +7,7 @@ import { runCli } from '../../src/cli/run.js';
 import { runStatus, type StatusOptions } from '../../src/commands/status.js';
 import { runWorkerList } from '../../src/commands/worker-list.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import type { PaneRow } from '../../src/launch/tmux.js';
 import { files, maxDisplayWidth, refreshRunPath, schemaIds, watchPoll, workerRowKeys, type HookEvent } from '../../src/names.js';
@@ -612,6 +613,28 @@ describe('status: the table', () => {
     ]);
     expect(output.failed).toBe(false);
     expect(output.warnings).toEqual([]);
+  });
+
+  it('shows a dash as the project of a worker with a folder, beside a copy worker, also in the report file', async () => {
+    const made = await make({
+      workers: ['alpha', 'beta'].map((id) => ({ id, line: { event: 'Stop' as const } })),
+      panes: [pane('alpha', { pid: 4001 }), pane('beta', { pid: 4002 })],
+    });
+    const deps = { ...made.deps, env: { ...made.deps.env, HOME: '/owner' } };
+    deps.seedDir('/owner/.claude');
+    deps.seed('/owner/work/.claude/settings.local.json', JSON.stringify(ownSettingsEntries));
+    deps.seed(workerPathsOf(HOME, 'alpha').recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: 'alpha', folder: '/owner/work', created_at: deps.now().toISOString(),
+    }));
+    const output = await statusOf({ ...made, deps }, portOf({ alpha: NONE, beta: NONE }).port);
+    expect(rowsOf(output)).toEqual([
+      { id: 'alpha', project: '-', state: 'at prompt', workItem: 'none', idle: 'no' },
+      { id: 'beta', project: 'web', state: 'at prompt', workItem: 'none', idle: 'no' },
+    ]);
+    expect(output.warnings).toEqual([]);
+    expect(JSON.parse(deps.files.get(LAYOUT.reportFile) ?? '{}')).toMatchObject({
+      workers: [{ id: 'alpha', project: '-' }, { id: 'beta', project: 'web' }],
+    });
   });
 
   it('shows a worker as idle when its event is older than idle_after', async () => {

@@ -9,7 +9,7 @@ import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../.
 import { claimRefreshRun, readRefreshRun, scheduleRefreshRun, updateRefreshRun } from '../../src/workers/refresh-record.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
-import { createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, FAKE_PROGRAM_ARGV, registerRoot, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
@@ -22,6 +22,7 @@ const HOME = '/test/node with spaces';
 const NODE = 'demo';
 const COORDINATOR = '00000000-0000-4000-8000-000000000001';
 const ALPHA = '00000000-0000-4000-8000-000000000002';
+const BETA = '00000000-0000-4000-8000-000000000003';
 const FILES = layoutOf(HOME);
 const SETTINGS = settingsFileOf(FILES.coordinatorDir);
 const ALPHA_FILES = workerPathsOf(HOME, 'alpha');
@@ -29,6 +30,7 @@ const RUN_FILE = join(HOME, refreshRunPath);
 const CALLER = { caller: 'pane', coordinatorPane: true } as const;
 const ALPHA_PANE = { id: '%10', session: NODE, pid: 4800, options: { '@worker': 'alpha' }, command: launchWordsOf(HOME, 'alpha') };
 const OTHER_PANE = { ...ALPHA_PANE, id: '%12', session: 'other' };
+const BETA_PANE = { ...ALPHA_PANE, id: '%11', pid: 4801, options: { '@worker': 'beta' }, command: launchWordsOf(HOME, 'beta') };
 
 const value = <T>(result: CliResult<T>): T => {
   if (!result.ok) throw new Error(`${result.error.message} ${result.error.hint ?? ''}`);
@@ -43,13 +45,16 @@ interface Setup {
   /** True: the config names a proxy for each session. */
   readonly proxy?: boolean;
   readonly workerEvent?: HookEvent;
+  /** A worker beta with this folder of the user, and a live pane. The home folder of the user is `/owner`. */
+  readonly betaFolder?: string;
+  readonly links?: Record<string, string>;
 }
 
 const make = async (setup: Setup = {}) => {
   const { handler, log } = tmuxHandler({
     sessions: { [NODE]: HOME, other: '/test/other' },
     coordinatorCommands: { [NODE]: coordinatorWordsOf(HOME, NODE) },
-    panes: [ALPHA_PANE, OTHER_PANE],
+    panes: [ALPHA_PANE, ...(setup.betaFolder === undefined ? [] : [BETA_PANE]), OTHER_PANE],
     ...setup.tmux,
   });
   const coordinator = log.panes().find((pane) => pane.session === NODE && pane.window === 'view');
@@ -59,7 +64,11 @@ const make = async (setup: Setup = {}) => {
   const base = createFakeDeps({
     cwd: '/test', os: 'darwin', stdinIsTTY: setup.terminal ?? false, stdoutIsTTY: setup.terminal ?? false,
     prompt: () => ({ ok: true, value: 'y' }),
-    env: { ...STATE_ENV, PATH: '/bin:/path with spaces', TMUX_PANE: setup.inside === true ? coordinator?.id : OTHER_PANE.id },
+    env: {
+      ...STATE_ENV, PATH: '/bin:/path with spaces', TMUX_PANE: setup.inside === true ? coordinator?.id : OTHER_PANE.id,
+      ...(setup.betaFolder === undefined ? {} : { HOME: '/owner' }),
+    },
+    ...(setup.links === undefined ? {} : { links: setup.links }),
   });
   const deps: FakeDeps = {
     ...base,
@@ -102,6 +111,12 @@ const make = async (setup: Setup = {}) => {
   value(await writeLastSeen(deps, HOME, ALPHA, { kind: 'event', event: setup.workerEvent ?? 'Stop' }, 'alpha'));
   value(await writeCoordinatorSession(deps, HOME, COORDINATOR));
   value(await writeLastSeen(deps, HOME, COORDINATOR, { kind: 'event', event: 'Stop' }, NODE));
+  if (setup.betaFolder !== undefined) {
+    seedOwnHooks(deps, setup.betaFolder);
+    value(await writeWorkerRecord(deps, HOME, { id: 'beta', folder: setup.betaFolder }));
+    value(await writeWorkerSession(deps, HOME, 'beta', BETA));
+    value(await writeLastSeen(deps, HOME, BETA, { kind: 'event', event: 'Stop' }, 'beta'));
+  }
   const run = async (...args: string[]) => {
     const sink = captureSink();
     const code = await runCli(['refresh', '--home', HOME, ...args], deps, sink);
@@ -422,6 +437,30 @@ describe('refresh', () => {
     expect(result.err).toContain('worker alpha has no owned session id');
     expect(result.err).toContain('"factory refresh"');
     expectNoAct(lab);
+  });
+
+  it.each([
+    ['became a link', 4, 'the folder /owner/work of the worker beta: a link leads to it'],
+    ['is gone', 1, 'the folder /owner/work of the worker beta is not a folder'],
+    ['lies in a factory folder', 4, 'the folder /owner/work of the worker beta: it is a reserved part of the factory folder /owner'],
+  ] as const)('refuses a refresh when the folder of a worker %s, beside a copy worker', async (state, code, reason) => {
+    const folder = '/owner/work';
+    const links: Record<string, string> = {};
+    const lab = await make({ betaFolder: folder, links });
+    const fine = await lab.run('--dry-run');
+    expect(fine.code, fine.err).toBe(0);
+    expect(fine.out).toContain('worker beta: pane %11; idle');
+    if (state === 'became a link') {
+      lab.deps.seedDir('/owner/elsewhere');
+      links[folder] = '/owner/elsewhere';
+    }
+    if (state === 'is gone') value(await lab.deps.fs.remove(folder));
+    if (state === 'lies in a factory folder') {
+      lab.deps.seed('/owner/factory.yaml', '');
+      registerRoot(lab.deps, '/owner', 'other');
+    }
+    // The remedy names the command that the person ran, so the worker with its live pane needs no other command.
+    await refuse(lab, code, reason, 'refresh');
   });
 
   it('starts the runner without a terminal when the settings need a write', async () => {

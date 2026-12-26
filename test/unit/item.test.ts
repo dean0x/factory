@@ -1437,6 +1437,20 @@ describe('item record: the checks of the PR, through the command', () => {
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
+  it('requires an explicit project for a worker with a folder', async () => {
+    const world = await listedWorld(answering(goodPr()));
+    world.repo.deps.seed(`${HOME}/.factory/workers/${WORKER}/worker.json`, JSON.stringify({
+      schema: 'factory.worker/v1', id: WORKER, folder: '/owner/work', created_at: world.repo.deps.now().toISOString(),
+    }));
+    const result = await recordLine(world);
+    expect(result.code, result.err).toBe(2);
+    expect(result.err).toContain('the worker alpha uses a folder, so record needs --project PROJECT');
+    expectUntouched(world.repo, MERGE_BOARD);
+    expect(world.gh.calls).toEqual([]);
+    valueOf(await runMerge(world, { project: 'web' }));
+    expect(world.repo.commits).toHaveLength(1);
+  });
+
   it.each(['OPEN', 'CLOSED'])('refuses a PR in the state %s and writes nothing', async (state) => {
     const world = await listedWorld(answering(goodPr({ state, mergedAt: null, mergeCommit: null })));
     const result = await recordLine(world);
@@ -1676,6 +1690,22 @@ describe('item update: the worker field', () => {
     valueOf(await run(repo, { words: ['update', 'B-2'], fields: ['lane=beta'] }));
     expect(itemIn(repo, 'B-2')).toMatchObject({ lane: 'beta' });
     expect(repo.commits).toHaveLength(1);
+  });
+
+  it('takes a worker with a folder as it takes a copy worker, with a time window only for the project of the copy', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { status: 'doing', stage: 'review' })], TRACKS) });
+    await recordWorker(repo);
+    repo.deps.seed(`${HOME}/.factory/workers/beta/worker.json`, JSON.stringify({
+      schema: 'factory.worker/v1', id: 'beta', folder: '/owner/work', created_at: repo.deps.now().toISOString(),
+    }));
+    valueOf(await run(repo, { words: ['add'], title: 'New', fields: ['priority=P1', 'lane=beta'] }));
+    expect(itemIn(repo, 'B-2')).toMatchObject({ lane: 'beta' });
+    for (const worker of ['beta', WORKER, 'beta']) {
+      repo.deps.advance(1000);
+      valueOf(await run(repo, { words: ['update', 'B-1'], fields: [`lane=${worker}`] }));
+      expect(itemIn(repo, 'B-1')).toMatchObject({ lane: worker });
+    }
+    expect(itemIn(repo, 'B-1')['task_windows']).toEqual([expect.objectContaining({ worker: WORKER, project: 'web' })]);
   });
 
   it('still lets item add set a worker value', async () => {

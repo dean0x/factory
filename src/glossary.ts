@@ -16,7 +16,7 @@ const SENTENCES: Readonly<Record<(typeof terms)[number], string>> = {
   project: 'A project is one unit of work that a {{node}} manages.',
   layer:
     'A layer is the level of a {{node}}, counted from the bottom. Layer 0 is the {{worker}}s. Each layer has its own role.',
-  worker: 'A {{worker}} is a session in one work copy. It does all the steps for one track of one project.',
+  worker: 'A {{worker}} is a session in one work copy or one folder of yours. It does all the steps for one track of one project.',
   coordinator:
     'A {{coordinator}} is a {{node}} on layer 1. ' +
     'It runs the {{program}} for its {{owner}} and gives assignments to {{worker}}s.',

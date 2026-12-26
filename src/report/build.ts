@@ -185,7 +185,7 @@ const workItemOf = (workItem: WorkItem): ReportWorkItem =>
 
 const workerOf = (entry: WorkerStatus): ReportWorker => ({
   [workerKeys.id]: entry.id,
-  [workerKeys.project]: lineOf(entry.project),
+  [workerKeys.project]: lineOf('folder' in entry ? '-' : entry.project),
   [workerKeys.state]: shownStateOf(entry),
   [workerKeys.contextPct]: entry.contextPct,
   [workerKeys.activityAt]: entry.activityAt,

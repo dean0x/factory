@@ -8,9 +8,10 @@ import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, env, files, roles, type CommandName } from '../names.js';
 import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
 import { readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
-import { chooseProxy, requireWorkCopy, type ProxyAnswers, type ProxyWish } from './launch.js';
+import { folderSettingsFault } from './folder.js';
+import { chooseProxy, requireWorkerFolder, type ProxyAnswers, type ProxyWish } from './launch.js';
 import { readCoordinatorPane, type BoundPane } from './panes.js';
-import type { WorkerRecord } from './registry.js';
+import { workerFolderOf, type WorkerRecord } from './registry.js';
 import { requireRoleText } from './role-text.js';
 import { readLiveSession } from './session-checks.js';
 import { readWorkerPanes } from './slot.js';
@@ -56,7 +57,7 @@ export const requireOtherPane = (deps: Deps, id: string, pane: { readonly paneId
     : ok(undefined);
 
 /**
- * The work copy, the settings file that the launch writes and the role text, checked before a stop so that the launch after the stop
+ * The folder of the worker, the settings file that the launch writes and the role text, checked before a stop so that the launch after it
  * has no reason to fail: a fault of any of them stops no worker. `again` is the command that a person runs after the fix.
  */
 const requireLaunchable = async (
@@ -65,11 +66,17 @@ const requireLaunchable = async (
   record: WorkerRecord,
 ): Promise<CliResult<void>> => {
   const { home, config, again } = request;
-  const folder = await requireWorkCopy(deps, home, record.id, record.workCopy);
-  if (!folder.ok) return folder;
+  const folder = workerFolderOf(record);
+  const checked = await requireWorkerFolder(deps, home, record, again);
+  if (!checked.ok) return checked;
   const { idle_compaction: idleCompaction } = config.core.session;
-  const settings = await requireHookTarget(deps, { home, folder: record.workCopy, command: again, idleCompaction });
-  if (!settings.ok) return settings;
+  const settings = await requireHookTarget(deps, {
+    home, folder, command: again, idleCompaction,
+    ...(record.folder === undefined ? {} : { folderWorker: true }),
+  });
+  if (!settings.ok) {
+    return record.folder === undefined ? settings : err(folderSettingsFault(record.id, record.folder, again, settings.error));
+  }
   return requireRoleText(deps, { home, config, retry: commandText(again) });
 };
 
@@ -84,7 +91,7 @@ export interface TargetCheck {
   readonly again: string;
   /** The list of the panes of the session. Empty when no session runs. */
   readonly panes: readonly PaneRow[];
-  /** The workers that start again after the stop. Their ids and work copies are checked too. */
+  /** The workers that start again after the stop. Their ids and folders are checked too. */
   readonly launches: readonly WorkerRecord[];
   /**
    * For refresh, which reads the hook settings and the process start after these checks, with its own remedy. The stop checks both
@@ -107,7 +114,8 @@ const requireLivePane = async (deps: Deps, request: TargetCheck, id: string): Pr
 /**
  * The checks of one worker, in this order: the panes of the worker (exit 4 or exit 2), the session id that it resumes (exit 3),
  * for a live pane that the caller does not run in it (exit 2) and the case of the session that runs now (exit 3), then the work copy, its settings
- * file and its role text (exit 4 or exit 1). The value is the line of the session to resume, or null for a worker that does not start again.
+ * file and its role text (exit 4 or exit 1). For a folder of the user, these last checks come first. The value is the line of the session to
+ * resume, or null for a worker that does not start again.
  */
 const checkWorker = async (
   deps: Deps,
@@ -116,6 +124,10 @@ const checkWorker = async (
   record: WorkerRecord | undefined,
 ): Promise<CliResult<LastSeen | null>> => {
   const { home, again } = request;
+  if (record?.folder !== undefined) {
+    const launchable = await requireLaunchable(deps, request, record);
+    if (!launchable.ok) return launchable;
+  }
   const live = await requireLivePane(deps, request, id);
   if (!live.ok) return live;
   const pane = live.value;
@@ -132,7 +144,7 @@ const checkWorker = async (
     const known = requireStopCase(id, current.value, pane, again);
     if (!known.ok) return known;
   }
-  if (record !== undefined) {
+  if (record !== undefined && record.folder === undefined) {
     const launchable = await requireLaunchable(deps, request, record);
     if (!launchable.ok) return launchable;
   }
@@ -142,8 +154,8 @@ const checkWorker = async (
 /**
  * Checks every worker that will stop or start again, before the first stop, and changes nothing. Every pane that carries the mark
  * of a worker must be a pane that the launch made, and a worker has at most one live pane. A worker with a live pane needs a
- * known case of its session. A worker that starts again needs a session id that passed the owner check, a work copy that is its
- * folder, a settings file that the launch can write, and a role text with no fault. The first fault is the result, and
+ * known case of its session. A worker that starts again needs a session id that passed the owner check, a work copy that is its folder or a
+ * folder of the user that is fit, a settings file that the launch can write, and a role text with no fault. The first fault is the result, and
  * no worker has stopped then. The value is the line of the session to resume for each worker that starts again.
  */
 export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, LastSeen>>> => {

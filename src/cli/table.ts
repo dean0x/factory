@@ -14,6 +14,7 @@ import { runLook } from '../commands/look.js';
 import { runReboot, runRestart, runShutdown } from '../commands/lifecycle.js';
 import { runMachine } from '../commands/machine.js';
 import { runNode } from '../commands/node.js';
+import { runNote } from '../commands/note.js';
 import { runQueue } from '../commands/queue.js';
 import { runEpic } from '../commands/epic.js';
 import { runRefreshCommand } from '../commands/refresh.js';
@@ -410,8 +411,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.dismiss,
     summary:
-      `End a ${roles.worker} and free its work copy. Its branch stays. It changes nothing until ${flagText(flags.yes)}. ` +
-      `Changed files stop it. Work that is not pushed and an open item need your consent. ` +
+      `End a ${roles.worker} and free its work copy. Its branch stays. A folder of yours stays. It changes nothing until ${flagText(flags.yes)}. ` +
+      `Changed files in a work copy stop it. Work that is not pushed and an open item need your consent. ` +
       `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss.`,
     usage: [
       `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)} [${flagText(flags.force)}]]`,
@@ -427,7 +428,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.yes]: {
         type: 'boolean',
         description:
-          `Free the ${roles.worker}: end its pane, remove its work copy, and delete its record. ` +
+          `Free the ${roles.worker}: end its pane, remove its work copy if it has one, and delete its record. ` +
           `It asks one question in a terminal window when a reason needs your consent.`,
       },
       [flags.force]: {
@@ -479,7 +480,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.worker,
     summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Point them to a closed ${requestWords.request}.`,
     usage: [
-      `${commandText(commandLines.workerNew)} ID ${flagText(flags.project)} PROJECT [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.workerNew)} ID (${flagText(flags.project)} PROJECT | ${flagText(flags.in)} FOLDER) [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerStop)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerResume)} ID [${flagText(flags.home)} DIR]`,
@@ -496,7 +497,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.project]: {
         type: 'string',
         placeholder: 'PROJECT',
-        description: `The id of the project that the ${roles.worker} works on. The ${roles.node} lists it in its config.`,
+        description: `With ${workerCommands.new}: make a work copy of this project. The ${roles.node} lists it in its config.`,
+      },
+      [flags.in]: {
+        type: 'string',
+        placeholder: 'FOLDER',
+        description: `With ${workerCommands.new}: start in an existing folder. Use an absolute path with no links.`,
       },
       [flags.assignment]: {
         type: 'string',
@@ -558,6 +564,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           home: given.string(flags.home),
           words: given.positionals(),
           project: given.string(flags.project),
+          folder: given.string(flags.in),
           duration: given.string(flags.for),
           clear: given.bool(flags.clear),
           compact: given.bool(flags.compact),
@@ -568,6 +575,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         },
         registry,
       ),
+  },
+  {
+    name: commands.note,
+    summary: 'Save one note or show the last ten notes of this session.',
+    usage: `${commandText(commands.note)} ["text"]`,
+    positionals: true,
+    options: {},
+    run: (given, deps) => runNote(deps, given.positionals(), registry),
   },
   {
     name: commands.self,

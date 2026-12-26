@@ -1408,6 +1408,31 @@ describe('doctor: idle compaction', () => {
   const seedValue = (deps: FakeDeps, folder: string, idleCompaction: unknown): void =>
     deps.seed(settingsFileOf(folder), JSON.stringify({ ...ownSettingsEntries, idleCompaction }));
 
+  it('checks the idle value and the hooks of a folder worker beside a copy worker', async () => {
+    const deps = await initialized({ env: { HOME: '/owner' } });
+    const folder = '/owner/work';
+    deps.seedDir('/owner/.claude');
+    await withWorker(deps);
+    seedValue(deps, copy, false);
+    expect((await writeWorkerRecord(deps, HOME, { id: 'beta', folder })).ok).toBe(true);
+    seedValue(deps, folder, true);
+    expect(await findingOf(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('worker beta') });
+    const role = await checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME));
+    expect(role).toMatchObject({ level: 'ok', text: expect.stringContaining('every hook event in 2 of 2 worker folders') });
+  });
+
+  it('names the folder, not a work copy, when the hook settings of a folder worker are not fit', async () => {
+    const deps = await initialized({ env: { HOME: '/owner' } });
+    const folder = '/owner/work';
+    deps.seedDir('/owner/.claude');
+    deps.seedDir(folder);
+    expect((await writeWorkerRecord(deps, HOME, { id: 'beta', folder })).ok).toBe(true);
+    const roleOf = async () => (await checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME))).text;
+    expect(await roleOf()).toContain('beta: the hook settings of the folder lack the hook of these events:');
+    expect((await deps.fs.remove(folder)).ok).toBe(true);
+    expect(await roleOf()).toContain('beta: the hook settings of the folder are not checked (the folder /owner/work of the worker beta is not a folder).');
+  });
+
   it.each([false, true])('shows the config value %s when every own session file agrees', async (idle) => {
     const deps = await initialized();
     const config = sampleConfig();

@@ -43,7 +43,7 @@ const tokensText = (cell: TokenCell | undefined): string => {
 
 const workerCellsOf = (row: WorkerRow, tokens: TokenJoin, now: Date): Readonly<Record<Column, string>> => ({
   id: row.id, title: row.itemTitle ?? '-', state: row.state, phase: phaseText(row.stageAt, now), tokens: tokensText(tokens.cells.get(row.id)),
-  project: row.project, pane: row.pane === null ? workerListWords.pane.none : row.dead ? workerListWords.pane.dead : row.pane,
+  project: row.project ?? '-', pane: row.pane === null ? workerListWords.pane.none : row.dead ? workerListWords.pane.dead : row.pane,
   mark: row.mark ?? '',
 });
 

@@ -236,7 +236,7 @@ describe('start:a new session', () => {
   it('runs the tmux calls in order, with the launch of the coordinator in the first one', async () => {
     const { deps, tmux } = make();
     await succeeded(deps);
-    expect(tmux.commands().filter((line) => !/^(?:display-message|capture-pane) /.test(line))).toEqual([
+    expect(tmux.commands().filter((line) => !/^(?:-u )?(?:display-message|capture-pane) /.test(line))).toEqual([
       '-V',
       'has-session -t =demo',
       `new-session -d -s demo -n view -c ${COORDINATOR} -- ${[...LAUNCH_BASE, ...LAUNCH_DIRS].join(' ')} ; ${KEEP_PANE}`,
@@ -1028,6 +1028,65 @@ describe('start: private files that git does not ignore', () => {
     expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
     expect(deps.warned.join(' ')).toContain('git does not ignore factory.local.yaml and .factory/');
     expect(tmux.sessions().size).toBe(1);
+  });
+});
+
+describe('start: a factory folder whose name holds a hash sign', () => {
+  /** A ready factory folder at another place: the files of the test home, and its entry in the list. */
+  const movedTo = (home: string) => {
+    const made = make();
+    for (const dir of [...made.deps.dirs]) if (dir.startsWith(`${HOME}/`)) made.deps.seedDir(`${home}${dir.slice(HOME.length)}`);
+    for (const [path, content] of [...made.deps.files]) {
+      if (path.startsWith(`${HOME}/`)) made.deps.seed(`${home}${path.slice(HOME.length)}`, content);
+    }
+    registerRoot(made.deps, home, sampleConfig().core.node.id);
+    return made;
+  };
+  const startOf = async (deps: FakeDeps, home: string) => {
+    const sink = captureSink();
+    const code = await runCli([commands.start, '--home', home], deps, sink);
+    return { code, err: sink.errors.join('') };
+  };
+
+  it.each(['/w/C#Stuff', '/w/#S', '/w/a#[b'])('starts every pane in the coordinator folder below %s', async (home) => {
+    const { deps, tmux } = movedTo(home);
+    const result = await startOf(deps, home);
+    expect(result.code, result.err).toBe(0);
+    expect(new Set(tmux.panes().map((pane) => pane.cwd))).toEqual(new Set([`${home}/coordinator`]));
+  });
+
+  it('stops below a folder with two hash signs before [ before its first change', async () => {
+    const home = '/w/a##[b';
+    const { deps, tmux } = movedTo(home);
+    const before = new Map(deps.files);
+    const result = await startOf(deps, home);
+    expect(result.code, result.err).toBe(4);
+    expect(result.err).toContain('the session would start in another folder');
+    expect(result.err).toContain('factory start');
+    expect(new Map(deps.files)).toEqual(before);
+    expect(tmux.commands().filter((line) => line.startsWith('new-session'))).toEqual([]);
+  });
+});
+
+describe('start: a coordinator that does not start in its folder', () => {
+  it('ends the session that this run made, says so, and stops with exit 4', async () => {
+    const { deps, tmux } = make({ tmux: { startsElsewhere: '/person' } });
+    const sink = captureSink();
+    const code = await runCli([commands.start, '--home', HOME], deps, sink);
+    const error = sink.errors.join('');
+    expect(code, error).toBe(4);
+    expect(error).toContain(`the coordinator did not start in ${COORDINATOR}. The session demo was removed.`);
+    expect(error).toContain('Then run "factory start" again.');
+    expect(tmux.commands()).toContain('kill-session -t =demo');
+    expect(tmux.sessions().size).toBe(0);
+  });
+
+  it('reads the folder of the left pane of the view window once for a good start', async () => {
+    const { deps, tmux } = make();
+    await succeeded(deps);
+    expect(tmux.commands().filter((line) => line.startsWith('-u '))).toEqual([
+      '-u display-message -p -t =demo:view.{left} #{pane_id}|#{pane_dead}|#{pane_current_path}',
+    ]);
   });
 });
 

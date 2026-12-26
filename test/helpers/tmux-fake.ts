@@ -53,6 +53,8 @@ export interface TmuxFixture {
    * remain-on-exit for the window. With remain-on-exit the session stays, and its coordinator counts as ended.
    */
   readonly programEndsAtOnce?: boolean;
+  /** Every new pane starts in this folder and not in the folder of `-c`, as tmux does when it can not use that one. */
+  readonly startsElsewhere?: string;
   /** The program of each pane that `split-window` makes ends at once. The pane stays, as a dead pane. */
   readonly newPanesEndAtOnce?: boolean;
   /** The text that `capture-pane -p` prints for each pane that `split-window` makes (see `PaneFixture.screen`). Default: empty. */
@@ -193,6 +195,16 @@ const hasFlag = (command: readonly string[], flag: string): boolean =>
 
 /** What a new pane can have besides its place. */
 type PaneMore = Omit<PaneFixture, 'session' | 'window'>;
+
+/**
+ * The folder of a new pane as tmux reads the word after `-c`: it expands formats there. `##` is one hash sign, except before `[`,
+ * where tmux 3.2 and newer keep both. `#S` is the name of the session, which is how a folder name with a hash sign names another folder.
+ */
+const startFolderOf = (command: readonly string[], session: string): string =>
+  after(command, '-c').replace(/##(?!\[)|#S/g, (found) => (found === '#S' ? session : '#'));
+
+/** The words of a tmux call with no global flag. `-u` says that the client reads UTF-8, so it changes no command. */
+const withoutGlobalFlags = (args: readonly string[]): readonly string[] => (args[0] === '-u' ? args.slice(1) : args);
 
 /** The words after `--`: the program of a new pane. */
 const programOf = (command: readonly string[]): readonly string[] =>
@@ -569,7 +581,7 @@ export const tmuxHandler = (
         if (sessions.has(name)) return exited(1, '', 'duplicate session\n');
         sessions.set(name, null);
         addPane(name, after(rest, '-n') || '0', {
-          cwd: after(rest, '-c'), command: programOf(rest),
+          cwd: fixture.startsElsewhere ?? startFolderOf(rest, name), command: programOf(rest),
           ...(fixture.coordinatorScreen === undefined ? {} : { screen: fixture.coordinatorScreen }),
         });
         return exited(0);
@@ -578,7 +590,8 @@ export const tmuxHandler = (
         const session = targetSession(command);
         const name = after(rest, '-n') || String((windows.get(session) ?? []).length);
         if ((windows.get(session) ?? []).includes(name)) return exited(1, '', `duplicate window: ${name}\n`);
-        return printed(command, addPane(session, name, { cwd: after(rest, '-c'), command: programOf(rest) }));
+        const cwd = fixture.startsElsewhere ?? startFolderOf(rest, session);
+        return printed(command, addPane(session, name, { cwd, command: programOf(rest) }));
       }
       case 'split-window': {
         const where = resolveWindow(targetOf(command));
@@ -589,7 +602,7 @@ export const tmuxHandler = (
         }
         splitsSinceTile.set(`${where.session}:${where.window}`, splits + 1);
         const pane = addPane(where.session, where.window, {
-          cwd: after(rest, '-c'),
+          cwd: fixture.startsElsewhere ?? startFolderOf(rest, where.session),
           command: programOf(rest),
           dead: fixture.newPanesEndAtOnce === true,
           ...(fixture.newPaneScreen === undefined ? {} : { screen: fixture.newPaneScreen }),
@@ -741,7 +754,7 @@ export const tmuxHandler = (
   const handler: RunHandler = (call) => {
     calls.push(call);
     if (call.command !== 'tmux' || version === null) return missingProgram(call.command);
-    const chain = chainOf(call.args);
+    const chain = chainOf(withoutGlobalFlags(call.args));
     let result = exited(0);
     for (const command of chain) {
       result = execute(command, call.input);

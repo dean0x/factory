@@ -47,12 +47,11 @@ export const slugify = (text: string): string | null => {
 /** The schema pieces that the core and every recipe share. */
 export const slug = z.string().regex(SLUG_PATTERN, SLUG_RULE);
 
+/** The bounded path text that a file can hold. */
+export const pathText = z.string().min(1).max(MAX_PATH_CHARS);
+
 /** An absolute path of at most 4096 characters, as a per-user file holds it. */
-export const absolutePath = z
-  .string()
-  .min(1)
-  .max(MAX_PATH_CHARS)
-  .refine((path) => isAbsolute(path), 'must be an absolute path');
+export const absolutePath = pathText.refine((path) => isAbsolute(path), 'must be an absolute path');
 
 export const githubLogin =z.string().regex(GITHUB_LOGIN_PATTERN, 'must be a GitHub login');
 

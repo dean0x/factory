@@ -298,6 +298,25 @@ describe('the caller and the tmux session (refusals 2 to 4)', () => {
 });
 
 describe('the worker, its record and its pane (refusals 5 to 8)', () => {
+  it.each([
+    ['--clear', 'factory send alpha --clear TEXT'],
+    ['--compact', 'factory send alpha "/compact"'],
+  ])('refuses %s for a folder worker before a session check or key', async (flag, remedy) => {
+    const world = await make();
+    seedListedNode(world.deps, HOME);
+    valueOf(await writeWorkerRecord(world.deps, HOME, { id: 'beta', project: 'web', workCopy: `${HOME}/work-copies/web/beta`, branch: 'worker/beta' }));
+    world.deps.seed('/owner/work/keep.txt', 'keep this file');
+    world.deps.seed(workerPathsOf(HOME, WORKER).recordFile, JSON.stringify({
+      schema: schemaIds.workerRecord, id: WORKER, folder: '/owner/work', created_at: new Date(NOW).toISOString(),
+    }));
+    const before = [...world.deps.files];
+    const sink = captureSink();
+    const code = await runCli(['worker', 'reset', WORKER, flag, '--home', HOME], world.deps, sink);
+    expect(code, sink.errors.join('')).toBe(2);
+    expect(sink.errors.join('')).toContain(remedy);
+    expect(world.tmux.commands()).toEqual([]);
+    expect([...world.deps.files]).toEqual(before);
+  });
   it('a worker with no record is exit 2', async () => {
     const world = await make();
     const error = errorOf(await resetWorker(world.deps, { home: HOME, config: sampleConfig(), workerId: 'beta', kind: 'clear' }));

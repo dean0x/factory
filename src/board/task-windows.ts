@@ -5,7 +5,7 @@ import type { BoardConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { boardKeys, commandLines, commandText, usageNames } from '../names.js';
-import { readWorkerRecord } from '../workers/registry.js';
+import { readWorkerRecord, workerProjectOf as projectOfRecord } from '../workers/registry.js';
 import type { BoardItem } from './contract.js';
 import type { BoardDoc } from './files.js';
 import { storedTimeOf } from './stored-time.js';
@@ -44,7 +44,7 @@ export const taskWorkerOf = (item: BoardItem | undefined, config: BoardConfig): 
 
 export const workerProjectOf = async (deps: Deps, home: string, worker: string): Promise<string | undefined> => {
   const record = await readWorkerRecord(deps, home, worker);
-  return record.ok && record.value.state === 'valid' ? record.value.record.project : undefined;
+  return record.ok && record.value.state === 'valid' ? (projectOfRecord(record.value.record) ?? undefined) : undefined;
 };
 
 const changeAssignment = async (

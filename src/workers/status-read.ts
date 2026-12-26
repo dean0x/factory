@@ -65,10 +65,11 @@ const doubtsOf = async (
 ): Promise<{ readonly doubts: ReadonlyMap<string, SessionDoubt>; readonly warning: string | null }> => {
   const doubts = new Map<string, SessionDoubt>();
   const events: { readonly id: string; readonly pid: number; readonly eventAt: string }[] = [];
-  for (const { id, workCopy } of records) {
+  for (const record of records) {
+    const { id } = record;
     const { row } = paneOf(panes ?? [], id);
     if (row === null || row.dead) continue;
-    const file = await hooksOffFileOf(deps, workCopy);
+    const file = await hooksOffFileOf(deps, record);
     const read = lines.get(id);
     const eventAt = read?.kind === 'line' ? read.line[lastSeen.keys.eventAt] : null;
     if (!file.ok) doubts.set(id, { kind: 'fault', reason: file.error.message });

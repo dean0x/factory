@@ -1,12 +1,12 @@
 import { dirname, join, resolve } from 'node:path';
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { actionTreeWords, commands, commandText, env, files, flags, flagText, places, program, roles, treeReasons, type CommandText } from '../names.js';
+import { actionTreeWords, commands, commandText, env, files, flags, flagText, homeIndex, places, program, roles, treeReasons, type CommandText } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { parseJsonText, STATE_LABEL, STATE_SPEC } from '../state/load.js';
 import { readFileState } from '../migrate/inspect.js';
 import type { Deps } from './deps.js';
-import { deepestListedRootOf, entryOfHome, findHomeInIndex, homeHoldingFolder, indexPathOf, readHomeIndex } from './home-index.js';
-import { folderKeyOf, isInUserClaudeFolder, realPathOf, requireOutsideUserClaudeFolder } from './paths.js';
+import { deepestListedRootOf, entryOfHome, findHomeInIndex, homeHoldingFolder, indexPathOf, listedRootIn, readHomeIndex } from './home-index.js';
+import { folderKeyOf, isInUserClaudeFolder, isWrittenInside, realPathOf, requireOutsideUserClaudeFolder } from './paths.js';
 import { err, ok, type Err, type Result } from './result.js';
 
 const MAX_WALK_LEVELS = 64;
@@ -337,6 +337,37 @@ export const locateHome = async (
     return safetyRefusal(treeReasons.registrationRefused, actionTreeWords.readableFolder);
   }
   return rootRefusalOf(home, registration.value);
+};
+
+/** The Factory folder that a folder worker must not use, or null if the folder is allowed. */
+export const workerFolderHome = async (deps: Deps, home: string, folder: string): Promise<CliResult<string | null>> => {
+  const real = await realPathOf(deps, home);
+  if (!real.ok) return real;
+  if (isWrittenInside(deps, folder, real.value)) return ok(home);
+
+  const index = await indexPathOf(deps);
+  if (!index.ok) return index;
+  const entries = index.value === null ? ok([]) : await readHomeIndex(deps, index.value);
+  if (!entries.ok) return failure(`${places.list} cannot be read: ${entries.error}`);
+  const inner = await listedRootIn(deps, entries.value, folder);
+  if (inner !== null) return ok(inner);
+  const allowedIn = async (root: string, realRoot: string): Promise<boolean> => {
+    if (isWrittenInside(deps, folder, realRoot)) return false;
+    const { setupDir, stateDir, coordinatorDir, workCopiesDir } = layoutOf(realRoot);
+    if ([setupDir, stateDir, coordinatorDir, workCopiesDir].some((path) => isWrittenInside(deps, path, folder))) return false;
+    const entry = (await entryOfHome(deps, entries.value, realRoot, true)) ?? (await entryOfHome(deps, entries.value, root, true));
+    return entry?.[homeIndex.keys.projects].some((project) =>
+      isWrittenInside(deps, realRoot, project) && !isWrittenInside(deps, project, realRoot) && isWrittenInside(deps, project, folder),
+    ) ?? false;
+  };
+  if (isWrittenInside(deps, real.value, folder) && !(await allowedIn(home, real.value))) return ok(home);
+
+  const other = await deepestListedRootOf(deps, entries.value, folder);
+  if (!other.ok || other.value === null) return other;
+  const realOther = await realPathOf(deps, other.value);
+  if (!realOther.ok) return realOther;
+  if (isWrittenInside(deps, folder, realOther.value) || !(await allowedIn(other.value, realOther.value))) return other;
+  return ok(null);
 };
 
 /** Like `locateHome`, and the home must be a folder. */

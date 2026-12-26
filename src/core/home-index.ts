@@ -232,6 +232,20 @@ export const deepestListedRootOf = async (
 };
 
 /**
+ * The first root in the list that is `folder` or is inside it, or null. The folder is a real path. The paths are compared as in
+ * `deepestListedRootOf`, and a root that no longer holds its config file is ignored.
+ */
+export const listedRootIn = async (deps: Deps, entries: readonly HomeEntry[], folder: string): Promise<string | null> => {
+  const wanted = comparable(deps, folder);
+  for (const entry of entries) {
+    const root = entry[homeIndex.keys.home];
+    if (isInUserClaudeFolder(deps, root)) continue;
+    if (isSameOrInside(wanted, await folderKeyOf(deps, root)) && (await homeExists(deps, root))) return root;
+  }
+  return null;
+};
+
+/**
  * The folder of the first root in the list that holds `folder` below it, or null. A folder that is a listed root itself
  * does not count, so a root can be made again. A root that no longer holds its config file is ignored. `folder` may not
  * exist yet; its links are resolved as far as it exists.

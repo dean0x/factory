@@ -6,13 +6,21 @@ import { failure, type CliResult } from '../../src/cli/errors.js';
 import {
   ensureHookSettings,
   holdsOwnHook,
+  applySettingsReturn,
   missingHookEvents,
   ownSettingsEntries,
   ownSettingsEntriesFor,
   requireHookTarget,
+  planSettingsReturn,
+  textAfterUserChange,
+  withoutOwnEntries,
   type HookSettingsOutcome,
+  type BeforeFactory,
   type HookSettingsRequest,
+  type ReturnPlan,
+  type SettingsWrite,
 } from '../../src/core/claude-settings.js';
+import { sha256Hex } from '../../src/blocks/managed.js';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
@@ -80,7 +88,7 @@ const request = (overrides: Partial<HookSettingsRequest> = {}): HookSettingsRequ
   dryRun: false,
   command: commands.start,
   idleCompaction: false,
-  keepOld: async () => ok(KEPT),
+  beforeWrite: async () => ok(KEPT),
   ...overrides,
 });
 
@@ -297,22 +305,60 @@ describe('hook settings: the change', () => {
 describe('hook settings: the old text before a write that replaces a value of the user', () => {
   const OLD = '{ "statusLine": { "type": "command", "command": "my-line" },\n  "model": "opus" }';
 
-  it('gives the bytes of the file to the keeper before the first write, and names the path and the key', async () => {
+  it('gives the write to the step before the first write, and names the path and the key', async () => {
     const log: string[] = [];
-    const kept: string[] = [];
+    const writes: SettingsWrite[] = [];
     const deps = makeDeps();
     deps.seed(FILE, OLD);
-    const keepOld = async (text: string): Promise<CliResult<string>> => {
+    const beforeWrite = async (write: SettingsWrite): Promise<CliResult<string>> => {
       log.push('keep');
-      kept.push(text);
+      writes.push(write);
       return ok(KEPT);
     };
-    expect(outcomeOf(await ensureHookSettings(logged(deps, log), request({ keepOld })))).toEqual({
+    expect(outcomeOf(await ensureHookSettings(logged(deps, log), request({ beforeWrite })))).toEqual({
       kind: 'written', file: FILE, kept: { path: KEPT, replaced: ['statusLine'] },
     });
-    expect(kept).toEqual([OLD]);
+    expect(writes).toEqual([{ old: OLD, next: deps.files.get(FILE), replaced: ['statusLine'] }]);
     expect(log.slice(0, 2)).toEqual(['warn', 'keep']);
     expect(stored(deps)).toEqual({ model: 'opus', ...EXPECTED_ENTRIES });
+  });
+
+  it.each([true, false])('keeps an idle value of %s without a status line when the file has no own hook', async (idle) => {
+    const deps = makeDeps();
+    deps.seed(FILE, JSON.stringify({ idleCompaction: idle }));
+    expect(outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, idleCompaction: !idle }))))
+      .toMatchObject({ kept: { replaced: ['idleCompaction'] } });
+  });
+
+  it.each([true, false])('keeps the status line and idle value %s in the same old text', async (idle) => {
+    const deps = makeDeps();
+    const old = `${JSON.stringify({ statusLine: { type: 'command', command: 'my-line' }, idleCompaction: idle }, null, 2)}\n`;
+    deps.seed(FILE, old);
+    const saved: (string | null)[] = [];
+    const beforeWrite = async (write: SettingsWrite) => {
+      saved.push(write.old);
+      return ok(KEPT);
+    };
+    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, idleCompaction: !idle, beforeWrite })));
+    expect(outcome).toMatchObject({ kept: { path: KEPT, replaced: ['statusLine', 'idleCompaction'] } });
+    expect(saved).toEqual([old]);
+  });
+
+  it('keeps no backup for an idle boolean when the folder already has an own hook', async () => {
+    const deps = makeDeps();
+    deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: true }));
+    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true })));
+    expect(outcome).toEqual({ kind: 'written', file: FILE });
+  });
+
+  it.each([
+    [false, true, ['idleCompaction']],
+    [true, false, []],
+  ])('takes an idle value that differs from the written one (%s) for a value of the user', async (writtenIdle, _fits, replaced) => {
+    const deps = makeDeps();
+    deps.seed(FILE, JSON.stringify({ ...EXPECTED_ENTRIES, idleCompaction: true }));
+    const outcome = outcomeOf(await ensureHookSettings(deps, request({ folderWorker: true, writtenIdle })));
+    expect(outcome.kind === 'written' ? (outcome.kept?.replaced ?? []) : null).toEqual(replaced);
   });
 
   it('keeps the old text for an idle compaction value that is not a boolean', async () => {
@@ -325,27 +371,24 @@ describe('hook settings: the old text before a write that replaces a value of th
     ['there is no file', null],
     ['the file has another key only', { model: 'opus' }],
     ['the idle compaction value is the other boolean', { ...EXPECTED_ENTRIES, idleCompaction: true }],
-  ])('keeps no old text when %s', async (_name, content) => {
+  ])('keeps no old text of the coordinator when %s', async (_name, content) => {
     const deps = makeDeps();
+    deps.seedDir('/h/factory/.factory');
     if (content !== null) deps.seed(FILE, JSON.stringify(content));
-    let calls = 0;
-    const keepOld = async (): Promise<CliResult<string>> => {
-      calls += 1;
-      return ok(KEPT);
-    };
-    expect(outcomeOf(await ensureHookSettings(deps, request({ keepOld })))).toEqual({ kind: 'written', file: FILE });
-    expect(calls).toBe(0);
+    const result = await settleSessionSettings(deps, { ...request({ home: '/h/factory' }), workerId: null });
+    expect(outcomeOf(result)).toEqual({ kind: 'written', file: FILE });
+    expect([...deps.files.keys()].filter((path) => path.startsWith('/h/factory/.factory/backups/'))).toEqual([]);
   });
 
   it('keeps a later edit if the file changes during the backup', async () => {
     const deps = makeDeps();
     deps.seed(FILE, OLD);
     const edit = '{"model":"other","permissions":{"deny":["Edit(/notes)"]}}';
-    const keepOld = async () => {
+    const beforeWrite = async () => {
       deps.seed(FILE, edit);
       return ok(KEPT);
     };
-    const result = await ensureHookSettings(deps, request({ keepOld }));
+    const result = await ensureHookSettings(deps, request({ beforeWrite }));
     expect(errorOf(result).message).toContain('the file changed');
     expect(JSON.stringify(result)).toContain(`A copy of the file is in ${KEPT}.`);
     expect(deps.files.get(FILE)).toBe(edit);
@@ -374,7 +417,7 @@ describe('hook settings: the old text before a write that replaces a value of th
     const log: string[] = [];
     const deps = makeDeps();
     deps.seed(FILE, OLD);
-    const error = errorOf(await ensureHookSettings(logged(deps, log), request({ keepOld: async () => failure('no space for the backup') })));
+    const error = errorOf(await ensureHookSettings(logged(deps, log), request({ beforeWrite: async () => failure('no space for the backup') })));
     expect(error.message).toBe('no space for the backup');
     expect(deps.files.get(FILE)).toBe(OLD);
     expect(log).toEqual(['warn']);
@@ -393,10 +436,10 @@ describe('hook settings: the old text before a write that replaces a value of th
   it('keeps nothing in a dry run', async () => {
     const deps = makeDeps();
     deps.seed(FILE, OLD);
-    const keepOld = async (): Promise<CliResult<string>> => {
+    const beforeWrite = async (): Promise<CliResult<string>> => {
       throw new Error('a dry run must not keep a text');
     };
-    expect(outcomeOf(await ensureHookSettings(deps, request({ keepOld, dryRun: true }))).kind).toBe('would-write');
+    expect(outcomeOf(await ensureHookSettings(deps, request({ beforeWrite, dryRun: true }))).kind).toBe('would-write');
   });
 });
 
@@ -907,6 +950,17 @@ describe('hook settings: with the real file system', () => {
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ model: 'opus', ...EXPECTED_ENTRIES });
   });
 
+  it('keeps the whole mode of a file of a folder of the user, also the bits that the umask takes', async () => {
+    const { session, deps } = await fresh();
+    const folder = join(session, '.claude');
+    await mkdir(folder);
+    const file = join(folder, 'settings.local.json');
+    await writeFile(file, '{"model":"opus"}', 'utf8');
+    await chmod(file, 0o666);
+    expect(outcomeOf(await ensureHookSettings(deps, request({ folder: session, folderWorker: true }))).kind).toBe('written');
+    expect((await lstat(file)).mode & 0o777).toBe(0o666);
+  });
+
   it('writes once, and a second call finds the entries in place', async () => {
     const { session, deps } = await fresh();
     await ensureHookSettings(deps, request({ folder: session }));
@@ -1068,5 +1122,211 @@ describe('hook settings: the idle compaction value', () => {
     expect(outcomeOf(await ensureHookSettings(deps, request())).kind).toBe('written');
     expect(deps.warned.join('\n')).toContain(LINE);
     expect(stored(deps)).toEqual(EXPECTED_ENTRIES);
+  });
+});
+
+describe('the settings with no entry of factory', () => {
+  const OWN = ownSettingsEntries.statusLine;
+  const MINE = { type: 'command', command: 'my-line' };
+  const ownHooks = ownSettingsEntries.hooks;
+  const mineGroup = { hooks: [{ type: 'command', command: 'my-hook' }] };
+  const written = (old: Record<string, unknown>): Record<string, unknown> =>
+    ({ ...old, hooks: ownHooks, statusLine: OWN, idleCompaction: false });
+
+  it('removes each entry that factory added, and keeps each other key in its order', () => {
+    const old = { model: 'opus', env: { A: '1' } };
+    const undone = withoutOwnEntries(written(old), old, false);
+    expect(JSON.stringify(undone.settings)).toBe(JSON.stringify(old));
+    expect([undone.givenBack, undone.stays]).toEqual([[], []]);
+  });
+
+  it('gives the old status line and idle value back in their places', () => {
+    const old = { statusLine: MINE, model: 'opus', idleCompaction: true };
+    const present = { statusLine: OWN, model: 'opus', idleCompaction: false, hooks: ownHooks };
+    const undone = withoutOwnEntries(present, old, false);
+    expect(JSON.stringify(undone.settings)).toBe(JSON.stringify(old));
+    expect(undone.givenBack).toEqual(['statusLine', 'idleCompaction']);
+  });
+
+  it.each([
+    ['a status line that the user changed', { statusLine: { command: 'later' } }, ['statusLine']],
+    ['an idle value that the user changed', { idleCompaction: 'never' }, ['idleCompaction']],
+  ])('keeps %s', (_name, change, stays) => {
+    const old = { statusLine: MINE, idleCompaction: true };
+    const present = { ...written(old), ...change };
+    const undone = withoutOwnEntries(present, old, false);
+    expect(undone.settings).toEqual({ ...old, ...change });
+    expect(undone.stays).toEqual(stays);
+  });
+
+  it('takes the written idle value, not the value of another run, as the value of factory', () => {
+    const undone = withoutOwnEntries({ idleCompaction: true }, { idleCompaction: false }, true);
+    expect([undone.settings, undone.givenBack]).toEqual([{ idleCompaction: false }, ['idleCompaction']]);
+  });
+
+  it('keeps as many groups of its own shape as the old text held, and each group of the user', () => {
+    const own = ownHooks['Stop']?.[0];
+    const old = { hooks: { Stop: [own] } };
+    const present = { hooks: { Stop: [own, mineGroup, own], PreCompact: [mineGroup, ...(ownHooks['PreCompact'] ?? [])] } };
+    expect(withoutOwnEntries(present, old, false).settings).toEqual({ hooks: { Stop: [own, mineGroup], PreCompact: [mineGroup] } });
+  });
+
+  it('keeps an empty list and an empty hooks object that the old text held', () => {
+    expect(withoutOwnEntries({ hooks: ownHooks }, { hooks: { Stop: [] } }, false).settings).toEqual({ hooks: { Stop: [] } });
+    expect(withoutOwnEntries({ hooks: ownHooks }, { hooks: {} }, false).settings).toEqual({ hooks: {} });
+  });
+
+  it('keeps an empty list and an empty hooks object from which it removes nothing', () => {
+    const present = { hooks: { Stop: [] } };
+    expect(withoutOwnEntries(present, {}, false).settings).toEqual(present);
+    expect(withoutOwnEntries({ hooks: {} }, {}, false).settings).toEqual({ hooks: {} });
+  });
+
+  it.each([
+    ['a hooks value that is not an object', { hooks: 'all' }],
+    ['a list that is not a list', { hooks: { Stop: 'all' } }],
+    ['an own command under another matcher', { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: ownHooks['Stop']?.[0]?.hooks }] } }],
+  ])('keeps %s', (_name, present) => {
+    expect(withoutOwnEntries(present, {}, false).settings).toEqual(present);
+  });
+});
+
+describe('the text of the user after a change of the settings file', () => {
+  const OWN = ownSettingsEntries.statusLine;
+  const prior = '{"model":"opus"}';
+  const textOf = (present: string, old = prior): string | null => {
+    const result = textAfterUserChange({ text: present, file: FILE }, { text: old, file: '/h/old.json' }, false, commands.dismiss);
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value;
+  };
+
+  it('gives null when only the entries of factory and the layout differ', () => {
+    expect(textOf(`{ "model": "opus", "statusLine": ${JSON.stringify(OWN)}, "idleCompaction": false }`)).toBeNull();
+  });
+
+  it('keeps the bytes of a text that holds no entry of factory', () => {
+    expect(textOf('{\r\n\t"model": "sonnet"}')).toBe('{\r\n\t"model": "sonnet"}');
+  });
+
+  it('writes the text again with no entry of factory', () => {
+    expect(textOf(JSON.stringify({ model: 'sonnet', statusLine: OWN }))).toBe('{\n  "model": "sonnet"\n}\n');
+  });
+
+  it('fails for an old text that is no settings object', () => {
+    expect(textAfterUserChange({ text: '{}', file: FILE }, { text: 'no JSON', file: '/h/old.json' }, false, commands.dismiss).ok).toBe(false);
+  });
+});
+
+describe('the return of a settings file of a folder of the user', () => {
+  const OWN = ownSettingsEntries.statusLine;
+  const request = { folder: FOLDER, home: '/h/factory', command: commands.dismiss };
+  const OLD = '{"model":"opus",\r\n\t"statusLine":{"type":"command","command":"my-line"},"n":9007199254740993,"s":"\\u00e9"}';
+  const launched = (old: string): string => `${JSON.stringify(
+    { ...(JSON.parse(old) as object), hooks: ownSettingsEntries.hooks, statusLine: OWN, idleCompaction: false }, null, 2)}\n`;
+  const textBefore: BeforeFactory = { kind: 'text', text: OLD, file: '/h/factory/backups/old.json' };
+  const noFile = (madeFolder: boolean): BeforeFactory => ({ kind: 'no-file', madeFolder });
+
+  /** A folder whose file holds `present`, and the plan of its return. The written text is `wrote`. */
+  const planFor = async (present: string | null, before: BeforeFactory, wrote = present ?? '') => {
+    const deps = makeDeps();
+    if (present !== null) deps.seed(FILE, present);
+    const planned = await planSettingsReturn(deps, request, before, { sha256: sha256Hex(wrote), idle: false });
+    if (!planned.ok) throw new Error(planned.error.message);
+    return { deps, plan: planned.value };
+  };
+  const applied = async (deps: FakeDeps, plan: ReturnPlan) => {
+    const done = await applySettingsReturn(deps, request, plan);
+    if (!done.ok) throw new Error(done.error.message);
+    return done.value;
+  };
+
+  it('writes the old bytes back over the text that factory wrote, with the mode of the file', async () => {
+    const { deps, plan } = await planFor(launched(OLD), textBefore);
+    await deps.fs.chmod(FILE, 0o640);
+    expect(plan).toMatchObject({ state: 'as-before', givenBack: ['statusLine'], stays: [] });
+    await applied(deps, plan);
+    expect(deps.files.get(FILE)).toBe(OLD);
+    expect(await deps.fs.statInfo(FILE)).toMatchObject({ value: { mode: 0o640 } });
+  });
+
+  it('writes the old bytes back when only factory entries and the layout differ', async () => {
+    const { deps, plan } = await planFor(JSON.stringify(JSON.parse(launched(OLD))), textBefore, launched(OLD));
+    await applied(deps, plan);
+    expect([plan.state, deps.files.get(FILE)]).toEqual(['as-before', OLD]);
+  });
+
+  it.each([true, false])('removes the file that factory made, and the folder only when factory made it (%s)', async (madeFolder) => {
+    const { deps, plan } = await planFor(launched('{}'), noFile(madeFolder));
+    expect(plan.state).toBe('removed');
+    expect(await applied(deps, plan)).toEqual({ folderRemoved: madeFolder, folderStays: null });
+    expect(deps.files.has(FILE)).toBe(false);
+    expect((await deps.fs.lstat(CLAUDE))).toEqual(ok(madeFolder ? null : 'dir'));
+  });
+
+  it('keeps the folder that factory made when another file is in it, and says why', async () => {
+    const { deps, plan } = await planFor(launched('{}'), noFile(true));
+    deps.seed(`${CLAUDE}/notes.md`, 'mine');
+    const done = await applied(deps, plan);
+    expect(done).toEqual({ folderRemoved: false, folderStays: expect.stringContaining('ENOTEMPTY') });
+    expect([deps.files.has(FILE), deps.files.get(`${CLAUDE}/notes.md`)]).toEqual([false, 'mine']);
+  });
+
+  it('removes an empty folder that factory made when the file is gone already', async () => {
+    const { deps, plan } = await planFor(null, noFile(true));
+    deps.seedDir(CLAUDE);
+    const again = await planSettingsReturn(deps, request, noFile(true), { sha256: sha256Hex(''), idle: false });
+    expect(again).toMatchObject({ value: { state: 'as-before', remove: false, removeFolder: true } });
+    expect(plan.removeFolder).toBe(false);
+  });
+
+  it('writes nothing and makes no file when the user removed the file', async () => {
+    const { deps, plan } = await planFor(null, textBefore);
+    const before = snapshot(deps);
+    expect(plan.state).toBe('deleted');
+    await applied(deps, plan);
+    expect(snapshot(deps)).toBe(before);
+  });
+
+  it('keeps a later change of the user, and writes the rest with no entry of factory', async () => {
+    const present = JSON.stringify({ ...(JSON.parse(launched(OLD)) as object), env: { A: '1' }, idleCompaction: 'never' });
+    const { deps, plan } = await planFor(present, textBefore, launched(OLD));
+    expect(plan).toMatchObject({ state: 'changed', givenBack: ['statusLine'], stays: ['idleCompaction'] });
+    await applied(deps, plan);
+    expect(stored(deps)).toEqual({ ...(JSON.parse(OLD) as object), env: { A: '1' }, idleCompaction: 'never' });
+  });
+
+  it('writes nothing over a file that holds no entry of factory', async () => {
+    const present = JSON.stringify(JSON.parse(OLD), null, 4);
+    const { deps, plan } = await planFor(present, textBefore, launched(OLD));
+    const before = snapshot(deps);
+    await applied(deps, plan);
+    expect([plan.state, plan.write, snapshot(deps)]).toEqual(['changed', null, before]);
+  });
+
+  it('removes a file that factory made and that now holds no key', async () => {
+    const { deps, plan } = await planFor('{}', noFile(false), launched('{}'));
+    await applied(deps, plan);
+    expect([plan.state, deps.files.has(FILE)]).toEqual(['removed', false]);
+  });
+
+  it.each([
+    ['a write', launched(OLD), textBefore],
+    ['a remove', launched('{}'), noFile(true)],
+  ])('stops before %s when the file changed after the plan', async (_name, present, before) => {
+    const { deps, plan } = await planFor(present, before);
+    deps.seed(FILE, '{"later":true}');
+    expect(errorOf(await applySettingsReturn(deps, request, plan)).message).toContain('the file changed');
+    expect(deps.files.get(FILE)).toBe('{"later":true}');
+  });
+
+  it.each([
+    ['the file is a link', { [FILE]: '/h/other.json' }, textBefore, 'is a link'],
+    ['the old text is no settings object', {}, { kind: 'text', text: 'no JSON', file: '/h/old.json' } as const, 'is not a JSON object'],
+  ])('plans nothing when %s', async (_name, links, before, message) => {
+    const deps = createFakeDeps({ env: { HOME: USER_HOME }, links });
+    deps.seedDir(FOLDER);
+    deps.seed(FILE, launched(OLD));
+    const planned = await planSettingsReturn(deps, request, before, { sha256: sha256Hex('x'), idle: false });
+    expect(errorOf(planned).message).toContain(message);
   });
 });
