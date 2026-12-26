@@ -41,13 +41,13 @@ it('keeps the text and the version of each block', () => {
     [
       ['coordinator', 14, 'claudeFile', '98631bb533a825db25a8eb6f39b852bdfdcf558696b490fd07838fb498b00394'],
       ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
-      ['worker', 10, 'workerFile', 'a5288e575f28bd8a65d0fc9750b442e52ffba1023cb48c3b4068c41914ee11f5'],
+      ['worker', 10, 'workerFile', 'b9ccf5581dddbf503dcaaa770ad3f3335df57e60f26ceba8f13e31cc5db22407'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
     [
       ['manager', 6, 'claudeFile', '814078347f6e99bcf8bc34b97dcf496cac2e08fd32069d2157f95049ef88e890'],
       ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
-      ['worker', 10, 'workerFile', 'e5ef39d35fb9faa451798d54c5d097a47f3bb420169babb92817c0c02ff33efd'],
+      ['worker', 10, 'workerFile', '871e6b909652fcd6e31c118aaddcd6f741f4d9d1b61f34957bbc8d8f4ba1b67c'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
   ]);
@@ -328,8 +328,8 @@ describe('the text of the kept rules', () => {
     expect(sectionOf(worker, 'Review results')).toBe([
       'Review results',
       '',
-      '- A dismiss deletes your inbox folder. It also deletes a work copy that factory made, with its ignored files. A folder of the user stays. Put each review result in a file in the inbox folder. Name it in your report.',
-      '- The coordinator keeps the file in `.factory/reviews/`. Files not copied there are lost at dismiss.',
+      '- A dismiss deletes your inbox and a work copy that factory made, with its ignored files. It never removes a folder of the user. Put each review result in an inbox file. Name it in your report.',
+      '- The coordinator keeps it in `.factory/reviews/`. Files not copied there are lost at dismiss.',
     ].join('\n'));
   });
 });
