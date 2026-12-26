@@ -342,7 +342,7 @@ To end the worker, run `factory dismiss alpha`. It shows what it would do. With 
 - It does not check for changed files or for work that is not pushed, because the folder stays.
 - A busy session stops the command. An open item needs a yes or `--force`.
 - `factory dismiss --idle` does not list this worker.
-- Two workers can use one folder. Only the last dismiss changes the settings file.
+- Two workers can use one folder. They then share its files, so they can change the same file. Only the last dismiss changes the settings file.
 
 `start`, `restart`, `reboot`, `refresh`, `worker resume` and `upgrade` work with this worker, and each checks the folder again. If a folder fails the check, `start` and `upgrade` give one warning and continue with the other workers. `restart`, `reboot` and `refresh` stop before they end a session. `worker stop`, `shutdown` and `dismiss` also work when the folder is gone. `worker reset` is not for this worker: use `factory send alpha --clear "TEXT"` or `factory send alpha "/compact"`.
 
