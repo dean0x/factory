@@ -6,7 +6,7 @@
 
 - `start` and `reboot` name the pane if a Claude Code session waits at a folder question. `look` shows the session as waiting and names the pane.
 - `upgrade --dry-run` names uncommitted edits that stop an upgrade. For these edits, it returns the same exit code as the real run.
-- `start`, `reboot` and `worker resume` start a new conversation if the saved one is not on disk, for example after a start with no prompt. Before, the session ended at each start. One line tells you, and the new session id is saved.
+- `start`, `restart`, `reboot`, `refresh` and `worker resume` start a new conversation if the saved one is not on disk, for example after a start with no prompt. Before, the session ended at each start. One line tells you, and the new session id is saved.
 - If a saved conversation cannot be read, these commands name the cause and keep its id.
 - The help for a folder question no longer quotes the answer of Claude Code, because the words change between versions.
 

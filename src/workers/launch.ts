@@ -348,9 +348,10 @@ export interface WorkerResumeRequest extends WorkerLaunchRequest {
 /**
  * Starts a stopped worker again: closes the old panes of the worker whose programs ended, then launches (`launchWorker`, which
  * waits for the pane to prove itself). `resumeId` is the id of an earlier session that the caller has checked: the caller
- * decides what a bad id means. `worker resume` starts a new conversation without `resumeId` and warns, and a recovery or a
- * restart passes only an id that passed the strict check, and starts nothing for a worker that has none. The caller has
- * checked the root, the tools and the tmux session (`prepareLaunch`), and that no pane of the worker runs.
+ * decides what a bad id means. `worker resume` starts a new conversation without `resumeId` and warns. A recovery, a restart and
+ * a refresh start nothing for a worker with no id that passed the strict check. No caller passes an id whose conversation is not on
+ * disk (`chooseConversation`). The caller has checked the root, the tools and the tmux session (`prepareLaunch`), and that no pane
+ * of the worker runs.
  */
 export const resumeWorker = async (deps: Deps, request: WorkerResumeRequest): Promise<CliResult<WorkerLaunch>> => {
   const { deadPanes = [], ...launch } = request;

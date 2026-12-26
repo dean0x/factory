@@ -6,7 +6,7 @@ import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { attachHint, type PaneRow } from '../launch/tmux.js';
-import { commands, commandText, flags, flagText, roles, schemaIds, tmuxNames, type CommandName } from '../names.js';
+import { commands, commandText, flags, flagText, homeTrustWords, roles, schemaIds, tmuxNames, type CommandName } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import {
   newProxyAnswers,
@@ -18,6 +18,7 @@ import {
   type WorkerLaunch,
 } from '../workers/launch.js';
 import { coordinatorQuestionWarnings } from '../workers/confirm.js';
+import { chooseConversation } from '../workers/conversation.js';
 import {
   checkTargets,
   clearMark,
@@ -171,7 +172,8 @@ const notStarted = (error: CliError, id: string, stopped: StopOutcome): CliError
 
 const restartOutput = (input: {
   readonly id: string;
-  readonly resumeId: string;
+  /** The session that the worker continues, or null for a new conversation. */
+  readonly resumeId: string | null;
   readonly stopped: StopOutcome;
   readonly launch: WorkerLaunch;
   readonly notes: readonly string[];
@@ -181,8 +183,8 @@ const restartOutput = (input: {
   return {
     lines: [
       ...(stopped.kind === 'no-pane' ? [] : [text(`Stopped the ${roles.worker} ${id}.`)]),
-      text(`Resumed the ${roles.worker} ${id} in the pane ${paneId} of the window ${tmuxNames.windowWorkers}.`),
-      text('It continues the earlier conversation.'),
+      text(`${resumeId === null ? 'Started' : 'Resumed'} the ${roles.worker} ${id} in the pane ${paneId} of the window ${tmuxNames.windowWorkers}.`),
+      text(resumeId === null ? 'It starts a new conversation.' : 'It continues the earlier conversation.'),
     ],
     json: { schema: schemaIds.restart, id, stopped: stopped.kind !== 'no-pane', pane: paneId, sessionId: resumeId, proxy },
     warnings: [...notes, ...warnings],
@@ -196,7 +198,8 @@ const restartOutput = (input: {
  * folder); the record of the worker (exit 2); one list of the panes; then the checks of this worker before the stop: a session id
  * that passed the owner check, a known case, a work copy whose settings file the launch can write (exit 4 or exit 1), a role text that
  * has no fault (exit 1), and the proxy of the worker (exit 1). After these checks the worker stops (`stopWorker`) and
- * starts again (`resumeWorker`), with the answer of the proxy check. A fault of a check stops no worker.
+ * starts again (`resumeWorker`), with the answer of the proxy check. A fault of a check stops no worker. The conversation is looked
+ * for after the stop, because the session can save it until then. One that is not on disk gives a new one (`chooseConversation`).
  */
 export const runRestart = async (
   deps: Deps,
@@ -225,8 +228,8 @@ export const runRestart = async (
   const panes = listed.value.filter((row) => row.worker === id);
   const checked = await checkTargets(deps, { home, config, session, again, panes, launches: [record.value] });
   if (!checked.ok) return checked;
-  const resumeId = checked.value.get(id);
-  if (resumeId === undefined) {
+  const sessionId = checked.value.get(id);
+  if (sessionId === undefined) {
     return failure(`no session id was checked for the ${roles.worker} ${id}`, `Run "${commandText(again)}" again.`);
   }
   const proxyAnswers = newProxyAnswers();
@@ -235,17 +238,21 @@ export const runRestart = async (
 
   const stopped = await stopWorker(deps, { home, session, workerId: id, panes, again });
   if (!stopped.ok) return stopped;
+  const { resumeId, warning } = await chooseConversation(deps, `the ${roles.worker} ${id}`, sessionId);
+  // The line comes before the launch, so it shows also when the launch fails.
+  if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home,
     config,
     workerId: id,
     workCopy: record.value.workCopy,
     retry: resumeLine(id),
-    resumeId,
+    ...(resumeId === null ? {} : { resumeId }),
     proxyAnswers,
   });
   if (!launched.ok) return err(notStarted(launched.error, id, stopped.value));
-  return ok(restartOutput({ id, resumeId, stopped: stopped.value, launch: launched.value, notes }));
+  const newNotes = resumeId === null ? [homeTrustWords.workerNew(launched.value.paneId, id)] : [];
+  return ok(restartOutput({ id, resumeId, stopped: stopped.value, launch: launched.value, notes: [...notes, ...newNotes] }));
 };
 
 /** The lines about the workers that start again: the ones that run, the ones with no usable id and the ones that failed. */

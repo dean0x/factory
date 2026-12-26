@@ -843,6 +843,28 @@ describe('restart', () => {
     expect(output.json).toMatchObject({ schema: schemaIds.restart, id: 'beta', stopped: true, sessionId: SESSION.beta });
   });
 
+  it('starts a new conversation for a worker that never got a prompt', async () => {
+    const made = await make({ unsaved: [SESSION.beta] });
+    const output = await succeeded(restart(made, 'beta'));
+    expect(made.deps.terminated).toEqual([PID.beta]);
+    expect(resumesOf(made)).toMatchObject({ beta: undefined });
+    expect(textOf(output)).toContain('Started the worker beta in the pane');
+    expect(textOf(output)).toContain('It starts a new conversation.');
+    expect(made.deps.warned.join('\n')).toContain(`holds no conversation ${SESSION.beta}`);
+    expect(output.json).toMatchObject({ id: 'beta', stopped: true, sessionId: null });
+  });
+
+  it('resumes a conversation that the worker saves while it stops', async () => {
+    const made = await make({ unsaved: [SESSION.beta] });
+    const deps: FakeDeps = { ...made.deps, terminate: (pid) => {
+      seedConversations(made.deps, SESSION.beta);
+      return made.deps.terminate(pid);
+    } };
+    const output = await succeeded(restart({ ...made, deps }, 'beta'));
+    expect(resumesOf(made)).toMatchObject({ beta: SESSION.beta });
+    expect(output.json).toMatchObject({ sessionId: SESSION.beta });
+  });
+
   it('starts a worker that has no pane, with its session id, and stops nothing', async () => {
     const made = await make({ workers: { alpha: { pane: 'none' } } });
     const output = await succeeded(restart(made, 'alpha'));

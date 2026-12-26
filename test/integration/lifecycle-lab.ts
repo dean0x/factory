@@ -62,7 +62,8 @@ export const TYPING_AGENT = fileURLToPath(new URL('./typing-agent.mjs', import.m
  * new session writes its last-seen line. A launch whose marker has a file `record-term-<marker>` in the folder records the signal TERM in
  * `termed-<marker>` and ends with the code 143. A hang-up ends it too, but records nothing. A launch whose marker has a file
  * `trust-question-<marker>` in the folder prints a folder trust question and never runs the hook, as a session that waits on the
- * answer of the owner. An exact continue argument on a resume makes the fake send the prompt and stop hooks in order.
+ * answer of the owner. An exact continue argument makes the fake send the prompt and stop hooks in order. With no resume, the fake then
+ * makes a new session id.
  * The file `refresh-events` records each of those calls. The file `proxy-<marker>` comes before any other launch file.
  * A file `relay-input-<marker>` gives the session id for a launch that reads terminal input. Each submit is a JSON string in
  * `typed-<marker>` and starts a turn.
@@ -104,8 +105,13 @@ const fakeClaude = (dir: string): string =>
     '  hook SessionStart startup || exit 1',
     `  FACTORY_TEST_OUT="$dir" exec "$node" ${shellWord(TYPING_AGENT)} "$FACTORY_SESSION" "$factory" "$session"`,
     'fi',
-    'if [ -n "$resume" ]; then',
-    '  hook SessionStart resume',
+    'source=resume',
+    'if [ -z "$session" ] && [ "$continue" = yes ]; then',
+    '  session=$("$node" -p "crypto.randomUUID()")',
+    '  source=startup',
+    'fi',
+    'if [ -n "$session" ]; then',
+    '  hook SessionStart "$source"',
     '  if [ "$continue" = yes ]; then',
     '    for event in UserPromptSubmit Stop; do',
     '      hook "$event" || exit 1',
