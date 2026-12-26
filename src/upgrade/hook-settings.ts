@@ -1,10 +1,10 @@
 import { asSentence, failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
-import { ensureHookSettings, holdsOwnHook } from '../core/claude-settings.js';
+import { holdsOwnHook } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commands, commandText, roles } from '../names.js';
-import { coordinatorSettingsOf, keptSettingsOf, settingsRequestOf, type KeptSettings, type SessionSettings } from '../state/session-settings.js';
+import { coordinatorSettingsOf, ensureSessionSettings, keptSettingsOf, type KeptSettings, type SessionSettings } from '../state/session-settings.js';
 import { requireWorkerFolder } from '../workers/folder.js';
 import { listWorkerRecords, workerFolderOf } from '../workers/registry.js';
 
@@ -12,7 +12,7 @@ import { listWorkerRecords, workerFolderOf } from '../workers/registry.js';
  * The step of `upgrade` that brings the hook settings up to date (design 4.6): the settings file of the coordinator folder and of
  * each recorded work copy gets the events that the file lacks. A folder whose settings file holds no own hook command is left as
  * it is: the next start of its session writes the entries. The plan checks the current paths before the first write. After `upgrade`
- * writes the state, `ensureHookSettings` checks the paths again.
+ * writes the state, `ensureSessionSettings` checks the paths again.
  */
 
 /**
@@ -59,7 +59,7 @@ const planTarget = async (deps: Deps, target: SessionSettings): Promise<CliResul
   const holds = await holdsOwnHook(deps, target);
   if (!holds.ok) return holds;
   if (!holds.value) return ok(null);
-  const outcome = await ensureHookSettings(deps, settingsRequestOf(deps, target, true));
+  const outcome = await ensureSessionSettings(deps, target, true);
   if (!outcome.ok) return outcome;
   return ok(outcome.value.kind === 'would-write' ? { ...target, file: outcome.value.file, change: outcome.value.change } : null);
 };
@@ -115,7 +115,7 @@ export const applyHookSettings = async (
   const lines: OutLine[] = [];
   for (const change of changes) {
     const folder = await checkFolder(deps, change);
-    const outcome = folder.ok ? await ensureHookSettings(deps, settingsRequestOf(deps, change, false)) : folder;
+    const outcome = folder.ok ? await ensureSessionSettings(deps, change, false) : folder;
     if (!outcome.ok) {
       if (change.folderRecord === undefined) return stoppedBy(outcome.error, changed);
       warnFolder(deps, change, outcome.error);

@@ -4,6 +4,7 @@ import { absolutePath, branchName, isSlug, pathText, slug } from '../config/prim
 import type { FactoryConfig } from '../config/schema.js';
 import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps, TextDecode } from '../core/deps.js';
+import { comparable } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { LINK_REMEDY, writeInFolder } from '../core/safe-write.js';
@@ -69,6 +70,11 @@ export type WorkerLocation = Pick<CopyWorkerRecord, LocationKey> | Pick<FolderWo
 export const workerFolderOf = (record: WorkerLocation): string => record.folder ?? record.workCopy;
 
 export const workerProjectOf = (record: WorkerRecord): string | null => record.project ?? null;
+
+/** The workers of the list that use this folder of the user. A record holds the real path, so the written paths are compared. */
+export const workersInFolder = (deps: Deps, workers: readonly WorkerRecord[], folder: string): readonly FolderWorkerRecord[] =>
+  workers.filter((record): record is FolderWorkerRecord =>
+    record.folder !== undefined && comparable(deps, record.folder) === comparable(deps, folder));
 
 /** What a caller gives to make a record. The write sets the schema id and the time. */
 export type NewWorker = Omit<CopyWorkerRecord, 'createdAt'> | Omit<FolderWorkerRecord, 'createdAt'>;

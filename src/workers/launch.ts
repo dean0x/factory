@@ -10,11 +10,13 @@ import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } fro
 import { tmuxStep } from '../launch/tmux-run.js';
 import { commands, commandText, env, keys, roles, roleText, tmuxNames, values, workerRecord } from '../names.js';
 import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
-import { settleSessionSettings } from '../state/session-settings.js';
+import { layoutOf } from '../state/layout.js';
+import { settleSessionSettings, type SessionSettings } from '../state/session-settings.js';
+import { withStateLock } from '../state/state-lock.js';
 import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
 import { closePane, type BoundPane } from './panes.js';
 import { requireWorkerFolder, resumeCommand, resumeLine } from './folder.js';
-import { workerFolderOf, type CopyWorkerRecord, type FolderWorkerRecord } from './registry.js';
+import { readWorkerRecord, workerFolderOf, type CopyWorkerRecord, type FolderWorkerRecord } from './registry.js';
 import { requireRoleText } from './role-text.js';
 import { closeWorkerPane } from './slot.js';
 
@@ -23,6 +25,27 @@ import { closeWorkerPane } from './slot.js';
  * after a machine restart all call `launchWorker`, so they apply the same checks, the same proxy rules and the same argument
  * list. The checks come first and the pane comes last: a check that fails starts nothing.
  */
+
+/**
+ * Bring the settings of the session folder up to date. For a folder of the user this runs under the state lock, as a dismiss does,
+ * with the record read again there: so a dismiss of another worker of the folder runs before the write or after it. That dismiss
+ * can give this record a backup, so the write uses the record of now when it is still the same record.
+ */
+const settleLaunchSettings = async (
+  deps: Deps, worker: FolderWorkerRecord | undefined, settings: SessionSettings & { readonly workerId: string },
+): ReturnType<typeof settleSessionSettings> => {
+  if (worker === undefined) return settleSessionSettings(deps, settings);
+  const { home, workerId } = settings;
+  return withStateLock(deps, layoutOf(home), async () => {
+    const read = await readWorkerRecord(deps, home, workerId);
+    if (!read.ok) return read;
+    const now = read.value.state === 'valid' ? read.value.record : null;
+    const same = now !== null && now.folder === worker.folder && now.createdAt === worker.createdAt;
+    // A record with a backup takes no new name, so no later check sees that it changed.
+    if (!same && worker.settingsBackup !== undefined) return failure(`the record of the ${roles.worker} ${workerId} changed or is gone`);
+    return settleSessionSettings(deps, { ...settings, folderRecord: same ? now : worker });
+  });
+};
 
 /** The proxy that a session uses. */
 export interface ProxyChoice {
@@ -275,10 +298,9 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   if (!argv.ok) return failure(argv.error);
 
   const { idle_compaction: idleCompaction } = config.core.session;
-  const settings = await settleSessionSettings(deps, {
-    home, folder, workerId, command: resumeLine(workerId), idleCompaction,
-    ...(worker.folder === undefined ? {} : { folderRecord: worker }),
-  });
+  const settings = await settleLaunchSettings(
+    deps, worker.folder === undefined ? undefined : worker, { home, folder, workerId, command: resumeLine(workerId), idleCompaction },
+  );
   if (!settings.ok) return settings;
   const kept = worker.folder !== undefined && settings.value.kind === 'written' ? settings.value.kept : undefined;
   const launchError = (error: CliError): CliResult<never> =>
