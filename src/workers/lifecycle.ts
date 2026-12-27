@@ -1,12 +1,11 @@
 import { err, ok } from '../core/result.js';
-import { asSentence, failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { requireHookTarget } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { killSessionArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, env, files, roles, type CommandName } from '../names.js';
-import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
+import { commandLines, commands, commandText, env, roles, type CommandName } from '../names.js';
 import { readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
 import { folderSettingsFault } from './folder.js';
 import { chooseProxy, requireWorkerFolder, type ProxyAnswers, type ProxyWish } from './launch.js';
@@ -225,24 +224,6 @@ export const withStopped = (error: CliError, stopped: readonly string[]): CliErr
   }`,
 });
 
-/** What `clearMark` did: the outcome of `clearActiveMark`, or `failed` for a mark that could not be cleared (a warning was printed). */
-export type MarkOutcome = ClearOutcome | 'failed';
-
-/**
- * Clears the mark of the active machine of this machine. A fault is a warning: the mark is advice, and the command goes on.
- * `command` is the command that the caller runs, and the warning names it as the command to run again after a fix.
- */
-export const clearMark = async (deps: Deps, home: string, command: CommandName): Promise<MarkOutcome> => {
-  const cleared = await clearActiveMark(deps, home, command);
-  if (cleared.ok) return cleared.value;
-  const { disk, message, hint } = cleared.error;
-  const fact = disk === 'removed' ? `The mark is removed on disk (${files.activeMachine}). The removal has no confirmed commit.`
-    : disk === 'unknown' ? `Cannot check ${files.activeMachine} on disk.`
-    : `The mark of the active machine is not cleared (${files.activeMachine}${disk === 'present' ? ' is on disk' : ''}).`;
-  deps.warn([fact, asSentence(message), hint].filter(Boolean).join(' '));
-  return 'failed';
-};
-
 /**
  * What a reboot tells a person to do after a fault that comes after its first stop. While the session runs, `reboot` run again
  * stops what is left and starts the stopped workers. After the session ended, `start` makes the session again and resumes the workers.
@@ -266,19 +247,14 @@ export const rebootFault = (error: CliError, stopped: readonly string[], session
 const faultBeforeEnd = (command: CommandName, error: CliError, stopped: readonly string[]): CliError =>
   command === commands.reboot ? rebootFault(error, stopped, false) : withStopped(error, stopped);
 
-export interface EndedSession {
-  readonly stopped: readonly string[];
-  readonly mark: MarkOutcome;
-}
-
 export interface EndRequest extends StopAllRequest {
-  /** The command that ends the session. A fault names it in the remedy, and a mark that is not cleared names it as the command to run again. */
+  /** The command that ends the session. A fault names it in the remedy. */
   readonly command: CommandName;
   /**
-   * Called with what is done, right before the session ends. A command that runs in a pane of the session needs it: the end of
-   * the session ends the command, so the command can not report after the end.
+   * Called with the workers that stopped, right before the session ends. A command that runs in a pane of the session needs it: the
+   * end of the session ends the command, so the command can not report after the end.
    */
-  readonly beforeEnd?: (done: EndedSession) => void;
+  readonly beforeEnd?: (stopped: readonly string[]) => void;
 }
 
 /**
@@ -298,23 +274,21 @@ const stopCoordinator = async (deps: Deps, session: string, command: CommandName
 };
 
 /**
- * Ends the session of the node after the checks: each worker stops (`stopWorkers`), the mark of the active machine is cleared, the
- * program of the coordinator pane gets TERM (`stopCoordinator`), and the session ends by its exact name. The mark is cleared before
- * the session ends, so a fault of the end leaves a session with no worker and no mark, and the command run again ends it. A fault
- * at any step names the workers that stopped before it.
+ * Ends the session of the node after the checks: each worker stops (`stopWorkers`), the program of the coordinator pane gets TERM
+ * (`stopCoordinator`), and the session ends by its exact name. A fault of the end leaves a session with no worker, and the command
+ * run again ends it. A fault at any step names the workers that stopped before it. The value is the ids of the stopped workers.
  */
-export const endSession = async (deps: Deps, request: EndRequest): Promise<CliResult<EndedSession>> => {
-  const { home, session, command, beforeEnd } = request;
+export const endSession = async (deps: Deps, request: EndRequest): Promise<CliResult<readonly string[]>> => {
+  const { session, command, beforeEnd } = request;
   const run = await stopWorkers(deps, request);
   if (run.fault !== null) return err(faultBeforeEnd(command, run.fault, run.stopped));
-  const done: EndedSession = { stopped: run.stopped, mark: await clearMark(deps, home, command) };
   const coordinator = await stopCoordinator(deps, session, command);
   if (!coordinator.ok) return err(faultBeforeEnd(command, coordinator.error, run.stopped));
-  beforeEnd?.(done);
+  beforeEnd?.(run.stopped);
   const ended = await tmuxStep(deps, killSessionArgs(session));
   if (!ended.ok) {
     const fault = failure(ended.error.message, `Run "${commandText(command)}" again.`);
     return err(faultBeforeEnd(command, fault.error, run.stopped));
   }
-  return ok(done);
+  return ok(run.stopped);
 };

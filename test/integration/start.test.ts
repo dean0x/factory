@@ -675,11 +675,8 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect((await stat(settingsFileOf())).mode & 0o777).toBe(0o600);
     const added = (await treeOf(box.node)).filter((path) => !before.includes(path));
-    // The start of a new session also writes the machine id and commits the mark of the active machine in the state folder.
     const outsideState = added.filter((path) => path !== '.factory' && !path.startsWith('.factory/'));
     expect(outsideState).toEqual(['coordinator/.claude', 'coordinator/.claude/settings.local.json']);
-    expect(added).toContain('.factory/active-machine.json');
-    expect(added).toContain('.factory/state/machine-id');
     expect(await treeOf(userClaude)).toEqual(userBefore);
     expect(await readFile(join(userClaude, 'settings.json'), 'utf8')).toBe('{"model":"sonnet"}\n');
   });
@@ -775,9 +772,6 @@ const SESSIONS = {
   beta: '7a1b9c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
 } as const;
 const COORDINATOR_SESSION = '0b6c1f9e-2d3a-4b5c-8d7e-9f0a1b2c3d4e';
-const OTHER_MACHINE = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const MARK_COMMIT = 'chore: mark this machine as the active one';
 
 /**
  * A fake claude that tells what the recovery needs to know for each session. The names of its files end with the session marker:
@@ -858,9 +852,6 @@ const workerPanes = async (): Promise<string[]> =>
 const hasWorkerPane = async (id: string): Promise<boolean> => (await workerPanes()).some((line) => line.endsWith(` ${id}`));
 
 const pointerOf = (id: string): string => join(stateOf(), 'workers', id, 'last-session');
-
-const markText = (machine: string): string =>
-  `${JSON.stringify({ schema: 'factory.active-machine/v1', machine, at: '2029-12-31T10:00:00.000Z' })}\n`;
 
 /**
  * Make the node, start its session, and make the workers alpha and beta. The fake claude is the one that acts on `--resume`.
@@ -1014,80 +1005,49 @@ describe.skipIf(!hasTmux)(
   },
 );
 
-describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built binary)', () => {
-  it('writes the machine id once and commits the mark with the first start', async () => {
-    await initNode();
-    const started = await startFactory();
-    expect({ code: started.code, stderr: started.stderr }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
-    await waitForLaunch();
+describe.skipIf(!hasTmux)('factory start: the files of the state repo (built binary)', () => {
+  const stateLog = async (): Promise<string> => (await box.git(stateOf(), ['log', '--format=%H'])).stdout;
 
-    const idFile = join(stateOf(), 'state', 'machine-id');
-    const markFile = join(stateOf(), 'active-machine.json');
-    const id = (await readFile(idFile, 'utf8')).trim();
-    expect(id).toMatch(UUID);
-    expect((await stat(idFile)).mode & 0o777).toBe(0o600);
-    const mark = JSON.parse(await readFile(markFile, 'utf8')) as Record<string, unknown>;
-    expect(mark).toMatchObject({ schema: 'factory.active-machine/v1', machine: id });
-    expect(Number.isNaN(Date.parse(String(mark['at'])))).toBe(false);
-    expect((await box.git(stateOf(), ['ls-files', '--', 'active-machine.json'])).stdout.trim()).toBe('active-machine.json');
-    expect((await box.git(stateOf(), ['status', '--porcelain', '--', 'active-machine.json'])).stdout).toBe('');
-    expect((await box.git(stateOf(), ['log', '-1', '--format=%s'])).stdout.trim()).toBe(MARK_COMMIT);
-
-    await stopServer();
-    const again = await startFactory();
-    expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
-    expect((await readFile(idFile, 'utf8')).trim()).toBe(id);
-    expect(JSON.parse(await readFile(markFile, 'utf8'))).toMatchObject({ machine: id });
-  }, RECOVERY_CASE_MS);
-
-  it('takes the mark of another machine with no warning, resumes the workers and exits 0', async () => {
+  it('leaves an old active machine file as it is, makes no commit and resumes the workers', async () => {
     await killedServer();
-    await writeFile(join(stateOf(), 'active-machine.json'), markText(OTHER_MACHINE));
+    const file = join(stateOf(), 'active-machine.json');
+    const old = '{"schema":"factory.active-machine/v1","machine":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","at":"2029-12-31T10:00:00.000Z"}\n';
+    await writeFile(file, old);
     expect((await box.git(stateOf(), ['add', 'active-machine.json'])).code).toBe(0);
-    expect((await box.git(stateOf(), ['commit', '-q', '-m', 'mark another machine'])).code).toBe(0);
+    expect((await box.git(stateOf(), ['commit', '-q', '-m', 'an old file'])).code).toBe(0);
+    const log = await stateLog();
 
     const again = await startFactory();
     expect(again.code, again.stderr).toBe(0);
-    expect(again.stderr).not.toContain(OTHER_MACHINE);
     expect(again.stdout).toContain('Resumed the workers: alpha, beta.');
-    const id = (await readFile(join(stateOf(), 'state', 'machine-id'), 'utf8')).trim();
-    const mark = JSON.parse(await readFile(join(stateOf(), 'active-machine.json'), 'utf8')) as Record<string, unknown>;
-    expect(mark['machine']).toBe(id);
-    expect(mark['machine']).not.toBe(OTHER_MACHINE);
-    expect((await box.git(stateOf(), ['status', '--porcelain', '--', 'active-machine.json'])).stdout).toBe('');
-    expect((await box.git(stateOf(), ['log', '-1', '--format=%s'])).stdout.trim()).toBe(MARK_COMMIT);
+    expect(await readFile(file, 'utf8')).toBe(old);
+    expect((await box.git(stateOf(), ['ls-files', '--', 'active-machine.json'])).stdout.trim()).toBe('active-machine.json');
+    expect(await stateLog()).toBe(log);
   }, RECOVERY_CASE_MS);
 
-  it('claims a mark of another machine and names the worker with no pane, but resumes no worker, when the session runs already', async () => {
+  it('names the worker with no pane, but resumes no worker, when the session runs already', async () => {
     await recoveringNode();
     const alphaPanes = (await workerPanes()).filter((line) => line.endsWith(' alpha')).map((line) => line.split(' ')[0] ?? '');
     expect(alphaPanes).toHaveLength(1);
     expect((await tmux(['kill-pane', '-t', alphaPanes[0] ?? ''])).code).toBe(0);
-    await writeFile(join(stateOf(), 'active-machine.json'), markText(OTHER_MACHINE));
-    expect((await box.git(stateOf(), ['add', 'active-machine.json'])).code).toBe(0);
-    expect((await box.git(stateOf(), ['commit', '-q', '-m', 'mark another machine'])).code).toBe(0);
 
     const again = await startFactory();
     expect(again.code, again.stderr).toBe(0);
-    expect(again.stderr).not.toContain(OTHER_MACHINE);
     expect(again.stderr).toContain('"factory worker resume alpha"');
     expect(again.stderr).not.toContain('factory worker resume beta');
     expect(await hasWorkerPane('alpha')).toBe(false);
     expect(await hasWorkerPane('beta')).toBe(true);
-    const id = (await readFile(join(stateOf(), 'state', 'machine-id'), 'utf8')).trim();
-    expect(JSON.parse(await readFile(join(stateOf(), 'active-machine.json'), 'utf8'))).toMatchObject({ machine: id });
-    expect((await box.git(stateOf(), ['log', '-1', '--format=%s'])).stdout.trim()).toBe(MARK_COMMIT);
   }, RECOVERY_CASE_MS);
 
-  it('writes no machine id and no mark when the session runs already and the mark names this machine', async () => {
+  it('writes nothing when the session runs already', async () => {
     await initNode();
     expect((await startFactory()).code).toBe(0);
     await waitForLaunch();
     const before = await treeOf(box.node);
-    const log = (await box.git(stateOf(), ['log', '--format=%H'])).stdout;
+    const log = await stateLog();
     const again = await startFactory();
     expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: '' });
     expect(await treeOf(box.node)).toEqual(before);
-    expect((await box.git(stateOf(), ['log', '--format=%H'])).stdout).toBe(log);
+    expect(await stateLog()).toBe(log);
   }, RECOVERY_CASE_MS);
 });

@@ -1117,36 +1117,6 @@ describe('init: the state repository', () => {
     expect(deps.files.get(`${HOME}/.factory/note.txt`)).toBe('Owner text.');
   });
 
-  describe('the git config of the new repository', () => {
-    const staging = `${HOME}/.factory.tmp-4242`;
-    const copied = (key: string) => setup({ configList: { [staging]: `local\0${key}\ncat\0` } });
-
-    it.each(['filter.x.clean', 'hook.x.command'])('makes the first commit with %s from the git template', async (key) => {
-      const { deps } = copied(key);
-      const result = await runInit(deps, options());
-      expect(result.ok && result.value.json['committed']).toBe(true);
-      expect(deps.files.has(`${HOME}/.factory/node.json`)).toBe(true);
-    });
-
-    it('stops with exit 1 for a reserved filter name, names the key, and stages and commits nothing', async () => {
-      const { deps, log } = copied('filter.unset.clean');
-      const result = await runInit(deps, options());
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('filter.unset.clean') } });
-      expect(messageOf(result)).toContain('then run "factory init" again.');
-      expect(log.commands().filter((line) => /^(add|update-index|update-ref) /.test(line) || line.includes('commit -q'))).toEqual([]);
-      expect(deps.files.has(`${HOME}/.factory/node.json`)).toBe(false);
-    });
-
-    it('checks the config after the work tree check and before a file is staged', async () => {
-      const { deps, log } = setup();
-      expect((await runInit(deps, options())).ok).toBe(true);
-      const lines = log.commands();
-      const check = lines.indexOf('config --list --show-scope --includes -z');
-      expect(check).toBeGreaterThan(lines.indexOf('rev-parse --is-inside-work-tree --show-prefix'));
-      expect(check).toBeLessThan(lines.findIndex((line) => line.startsWith('add')));
-    });
-  });
-
   it('sets no core.hooksPath and makes no file in the git folder of the state repo', async () => {
     const { deps, log } = setup();
     expect((await runInit(deps, options())).ok).toBe(true);

@@ -688,13 +688,6 @@ describe('upgrade: the Git hook of an earlier version in the state repo', () => 
       const error = await refused({ run: (inner) => (call) => (call.args.includes('status') ? exited(0, 'UU node.json\0') : inner(call)) });
       expect(error.message).toContain('has an unfinished merge for these paths: node.json');
     });
-
-    it('when the git config has a reserved filter name, and names the key', async () => {
-      const error = await refused({ run: (inner) => (call) =>
-        call.args.includes('--show-scope') ? exited(0, 'local\0filter.unset.clean\ngit-lfs clean\0') : inner(call) });
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain('filter.unset.clean');
-    });
   });
 });
 
@@ -2736,8 +2729,8 @@ describe('upgrade: a node of schema 1', () => {
     const { run, steps } = traceGitLimits(deps.run, () => deps.files.has(lock));
     const error = refusal(await upgrade({ ...deps, run }));
     expect(error.message).toContain('cannot advance the state commit');
-    expect(steps).toHaveLength(47);
-    expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);
+    expect(steps).toHaveLength(46);
+    expect(steps.filter((ms) => ms === 15_000)).toHaveLength(6);
     expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
     expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(297_000);
   });

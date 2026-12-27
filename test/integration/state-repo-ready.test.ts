@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import {
-  currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit, requireNoReservedFilterNames,
+  currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit,
   requireStateRepoReady, requireWorkTreeTop, stateStatusOf, type StateRepoReady,
 } from '../../src/core/git.js';
 import { saveState } from '../../src/state/save.js';
@@ -15,7 +15,7 @@ import { scaled } from './load.js';
 
 /**
  * The checks that run before a step changes the state repo, with real git in a scratch folder with its own HOME and git identity:
- * the names of the filter drivers in the git config, and the ready check (no conflict, no filter on a file of the save).
+ * the ready check (no conflict, no filter on a file of the save).
  * The calls run in the test process, with the git of the scratch HOME.
  */
 
@@ -190,23 +190,6 @@ describe('the state config from the parent command', () => {
   );
 });
 
-const reservedScopes = ['local', 'worktree', 'global', 'system', 'command'] as const;
-
-const setReservedFilter = async (scope: typeof reservedScopes[number], name: string, program: string): Promise<void> => {
-  if (scope === 'command') return setCommandConfig('GIT_CONFIG_COUNT', `filter.${name}.clean`, program);
-  const text = `[filter "${name}"]\n\tclean = ${program}\n`;
-  if (scope === 'local') return appendToLocalConfig(text);
-  if (scope === 'global') return appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', text);
-  if (scope === 'worktree') {
-    await appendToLocalConfig('[extensions]\n\tworktreeConfig = true\n');
-    return writeFile(join(stateDir, '.git', 'config.worktree'), text);
-  }
-  const system = join(box.root, 'gitconfig-system');
-  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
-  vi.stubEnv('GIT_CONFIG_SYSTEM', system);
-  return writeFile(system, text);
-};
-
 const enableGlobalFilter = async () => {
   const filter = await writeProgram('attr-filter', true);
   await appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', `[filter "checked"]\n\tclean = ${filter.program}\n`);
@@ -293,28 +276,6 @@ describe('an unfinished state merge', () => {
       message: expect.stringContaining('merge'), hint: expect.stringContaining('Finish the merge'),
     } });
     expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
-  });
-});
-
-describe('filter names that Git cannot distinguish from an attribute state', () => {
-  it.each(reservedScopes.flatMap((scope) => ['unset', 'unspecified'].map((name) => [scope, name] as const)))(
-    'refuses a %s filter named %s', async (scope, name) => {
-      await expectReady();
-      const { program, marker } = await writeProgram('reserved', true);
-      await setReservedFilter(scope, name, program);
-
-      expect(await ready()).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`filter.${name}.clean`) } });
-      expect(existsSync(marker)).toBe(false);
-    },
-  );
-
-  it('finds a reserved name in a file that the local config includes', async () => {
-    const included = join(box.root, 'filter.cfg');
-    await writeFile(included, '[filter "unset"]\n\tclean = cat\n');
-    await appendToLocalConfig(`[include]\n\tpath = ${included}\n`);
-    expect(await requireNoReservedFilterNames(deps, stateDir, commands.upgrade)).toMatchObject({
-      ok: false, error: { kind: 'failure', message: expect.stringContaining('filter.unset.clean') },
-    });
   });
 });
 

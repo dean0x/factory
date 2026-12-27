@@ -5,7 +5,7 @@ import { runCli } from '../../src/cli/run.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { activeMachine, env, files, roleText, schemaIds, stateLock, tmuxNames, type HookEvent } from '../../src/names.js';
+import { env, roleText, schemaIds, tmuxNames, type HookEvent } from '../../src/names.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
@@ -21,7 +21,7 @@ import {
   type RunCall,
 } from '../helpers/fake-deps.js';
 import { CLAUDE_ENV, conversationFile, lastEventOf, seedConversations } from '../helpers/conversation.js';
-import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
+import { gitHandler } from '../helpers/git-fake.js';
 import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { runReboot, runRestart, runShutdown } from '../helpers/package-registry.js';
@@ -36,16 +36,15 @@ import { endsPane, startsSessions, withProgram, type Program } from '../helpers/
 
 const STATE_DIR = `${HOME}/.factory`;
 const RUNTIME_DIR = `${STATE_DIR}/state`;
-const MACHINE_ID_FILE = `${RUNTIME_DIR}/machine-id`;
-const MARK_FILE = `${STATE_DIR}/active-machine.json`;
+/** A file that factory 0.9.0 wrote at each start. */
+const OLD_MARK_FILE = `${STATE_DIR}/active-machine.json`;
+const OLD_MARK = '{"schema":"factory.active-machine/v1","machine":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","at":"2029-12-31T10:00:00.000Z"}\n';
 const COORDINATOR = `${HOME}/coordinator`;
 /** A tracked instruction file goes to every receiver of the root, so the root checks warn about it. */
 const SHARED_RULES = 'AGENTS.md';
 const SETTINGS_FILE = `${COORDINATOR}/.claude/settings.local.json`;
 const COPIES = `${HOME}/work-copies/web`;
 const OWN_SETTINGS = `${JSON.stringify(ownSettingsEntries, null, 2)}\n`;
-const OWN_MACHINE = '00000000-0000-4000-8000-000000000001';
-const OTHER_MACHINE = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const OTHER_HOME = '/w/other-factory';
 const PROXY_URL = 'http://127.0.0.1:8080/secret-path';
 const SECOND_PROXY_URL = 'http://127.0.0.1:8081/second-path';
@@ -109,21 +108,11 @@ interface Setup {
   /** The paths that git tracks in the home. Default: none. */
   readonly tracked?: readonly string[];
   readonly links?: Readonly<Record<string, string>>;
-  /** The mark of the active machine: of this machine, or of another one. Default: no mark. */
-  readonly mark?: 'own' | 'other';
   readonly fetch?: FetchHandler;
   /** The process of this worker, or of the coordinator, does not end after TERM. */
   readonly stuck?: Id | 'coordinator';
   /** True: the program of the coordinator pane has ended, and the pane stays. */
   readonly endedCoordinator?: boolean;
-  /** The exit code of the commit in the state repo. Default: 0. */
-  readonly commitExit?: number;
-  /** The exit code of the list of the config scopes of the state repo. Default: 0. Git older than 2.26 exits with 129. */
-  readonly configListExit?: number;
-  /** What `git --version` prints. Default: a git that is new enough. */
-  readonly gitVersion?: string;
-  /** False: git has no user.name and user.email. Default: true. */
-  readonly identity?: boolean;
   /** The first word of a tmux command that fails with exit code 1, for example `kill-session`. */
   readonly failing?: string;
   /** What the program of a new pane does. Default: each resume starts the session of its worker. */
@@ -149,21 +138,9 @@ interface Made {
 
 const answers: FetchHandler = () => ok({ status: 200 });
 
-const gitAnswer = (setup: Setup, { handler } = gitHandler({
-  saves: { [STATE_DIR]: setup.mark === undefined ? {} : {
-    files: { [files.activeMachine]: markText(setup.mark === 'own' ? OWN_MACHINE : OTHER_MACHINE) },
-  } },
-})) => (call: RunCall) => {
-  const commitExit = setup.commitExit ?? 0;
-  const identity = setup.identity ?? true;
-  if (call.args.length === 1 && call.args[0] === '--version') return exited(0, setup.gitVersion ?? DEFAULT_GIT_VERSION);
-  const command = withoutStateWords(call.args).slice(2).join(' ');
-  if (call.args[1] === STATE_DIR) {
-    if (command === 'config user.name' || command === 'config user.email') return identity ? exited(0, 'Git User\n') : exited(1);
-    if (command.startsWith('config --list') && setup.configListExit !== undefined) return exited(setup.configListExit, '', 'error: unknown option');
-    if (commitExit !== 0 && command.startsWith('update-ref ')) return exited(commitExit);
-    return handler(call);
-  }
+const gitAnswer = (setup: Setup, { handler } = gitHandler({ saves: { [STATE_DIR]: {} } })) => (call: RunCall) => {
+  if (call.args[1] === STATE_DIR) return handler(call);
+  const command = call.args.slice(2).join(' ');
   if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
   if (command === 'ls-files -z') return exited(0, (setup.tracked ?? []).map((path) => `${path}\0`).join(''));
   if (call.args[2] === 'check-ignore') return exited(0);
@@ -193,13 +170,6 @@ const paneOf = (id: Id, spec: WorkerSpec): readonly PaneFixture[] => {
 const must = (result: { readonly ok: boolean; readonly error?: { readonly message: string } }): void => {
   if (!result.ok) throw new Error(result.error?.message ?? 'the seed failed');
 };
-
-const markText = (machine: string): string =>
-  `${JSON.stringify({
-    [activeMachine.keys.schema]: schemaIds.activeMachine,
-    [activeMachine.keys.machine]: machine,
-    [activeMachine.keys.at]: '2029-12-31T10:00:00.000Z',
-  })}\n`;
 
 const seedWorker = async (deps: FakeDeps, id: Id, spec: WorkerSpec, prompted: boolean): Promise<void> => {
   must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
@@ -297,10 +267,6 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   if (setup.coordinatorResumes === true) {
     must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
     must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(setup.unsaved?.includes(COORDINATOR_SESSION) !== true), NODE));
-  }
-  if (setup.mark !== undefined) {
-    deps.seed(MACHINE_ID_FILE, `${OWN_MACHINE}\n`);
-    deps.seed(MARK_FILE, markText(setup.mark === 'own' ? OWN_MACHINE : OTHER_MACHINE));
   }
   deps.warned.splice(0);
   events.splice(0);
@@ -687,7 +653,7 @@ describe('shutdown', () => {
       ['shutdown', shutdown, 'Run "factory shutdown" again, or end the process yourself.'],
       ['reboot', reboot, REBOOT_AGAIN],
     ] as const)('%s: a coordinator that does not end keeps the session, sends no other signal and gives a remedy', async (_name, run, hint) => {
-      const made = await make({ stuck: 'coordinator', mark: 'own' });
+      const made = await make({ stuck: 'coordinator' });
       const error = await failed(run(made));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain(`the process ${made.coordinatorPid} of the pane ${made.coordinator} did not end`);
@@ -825,15 +791,14 @@ describe('shutdown', () => {
     expectNothingStopped(made);
   });
 
-  it('names the workers that stopped when a process does not end, and keeps the session and the mark', async () => {
-    const made = await make({ stuck: 'beta', mark: 'own' });
+  it('names the workers that stopped when a process does not end, and keeps the session', async () => {
+    const made = await make({ stuck: 'beta' });
     const error = await failed(shutdown(made));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(`the process ${PID.beta}`);
     expect(error.message).toContain('Stopped before this fault: alpha');
     expect(made.deps.terminated).toEqual([PID.alpha, PID.beta]);
     expect(countOf(made, 'kill-session')).toBe(0);
-    expect(made.deps.files.has(MARK_FILE)).toBe(true);
   });
 
   it('exits 4 and stops nothing for a pane that the launch did not make, also when workers come before it in order', async () => {
@@ -871,17 +836,16 @@ describe('shutdown', () => {
 
   describe('from a pane of its own session', () => {
     it('prints the report before it ends the session, because the end of the session ends the command', async () => {
-      const made = await make({ from: 'coordinator', mark: 'own' });
+      const made = await make({ from: 'coordinator' });
       const output = await succeeded(shutdown(made));
       const killAt = made.events.indexOf('tmux kill-session');
       expect(made.events.slice(0, killAt)).toContain('warn');
       expect(made.events.slice(killAt)).not.toContain('warn');
       const report = made.deps.warned.join('\n');
       expect(report).toContain('Stopped the workers: alpha, beta, gamma.');
-      expect(report).toContain('Cleared the mark of the active machine.');
       expect(report).toContain(`The tmux session ${NODE} ends next`);
       expect(output.failed).toBe(false);
-      expect(output.json).toMatchObject({ schema: schemaIds.shutdown, running: true, workers: ['alpha', 'beta', 'gamma'], mark: 'cleared' });
+      expect(output.json).toMatchObject({ schema: schemaIds.shutdown, running: true, workers: ['alpha', 'beta', 'gamma'] });
     });
 
     it('sends no signal to its own coordinator pane: the report comes first, then the session ends', async () => {
@@ -900,111 +864,25 @@ describe('shutdown', () => {
     });
 
     it('prints nothing at once when it runs outside the session', async () => {
-      const made = await make({ mark: 'own' });
+      const made = await make();
       await succeeded(shutdown(made));
       expect(made.deps.warned).toEqual([]);
       expect(made.events).not.toContain('warn');
     });
   });
 
-  describe('the mark of the active machine', () => {
-    it('clears the mark of this machine before it ends the session, and commits the removal', async () => {
-      const made = await make({ mark: 'own' });
-      const output = await succeeded(shutdown(made));
-      expect(made.deps.files.has(MARK_FILE)).toBe(false);
-      expect(textOf(output)).toContain('Cleared the mark of the active machine.');
-      expect(output.json).toMatchObject({ mark: 'cleared' });
-      expect(countOf(made, 'kill-session')).toBe(1);
-      const commitAt = made.events.indexOf('git update-ref');
-      expect(commitAt).toBeGreaterThan(made.events.lastIndexOf(`terminate ${PID.gamma}`));
-      expect(commitAt).toBeLessThan(made.events.indexOf('tmux kill-session'));
-    });
-
-    it.each([
-      ['shutdown', shutdown, 'Run "factory shutdown" again.'],
-      ['reboot', reboot, REBOOT_AGAIN],
-    ] as const)('%s: the mark is cleared and committed already when the session does not end, and the remedy names the command', async (_name, run, hint) => {
-      const made = await make({ mark: 'own', failing: 'kill-session' });
-      const error = await failed(run(made));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain('Stopped before this fault: alpha, beta, gamma');
-      expect(error.hint).toBe(hint);
-      expect(made.deps.files.has(MARK_FILE)).toBe(false);
-      const commitAt = made.events.indexOf('git update-ref');
-      expect(commitAt).toBeGreaterThanOrEqual(0);
-      expect(commitAt).toBeLessThan(made.events.indexOf('tmux kill-session'));
-    });
-
-    it('keeps a mark that names another machine, and says so', async () => {
-      const made = await make({ mark: 'other' });
-      const output = await succeeded(shutdown(made));
-      expect(made.deps.files.get(MARK_FILE)).toBe(markText(OTHER_MACHINE));
-      expect(textOf(output)).toContain('names another machine, so it stays');
-      expect(made.deps.warned).toEqual([]);
-    });
-
-    it('clears the mark of this machine also when no session runs', async () => {
-      const made = await make({ sessions: {}, mark: 'own' });
-      const output = await succeeded(shutdown(made));
-      expect(made.deps.files.has(MARK_FILE)).toBe(false);
-      expect(textOf(output)).toContain('Nothing runs');
-      expect(textOf(output)).toContain('Cleared the mark of the active machine.');
-    });
-
-    it('names shutdown in the warning when the mark can not be cleared', async () => {
-      const made = await make({ mark: 'own', identity: false });
-      await succeeded(shutdown(made));
-      expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain('The mark of the active machine is not cleared');
-      expect(made.deps.warned[0]).toContain('then run "factory shutdown" again.');
-    });
-
-    it('warns and still ends the session, with exit 0, when the commit of the mark fails', async () => {
-      const made = await make({ mark: 'own', commitExit: 1 });
-      const output = await succeeded(shutdown(made));
-      expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain('The mark of the active machine is not cleared');
-      expect(output.failed).toBe(false);
-      expect(output.json).toMatchObject({ mark: 'failed' });
-      expect(made.deps.warned[0]).toContain(files.activeMachine);
-      expect(countOf(made, 'kill-session')).toBe(1);
-      expect(made.deps.files.get(MARK_FILE)).toBe(markText(OWN_MACHINE));
-    });
-
-    it('ends the session and reports an uncommitted removal when the state lock is lost', async () => {
-      const made = await make({ mark: 'own' });
-      const lock = `${layoutOf(HOME).locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
-      const base = made.deps;
-      const deps = { ...base, fs: { ...base.fs, removeFile: async (path: string) => {
-        const removed = await base.fs.removeFile(path);
-        if (removed.ok && path === MARK_FILE) base.seed(lock, 'other owner\n');
-        return removed;
-      } } };
-      const output = await succeeded(shutdown({ ...made, deps }));
-      expect(output.failed).toBe(false);
-      expect(output.json).toMatchObject({ mark: 'failed' });
-      expect(countOf(made, 'kill-session')).toBe(1);
-      expect(base.files.has(MARK_FILE)).toBe(false);
-      expect(base.warned[0]).toContain('removed on disk');
-      expect(base.warned[0]).toContain('active-machine.json');
-      expect(base.warned[0]).toContain('Wait for the other command');
-    });
-
-    it('warns with the lock path, writes and commits nothing, and still ends the session, with exit 0, when another writer holds the state lock', async () => {
-      const lockFile = `${layoutOf(HOME).locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
-      const made = await make({ mark: 'own' });
-      made.deps.seed(lockFile, '1\n');
-      const output = await succeeded(shutdown(made));
-      expect(output.failed).toBe(false);
-      expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain('The mark of the active machine is not cleared');
-      expect(made.deps.warned[0]).toContain(lockFile);
-      expect(output.json).toMatchObject({ mark: 'failed' });
-      expect(made.deps.files.get(MARK_FILE)).toBe(markText(OWN_MACHINE));
-      expect(made.deps.files.get(lockFile)).toBe('1\n');
-      expect(made.events.filter((event) => event.startsWith('git '))).toEqual([]);
-      expect(countOf(made, 'kill-session')).toBe(1);
-    });
+  it.each<[string, Setup, number]>([
+    ['a session that runs', {}, 1],
+    ['no session', { sessions: {} }, 0],
+  ])('leaves an old active machine file as it is and makes no commit, with %s', async (_name, setup, ends) => {
+    const made = await make(setup);
+    made.deps.seed(OLD_MARK_FILE, OLD_MARK);
+    const output = await succeeded(shutdown(made));
+    expect(output.failed).toBe(false);
+    expect(made.deps.warned).toEqual([]);
+    expect(made.deps.files.get(OLD_MARK_FILE)).toBe(OLD_MARK);
+    expect(made.events.filter((event) => event.startsWith('git '))).toEqual([]);
+    expect(countOf(made, 'kill-session')).toBe(ends);
   });
 });
 
@@ -1383,54 +1261,6 @@ describe('reboot', () => {
     });
   });
 
-  describe('the git that the start path needs (git 2.26)', () => {
-    /** The exit code of a git that does not know the option `--show-scope`. */
-    const UNKNOWN_OPTION = 129;
-    const writes = (made: Made): string[] => made.events.filter((event) => event.startsWith('write '));
-
-    it('exits 1, stops nothing and makes no session when git cannot list the config scopes', async () => {
-      const made = await make({ configListExit: UNKNOWN_OPTION });
-      const error = await failed(reboot(made));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain('git 2.26');
-      expectNothingStopped(made);
-      expect(countOf(made, 'new-session')).toBe(0);
-      expect(made.tmux.sessions().get(NODE)).toBe(HOME);
-      expect(writes(made)).toEqual([]);
-      expect(made.deps.warned).toEqual([]);
-    });
-
-    it('exits 1 and makes no session when no session runs', async () => {
-      const made = await make({ sessions: {}, configListExit: UNKNOWN_OPTION });
-      const error = await failed(reboot(made));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain('git 2.26');
-      expect(countOf(made, 'new-session')).toBe(0);
-      expect(made.tmux.sessions().size).toBe(0);
-      expect(made.events.some((event) => event.startsWith('git update-ref'))).toBe(false);
-    });
-
-    it.each([
-      ['git version 2.25.1\n', 'git 2.25 is older than 2.26'],
-      ['', 'cannot read the version of git'],
-    ])('exits 1, stops nothing and makes no session for the git version %j', async (gitVersion, shown) => {
-      const made = await make({ gitVersion });
-      const error = await failed(reboot(made));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain(shown);
-      expect(error.hint).toContain('factory doctor');
-      expectNothingStopped(made);
-      expect(countOf(made, 'new-session')).toBe(0);
-    });
-
-    it('goes on for another fault of the config list, which stays a warning of the claim of the active machine', async () => {
-      const made = await make({ configListExit: 128 });
-      const output = await succeeded(reboot(made));
-      expect(output.json).toMatchObject({ started: true });
-      expect(countOf(made, 'new-session')).toBe(1);
-    });
-  });
-
   describe('the steps of start that change a file, outside the session', () => {
     const CLAUDE_FILE = `${COORDINATOR}/CLAUDE.md`;
     const RENDERED_NOTICE =
@@ -1624,14 +1454,6 @@ describe('reboot', () => {
     expect(error.message).toContain('Stopped before this fault: alpha, beta, gamma');
     expect(error.hint).toBe(REBOOT_AGAIN);
     expect(countOf(made, 'kill-session')).toBe(0);
-  });
-
-  it('names reboot in the warning when the mark can not be cleared', async () => {
-    const made = await make({ mark: 'own', identity: false });
-    await succeeded(reboot(made));
-    const warning = made.deps.warned.find((message) => message.includes('is not cleared'));
-    expect(warning).toContain('then run "factory reboot" again.');
-    expect(warning).not.toContain('factory shutdown');
   });
 
   describe('the output is short', () => {

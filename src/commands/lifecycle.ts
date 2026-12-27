@@ -21,21 +21,18 @@ import { coordinatorQuestionWarnings } from '../workers/confirm.js';
 import { chooseConversation } from '../workers/conversation.js';
 import {
   checkTargets,
-  clearMark,
   endSession,
   rebootFault,
   requireProxies,
   runsInside,
   stopWorkers,
-  type EndedSession,
-  type MarkOutcome,
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
 import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
 import { listWorkerRecords, requireRecord } from '../workers/registry.js';
 import { stopWorker, type StopOutcome } from '../workers/stop.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
-import { coordinatorResumeLine, renderStartFiles, requireSessionGit, startAgain } from './start.js';
+import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js';
 
 /**
  * The lifecycle verbs (design 4.11): `shutdown` ends this factory, `restart` stops one worker and starts it again with its session
@@ -59,31 +56,13 @@ const listOf = (ids: readonly string[]): string => ids.join(', ');
 const stoppedLines = (stopped: readonly string[]): readonly OutLine[] =>
   stopped.length === 0 ? [] : [text(`Stopped the ${roles.worker}s: ${listOf(stopped)}.`)];
 
-/** The line about the mark of the active machine. A mark that was never there, and a mark that could not be cleared, add no line. */
-const markLines = (mark: MarkOutcome): readonly OutLine[] => {
-  switch (mark) {
-    case 'cleared':
-      return [text('Cleared the mark of the active machine.')];
-    case 'other':
-      return [text('The mark of the active machine names another machine, so it stays.')];
-    case 'absent':
-    case 'failed':
-      return [];
-    default: {
-      const unreachable: never = mark;
-      return unreachable;
-    }
-  }
-};
-
 /**
  * Prints the report of a shutdown at once, before the session ends. A command that runs in a pane of the session ends with the
  * session, so the lines that it returns are lost: the lines of the report go to the warning channel (stderr) instead.
  */
-const announceEnd = (deps: Deps, session: string, done: EndedSession): void => {
+const announceEnd = (deps: Deps, session: string, stopped: readonly string[]): void => {
   const lines = [
-    ...stoppedLines(done.stopped),
-    ...markLines(done.mark),
+    ...stoppedLines(stopped),
     text(`The tmux session ${session} ends next: this command runs in a pane of it.`),
   ];
   for (const line of lines) deps.warn(line.text);
@@ -92,8 +71,8 @@ const announceEnd = (deps: Deps, session: string, done: EndedSession): void => {
 /**
  * `shutdown`: ends this factory and nothing else. With no session it says that nothing runs and exits 0. A session of the same
  * name that belongs to another folder, or that has no home option, stays (exit 4). Every worker that has a live pane needs a known
- * case before the first stop (exit 3). Then each worker stops, the mark of the active machine is cleared, and the session ends by
- * its exact name. From a pane of the session, the report is printed before the session ends (`announceEnd`).
+ * case before the first stop (exit 3). Then each worker stops, and the session ends by its exact name. From a pane of the session,
+ * the report is printed before the session ends (`announceEnd`).
  */
 export const runShutdown = async (
   deps: Deps,
@@ -109,10 +88,9 @@ export const runShutdown = async (
   const panes = await readPanes(deps, session, home, commandText(commands.shutdown));
   if (!panes.ok) return panes;
   if (panes.value === null) {
-    const mark = await clearMark(deps, home, commands.shutdown);
     return ok({
-      lines: [text(`Nothing runs: the tmux session ${session} does not run.`), ...markLines(mark)],
-      json: { schema: schemaIds.shutdown, session, running: false, workers: [], mark },
+      lines: [text(`Nothing runs: the tmux session ${session} does not run.`)],
+      json: { schema: schemaIds.shutdown, session, running: false, workers: [] },
       warnings: [],
       failed: false,
     });
@@ -131,16 +109,15 @@ export const runShutdown = async (
     session,
     panes: panes.value,
     command: commands.shutdown,
-    ...(runsInside(deps, panes.value) ? { beforeEnd: (done: EndedSession) => announceEnd(deps, session, done) } : {}),
+    ...(runsInside(deps, panes.value) ? { beforeEnd: (stopped: readonly string[]) => announceEnd(deps, session, stopped) } : {}),
   });
   if (!ended.ok) return ended;
   return ok({
     lines: [
-      ...stoppedLines(ended.value.stopped),
-      ...markLines(ended.value.mark),
+      ...stoppedLines(ended.value),
       text(`Ended the tmux session ${session}.`),
     ],
-    json: { schema: schemaIds.shutdown, session, running: true, workers: ended.value.stopped, mark: ended.value.mark },
+    json: { schema: schemaIds.shutdown, session, running: true, workers: ended.value },
     warnings: [],
     failed: false,
   });
@@ -261,9 +238,6 @@ const failedExit = (workers: RecoveryReport | null, waitsOnTrust: readonly strin
     ? { exitCode: exitCodeOf['not-ready'] }
     : {};
 
-/** What the end of the session gives when no session runs: no worker stopped, and the mark stays as it is. */
-const NOTHING_ENDED: EndedSession = { stopped: [], mark: 'absent' };
-
 /** What a reboot knows after its checks: the folder, the session, the config and the proxy answers of the run. */
 interface RebootRun {
   readonly home: string;
@@ -305,14 +279,14 @@ const rebootOutside = async (
   panes: readonly PaneRow[] | null,
 ): Promise<CliResult<CommandOutput>> => {
   const { home, session, config, answers } = run;
-  const ended = panes === null ? ok(NOTHING_ENDED) : await endSession(deps, { home, session, panes, command: commands.reboot });
+  const ended = panes === null ? ok([]) : await endSession(deps, { home, session, panes, command: commands.reboot });
   if (!ended.ok) return ended;
   const started = await startAgain(deps, home, config, answers);
-  if (!started.ok) return err(rebootFault(started.error, ended.value.stopped, true));
+  if (!started.ok) return err(rebootFault(started.error, ended.value, true));
   const { proxy, coordinatorResumed, workers, waitsOnTrust, warnings } = started.value;
   return ok({
     lines: [
-      ...stoppedLines(ended.value.stopped),
+      ...stoppedLines(ended.value),
       text(`Started the session ${session} again.`),
       ...(coordinatorResumed ? [coordinatorResumeLine()] : []),
       ...recoveryLines(workers),
@@ -322,7 +296,7 @@ const rebootOutside = async (
       schema: schemaIds.reboot,
       session,
       inSession: false,
-      stopped: ended.value.stopped,
+      stopped: ended.value,
       started: true,
       proxy,
       coordinatorResumed,
@@ -339,9 +313,7 @@ const rebootOutside = async (
  * tools (exit 4); the session of the node, which must be the session of this folder when it runs (exit 4); one list of the panes;
  * then the checks of every worker before the first stop (`checkTargets`), which need a session id that passed the owner check
  * for each recorded worker (exit 3), a role text with no fault (exit 1), and the proxy of each launch
- * after the stop (exit 1). Outside the session, the git checks of
- * `start` come next (exit 1): a git older than 2.26 stops the reboot before the first stop. With no session, nothing stops and the
- * start path recovers the workers as `start` does.
+ * after the stop (exit 1). With no session, nothing stops and the start path recovers the workers as `start` does.
  * Outside the session, the steps of `start` that change a file come first (the managed blocks rendered again, and the hook
  * settings), before the first stop. Then the session ends as `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane
  * of the caller is a pane of it), only the workers stop and start again, and the coordinator pane stays. A fault after the first
@@ -375,12 +347,6 @@ export const runReboot = async (
   });
   if (!checked.ok) return checked;
   const inside = running !== null && runsInside(deps, running);
-  // Outside the session, a session is made again. A git that is too old would stop its claim of the active machine after that, so the
-  // check comes before the first change and the first stop, and the session stays as it is.
-  if (!inside) {
-    const gitReady = await requireSessionGit(deps, home, commands.reboot);
-    if (!gitReady.ok) return gitReady;
-  }
   const run: RebootRun = { home, session, config, answers: newProxyAnswers() };
   if (running !== null) {
     // The launches come after the stop, so their proxies are asked first: a proxy with `on_fail: stop` that does not answer ends the reboot before any stop.

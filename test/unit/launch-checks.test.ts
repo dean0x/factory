@@ -14,7 +14,7 @@ import { writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { noSetupTexts } from '../helpers/blocks.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
-import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
+import { gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
 import { runReboot, runRestart, runStart, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
@@ -57,7 +57,6 @@ const make = async (config = sampleConfig(), running = true) => {
     run: (call) => {
       if (call.command === 'ps') return psPanes()(call);
       if (call.command !== 'git') return handler(call);
-      if (call.args[0] === '--version') return exited(0, DEFAULT_GIT_VERSION);
       const command = withoutStateWords(call.args).slice(2).join(' ');
       if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
       if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');

@@ -1,7 +1,7 @@
 import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
-import { codedFailure, failure, gitConfigUnreadable, hasCode, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
-import { commands, commandText, dirs, minGitVersion, program, stateSaveWords, trackedFiles, type CommandText } from '../names.js';
+import { commands, commandText, dirs, program, stateSaveWords, trackedFiles, type CommandText } from '../names.js';
 import type { Deps, RunOptions, RunOutput } from './deps.js';
 import { isWrittenInside, userClaudeFolderOf } from './paths.js';
 import { ok } from './result.js';
@@ -640,114 +640,6 @@ const shownPaths = (paths: readonly string[]): string => {
   return paths.length > MAX_SHOWN_PATHS ? `${shown} and ${paths.length - MAX_SHOWN_PATHS} more` : shown;
 };
 
-/** The exit code of git for an option that it does not know. */
-const GIT_UNKNOWN_OPTION_EXIT = 129;
-
-export interface GitVersion {
-  readonly major: number;
-  readonly minor: number;
-}
-
-/** The most characters of the output of `git --version` that are read. A longer output is not a version. */
-const MAX_VERSION_OUTPUT_CHARS = 200;
-
-/** The start of the output of `git --version`: `git version 2.45.1`, `git version 2.39.5 (Apple Git-154)`, `git version 2.45.1.windows.1`. */
-const GIT_VERSION = /^git version (\d{1,4})\.(\d{1,4})(?!\d)/;
-
-/** The version in the output of `git --version`. Null when the output is longer than `MAX_VERSION_OUTPUT_CHARS` or has no version. */
-export const parseGitVersion = (text: string): GitVersion | null => {
-  if (text.length > MAX_VERSION_OUTPUT_CHARS) return null;
-  const match = GIT_VERSION.exec(text.trim());
-  return match === null ? null : { major: Number(match[1]), minor: Number(match[2]) };
-};
-
-const [MIN_GIT_MAJOR = 0, MIN_GIT_MINOR = 0] = minGitVersion.split('.').map(Number);
-
-/** True when the version is `minGitVersion` or newer: the oldest git that the steps in the state folder need. */
-export const isGitNewEnough = (version: GitVersion): boolean =>
-  version.major > MIN_GIT_MAJOR || (version.major === MIN_GIT_MAJOR && version.minor >= MIN_GIT_MINOR);
-
-/**
- * The problem with the git on PATH, or null when it is new enough. A version that cannot be read is a problem too, so the check fails
- * closed. The text ends with the fix in parentheses, and it has no end mark, so a caller can join it with others.
- */
-export const gitVersionProblem = async (deps: Deps): Promise<string | null> => {
-  const needs = `${program} needs git ${minGitVersion} or later`;
-  const result = await deps.run('git', ['--version'], { timeoutMs: GIT_TIMEOUT_MS });
-  const version = result.ok && result.value.exitCode === 0 ? parseGitVersion(result.value.stdout) : null;
-  if (version === null) return `cannot read the version of git (${needs})`;
-  if (isGitNewEnough(version)) return null;
-  return `git ${version.major}.${version.minor} is older than ${minGitVersion} (${needs}; update git)`;
-};
-
-/** The scope word that git prints: lower case letters only. Any other text means that the list is not read right. */
-const SCOPE_WORD = /^[a-z]+$/;
-
-/** Git prints a driver with one of these names like an attribute state: `check-attr` can not show the difference. */
-const RESERVED_FILTER_PREFIXES: readonly string[] = ['filter.unset.', 'filter.unspecified.'];
-
-/**
- * The keys of the reserved filter drivers, of every scope. With `-z`, git prints the scope, a NUL, the key, a line break, the
- * value and a NUL. The line break is absent when a key has no value. The value can hold line breaks, so the key ends at the first
- * one. Null when the list is not in this form.
- */
-const reservedFilterKeysOf = (stdout: string): readonly string[] | null => {
-  const parts = stdout.split('\0');
-  if (parts.pop() !== '' || parts.length % 2 !== 0) return null;
-  const keys: string[] = [];
-  for (let at = 0; at < parts.length; at += 2) {
-    const entry = parts[at + 1] ?? '';
-    if (!SCOPE_WORD.test(parts[at] ?? '')) return null;
-    const lineBreak = entry.indexOf('\n');
-    const key = lineBreak < 0 ? entry : entry.slice(0, lineBreak);
-    if (RESERVED_FILTER_PREFIXES.some((prefix) => key.toLowerCase().startsWith(prefix))) keys.push(key);
-  }
-  return keys;
-};
-
-/**
- * No filter driver has a reserved name (`RESERVED_FILTER_PREFIXES`), so `requireNoStateFilters` can trust the attributes that git
- * prints. The error names the keys. The check reads only.
- * The read needs git 2.26 (`--show-scope`). A git that does not know the option exits with 129: that error names the version and
- * carries the code `gitConfigUnreadable`, so a caller can tell it from the other failures. Any other fault (git does not run, the
- * time limit, another exit code, a list that does not parse) is a failure with no code and no version text. Every fault is an
- * error, never an accept. `command` is the command that the person runs again.
- */
-export const requireNoReservedFilterNames = async (deps: Deps, stateDir: string, command: CommandText): Promise<CliResult<void>> => {
-  const again = `then run "${commandText(command)}" again.`;
-  const cannotRead = `cannot read the git config of ${dirs.state}`;
-  const unreadable = (detail: string): CliResult<never> =>
-    failure(`${cannotRead}: ${detail}`, `Find the cause with "git -C ${dirs.state} config --list", ${again}`);
-  const result = await stateGit(deps, stateDir)(['config', '--list', '--show-scope', '--includes', '-z']);
-  if (!result.ok) return unreadable(result.error.message);
-  if (result.value.exitCode === GIT_UNKNOWN_OPTION_EXIT) {
-    return codedFailure(
-      gitConfigUnreadable,
-      `${cannotRead}: git does not know the option --show-scope. ${program} needs git ${minGitVersion} or later`,
-      `Update git, ${again}`,
-    );
-  }
-  if (result.value.exitCode !== 0) return unreadable(`git exited with ${result.value.exitCode}`);
-  const keys = reservedFilterKeysOf(result.value.stdout);
-  if (keys === null) return unreadable('git printed a list that is not in the form that was expected');
-  return keys.length === 0 ? ok(undefined) : failure(
-    `the git config sets reserved filter keys: ${shownPaths(keys)}`,
-    `Rename the filter drivers or remove their settings, ${again}`,
-  );
-};
-
-/**
- * The check of a command that only warns about a state repo that is not ready, and still stops (exit 1) when git is too old to list
- * the config scopes: the one failure of `requireNoReservedFilterNames` that carries the code `gitConfigUnreadable`. A state folder
- * with no `.git` entry has no config to list, and every other result is ok here: the first step that commits reports it, as a warning.
- */
-export const requireStateConfigListable = async (deps: Deps, stateDir: string, command: CommandText): Promise<CliResult<void>> => {
-  const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
-  if (!repo.ok || repo.value === null) return ok(undefined);
-  const listed = await requireNoReservedFilterNames(deps, stateDir, command);
-  return !listed.ok && hasCode(listed.error, gitConfigUnreadable) ? listed : ok(undefined);
-};
-
 /** The commit and paths that the ready check read. The old entries come only from that commit. */
 export interface StateRepoReady {
   readonly head: string | null;
@@ -1091,8 +983,6 @@ export const requireStateRepoReady = async (
   if (!direct.every(isPlainPath)) return failure('cannot check the state files: a path is not relative to the state folder');
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return unreadable(head.error);
-  const names = await requireNoReservedFilterNames(deps, dir, command);
-  if (!names.ok) return names;
   const run = stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS });
   const [oldEntries, indexPaths, tracked] = await Promise.all([
     treeForReady(run, head.value, direct), moveIndexPaths(run, moves), trackedInAnyCase(run, head.value, direct),

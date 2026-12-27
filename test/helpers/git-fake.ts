@@ -80,17 +80,6 @@ export interface GitFixture {
   readonly ignoredReadFails?: Readonly<Record<string, string>>;
   /** The text of the error of `git worktree remove`, by the folder that git runs in. The command then fails with exit code 128. */
   readonly worktreeRemoveFails?: Readonly<Record<string, string>>;
-  /**
-   * What `git config --list --show-scope --includes -z` prints, by folder: a scope, a NUL, the key, a line break, the value and a
-   * NUL for each setting. A folder with no entry has one plain local setting.
-   */
-  readonly configList?: Readonly<Record<string, string>>;
-  /** The exit code of `git config --list --show-scope`. Default: 0. A code other than 0 is what git below 2.26 gives. */
-  readonly configListExit?: number;
-  /** What `git --version` prints. Default: a git that is new enough. */
-  readonly version?: string;
-  /** The exit code of `git --version`. Default: 0. */
-  readonly versionExit?: number;
   /** The value of `core.hooksPath` in the config file of a folder. A folder with no entry has none, and git exits with 1. */
   readonly hooksPath?: Readonly<Record<string, string>>;
   /** What `git rev-parse --absolute-git-dir` prints, by folder. Default: the folder `.git` inside the folder. */
@@ -184,12 +173,6 @@ export const traceGitLimits = (run: Deps['run'], underLock: () => boolean = () =
   return { run: traced, steps };
 };
 
-/** What `git --version` prints for a git that is new enough. */
-export const DEFAULT_GIT_VERSION = 'git version 2.45.1\n';
-
-/** What `git config --list --show-scope --includes -z` prints for a folder with one plain local setting. */
-const PLAIN_CONFIG_LIST = 'local\0core.bare\nfalse\0';
-
 /** The answer to `check-attr` for paths without filter attributes. */
 export const noGitFilters = (input = '') => exited(0, input.split('\0').filter(Boolean).map((path) => `${path}\0filter\0unspecified\0`).join(''));
 
@@ -241,10 +224,6 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       cloned.set(target, { origin: from, ...(source?.originHead === undefined ? {} : { originHead: source.originHead }) });
       return exited(0);
     }
-    if (call.command === 'git' && call.args.length === 1 && call.args[0] === '--version') {
-      const code = fixture.versionExit ?? 0;
-      return code === 0 ? exited(0, fixture.version ?? DEFAULT_GIT_VERSION) : exited(code, '', 'git: broken');
-    }
     if (call.command !== 'git' || call.args[0] !== '-C') return missingProgram(call.command);
     // A read of a work copy names its git folder and turns the file monitor off: the answer is the same as without these words.
     const args = unpinned(call.args);
@@ -261,11 +240,6 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
         if (/\/\.factory\.tmp-\d+$/.test(dir)) saves.set(dir, saveTranscript(fixture.saves?.[dir]?.files));
       }
       return exited(0);
-    }
-    if (rest === 'config --list --show-scope --includes -z') {
-      const code = fixture.configListExit ?? 0;
-      if (code !== 0) return exited(code, '', "error: unknown option `show-scope'");
-      return exited(0, fixture.configList?.[dir] ?? PLAIN_CONFIG_LIST);
     }
     if (rest === 'config --unset core.hooksPath') {
       const present = hooksPathOf(dir) !== undefined;

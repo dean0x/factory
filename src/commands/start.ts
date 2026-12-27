@@ -6,7 +6,6 @@ import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { HookSettingsOutcome } from '../core/claude-settings.js';
 import type { AttachedEnd, Deps } from '../core/deps.js';
-import { gitVersionProblem, requireStateConfigListable } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
@@ -44,7 +43,6 @@ import {
 } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { coordinatorSettingsOf, settleSessionSettings } from '../state/session-settings.js';
-import { claimActiveMachine, markNamesThisMachine } from '../state/active-machine.js';
 import { readSetupTexts } from '../state/setup-text.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
@@ -229,38 +227,29 @@ const planStart = async (
 type Recovery = RecoveryReport | null;
 
 /**
- * What `start` does after it made the session, and only then: the mark of the active machine, then each recorded worker. A fault
- * is a warning and the exit code stays 0, with one exception: a git that can not list its config scopes stops the run (exit 1)
- * before any worker runs. `runStart` makes that check before it makes the session, so the claim meets the fault only for a caller
- * that did not.
+ * What `start` does after it made the session, and only then: each recorded worker runs again. A fault is a warning, the value is
+ * null, and the exit code stays 0.
  */
-const recoverSession = async (deps: Deps, home: string, config: FactoryConfig, answers: ProxyAnswers): Promise<CliResult<RecoveryRun | null>> => {
-  const claimed = await claimActiveMachine(deps, home);
-  if (!claimed.ok) return claimed;
+const recoverSession = async (deps: Deps, home: string, config: FactoryConfig, answers: ProxyAnswers): Promise<RecoveryRun | null> => {
   const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
-  if (recovered.ok) return ok(recovered.value);
+  if (recovered.ok) return recovered.value;
   deps.warn(`The ${roles.worker}s are not resumed: ${recovered.error.message}. ${recovered.error.hint ?? ''}`.trimEnd());
-  return ok(null);
+  return null;
 };
 
 /**
- * What `start` does for a session that runs already: it claims the mark of the active machine when the mark does not name this
- * machine, and then it warns once about the recorded workers that have no live pane. The value is the ids of those workers. It never
- * resumes a worker, because a worker that was stopped on purpose stays stopped. A fault is a warning, and the exit code stays 0, with
- * the same one exception as `recoverSession`.
+ * What `start` does for a session that runs already: it warns once about the recorded workers that have no live pane. The value is the
+ * ids of those workers. It never resumes a worker, because a worker that was stopped on purpose stays stopped. A fault is a warning,
+ * and the exit code stays 0.
  */
-const checkRunningSession = async (deps: Deps, home: string, session: string): Promise<CliResult<readonly string[]>> => {
-  if (!(await markNamesThisMachine(deps, home))) {
-    const claimed = await claimActiveMachine(deps, home);
-    if (!claimed.ok) return claimed;
-  }
+const checkRunningSession = async (deps: Deps, home: string, session: string): Promise<readonly string[]> => {
   const missing = await workersWithoutPane(deps, home, session);
   if (!missing.ok) {
     deps.warn(`The ${roles.worker}s are not checked: ${missing.error.message}. ${missing.error.hint ?? ''}`.trimEnd());
-    return ok([]);
+    return [];
   }
   if (missing.value.length > 0) deps.warn(noPaneWarning(missing.value));
-  return missing;
+  return missing.value;
 };
 
 /** What `startAgain` made: the session, the coordinator that resumes, and the workers that run again. */
@@ -277,24 +266,9 @@ export interface RestartedSession {
 }
 
 /**
- * The git checks that come before a session is made: git is 2.26 or later, and it can list the config scopes of the state folder.
- * The claim of the active machine stops on the second fault, after the session was made, and the session would stay with no one
- * attached. A caller that makes a session calls this before its first change. `runStart` makes the same two checks inside its own
- * tool check, because a dry run names them as problems.
- */
-export const requireSessionGit = async (deps: Deps, home: string, command: CommandName): Promise<CliResult<void>> => {
-  const gitFault = await gitVersionProblem(deps);
-  if (gitFault !== null) {
-    return failure(gitFault, `Run "${commandText(commands.doctor)} ${flagText(flags.home)} ${shellWord(home)}" to check the tools.`);
-  }
-  return requireStateConfigListable(deps, layoutOf(home).stateDir, command);
-};
-
-/**
  * Makes the session of the node and recovers its coordinator and its workers: the steps of `start` after its checks and before
- * the person reaches the session. The caller has made the checks of the root and the tools and of git (`requireSessionGit`), and
- * the session does not run. `reboot` calls this after it ended the session. `answers` holds the proxy answers of the run, so each
- * proxy is asked once.
+ * the person reaches the session. The caller has made the checks of the root and the tools, and the session does not run. `reboot`
+ * calls this after it ended the session. `answers` holds the proxy answers of the run, so each proxy is asked once.
  */
 export const startAgain = async (
   deps: Deps,
@@ -307,14 +281,13 @@ export const startAgain = async (
   const started = await startSession(deps, config.core.node.id, home, plan.value.steps);
   if (!started.ok) return started;
   const workers = await recoverSession(deps, home, config, answers);
-  if (!workers.ok) return workers;
   const { proxy, resumeId, warnings } = plan.value;
   const questions = await coordinatorQuestionWarnings(deps, { home, config }, launchConfirm.attempts);
   return ok({
     proxy: proxy.label,
     coordinatorResumed: resumeId !== null,
-    workers: workers.value?.report ?? null,
-    waitsOnTrust: workers.value?.waitsOnTrust ?? [],
+    workers: workers?.report ?? null,
+    waitsOnTrust: workers?.waitsOnTrust ?? [],
     warnings: [...warnings, ...(proxy.warning === undefined ? [] : [proxy.warning]), ...questions],
   });
 };
@@ -541,21 +514,14 @@ export const runStart = async (
   const setupNotes = await renderSetupBlocks(deps, home, loaded.value, setupTexts.value, dryRun);
   if (!setupNotes.ok) return setupNotes;
 
-  // The tools are checked also in a dry run. The version of git is read there too: it changes nothing, and the doctor check is the same.
-  const gitFault = await gitVersionProblem(deps);
-  const toolFaults = [...(await toolProblems(deps, !dryRun)), ...(gitFault === null ? [] : [gitFault])];
-  if (!dryRun && toolFaults.length > 0) {
+  // The tools are checked also in a dry run.
+  const problems = await toolProblems(deps, !dryRun);
+  if (!dryRun && problems.length > 0) {
     return failure(
-      toolFaults.join('. '),
+      problems.join('. '),
       `Run "${commandText(commands.doctor)} ${flagText(flags.home)} ${home}" to check the tools.`,
     );
   }
-  // A git that can not list the config scopes stops the run here, before the hook settings, the session lookup and any launch.
-  // A session that this run made would stay, with no one attached, and each next run would stop on the same fault. Every other
-  // fault of the state git config is a warning of the claim of the active machine. A dry run names the stop as a problem.
-  const listable = await requireStateConfigListable(deps, layoutOf(home).stateDir, commands.start);
-  if (!listable.ok && !dryRun) return listable;
-  const problems = listable.ok ? toolFaults : [...toolFaults, listable.error.message];
 
   // The hook settings of the coordinator come after the root checks and the tool check, and before the session lookup and any
   // launch. Any error of the writer is a stop with its own exit code.
@@ -592,12 +558,9 @@ export const runStart = async (
     if (!started.ok) return started;
   }
   // The recovery runs only for a session that this run made, and before the person is in the session.
-  const recoveryResult = planned === null ? ok(null) : await recoverSession(deps, home, config, answers);
-  if (!recoveryResult.ok) return recoveryResult;
-  const recovery = recoveryResult.value?.report ?? null;
-  // A session that runs already claims the mark and names the workers that have no pane.
-  const withoutPane = planned === null ? await checkRunningSession(deps, home, id) : ok([]);
-  if (!withoutPane.ok) return withoutPane;
+  const recovery = planned === null ? null : (await recoverSession(deps, home, config, answers))?.report ?? null;
+  // A session that runs already names the workers that have no pane.
+  const withoutPane = planned === null ? await checkRunningSession(deps, home, id) : [];
   // A session that runs already can hold a coordinator pane that stays after its program ended.
   const ended = planned === null && (await coordinatorEnded(deps, id));
   const attached = await reach(deps, how, id);
@@ -624,7 +587,7 @@ export const runStart = async (
       attached: attached.value,
       proxy: planned?.proxy.label ?? null,
       ...(planned === null ? {} : { coordinatorResumed: planned.resumeId !== null, workers: recovery }),
-      ...(withoutPane.value.length === 0 ? {} : { workersWithoutPane: withoutPane.value }),
+      ...(withoutPane.length === 0 ? {} : { workersWithoutPane: withoutPane }),
       ...(ended ? { coordinatorEnded: true } : {}),
     },
     warnings: [...(planned?.warnings ?? []), ...(planned?.proxy.warning === undefined ? [] : [planned.proxy.warning]), ...questions],

@@ -30,9 +30,6 @@ export const withErrorFacts = (error: CliError, facts: readonly string[], detail
   ...(details.length === 0 ? {} : { [localErrorDetails]: [...(error[localErrorDetails] ?? []), ...details] }),
 });
 
-/** The failure code of a git config list that can not be read. */
-export const gitConfigUnreadable = 'git-config-unreadable';
-
 /** The code of a resume that is not confirmed because its pane waits on a folder trust question. */
 export const trustQuestionWait = 'trust-question-wait';
 
@@ -43,7 +40,7 @@ export const stopCaseRefused = 'stop-case-refused';
 export const paneNotFound = 'pane-not-found';
 
 /** An error that a caller can tell apart from the other errors without its text. */
-export type FailureCode = typeof gitConfigUnreadable | typeof trustQuestionWait | typeof stopCaseRefused | typeof paneNotFound;
+export type FailureCode = typeof trustQuestionWait | typeof stopCaseRefused | typeof paneNotFound;
 
 export type CliResult<T> = Result<T, CliError>;
 

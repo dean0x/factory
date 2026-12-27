@@ -1025,8 +1025,8 @@ describe('upgrade merge', () => {
       } });
       expect(read(deps, layout.workerMd)).not.toBe(worker);
     } else if (outcome === 'part') {
-      expect(steps).toHaveLength(43);
-      expect(steps.filter((ms) => ms === 15_000)).toHaveLength(6);
+      expect(steps).toHaveLength(41);
+      expect(steps.filter((ms) => ms === 15_000)).toHaveLength(4);
       expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
       expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(225_000);
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('roles/worker.md') } });

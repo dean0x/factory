@@ -313,13 +313,6 @@ describe('init: the git config and the state folder of a registered root', () =>
     return { code, errors: sink.errors.join(''), deps };
   };
 
-  it('writes no marker into a state repo whose git config has a reserved filter name', async () => {
-    const { code, errors, deps } = await initWith({ state: 'no-marker', fixture: { configList: { [STATE]: 'local\0filter.unset.clean\ngit-lfs clean\0' } } }, true);
-    expect(code, errors).toBe(1);
-    expect(errors).toContain('filter.unset.clean');
-    expect(deps.files.has(MARKER)).toBe(false);
-  });
-
   it('writes no Git setting and no hook folder into a state repo that exists, and keeps its own hook setting', async () => {
     const { deps, log } = existing({ state: 'no-marker', fixture: { hooksPath: { [STATE]: '/own/hooks' } } });
     deps.seedDir(`${STATE}/.git`);

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { failure, gitConfigUnreadable, type CliResult } from '../../src/cli/errors.js';
+import { failure, type CliResult } from '../../src/cli/errors.js';
 import {
   absoluteGitDirOf,
   addWorkTree,
@@ -11,7 +11,6 @@ import {
   defaultBranchOf,
   fetchBranches,
   gitClone,
-  gitVersionProblem,
   headEntriesAt,
   headOf,
   ignoredFilesOf,
@@ -19,19 +18,15 @@ import {
   initRootRepo,
   isAncestor,
   isFileMode,
-  isGitNewEnough,
   isWorkTreeRoot,
   LINK_MODE,
   listRepoChildren,
   MAX_IGNORE_PATHS,
   MAX_SCAN_ENTRIES,
   originUrlOf,
-  parseGitVersion,
   remoteBranchHeadOf,
   remoteDefaultBranchOf,
   removeWorkTree,
-  requireStateConfigListable,
-  requireNoReservedFilterNames,
   requireStateRepoCommit,
   requireStateRepoReady,
   requireWorkTreeTop,
@@ -45,7 +40,7 @@ import {
   trackedFilesOf,
   workTreeRootOf,
 } from '../../src/core/git.js';
-import { commands, commandText, trackedFiles } from '../../src/names.js';
+import { commands, trackedFiles } from '../../src/names.js';
 import { boardAtHead } from '../../src/state/head-board.js';
 import { createFakeDeps, exited, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import {
@@ -562,7 +557,6 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     ['stateStatusOf', (deps) => stateStatusOf(deps, STATE_DIR)],
     ['unsetStateConfig', (deps) => unsetStateConfig(deps, STATE_DIR, 'core.hooksPath')],
     ['stateHeadOf', (deps) => stateHeadOf(deps, STATE_DIR)],
-    ['requireNoReservedFilterNames', (deps) => requireNoReservedFilterNames(deps, STATE_DIR, commands.upgrade)],
     ['requireStateRepoReady', (deps) => requireStateRepoReady(deps, STATE_DIR, [], commands.upgrade)],
   ];
 
@@ -682,92 +676,6 @@ describe('git: one setting of a state folder', () => {
   });
 });
 
-describe('git: the reserved filter names in the config of a state repo', () => {
-  const STATE_DIR = '/w/node/.factory';
-  /** The list as git prints it with `-z`: for each setting the scope, a NUL, the key, a line break, the value and a NUL. */
-  const listOf = (...settings: readonly (readonly [scope: string, key: string, value?: string])[]): string =>
-    settings.map(([scope, key, value]) => `${scope}\0${key}${value === undefined ? '' : `\n${value}`}\0`).join('');
-  const checked = (configList: string) => {
-    const { handler, log } = gitHandler({ configList: { [STATE_DIR]: configList } });
-    return { result: requireNoReservedFilterNames(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, commands.upgrade), log };
-  };
-
-  it.each([
-    ['local', 'filter.unset.clean'],
-    ['worktree', 'filter.unspecified.smudge'],
-    ['command', 'filter.unset.process'],
-    ['global', 'filter.unspecified.clean'],
-    ['system', 'filter.unset.required'],
-    ['local', 'Filter.Unset.clean'],
-  ])('refuses the %s key %s with exit 1, and names the key and the command that the person runs again', async (scope, key) => {
-    const { result } = checked(listOf(['local', 'core.bare', 'false'], [scope, key, 'cat']));
-    expect(await result).toMatchObject({
-      ok: false,
-      error: { kind: 'failure', message: expect.stringContaining(key), hint: expect.stringContaining(`, then run "${commandText(commands.upgrade)}" again.`) },
-    });
-  });
-
-  it('refuses a key with no value, and names every such key', async () => {
-    expect(await checked(listOf(['local', 'filter.unset.clean'], ['global', 'filter.unspecified.clean', 'x'])).result).toMatchObject({
-      ok: false, error: { kind: 'failure', message: expect.stringMatching(/filter\.unset\.clean.*filter\.unspecified\.clean/) },
-    });
-  });
-
-  it('names at most 5 keys', async () => {
-    const keys = Array.from({ length: 8 }, (_, index) => ['local', `filter.unset.key${index}`] as const);
-    expect(await checked(listOf(...keys)).result).toMatchObject({
-      ok: false, error: { message: expect.stringMatching(/: filter\.unset\.key0, .*filter\.unset\.key4 and 3 more$/) },
-    });
-  });
-
-  it('accepts other filter drivers, config hooks and other keys in every scope', async () => {
-    const list = listOf(
-      ...(['system', 'global', 'local', 'worktree', 'command'] as const).flatMap((scope) =>
-        [[scope, 'filter.lfs.clean', 'git-lfs clean'], [scope, 'hook.pre-commit.command', 'x'], [scope, 'filter.unsettled.clean', 'x']] as const),
-      ['local', 'core.hooksPath', '/g/factory-guard'],
-      ['command', 'core.hooksPath', '/dev/null'],
-    );
-    expect(await checked(list).result).toEqual({ ok: true, value: undefined });
-  });
-
-  it('reads a value with a line break as one value, so that a line in a value is no key', async () => {
-    expect(await checked(listOf(['local', 'core.note', 'one\nfilter.unset.clean\ntwo'])).result).toEqual({ ok: true, value: undefined });
-  });
-
-  it('accepts a config with no setting at all', async () => {
-    expect(await checked('').result).toEqual({ ok: true, value: undefined });
-  });
-
-  it('is a failure when the list ends inside a setting, never an accept', async () => {
-    expect(await checked('local\0core.bare\nfalse\0local\0').result).toMatchObject({
-      ok: false, error: { kind: 'failure', hint: expect.stringContaining(`, then run "${commandText(commands.upgrade)}" again.`) },
-    });
-  });
-
-  it('stops requireStateRepoCommit before the status call and before any write', async () => {
-    const { handler, log } = gitHandler({ configList: { [STATE_DIR]: listOf(['local', 'filter.unset.clean', 'x']) } });
-    const deps = createFakeDeps({ cwd: WS, run: handler });
-    deps.seedDir(`${STATE_DIR}/.git`);
-    const result = await requireStateRepoCommit(deps, STATE_DIR, ['node.json'], commands.upgrade);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(log.commands().some((command) => command.includes('status'))).toBe(false);
-    expect(log.commands().some((command) => /\b(add|rm|reset|commit)\b/.test(command))).toBe(false);
-  });
-
-  it('checks HEAD, config, filters and merge state before status', async () => {
-    const { handler, log } = gitHandler();
-    await requireStateRepoReady(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, ['board.json'], commands.upgrade);
-    expect(log.rawCommands()).toEqual([
-      `${STATE_GIT} rev-parse -q --verify HEAD`,
-      `${STATE_GIT} config --list --show-scope --includes -z`,
-      `${STATE_GIT} --no-literal-pathspecs ls-files -v -z -- :(icase,literal)board.json`,
-      `${STATE_GIT} check-attr -z --stdin filter`,
-      `${STATE_GIT} rev-parse -q --verify MERGE_HEAD`,
-      `${STATE_GIT} --no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty`,
-    ]);
-  });
-});
-
 describe('git: the state paths of a save', () => {
   const dir = '/w/node/.factory';
   const path = 'node.json';
@@ -840,6 +748,18 @@ describe('git: the state paths of a save', () => {
     expect(log.calls.some(({ args }) => args.includes('status'))).toBe(false);
   });
 
+  it('checks HEAD, filters and merge state before status', async () => {
+    const { handler, log } = gitHandler();
+    await requireStateRepoReady(createFakeDeps({ cwd: WS, run: handler }), dir, ['board.json'], commands.upgrade);
+    expect(log.rawCommands()).toEqual([
+      `${STATE_GIT} rev-parse -q --verify HEAD`,
+      `${STATE_GIT} --no-literal-pathspecs ls-files -v -z -- :(icase,literal)board.json`,
+      `${STATE_GIT} check-attr -z --stdin filter`,
+      `${STATE_GIT} rev-parse -q --verify MERGE_HEAD`,
+      `${STATE_GIT} --no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty`,
+    ]);
+  });
+
   it('stops when Git cannot read the merge state', async () => {
     expect(await ready(testDeps())).toMatchObject({ ok: true });
     const result = await ready(testDeps('', attr, 128));
@@ -852,150 +772,6 @@ describe('git: the state paths of a save', () => {
       for (const repair of [false, true]) expect(await ready(testDeps(status), repair)).toMatchObject({ ok: true, value: { paths: [path] } });
     },
   );
-});
-
-describe('git: the minimum version of git', () => {
-  const STATE_DIR = '/w/node/.factory';
-  const ready = (run: RunHandler) =>
-    requireStateRepoReady(createFakeDeps({ cwd: WS, run }), STATE_DIR, [], commands.upgrade);
-
-  it('fails with exit 1, names git 2.26 and carries the code when git does not know the option of the list (exit 129)', async () => {
-    const { handler } = gitHandler({ configListExit: 129 });
-    expect(await ready(handler)).toMatchObject({
-      ok: false,
-      error: { kind: 'failure', message: expect.stringContaining('git 2.26'), code: gitConfigUnreadable },
-    });
-  });
-
-  describe('a fault of the list that is not an unknown option', () => {
-    const plainFailure = (result: Awaited<ReturnType<typeof ready>>) => {
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', hint: expect.any(String) } });
-      if (result.ok) return;
-      expect(result.error.message).not.toContain('git 2.26');
-      expect(result.error).not.toHaveProperty('code');
-    };
-
-    it('is a plain failure, with no code and no git 2.26 text, when git exits with another code', async () => {
-      const { handler } = gitHandler({ configListExit: 128 });
-      const result = await ready(handler);
-      plainFailure(result);
-      expect(result).toMatchObject({ error: { message: expect.stringContaining('git exited with 128') } });
-    });
-
-    it('is a plain failure when git cannot run the list or runs into the time limit', async () => {
-      plainFailure(await ready(() => failure('cannot run git: ENOENT')));
-      plainFailure(await ready(() => failure('git timed out after 15000 ms')));
-    });
-
-    it('is a plain failure when the list is not in the form that was expected', async () => {
-      plainFailure(await ready(() => exited(0, 'local\0core.bare\nfalse\0local\0')));
-    });
-
-    it('still stops the ready check, so a commit never goes on', async () => {
-      const { handler, log } = gitHandler({ configListExit: 1 });
-      expect(await ready(handler)).toMatchObject({ ok: false });
-      expect(log.commands().some((command) => command.includes('status'))).toBe(false);
-    });
-  });
-
-  it('stops before the status call', async () => {
-    const { handler, log } = gitHandler({ configListExit: 129 });
-    await ready(handler);
-    expect(log.commands().some((command) => command.includes('status'))).toBe(false);
-  });
-
-  describe('the check that stops on an old git only', () => {
-    const listable = (fixture: GitFixture, withRepo = true) => {
-      const { handler, log } = gitHandler(fixture);
-      const deps = createFakeDeps({ cwd: WS, run: handler });
-      if (withRepo) deps.seedDir(`${STATE_DIR}/.git`);
-      return { result: requireStateConfigListable(deps, STATE_DIR, commands.start), log };
-    };
-
-    it('stops with the coded failure when git does not know the option', async () => {
-      expect(await listable({ configListExit: 129 }).result).toMatchObject({
-        ok: false,
-        error: { kind: 'failure', message: expect.stringContaining('git 2.26'), code: gitConfigUnreadable },
-      });
-    });
-
-    it('goes on for every other fault of the list, for a reserved filter name, and for a clean list', async () => {
-      const reserved = 'local\0filter.unset.clean\ncat\0';
-      expect(await listable({ configListExit: 128 }).result).toEqual({ ok: true, value: undefined });
-      expect(await listable({ configList: { [STATE_DIR]: reserved } }).result).toEqual({ ok: true, value: undefined });
-      expect(await listable({}).result).toEqual({ ok: true, value: undefined });
-    });
-
-    it('goes on, and starts no git, when the state folder has no .git entry', async () => {
-      const { result, log } = listable({ configListExit: 129 }, false);
-      expect(await result).toEqual({ ok: true, value: undefined });
-      expect(log.calls).toEqual([]);
-    });
-  });
-});
-
-describe('git: the version of git', () => {
-  it.each([
-    ['git version 2.45.1\n', { major: 2, minor: 45 }],
-    ['git version 2.26.0', { major: 2, minor: 26 }],
-    ['git version 2.39.5 (Apple Git-154)\n', { major: 2, minor: 39 }],
-    ['git version 2.45.1.windows.1\n', { major: 2, minor: 45 }],
-    ['git version 2.9.5\n', { major: 2, minor: 9 }],
-  ])('reads %j', (text, version) => {
-    expect(parseGitVersion(text)).toEqual(version);
-  });
-
-  it.each([[''], ['hello\n'], ['git version\n'], ['git version 2\n'], ['git version x.1\n'], ['git version 99999.1.0\n'], ['tmux 3.4\n']])(
-    'reads no version in %j',
-    (text) => {
-      expect(parseGitVersion(text)).toBeNull();
-    },
-  );
-
-  it('reads no version in an output that is too long', () => {
-    expect(parseGitVersion(`git version 2.45.1${' '.repeat(300)}`)).toBeNull();
-  });
-
-  it.each([
-    [{ major: 2, minor: 26 }, true],
-    [{ major: 2, minor: 25 }, false],
-    [{ major: 2, minor: 9 }, false],
-    [{ major: 2, minor: 100 }, true],
-    [{ major: 3, minor: 0 }, true],
-    [{ major: 1, minor: 99 }, false],
-  ])('judges %j as new enough: %s', (version, enough) => {
-    expect(isGitNewEnough(version)).toBe(enough);
-  });
-
-  describe('the problem with the git on PATH', () => {
-    const problemOf = (run: RunHandler) => gitVersionProblem(createFakeDeps({ cwd: WS, run }));
-
-    it('is none for a git that is new enough', async () => {
-      const { handler } = gitHandler({ version: 'git version 2.26.0\n' });
-      expect(await problemOf(handler)).toBeNull();
-    });
-
-    it('names both versions and the fix for a git that is older', async () => {
-      const { handler } = gitHandler({ version: 'git version 2.25.1\n' });
-      expect(await problemOf(handler)).toBe('git 2.25 is older than 2.26 (factory needs git 2.26 or later; update git)');
-    });
-
-    it('fails closed when git exits with a code, cannot run, or prints no version', async () => {
-      for (const run of [
-        gitHandler({ versionExit: 1 }).handler,
-        () => failure('cannot run git: ENOENT'),
-        gitHandler({ version: 'weird\n' }).handler,
-      ]) {
-        expect(await problemOf(run)).toBe('cannot read the version of git (factory needs git 2.26 or later)');
-      }
-    });
-
-    it('runs git once, with the version option only and the time limit of the other git calls', async () => {
-      const { handler, log } = gitHandler();
-      await problemOf(handler);
-      expect(log.calls.map((call) => [call.args, call.timeoutMs])).toEqual([[['--version'], 15_000]]);
-    });
-  });
 });
 
 describe('git: the tracked files of a repo', () => {

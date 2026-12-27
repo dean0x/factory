@@ -2,7 +2,7 @@ import { join, relative } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
-  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoReservedFilterNames, requireNoStateFilters,
+  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoStateFilters,
   requireStateRepoReady, sameEntry, stateBlobId, stateBlobTextOf, stateEntriesForCommit, stateFileBlobId, stateFileBlobIds, stateHeadOf, stateRepairStatusOf,
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
@@ -111,8 +111,6 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   const dir = layout.stateDir;
   const git = await requireGitAccepts(deps, dir, commandLines.stateRepair);
   if (!git.ok) return git;
-  const filterNames = await requireNoReservedFilterNames(deps, dir, commandLines.stateRepair);
-  if (!filterNames.ok) return filterNames;
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return head;
   const tree = await stateEntriesForCommit(deps, dir, head.value, [...repairPaths.fixed, repairPaths.recordFolder]);

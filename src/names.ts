@@ -358,12 +358,8 @@ export const files = {
   refreshRun: 'refresh-run.json',
   /** The tag for this home's meter keys, in the local run-time folder. */
   homeTag: 'home-tag',
-  /** The id of this machine, in the run-time folder: made once, and never shared. */
-  machineId: 'machine-id',
   /** The exit code of the home trust step, in the run-time folder. */
   homeTrust: 'home-trust-done',
-  /** The mark of the active machine, in the state folder: the state repo tracks it, so it travels with the state. */
-  activeMachine: 'active-machine.json',
   board: 'board.json',
   waiting: 'waiting.json',
   decisionLog: 'decision-log.json',
@@ -624,9 +620,6 @@ export const homeIndex = {
  * this many bytes of one of them.
  */
 export const trackedFiles = { maxCount: 2_000, maxFileBytes } as const;
-
-/** The lowest version of git that factory runs with: the read of the git config of the state folder (`--show-scope`) needs it. */
-export const minGitVersion = '2.26';
 
 /** Shared words for the checks and results of a state save. */
 export const stateSaveWords = {
@@ -2041,32 +2034,6 @@ export const workerHold = {
 } as const;
 
 /**
- * The mark of the active machine (design 4.3): `active-machine.json` in the state folder holds the id of the machine that
- * started the factory last, and the time. The state repo tracks it, so another machine that pulls the state can see it.
- * The id of a machine is a random UUID that `machine-id` in the run-time folder holds. That file is never shared.
- */
-export const activeMachine = {
-  keys: {
-    schema: 'schema',
-    machine: 'machine',
-    at: 'at',
-  },
-  /** The id of a machine: a UUID with lower case letters. */
-  idPattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-  /** The random bytes of an id. */
-  idBytes: 16,
-  /** A reader refuses a file of more bytes than this. A UUID and a new line are 37 bytes. */
-  idMaxBytes: 64,
-  /** A reader refuses a mark of more bytes than this. */
-  maxBytes: 1_024,
-  /** The permission bits of the id file and of its folder when the call makes them. */
-  idFileMode: privateFile.fileMode,
-  folderMode: privateFile.folderMode,
-  /** The commit message of a write of the mark, and of its removal. */
-  commitMessages: { set: 'chore: mark this machine as the active one', clear: 'chore: clear the mark of the active machine' },
-} as const;
-
-/**
  * The lock of the state repo: every step that changes the files of the state repo and commits them holds it from the ready check
  * to the commit, so two writers never take each other's change. The lock file is `<name><suffix>` in the locks folder of the state
  * folder. A writer tries `attempts` times and waits `waitMs` between two tries, so it waits 4.75 seconds at most, then it stops with
@@ -2285,7 +2252,6 @@ export const checkIds = {
   roleDelivery: 'role-delivery',
   /** The tracked text files of the root: `file` URLs and user folder paths. */
   rootFiles: 'root-files',
-  /** The folder of each project: it resolves inside the root and not into a folder that the root keeps. */
   /** The config keys that have no effect. */
   ignoredKeys: 'ignored-keys',
   proxyEnv: 'proxy-env',
@@ -2521,7 +2487,6 @@ export const schemaIds = {
   error: `${program}.error/v1`,
   lastSeen: `${program}.last-seen/v1`,
   workerRecord: `${program}.worker/v1`,
-  activeMachine: `${program}.active-machine/v1`,
 } as const;
 
 export function capitalize(word: string): string {
