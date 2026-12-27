@@ -2442,6 +2442,7 @@ describe('upgrade: template files', () => {
   const conflict = `${skipped}\n${label} has a conflict. Your edits stay. The package lines above were skipped.`;
   const backupNote = `The backup is in ${relative(HOME, BACKUP)}/${label}.`;
   const command = 'git -C /w/node/.factory --work-tree=.';
+  const unmark = (checked: string) => `${command} update-index --no-skip-worktree -- ${checked} && `;
   it('shows the skipped lines of both template files', async () => {
     const { deps } = await fixture(owner, undefined, owner);
     expect(success(await upgrade(deps, both)).warnings).toEqual([expect.stringContaining(conflict), expect.stringContaining(conflict.replace(label, `.factory/${road}`))]);
@@ -2542,7 +2543,7 @@ describe('upgrade: template files', () => {
         expect(error.hint).toBeUndefined();
       } else {
         expect(error.message).toBe(`${label} has uncommitted changes`);
-        expect(error.hint).toBe(`Run "${absent ? '' : `${command} add -f -- ${checked} && `}${command} commit -m 'Keep my edit' -- ${checked}". Then run "factory upgrade${retryFlags}" again.`);
+        expect(error.hint).toBe(`Run "${fault === 'ignored' ? '' : unmark(checked)}${absent ? '' : `${command} add -f -- ${checked} && `}${command} commit -m 'Keep my edit' -- ${checked}". Then run "factory upgrade${retryFlags}" again.`);
       }
       if (late) before.set(file, owner);
       expect(snapshot(deps)).toEqual(before);
@@ -2564,7 +2565,7 @@ describe('upgrade: template files', () => {
     const before = snapshot(deps);
     const writes = gitWrites(gitSince());
     const step = (checked: string) =>
-      `Run "${command} add -f -- ${checked} && ${command} commit -m 'Keep my edit' -- ${checked}".`;
+      `Run "${unmark(checked)}${command} add -f -- ${checked} && ${command} commit -m 'Keep my edit' -- ${checked}".`;
     const message = `${label} has uncommitted changes`;
     const hint = `${step(path)}\n.factory/${road} has uncommitted changes. ${step(road)} Then run "factory upgrade" again.`;
     const dry = success(await upgrade(deps, both, { dryRun: true }));

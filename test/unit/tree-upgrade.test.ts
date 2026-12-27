@@ -143,7 +143,7 @@ describe('upgrade --tree', () => {
     const leaf = kept ? stdout : stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));
     const gitPrefix = `git -C ${LONG_LEAF}/.factory --work-tree=.`;
     const command = kept ? `factory upgrade --home ${LONG_LEAF}`
-      : `${gitPrefix} add -f -- roadmaps/README.md && ${gitPrefix} commit -m 'Keep my edit' -- roadmaps/README.md`;
+      : `${gitPrefix} update-index --no-skip-worktree -- roadmaps/README.md && ${gitPrefix} add -f -- roadmaps/README.md && ${gitPrefix} commit -m 'Keep my edit' -- roadmaps/README.md`;
     expect(leaf.split('\n').find((line) => line.includes('roadmaps/README.md'))).toContain(`Run "${command}"`);
   });
 

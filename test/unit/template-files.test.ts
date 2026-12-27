@@ -358,8 +358,9 @@ it('writes file versions even when no managed block changes', () => {
 
 const repo = "/node's folder/.factory";
 const git = "git -C '/node'\\''s folder/.factory' --work-tree=.";
-const commit = `Run "${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
-const add = `Run "${git} add -f -- decision-profile/README-format.md && ${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
+const unmark = `${git} update-index --no-skip-worktree -- decision-profile/README-format.md`;
+const commit = `Run "${unmark} && ${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
+const add = `Run "${unmark} && ${git} add -f -- decision-profile/README-format.md && ${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
 const diff = `Review the staged edit with "${git} diff --cached -- decision-profile/README-format.md". Commit or remove the staged edit first.`;
 const again = ' Then run "factory upgrade" again.';
 

@@ -707,7 +707,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
   const runStep = (command: string) =>
     spawnSync('/bin/sh', ['-c', command], { cwd: box.root, env: box.env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
   it.each([
-    'open', 'ignored', 'absent', 'staged', 'staged only', 'skip-worktree', 'assume-unchanged', 'core.bare', 'core.worktree',
+    'open', 'ignored', 'absent', 'staged', 'staged only', 'skip-worktree', 'assume-unchanged', 'absent, skip-worktree', 'absent, assume-unchanged', 'core.bare', 'core.worktree',
   ] as const)('stops a template update for %s', async (fault) => {
     await initNode();
     const state = join(box.node, '.factory');
@@ -724,13 +724,15 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     await commitAll(state, 'Set up the older marker');
     const upgrade = (...args: string[]) => box.run(['upgrade', '--home', box.node, ...args]);
     const old = await box.read(join(FIXTURE, '.factory', profilePath));
-    const flags = fault === 'absent' ? ['--overwrite', 'profile-format'] : [];
+    const absent = fault.startsWith('absent');
+    const mark = ['skip-worktree', 'assume-unchanged'].find((name) => fault.endsWith(name));
+    const flags = absent ? ['--overwrite', 'profile-format'] : [];
     if (fault === 'staged' || fault === 'staged only') {
       await writeFile(path, fault === 'staged' ? 'Staged edit.\n' : old);
       expect((await git('add', '--', profilePath)).code).toBe(0);
     }
-    if (fault === 'skip-worktree' || fault === 'assume-unchanged') expect((await git('update-index', `--${fault}`, '--', profilePath)).code).toBe(0);
-    if (fault === 'absent') await rm(path);
+    if (mark !== undefined) expect((await git('update-index', `--${mark}`, '--', profilePath)).code).toBe(0);
+    if (absent) await rm(path);
     else if (fault !== 'staged only') await writeFile(path, old);
     if (fault === 'ignored') expect((await git('check-ignore', '--', profilePath)).code).toBe(0);
     if (fault === 'core.bare' || fault === 'core.worktree') expect((await git('config', '--local', fault, fault === 'core.bare' ? 'true' : box.root)).code).toBe(0);
@@ -745,15 +747,15 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect((await git('rev-parse', 'HEAD')).stdout).toBe(head);
     expect(await box.read(marker)).toBe(JSON.stringify(node));
     expect(await readdir(state)).not.toContain('backups');
-    if (fault === 'absent') expect(existsSync(path)).toBe(false);
+    if (absent) expect(existsSync(path)).toBe(false);
     else expect(await box.read(path)).toBe(old);
     expect(result.stderr).toContain('has uncommitted changes');
-    if (fault === 'skip-worktree' || fault === 'assume-unchanged') return;
     const command = result.stderr.match(/"(git -C [^"\n]+)"/)?.[1] ?? '';
     expect(command).toContain(state);
     expect(command.endsWith(`-- ${profilePath}`)).toBe(true);
     expect(command.includes(' commit ')).toBe(fault !== 'staged');
-    expect(command.includes(' add ')).toBe(fault !== 'staged' && fault !== 'absent');
+    expect(command.includes(' add ')).toBe(fault !== 'staged' && !absent);
+    expect(command.includes(' update-index ')).toBe(fault !== 'staged' && fault !== 'ignored');
     if (fault === 'open') {
       await writeFile(join(state, 'note.md'), 'Unrelated staged edit.\n');
       expect((await git('add', '--', 'note.md')).code).toBe(0);
