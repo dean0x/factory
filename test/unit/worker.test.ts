@@ -733,6 +733,13 @@ describe('worker new --in', () => {
     expect(second.text).not.toContain('Replaced');
   });
 
+  it.each([HOME, `${HOME}/setup`, `${HOME}/coordinator`, '/w'])('starts a worker in %s, a place of the factory folder', async (path) => {
+    const made = inFolder({ seed: { [`${path}/.claude`]: null } });
+    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
+    expect(result.code, result.error).toBe(0);
+    expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: path, options: { '@worker': 'alpha' } });
+  });
+
   it.each([
     ['both flags', [...FOLDER_ARGS, '--project', 'web']],
     ['no flag', ['worker', 'new', 'alpha', '--home', HOME]],
@@ -748,9 +755,8 @@ describe('worker new --in', () => {
     { path: 'relative-folder', reason: 'absolute path' },
     { path: '/work/folder-link', reason: 'a link leads to it' },
     { path: '/work/missing-folder', reason: 'is not a folder' },
-    { path: `${HOME}/setup`, reason: 'a reserved part' },
   ])('refuses $path before any write', async ({ path, reason }) => {
-    const made = inFolder({ links: { '/work/folder-link': FOLDER }, seed: { '/work/folder-link': null, [`${HOME}/setup`]: null } });
+    const made = inFolder({ links: { '/work/folder-link': FOLDER }, seed: { '/work/folder-link': null } });
     const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
     expect(result.code, result.error).toBe(path === '/work/missing-folder' ? 1 : 4);
     expect(result.error).toContain(reason);
@@ -767,7 +773,6 @@ describe('worker new --in', () => {
 
   it.each([
     { path: '/work/folder-link/', code: 4, reason: 'a link leads to it' },
-    { path: '/', code: 4, reason: 'it is or holds the' },
     { path: '//', code: 4, reason: 'absolute path' },
     { path: `${FOLDER}/./`, code: 4, reason: 'absolute path' },
     { path: 'relative-folder/', code: 4, reason: 'absolute path' },

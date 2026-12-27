@@ -2,7 +2,7 @@ import type { LocalBoard } from '../board/contract.js';
 import { createLocalBoard } from '../board/local.js';
 import type { RequestLinkRules } from '../board/requests.js';
 import type { CliResult } from '../cli/errors.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
@@ -59,14 +59,9 @@ export const openNodeConfig = async (
   registry: RecipeRegistry,
   command: CommandName,
 ): Promise<CliResult<OpenNodeConfig>> => {
-  const located = await locateHomeFolder(
-    deps,
-    homeFlag,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    command,
-  );
+  const located = await locateHomeFolder(deps, homeFlag, command);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   return ok({ home, config: loaded.value });

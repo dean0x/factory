@@ -2,8 +2,8 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { isMissingHome, locateHomeFolder, type NodeIdReader } from '../core/home.js';
-import { ok } from '../core/result.js';
+import { isMissingHome, locateHomeFolder } from '../core/home.js';
+import { ok, type Result } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { agentPaneListArgs, allPaneListArgs, parseAgentPanes, parsePaneList, type PaneRow, type TmuxArgs } from '../launch/tmux.js';
 import { agentSessionList, flags, flagText, sessionNames, values, type CommandText } from '../names.js';
@@ -146,14 +146,17 @@ export const listQuestionSessions = async (deps: Deps, listed: readonly LiveSess
   return ok(found);
 };
 
+/** Reads the node id of the config file in a folder. The error is the reason when the file gives no id. */
+type NodeIdReader = (deps: Deps, home: string) => Promise<Result<string, string>>;
+
 /** Read the node id for a short worker name. Only an absent implicit home is not an error. */
 export const liveSessionNodeId = async (
-  deps: Deps, home: string | undefined, readNodeId: NodeIdReader, command: CommandText,
+  deps: Deps, home: string | undefined, readId: NodeIdReader, command: CommandText,
 ): Promise<CliResult<string | null>> => {
-  const located = await locateHomeFolder(deps, home, readNodeId, command);
+  const located = await locateHomeFolder(deps, home, command);
   if (!located.ok) return home === undefined && isMissingHome(located.error) ? ok(null) : located;
-  const identity = await readNodeId(deps, located.value.home);
-  return identity.ok ? ok(identity.value.id) : failure(identity.error);
+  const id = await readId(deps, located.value);
+  return id.ok ? id : failure(id.error);
 };
 
 /** Match a pane id, an exact name, then a short worker name. A match does not authorize keys. */

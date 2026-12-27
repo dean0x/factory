@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { notReady, usageError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
 import { typeLine } from '../comms/typing.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
@@ -186,14 +186,9 @@ const runSelfReset = async (
 ): Promise<CliResult<CommandOutput>> => {
   const parsed = parseSelfReset(args);
   if (!parsed.ok) return parsed;
-  const located = await locateHomeFolder(
-    deps,
-    options.home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.self,
-  );
+  const located = await locateHomeFolder(deps, options.home, commands.self);
   if (!located.ok) return located;
-  const { home } = located.value;
+  const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const reset = await selfReset(deps, { home, config: loaded.value });

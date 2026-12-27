@@ -10,7 +10,7 @@ import {
   loadConfig,
   parseConfig,
   parseConfigTexts,
-  readNodeIdentity,
+  readNodeId,
 } from '../helpers/package-registry.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
 
@@ -370,20 +370,20 @@ describe('inspectConfig and loadConfig', () => {
   });
 });
 
-describe('readNodeIdentity', () => {
-  it('gives the node id and the schema version of a valid shared file, and reads no local file', async () => {
-    const identity = await readNodeIdentity(withFiles(sample().shared, null), HOME);
-    expect(identity).toEqual({ ok: true, value: { id: sampleConfig().core.node.id, schema: 2 } });
+describe('readNodeId', () => {
+  it('gives the node id of a valid shared file, and reads no local file', async () => {
+    const identity = await readNodeId(withFiles(sample().shared, null), HOME);
+    expect(identity).toEqual({ ok: true, value: sampleConfig().core.node.id });
   });
 
-  it('gives the id and the version of a file of an older layout, which is not valid as a whole', async () => {
-    const identity = await readNodeIdentity(withFiles('schema: 1\nnode:\n  id: demo\n  role: coordinator\n', null), HOME);
-    expect(identity).toEqual({ ok: true, value: { id: 'demo', schema: 1 } });
+  it('gives the id of a file of an older layout, which is not valid as a whole', async () => {
+    const identity = await readNodeId(withFiles('schema: 1\nnode:\n  id: demo\n  role: coordinator\n', null), HOME);
+    expect(identity).toEqual({ ok: true, value: 'demo' });
   });
 
   it('gives the reason when the older file holds no node id, or an id that is not a slug', async () => {
     for (const text of ['schema: 1\n', 'schema: 1\nnode:\n  id: Not A Slug\n', 'schema: 1\nnode: demo\n']) {
-      const identity = await readNodeIdentity(withFiles(text, null), HOME);
+      const identity = await readNodeId(withFiles(text, null), HOME);
       expect(identity).toEqual({ ok: false, error: 'factory.yaml holds no node id' });
     }
   });
@@ -399,7 +399,7 @@ describe('readNodeIdentity', () => {
       ['not parsable', withFiles('a: [1\n', null)],
     ];
     for (const [name, deps] of states) {
-      const identity = await readNodeIdentity(deps, HOME);
+      const identity = await readNodeId(deps, HOME);
       expect(identity.ok, name).toBe(false);
       if (!identity.ok) expect(identity.error, name).not.toBe('');
     }

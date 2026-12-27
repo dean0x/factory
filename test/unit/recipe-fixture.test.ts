@@ -163,7 +163,7 @@ describe('the fixture recipe: doctor, upgrade and start', () => {
   it('upgrade changes nothing after init and prints no software word', async () => {
     const { deps } = await initialized();
     const before = fileOf(deps, 'coordinator/CLAUDE.md');
-    const output = succeeded(await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], yes: false }, publishRegistry));
+    const output = succeeded(await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [] }, publishRegistry));
     expect(softwareWordsIn(textOf(output))).toEqual([]);
     expect(output.json).toMatchObject({ changed: false });
     expect(fileOf(deps, 'coordinator/CLAUDE.md')).toBe(before);

@@ -88,7 +88,7 @@ const editedNode = async (terminal = false) => {
 };
 
 const upgrade = async (deps: Deps, spec = specWith(incoming), options: { dryRun?: boolean; yes?: boolean } = {}) =>
-  runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], yes: false, ...options }, spec);
+  runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], ...options }, spec);
 const valueOf = <T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T => {
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
@@ -343,7 +343,7 @@ describe('upgrade merge', () => {
     valueOf(await upgrade(deps, specWith(conflicted)));
     const name = `${target}-${packetId(deps)}.md`;
     deps.seed(join(packetsDir, name), 'My draft.');
-    const options = { home: HOME, dryRun: false, overwrite: cause === 'overwrite' ? [target] : [], yes: false };
+    const options = { home: HOME, dryRun: false, overwrite: cause === 'overwrite' ? [target] : [] };
     const spec = specWith(cause === 'overwrite' ? conflicted : incoming);
     const preview = valueOf(await runUpgrade(laterRun(deps), { ...options, dryRun: true }, spec));
     expect(textOf(preview)).toContain('block coordinator: a real run closes the old merge packet. An old draft goes to the backup folder.');
@@ -360,7 +360,7 @@ describe('upgrade merge', () => {
     const spec = specWith(conflicted);
     valueOf(await upgrade(deps, spec));
     const draft = join(packetsDir, `${target}-${packetId(deps)}.md`);
-    const output = valueOf(await runUpgrade(laterRun(deps), { home: HOME, dryRun: false, overwrite: [target], yes: false }, spec));
+    const output = valueOf(await runUpgrade(laterRun(deps), { home: HOME, dryRun: false, overwrite: [target] }, spec));
     expect(textOf(output)).toContain('block coordinator: closed the old merge packet. It had no draft.');
     expect(output.json).toMatchObject({ packets: [expect.objectContaining({ action: 'close' })],
       blockBackups: [expect.stringContaining('-block-coordinator.md')] });
@@ -480,7 +480,7 @@ describe('upgrade merge', () => {
     deps.seed(draft, 'My draft.');
     const saved = read(deps, packetPath);
     const before = read(deps, layout.claudeMd);
-    const opts = { home: HOME, dryRun: false, overwrite: [target], yes: false };
+    const opts = { home: HOME, dryRun: false, overwrite: [target] };
     const broken = fault === 'lost lock' ? withFsWatch(laterRun(deps), (method, file) => {
       if (method === 'rename' && file === packetPath) deps.seed(lock, 'Other command\n');
     }) : withFailingWrites(laterRun(deps), (file) => {
@@ -695,7 +695,7 @@ describe('upgrade merge', () => {
     seedBlock(deps, child.claudeMd, target, base, owner);
     deps.seed(basePath(base, child), base);
     const before = new Map(deps.files);
-    const result = valueOf(await runUpgrade(deps, { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true }, specWith(incoming, child)));
+    const result = valueOf(await runUpgrade(deps, { home: ROOT, tree: true, dryRun: false, overwrite: [] }, specWith(incoming, child)));
     expect(result.json).toMatchObject({ nodes: expect.arrayContaining([expect.objectContaining({ id: 'leaf', result: expect.objectContaining({
       blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'skip-merge' })]),
     }) })]) });
@@ -724,7 +724,7 @@ describe('upgrade merge', () => {
     const original = read(deps, child.gitignoreFile);
     deps.seed(child.gitignoreFile, original.replace('/*\n', '/*\nowner-only-share-rule\n'));
 
-    const result = valueOf(await runUpgrade(deps, { home: ROOT, tree: true, dryRun: true, overwrite: [], yes: true }, specWith(incoming, child)));
+    const result = valueOf(await runUpgrade(deps, { home: ROOT, tree: true, dryRun: true, overwrite: [] }, specWith(incoming, child)));
     expect(result.lines).toContainEqual(expect.objectContaining({ level: 'warn', text: expect.stringContaining('drop 1 line') }));
     expect(result.json).toMatchObject({ nodes: expect.arrayContaining([expect.objectContaining({
       id: 'leaf', result: expect.objectContaining({ droppedShareLines: 1 }),

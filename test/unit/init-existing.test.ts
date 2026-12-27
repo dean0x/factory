@@ -7,9 +7,8 @@ import { sameIdWarnings } from '../../src/commands/init-received.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
-import { locateHome } from '../../src/core/home.js';
 import { ok } from '../../src/core/result.js';
-import { commands, env, stateKeys, stateLock, values } from '../../src/names.js';
+import { env, stateKeys, stateLock, values } from '../../src/names.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { inspectState } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
@@ -24,7 +23,7 @@ import {
   type FakeDeps,
   type FakeOptions,
 } from '../helpers/fake-deps.js';
-import { readNodeIdentity, runInit } from '../helpers/package-registry.js';
+import { runInit } from '../helpers/package-registry.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
@@ -422,7 +421,7 @@ describe('init: a moved root, with no entry in the factory list', () => {
     return made2;
   };
 
-  it('registers the root with the yes flag, changes no file of the root, keeps the old entry, and the root rule passes', async () => {
+  it('registers the root with the yes flag, changes no file of the root, and keeps the old entry', async () => {
     const { deps } = moved();
     const before = rootFiles(deps);
     const result = await runInit(deps, options({ yes: true }));
@@ -430,7 +429,6 @@ describe('init: a moved root, with no entry in the factory list', () => {
     expect(rootFiles(deps)).toBe(before);
     expect(indexOf(deps).map((entry) => entry.home).sort()).toEqual(['/w/node', '/w/old']);
     expect(entryOf(deps)).toEqual({ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] });
-    expect(await locateHome(deps, ROOT, readNodeIdentity, commands.init)).toMatchObject({ ok: true });
     expect(result.ok && result.value.json['existing']).toBe('moved');
   });
 
@@ -516,17 +514,6 @@ describe('init: a moved root, with no entry in the factory list', () => {
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
   });
 
-  it('exits 1 for a folder inside a root that the factory list holds', async () => {
-    const { deps } = moved();
-    deps.seed('/w/factory.yaml', 'schema: 2\n');
-    registerRoot(deps, '/w', 'outer');
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(messageOf(result)).toContain('is inside the factory folder /w');
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('warns that another entry of the list has the same node id', async () => {
     const { deps } = moved();
     const result = await runInit(deps, options({ yes: true }));
@@ -597,7 +584,7 @@ describe('init: a root with no state folder', () => {
     expect(deps.files.get(store)).toBe(record);
   });
 
-  it('makes the state folder as the received path does, registers the root, and the root rule passes', async () => {
+  it('makes the state folder as the received path does and registers the root', async () => {
     const { deps, log } = existing({ state: 'absent', origin: 'own' });
     const before = outsideState(deps);
     const result = await runInit(deps, options({ yes: true }));
@@ -606,7 +593,6 @@ describe('init: a root with no state folder', () => {
       expect(deps.files.has(`${STATE}/${name}`), name).toBe(true);
     }
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');
-    expect(await locateHome(deps, ROOT, readNodeIdentity, commands.init)).toMatchObject({ ok: true });
     // The files of the root apart from the state folder stay as they were.
     expect(outsideState(deps)).toBe(before);
     expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'own' });
@@ -672,7 +658,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
   it.each([
     ['missing', 'no-marker' as const],
     ['broken', 'broken-marker' as const],
-  ])('keeps the folder and its files, writes only the %s marker in place, and the root rule passes', async (_name, state) => {
+  ])('keeps the folder and its files, writes only the %s marker in place', async (_name, state) => {
     const { deps, log } = existing({ state, origin: 'own' });
     const board = deps.files.get(`${STATE}/board.json`);
     const result = await runInit(deps, options({ yes: true }));
@@ -685,7 +671,6 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(deps.atomicWrites.filter((path) => path.startsWith(`${STATE}/`))).toEqual([MARKER]);
     expect(stateGit(log)).not.toContain('init -q');
     expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'own' });
-    expect(await locateHome(deps, ROOT, readNodeIdentity, commands.init)).toMatchObject({ ok: true });
     expect(result.ok && result.value.json['existing']).toBe('marker');
     expect(linesOf(result)).toContain('.factory/node.json');
   });

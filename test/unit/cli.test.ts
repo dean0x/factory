@@ -665,11 +665,10 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(flag).toContain('Files: profile-format (.factory/decision-profile/README-format.md), roadmaps-readme (.factory/roadmaps/README.md).');
   });
 
-  it('says in the help of upgrade that the yes flag agrees only to the registration of a factory folder', async () => {
+  it('says in the help of upgrade that the yes flag has no effect', async () => {
     const result = await run(['upgrade', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toMatch(/--yes\s+Agree with no question to the registration of a factory folder/);
-    expect(result.out).not.toContain('Claude Code settings');
+    expect(result.out).toMatch(/--yes\s+No effect\. The command asks no question\./);
   });
 
   it.each([

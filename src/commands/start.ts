@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { ignoredKeysLine } from '../config/ignored.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { HookSettingsOutcome } from '../core/claude-settings.js';
 import type { AttachedEnd, Deps } from '../core/deps.js';
@@ -512,16 +512,9 @@ export const runStart = async (
   options: StartOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  // The registration check of the lookup keeps a config file of a cloned repo out: its proxy would get the requests of
-  // the session. A config that does not pass it is a stop here, before any proxy check or launch.
-  const located = await locateHomeFolder(
-    deps,
-    options.home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.start,
-  );
+  const located = await locateHomeFolder(deps, options.home, commands.start);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
   // A folder that tmux can not name stops the run before its first change.
   const named = requireSessionPath(home);
   if (!named.ok) return named;

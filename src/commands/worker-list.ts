@@ -1,6 +1,6 @@
 import type { CliResult } from '../cli/errors.js';
 import { displayLine, tableLines, type CommandOutput, type OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -73,14 +73,9 @@ export const runWorkerList = async (
   registry: RecipeRegistry,
   workItems: WorkItemPort,
 ): Promise<CliResult<CommandOutput>> => {
-  const located = await locateHomeFolder(
-    deps,
-    options.home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.worker,
-  );
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const read = await readStatus(deps, { home, config: loaded.value, workItems });

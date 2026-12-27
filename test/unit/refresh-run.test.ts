@@ -13,7 +13,7 @@ import {
 import { actCoordinator, actWorker, pollOnce, refreshExitCode, runRefresh } from '../../src/workers/refresh-run.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
-import { createFakeDeps, exited, missingProgram, registerRoot, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
@@ -253,7 +253,6 @@ describe('refresh runner', () => {
   it.each([
     ['became a link', 'a link leads to it'],
     ['is gone', 'is not a folder'],
-    ['lies in a factory folder', 'it is a reserved part of the factory folder /owner'],
   ] as const)('starts no pane for a folder worker whose folder %s, and refreshes the copy worker', async (state, reason) => {
     const folder = '/owner/work';
     const links: Record<string, string> = {};
@@ -263,10 +262,6 @@ describe('refresh runner', () => {
       links[folder] = '/owner/elsewhere';
     }
     if (state === 'is gone') value(await lab.deps.fs.remove(folder));
-    if (state === 'lies in a factory folder') {
-      lab.deps.seed('/owner/factory.yaml', '');
-      registerRoot(lab.deps, '/owner', 'other');
-    }
     const filesOfOwner = () => [...lab.deps.files].filter(([path]) => path.startsWith('/owner/'));
     const before = filesOfOwner();
     const record = await finish(lab);

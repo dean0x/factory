@@ -446,46 +446,16 @@ describe('init: refusals', () => {
   });
 });
 
-describe('init: a new root inside a root that the factory list holds', () => {
-  const refused = (result: { ok: boolean; error?: { kind: string } }): string | undefined => result.error?.kind;
+describe('init: a new root and the factory list', () => {
   /** A root that the list holds and that still has its config file. */
   const listedRoot = (deps: FakeDeps, root: string): void => {
     deps.seed(`${root}/factory.yaml`, 'schema: 2\n');
     registerRoot(deps, root, 'listed');
   };
 
-  it('refuses a home inside a listed root with exit 1, names both folders, and changes nothing', async () => {
+  it('accepts a home inside a listed root', async () => {
     const { deps } = setup();
     listedRoot(deps, '/w');
-    const before = snapshot(deps);
-    const result = await runInit(deps, options());
-    expect(refused(result)).toBe('failure');
-    expect(messageOf(result)).toContain(`the factory folder ${HOME} is inside the factory folder /w`);
-    expect(messageOf(result)).toContain('Run "factory init" again with --home DIR to choose another folder.');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('finds the listed root several levels up, also when the home does not exist yet', async () => {
-    const { deps } = setup();
-    listedRoot(deps, '/w');
-    const result = await planInit(deps, options({ home: '/w/a/b/c' }));
-    expect(refused(result)).toBe('failure');
-    expect(messageOf(result)).toContain('is inside the factory folder /w');
-  });
-
-  it('compares real paths: a home behind a link into a listed root is refused', async () => {
-    const { deps } = setup({}, { links: { '/via': '/w/real' } });
-    deps.seedDir('/w/real');
-    listedRoot(deps, '/w/real');
-    deps.seedDir('/via');
-    const result = await runInit(deps, options({ home: '/via/node' }));
-    expect(refused(result)).toBe('failure');
-    expect(messageOf(result)).toContain('is inside the factory folder /w/real');
-  });
-
-  it('ignores a listed root that no longer holds its config file', async () => {
-    const { deps } = setup();
-    registerRoot(deps, '/w', 'gone');
     expect((await runInit(deps, options())).ok).toBe(true);
   });
 
@@ -511,7 +481,7 @@ describe('init: a new root inside a root that the factory list holds', () => {
     deps.seed(INDEX, 'broken');
     const before = snapshot(deps);
     const result = await runInit(deps, options());
-    expect(refused(result)).toBe('failure');
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain(`the factory list ${INDEX} cannot be read`);
     expect(snapshot(deps)).toBe(before);
   });
@@ -529,7 +499,7 @@ describe('init: a new root inside a root that the factory list holds', () => {
     deps.seed(`${HOME}/factory.yaml`, 'schema: 2\n');
     deps.seed(`${HOME}/factory.local.yaml`, 'schema: 1\n');
     const result = await runInit(deps, options());
-    expect(refused(result)).toBe('failure');
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain('already exists');
   });
 });
@@ -706,16 +676,6 @@ describe('init: the proposed home in a git work tree', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('fails with exit 1 when the proposal is inside a root that the factory list holds', async () => {
-    const deps = inRepo();
-    deps.seed('/w/factory.yaml', 'schema: 2\n');
-    registerRoot(deps, '/w', 'listed');
-    const before = snapshot(deps);
-    const result = await runInit(deps, withHome({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(messageOf(result)).toContain(`${PROPOSAL} is inside the factory folder /w`);
-    expect(snapshot(deps)).toBe(before);
-  });
 });
 
 describe('init: the layer and the recipe', () => {
@@ -1799,35 +1759,6 @@ describe('init: a workspace folder that holds several repos', () => {
       expect(messageOf(result)).toContain('.factory already exists in /ws');
     });
 
-    it('exits 1 for a folder below a root that the factory list holds, names that root, and writes nothing', async () => {
-      const deps = inNode('/ws/sub', { ...terminal, prompt: () => ok('y') });
-      registerRoot(deps, '/ws', 'ws');
-      const before = snapshot(deps);
-
-      const result = await runInit(deps, withHome({ yes: true }));
-
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      expect(messageOf(result)).toContain('/ws/sub is inside the factory folder /ws');
-      expect(messageOf(result)).not.toContain('already exists');
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('exits 1 for a repo-holding folder below a listed root, and clones nothing', async () => {
-      const { handler, log } = gitHandler({ repos: { '/ws/sub/app': { origin: 'git@host:acme/app.git' } } });
-      const deps = createFakeDeps({ cwd: '/ws/sub', run: handler, env: ENV });
-      deps.seedDir('/ws/sub/app/.git');
-      deps.seed('/ws/factory.yaml', 'schema: 2\n');
-      registerRoot(deps, '/ws', 'ws');
-      const before = snapshot(deps);
-
-      const result = await runInit(deps, withHome({ yes: true }));
-
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      expect(messageOf(result)).toContain('is inside the factory folder /ws');
-      expect(log.clones()).toEqual([]);
-      expect(snapshot(deps)).toBe(before);
-    });
-
     it.each([
       [
         'a config file',
@@ -2336,17 +2267,6 @@ describe('init: the checks before a clone', () => {
     const { result, log, changed } = await initWithUrl({ ownerName: undefined }, { identity: false });
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(messageOf(result)).toContain('--owner-name');
-    expect(log.clones()).toEqual([]);
-    expect(changed).toBe(false);
-  });
-
-  it('refuses a home inside a root that the factory list holds and runs no clone', async () => {
-    const { result, log, changed } = await initWithUrl({}, {}, (deps) => {
-      deps.seed('/w/factory.yaml', 'schema: 2\n');
-      registerRoot(deps, '/w', 'listed');
-    });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(messageOf(result)).toContain(`the factory folder ${HOME} is inside the factory folder /w`);
     expect(log.clones()).toEqual([]);
     expect(changed).toBe(false);
   });

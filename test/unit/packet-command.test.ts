@@ -59,7 +59,7 @@ const findBlock = (text: string, blockName: string = name) => {
   return block;
 };
 
-const upgrade = (deps: Deps) => runUpgrade(deps, { home, dryRun: false, overwrite: [], yes: false });
+const upgrade = (deps: Deps) => runUpgrade(deps, { home, dryRun: false, overwrite: [] });
 const apply = async (deps: Deps, words: readonly string[] = command) => {
   const sink = captureSink();
   const exit = await runCli(words, deps, sink);
@@ -180,7 +180,7 @@ describe('packet apply', () => {
     const packet = mergePacketSchema.parse(JSON.parse(read(deps, join(layout.mergePacketsDir, `${name}.json`))));
     const draft = `${packet.incoming}\n${ownerLine}`;
     deps.seed(mergedPathOf(layout, packet), draft);
-    const next = valueOf(await runUpgrade(deps, { home, dryRun: true, overwrite: [], yes: false }));
+    const next = valueOf(await runUpgrade(deps, { home, dryRun: true, overwrite: [] }));
     expect(next.json?.['packets']).toEqual([expect.objectContaining({ action: 'open', id: packet.id })]);
     expect(await apply(deps)).toMatchObject({ exit: 0, err: '' });
     expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);

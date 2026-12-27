@@ -60,7 +60,7 @@ describe('a folder of an earlier version', () => {
       const start = valueOf(await runStart(deps, { home: HOME, dryRun: true }));
       const startWarnings = [...deps.warned];
       const doctor = valueOf(await runDoctor(deps, { home: HOME }));
-      const upgrade = valueOf(await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], yes: false }));
+      const upgrade = valueOf(await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [] }));
       const checks = doctor.json['checks'] as readonly { readonly id: string; readonly text: string }[];
       return { start, startWarnings, failed: doctor.failed, checks, upgrade: upgrade.json, lines: upgrade.lines.map(({ text }) => text) };
     };
@@ -100,7 +100,7 @@ describe('a folder of an earlier version', () => {
     expect(deps.warned.filter((text) => text.includes('no effect'))).toEqual([line]);
     const doctor = valueOf(await runDoctor(deps, { home: HOME }));
     expect(doctor.lines.filter(({ text }) => text.includes('no effect')).map(({ text }) => text)).toEqual([expect.stringContaining(line)]);
-    const upgrade = valueOf(await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], yes: false }));
+    const upgrade = valueOf(await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [] }));
     expect(upgrade.lines.filter(({ text }) => text.includes('no effect')).map(({ text }) => text)).toEqual([line]);
     for (const words of [
       ['init', '--yes'], ['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes', '--option', 'b=No'],

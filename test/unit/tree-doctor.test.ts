@@ -3,7 +3,6 @@ import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { runActionTree, type TreeAction } from '../../src/commands/tree-run.js';
 import type { CoreConfig } from '../../src/config/schema.js';
-import { readHomeIndex } from '../../src/core/home-index.js';
 import { ok } from '../../src/core/result.js';
 import { checkIds, env, maxDisplayWidth, treeLimits, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
@@ -59,8 +58,6 @@ const withProxy = (core: CoreConfig): CoreConfig => ({
   session: { ...core.session, proxy: 'local' },
   proxies: [{ id: 'local', base_url: 'http://127.0.0.1:8787/v1', health: '/health', on_fail: 'stop' }],
 });
-
-const readsText = (method: string): boolean => ['readText', 'readTextLimited'].includes(method);
 
 describe('doctor --tree', () => {
   it('walks config links depth first in config order, even without a child report', async () => {
@@ -198,50 +195,32 @@ describe('doctor --tree', () => {
     expect(exitCode).toBe(1);
   });
 
-  it('refuses an unregistered child before a local read, skips its subtree, and checks its sibling', async () => {
-    const deps = await setup({ fetch: () => ok({ status: 200 }) });
-    await patchNode(deps, BRANCH, withProxy);
-    const index = '/state/factory/homes.json';
-    const list = JSON.parse(deps.files.get(index) ?? '{}') as { homes: { home: string }[] };
-    deps.seed(index, JSON.stringify({ ...list, homes: list.homes.filter((entry) => entry.home !== BRANCH) }));
-    const reads: string[] = [];
-    const { doc, exitCode } = await documentOf(withFsWatch(deps, (method, path) => { if (readsText(method)) reads.push(path); }));
-    expect(doc.nodes).toMatchObject([
-      { id: 'root' },
-      { id: 'branch', state: 'refused', exitCode: 4, result: null, reason: treeReasons.unregistered },
-      { id: 'branch', state: 'not reached', exitCode: 1, result: null, reason: treeReasons.notReached },
-      { id: 'sibling' },
-    ]);
-    expect(exitCode).toBe(4);
-    expect(reads).not.toContain(layoutOf(BRANCH).localConfigFile);
-    expect(reads).not.toContain(layoutOf(LEAF).configFile);
-    expect(deps.fetched).toEqual([]);
+  it('checks a child with no entry in the factory list, or an entry with another id', async () => {
+    for (const change of [() => [], (entry: { home: string }) => [{ ...entry, id: 'other' }]]) {
+      const deps = await setup();
+      const index = '/state/factory/homes.json';
+      const list = JSON.parse(deps.files.get(index) ?? '{}') as { homes: { home: string }[] };
+      deps.seed(index, JSON.stringify({ ...list, homes: list.homes.flatMap((entry) => entry.home === BRANCH ? change(entry) : [entry]) }));
+      const { doc, exitCode } = await documentOf(deps);
+      expect(doc.nodes.find((row) => row.id === 'branch')).toMatchObject({ exitCode: 0, reason: null });
+      expect(exitCode).toBe(0);
+    }
   });
 
-  it.each(['list entry has another id', 'marker is missing'] as const)(
-    'refuses a child before a local read when its %s',
-    async (fault) => {
-      const deps = await setup();
-      const branch = layoutOf(BRANCH);
-      if (fault === 'list entry has another id') {
-        const index = '/state/factory/homes.json';
-        const entries = await readHomeIndex(deps, index);
-        if (!entries.ok) throw new Error(entries.error);
-        const homes = entries.value.map((entry) => entry.home === BRANCH ? { ...entry, id: 'other' } : entry);
-        deps.seed(index, JSON.stringify({ schema: 1, homes }));
-      } else {
-        deps.files.delete(branch.nodeJson);
-      }
-      const reads: string[] = [];
+  it('fails a child with no state file, and names a state file from a newer version', async () => {
+    const missing = await setup();
+    missing.files.delete(layoutOf(BRANCH).nodeJson);
+    const first = (await documentOf(missing)).doc.nodes.find((row) => row.id === 'branch');
+    expect(first).toMatchObject({ state: 'fail', exitCode: 1 });
+    expect(first?.result?.checks).toContainEqual(expect.objectContaining({ id: 'state', level: 'fail', text: '.factory/node.json not found' }));
 
-      const { doc, exitCode } = await documentOf(withFsWatch(deps, (method, path) => { if (readsText(method)) reads.push(path); }));
-      expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({
-        state: 'refused', exitCode: 4, reason: treeReasons.registrationRefused, result: null,
-      });
-      expect(exitCode).toBe(4);
-      expect(reads).not.toContain(branch.localConfigFile);
-    },
-  );
+    const newer = await setup();
+    newer.seed(layoutOf(BRANCH).nodeJson, '{"schema_version": 99}');
+    const second = (await documentOf(newer)).doc.nodes.find((row) => row.id === 'branch');
+    expect(second?.result?.checks).toContainEqual(expect.objectContaining({
+      id: 'state', level: 'fail', text: expect.stringContaining('Upgrade factory.'),
+    }));
+  });
 
   it('takes the higher exit code of a failed node and a node with no local file', async () => {
     const deps = await setup();

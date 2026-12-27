@@ -99,7 +99,6 @@ interface Setup {
   /** The current folder. Default: /w. */
   readonly cwd?: string;
   /** False: the factory list has no entry for the home. Default: true. */
-  readonly registered?: boolean;
   /** False: the home has no coordinator folder. Default: true. */
   readonly coordinatorFolder?: boolean;
   /** The text of coordinator/CLAUDE.md. Default: the blocks as the package renders them for the config. False: no file. */
@@ -214,7 +213,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
     deps.seedDir(`${HOME}/${path}`);
   }
   for (const path of setup.tracked ?? []) if (!deps.files.has(`${HOME}/${path}`)) deps.seed(`${HOME}/${path}`, 'text\n');
-  if (setup.registered !== false) registerRoot(deps, HOME, config.core.node.id);
+  registerRoot(deps, HOME, config.core.node.id);
   return { deps, tmux: log };
 };
 
@@ -1860,64 +1859,14 @@ describe('start:the home and the config', () => {
   });
 });
 
-describe('start:the registration check', () => {
-  it.each([false, true])(
-    'exits 4 for a home that the factory list does not list, with no proxy check and no tmux call (dry run: %s)',
-    async (dryRun) => {
-      const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers, registered: false });
-      const result = await startFactory(deps, { dryRun });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety', hint: `Run "factory init" in the factory folder ${HOME}.` } });
-      if (!result.ok) expect(result.error.message).toContain(`${HOME}/factory.yaml`);
-      expect(deps.fetched).toEqual([]);
-      expect(tmux.calls).toEqual([]);
-    },
-  );
-
-  it.each([
-    ['FACTORY_HOME', { env: { FACTORY_HOME: HOME } }, undefined],
-    ['the home flag', {}, HOME],
-    ['a parent folder', { cwd: `${HOME}/deep` }, undefined],
-  ])('applies to a home from %s', async (_name, setup, home) => {
-    const { deps, tmux } = make({ ...setup, registered: false });
-    deps.seedDir(deps.cwd);
-    const result = await runStart(deps, { home, dryRun: true });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it('exits 4 when the entry of the factory list has another node id', async () => {
+describe('start:a folder with a config file', () => {
+  it('starts a factory with no entry in the factory list', async () => {
     const { deps } = make();
-    registerRoot(deps, HOME, 'another');
-    expect(await startFactory(deps, { dryRun: true })).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    deps.files.delete('/state/factory/homes.json');
+    expect(await startFactory(deps, { dryRun: true })).toMatchObject({ ok: true });
   });
 
-  it('exits 4 when the factory marker is missing', async () => {
-    const { deps } = make();
-    deps.files.delete(`${HOME}/.factory/node.json`);
-    const result = await startFactory(deps, { dryRun: true });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    if (!result.ok) expect(result.error.message).toContain('factory marker');
-  });
-
-  it.each([false, true])(
-    'exits 4 from a clone that holds its own config file with a proxy, and sends no proxy check and no launch (dry run: %s)',
-    async (dryRun) => {
-      const { deps, tmux } = make({ cwd: `${HOME}/web/src`, fetch: answers });
-      registerRoot(deps, HOME, 'demo', [`${HOME}/web`]);
-      seedConfig(deps, `${HOME}/web`, withProxy('stop'));
-      deps.seedDir(`${HOME}/web/src`);
-      const result = await runStart(deps, { home: undefined, dryRun });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!result.ok) {
-        expect(result.error.message).toContain(`${HOME}/web/factory.yaml`);
-        expect(result.error.hint).toBe(`Go to the factory folder ${HOME}, or name it with --home ${HOME}. Then run "factory doctor".`);
-      }
-      expect(deps.fetched).toEqual([]);
-      expect(tmux.calls).toEqual([]);
-    },
-  );
-
-  it('keeps two registered roots apart: each resolves its own config', async () => {
+  it('keeps two roots apart: each resolves its own config', async () => {
     const { deps } = make({ cwd: `${HOME}/deep` });
     const other = { ...sampleConfig(), core: { ...sampleConfig().core, node: { id: 'other', layer: 1 } } };
     seedConfig(deps, '/w/other', other);

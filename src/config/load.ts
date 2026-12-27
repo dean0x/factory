@@ -1,7 +1,6 @@
 import { LineCounter, parseDocument } from 'yaml';
 import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import type { NodeIdentity } from '../core/home.js';
 import { err, ok, type Result } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
 import {
@@ -134,22 +133,17 @@ const nodeIdOfRaw = (raw: unknown): string | null => {
 };
 
 /**
- * The node id and the schema version that the shared file states, for the registration check of the root. A file of
- * an older layout gives its id and its version too, so that `upgrade` can name it. The error is the reason when the
- * file gives no id. The local file is not read.
+ * The node id that the shared file states. A file of an older layout gives its id too, so that `upgrade` can name it. The
+ * error is the reason when the file gives no id. The local file is not read.
  */
-export const readNodeIdentity = async (
-  deps: Deps,
-  home: string,
-  registry: RecipeRegistry,
-): Promise<Result<NodeIdentity, string>> => {
+export const readNodeId = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<Result<string, string>> => {
   const state = await inspectSharedConfig(deps, home, registry);
   switch (state.kind) {
     case 'valid':
-      return ok({ id: state.value.core.node.id, schema: state.version });
+      return ok(state.value.core.node.id);
     case 'older': {
       const id = nodeIdOfRaw(state.raw);
-      return id === null ? err(`${CONFIG_LABEL} holds no ${roles.node} id`) : ok({ id, schema: state.version });
+      return id === null ? err(`${CONFIG_LABEL} holds no ${roles.node} id`) : ok(id);
     }
     case 'missing':
       return err(`${CONFIG_LABEL} not found`);

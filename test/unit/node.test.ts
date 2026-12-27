@@ -761,39 +761,6 @@ describe('node: the local file', () => {
   });
 });
 
-describe('node: the registration check', () => {
-  const words = [['children'], ['tree'], ['add-child', '/w/web-factory'], ['remove-child', 'web']];
-  const withChild = { children: [{ id: 'web', address: 'file:///w/web-factory' }], homes: webHome };
-
-  it.each([
-    ['no entry in the factory list', (deps: FakeDeps) => deps.files.delete('/state/factory/homes.json')],
-    ['an entry with another node id', (deps: FakeDeps) => registerRoot(deps, HOME, 'other')],
-    ['no factory marker', (deps: FakeDeps) => deps.files.delete(`${HOME}/.factory/node.json`)],
-  ])('exits 4 for each subcommand with %s, names the file and writes nothing', async (_name, change) => {
-    const deps = make(withChild);
-    change(deps);
-    const before = deps.files.get(LOCAL_PATH);
-    for (const subcommand of words) {
-      const result = await node(deps, ...subcommand);
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!result.ok) {
-        expect(result.error.message).toContain(CONFIG_PATH);
-        expect(result.error.hint).toContain('factory init');
-      }
-    }
-    expect(deps.files.get(LOCAL_PATH)).toBe(before);
-    expect(deps.atomicWrites).toEqual([]);
-  });
-
-  it('exits 4 when the config comes from a folder above the current folder and is not registered', async () => {
-    const deps = make({ cwd: `${HOME}/deep`, ...withChild });
-    deps.seedDir(`${HOME}/deep`);
-    deps.files.delete('/state/factory/homes.json');
-    const result = await runNode(deps, { home: undefined, words: ['children'] });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-  });
-});
-
 describe('node send', () => {
   const CHILD = '/w/web-factory';
   const INBOX = `${CHILD}/.factory/inbox`;

@@ -9,7 +9,7 @@ import { hookNames, schemaIds } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
-import { createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
@@ -52,8 +52,6 @@ interface MakeOptions {
   readonly os?: string;
   readonly links?: Readonly<Record<string, string>>;
   readonly stdinIsTTY?: boolean;
-  /** Default: the folder is in the factory list, so the registration check passes. */
-  readonly registered?: boolean;
 }
 
 const configWith = (statusline: string | null, layer = 1): FactoryConfig => {
@@ -74,7 +72,6 @@ const make = (options: MakeOptions = {}): FakeDeps => {
     ...(options.stdinIsTTY === undefined ? {} : { stdinIsTTY: options.stdinIsTTY }),
   });
   seedConfig(deps, HOME, configWith(options.statusline ?? null));
-  if (options.registered !== false) registerRoot(deps, HOME, NODE_ID);
   return deps;
 };
 
@@ -434,15 +431,6 @@ describe('factory hook statusline: the checks of the write', () => {
     expect(result.out).toBe('context 8%');
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(heartbeatFiles(deps)).toEqual([]);
-  });
-
-  it('writes nothing for a factory folder that the factory list does not hold, and runs no command', async () => {
-    const deps = make({ statusline: OWNER_COMMAND, registered: false, run: () => exited(0, OWNER_OUTPUT) });
-    const result = await statusline(deps);
-    expect(result.out).toBe('context 8%');
-    expect(result.err).toMatch(ONE_STDERR_LINE);
-    expect(heartbeatFiles(deps)).toEqual([]);
-    expect(deps.calls).toEqual([]);
   });
 
   it('writes nothing for a config that does not parse', async () => {

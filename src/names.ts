@@ -34,7 +34,7 @@ export const roles = {
 } as const;
 
 /**
- * The plain words for the places that the root rule names (design 4.3): the folder of a node, the per-user list
+ * The plain words for the places of a node: the folder of a node, the per-user list
  * of those folders, the marker inside a folder, and a session of the tool.
  */
 export const places = {
@@ -1853,10 +1853,8 @@ export const actionTreeKeys = {
 
 export const actionTreeWords = {
   doctorHelp: 'Check this node and its tree of children.',
-  upgradeHelp: 'Upgrade this node and its registered children. Ask no questions.',
+  upgradeHelp: 'Upgrade this node and its tree of children. Ask no questions.',
   readableFolder: `Choose a node folder that can be read. Run "${commandText(commands.doctor)} ${flagText(flags.home)} <path>".`,
-  unregisteredReason: 'The node has no entry in the factory list.',
-  unregisteredRemedy: `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} <path>" in a terminal window.`,
 } as const;
 
 export const actionTreeStates = {
@@ -1887,8 +1885,6 @@ export const treeReasons = {
   configInvalid: childReasons.configInvalid,
   otherId: childReasons.otherId,
   otherLayer: 'the child layer is not one less than the layer of the node that lists it',
-  unregistered: `${actionTreeWords.unregisteredReason} ${actionTreeWords.unregisteredRemedy}`,
-  registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
   upgradeFailed: upgradeTreeFailureReason(),
   upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',

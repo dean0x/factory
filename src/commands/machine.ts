@@ -1,6 +1,6 @@
 import type { CliResult } from '../cli/errors.js';
 import type { CommandOutput, LineLevel, OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -55,14 +55,9 @@ export const runMachine = async (
   options: MachineOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  const located = await locateHomeFolder(
-    deps,
-    options.home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.machine,
-  );
+  const located = await locateHomeFolder(deps, options.home, commands.machine);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
   const config = await loadConfig(deps, home, registry);
   if (!config.ok) return config;
   const [report, power] = await Promise.all([gatherMachine(deps, home, config.value.core.limits), readPower(deps)]);

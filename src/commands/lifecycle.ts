@@ -1,12 +1,12 @@
 import { err, ok } from '../core/result.js';
 import { asSentence, exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { attachHint, type PaneRow } from '../launch/tmux.js';
-import { commands, commandText, flags, flagText, homeTrustWords, roles, schemaIds, tmuxNames, type CommandName } from '../names.js';
+import { commands, commandText, flags, flagText, homeTrustWords, roles, schemaIds, tmuxNames } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import {
   newProxyAnswers,
@@ -54,22 +54,6 @@ export interface RestartOptions extends LifecycleOptions {
 
 const text = (line: string): OutLine => ({ level: 'text', text: line });
 
-/** The factory folder of the command: the folder of the option, or the one that the current folder is in. */
-const locate = async (
-  deps: Deps,
-  home: string | undefined,
-  command: CommandName,
-  registry: RecipeRegistry,
-): Promise<CliResult<string>> => {
-  const located = await locateHomeFolder(
-    deps,
-    home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    command,
-  );
-  return located.ok ? ok(located.value.home) : located;
-};
-
 const listOf = (ids: readonly string[]): string => ids.join(', ');
 
 const stoppedLines = (stopped: readonly string[]): readonly OutLine[] =>
@@ -116,7 +100,7 @@ export const runShutdown = async (
   options: LifecycleOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  const located = await locate(deps, options.home, commands.shutdown, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.shutdown);
   if (!located.ok) return located;
   const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
@@ -213,7 +197,7 @@ export const runRestart = async (
       `Run "${commandText(commands.restart)} ${flagText(flags.help)}".`,
     );
   }
-  const located = await locate(deps, options.home, commands.restart, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.restart);
   if (!located.ok) return located;
   const home = located.value;
   const again = `${commands.restart} ${id}`;
@@ -369,7 +353,7 @@ export const runReboot = async (
   options: LifecycleOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  const located = await locate(deps, options.home, commands.reboot, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.reboot);
   if (!located.ok) return located;
   const home = located.value;
   const prepared = await prepareRoot(deps, home, registry);

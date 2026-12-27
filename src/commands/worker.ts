@@ -3,7 +3,7 @@ import { isUtcTime } from '../board/decision-record.js';
 import { boardWorkItems } from '../board/work-items.js';
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import { durationMinutes, isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { hookSettingsPlaceOf, requireCheckoutSettings, requireHookTarget } from '../core/claude-settings.js';
@@ -114,17 +114,6 @@ interface NewFolderPlan {
 }
 
 type NewWorkerPlan = NewCopyPlan | NewFolderPlan;
-
-/** The factory folder of the command: the folder of the option, or the one that the current folder is in. */
-const locateNode = async (deps: Deps, options: WorkerOptions, registry: RecipeRegistry): Promise<CliResult<string>> => {
-  const located = await locateHomeFolder(
-    deps,
-    options.home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.worker,
-  );
-  return located.ok ? ok(located.value.home) : located;
-};
 
 /** A folder of the work copies that exists must be a folder. */
 const requireFolder = async (deps: Deps, path: string, shown: string, again: string): Promise<CliResult<void>> => {
@@ -384,7 +373,7 @@ const runNew = async (
   const { project, folder } = place.value;
   const argsFor = (workerId: string): string => folder === undefined ? newCopyArgs(workerId, project) : newFolderArgs(workerId, folder);
 
-  const located = await locateNode(deps, options, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
   const home = located.value;
   const prepared = await prepareLaunch(deps, home, registry, commandText(commandLines.workerNew));
@@ -494,7 +483,7 @@ const runStop = async (
   if (args.length !== 1 || id === undefined) {
     return needsUsage(`${workerCommands.stop} takes one argument: the id of the ${roles.worker}`);
   }
-  const located = await locateNode(deps, options, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
   const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
@@ -564,7 +553,7 @@ const runResume = async (
   if (args.length !== 1 || id === undefined) {
     return needsUsage(`${workerCommands.resume} takes one argument: the id of the ${roles.worker}`);
   }
-  const located = await locateNode(deps, options, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
   const home = located.value;
   const prepared = await prepareLaunch(deps, home, registry, commandText(resumeLine(id)));
@@ -652,7 +641,7 @@ const runSummon = async (
   }
   const minutes = summonMinutes(options.duration);
   if (!minutes.ok) return minutes;
-  const located = await locateNode(deps, options, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
   const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
@@ -699,7 +688,7 @@ const runReset = async (
 ): Promise<CliResult<CommandOutput>> => {
   const parsed = parseReset({ words: args, clear: options.clear === true, compact: options.compact === true });
   if (!parsed.ok) return parsed;
-  const located = await locateNode(deps, options, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
   const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
@@ -724,7 +713,7 @@ const runRelay = async (
   if (id === undefined) return needsUsage(`${workerCommands.relay} needs ${flagText(flags.decision)} D-n`);
   const words = checkRelayIds(workerId, id);
   if (!words.ok) return words;
-  const located = await locateNode(deps, options, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
   const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
@@ -759,7 +748,7 @@ const runWatch = async (
 ): Promise<CliResult<CommandOutput>> => {
   const since = parseSince(options.since);
   if (!since.ok) return since;
-  const located = await locateNode(deps, options, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
   const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
@@ -783,7 +772,6 @@ const runMark = async (
   deps: Deps,
   options: WorkerOptions,
   args: readonly string[],
-  registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
   const [id, word] = args;
   const choices = markWords.join(', ');
@@ -792,7 +780,7 @@ const runMark = async (
   }
   const hold = holdOf(word);
   if (hold === null) return needsUsage(`the mark ${JSON.stringify(displayLine(word, maxEchoChars))} is not one of ${choices}`);
-  const located = await locateNode(deps, options, registry);
+  const located = await locateHomeFolder(deps, options.home, commands.worker);
   if (!located.ok) return located;
   const home = located.value;
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerMark), hold);
@@ -886,7 +874,7 @@ export const runWorker = async (
     case workerCommands.watch:
       return runWatch(deps, options, args, registry);
     case workerCommands.mark:
-      return runMark(deps, options, args, registry);
+      return runMark(deps, options, args);
     case workerCommands.list:
       return args.length === 0
         ? runWorkerList(deps, { home: options.home }, registry, boardWorkItems(registry))

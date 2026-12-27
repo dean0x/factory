@@ -4,7 +4,7 @@ import { printable } from '../cli/output.js';
 import { hasLocalFile } from '../config/load.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { currentWorkTreeTop, listRepoChildren, MAX_SCAN_ENTRIES, type SkippedFolder } from '../core/git.js';
-import { listedRootAbove, readHomeIndex } from '../core/home-index.js';
+import { readHomeIndex, type HomeEntry } from '../core/home-index.js';
 import { ok } from '../core/result.js';
 import { commands, commandText, dirs, files, flags, flagText, places, program, roles } from '../names.js';
 import { isStagingDirName, layoutOf } from '../state/layout.js';
@@ -122,25 +122,15 @@ export const checkHomeIsNew = async (deps: Deps, home: string): Promise<CliResul
   return ok(undefined);
 };
 
-/**
- * The new root is not inside a root that the factory list holds (exit 1). A root can sit beside another root, and a
- * root that is listed already can be made again. An unreadable list stops the command before it writes anything.
- */
-export const checkHomeOutsideRoots = async (deps: Deps, indexPath: string, home: string): Promise<CliResult<void>> => {
+/** The entries of the factory list. An unreadable list stops `init` before a clone, because its last step writes the list. */
+export const readFactoryList = async (deps: Deps, indexPath: string): Promise<CliResult<readonly HomeEntry[]>> => {
   const entries = await readHomeIndex(deps, indexPath);
-  if (!entries.ok) {
-    return failure(
-      `the ${places.list} ${indexPath} cannot be read: ${entries.error}`,
-      `Fix or remove that file, then run "${commandText(commands.init)}" again.`,
-    );
-  }
-  const around = await listedRootAbove(deps, entries.value, home);
-  if (!around.ok) return around;
-  if (around.value === null) return ok(undefined);
-  return failure(
-    `the ${places.folder} ${home} is inside the ${places.folder} ${around.value}`,
-    `A ${places.folder} must be outside every other ${places.folder}. Run "${commandText(commands.init)}" again with ${flagText(flags.home)} DIR to choose another folder.`,
-  );
+  return entries.ok
+    ? entries
+    : failure(
+        `the ${places.list} ${indexPath} cannot be read: ${entries.error}`,
+        `Fix or remove that file, then run "${commandText(commands.init)}" again.`,
+      );
 };
 
 /**

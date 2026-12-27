@@ -1,6 +1,6 @@
 import { exitCodeFor, failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -278,9 +278,9 @@ const runDetached = async (deps: Deps, home: string, token: string, registry: Re
 export const runRefreshCommand = async (deps: Deps, options: RefreshOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const modes = [options.dryRun, options.result, options.cancel, options.runner !== undefined];
   if (modes.filter(Boolean).length > 1) return usageError('refresh takes only one form at a time', `Run "${REFRESH} ${flagText(flags.help)}".`);
-  const located = await locateHomeFolder(deps, options.home, (deps, home) => readNodeIdentity(deps, home, registry), commands.refresh);
+  const located = await locateHomeFolder(deps, options.home, commands.refresh);
   if (!located.ok) return located;
-  const { home } = located.value;
+  const home = located.value;
   if (options.runner !== undefined) return runDetached(deps, home, options.runner, registry);
   if (options.cancel) {
     const cancelled = await cancelRefreshRun(deps, home);

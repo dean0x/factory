@@ -307,18 +307,13 @@ describe('factory upgrade (built binary)', () => {
     expect(again.stdout).toContain('Nothing to upgrade.');
   });
 
-  it('stops with exit 4 and writes nothing for a copy of a node in a folder that the home index does not list', async () => {
+  it('works in a copy of a factory that the factory list does not hold', async () => {
     await initNode();
     const copy = join(box.root, 'copy-of-node');
     await cp(box.node, copy, { recursive: true });
-    const before = await box.read(join(copy, 'factory.yaml'));
-    for (const args of [['upgrade', '--home', copy], ['upgrade', '--home', copy, '--dry-run']]) {
-      const result = await box.run(args);
-      expect(result.code).toBe(4);
-      expect(result.stderr).toContain('the factory list has no entry for');
-    }
-    expect(await box.read(join(copy, 'factory.yaml'))).toBe(before);
-    expect(existsSync(join(copy, '.factory', 'backups'))).toBe(false);
+    expect((await box.run(['upgrade', '--home', copy, '--dry-run'])).code).toBe(0);
+    expect((await box.run(['upgrade', '--home', copy])).code).toBe(0);
+    expect((await box.run(['doctor', '--home', copy])).code).toBe(0);
   });
 
   it('exits 2, names init and writes nothing when factory.yaml has no factory.local.yaml next to it', async () => {
@@ -1156,38 +1151,14 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect((await readdir(state)).sort()).toContain('protocol.md');
   });
 
-  it('does not register the folder without a yes: exit 2 with no terminal, and nothing changes', async () => {
-    const state = await prepareOldNode();
-    const config = await box.read(join(box.node, 'factory.yaml'));
-    const marker = await box.read(join(state, 'node.json'));
-
-    const result = await box.run(['upgrade', '--home', box.node]);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('is not in the factory list');
-    expect(result.stderr).toContain('--yes');
-
-    expect(await box.read(join(box.node, 'factory.yaml'))).toBe(config);
-    expect(await box.read(join(state, 'node.json'))).toBe(marker);
-    expect((await readdir(state)).sort()).toContain('protocol.md');
-    expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
-  });
-
-  it('registers in a factory session with --yes', async () => {
+  it('registers in a factory session', async () => {
     await prepareOldNode();
-    const result = await box.run(['upgrade', '--home', box.node, '--yes'], { env: { FACTORY_SESSION: '1' } });
+    const result = await box.run(['upgrade'], { cwd: box.node, env: { FACTORY_SESSION: '1' } });
     expect(result.code, result.stderr).toBe(0);
     expect(await box.read(join(box.root, 'home', '.local', 'state', 'factory', 'homes.json'))).toContain('"id": "demo"');
   });
 
-  it('counts the folder only when --home names it: the walk from inside it exits 4', async () => {
-    await prepareOldNode();
-    const result = await box.run(['upgrade', '--yes'], { cwd: box.node });
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('does not count: the factory list has no entry');
-    expect(result.stderr).toContain('factory init');
-  });
-
-  it('registers the folder after the yes, so that start and doctor count it', async () => {
+  it('registers the folder, also with the yes flag, which has no effect', async () => {
     await prepareOldNode();
     expect((await box.run(['upgrade', '--home', box.node, '--yes'])).code).toBe(0);
     const doctor = await box.run(['doctor'], { cwd: box.node });

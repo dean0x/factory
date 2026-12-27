@@ -2,8 +2,7 @@ import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
-import { workerFolderHome } from '../core/home.js';
-import { isWrittenInside, rerunOf } from '../core/paths.js';
+import { rerunOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { tmuxFolderWord } from '../launch/tmux.js';
 import { commandLines, commands, commandText, dirs, places, roles } from '../names.js';
@@ -70,13 +69,6 @@ export const requireWorkerFolder = async (
   if (!real.ok) return refuse('its real path cannot be found', 'Use a folder with no link in its path.');
   if (kind.value === 'link' || real.value !== folder) {
     return refuse('a link leads to it', `Use the real path ${real.value}.`);
-  }
-  const factory = await workerFolderHome(deps, home, folder);
-  if (!factory.ok) return refuse(factory.error.message, `Check the ${places.list}.`);
-  if (factory.value !== null) {
-    const relation = isWrittenInside(deps, folder, factory.value) ? 'it is or holds' : 'it is a reserved part of';
-    return refuse(`${relation} the ${places.folder} ${factory.value}`,
-      `Use a folder outside the ${places.folder}, or in a project clone.`);
   }
   return ok(undefined);
 };

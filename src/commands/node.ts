@@ -6,7 +6,7 @@ import type { DeliverResult } from '../comms/deliver.js';
 import type { ReportCounts } from '../comms/report-schema.js';
 import { fileTransport } from '../comms/transport.js';
 import { addChildText, removeChildText } from '../config/edit.js';
-import { loadConfig, parseConfigTexts, readNodeIdentity } from '../config/load.js';
+import { loadConfig, parseConfigTexts } from '../config/load.js';
 import { COORDINATOR_LAYER, type FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
@@ -76,14 +76,9 @@ const openNode = async (
   homeFlag: string | undefined,
   registry: RecipeRegistry,
 ): Promise<CliResult<OpenNode>> => {
-  const located = await locateHomeFolder(
-    deps,
-    homeFlag,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.node,
-  );
+  const located = await locateHomeFolder(deps, homeFlag, commands.node);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
   // A missing local file is a usage error.
   const config = await loadConfig(deps, home, registry);
   if (!config.ok) return config;

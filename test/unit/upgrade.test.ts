@@ -148,8 +148,8 @@ type UpgradeResult = Awaited<ReturnType<typeof runUpgrade>>;
 const upgrade = (
   deps: FakeDeps,
   spec: UpgradeSpec = currentSpec,
-  options: { dryRun?: boolean; overwrite?: readonly string[]; yes?: boolean } = {},
-): Promise<UpgradeResult> => runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], yes: true, ...options }, spec);
+  options: { dryRun?: boolean; overwrite?: readonly string[] } = {},
+): Promise<UpgradeResult> => runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], ...options }, spec);
 
 const success = (result: UpgradeResult): CommandOutput => {
   if (!result.ok) throw new Error(`expected success, got: ${result.error.message}`);
@@ -2427,16 +2427,14 @@ describe('upgrade: before it changes anything', () => {
     expect(success(await upgrade(deps, spec)).json).toMatchObject({ changed: true, committed: false });
   });
 
-  it('exits 4, and names init, when the factory marker is missing, does not parse or is not valid', async () => {
+  it('writes nothing when the state file is missing, does not parse, is not valid or is from a newer version', async () => {
     const { deps } = await makeNode();
     const before = snapshot(deps);
-    for (const marker of [null, '{', JSON.stringify({ schema_version: S })]) {
+    for (const marker of [null, '{', JSON.stringify({ schema_version: S }), JSON.stringify({ schema_version: S + 1 })]) {
       if (marker === null) deps.files.delete(NODE_JSON);
       else deps.files.set(NODE_JSON, marker);
       const error = refusal(await upgrade(deps));
-      expect(error.kind).toBe('safety');
-      expect(error.message).toContain('factory marker .factory/node.json');
-      expect(error.hint).toBe(`Run "factory init" in the factory folder ${HOME}.`);
+      expect(error.message).toContain('.factory/node.json');
     }
     deps.files.set(NODE_JSON, before.get(NODE_JSON) ?? '');
     expect(snapshot(deps)).toEqual(before);
@@ -2452,7 +2450,7 @@ describe('upgrade: before it changes anything', () => {
     for (const [path, body] of deps.files) inside.seed(path, body);
     for (const dir of deps.dirs) inside.seedDir(dir);
     inside.seedDir(`${HOME}/deep`);
-    const options = { home: undefined, dryRun: false, overwrite: [], yes: false };
+    const options = { home: undefined, dryRun: false, overwrite: [] };
     expect(success(await runUpgrade(inside, options, currentSpec)).json).toMatchObject({ home: HOME });
     const none = await runUpgrade(createFakeDeps({ cwd: '/empty' }), options, currentSpec);
     expect(refusal(none).hint).toContain('--home DIR');
@@ -3322,7 +3320,6 @@ describe('upgrade: a node of schema 1', () => {
           expect(error.message.match(/Wait for the other command to finish\./g)).toHaveLength(1);
           expect(error.hint).toBeUndefined();
           expect(error.message).toContain('This run did not change the factory list.');
-          expect(error.message).toContain('Use "factory init" to add this folder to the factory list.');
           expect(text(node, CONFIG)).not.toBe(config);
           expect(node.files.has(LOCAL)).toBe(true);
         }
@@ -3346,23 +3343,6 @@ describe('upgrade: a node of schema 1', () => {
         }
       },
     );
-
-    it('names init for a folder that is not in the factory list if all new files stay after a lost lock', async () => {
-      const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
-      let current: FakeDeps | undefined;
-      const { deps } = makeOldNode({ run: (inner) => (call) => {
-        if (call.args.includes('update-index') && call.stateRepo?.indexFile === undefined) current?.seed(lock, 'Other command\n');
-        return inner(call);
-      } });
-      current = deps;
-      const error = refusal(await upgrade(deps));
-      expect(error.message).toContain('Use "factory init" to add this folder to the factory list.');
-      expect(error.hint).toBe(
-        'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files to complete this change. ' +
-        'Run "factory upgrade" again only if you do not keep the change.',
-      );
-      expect(deps.files.has(INDEX)).toBe(false);
-    });
 
     it('gives no command for the factory list after a part went back', async () => {
       const { deps } = makeOldNode({ run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)) });
@@ -3404,128 +3384,39 @@ describe('upgrade: a node of schema 1', () => {
       expect(output.warnings.join('\n')).not.toContain('to register it');
     });
 
-    it('exits 4 and changes no file when no folder is named for the index, because it can not register the folder', async () => {
+    it('upgrades and warns when no folder is named for the index', async () => {
       const { deps } = makeOldNode({ env: {} });
-      const before = snapshot(deps);
-      const error = refusal(await upgrade(deps));
-      expect(error.kind).toBe('safety');
-      expect(error.message).toContain('XDG_STATE_HOME and HOME name no folder');
-      expect(snapshot(deps)).toEqual(before);
+      const output = success(await upgrade(deps));
+      expect(output.json).toMatchObject({ changed: true });
+      expect(output.warnings.join('\n')).toContain('XDG_STATE_HOME and HOME name no folder');
     });
   });
 
-  describe('the registration check', () => {
-    const upgradeAsOwner = (deps: FakeDeps, options: { yes?: boolean; dryRun?: boolean; answer?: string; home?: string | undefined } = {}) => {
-      const asked = options.answer !== undefined;
-      const terminal = asked
-        ? {
-            stdinIsTTY: true,
-            stdoutIsTTY: true,
-            prompt: async (question: string) => {
-              deps.prompts.push(question);
-              return ok(options.answer ?? '');
-            },
-          }
-        : {};
-      return runUpgrade(
-        { ...deps, ...terminal },
-        { home: 'home' in options ? options.home : HOME, dryRun: options.dryRun ?? false, overwrite: [], yes: options.yes ?? false },
-        currentSpec,
-      );
-    };
+  describe('a factory folder with no entry in the factory list', () => {
+    const run = (deps: FakeDeps, home: string | undefined, dryRun = false) => runUpgrade(deps, { home, dryRun, overwrite: [] }, currentSpec);
 
-    it('exits 4 for a folder of the current schema that the factory list does not list, and writes nothing', async () => {
+    it.each([
+      ['the home flag', HOME, {}],
+      ['the current folder', undefined, { cwd: HOME }],
+      ['FACTORY_HOME', undefined, { env: { ...INDEX_ENV, FACTORY_HOME: HOME } }],
+    ])('upgrades and registers the folder that %s names, and asks nothing', async (_name, home, over) => {
+      const { deps } = makeOldNode();
+      expect(success(await run({ ...deps, ...over }, home)).json).toMatchObject({ changed: true });
+      expect(text(deps, INDEX)).toContain(`"home": "${HOME}"`);
+      expect(deps.prompts).toEqual([]);
+    });
+
+    it('works for the current schema too', async () => {
       const { deps } = await makeNode();
       deps.files.delete(INDEX);
-      const before = snapshot(deps);
-      const error = refusal(await upgrade(deps));
-      expect(error.kind).toBe('safety');
-      expect(error.hint).toBe(`Run "factory init" in the factory folder ${HOME}.`);
-      expect(snapshot(deps)).toEqual(before);
+      expect(success(await run(deps, HOME)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
     });
 
-    it('exits 4 for an unregistered folder of schema 1 that the home flag does not name', async () => {
+    it('writes nothing in a dry run', async () => {
       const { deps } = makeOldNode();
       const before = snapshot(deps);
-      const inFolder = { ...deps, cwd: HOME };
-      const fromEnvironment = { ...deps, env: { ...deps.env, FACTORY_HOME: HOME } };
-      for (const caller of [inFolder, fromEnvironment]) {
-        const result = await runUpgrade(caller, { home: undefined, dryRun: false, overwrite: [], yes: true }, currentSpec);
-        expect(refusal(result).kind).toBe('safety');
-      }
+      success(await run(deps, HOME, true));
       expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('registers inside a factory session with the yes flag, and asks nothing', async () => {
-      const { deps } = makeOldNode();
-      const inSession = { ...deps, env: { ...deps.env, FACTORY_SESSION: 'demo' } };
-      expect(success(await upgradeAsOwner(inSession, { yes: true })).json).toMatchObject({ changed: true });
-      expect(text(deps, INDEX)).toContain(`"home": "${HOME}"`);
-      expect(deps.prompts).toEqual([]);
-    });
-
-    it('asks inside a factory session on a terminal window, and exits 2 with no terminal window and no yes flag', async () => {
-      const asking = makeOldNode();
-      const env = { ...asking.deps.env, FACTORY_SESSION: 'demo' };
-      success(await upgradeAsOwner({ ...asking.deps, env }, { answer: 'y' }));
-      expect(asking.deps.prompts).toHaveLength(1);
-      const { deps } = makeOldNode();
-      const before = snapshot(deps);
-      expect(refusal(await upgradeAsOwner({ ...deps, env })).kind).toBe('usage');
-      expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('runs with the yes flag and the home flag, and registers the folder', async () => {
-      const { deps } = makeOldNode();
-      const output = success(await upgradeAsOwner(deps, { yes: true }));
-      expect(output.json).toMatchObject({ changed: true });
-      expect(text(deps, INDEX)).toContain(`"home": "${HOME}"`);
-      expect(deps.prompts).toEqual([]);
-    });
-
-    it('exits 2 and writes nothing with no terminal window and no yes flag', async () => {
-      const { deps } = makeOldNode();
-      const before = snapshot(deps);
-      const error = refusal(await upgradeAsOwner(deps));
-      expect(error.kind).toBe('usage');
-      expect(error.hint).toContain('--yes');
-      expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('asks on a terminal window with the folder and the node id, and runs after a yes', async () => {
-      const { deps } = makeOldNode();
-      const output = success(await upgradeAsOwner(deps, { answer: 'y' }));
-      expect(output.json).toMatchObject({ changed: true });
-      expect(deps.prompts).toHaveLength(1);
-      expect(deps.prompts[0]).toContain(HOME);
-      expect(deps.prompts[0]).toContain('node id demo');
-      expect(deps.prompts[0]).toContain('[y/N]');
-      expect(text(deps, INDEX)).toContain(`"home": "${HOME}"`);
-    });
-
-    it.each(['', 'n', 'no', 'maybe'])('writes nothing when the answer is "%s", because the default is no', async (answer) => {
-      const { deps } = makeOldNode();
-      const before = snapshot(deps);
-      const error = refusal(await upgradeAsOwner(deps, { answer }));
-      expect(error.kind).toBe('usage');
-      expect(error.message).toContain('Nothing changed');
-      expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('asks nothing and writes nothing in a dry run', async () => {
-      const { deps } = makeOldNode();
-      const before = snapshot(deps);
-      success(await upgradeAsOwner(deps, { dryRun: true, answer: 'y' }));
-      expect(deps.prompts).toEqual([]);
-      expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('asks nothing for a folder that the factory list lists', async () => {
-      const { deps } = makeOldNode();
-      registerRoot(deps, HOME, 'demo');
-      const output = success(await upgradeAsOwner(deps));
-      expect(output.json).toMatchObject({ changed: true });
-      expect(deps.prompts).toEqual([]);
     });
   });
 
@@ -4268,71 +4159,6 @@ describe('upgrade: a link in the factory folder', () => {
   });
 });
 
-describe('upgrade: a factory folder that breaks the folder rule (exit 4, before any write)', () => {
-  /** Copy the node at HOME to another folder by hand, with its files and modes. The factory list does not hold the copy. */
-  const copyNodeTo = (deps: FakeDeps, to: string): void => {
-    for (const dir of [...deps.dirs]) {
-      if (dir === HOME || dir.startsWith(`${HOME}/`)) deps.seedDir(dir.replace(HOME, to));
-    }
-    for (const [path, body] of [...deps.files]) {
-      if (path.startsWith(`${HOME}/`)) deps.seed(path.replace(HOME, to), body);
-    }
-    for (const [path, mode] of [...deps.modes]) {
-      if (path.startsWith(`${HOME}/`)) deps.modes.set(path.replace(HOME, to), mode);
-    }
-  };
-
-  const run = (deps: FakeDeps, place: string, dryRun: boolean) =>
-    runUpgrade(deps, { home: place, dryRun, overwrite: [], yes: true }, currentSpec);
-
-  const assertStopped = async (deps: FakeDeps, place: string, reason: string): Promise<void> => {
-    const before = wholeState(deps);
-    for (const dryRun of [false, true]) {
-      const result = await run(deps, place, dryRun);
-      const error = refusal(result);
-      expect(error.kind).toBe('safety');
-      expect(error.message).toContain(reason);
-    }
-    expect(wholeState(deps)).toEqual(before);
-    expect([...deps.files.keys()].some((file) => file.startsWith(`${place}/.factory/backups/`))).toBe(false);
-  };
-
-  it('stops for a factory folder inside a git work tree', async () => {
-    const { deps } = await makeNode();
-    deps.seedDir('/w/repo/.git');
-    copyNodeTo(deps, '/w/repo/factory');
-    await assertStopped(deps, '/w/repo/factory', 'the factory list has no entry for /w/repo/factory');
-  });
-
-  it('stops for a factory folder above one of its projects', async () => {
-    const { deps } = await makeNode();
-    deps.seedDir('/w/ws/web/.git');
-    copyNodeTo(deps, '/w/ws');
-    await assertStopped(deps, '/w/ws', 'the factory list has no entry for /w/ws');
-  });
-
-  it('stops for a factory folder inside another factory folder', async () => {
-    const { deps } = await makeNode();
-    copyNodeTo(deps, `${HOME}/inner`);
-    await assertStopped(deps, `${HOME}/inner`, `the factory list has no entry for ${HOME}/inner`);
-  });
-
-  it('stops with the same exit code when the yes flag is set, because a schema 2 folder is never registered by upgrade', async () => {
-    const { deps } = await makeNode();
-    deps.seedDir('/w/repo/.git');
-    copyNodeTo(deps, '/w/repo/factory');
-    const error = refusal(await runUpgrade(deps, { home: '/w/repo/factory', dryRun: false, overwrite: [], yes: true }, currentSpec));
-    expect(error.kind).toBe('safety');
-    expect(error.hint).toBe('Run "factory init" in the factory folder /w/repo/factory.');
-  });
-
-  it('still upgrades the factory folder that init registered, next to the copies', async () => {
-    const { deps } = await makeNode();
-    copyNodeTo(deps, '/w/repo/factory');
-    expect(success(await upgrade(deps, currentSpec, { dryRun: true })).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-  });
-});
-
 describe('upgrade: the setup text', () => {
   const SETUP = `${HOME}/setup/coordinator.md`;
   const SETUP_WORKER = `${HOME}/setup/roles/worker.md`;
@@ -5071,7 +4897,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   it.each([true, false])('updates the folder worker with the copy workers (dry run: %s)', async (dryRun) => {
     const node = await olderFactory();
     const deps = await putFolderWorker(node.deps);
-    const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+    const output = success(await upgrade(deps, currentSpec, { dryRun }));
     expect(output.json).toMatchObject({ hookSettings: [...ALL_FILES, USER_SETTINGS] });
     expect(text(deps, USER_SETTINGS)).toBe(dryRun ? OLD_TEXT : settingsText(ownSettingsEntries));
   });
@@ -5088,7 +4914,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     deps.seed(USER_SETTINGS, old);
     const fs = { ...deps.fs, writeTextAtomic: (path: string, text: string, mode: number) => fault && path === recordFile
       ? Promise.resolve(failure('disk full')) : deps.fs.writeTextAtomic(path, text, mode) };
-    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    const output = success(await upgrade({ ...deps, fs }, currentSpec));
     expect(text(deps, firstBackup)).toBe(old);
     expect(output.json).toMatchObject({ hookSettings: fault ? ALL_FILES : [...ALL_FILES, USER_SETTINGS] });
     if (fault) {
@@ -5111,7 +4937,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
       if (args[0] === COORDINATOR_SETTINGS) deps.files.delete(recordFile);
       return deps.fs.writeTextAtomic(...args);
     } };
-    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    const output = success(await upgrade({ ...deps, fs }, currentSpec));
     expect(text(deps, USER_SETTINGS)).toBe(OLD_TEXT);
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
     expect(deps.warned.filter((line) => line.startsWith('Skipped the hook settings of the worker folder-worker'))).toEqual([
@@ -5132,7 +4958,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const fs = { ...deps.fs, readTextLimited: (...args: Parameters<typeof deps.fs.readTextLimited>) =>
       unreadable && args[0] === recordFile ? Promise.resolve(failure('cannot read the worker record')) : deps.fs.readTextLimited(...args) };
 
-    const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
+    const output = success(await upgrade({ ...deps, fs }, currentSpec));
     for (const [path, bytes] of before) {
       expect(deps.files.get(path)).toBe(!unreadable && (path === decoy || path === later[0]) ? undefined : bytes);
     }
@@ -5141,9 +4967,9 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   });
 
   describe.each([true, false])('a fault of a folder worker (dry run: %s)', (dryRun) => {
-    it.each(['forbidden folder', 'linked folder', 'gone folder', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
+    it.each(['linked folder', 'gone folder', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
       const node = await olderFactory(fault === 'linked folder' ? { links: { [USER_FOLDER]: '/owner/elsewhere' } } : {});
-      const folder = fault === 'forbidden folder' ? `${HOME}/setup` : USER_FOLDER;
+      const folder = USER_FOLDER;
       const deps = await putFolderWorker(node.deps, folder);
       const file = `${folder}/.claude/settings.local.json`;
       if (fault === 'bad JSON') deps.seed(file, '{');
@@ -5151,7 +4977,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
       const before = deps.files.get(file);
       const userFiles = () => [...deps.files].filter(([path]) => path.startsWith('/owner/'));
       const usersBefore = userFiles();
-      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      const output = success(await upgrade(deps, currentSpec, { dryRun }));
       expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
       const warnings = deps.warned.filter((line) => line.includes('folder-worker'));
       expect(warnings).toHaveLength(1);
@@ -5171,7 +4997,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
 
     it.each([true, false])('changes the settings file of the folder one time (dry run: %s)', async (dryRun) => {
       const deps = await putTwoWorkers();
-      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      const output = success(await upgrade(deps, currentSpec, { dryRun }));
       expect(output.json).toMatchObject({ hookSettings: [...ALL_FILES, USER_SETTINGS] });
       expect(lineTexts(output).filter((line) => line.includes(USER_SETTINGS))).toHaveLength(1);
       expect(deps.warned.filter((line) => line.startsWith('Skipped'))).toEqual([]);
@@ -5180,7 +5006,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     it.each([true, false])('gives one clear warning for each worker when the folder is gone (dry run: %s)', async (dryRun) => {
       const deps = await putTwoWorkers();
       expect((await deps.fs.remove(USER_FOLDER)).ok).toBe(true);
-      const output = success(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+      const output = success(await upgrade(deps, currentSpec, { dryRun }));
       expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
       expect(deps.warned.filter((line) => line.startsWith('Skipped'))).toEqual(['folder-worker', 'second-worker'].map((id) =>
         `Skipped the hook settings of the worker ${id}: the folder ${USER_FOLDER} of the worker ${id} is not a folder. ` +
@@ -5193,14 +5019,14 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     for (const file of ALL_FILES) {
       deps.seed(file, settingsText({ ...ownSettingsEntries, permissions: { deny: ['Read(//u/private)', ...oldRules(file), `${oldRules(file)[0]} `] } }));
     }
-    const output = success(await upgrade(deps, currentSpec, { yes: false }));
+    const output = success(await upgrade(deps, currentSpec));
     for (const file of ALL_FILES) {
       expect(settingsAt(deps, file)).toEqual({ ...ownSettingsEntries, permissions: { deny: ['Read(//u/private)', `${oldRules(file)[0]} `] } });
       for (const rule of oldRules(file)) expect(deps.warned.join('\n').split('\n')).toContain(`  permissions.deny: remove ${rule}`);
     }
     expect(deps.warned.join('\n')).not.toContain('u/private');
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
-    expect(success(await upgrade(deps, currentSpec, { yes: false })).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+    expect(success(await upgrade(deps, currentSpec)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 
   const BEFORE_IDLE_COMPACTION = settingsText({ hooks: ownSettingsEntries.hooks, statusLine: ownSettingsEntries.statusLine });
@@ -5243,7 +5069,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const spec = migrateIdleCompactionTo(idle);
     const before = snapshot(deps);
 
-    const dry = success(await upgrade(deps, spec, { dryRun: true, yes: false }));
+    const dry = success(await upgrade(deps, spec, { dryRun: true }));
     const changes = ALL_FILES.flatMap((file) => [
       `This changes the settings of Claude Code in ${file}:`,
       `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml)`,
@@ -5254,7 +5080,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(dry.json).toMatchObject({ config: { from: C - 1, to: C }, dryRun: true, hookSettings: ALL_FILES });
     expect(snapshot(deps)).toEqual(before);
 
-    const output = success(await upgrade(deps, spec, { yes: false }));
+    const output = success(await upgrade(deps, spec));
     for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual({ ...ownSettingsEntries, idleCompaction: idle });
     const config = parseConfigTexts(text(deps, CONFIG), text(deps, LOCAL));
     expect(config).toMatchObject({ ok: true, value: { core: { session: { idle_compaction: idle } } } });
@@ -5268,7 +5094,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const before = snapshot(deps);
     const firstWrite = deps.atomicWrites.length;
 
-    const error = refusal(await upgrade(deps, currentSpec, { dryRun, yes: true }));
+    const error = refusal(await upgrade(deps, currentSpec, { dryRun }));
 
     expect(error.kind).toBe('failure');
     expect(error.message).toContain('factory.yaml is invalid');
@@ -5285,7 +5111,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const otherSettings = settingsText({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'other-tool' }] }] } });
     deps.seed(file, otherSettings);
 
-    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    const output = success(await upgrade(deps, currentSpec));
 
     expect(text(deps, file)).toBe(otherSettings);
     expect(settingsAt(deps, file)).not.toHaveProperty('idleCompaction');
@@ -5301,7 +5127,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   it('a dry run lists the two new events for the coordinator settings and each work copy, and writes nothing', async () => {
     const { deps } = await olderFactory();
     const before = snapshot(deps);
-    const output = success(await upgrade(deps, currentSpec, { dryRun: true, yes: false }));
+    const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
     const lines = lineTexts(output);
     for (const file of ALL_FILES) expect(lines).toContain(`This changes the settings of Claude Code in ${file}:`);
     expect(lines.filter((line) => line.includes('hooks.Notification: add the command'))).toHaveLength(3);
@@ -5313,7 +5139,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
 
   it('with the yes flag it adds the events to the coordinator settings and each work copy, and a second run has nothing to do', async () => {
     const { deps } = await olderFactory();
-    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    const output = success(await upgrade(deps, currentSpec));
     for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
     expect(output.json).toMatchObject({ changed: true, hookSettings: ALL_FILES, backup: null, committed: false });
     expect(output.failed).toBe(false);
@@ -5326,13 +5152,13 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await olderFactory();
     const permissions = { allow: ['Bash(ls)'] };
     deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, permissions }));
-    success(await upgrade(deps, currentSpec, { yes: true }));
+    success(await upgrade(deps, currentSpec));
     expect(settingsAt(deps, copySettings('alpha'))).toEqual({ ...ownSettingsEntries, permissions });
   });
 
   it('adds the hook settings in the same run as a change of the state, after the state is written', async () => {
     const { deps } = await olderFactory();
-    const output = success(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { yes: true }));
+    const output = success(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.'))));
     expect(text(deps, CLAUDE)).toContain('New coordinator text.');
     for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
     expect(output.json).toMatchObject({ committed: true, hookSettings: ALL_FILES });
@@ -5344,7 +5170,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     { name: 'inside a factory session', extra: { [env.session]: 'demo' } },
   ])('writes the hook settings with no yes flag and no question $name', async ({ extra }) => {
     const { deps } = await olderFactory();
-    const output = success(await upgrade({ ...deps, env: { ...deps.env, ...extra } }, currentSpec, { yes: false }));
+    const output = success(await upgrade({ ...deps, env: { ...deps.env, ...extra } }, currentSpec));
     for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
     expect(deps.prompts).toEqual([]);
@@ -5367,7 +5193,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     await seedWorker(deps, 'gamma', null);
     await deps.fs.remove(`${COPIES}/gamma`);
     const before = snapshot(deps);
-    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    const output = success(await upgrade(deps, currentSpec));
     expect(output.lines.at(-1)?.text).toBe('Nothing to upgrade.');
     expect(output.json).toMatchObject({ changed: false, hookSettings: [] });
     expect(snapshot(deps)).toEqual(before);
@@ -5376,7 +5202,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   it('skips the coordinator when it has no settings file', async () => {
     const { deps } = await makeNode();
     deps.files.delete(COORDINATOR_SETTINGS);
-    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    const output = success(await upgrade(deps, currentSpec));
     expect(output.lines.at(-1)?.text).toBe('Nothing to upgrade.');
     expect(deps.files.has(COORDINATOR_SETTINGS)).toBe(false);
   });
@@ -5385,7 +5211,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await makeNode();
     await seedWorker(deps, 'alpha', OLD_TEXT, '/elsewhere/alpha');
     const outside = '/elsewhere/alpha/.claude/settings.local.json';
-    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    const output = success(await upgrade(deps, currentSpec));
     expect(text(deps, outside)).toBe(OLD_TEXT);
     expect(output.json).toMatchObject({ hookSettings: [] });
   });
@@ -5397,7 +5223,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     deps.files.delete(copySettings('beta'));
     deps.seed('/outside/settings.json', old);
     links[copySettings('beta')] = '/outside/settings.json';
-    success(await upgrade(deps, currentSpec, { yes: true }));
+    success(await upgrade(deps, currentSpec));
     expect(text(deps, '/outside/settings.json')).toContain(ownSettingsEntries.statusLine.command);
     expect(text(deps, '/outside/settings.json')).not.toBe(old);
     expect(await deps.fs.lstat(copySettings('beta'))).toEqual({ ok: true, value: 'link' });
@@ -5407,7 +5233,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await olderFactory();
     deps.seed(copySettings('beta'), '["not", "an", "object"]\n');
     const before = snapshot(deps);
-    const error = refusal(await upgrade(deps, currentSpec, { yes: true }));
+    const error = refusal(await upgrade(deps, currentSpec));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(copySettings('beta'));
     expect(snapshot(deps)).toEqual(before);
@@ -5417,7 +5243,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await olderFactory();
     deps.seed(copySettings('beta'), settingsText({ hooks: { SessionStart: ownSettingsEntries.hooks['SessionStart'], Stop: 'x' } }));
     const before = snapshot(deps);
-    const error = refusal(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { yes: true }));
+    const error = refusal(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.'))));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(copySettings('beta'));
     expect(error.message).toContain('hooks.Stop');
@@ -5435,7 +5261,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const idle = settingsText({ ...FOUR_EVENTS, idleCompaction: 'my value' });
     deps.seed(COORDINATOR_SETTINGS, status);
     deps.seed(copySettings('alpha'), idle);
-    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    const output = success(await upgrade(deps, currentSpec));
     expect(text(deps, settingsBackup('coordinator'))).toBe(status);
     expect(text(deps, settingsBackup('worker-alpha'))).toBe(idle);
     for (const name of ['coordinator', 'worker-alpha']) expect(deps.modes.get(settingsBackup(name))).toBe(0o600);
@@ -5449,7 +5275,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   it('keeps no settings file when it only adds entries or sets another boolean', async () => {
     const { deps } = await olderFactory();
     deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, idleCompaction: !ownSettingsEntries.idleCompaction }));
-    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    const output = success(await upgrade(deps, currentSpec));
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
     expect(output.json).not.toHaveProperty('hookSettingsBackups');
     expect([...deps.files.keys()].filter((path) => path.includes('claude-settings'))).toEqual([]);
@@ -5460,7 +5286,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const old = settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE });
     deps.seed(COORDINATOR_SETTINGS, old);
     deps.seed(settingsBackup('coordinator'), 'mine');
-    const error = refusal(await upgrade(deps, currentSpec, { yes: true }));
+    const error = refusal(await upgrade(deps, currentSpec));
     expect(exitCodeOf[error.kind]).toBe(4);
     expect(error.message).toContain(relative(HOME, settingsBackup('coordinator')));
     expect(text(deps, COORDINATOR_SETTINGS)).toBe(old);
@@ -5474,7 +5300,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await olderFactory();
     const old = settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE });
     deps.seed(COORDINATOR_SETTINGS, old);
-    const error = refusal(await upgrade(renameFailing(deps, target), currentSpec, { yes: true }));
+    const error = refusal(await upgrade(renameFailing(deps, target), currentSpec));
     expect(error.message).toContain(line);
     expect(text(deps, settingsBackup('coordinator'))).toBe(old);
   });
@@ -5485,7 +5311,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const names = Array.from({ length: 10 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-a.json`);
     const coordinatorCopy = `${BACKUPS_DIR}/2029-01-01T00-00-00-000Z-claude-settings-coordinator.json`;
     for (const path of [coordinatorCopy, ...names.map((name) => `${BACKUPS_DIR}/${name}`)]) deps.seed(path, 'old');
-    success(await upgrade(deps, currentSpec, { yes: true }));
+    success(await upgrade(deps, currentSpec));
     expect(deps.files.has(settingsBackup('worker-alpha'))).toBe(true);
     expect(names.filter((name) => !deps.files.has(`${BACKUPS_DIR}/${name}`))).toEqual([names[0]]);
     expect(deps.files.has(coordinatorCopy)).toBe(true);
@@ -5498,7 +5324,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
 
   it('a write failure is exit 1 and names the files that changed', async () => {
     const { deps } = await olderFactory();
-    const error = refusal(await upgrade(renameFailing(deps, copySettings('alpha')), currentSpec, { yes: true }));
+    const error = refusal(await upgrade(renameFailing(deps, copySettings('alpha')), currentSpec));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('disk full');
     expect(error.message).toContain(COORDINATOR_SETTINGS);
@@ -5511,14 +5337,14 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
 
   it('a write failure at the first file says that no file changed', async () => {
     const { deps } = await olderFactory();
-    const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec, { yes: true }));
+    const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('changed before the stop: none');
   });
 
   it('names the removed setting of the old Git hook when only the hook settings write fails', async () => {
     const { deps } = await olderFactory({ hooksPath: `${HOME}/.factory/.git/factory-guard` });
-    const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec, { yes: true }));
+    const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('disk full');
     expect(error.message).toContain('Removed the setting core.hooksPath of .factory.');
@@ -5531,7 +5357,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
     const spec = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
     deps.seed(GITIGNORE, SHARE_LIST_PART.replace(SHARE_LIST_END, `!owner-only-rule\n${SHARE_LIST_END}`));
-    const error = refusal(await upgrade(renameFailing(deps, copySettings('alpha')), spec, { yes: true, overwrite: ['coordinator'] }));
+    const error = refusal(await upgrade(renameFailing(deps, copySettings('alpha')), spec, { overwrite: ['coordinator'] }));
     expect(error.message).toContain('.gitignore: render the share list again and drop 1 line');
     expect(JSON.stringify(error)).not.toContain('owner-only-rule');
     expect(exitCodeOf[error.kind]).toBe(1);
@@ -5546,7 +5372,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await olderFactory();
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
     const error = refusal(
-      await upgrade(renameFailing(deps, copySettings('alpha')), currentSpec, { yes: true, overwrite: ['coordinator'] }),
+      await upgrade(renameFailing(deps, copySettings('alpha')), currentSpec, { overwrite: ['coordinator'] }),
     );
     expect(error.message).toContain(`The state upgrade is done. The backup is in ${STATE_BACKUP}.`);
     expect(error.message).not.toContain('committed');
@@ -5556,7 +5382,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await olderFactory();
     deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
     deps.seed(settingsBackup('coordinator'), 'mine');
-    const error = refusal(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { yes: true }));
+    const error = refusal(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.'))));
     expect(exitCodeOf[error.kind]).toBe(4);
     expect(error.message).toContain(relative(HOME, settingsBackup('coordinator')));
     expect(error.message).toContain(`The state upgrade is done and committed. The backup is in ${STATE_BACKUP}.`);

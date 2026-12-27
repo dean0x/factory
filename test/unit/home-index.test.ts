@@ -9,9 +9,7 @@ import {
   entryOfHome,
   findHomeInIndex,
   goneHomes,
-  homeHoldingFolder,
   indexPathOf,
-  listedRootAbove,
   matchFolder,
   readHomeIndex,
   recordHome,
@@ -21,7 +19,7 @@ import {
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { changePrivateFile } from '../../src/core/private-file.js';
 import { ok } from '../../src/core/result.js';
-import { commands, homeIndex } from '../../src/names.js';
+import { commands } from '../../src/names.js';
 import { createFakeDeps, withFailingRemoves, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
 
 const INDEX = '/state/factory/homes.json';
@@ -651,56 +649,6 @@ describe('home index: the entry of a folder', () => {
   });
 });
 
-describe('home index: the home that holds a folder as a project', () => {
-  const entries = [entry(HOME_A, ['/w/web'], 'web'), entry(HOME_B, ['/w/api'], 'other')];
-
-  it('gives the home of the entry with a project that is or holds the folder', () => {
-    expect(homeHoldingFolder(entries, '/w/web')).toBe(HOME_A);
-    expect(homeHoldingFolder(entries, '/w/api/src/deep')).toBe(HOME_B);
-  });
-
-  it('gives null for a folder in no project, also for a folder that only starts with the same letters', () => {
-    expect(homeHoldingFolder(entries, '/w')).toBeNull();
-    expect(homeHoldingFolder(entries, '/w/web-search')).toBeNull();
-    expect(homeHoldingFolder([], '/w/web')).toBeNull();
-  });
-});
-
-describe('home index: the listed root above a folder', () => {
-  const entries = [entry(HOME_A, ['/w/web-factory/web']), entry(HOME_B, [])];
-
-  it('gives the listed root that holds the folder, also when the folder does not exist yet', async () => {
-    const deps = withIndex(entries);
-    expect(await listedRootAbove(deps, entries, `${HOME_A}/coordinator`)).toEqual({ ok: true, value: HOME_A });
-    expect(await listedRootAbove(deps, entries, `${HOME_A}/a/b/c`)).toEqual({ ok: true, value: HOME_A });
-  });
-
-  it('gives null for a listed root itself, so a root can be made again', async () => {
-    expect(await listedRootAbove(withIndex(entries), entries, HOME_A)).toEqual({ ok: true, value: null });
-  });
-
-  it('gives null for a folder beside a root and for a folder that only starts with the same letters', async () => {
-    const deps = withIndex(entries);
-    expect(await listedRootAbove(deps, entries, '/w/web-factory-2')).toEqual({ ok: true, value: null });
-    expect(await listedRootAbove(deps, entries, '/w/third-factory')).toEqual({ ok: true, value: null });
-  });
-
-  it('ignores a listed root that no longer holds its config file', async () => {
-    const deps = withIndex(entries, {}, [HOME_B]);
-    expect(await listedRootAbove(deps, entries, `${HOME_A}/inner`)).toEqual({ ok: true, value: null });
-  });
-
-  it('compares real paths: a folder behind a link into a root is inside the root', async () => {
-    const deps = withIndex(entries, { links: { '/via': HOME_A } });
-    deps.seedDir('/via');
-    expect(await listedRootAbove(deps, entries, '/via/inner')).toEqual({ ok: true, value: HOME_A });
-  });
-
-  it('gives null for an empty list', async () => {
-    expect(await listedRootAbove(withIndex([]), [], `${HOME_A}/inner`)).toEqual({ ok: true, value: null });
-  });
-});
-
 describe('home index: recording a node', () => {
   const fresh = (): FakeDeps => {
     const deps = createFakeDeps({ env: {} });
@@ -709,48 +657,12 @@ describe('home index: recording a node', () => {
     return deps;
   };
   const stored = (deps: FakeDeps): unknown => JSON.parse(deps.files.get(INDEX) ?? 'null');
-  const own = (home: string, projects: readonly string[], id = 'web'): HomeEntry => ({ ...entry(home, projects, id), origin: 'own' });
 
   it('writes the real path of the root and the folder of each project, and gives ok', async () => {
     const deps = fresh();
     const result = await recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: ['web', 'api'] });
     expect(result).toEqual({ ok: true, value: { warning: null } });
     expect(stored(deps)).toEqual({ schema: 1, homes: [entry(HOME_A, [`${HOME_A}/web`, `${HOME_A}/api`])] });
-  });
-
-  describe('update-checked', () => {
-    const node = { home: HOME_A, id: 'web', projects: ['web'] } as const;
-    const updated = own(HOME_A, [`${HOME_A}/web`]);
-
-    it('refuses an id change after the check and leaves the list file unchanged', async () => {
-      const deps = withIndex([own(HOME_A, [])]);
-      expect(await readHomeIndex(deps, INDEX)).toEqual(ok([own(HOME_A, [])]));
-      const changed = indexText([own(HOME_A, [], 'other')]);
-      deps.seed(INDEX, changed);
-
-      const result = await recordNode(deps, INDEX, node, 'update-checked');
-      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('no longer has the checked entry') });
-      expect(deps.files.get(INDEX)).toBe(changed);
-      expect(deps.atomicWrites).toEqual([]);
-    });
-
-    it('updates the one entry when the home differs in letter case on macOS', async () => {
-      const deps = withIndex([own(HOME_A.toUpperCase(), [])], { os: 'darwin' }, [HOME_A]);
-
-      expect(await recordNode(deps, INDEX, node, 'update-checked')).toEqual(ok({ warning: null }));
-      expect(stored(deps)).toEqual({ schema: 1, homes: [updated] });
-    });
-
-    it('updates a full list in place and keeps all other entries in order', async () => {
-      const homes = Array.from({ length: homeIndex.maxHomes }, (_, index) =>
-        index === 7 ? own(HOME_A, []) : entry(`/h/h${index}`, []));
-      const deps = withIndex(homes, {}, [HOME_A]);
-
-      expect(await recordNode(deps, INDEX, node, 'update-checked')).toEqual(ok({ warning: null }));
-      expect(stored(deps)).toEqual({
-        schema: 1, homes: homes.map((candidate) => candidate.home === HOME_A ? updated : candidate),
-      });
-    });
   });
 
   it('counts the entry as saved when only the lock file stays, with a warning that names the index and the lock file', async () => {
@@ -835,13 +747,6 @@ describe('home index: the origin of a root', () => {
       expect((await record(deps)).ok).toBe(true);
       expect(stored(deps)).toEqual({ schema: 1, homes: [listed(origin)] });
     }
-  });
-
-  it('keeps the value also in an update of a checked entry', async () => {
-    const deps = withEntries([listed('received')]);
-    const node = { home: HOME_A, id: 'web', projects: ['web'] };
-    expect(await recordNode(deps, INDEX, node, 'update-checked')).toEqual(ok({ warning: null }));
-    expect(stored(deps)).toEqual({ schema: 1, homes: [{ ...listed('received'), projects: [`${HOME_A}/web`] }] });
   });
 
   it('writes no origin in a new entry of a root that was there before the run', async () => {

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { failure, type CliResult } from '../cli/errors.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig, readNodeId } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -122,20 +122,19 @@ export interface SessionIdentity {
 }
 
 /**
- * The identity of the session that runs a hook. The folder must pass the registration check, and the session marker must be the
+ * The identity of the session that runs a hook. The session marker must be the
  * id of the node, or the id of a worker that the registry of the node holds. The coordinator never reads the registry. The
  * error is the reason that the hook must write nothing. The caller has checked `hasFactoryHome` first.
  */
 export const sessionIdentityOf = async (deps: Deps, registry: RecipeRegistry): Promise<CliResult<SessionIdentity>> => {
-  const readNodeId = (readDeps: Deps, home: string) => readNodeIdentity(readDeps, home, registry);
   // The hook belongs to the session that FACTORY_HOME names, also when the current folder is inside another factory folder.
-  const located = await locateHomeFolder(deps, deps.env[env.home], readNodeId, commands.hook);
+  const located = await locateHomeFolder(deps, deps.env[env.home], commands.hook);
   if (!located.ok) return located;
-  const { home } = located.value;
-  const identity = await readNodeId(deps, home);
-  if (!identity.ok) return failure(`cannot read the id of the ${roles.node}: ${identity.error}`);
+  const home = located.value;
+  const id = await readNodeId(deps, home, registry);
+  if (!id.ok) return failure(`cannot read the id of the ${roles.node}: ${id.error}`);
   const session = deps.env[env.session];
-  if (session === identity.value.id) return ok({ home, marker: session, worker: null });
+  if (session === id.value) return ok({ home, marker: session, worker: null });
   const registered = await isRegisteredWorker(deps, home, session);
   if (!registered.ok) return registered;
   if (session === undefined || !registered.value) {
@@ -201,7 +200,7 @@ const startOfWorker = async (
 
 /**
  * Record the event as the last-seen line of the session. Outside a factory session (no factory folder in the environment) it
- * does nothing and reads nothing. Otherwise the factory folder must pass the registration check, and the session marker must
+ * does nothing and reads nothing. Otherwise the factory folder must have a config, and the session marker must
  * be the id of the node or the id of a worker in its registry. The hook also records the session as the newest session of its
  * owner after the line is written (see `recordSession`).
  * A `Notification` of a type that does not mean a dialog is a valid input that records nothing: the outcome is silent, and the

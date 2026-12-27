@@ -1,5 +1,5 @@
 import type { CliResult } from '../cli/errors.js';
-import { readNodeIdentity } from '../config/load.js';
+import { readNodeId } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { sessionNames, type CommandName } from '../names.js';
@@ -24,7 +24,7 @@ export const findSession = async (
   const exact = byPane || sessions.some(({ name }) => name === id) ? resolveLiveSession(sessions, id) : null;
   // Only a session with this end of its name can be the worker. Without one, an exact match needs no factory folder.
   if (exact !== null && (byPane || !exact.ok || !sessions.some(({ name }) => name?.endsWith(`_${id}`)))) return alone(exact);
-  const node = await liveSessionNodeId(deps, undefined, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry), command);
+  const node = await liveSessionNodeId(deps, undefined, (readDeps, folder) => readNodeId(readDeps, folder, registry), command);
   if (!node.ok) return node;
   if (exact === null) return alone(resolveLiveSession(sessions, id, node.value));
   const worker = node.value === null ? null : sessionNames.worker(node.value, id);

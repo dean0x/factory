@@ -1,15 +1,15 @@
 import { failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { inspectSharedConfig, loadConfig, readNodeIdentity } from '../config/load.js';
+import { inspectSharedConfig, loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { hasStateIdentity, requireGitAccepts, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
-import { entryProblemOf, markerReadOf, reasonOf, rootRefusalOf } from '../core/home.js';
-import { recordNode } from '../core/home-index.js';
+import { entryOfHome, recordNode } from '../core/home-index.js';
 import { err, ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
 import { runHomeTrust } from '../launch/home-trust.js';
+import { readFileState, refuse } from '../migrate/inspect.js';
 import {
   commands,
   commandText,
@@ -24,14 +24,14 @@ import {
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import { parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import { stagingDirOf, stateRel, type Layout } from '../state/layout.js';
-import { STATE_LABEL } from '../state/load.js';
+import { parseJsonText, STATE_LABEL, STATE_SPEC } from '../state/load.js';
 import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type SaveJournal } from '../state/save.js';
 import { readSetupTexts } from '../state/setup-text.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import { stateFilesOf, workerTextOf, type InitOptions, type StateFile } from './init.js';
-import { checkHomeOutsideRoots, leftoverTempFolders, nodeExists, tempFolderWarning } from './init-home.js';
+import { leftoverTempFolders, nodeExists, readFactoryList, tempFolderWarning } from './init-home.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import {
   checkReceivedRoot,
@@ -78,19 +78,17 @@ interface Checked {
   readonly warnings: readonly string[];
 }
 
-const standingOf = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<Standing>> => {
-  const problem = await entryProblemOf(deps, home, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry));
-  if (!problem.ok) return problem;
-  const found = problem.value;
-  if (found === null) return ok({ registration: 'registered', reason: null });
-  switch (found.kind) {
-    case 'no-entry':
-      return ok({ registration: 'moved', reason: reasonOf(home, found) });
-    case 'other-id':
-      return ok({ registration: 'other-id', reason: reasonOf(home, found) });
-    default:
-      return rootRefusalOf(home, found);
-  }
+const standingOf = async (deps: Deps, indexPath: string, home: string, id: string): Promise<CliResult<Standing>> => {
+  const entries = await readFactoryList(deps, indexPath);
+  if (!entries.ok) return entries;
+  const entry = await entryOfHome(deps, entries.value, home);
+  if (entry === null) return ok({ registration: 'moved', reason: `the ${places.list} has no entry for ${home}` });
+  return entry.id === id
+    ? ok({ registration: 'registered', reason: null })
+    : ok({
+        registration: 'other-id',
+        reason: `the ${places.list} has the ${roles.node} id "${entry.id}" for ${home}, and the file has another id`,
+      });
 };
 
 const markerRepoReady = (deps: Deps, layout: Layout) =>
@@ -109,14 +107,12 @@ const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> 
       `Move ${layout.nodeJson} away, then run "${commandText(commands.init)}" again.`,
     );
   }
-  const read = await markerReadOf(deps, layout.home);
-  if (!read.ok) return read;
-  const { problem, text } = read.value;
-  if (problem === null) return ok({ kind: 'none' });
-  if (problem.kind !== 'marker') return rootRefusalOf(layout.home, problem);
-  if ((marker.value === null) !== (text === null) || (text === null && problem.reason !== 'is missing')) {
-    return failure(`Cannot read the checked text of ${STATE_LABEL}.`);
+  const { state: found, text } = await readFileState(deps, layout.nodeJson, parseJsonText, STATE_SPEC);
+  if (found.kind === 'valid' || found.kind === 'older') return ok({ kind: 'none' });
+  if (found.kind === 'newer') {
+    return safetyRefusal(`${STATE_LABEL} is from a newer version`, `Upgrade ${program}, then run "${commandText(commands.init)}" again.`);
   }
+  if (found.kind === 'unsafe' || (found.kind !== 'missing' && text === null)) return refuse(found, STATE_LABEL);
   const accepted = await requireGitAccepts(deps, layout.stateDir, commands.init);
   if (!accepted.ok) return accepted;
   const top = await requireWorkTreeTop(deps, layout.stateDir, dirs.state);
@@ -152,11 +148,9 @@ const checkExisting = async (
       `Run "${commandText(commands.init)}" again without ${given.length === 1 ? 'this flag' : 'these flags'}.`,
     );
   }
-  const outside = await checkHomeOutsideRoots(deps, indexPath, home);
-  if (!outside.ok) return outside;
   const leftover = await leftoverTempFolders(deps, home);
   if (!leftover.ok) return leftover;
-  const standing = await standingOf(deps, home, registry);
+  const standing = await standingOf(deps, indexPath, home, config.value.core.node.id);
   if (!standing.ok) return standing;
   const repair = await repairOf(deps, root.value.layout);
   if (!repair.ok) return repair;

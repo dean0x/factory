@@ -25,7 +25,7 @@ const requireTargetPath = async (
   return found.value === kind ? ok(undefined) : refused(treeReasons.targetWrongKind);
 };
 
-/** Find the real home of a child and check its paths without a text read. Registration and config agreement are separate checks. */
+/** Find the real home of a child and check its paths without a text read. Config agreement is a separate check. */
 export const locateTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: string): Promise<Result<string, TreeRefusal>> => {
   const address = checkFileAddress(entry.address);
   if (!address.ok) return refused(treeReasons.addressInvalid);

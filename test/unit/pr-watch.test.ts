@@ -105,8 +105,6 @@ const personCancelled = () => answerJson([{ message: 'The operation was canceled
 interface Options {
   readonly config?: ReturnType<typeof sampleConfig>;
   readonly ghOnPath?: boolean;
-  /** False: the folder holds a config file, but the factory list has no entry for it, so it is no node. */
-  readonly registered?: boolean;
   /** Replaces the wait of the fake deps. */
   readonly sleep?: (deps: FakeDeps, ms: number) => Promise<void>;
 }
@@ -135,14 +133,14 @@ const watch = async (args: readonly string[], script: Script, options: Options =
     run: (call) => (call.command === 'gh' ? script(deps.calls.filter((made) => made.command === 'gh').length, deps) : exited(1)),
   });
   seedConfig(deps, HOME, options.config ?? sampleConfig());
-  if (options.registered !== false) registerRoot(deps, HOME, NODE);
+  registerRoot(deps, HOME, NODE);
   if (options.ghOnPath !== false) deps.seed('/bin/gh', '');
   if (options.sleep !== undefined) {
     const replacement = options.sleep;
     deps.sleep = (ms: number) => replacement(deps, ms);
   }
   const sink = captureSink();
-  const code = await runCli(['pr', 'watch', ...args, '--home', HOME], deps, sink);
+  const code = await runCli(['pr', 'watch', '--home', HOME, ...args], deps, sink);
   const out = sink.out.join('');
   const err = sink.errors.join('');
   expect(`${out}${err}`).not.toContain(HOSTILE);
@@ -233,12 +231,12 @@ describe('pr watch: the project and the repo', () => {
     expect(result.err).toContain('"factory pr watch PR" again');
   });
 
-  it('exits 4 with the refusal of the node lookup for a folder that holds no node, and calls no gh', async () => {
-    const result = await watch(['12'], () => good(), { registered: false });
-    expect(result.code).toBe(4);
+  it('exits 1 with the error of the node lookup for a path that is not a folder, and calls no gh', async () => {
+    const result = await watch(['12', '--home', '/w/none'], () => good());
+    expect(result.code).toBe(1);
     expect(result.gh).toEqual([]);
     expect(result.out).toBe('');
-    expect(result.err).toContain('does not count');
+    expect(result.err).toContain('/w/none is not a folder');
   });
 
   it('exits 1 at once with the word UNREADABLE when gh is not on PATH', async () => {

@@ -44,8 +44,6 @@ interface MakeOptions {
   readonly links?: Readonly<Record<string, string>>;
   /** Default: /w, a folder outside every factory folder. */
   readonly cwd?: string;
-  /** Default: the folder is in the factory list, so the registration check passes. */
-  readonly registered?: boolean;
 }
 
 /** A registered factory folder on a fake file system, with the environment of a hook of its coordinator. */
@@ -58,7 +56,6 @@ const make = (options: MakeOptions = {}): FakeDeps => {
     ...(options.links === undefined ? {} : { links: options.links }),
   });
   seedConfig(deps, HOME);
-  if (options.registered !== false) registerRoot(deps, HOME, NODE_ID);
   return deps;
 };
 
@@ -292,22 +289,6 @@ describe('factory hook: the factory folder and the session', () => {
     await refuses(make({ stdin: payload('Stop'), env: { FACTORY_SESSION: '' } }));
   });
 
-  it('writes nothing for a factory folder that the factory list does not hold', async () => {
-    await refuses(make({ stdin: payload('Stop'), registered: false }));
-  });
-
-  it('writes nothing for a factory folder whose marker is missing', async () => {
-    const deps = make({ stdin: payload('Stop') });
-    deps.files.delete(`${HOME}/.factory/node.json`);
-    await refuses(deps);
-  });
-
-  it('writes nothing for a factory folder with an id that the factory list does not give', async () => {
-    const deps = make({ stdin: payload('Stop'), registered: false });
-    registerRoot(deps, HOME, 'another-id');
-    await refuses(deps);
-  });
-
   it('writes nothing when FACTORY_HOME is not a folder', async () => {
     await refuses(make({ stdin: payload('Stop'), env: { FACTORY_HOME: '/h/missing' } }));
   });
@@ -430,10 +411,6 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     const record = JSON.parse(deps.files.get(paths.recordFile) ?? 'null') as Record<string, unknown>;
     deps.files.set(paths.recordFile, JSON.stringify({ ...record, id: 'other-worker' }));
     await refuses(deps);
-  });
-
-  it('writes nothing for a worker of a factory folder that the factory list does not hold', async () => {
-    await refuses(await makeWorker({ registered: false }));
   });
 
   it('writes nothing for a worker record in a folder that holds no config', async () => {
@@ -990,7 +967,6 @@ describe('factory hook through runCli: exit 0 and an empty stdout on every path'
     ['the json flag', ['hook', 'Stop', '--json'], () => make({ stdin: stopInput })],
     ['a session that is not the node', ['hook', 'Stop'], () => make({ stdin: stopInput, env: { FACTORY_SESSION: 'other' } })],
     ['a heartbeat folder that is a link', ['hook', 'Stop'], () => make({ stdin: stopInput, links: { [FOLDER]: '/elsewhere' } })],
-    ['a factory folder that is not registered', ['hook', 'Stop'], () => make({ stdin: stopInput, registered: false })],
   ])('exits 0 and prints nothing to stdout for %s', async (_name, argv, build) => {
     const result = await runLine(argv, build());
     expect(result.code).toBe(0);

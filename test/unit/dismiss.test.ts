@@ -2504,8 +2504,6 @@ describe('dismiss ID: a worker with a folder', () => {
     ['a project clone inside the factory', cloneOf('web'), { [`${cloneOf('web')}/changed.txt`]: 'not committed\n' }],
   ])('leaves %s whole: only the settings file changes', async (_name, folder, userFiles) => {
     const made = await folderNode({ folder, userFiles });
-    // The list of factories names each project clone of a node, so a folder in a clone is no reserved part of it.
-    registerRoot(made.deps, HOME, sampleConfig().core.node.id, [cloneOf('web')]);
     const before = filesUnder(made, folder);
     await free(made);
     expect(filesUnder(made, folder)).toEqual(new Map([...before, [settingsOf(folder), OLD]]));

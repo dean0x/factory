@@ -335,8 +335,8 @@ const parseWatchArgs = (words: readonly string[], given: Given): CliResult<Watch
 };
 
 /**
- * `pr watch PR`: the order of the steps is fixed. The words of the command line (exit 2). The node through the host object (exit 4 for
- * a config that the factory list does not count, exit 1 for a path that is not a folder). The project through the host object (exit 2
+ * `pr watch PR`: the order of the steps is fixed. The words of the command line (exit 2). The node through the host object (exit 1
+ * for a path that is not a folder). The project through the host object (exit 2
  * for a project that is not named, not listed or missing, exit 1 for a config that cannot be read). The repo of the project: a project
  * with no GitHub URL is a usage error (exit 2). Then gh on PATH (UNREADABLE, exit 1), then the watch. No gh call comes before the last step.
  */

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { asSentence, failure, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, printable, tableLines, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { hookSettingsPlaceOf, type ReturnDone, type ReturnPlan } from '../core/claude-settings.js';
@@ -600,9 +600,9 @@ const dismissFolder = async (
 const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeRegistry, workItems: WorkItemPort): Promise<CliResult<CommandOutput>> => {
   const [id = ''] = options.words;
   const again = dismissLine(id);
-  const located = await locateHomeFolder(deps, options.home, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry), commands.dismiss);
+  const located = await locateHomeFolder(deps, options.home, commands.dismiss);
   if (!located.ok) return located;
-  const { home } = located.value;
+  const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const record = await requireRecord(deps, home, id, commandText(commands.dismiss));
@@ -862,9 +862,9 @@ const pickAndFree = async (deps: Deps, workItems: WorkItemPort, facts: Facts, li
  * each picked worker is freed as `dismiss ID --yes` frees it. With no pick, nothing changes.
  */
 const dismissIdle = async (deps: Deps, options: DismissOptions, registry: RecipeRegistry, workItems: WorkItemPort): Promise<CliResult<CommandOutput>> => {
-  const located = await locateHomeFolder(deps, options.home, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry), commands.dismiss);
+  const located = await locateHomeFolder(deps, options.home, commands.dismiss);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const facts = await factsOf(deps, workItems, home, loaded.value, IDLE_LINE);

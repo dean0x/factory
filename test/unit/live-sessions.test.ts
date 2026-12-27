@@ -4,7 +4,7 @@ import { exitCodeFor, failure, type CliResult } from '../../src/cli/errors.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { err, ok } from '../../src/core/result.js';
 import { listLiveSessions, liveSessionNodeId, resolveLiveSession } from '../../src/sessions/live.js';
-import { createFakeDeps, exited, registerRoot } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited } from '../helpers/fake-deps.js';
 
 const agents = readFileSync(new URL('../fixtures/claude/agents.json', import.meta.url), 'utf8');
 const alpha = {
@@ -141,8 +141,7 @@ it('loses only the node prefix when no Factory folder exists', async () => {
 it('uses the id of a checked Factory folder', async () => {
   const deps = createFakeDeps({ env: { HOME: '/placeholder/user' } });
   deps.seed('/placeholder/node/factory.yaml', 'node config');
-  registerRoot(deps, '/placeholder/node', 'demo');
-  const identity = async () => ok({ id: 'demo', schema: 2 });
+  const identity = async () => ok('demo');
   expect(await liveSessionNodeId(deps, '/placeholder/node', identity, 'doctor')).toEqual({ ok: true, value: 'demo' });
 });
 

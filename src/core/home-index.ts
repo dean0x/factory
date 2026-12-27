@@ -65,21 +65,12 @@ const textWithEntry = async (
   path: string,
   current: string | null,
   wanted: HomeEntry,
-  existingOnly: boolean,
 ): Promise<Result<string, string>> => {
   const entries = entriesOf(current);
   if (!entries.ok) return err(`${path} cannot be read: ${entries.error}`);
-  const keyOf = (entry: HomeEntry) => existingOnly ? comparable(deps, entry[homeIndex.keys.home]) : entry[homeIndex.keys.home];
-  const existing = entries.value.find((candidate) => keyOf(candidate) === keyOf(wanted));
-  if (existingOnly && existing?.[homeIndex.keys.id] !== wanted[homeIndex.keys.id]) {
-    return err(`The ${places.list} no longer has the checked entry.`);
-  }
+  const existing = entries.value.find((candidate) => candidate[homeIndex.keys.home] === wanted[homeIndex.keys.home]);
   const { origin } = homeIndex.keys;
   const entry = existing !== undefined && origin in existing && !(origin in wanted) ? { ...wanted, [origin]: existing[origin] } : wanted;
-  if (existingOnly) {
-    const next = entries.value.map((candidate) => candidate === existing ? entry : candidate);
-    return ok(`${JSON.stringify({ [homeIndex.keys.schema]: homeIndex.schema, [homeIndex.keys.homes]: next }, null, 2)}\n`);
-  }
   const added = withEntry(entries.value, entry);
   const next = added.length > homeIndex.maxHomes ? withEntry(await withoutGoneHomes(deps, entries.value), entry) : added;
   if (next.length > homeIndex.maxHomes) return err(`the ${places.list} lists the most ${places.folder}s that it can: ${homeIndex.maxHomes}`);
@@ -104,12 +95,11 @@ export const recordHome = async (
   deps: Deps,
   path: string,
   entry: HomeEntry,
-  existingOnly = false,
 ): Promise<Result<HomeWrite, string>> => {
   if (entry[homeIndex.keys.projects].length > homeIndex.maxProjects) {
     return err(`a ${places.folder} can list at most ${homeIndex.maxProjects} projects`);
   }
-  const written = await changePrivateFile(deps, path, homeIndex.maxBytes, (current) => textWithEntry(deps, path, current, entry, existingOnly));
+  const written = await changePrivateFile(deps, path, homeIndex.maxBytes, (current) => textWithEntry(deps, path, current, entry));
   if (written.ok) return ok({ warning: null });
   return written.error.writeState === 'saved-lock-left' ? ok({ warning: written.error.message }) : err(written.error.message);
 };
@@ -132,14 +122,11 @@ export interface IndexedNode {
  * a success, and the warning names the index and the lock file. The caller decides what an error means: `init` undoes its
  * work, and `upgrade` warns.
  */
-export const recordNode = async (
-  deps: Deps, indexPath: string | null, node: IndexedNode, mode: 'register' | 'update-checked' = 'register',
-): Promise<Result<HomeWrite, string>> => {
+export const recordNode = async (deps: Deps, indexPath: string | null, node: IndexedNode): Promise<Result<HomeWrite, string>> => {
   if (indexPath === null) {
     return err(`The ${places.list} was not updated: ${env.stateHome} and ${env.userHome} name no folder.`);
   }
-  const existingOnly = mode === 'update-checked';
-  const realHome = existingOnly ? ok(node.home) : await realPathOf(deps, node.home);
+  const realHome = await realPathOf(deps, node.home);
   if (!realHome.ok) return err(`The ${places.list} ${indexPath} was not updated: ${realHome.error.message}`);
   const recorded = await recordHome(
     deps,
@@ -150,24 +137,17 @@ export const recordNode = async (
       [homeIndex.keys.projects]: node.projects.map((project) => resolve(realHome.value, project)),
       ...(node.newRoot === true ? { [homeIndex.keys.origin]: homeIndex.ownOrigin } : {}),
     },
-    existingOnly,
   );
   if (!recorded.ok) return err(`The ${places.list} ${indexPath} was not updated: ${recorded.error}`);
   return ok({ warning: recorded.value.warning === null ? null : `The ${places.list} ${indexPath}: ${recorded.value.warning}` });
 };
 
 /** The entry of the index that has this home, as it is written or by its real path, or null when no entry has it. */
-export const entryOfHome = async (deps: Deps, entries: readonly HomeEntry[], home: string, checkedRealHome = false): Promise<HomeEntry | null> => {
-  const real = checkedRealHome ? ok(home) : await realPathOf(deps, home);
+export const entryOfHome = async (deps: Deps, entries: readonly HomeEntry[], home: string): Promise<HomeEntry | null> => {
+  const real = await realPathOf(deps, home);
   const wanted = [home, ...(real.ok ? [real.value] : [])].map((candidate) => comparable(deps, candidate));
   return entries.find((entry) => wanted.includes(comparable(deps, entry[homeIndex.keys.home]))) ?? null;
 };
-
-/** The folder of the first entry that has a project holding this folder, or null. The folder is a real path. */
-export const homeHoldingFolder = (entries: readonly HomeEntry[], folder: string): string | null =>
-  entries.find((entry) => entry[homeIndex.keys.projects].some((project) => isSameOrInside(project, folder)))?.[
-    homeIndex.keys.home
-  ] ?? null;
 
 /** Whether the folder of the home holds its config file. 'unknown' is a home that cannot be checked. */
 type HomeState = 'present' | 'gone' | 'unknown';
@@ -221,40 +201,6 @@ export const deepestListedRootOf = async (
     if (await homeExists(deps, root)) deepest = { root, key };
   }
   return ok(deepest?.root ?? null);
-};
-
-/**
- * The first root in the list that is `folder` or is inside it, or null. The folder is a real path. The paths are compared as in
- * `deepestListedRootOf`, and a root that no longer holds its config file is ignored.
- */
-export const listedRootIn = async (deps: Deps, entries: readonly HomeEntry[], folder: string): Promise<string | null> => {
-  const wanted = comparable(deps, folder);
-  for (const entry of entries) {
-    const root = entry[homeIndex.keys.home];
-    if (isSameOrInside(wanted, await folderKeyOf(deps, root)) && (await homeExists(deps, root))) return root;
-  }
-  return null;
-};
-
-/**
- * The folder of the first root in the list that holds `folder` below it, or null. A folder that is a listed root itself
- * does not count, so a root can be made again. A root that no longer holds its config file is ignored. `folder` may not
- * exist yet; its links are resolved as far as it exists.
- */
-export const listedRootAbove = async (
-  deps: Deps,
-  entries: readonly HomeEntry[],
-  folder: string,
-): Promise<CliResult<string | null>> => {
-  const real = await realPathOf(deps, folder);
-  if (!real.ok) return real;
-  const wanted = comparable(deps, real.value);
-  for (const entry of entries) {
-    const root = entry[homeIndex.keys.home];
-    const listed = comparable(deps, root);
-    if (listed !== wanted && isSameOrInside(listed, wanted) && (await homeExists(deps, root))) return ok(root);
-  }
-  return ok(null);
 };
 
 export interface IndexedProject {

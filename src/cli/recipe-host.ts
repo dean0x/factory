@@ -5,7 +5,7 @@ import type { RequestLinkRules } from '../board/requests.js';
 import { shown } from '../board/text.js';
 import { localBoardOf, openNodeConfig, requestLinkRulesOf, type OpenBoard } from '../commands/board-open.js';
 import { syncUsageAfterChange } from '../commands/usage-trigger.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -81,13 +81,9 @@ const workHostOf = (deps: Deps, board: OpenBoard, rules: RequestLinkRules, comma
 
 /** Give the recipe the node, config and board operations it needs without imports from the command layer. */
 export const recipeHostFor = (registry: RecipeRegistry): RecipeHost => {
-  const locateNode: RecipeHost['locateNode'] = async (deps, home, command) => {
-    const located = await locateHomeFolder(deps, home, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry), command);
-    return located.ok ? ok(located.value.home) : located;
-  };
   return {
     registry,
-    locateNode,
+    locateNode: locateHomeFolder,
     loadProject: async (deps, home, projectId, command) => {
       const config = await loadConfig(deps, home, registry);
       return config.ok ? projectOf(config.value.recipe.projects, projectId, command) : config;

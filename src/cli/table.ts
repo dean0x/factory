@@ -638,7 +638,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     summary: `Migrate the config and the state, and refresh the managed blocks.`,
     usage:
       `${commandText(commands.upgrade)} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}] ` +
-      `[${flagText(flags.tree)} | ${flagText(flags.overwrite)} NAME...] [${flagText(flags.yes)}]`,
+      `[${flagText(flags.tree)} | ${flagText(flags.overwrite)} NAME...]`,
     options: {
       [flags.home]: foundHomeOption,
       [flags.dryRun]: { type: 'boolean', description: 'Show what would change. Change no file.' },
@@ -654,10 +654,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Agree with no question to the registration of a ${places.folder} that the ${places.list} does not list ` +
-          `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1). ` +
-          `No effect with ${flagText(flags.tree)}.`,
+        description: 'No effect. The command asks no question.',
       },
     },
     run: (given, deps) =>
@@ -668,7 +665,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           dryRun: given.bool(flags.dryRun),
           tree: given.bool(flags.tree),
           overwrite: given.strings(flags.overwrite),
-          yes: given.bool(flags.yes),
         },
         registry,
       ),

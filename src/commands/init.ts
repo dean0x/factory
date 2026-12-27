@@ -83,8 +83,8 @@ import {
 import {
   chooseHome,
   checkHomeIsNew,
-  checkHomeOutsideRoots,
   leftoverTempFolders,
+  readFactoryList,
   tempFolderWarning,
 } from './init-home.js';
 import { runExisting } from './init-existing.js';
@@ -535,8 +535,8 @@ const parseSettings = (
 };
 
 /**
- * Run every check that needs no project: the home holds no node, the layer, the recipe, the home is outside every
- * root that the factory list holds, the owner name, the node id, the settings with no project, and CLAUDE.md. A bad value
+ * Run every check that needs no project: the home holds no node, the layer, the recipe, the factory
+ * list, the owner name, the node id, the settings with no project, and CLAUDE.md. A bad value
  * is found before any clone runs, because a clone costs time and disk. This function writes nothing.
  */
 const checkOptions = async (
@@ -552,8 +552,8 @@ const checkOptions = async (
   if (!layer.ok) return layer;
   const recipe = parseRecipe(options.recipe, registry);
   if (!recipe.ok) return recipe;
-  const outside = await checkHomeOutsideRoots(deps, indexPath, home);
-  if (!outside.ok) return outside;
+  const list = await readFactoryList(deps, indexPath);
+  if (!list.ok) return list;
   const ownerName = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
   if (ownerName === '') return usageError(`no ${roles.owner} name`, OWNER_NAME_REMEDY);
   const id = options.name ?? slugify(basename(home));

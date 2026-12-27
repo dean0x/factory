@@ -22,12 +22,12 @@ import { probeChildren } from '../comms/children.js';
 import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
 import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
 import { ignoredKeysLine } from '../config/ignored.js';
-import { inspectConfig, readNodeIdentity } from '../config/load.js';
+import { inspectConfig } from '../config/load.js';
 import { folderKey } from '../config/primitives.js';
 import { CONFIG_SCHEMA_VERSION, type FactoryConfig, type LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
-import { locateHomeFolder, type LocateOptions } from '../core/home.js';
+import { locateHomeFolder, locateTreeRoot } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
 import { notOwnLocalFile } from '../core/own-local.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
@@ -97,7 +97,7 @@ import { readHookSettings, readWorkerHookSettings, type HookSettingsRead } from 
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
 import { rootCheckResults, scanRoot } from './root-content.js';
-import { registrationFault, runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
+import { runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
 export type CheckLevel = 'ok' | 'warn' | 'fail';
 
@@ -246,8 +246,7 @@ export const checkTempFolders = async (deps: Deps, home: string): Promise<CheckR
 
 /**
  * The home index lets a command find a home from a project folder. An entry whose home is gone, and a file that
- * cannot be read, are warnings. A home that the index does not list never reaches this check: the command exits 4
- * before it runs (the registration check of the lookup).
+ * cannot be read, are warnings.
  */
 export const checkIndex = async (deps: Deps): Promise<CheckResult> => {
   const path = indexPathOf(deps);
@@ -715,8 +714,7 @@ const REMOTE_PROXY_HOST = 'The host is not 127.0.0.1, ::1 or localhost. This hos
 const REMOTE_PROXY_FIX = `Use only a proxy that you control, or set ${keys.session.proxy} to ${values.noProxy} for the session.`;
 
 /**
- * One health request for each proxy in use. The home passed the registration check of the lookup, so its config
- * counts as chosen by the user, whatever way the lookup found it. A proxy in use whose host is not loopback is a
+ * One health request for each proxy in use. A proxy in use whose host is not loopback is a
  * warning at least: a proxy that answers is never ok then, and a proxy that is down keeps its level. The proxies of a local file
  * that is not the own file of the user get no request, because no session uses them.
  */
@@ -1175,13 +1173,9 @@ const doctorJson = (home: string, checks: readonly CheckResult[]) => {
   return { schema: schemaIds.doctor, home, ok: summary.fail === 0, summary, checks };
 };
 
-const findDoctorHome = (deps: Deps, home: string | undefined, registry: RecipeRegistry, options: LocateOptions) =>
-  locateHomeFolder(deps, home, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry), commands.doctor, options);
-
 const isProxyCheck = ({ id }: CheckResult): boolean => id === checkIds.proxy || id.startsWith(`${checkIds.proxy}:`);
-const CHILD_LOCATION = { tree: true, checkedRealHome: true } as const;
 
-/** Run the checks of a registered node with the machine probes of this run. */
+/** Run the checks of a node with the machine probes of this run. */
 const doctorNode = async (
   deps: Deps, target: TreeTarget, registry: RecipeRegistry, machine: MachineChecks,
   config: Extract<DocState<FactoryConfig>, { kind: 'valid' }>, ping: Transport['ping'],
@@ -1254,8 +1248,6 @@ const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegis
       const { home: targetHome, lister } = target;
       let config = rootConfig;
       if (lister !== null) {
-        const located = await findDoctorHome(deps, targetHome, registry, CHILD_LOCATION);
-        if (!located.ok) return err(registrationFault(located.error));
         config = await inspectConfig(deps, targetHome, registry);
       }
       if (config === null) return err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure });
@@ -1274,12 +1266,12 @@ export const runDoctor = async (
   options: DoctorOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  const location = options.tree === true ? { tree: true } : {};
-  const located = await findDoctorHome(deps, options.home, registry, location);
+  const tree = options.tree === true;
+  const located = await (tree ? locateTreeRoot : locateHomeFolder)(deps, options.home, commands.doctor);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
 
-  if (options.tree === true) return runTreeDoctor(deps, home, registry);
+  if (tree) return runTreeDoctor(deps, home, registry);
 
   const config = await inspectConfig(deps, home, registry);
   const { results, docFolderPaths, localMissing, localUnsafe } = await runChecks(deps, home, registry, config);

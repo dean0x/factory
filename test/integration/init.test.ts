@@ -367,14 +367,12 @@ describe('factory init (built binary)', () => {
     expect(await readFile(join(folder, 'settings.local.json'), 'utf8')).toContain('hook Stop');
   });
 
-  it('refuses with exit 1 a folder inside a root that the factory list holds, names a remedy and creates nothing', async () => {
+  it('accepts a root inside a root that the factory list holds', async () => {
     expect((await box.run(initArgs())).code).toBe(0);
     const inner = join(box.node, 'inner');
     const child = await box.run(['init', '--yes', '--home', inner, '--name', 'inner', '--owner-name', 'Test Owner']);
-    expect(child.code).toBe(1);
-    expect(child.stderr).toContain('is inside the factory folder');
-    expect(child.stderr).toContain('Run "factory init" again with --home DIR to choose another folder.');
-    expect(existsSync(inner)).toBe(false);
+    expect(child.code).toBe(0);
+    expect((await box.run(['doctor', '--home', inner])).code).toBe(0);
   });
 
   it('accepts a root beside a root that the factory list holds', async () => {
@@ -982,8 +980,6 @@ describe('factory init: a folder that holds both config files (built binary)', (
     const text = await box.read(config);
     expect(text).toMatch(/^ {2}id: demo\b/m);
     await writeFile(config, text.replace(/^( {2}id: )demo\b/m, '$1other'));
-    const refused = await box.run(['doctor', '--home', box.node]);
-    expect(refused.code).toBe(4);
     const result = await box.run(['init', '--yes'], { cwd: box.node });
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('another id');
@@ -1009,7 +1005,7 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect(objects.code).toBe(0);
     if (repair) {
       await rm(join(box.node, '.factory'), { recursive: true, force: true });
-      expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
+      expect((await box.run(['doctor', '--home', box.node])).code).toBe(1);
     }
     const result = await box.run(repair ? ['init', '--yes', '--home', box.node] : initArgs(), { cwd: box.root, env: {
       GIT_DIR: gitDir, GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: join(gitDir, 'objects'),
@@ -1065,7 +1061,7 @@ describe('factory init: a folder that holds both config files (built binary)', (
     await writeFile(marker, '{not json');
     await box.git(state, ['add', 'node.json']);
     await box.git(state, ['commit', '-m', 'break the marker']);
-    expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
+    expect((await box.run(['doctor', '--home', box.node])).code).toBe(1);
     const before = await commitCount(state);
     const result = await box.run(['init', '--yes'], { cwd: box.node });
     expect(result.code).toBe(0);
@@ -1083,7 +1079,7 @@ describe('factory init: a folder that holds both config files (built binary)', (
     const marker = join(state, 'node.json');
     const board = await box.read(join(state, 'board.json'));
     await rm(marker);
-    expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
+    expect((await box.run(['doctor', '--home', box.node])).code).toBe(1);
     const result = await box.run(['init', '--yes'], { cwd: box.node });
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('.factory/node.json');

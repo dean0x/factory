@@ -834,31 +834,11 @@ describe('doctor: proxies', () => {
       expect(output.json['home']).toBe(HOME);
     });
 
-    it.each([
-      ['--home', '/elsewhere', HOME, {}],
-      ['the current folder', HOME, undefined, {}],
-      ['a parent folder', `${HOME}/deep/er`, undefined, {}],
-      ['FACTORY_HOME', '/elsewhere', undefined, { FACTORY_HOME: HOME }],
-    ])('exits 4 and sends no request when the root with the proxy is not registered, from %s', async (_name, cwd, home, env) => {
-      const deps = await nodeWithProxy(cwd, env);
+    it('sends the request with no entry in the factory list', async () => {
+      const deps = await nodeWithProxy(HOME);
       deps.files.delete(INDEX_FILE);
-      const result = await runDoctor(deps, { home });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety', hint: expect.stringContaining('factory init') } });
-      expect(deps.fetched).toEqual([]);
-    });
-
-    it('exits 4 and sends no request from a clone that holds its own config file with a proxy', async () => {
-      const deps = await nodeWithProxy(`${HOME}/web/src`);
-      registerRoot(deps, HOME, 'demo', [`${HOME}/web`]);
-      seedConfig(deps, `${HOME}/web`, withProxies('stop'));
-      deps.seedDir(`${HOME}/web/src`);
-      const result = await runDoctor(deps, { home: undefined });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!result.ok) {
-        expect(result.error.message).toContain(`${HOME}/web/factory.yaml`);
-        expect(result.error.hint).toBe(`Go to the factory folder ${HOME}, or name it with --home ${HOME}. Then run "factory doctor".`);
-      }
-      expect(deps.fetched).toEqual([]);
+      await run(deps, undefined);
+      expect(deps.fetched).toEqual([PROXY_URL]);
     });
 
     it('sends the request when FACTORY_HOME names the current folder', async () => {
@@ -1268,11 +1248,19 @@ describe('doctor: the home index', () => {
     expect(await checkIndex(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining(`${INDEX} cannot be read`) });
   });
 
-  it('exits 4 in the command when the index does not list the home, and names the remedy', async () => {
+  it('is ok in the command when the index does not list the home', async () => {
     const deps = await initialized({ env });
     deps.files.delete(INDEX);
+    expect((await runDoctor(deps, { home: HOME })).ok).toBe(true);
+  });
+
+  it('names a state file from a newer version', async () => {
+    const deps = await initialized({ env });
+    deps.seed(`${HOME}/.factory/node.json`, '{"schema_version": 99}');
     const result = await runDoctor(deps, { home: HOME });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', hint: `Run "factory init" in the factory folder ${HOME}.` } });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.failed).toBe(true);
+    expect(result.value.json['checks']).toContainEqual({ id: 'state', level: 'fail', text: expect.stringContaining('Upgrade factory.') });
   });
 
   it('is ok in the command right after init, because init lists the home', async () => {
@@ -1462,7 +1450,7 @@ describe('doctor: idle compaction', () => {
     deps.seed(settingsFileOf(coordinator), JSON.stringify({ hooks: ownSettingsEntries.hooks }));
     expect(deps.env['FACTORY_SESSION']).toBeUndefined();
     expect(await findingOf(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('the coordinator') });
-    expect((await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], yes: true })).ok).toBe(true);
+    expect((await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [] })).ok).toBe(true);
     expect(JSON.parse(deps.files.get(settingsFileOf(coordinator)) ?? '{}')).toMatchObject({ idleCompaction: false });
     expect(await findingOf(deps)).toEqual({ id: 'idle-compaction', level: 'ok', text: 'session.idle_compaction is false' });
   });
@@ -2753,7 +2741,7 @@ describe('doctor: the packets of kept edits', () => {
   const upgradePackets = async (deps: FakeDeps, dryRun: boolean, overwrite: readonly string[] = []): Promise<readonly Record<string, unknown>[]> => {
     clock.runs += 1;
     const at = new Date(deps.now().getTime() + clock.runs * 1_000);
-    const result = await runUpgrade({ ...deps, now: () => at }, { home: HOME, dryRun, overwrite, yes: false });
+    const result = await runUpgrade({ ...deps, now: () => at }, { home: HOME, dryRun, overwrite });
     if (!result.ok) throw new Error(result.error.message);
     return (result.value.json?.['packets'] ?? []) as readonly Record<string, unknown>[];
   };

@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { failure, usageError, withErrorFacts, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, usageError, withErrorFacts, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type OutLine } from '../cli/output.js';
 import { inspectSharedConfig } from '../config/load.js';
 import { isGithubLogin } from '../config/primitives.js';
@@ -7,7 +7,6 @@ import { renderConfig } from '../config/render.js';
 import { localConfigSchema, mergeConfig, type FactoryConfig, type SharedConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { currentConfigValue } from '../core/git.js';
-import { rootRefusalOf } from '../core/home.js';
 import { entryOfHome, readHomeIndex } from '../core/home-index.js';
 import { err, ok } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
@@ -39,7 +38,7 @@ import {
   type InitOptions,
   type InitPlan,
 } from './init.js';
-import { checkHomeOutsideRoots, leftoverTempFolders, tempFolderWarning } from './init-home.js';
+import { leftoverTempFolders, readFactoryList, tempFolderWarning } from './init-home.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import { planReceivedProjects, runClones, undoClones } from './init-clone.js';
 import { rootWarnings, scanRoot } from './root-content.js';
@@ -77,7 +76,9 @@ const requireNoStateFolder = async (deps: Deps, layout: Layout): Promise<CliResu
 const requireStateFolderOrNone = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
   const kind = await deps.fs.stat(layout.stateDir);
   if (!kind.ok) return kind;
-  return kind.value === null || kind.value === 'dir' ? ok(undefined) : rootRefusalOf(layout.home, { kind: 'state-not-folder' });
+  return kind.value === null || kind.value === 'dir'
+    ? ok(undefined)
+    : safetyRefusal(`${layout.stateDir} is not a folder`, `Move ${layout.stateDir} away, then run "${commandText(commands.init)}" again.`);
 };
 
 /**
@@ -254,8 +255,8 @@ export const runReceived = async (
   if (!root.ok) return root;
   const { shared } = root.value;
   const id = shared.core.node.id;
-  const outside = await checkHomeOutsideRoots(deps, indexPath, home);
-  if (!outside.ok) return outside;
+  const list = await readFactoryList(deps, indexPath);
+  if (!list.ok) return list;
   const leftover = await leftoverTempFolders(deps, home);
   if (!leftover.ok) return leftover;
   const projects = await planReceivedProjects(deps, home, shared.recipe.projects, commands.init);

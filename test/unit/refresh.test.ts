@@ -9,7 +9,7 @@ import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../.
 import { claimRefreshRun, readRefreshRun, scheduleRefreshRun, updateRefreshRun } from '../../src/workers/refresh-record.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
-import { createFakeDeps, exited, FAKE_PROGRAM_ARGV, registerRoot, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
@@ -442,7 +442,6 @@ describe('refresh', () => {
   it.each([
     ['became a link', 4, 'the folder /owner/work of the worker beta: a link leads to it'],
     ['is gone', 1, 'the folder /owner/work of the worker beta is not a folder'],
-    ['lies in a factory folder', 4, 'the folder /owner/work of the worker beta: it is a reserved part of the factory folder /owner'],
   ] as const)('refuses a refresh when the folder of a worker %s, beside a copy worker', async (state, code, reason) => {
     const folder = '/owner/work';
     const links: Record<string, string> = {};
@@ -455,10 +454,6 @@ describe('refresh', () => {
       links[folder] = '/owner/elsewhere';
     }
     if (state === 'is gone') value(await lab.deps.fs.remove(folder));
-    if (state === 'lies in a factory folder') {
-      lab.deps.seed('/owner/factory.yaml', '');
-      registerRoot(lab.deps, '/owner', 'other');
-    }
     // The remedy names the command that the person ran, so the worker with its live pane needs no other command.
     await refuse(lab, code, reason, 'refresh');
   });

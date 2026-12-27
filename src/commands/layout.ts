@@ -1,6 +1,6 @@
 import { failure, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -50,14 +50,9 @@ const slotOutput = (outcome: RestoreOutcome): { readonly lines: readonly OutLine
  * It works on a session that has only the window `view`, and it writes no file.
  */
 export const runLayout = async (deps: Deps, options: LayoutOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
-  const located = await locateHomeFolder(
-    deps,
-    options.home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.layout,
-  );
+  const located = await locateHomeFolder(deps, options.home, commands.layout);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const session = loaded.value.core.node.id;

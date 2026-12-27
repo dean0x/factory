@@ -346,7 +346,6 @@ describe('the names of tree checks', () => {
   });
 
   it('uses fixed one-line reasons within the report text cap', () => {
-    expect(treeReasons.unregistered).toBe('The node has no entry in the factory list. Run "factory upgrade --home <path>" in a terminal window.');
     for (const reason of Object.values(treeReasons)) {
       expect(reason).toMatch(/^[ -~]+$/);
       expect(reason.length).toBeLessThanOrEqual(reportLimits.maxTextChars);

@@ -134,7 +134,7 @@ const ownerOutputOf = async (deps: Deps, command: string, stdin: string, stop: A
 
 /**
  * Show the status line and record the context percent. The percent is written only for a session that passes the checks of
- * the hook: a factory folder in the environment that passes the registration check, a session marker that is the id of the
+ * the hook: a factory folder in the environment, a session marker that is the id of the
  * node or a registered worker, and a session id in the input that is a UUID. The config supplies the prefix and the
  * command only if the factory folder and session marker pass their checks. The text after the prefix is the command
  * output or `context N%`. With no known percent and no command output, it is `context ?%`.

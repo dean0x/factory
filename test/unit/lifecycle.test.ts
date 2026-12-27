@@ -408,7 +408,6 @@ describe('folder workers through the command', () => {
   const USER_CLAUDE = '/owner/.claude';
   const REAL_CLAUDE = '/private-config/.claude';
   const MOVED_CLAUDE = '/claude';
-  const OTHER_COPY = `${OTHER_HOME}/work-copies/web/other`;
   const seedFolder = (deps: FakeDeps, folder: string): void => {
     deps.seed(workerPathsOf(HOME, 'beta').recordFile, JSON.stringify({
       schema: schemaIds.workerRecord, id: 'beta', folder, created_at: deps.now().toISOString(),
@@ -466,19 +465,10 @@ describe('folder workers through the command', () => {
       { name: 'a file in place of the folder', folder: FOLDER, code: 1, reason: 'not a folder' },
       { name: 'a linked parent', folder: '/alias/work', links: { '/alias': '/owner' }, code: 4, reason: FOLDER },
       { name: 'a linked folder', folder: '/alias', links: { '/alias': FOLDER }, code: 4, reason: FOLDER },
-      { name: 'the factory folder', folder: HOME, code: 4, reason: 'it is or holds the factory folder' },
-      { name: 'the parent of the factory folder', folder: '/w', code: 4, reason: 'it is or holds the factory folder' },
-      { name: 'the setup folder', folder: `${HOME}/setup`, code: 4, reason: 'it is a reserved part of the factory folder' },
-      { name: 'the state folder', folder: STATE_DIR, code: 4, reason: 'it is a reserved part of the factory folder' },
-      { name: 'the coordinator folder', folder: COORDINATOR, code: 4, reason: 'it is a reserved part of the factory folder' },
-      { name: 'a work copy', folder: `${COPIES}/alpha`, code: 4, reason: 'it is a reserved part of the factory folder' },
-      { name: 'another factory work copy', folder: OTHER_COPY, code: 4, reason: OTHER_HOME },
     ])('refuses $name and starts no pane for it', async ({ name, folder, links, code, reason }) => {
       const made = await withFolder(words[0] ?? '', links);
       made.deps.seedDir(REAL_CLAUDE);
       made.deps.seedDir(folder);
-      made.deps.seed(`${OTHER_HOME}/factory.yaml`, '');
-      registerRoot(made.deps, OTHER_HOME, 'other');
       seedFolder(made.deps, folder);
       if (name === 'a missing folder') await made.deps.fs.remove(folder);
       if (name === 'a file in place of the folder') made.deps.seed(folder, 'not a folder');
@@ -609,24 +599,9 @@ describe('folder workers through the command', () => {
     expect(result.text).not.toContain(`Run "claude" once in ${HOME}`);
   });
 
-  it.each([true, false])('refuses a folder that holds another listed factory folder only while that one exists (exists: %s)', async (exists) => {
-    const made = await withFolder('worker');
-    const inner = `${FOLDER}/tools/factory`;
-    registerRoot(made.deps, inner, 'inner');
-    if (exists) made.deps.seed(`${inner}/factory.yaml`, '');
-    const before = outsideOf(made.deps);
-    const result = await run(made.deps, ['worker', 'resume', 'beta']);
-    expect(result.code, result.text).toBe(exists ? 4 : 0);
-    expect(countOf(made, 'split-window')).toBe(exists ? 0 : 1);
-    if (!exists) return;
-    expect(result.text).toContain(`it is or holds the factory folder ${inner}`);
-    expect(outsideOf(made.deps)).toEqual(before);
-  });
-
-  it('permits a folder in a listed project clone', async () => {
+  it('permits a folder in a project clone', async () => {
     const made = await withFolder('worker');
     const clone = `${HOME}/project-clone`;
-    registerRoot(made.deps, HOME, NODE, [clone]);
     made.deps.seed(`${clone}/src/.claude/settings.local.json`, OWN_SETTINGS);
     seedFolder(made.deps, `${clone}/src`);
     const result = await run(made.deps, ['worker', 'resume', 'beta']);

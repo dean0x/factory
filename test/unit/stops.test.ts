@@ -6,17 +6,15 @@ import { renderError } from '../../src/cli/output.js';
 import { MAX_PROJECTS, nameOfOrigin, parseProjectUrl } from '../../src/commands/init-clone.js';
 import { MAX_CLONE_URL_CHARS } from '../../src/core/clone-url.js';
 import { commands, program } from '../../src/names.js';
-import { createFakeDeps, registerRoot, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
+import { createFakeDeps, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
-import { runDoctor, runInit, runNode, runStart, runUpgrade } from '../helpers/package-registry.js';
+import { runDoctor, runInit, runNode, runStart } from '../helpers/package-registry.js';
 import { allSourceFiles, callsOf, codeOfExpression, constantsOf, literalsOf, type Constant } from '../helpers/source-scan.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
 const SRC = join(__dirname, '..', '..', 'src');
 const HOME = '/w/node';
 const CLAUDE = `${HOME}/coordinator/CLAUDE.md`;
-const INDEX = '/state/factory/homes.json';
-const MARKER = `${HOME}/.factory/node.json`;
 
 /** A remedy line names a command by name: it quotes a `factory <command>` form, for example "factory init". */
 const NAMES_A_COMMAND = new RegExp(`"${program} (?:${Object.values(commands).join('|')})(?: [^"]*)?"`);
@@ -84,21 +82,6 @@ const runWith = (deps: FakeDeps): FakeDeps => {
   const run: RunHandler = (call) => (call.command === 'git' ? gitRun(call) : tmuxRun(call));
   return { ...deps, run: async (command, args, options) => run({ command, args, cwd: options?.cwd }) };
 };
-
-/** The commands that look up the factory folder and read its local file. Each one runs on the node as a dry run. */
-const COMMANDS: readonly (readonly [string, (deps: FakeDeps) => Promise<CliResult<unknown>>])[] = [
-  ['start', (deps) => runStart(deps, { home: HOME, dryRun: true })],
-  ['doctor', (deps) => runDoctor(deps, { home: HOME })],
-  ['node', (deps) => runNode(deps, { home: HOME, words: ['children'] })],
-  ['upgrade', (deps) => runUpgrade(deps, { home: HOME, dryRun: true, overwrite: [], yes: true })],
-];
-
-/** The faults of the registration check. They stop every command above. */
-const REGISTRATION_FAULTS: readonly (readonly [string, (deps: FakeDeps) => void])[] = [
-  ['a factory list with no entry for the folder', (deps) => void deps.files.delete(INDEX)],
-  ['an entry of the factory list with another node id', (deps) => registerRoot(deps, HOME, 'other')],
-  ['no factory marker', (deps) => void deps.files.delete(MARKER)],
-];
 
 describe('the refusal helper', () => {
   it('makes a stop of exit 4 with a reason and a remedy line', () => {
@@ -275,7 +258,6 @@ describe('the remedy line of every stop in the source', () => {
    * new stop of this kind must be added here on purpose. The stops of the other kinds all reach `commandText(`.
    */
   const FORWARDED: readonly string[] = [
-    'core/home.ts: problem.remedy',
     'migrate/inspect.ts: state.hint',
   ];
 
@@ -366,14 +348,6 @@ describe('the remedy line of every stop in the source', () => {
   });
 });
 
-describe.each(COMMANDS)('stops of %s (exit 4)', (_name, run) => {
-  it.each(REGISTRATION_FAULTS)('prints one remedy line that names a command for %s', async (_fault, change) => {
-    const deps = await makeNode();
-    change(deps);
-    expectRemedy(errorOf(await run(runWith(deps))), 4);
-  });
-});
-
 describe('stops of start (exit 4)', () => {
   const start = (deps: FakeDeps) => runStart(runWith(deps), { home: HOME, dryRun: true });
 
@@ -425,16 +399,6 @@ describe('stops of init (exit 4)', () => {
     const error = errorOf(result);
     expectRemedy(error, 1);
     expect(error.message).toContain('/w/fresh/web');
-  });
-
-  it('prints one remedy line that names the flag for a root inside a root of the factory list (exit 1)', async () => {
-    const deps = initDeps();
-    deps.seed('/w/factory.yaml', 'schema: 2\n');
-    registerRoot(deps, '/w', 'listed');
-    const error = errorOf(await runInit(deps, options({})));
-    expectRemedyLine(error, 1);
-    expect(error.message).toContain('/w/fresh is inside the factory folder /w');
-    expect(error.hint).toContain('--home DIR');
   });
 
   it('prints one remedy line that names a command for a project path that is not the top folder of a work tree (exit 2)', async () => {
