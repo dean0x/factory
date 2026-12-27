@@ -114,7 +114,7 @@ const beforeOf = async (
   if (text === null) {
     // A folder `.claude` that factory made stays its folder, also when the write that made it did not finish.
     if (held !== undefined && 'made' in held.before && held.before.made === 'folder') return ok(held.before);
-    const found = await deps.fs.lstat(hookSettingsPlaceOf(target.folder).claudeFolder);
+    const found = await deps.fs.stat(hookSettingsPlaceOf(target.folder).claudeFolder);
     return found.ok ? ok({ made: found.value === null ? 'folder' : 'file' }) : found;
   }
   if (held === undefined) return ok({ text });

@@ -1,6 +1,6 @@
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { failure, safetyRefusal, withErrorFacts, type CliResult } from '../cli/errors.js';
+import { failure, withErrorFacts, type CliResult } from '../cli/errors.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
   claudeSettingKeys,
@@ -23,16 +23,15 @@ import { sha256Hex } from '../blocks/managed.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { blobTextOf, headEntriesAt, isFileMode, LINK_MODE } from './git.js';
-import { comparable, isSameOrInside, isWrittenInside, realPathOf, requireOutsideSettings, userClaudeFolderOf } from './paths.js';
+import { isWrittenInside, realPathOf, userClaudeFolderOf } from './paths.js';
 import { userStatePathOf } from './private-file.js';
 import { err, ok } from './result.js';
-import { requireNoLinks } from './root-paths.js';
 import { writeInFolder } from './safe-write.js';
 
 /**
  * The write of the last-seen hook and the status line wrapper into the one settings file of a session folder (design 4.6).
- * The target is `<session folder>/.claude/settings.local.json` and nothing else. The writer never touches the user
- * settings folder of Claude Code. It shows each change, and it keeps every setting of the user: in the file, or in a backup.
+ * The target is `<session folder>/.claude/settings.local.json` and nothing else. It shows each change, and it keeps
+ * every setting of the user: in the file, or in a backup.
  */
 
 /** One command entry of a settings file: a hook handler or the status line. */
@@ -99,7 +98,7 @@ export interface HookSettingsTarget extends HookSettingsPlace {
   readonly home: string;
   /** The value of `session.idle_compaction`. The file gets this value in the key `idleCompaction`. */
   readonly idleCompaction: boolean;
-  /** A folder of the user: its own permission rules stay, and a write keeps the exact mode of the file. */
+  /** A folder of the user: its own permission rules stay. */
   readonly folderWorker?: true;
   /**
    * For a folder of the user: the idle value that the program wrote there, when a record holds it. Another true or false value in
@@ -173,23 +172,17 @@ type Settings = Readonly<Record<string, unknown>>;
 
 const NO_SETTINGS: Settings = {};
 
-/** Check the kind of each part from the session folder down. Refuse a link at any of these parts. */
-const checkParts = async (deps: Deps, target: Target, command: string): Promise<CliResult<{ readonly exists: boolean }>> => {
+/** Check the kind of each part from the session folder down. A link is followed. */
+const checkParts = async (deps: Deps, target: Target): Promise<CliResult<{ readonly exists: boolean }>> => {
   const parts = [
-    { path: target.folder, what: 'the session folder', kind: 'dir', name: 'folder' },
-    { path: target.claudeFolder, what: `the ${dirs.claude} folder`, kind: 'dir', name: 'folder' },
-    { path: target.file, what: 'the settings file', kind: 'file', name: 'file' },
+    { path: target.folder, kind: 'dir', name: 'folder' },
+    { path: target.claudeFolder, kind: 'dir', name: 'folder' },
+    { path: target.file, kind: 'file', name: 'file' },
   ] as const;
   let exists = false;
   for (const part of parts) {
-    const found = await deps.fs.lstat(part.path);
+    const found = await deps.fs.stat(part.path);
     if (!found.ok) return found;
-    if (found.value === 'link') {
-      return safetyRefusal(
-        `cannot write ${target.file}: ${part.what} ${part.path} is a link`,
-        `Replace the link with a real ${part.name}. ${again(command)}`,
-      );
-    }
     if (found.value !== null && found.value !== part.kind) {
       return failure(`cannot write ${target.file}: ${part.path} is not a ${part.name}`);
     }
@@ -197,18 +190,6 @@ const checkParts = async (deps: Deps, target: Target, command: string): Promise<
     if (part.path === target.file) exists = found.value !== null;
   }
   return ok({ exists });
-};
-
-/** The real path of the file must be inside the real path of the session folder. The value is the real path of the file. */
-const requireInsideSession = async (deps: Deps, target: Target, command: string): Promise<CliResult<string>> => {
-  const [folder, file] = [await realPathOf(deps, target.folder), await realPathOf(deps, target.file)];
-  if (!folder.ok) return folder;
-  if (!file.ok) return file;
-  if (isSameOrInside(comparable(deps, folder.value), comparable(deps, file.value))) return ok(file.value);
-  return safetyRefusal(
-    `cannot write ${target.file}: its real path is outside ${target.folder}`,
-    `Use a real folder in the session folder. ${again(command)}`,
-  );
 };
 
 /** The text of the settings file, and the settings object that it holds. */
@@ -461,26 +442,12 @@ interface TargetRead {
   readonly content: FileContent | null;
 }
 
-/**
- * The checks of the target, then the read of the file. A path in the user settings folder, a link, a real path outside the
- * session folder or a file that is no object stops it. Check the written path before any call on the target.
- */
-const readTarget = async (deps: Deps, place: HookSettingsPlace & { readonly home?: string }): Promise<CliResult<TargetRead>> => {
+/** The checks of the target, then the read of the file. A part of another kind or a file that is no object stops it. */
+const readTarget = async (deps: Deps, place: HookSettingsPlace): Promise<CliResult<TargetRead>> => {
   const target = targetOf(place.folder);
-  const written = await requireOutsideSettings(deps, target.file, place.command);
-  if (!written.ok) return written;
-  const parent = dirname(target.folder);
-  if (place.home !== undefined && isWrittenInside(deps, place.home, parent)) {
-    const plain = await requireNoLinks(deps, place.home, [parent]);
-    if (!plain.ok) return plain;
-  }
-  const parts = await checkParts(deps, target, place.command);
+  const parts = await checkParts(deps, target);
   if (!parts.ok) return parts;
-  const real = await requireInsideSession(deps, target, place.command);
-  if (!real.ok) return real;
-  const resolved = await requireOutsideSettings(deps, real.value, place.command);
-  if (!resolved.ok) return resolved;
-  const content = parts.value.exists ? await readSettings(deps, real.value, place.command) : ok(null);
+  const content = parts.value.exists ? await readSettings(deps, target.file, place.command) : ok(null);
   return content.ok ? ok({ target, content: content.value }) : content;
 };
 
@@ -507,11 +474,10 @@ export const holdsAnyOwnCommand = (settings: Settings): boolean => {
  * matcher, in a list. A session folder that is not there, a settings file that is not there and a file with no own command give
  * false: no hook of the program is there to bring up to date. An event whose value is not a list does not hide the own command of
  * another event: the file gives true, and `ensureHookSettings` then names that event. The checks of the target are those of
- * `ensureHookSettings`, so a link is a stop (exit 4) and a file that is not a JSON object is a failure (exit 1). The call writes
- * nothing.
+ * `ensureHookSettings`, so a file that is not a JSON object is a failure (exit 1). The call writes nothing.
  */
 export const holdsOwnHook = async (deps: Deps, place: HookSettingsPlace): Promise<CliResult<boolean>> => {
-  const folder = await deps.fs.lstat(place.folder);
+  const folder = await deps.fs.stat(place.folder);
   if (!folder.ok) return folder;
   if (folder.value === null) return ok(false);
   const read = await readTarget(deps, place);
@@ -523,9 +489,7 @@ export const holdsOwnHook = async (deps: Deps, place: HookSettingsPlace): Promis
 /**
  * Make sure the settings file of the session folder holds the own hooks, the own status line and the wanted idle compaction
  * value, and no Edit rule of an older version. In a folder of the user, each Edit rule stays. The checks of the target come first:
- * a link, a real path outside the session folder
- * or inside the user settings folder is a stop (exit 4), and a file that is not a JSON object is a failure (exit 1) that leaves its
- * bytes. Entries in place need no write. Else the call shows the change with its target and writes it, and every other key stays.
+ * a file that is not a JSON object is a failure (exit 1) that leaves its bytes. Entries in place need no write. Else the call shows the change with its target and writes it, and every other key stays.
  * Before the write, `beforeWrite` keeps what it must. When it fails, the file stays as it is. A dry run returns the change and
  * writes nothing. The key that turns every hook off stays as it is, and the outcome names it.
  */
@@ -545,20 +509,7 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
   const next = settingsText(settings);
   const path = await request.beforeWrite({ old: text, next, replaced });
   if (!path.ok) return path;
-  // Claude Code can save a permission rule while the backup is made. Do not replace that edit.
-  const current = await readTarget(deps, request);
-  const write = async (): Promise<CliResult<void>> => {
-    if (!current.ok) return current;
-    if ((current.value.content?.text ?? null) !== text) {
-      return failure(`cannot write ${target.file}: the file changed`, `Check the file. ${again(request.command)}`);
-    }
-    return writeInFolder(
-      deps,
-      { folder: target.claudeFolder, name: localSettingsFile, mode },
-      next,
-    );
-  };
-  const written = await write();
+  const written = await writeInFolder(deps, { folder: target.claudeFolder, name: localSettingsFile, mode }, next);
   if (!written.ok) return path.value === null ? written : err(withErrorFacts(written.error, [`A copy of the file is in ${path.value}.`]));
   return ok({ kind: 'written', ...facts, ...(path.value === null || replaced.length === 0 ? {} : { kept: { path: path.value, replaced } }) });
 };
@@ -702,7 +653,7 @@ export const planSettingsReturn = async (
   const read = await readTarget(deps, request);
   if (!read.ok) return read;
   const { target, content } = read.value;
-  const claude = await deps.fs.lstat(target.claudeFolder);
+  const claude = await deps.fs.stat(target.claudeFolder);
   if (!claude.ok) return claude;
   const removeFolder = before.kind === 'no-file' && before.madeFolder && claude.value !== null;
   const nothing = { write: null, remove: false, removeFolder: false };
@@ -756,14 +707,11 @@ export const applySettingsReturn = async (deps: Deps, request: ReturnRequest, pl
 
 /**
  * The check for a command that writes or stops something before it writes the settings file: the checks of the target and of the
- * file, so that a fault stops the command before its first change. The session folder may not exist yet: then only its written path
- * is checked. The call writes nothing.
+ * file, so that a fault stops the command before its first change. The session folder may not exist yet: then nothing is
+ * checked. The call writes nothing.
  */
 export const requireHookTarget = async (deps: Deps, request: HookSettingsTarget): Promise<CliResult<void>> => {
-  const target = targetOf(request.folder);
-  const written = await requireOutsideSettings(deps, target.file, request.command);
-  if (!written.ok) return written;
-  const folder = await deps.fs.lstat(request.folder);
+  const folder = await deps.fs.stat(request.folder);
   if (!folder.ok) return folder;
   if (folder.value === null) return ok(undefined);
   const planned = await planChange(deps, request);
@@ -775,27 +723,23 @@ const fixInRepo = (command: string): string => `Fix it in the repo of the projec
 
 /**
  * As `requireHookTarget`, for a work copy that does not exist yet: the check reads the settings file that a checkout of the last
- * commit of `clone` puts there. A link is a stop (exit 4). Another kind, a file that is too large and a file that is no settings
+ * commit of `clone` puts there. A link gets its check after the checkout. Another kind, a file that is too large and a file that is no settings
  * object are failures (exit 1).
  */
 export const requireCheckoutSettings = async (deps: Deps, clone: string, request: HookSettingsTarget): Promise<CliResult<void>> => {
   const { command } = request;
   const { file } = targetOf(request.folder);
-  const outside = await requireOutsideSettings(deps, file, command);
-  if (!outside.ok) return outside;
   const refused = (path: string, fault: string): string => `cannot write ${file}: ${path} in the last commit of ${clone} ${fault}`;
   const folders = await headEntriesAt(deps, clone, dirs.claude);
   if (!folders.ok) return folders;
   const folder = folders.value.find((entry) => entry.path === dirs.claude);
-  if (folder === undefined) return ok(undefined);
-  if (folder.mode === LINK_MODE) return safetyRefusal(refused(dirs.claude, 'is a link'), fixInRepo(command));
+  if (folder === undefined || folder.mode === LINK_MODE) return ok(undefined);
   if (folder.kind !== 'tree') return failure(refused(dirs.claude, 'is not a folder'), fixInRepo(command));
   const path = `${dirs.claude}/${localSettingsFile}`;
   const entries = await headEntriesAt(deps, clone, path);
   if (!entries.ok) return entries;
   const entry = entries.value.find((candidate) => candidate.path === path);
-  if (entry === undefined) return ok(undefined);
-  if (entry.mode === LINK_MODE) return safetyRefusal(refused(path, 'is a link'), fixInRepo(command));
+  if (entry === undefined || entry.mode === LINK_MODE) return ok(undefined);
   if (entry.kind !== 'blob' || !isFileMode(entry.mode)) return failure(refused(path, 'is not a file'), fixInRepo(command));
   if (entry.size === null || entry.size > maxFileBytes) return failure(refused(path, `has more than ${maxFileBytes} bytes`), fixInRepo(command));
   const text = await blobTextOf(deps, clone, entry.id);

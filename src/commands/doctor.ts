@@ -678,8 +678,7 @@ const rolePartOf = (read: RoleRead): RolePart => {
  * A zero count of workers is ok, and so is a layer with no worker file. A fault of the role text fails the check. A worker
  * whose hook settings lack the own hook of any event gives a warning that names the events. So do settings that turn every hook off. Settings that
  * the check cannot read give a warning too: that fault never hides a fault of the role text. Each finding gives one remedy. The list of the
- * workers holds at most `workerRecord.maxEntries` records, so the loop is bounded. The check reads and writes nothing else, and it
- * reads no hook settings file that is a link.
+ * workers holds at most `workerRecord.maxEntries` records, so the loop is bounded. The check reads and writes nothing else.
  */
 export const checkRoleDelivery = async (
   deps: Deps, home: string, state: DocState<FactoryConfig>,

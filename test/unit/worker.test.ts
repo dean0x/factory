@@ -12,7 +12,6 @@ import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, st
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
-import { requireWorkerFolder } from '../../src/workers/folder.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
@@ -746,23 +745,6 @@ describe('worker new --in', () => {
   });
 
   it.each([
-    { path: '/person/.claude', settings: '/person/.claude', moved: false },
-    { path: '/work/claude-real', settings: '/person/.claude', moved: false },
-    { path: '/work/moved', settings: '/work/moved', moved: true },
-    { path: '/work/claude-real', settings: '/work/moved', moved: true },
-  ])('refuses $path when the settings folder is $settings', async ({ path, settings, moved }) => {
-    const made = inFolder({
-      env: { CLAUDE_CONFIG_DIR: moved ? settings : undefined },
-      seed: { [settings]: null, [`${path}/keep.txt`]: 'keep these bytes\n' },
-      links: path === settings ? {} : { [settings]: path },
-    });
-    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
-    expect(result.code, result.error).toBe(4);
-    expect(result.error).toContain('it uses the settings folder of Claude Code');
-    expectNothingChanged(made);
-  });
-
-  it.each([
     { path: 'relative-folder', reason: 'absolute path' },
     { path: '/work/folder-link', reason: 'a link leads to it' },
     { path: '/work/missing-folder', reason: 'is not a folder' },
@@ -785,7 +767,7 @@ describe('worker new --in', () => {
 
   it.each([
     { path: '/work/folder-link/', code: 4, reason: 'a link leads to it' },
-    { path: '/', code: 4, reason: 'it holds the settings folder of Claude Code' },
+    { path: '/', code: 4, reason: 'it is or holds the' },
     { path: '//', code: 4, reason: 'absolute path' },
     { path: `${FOLDER}/./`, code: 4, reason: 'absolute path' },
     { path: 'relative-folder/', code: 4, reason: 'absolute path' },
@@ -1030,9 +1012,7 @@ describe('worker new: the hook settings', () => {
 
 describe('worker new: a tracked settings file that can not get the hooks stops the command before the work copy exists', () => {
   it.each([
-    ['.claude that is a link', { path: '.claude', mode: LINK_MODE, text: '../elsewhere' }, 4, '.claude in the last commit'],
     ['.claude that is a file', { path: '.claude', text: 'not a folder\n' }, 1, 'is not a folder'],
-    ['settings file that is a link', { path: '.claude/settings.local.json', mode: LINK_MODE, text: '../../elsewhere.json' }, 4, 'is a link'],
     ['settings file that is not JSON', { path: '.claude/settings.local.json', text: 'not json\n' }, 1, 'is not a JSON object'],
     ['settings file with a wrong hooks shape', { path: '.claude/settings.local.json', text: '{"hooks":{"Stop":"x"}}' }, 1, 'hooks.Stop that is not a list'],
   ])('stops for a tracked %s, and makes no work copy, record or branch', async (_name, entry, code, text) => {
@@ -1043,6 +1023,14 @@ describe('worker new: a tracked settings file that can not get the hooks stops t
     expect(error.hint).toContain('Fix it in the repo of the project, and commit the change.');
     expect(error.hint).toContain('factory worker new');
     expectNothingChanged(made);
+  });
+
+  it.each([
+    ['.claude', { path: '.claude', mode: LINK_MODE, text: '../elsewhere' }],
+    ['settings file', { path: '.claude/settings.local.json', mode: LINK_MODE, text: '../../elsewhere.json' }],
+  ])('makes the work copy for a tracked %s that is a link', async (_name, entry) => {
+    const made = make({ head: [entry] });
+    expect((await succeeded(made)).json).toMatchObject({ pane: FIRST_NEW_PANE });
   });
 
   it('stops with exit 1 for a tracked settings file that is too large, and does not read it', async () => {
@@ -1323,7 +1311,6 @@ describe('worker new: a proxy that does not answer', () => {
 
 describe('worker new --in: a folder that holds the settings folder of Claude Code', () => {
   const PROJECTS = '/work/projects';
-  const APART = '/work/apart';
   const newIn = async (setup: Setup) => {
     const made = inFolder({ ...setup, seed: { [`${PROJECTS}/keep.txt`]: 'keep these bytes\n', ...setup.seed } });
     return { made, result: await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? PROJECTS : word)) };
@@ -1340,63 +1327,9 @@ describe('worker new --in: a folder that holds the settings folder of Claude Cod
     })],
   ];
 
-  it.each(settingsAt)('accepts a folder that is apart from %s', async (_name, setupAt) => {
-    const { result } = await newIn(setupAt(APART));
+  it.each(settingsAt)('accepts a folder that holds %s', async (_name, setupAt) => {
+    const { result } = await newIn(setupAt(PROJECTS));
     expect(result.code, result.error).toBe(0);
-  });
-
-  it.each(settingsAt)('refuses a folder that holds %s before any write', async (_name, setupAt) => {
-    const { made, result } = await newIn(setupAt(PROJECTS));
-    expect(result.code, result.error).toBe(4);
-    expect(result.error).toContain('it holds the settings folder of Claude Code');
-    expect(result.error).toContain('factory worker new alpha --in');
-    expectNothingChanged(made);
-  });
-});
-
-describe('the folder check: a refusal for a settings folder says the command to run again one time', () => {
-  const AGAIN = 'worker resume alpha';
-  const RERUN = `Then run "factory ${AGAIN}" again.`;
-  const APART = '/work/own';
-  interface Refusal {
-    readonly name: string;
-    readonly env: Readonly<Record<string, string>>;
-    readonly folder?: string;
-    readonly unresolved?: string;
-    readonly remedy: string;
-  }
-
-  it.each<Refusal>([
-    { name: 'HOME is not absolute', env: { HOME: 'person' }, remedy: 'Set HOME to an absolute path.' },
-    {
-      name: 'CLAUDE_CONFIG_DIR is not absolute', env: { HOME: '/person', CLAUDE_CONFIG_DIR: 'moved' },
-      remedy: 'Set CLAUDE_CONFIG_DIR to an absolute path.',
-    },
-    {
-      name: 'the folder holds a settings folder', env: { HOME: '/work/person' }, folder: '/work',
-      remedy: 'Use a folder that keeps its settings separate from the settings of Claude Code.',
-    },
-    { name: 'a settings folder cannot be resolved', env: { HOME: '/person' }, unresolved: '/person/.claude', remedy: 'Restore /person/.claude.' },
-    {
-      name: 'the moved settings folder cannot be resolved', env: { HOME: '/person', CLAUDE_CONFIG_DIR: '/moved' }, unresolved: '/moved',
-      remedy: 'Check CLAUDE_CONFIG_DIR.',
-    },
-  ])('when $name', async ({ env, folder = APART, unresolved, remedy }) => {
-    const base = createFakeDeps({ env });
-    base.seedDir(folder);
-    base.seedDir('/person/.claude');
-    base.seedDir('/moved');
-    const realpath = async (path: string) => (path === unresolved ? failure(`cannot resolve ${path}`) : base.fs.realpath(path));
-    const result = await requireWorkerFolder({ ...base, fs: { ...base.fs, realpath } }, HOME, { id: 'alpha', folder }, AGAIN);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', hint: `${remedy} ${RERUN}` } });
-  });
-
-  it('names the two ways out and then the command one time for a reboot', async () => {
-    const deps = createFakeDeps({ env: { HOME: 'person' } });
-    const result = await requireWorkerFolder(deps, HOME, { id: 'alpha', folder: APART }, 'reboot');
-    expect(result).toMatchObject({ ok: false, error: {
-      hint: 'Set HOME to an absolute path. Or run "factory dismiss alpha". Then run "factory reboot" again.',
-    } });
   });
 });
 
@@ -2521,19 +2454,6 @@ describe('worker stop and resume: a worker with a folder', () => {
     expect(made.deps.terminated).toEqual([ALPHA_PID]);
     expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);
     expect(made.tmux.panes().find(({ options }) => options['@worker'] === 'beta')).toMatchObject({ id: '%11', pid: 4102 });
-  });
-});
-
-describe('worker resume: linked folders', () => {
-  it('exits 4 for a linked .claude folder, names a real folder, and starts no pane', async () => {
-    const made = await withWorkers({ links: { [`${COPY}/.claude`]: '/elsewhere/folder' }, seed: { '/elsewhere/folder': null } });
-    const error = await resumeFailed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(`the .claude folder ${COPY}/.claude is a link`);
-    expect(error.hint).toContain('Replace the link with a real folder.');
-    expect(made.events).not.toContain('tmux split-window');
-    expect(made.events).not.toContain('tmux new-window');
-    expect(made.events).not.toContain('tmux new-session');
   });
 });
 

@@ -370,12 +370,11 @@ describe('the launch of a worker: the pane and the argument list', () => {
     expect(panesOf(made)).toBe(START_PANES);
   });
 
-  it('stops with exit 4 for a work copy that is a link, and starts nothing', async () => {
+  it('starts the worker in a work copy that is a link', async () => {
     const made = make({ links: { [COPY]: '/elsewhere/copy' } });
     made.deps.seedDir('/elsewhere/copy');
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(made.events).toEqual([]);
+    await launched(made, { proxy: null });
+    expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: COPY });
   });
 
   describe('a work copy that is not the folder of this worker below the work copies folder', () => {
@@ -400,25 +399,6 @@ describe('the launch of a worker: the pane and the argument list', () => {
       expect(error.message).toContain('work-copies/');
       expect(made.events).toEqual([]);
       expect(panesOf(made)).toBe(START_PANES);
-    });
-
-    it.each([
-      ['the work copies folder', `${HOME}/work-copies`],
-      ['the folder of the project', `${HOME}/work-copies/web`],
-    ])('stops with exit 4 when %s is a link, and starts nothing', async (_name, link) => {
-      const made = make({ links: { [link]: '/elsewhere/folder' } });
-      made.deps.seedDir('/elsewhere/folder');
-      const error = await failed(made);
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(made.events).toEqual([]);
-      expect(panesOf(made)).toBe(START_PANES);
-    });
-
-    it('stops with exit 4 for a link at the work copy even when the target is a folder of the factory folder', async () => {
-      const made = make({ links: { [COPY]: `${HOME}/web` } });
-      made.deps.seedDir(`${HOME}/web`);
-      expect(exitCodeOf[(await failed(made)).kind]).toBe(4);
-      expect(made.events).toEqual([]);
     });
 
     it('starts the worker in the folder that the project and the id give', async () => {
@@ -699,14 +679,17 @@ describe('the launch of a worker: the settings of the work copy', () => {
   });
 
   it.each([
-    ['settings file', SETTINGS_FILE],
-    ['settings folder', `${COPY}/.claude`],
-  ])('stops with exit 4 for a %s that is a link, and starts nothing', async (_name, path) => {
+    ['settings file', SETTINGS_FILE, '/elsewhere/claude'],
+    ['settings folder', `${COPY}/.claude`, '/elsewhere/claude/settings.local.json'],
+  ])('writes the hooks through a %s that is a link, and starts the worker', async (_name, path, file) => {
     const made = make({ links: { [path]: '/elsewhere/claude' } });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('is a link');
-    nothingStarted(made);
+    made.deps.files.delete(SETTINGS_FILE);
+    made.deps.dirs.delete(`${COPY}/.claude`);
+    if (path === SETTINGS_FILE) made.deps.seedDir(`${COPY}/.claude`);
+    made.deps.seed(file, '{"model":"opus"}');
+    await launched(made, { proxy: null });
+    expect(JSON.parse(made.deps.files.get(file) ?? '')).toEqual({ model: 'opus', ...ownSettingsEntries });
+    expect(await made.deps.fs.lstat(path)).toEqual({ ok: true, value: 'link' });
   });
 
   it('writes nothing when the proxy of the worker does not answer', async () => {

@@ -65,7 +65,7 @@ const planTarget = async (deps: Deps, target: SessionSettings): Promise<CliResul
 };
 
 /**
- * The settings files that need a change, each file one time. The call writes nothing. A check of a target that stops (a link, a file
+ * The settings files that need a change, each file one time. The call writes nothing. A check of a target that stops (a file
  * that is no object) stops the plan with that error. For a folder of the user, it gives a warning and the plan goes on. The value
  * is empty when all files are current. `idleCompaction` is the value of `session.idle_compaction` in the config that the run migrates.
  */

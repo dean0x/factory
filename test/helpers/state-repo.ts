@@ -35,4 +35,3 @@ export const make = (options: MakeOptions = {}): Made => {
   deps.seedDir(GIT_DIR);
   return { deps, gitCommands: () => log.commands() };
 };
-

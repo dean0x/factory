@@ -4234,6 +4234,7 @@ const wholeState = (deps: FakeDeps): { readonly files: Map<string, string>; read
 
 describe('upgrade: a link in the factory folder', () => {
   it.each([
+    ['the coordinator folder', `${HOME}/coordinator`],
     ['the coordinator CLAUDE.md', CLAUDE],
     ['the setup folder', `${HOME}/setup`],
   ])('renders a block through a link at %s, and the link stays', async (_name, path) => {
@@ -5140,13 +5141,8 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   });
 
   describe.each([true, false])('a fault of a folder worker (dry run: %s)', (dryRun) => {
-    const linksOf: Readonly<Record<string, Record<string, string>>> = {
-      'linked settings': { [USER_SETTINGS]: '/owner/elsewhere.json' },
-      'linked folder': { [USER_FOLDER]: '/owner/elsewhere' },
-    };
-    it.each(['forbidden folder', 'linked settings', 'linked folder', 'gone folder', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
-      const links = linksOf[fault];
-      const node = await olderFactory(links === undefined ? {} : { links });
+    it.each(['forbidden folder', 'linked folder', 'gone folder', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
+      const node = await olderFactory(fault === 'linked folder' ? { links: { [USER_FOLDER]: '/owner/elsewhere' } } : {});
       const folder = fault === 'forbidden folder' ? `${HOME}/setup` : USER_FOLDER;
       const deps = await putFolderWorker(node.deps, folder);
       const file = `${folder}/.claude/settings.local.json`;
@@ -5394,32 +5390,17 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(output.json).toMatchObject({ hookSettings: [] });
   });
 
-  it('stops with exit 4 for a settings file that is a link, before any write', async () => {
+  it('brings a settings file up to date through a link, and the link stays', async () => {
     const links: Record<string, string> = {};
     const { deps } = await olderFactory({ links });
+    const old = text(deps, copySettings('beta'));
+    deps.files.delete(copySettings('beta'));
+    deps.seed('/outside/settings.json', old);
     links[copySettings('beta')] = '/outside/settings.json';
-    const before = snapshot(deps);
-    const error = refusal(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { yes: true }));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain(copySettings('beta'));
-    expect(snapshot(deps)).toEqual(before);
-  });
-
-  // The fake reads the text at the path of the link, as a read through a link does.
-  it('stops at a settings file that is a link before any state change', async () => {
-    const links: Record<string, string> = {};
-    const { deps, gitSince } = await olderFactory({ links });
-    registerRoot(deps, HOME, 'demo');
-    deps.seed(`${HOME}/.factory/.gitignore`, '# The state ignore file needs an update.\n');
-    links[copySettings('beta')] = '/outside/settings.json';
-    const before = snapshot(deps);
-    const sink = captureSink();
-    const code = await runCli(['upgrade', '--yes', '--home', HOME], deps, sink);
-    const err = sink.errors.join('');
-    expect(code, err).toBe(4);
-    expect(snapshot(deps)).toEqual(before);
-    expect(gitSince().some((command) => command.startsWith('commit '))).toBe(false);
-    expect(err).toContain(`the settings file ${copySettings('beta')} is a link`);
+    success(await upgrade(deps, currentSpec, { yes: true }));
+    expect(text(deps, '/outside/settings.json')).toContain(ownSettingsEntries.statusLine.command);
+    expect(text(deps, '/outside/settings.json')).not.toBe(old);
+    expect(await deps.fs.lstat(copySettings('beta'))).toEqual({ ok: true, value: 'link' });
   });
 
   it('stops with exit 1 for a settings file that is not a JSON object, before any write', async () => {
@@ -5573,19 +5554,11 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
 
   it('a stop for safety after the state upgrade is still exit 4, and names the backup', async () => {
     const { deps } = await olderFactory();
-    const linkedAfterBackup: FakeDeps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        lstat: async (path) =>
-          path === copySettings('alpha') && [...deps.files.keys()].some((file) => file.startsWith(`${BACKUP}/`))
-            ? ok('link')
-            : deps.fs.lstat(path),
-      },
-    };
-    const error = refusal(await upgrade(linkedAfterBackup, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { yes: true }));
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    deps.seed(settingsBackup('coordinator'), 'mine');
+    const error = refusal(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { yes: true }));
     expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(copySettings('alpha'));
+    expect(error.message).toContain(relative(HOME, settingsBackup('coordinator')));
     expect(error.message).toContain(`The state upgrade is done and committed. The backup is in ${STATE_BACKUP}.`);
     expect(error.hint).toContain('factory upgrade');
   });

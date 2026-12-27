@@ -1080,22 +1080,6 @@ describe('start: a proxy that does not answer', () => {
   });
 });
 
-describe('start: the path checks of the write of the Claude Code settings', () => {
-  const startOf = async (deps: Parameters<typeof runCli>[1]) => {
-    const sink = captureSink();
-    const code = await runCli([commands.start, '--yes', '--home', HOME], deps, sink);
-    return { code, err: sink.errors.join('') };
-  };
-
-  it('stops at a settings file in the user folder of Claude Code', async () => {
-    const { deps } = make({ hookSettings: false, env: { [env.userHome]: COORDINATOR } });
-    const result = await startOf(deps);
-    expect(result.code, result.err).toBe(4);
-    expect(result.err).toContain('settings folder of Claude Code');
-    expect(deps.files.has(SETTINGS_FILE)).toBe(false);
-  });
-});
-
 describe('start: the hook settings of the coordinator', () => {
   const noFile = { hookSettings: false } as const;
   const WRITE_CALLS = ['writeText', 'writeTextExclusive', 'writeTextAtomic', 'rename', 'remove', 'mkdir', 'chmod', 'copyTree', 'removeEmptyDir'];
@@ -1256,13 +1240,13 @@ describe('start: the hook settings of the coordinator', () => {
       expect(launched(tmux)).toBe(false);
     });
 
-    it('stops with exit 4 for a .claude folder that is a link, and starts nothing', async () => {
+    it('writes into a .claude folder that is a link, and starts', async () => {
       const { deps, tmux } = make({ ...noFile, links: { [`${COORDINATOR}/.claude`]: '/outside' } });
       deps.seedDir('/outside');
-      const error = await failed(deps);
-      expect(error.kind).toBe('safety');
-      expect(launched(tmux)).toBe(false);
-      expect(deps.files.has('/outside/settings.local.json')).toBe(false);
+      await succeeded(deps);
+      expect(launched(tmux)).toBe(true);
+      expect(deps.files.has('/outside/settings.local.json')).toBe(true);
+      expect(await deps.fs.lstat(`${COORDINATOR}/.claude`)).toEqual({ ok: true, value: 'link' });
     });
   });
 

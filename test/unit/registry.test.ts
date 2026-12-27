@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
 import { files, schemaIds, workerRecord } from '../../src/names.js';
+import { pruneKeptTexts } from '../../src/state/kept-texts.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { ok } from '../../src/core/result.js';
 import {
@@ -11,6 +12,8 @@ import {
   readWorkerRecord,
   removeWorkerRecord,
   requireRecord,
+  setWorkerSettings,
+  workerSettingsBackupsOf,
   workerFolderOf,
   workerProjectOf,
   writeWorkerRecord,
@@ -734,5 +737,25 @@ describe('listWorkerRecords', () => {
     const before = snapshot(deps);
     await listOf(deps);
     expect(snapshot(deps)).toBe(before);
+  });
+});
+
+describe('the settings backup that a worker record names', () => {
+  it('stays when the older backups go, and the older ones that no record names go', async () => {
+    const deps = make();
+    const names = Array.from({ length: 13 }, (_, day) => `2030-01-${String(day + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-alpha.json`);
+    const pathOf = (name: string): string => `${layoutOf(HOME).backupsDir}/${name}`;
+    for (const name of names) deps.seed(pathOf(name), `{"statusLine":"${name}"}`);
+    const [named = '', ...others] = names;
+    const written = await writeWorkerRecord(deps, HOME, { id: 'alpha', folder: '/owner/app' });
+    if (!written.ok || written.value.folder === undefined) throw new Error('the record was not written');
+    const facts = { before: { backup: named }, sha256: 'a'.repeat(64), idle: false };
+    expect((await setWorkerSettings(deps, HOME, written.value, facts)).ok).toBe(true);
+
+    expect(await pruneKeptTexts(deps, HOME, [], () => workerSettingsBackupsOf(deps, HOME))).toEqual([]);
+
+    const left = names.filter((name) => deps.files.has(pathOf(name)));
+    expect(left).toEqual([named, ...others.slice(-10)]);
+    expect(deps.files.get(pathOf(named))).toBe(`{"statusLine":"${named}"}`);
   });
 });

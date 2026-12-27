@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { boardWorkItems } from '../../src/board/work-items.js';
@@ -2513,6 +2513,18 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
+  it('gives the old settings back through a settings file that is a link, and the link stays', async () => {
+    const target = '/owner/other.json';
+    const made = await folderNode({
+      settings: null, userFiles: { [`${dirname(SETTINGS)}/keep.txt`]: 'keep these bytes\n', [target]: launched() }, links: { [SETTINGS]: target },
+    });
+    await free(made);
+    expect(made.deps.files.get(target)).toBe(OLD);
+    expect(await made.deps.fs.lstat(SETTINGS)).toEqual({ ok: true, value: 'link' });
+    expect(await recordState(made, 'alpha')).toBe('absent');
+    expect(hasPane(made, 'alpha')).toBe(false);
+  });
+
   it.each([
     { name: 'is gone', links: undefined, target: {} },
     { name: 'became a link', links: { [FOLDER]: '/owner/moved' }, target: { '/owner/moved/keep.txt': 'keep\n', '/owner/moved/.claude/settings.local.json': launched() } },
@@ -2531,14 +2543,8 @@ describe('dismiss ID: a worker with a folder', () => {
     { name: 'the settings file starts with a byte order mark', setup: { settings: `\uFEFF${launched()}` }, reason: 'is not a JSON object' },
     { name: 'the settings file is not JSON', setup: { settings: 'not JSON\n' }, reason: 'is not a JSON object' },
     { name: 'the settings file holds a list', setup: { settings: '[]\n' }, reason: 'is not a JSON object' },
-    { name: 'the settings file is a link', setup: { settings: null, links: { [SETTINGS]: '/owner/other.json' } }, reason: 'is a link' },
     { name: 'the backup is gone', setup: { old: null }, reason: 'is gone' },
     { name: 'the backup is not JSON', setup: { old: 'not JSON\n' }, reason: 'is not a JSON object' },
-    {
-      name: 'the folder is now a settings folder of Claude Code',
-      setup: { env: { HOME: '/owner', CLAUDE_CONFIG_DIR: `${FOLDER}/.claude` }, alpha: { pane: false } },
-      reason: 'settings folder of Claude Code',
-    },
   ])('removes the record and writes nothing when $name', async ({ setup, reason }) => {
     const made = await folderNode(setup);
     const before = [filesUnder(made, '/owner'), made.deps.files.get(BACKUP)];

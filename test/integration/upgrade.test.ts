@@ -271,6 +271,7 @@ describe('factory upgrade (built binary)', () => {
   it.each([
     ['the setup text', ['setup', 'coordinator.md']],
     ['the coordinator CLAUDE.md', ['coordinator', 'CLAUDE.md']],
+    ['the coordinator folder', ['coordinator']],
     ['the setup folder', ['setup']],
   ])('renders the setup text through a real link at %s, and the link stays', async (_name, parts) => {
     await initNode();

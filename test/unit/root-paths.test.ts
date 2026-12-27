@@ -1,52 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { CliError } from '../../src/cli/errors.js';
 import {
   ignoreProbesOf,
   isClaudeSettingsPath,
   isInstructionPath,
-  requireNoLinks,
   trackedProblems,
   trackedUnder,
 } from '../../src/core/root-paths.js';
-import { layoutOf } from '../../src/state/layout.js';
-import { createFakeDeps } from '../helpers/fake-deps.js';
-
-const ROOT = '/w/acme';
-const layout = layoutOf(ROOT);
-
-const refusal = (result: Awaited<ReturnType<typeof requireNoLinks>>): CliError => {
-  if (result.ok) throw new Error('expected a refusal');
-  return result.error;
-};
-
-describe('requireNoLinks', () => {
-  it('passes a path list that is empty', async () => {
-    expect((await requireNoLinks(createFakeDeps(), ROOT, [])).ok).toBe(true);
-  });
-
-  it('refuses a path that is not inside the factory folder', async () => {
-    const error = refusal(await requireNoLinks(createFakeDeps(), ROOT, ['/w/other/setup/coordinator.md']));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('is not inside the factory folder');
-  });
-
-  it('refuses a path that climbs out of the factory folder', async () => {
-    const error = refusal(await requireNoLinks(createFakeDeps(), ROOT, [`${ROOT}/../other/file`]));
-    expect(error.kind).toBe('safety');
-  });
-
-  it('refuses a path with more parts than the bound allows', async () => {
-    const deep = `${ROOT}/${Array.from({ length: 40 }, (_unused, index) => `d${index}`).join('/')}`;
-    expect(refusal(await requireNoLinks(createFakeDeps(), ROOT, [deep])).kind).toBe('safety');
-  });
-
-  it('takes the remedy line of the caller', async () => {
-    const deps = createFakeDeps({ links: { [layout.localConfigFile]: '/outside/local.yaml' } });
-    deps.seed(layout.localConfigFile, 'x');
-    const error = refusal(await requireNoLinks(deps, ROOT, [layout.localConfigFile], 'Move it away.'));
-    expect(error.kind === 'safety' && error.hint).toBe('Move it away.');
-  });
-});
 
 describe('the tracked paths that must stay on this machine', () => {
   const cloneFolders = ['web', 'api'];

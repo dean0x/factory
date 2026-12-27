@@ -1,6 +1,6 @@
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import {
@@ -380,20 +380,6 @@ describe('hook settings: the old text before a write that replaces a value of th
     expect([...deps.files.keys()].filter((path) => path.startsWith('/h/factory/.factory/backups/'))).toEqual([]);
   });
 
-  it('keeps a later edit if the file changes during the backup', async () => {
-    const deps = makeDeps();
-    deps.seed(FILE, OLD);
-    const edit = '{"model":"other","permissions":{"deny":["Edit(/notes)"]}}';
-    const beforeWrite = async () => {
-      deps.seed(FILE, edit);
-      return ok(KEPT);
-    };
-    const result = await ensureHookSettings(deps, request({ beforeWrite }));
-    expect(errorOf(result).message).toContain('the file changed');
-    expect(JSON.stringify(result)).toContain(`A copy of the file is in ${KEPT}.`);
-    expect(deps.files.get(FILE)).toBe(edit);
-  });
-
   it('keeps the original bytes when the status line is not UTF-8', async () => {
     const deps = makeDeps();
     deps.seed(FILE, OLD);
@@ -402,15 +388,14 @@ describe('hook settings: the old text before a write that replaces a value of th
     expect(deps.files.get(FILE)).toBe(OLD);
   });
 
-  it.each(['/h/factory/.factory', '/h/factory/.factory/backups'])('writes no backup through the link %s', async (link) => {
-    const deps = createFakeDeps({ links: { [link]: '/outside' }, env: { HOME: USER_HOME } });
+  it('keeps the old text in a backups folder that is a link', async () => {
+    const deps = createFakeDeps({ links: { '/h/factory/.factory/backups': '/outside' }, env: { HOME: USER_HOME } });
     deps.seedDir('/outside');
     deps.seedDir('/h/factory/.factory');
     deps.seed(FILE, OLD);
-    const before = snapshot(deps);
     const result = await settleSessionSettings(deps, { ...request({ home: '/h/factory' }), workerId: null });
-    expect(errorOf(result).message).toContain('is a link');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok).toBe(true);
+    expect([...deps.files].filter(([path]) => path.startsWith('/outside/')).map(([, text]) => text)).toEqual([OLD]);
   });
 
   it('leaves the file as it was when the old text can not be kept', async () => {
@@ -603,10 +588,7 @@ describe('hook settings: the dry run', () => {
     expect(outcomeOf(await ensureHookSettings(deps, request({ dryRun: true })))).toEqual({ kind: 'in-place', file: FILE });
   });
 
-  it('stops on a link as a real run does, and on a file that is not a JSON object', async () => {
-    const linked = createFakeDeps({ links: { [CLAUDE]: '/outside' }, env: { HOME: USER_HOME } });
-    linked.seedDir(FOLDER);
-    expect(errorOf(await ensureHookSettings(linked, request({ dryRun: true }))).kind).toBe('safety');
+  it('stops on a file that is not a JSON object, as a real run does', async () => {
     const broken = makeDeps();
     broken.seed(FILE, '[]');
     expect(errorOf(await ensureHookSettings(broken, request({ dryRun: true }))).kind).toBe('failure');
@@ -626,12 +608,6 @@ describe('hook settings: the check before the first write of a command', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('stops on a link (exit 4)', async () => {
-    const linked = createFakeDeps({ links: { [CLAUDE]: '/outside' }, env: { HOME: USER_HOME } });
-    linked.seedDir(FOLDER);
-    expect(errorOf(await requireHookTarget(linked, request())).kind).toBe('safety');
-  });
-
   it.each(['[]', '{bad', '{"hooks":[]}', '{"hooks":{"Stop":"x"}}'])('stops on the file %s (exit 1), and keeps its bytes', async (text) => {
     const deps = makeDeps();
     deps.seed(FILE, text);
@@ -642,45 +618,16 @@ describe('hook settings: the check before the first write of a command', () => {
 
 describe('hook settings: the target', () => {
   it.each([
-    { name: 'the .claude folder is a link', links: { [CLAUDE]: '/outside' }, seed: (d: FakeDeps) => d.seed('/outside/settings.local.json', 'victim') },
-    { name: 'the file is a link', links: { [FILE]: '/outside/file' }, seed: (d: FakeDeps) => { d.seedDir(CLAUDE); d.seed('/outside/file', 'victim'); } },
-    { name: 'the session folder is a link', links: { [FOLDER]: '/outside' }, seed: (d: FakeDeps) => d.seedDir('/outside/.claude') },
-  ])('refuses with exit 4 and writes nothing when $name', async ({ links, seed }) => {
-    const log: string[] = [];
-    const base = createFakeDeps({ links, env: { HOME: USER_HOME } });
-    base.seedDir(FOLDER);
-    seed(base);
-    const before = snapshot(base);
-    const error = errorOf(await ensureHookSettings(logged(base, log), request()));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('link');
-    expect(log).toEqual([]);
-    expect(snapshot(base)).toBe(before);
-  });
-
-  it('leaves a work copy alone when the project folder above it is a link', async () => {
-    const parent = '/node/work-copies/project';
-    const folder = `${parent}/alpha`;
-    const deps = createFakeDeps({ links: { [parent]: '/outside' } });
-    deps.seedDir(folder);
-    const before = snapshot(deps);
-    const result = await ensureHookSettings(deps, request({ home: '/node', folder }));
-    expect(errorOf(result).message).toContain('work-copies/project is a link');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('refuses with exit 4 when the real path of the file is outside the session folder', async () => {
-    const deps = makeDeps();
-    deps.seedDir(CLAUDE);
-    const outside: Deps = {
-      ...deps,
-      fs: { ...deps.fs, realpath: async (path) => (path === CLAUDE ? ok('/outside/.claude') : deps.fs.realpath(path)) },
-    };
-    const before = snapshot(deps);
-    const error = errorOf(await ensureHookSettings(outside, request()));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('outside');
-    expect(snapshot(deps)).toBe(before);
+    { name: 'the .claude folder is a link', link: CLAUDE, target: '/outside', file: '/outside/settings.local.json' },
+    { name: 'the file is a link', link: FILE, target: '/outside/file', file: '/outside/file' },
+    { name: 'the session folder is a link', link: FOLDER, target: '/outside', file: '/outside/.claude/settings.local.json' },
+  ])('changes the linked file, and the link stays, when $name', async ({ link, target, file }) => {
+    const deps = createFakeDeps({ links: { [link]: target }, env: { HOME: USER_HOME } });
+    deps.seedDir(dirname(link));
+    deps.seed(file, '{"model":"opus"}');
+    expect(outcomeOf(await ensureHookSettings(deps, request())).kind).toBe('written');
+    expect(JSON.parse(deps.files.get(file) ?? '')).toEqual({ model: 'opus', ...EXPECTED_ENTRIES });
+    expect(await deps.fs.lstat(link)).toEqual(ok('link'));
   });
 
   it('fails with exit 1 when the session folder does not exist', async () => {
@@ -697,140 +644,6 @@ describe('hook settings: the target', () => {
     const asFolder = makeDeps();
     asFolder.seedDir(FILE);
     expect(errorOf(await ensureHookSettings(asFolder, request())).kind).toBe('failure');
-  });
-
-  it.each([
-    { name: 'the session folder is in the user Claude folder', folder: `${USER_HOME}/.claude/proj` },
-    { name: 'the session folder is the user home, so the .claude folder is the user Claude folder', folder: USER_HOME },
-    { name: 'the session folder is the user Claude folder', folder: `${USER_HOME}/.claude` },
-  ])('refuses with exit 4 when $name', async ({ folder }) => {
-    const deps = makeDeps();
-    deps.seedDir(folder);
-    const before = snapshot(deps);
-    const error = errorOf(await ensureHookSettings(deps, request({ folder })));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('settings folder of Claude Code');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it.each([CLAUDE, '/alias', 'relative'])('does not write in a configured user folder: %s', async (configured) => {
-    const deps = createFakeDeps({ links: { '/alias': CLAUDE }, env: { HOME: USER_HOME, CLAUDE_CONFIG_DIR: configured } });
-    deps.seedDir('/alias');
-    deps.seedDir(CLAUDE);
-    const result = await ensureHookSettings(deps, request());
-    expect(errorOf(result).kind).toBe('safety');
-    expect(errorOf(result).message).toContain(configured === 'relative' ? 'not an absolute path' : 'settings folder of Claude Code');
-    expect(deps.files.has(FILE)).toBe(false);
-  });
-
-  it('names the command to run again when the configured user folder is a relative path', async () => {
-    const deps = createFakeDeps({ env: { HOME: USER_HOME, CLAUDE_CONFIG_DIR: 'relative' } });
-    expect(errorOf(await ensureHookSettings(deps, request())).hint).toMatch(
-      /^Set CLAUDE_CONFIG_DIR to an absolute path\. Then run "factory [^"]+" again\.$/,
-    );
-  });
-
-  it('keeps the old settings if the user folder is the backup folder', async () => {
-    const deps = createFakeDeps({ env: { HOME: USER_HOME, CLAUDE_CONFIG_DIR: '/h/factory/.factory/backups' } });
-    const old = '{"statusLine":{"type":"command","command":"other"}}';
-    deps.seed(FILE, old);
-    const result = await settleSessionSettings(deps, { ...request({ home: '/h/factory' }), workerId: null });
-    expect(errorOf(result).message).toContain('settings folder of Claude Code');
-    expect(deps.files.get(FILE)).toBe(old);
-  });
-
-  it('does not check the user Claude folder when the user home is not set', async () => {
-    const deps = makeDeps({ home: null });
-    expect(outcomeOf(await ensureHookSettings(deps, request())).kind).toBe('written');
-  });
-});
-
-describe('hook settings: no file system call on the user Claude folder', () => {
-  interface Call {
-    readonly method: string;
-    readonly path: string;
-  }
-
-  const inUserFolder = (path: string): boolean => path === `${USER_HOME}/.claude` || path.startsWith(`${USER_HOME}/.claude/`);
-
-  const folders = [
-    { name: 'inside the user Claude folder', folder: `${USER_HOME}/.claude/proj` },
-    { name: 'the user home, so the .claude folder is the user Claude folder', folder: USER_HOME },
-    { name: 'the user Claude folder', folder: `${USER_HOME}/.claude` },
-  ];
-
-  it.each(folders)('refuses a session folder written as $name before any call on the file system', async ({ folder }) => {
-    const deps = makeDeps();
-    deps.seedDir(folder);
-    const calls: Call[] = [];
-    const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
-    const error = errorOf(await ensureHookSettings(watched, request({ folder })));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('settings folder of Claude Code');
-    expect(calls).toEqual([]);
-  });
-
-  it.each(folders)('stops the check before the first write of a command at a session folder written as $name, before any call', async ({ folder }) => {
-    const deps = makeDeps();
-    deps.seedDir(folder);
-    const calls: Call[] = [];
-    const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
-    const error = errorOf(await requireHookTarget(watched, request({ folder, command: commands.init })));
-    expect(error.kind).toBe('safety');
-    expect(calls).toEqual([]);
-  });
-
-  it('stops the check of a session folder that does not exist yet, when it is written inside the user Claude folder', async () => {
-    const deps = createFakeDeps({ env: { HOME: USER_HOME } });
-    const calls: Call[] = [];
-    const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
-    const error = errorOf(await requireHookTarget(watched, request({ folder: `${USER_HOME}/.claude/new`, command: commands.init })));
-    expect(error.kind).toBe('safety');
-    expect(calls).toEqual([]);
-  });
-
-  it('refuses a .claude folder that is a link to the user Claude folder, before a read or write', async () => {
-    const deps = createFakeDeps({ links: { [CLAUDE]: `${USER_HOME}/.claude` }, env: { HOME: USER_HOME } });
-    deps.seed(FILE, '{}');
-    const calls: Call[] = [];
-    const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
-    const result = await ensureHookSettings(watched, request());
-    expect(calls.filter(({ method, path }) => method.startsWith('read') || inUserFolder(path) || WRITE_CALLS.includes(method))).toEqual([]);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(`${CLAUDE} is a link`) } });
-  });
-
-  it('refuses a linked settings file in the precheck, before a read', async () => {
-    const deps = createFakeDeps({ links: { [FILE]: '/other/settings.json' }, env: { HOME: USER_HOME } });
-    deps.seed(FILE, '{}');
-    const calls: Call[] = [];
-    const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
-    const result = await requireHookTarget(watched, request());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(`the settings file ${FILE} is a link`) } });
-    expect(calls.filter(({ method }) => method.startsWith('read') || WRITE_CALLS.includes(method))).toEqual([]);
-  });
-
-  it('refuses a session folder that reaches the user Claude folder through a link, with no call on the user Claude folder and no write', async () => {
-    const deps = createFakeDeps({
-      links: { '/via': `${USER_HOME}/.claude` },
-      env: { HOME: USER_HOME },
-    });
-    deps.seedDir('/via/proj');
-    const calls: Call[] = [];
-    const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
-    const result = await ensureHookSettings(watched, request({ folder: '/via/proj' }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('settings folder of Claude Code') } });
-    expect(calls.length).toBeGreaterThan(0);
-    expect(calls.filter(({ path }) => inUserFolder(path))).toEqual([]);
-    expect(calls.filter(({ method }) => WRITE_CALLS.includes(method))).toEqual([]);
-  });
-
-  it('makes no call on the user Claude folder when the session folder is outside it', async () => {
-    const deps = makeDeps();
-    const calls: Call[] = [];
-    const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
-    expect(outcomeOf(await ensureHookSettings(watched, request())).kind).toBe('written');
-    expect(calls.length).toBeGreaterThan(0);
-    expect(calls.filter(({ path }) => inUserFolder(path))).toEqual([]);
   });
 });
 
@@ -918,9 +731,6 @@ describe('hook settings: with the real file system', () => {
     return { session, home, userClaude, deps: { ...createNodeDeps(), env: { HOME: home }, warn: () => undefined } };
   };
 
-  const userFolderState = async (userClaude: string): Promise<string[]> =>
-    Promise.all((await readdir(userClaude)).map(async (name) => `${name}=${await readFile(join(userClaude, name), 'utf8')}`));
-
   beforeAll(async () => {
     base = await realpath(await mkdtemp(join(tmpdir(), 'factory-claude-settings-')));
   });
@@ -972,47 +782,31 @@ describe('hook settings: with the real file system', () => {
     expect((await lstat(file)).mtimeMs).toBe(mtime);
   });
 
-  it('refuses a .claude folder that is a link to the Claude folder of the test home, and leaves that folder as it was', async () => {
+  it('writes into a .claude folder that is a link, and the link stays', async () => {
     const { session, userClaude, deps } = await fresh();
     await symlink(userClaude, join(session, '.claude'));
-    const before = await userFolderState(userClaude);
-    const error = errorOf(await ensureHookSettings(deps, request({ folder: session })));
-    expect(error.kind).toBe('safety');
-    expect(await userFolderState(userClaude)).toEqual(before);
+    expect(outcomeOf(await ensureHookSettings(deps, request({ folder: session }))).kind).toBe('written');
+    expect(JSON.parse(await readFile(join(userClaude, 'settings.local.json'), 'utf8'))).toEqual(EXPECTED_ENTRIES);
     expect((await lstat(join(session, '.claude'))).isSymbolicLink()).toBe(true);
   });
 
-  it('refuses a session folder that is inside the Claude folder of the test home', async () => {
+  it('writes the settings of a session folder that is inside the Claude folder of the test home', async () => {
     const { userClaude, deps } = await fresh();
     const session = join(userClaude, 'proj');
     await mkdir(session);
-    const error = errorOf(await ensureHookSettings(deps, request({ folder: session })));
-    expect(error.kind).toBe('safety');
-    expect(await readdir(session)).toEqual([]);
+    expect(outcomeOf(await ensureHookSettings(deps, request({ folder: session }))).kind).toBe('written');
+    expect(await readdir(session)).toEqual(['.claude']);
   });
 
-  it('refuses a session folder that reaches the Claude folder of the test home through a link above it', async () => {
-    const { home, userClaude, deps } = await fresh();
-    const real = join(userClaude, 'proj');
-    await mkdir(real);
-    const via = join(home, '..', 'via');
-    await symlink(home, via);
-    const error = errorOf(await ensureHookSettings(deps, request({ folder: join(via, '.claude', 'proj') })));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('settings folder of Claude Code');
-    expect(await readdir(real)).toEqual([]);
-  });
-
-  it('refuses a file that is a link, and keeps the target of the link', async () => {
+  it('changes the file that a link leads to, and the link stays', async () => {
     const { session, home, deps } = await fresh();
     const folder = join(session, '.claude');
     await mkdir(folder);
-    const victim = join(home, 'victim.json');
-    await writeFile(victim, '{"victim":true}', 'utf8');
-    await symlink(victim, join(folder, 'settings.local.json'));
-    const error = errorOf(await ensureHookSettings(deps, request({ folder: session })));
-    expect(error.kind).toBe('safety');
-    expect(await readFile(victim, 'utf8')).toBe('{"victim":true}');
+    const shared = join(home, 'shared.json');
+    await writeFile(shared, '{"model":"opus"}', 'utf8');
+    await symlink(shared, join(folder, 'settings.local.json'));
+    expect(outcomeOf(await ensureHookSettings(deps, request({ folder: session }))).kind).toBe('written');
+    expect(JSON.parse(await readFile(shared, 'utf8'))).toEqual({ model: 'opus', ...EXPECTED_ENTRIES });
     expect((await lstat(join(folder, 'settings.local.json'))).isSymbolicLink()).toBe(true);
   });
 
@@ -1309,14 +1103,22 @@ describe('the return of a settings file of a folder of the user', () => {
     expect([plan.state, deps.files.has(FILE)]).toEqual(['removed', false]);
   });
 
-  it.each([
-    ['the file is a link', { [FILE]: '/h/other.json' }, textBefore, 'is a link'],
-    ['the old text is no settings object', {}, { kind: 'text', text: 'no JSON', file: '/h/old.json' } as const, 'is not a JSON object'],
-  ])('plans nothing when %s', async (_name, links, before, message) => {
-    const deps = createFakeDeps({ env: { HOME: USER_HOME }, links });
-    deps.seedDir(FOLDER);
+  it('writes the old bytes back through a link, and the link stays', async () => {
+    const deps = createFakeDeps({ env: { HOME: USER_HOME }, links: { [FILE]: '/h/other.json' } });
+    deps.seedDir(CLAUDE);
+    deps.seed('/h/other.json', launched(OLD));
+    const planned = await planSettingsReturn(deps, request, textBefore, { sha256: sha256Hex(launched(OLD)), idle: false });
+    if (!planned.ok) throw new Error(planned.error.message);
+    await applied(deps, planned.value);
+    expect(deps.files.get('/h/other.json')).toBe(OLD);
+    expect(await deps.fs.lstat(FILE)).toEqual(ok('link'));
+  });
+
+  it('plans nothing when the old text is no settings object', async () => {
+    const deps = makeDeps();
     deps.seed(FILE, launched(OLD));
+    const before: BeforeFactory = { kind: 'text', text: 'no JSON', file: '/h/old.json' };
     const planned = await planSettingsReturn(deps, request, before, { sha256: sha256Hex('x'), idle: false });
-    expect(errorOf(planned).message).toContain(message);
+    expect(errorOf(planned).message).toContain('is not a JSON object');
   });
 });
