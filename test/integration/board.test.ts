@@ -167,16 +167,16 @@ describe('a board command in a state repo with changes of the owner', () => {
 });
 
 describe('item notes in the state repo', () => {
-  it('refuses leading line breaks and commits a valid note in one line', async () => {
+  it('refuses a line break inside a note, drops line breaks around it, and commits one line', async () => {
     await mustRun(['item', 'add', '--title', 'First']);
     const before = await commitCount();
 
-    const refused = await factory(['item', 'note', 'B-1', '\n\nWork started']);
+    const refused = await factory(['item', 'note', 'B-1', 'Work\nstarted']);
     expect(refused.code, refused.stderr).toBe(2);
     expect(refused.stderr).toContain('the note is not one line');
     expect(await commitCount()).toBe(before);
 
-    const noted = await mustRun(['item', 'note', 'B-1', '  Work started  ']);
+    const noted = await mustRun(['item', 'note', 'B-1', '\n\n  Work started  \n']);
     expect(noted.stdout).toBe('Noted B-1: First\n');
     expect(await commitCount()).toBe(before + 1);
     expect(await filesOfLastCommits(1)).toEqual([files.board]);
