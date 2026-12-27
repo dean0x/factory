@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { openQueueRowsOf, queueRowLine } from '../../src/board/queue.js';
 import { exitCodeOf } from '../../src/cli/errors.js';
 import { renameQueueKey } from '../../src/upgrade/board-key.js';
 
@@ -16,6 +17,35 @@ const refused = (text: string, key = 'merge') => {
   if (result.ok) throw new Error('expected an error');
   return result.error;
 };
+
+describe('the open queue rows of a board', () => {
+  const boardOf = (merge: unknown): string =>
+    JSON.stringify({ merge, items: [{ id: 'B-1', status: 'done' }, { id: 'B-2', status: 'open' }, { id: 'B-3', status: 'done' }] });
+
+  it.each([
+    ['every item is closed', { name: 'A', items: ['B-1', 'B-3'] }, false],
+    ['one item is open', { name: 'A', items: ['B-1', 'B-2'] }, true],
+    ['one item is not on the board', { name: 'A', items: ['B-1', 'B-9'] }, true],
+    ['the row has no item', { name: 'A', items: [] }, true],
+    ['the row has no items key', { name: 'A' }, true],
+    ['the row is no object', 'A', true],
+  ])('checks a row: %s', (_case, row, open) => {
+    expect(openQueueRowsOf(boardOf([row]), 'merge', 'done')).toEqual(open ? [row] : []);
+  });
+
+  it('gives every row for a setup with no closed state, and none for a board that it can not read', () => {
+    const rows = [{ name: 'A', items: ['B-1'] }];
+    expect(openQueueRowsOf(boardOf(rows), 'merge', undefined)).toEqual(rows);
+    expect(openQueueRowsOf(boardOf('text'), 'merge', 'done')).toEqual([]);
+    expect(openQueueRowsOf('not json{', 'merge', 'done')).toEqual([]);
+  });
+
+  it('shows each key of a row on one line', () => {
+    expect(queueRowLine({ items: ['B-1'], name: 'Docs', note: 'one\ntwo', extra: { a: 1 } })).toBe('Docs; items: B-1; note: one\\ntwo; extra: {"a":1}');
+    expect(queueRowLine({ items: [] })).toBe('no name; items: none');
+    expect(queueRowLine(7)).toBe('7');
+  });
+});
 
 describe('the rename of the queue key in the text of the board', () => {
   it('renames the key of the top level and no other key or value with the same word', () => {

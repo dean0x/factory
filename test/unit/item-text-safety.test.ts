@@ -24,39 +24,6 @@ describe('track name changes', () => {
   });
 });
 
-describe('queue row removal', () => {
-  it.each([
-    ['a variation selector', 'Docs\ufe0f', 'Docs'],
-    ['a zero-width joiner', 'Docs\u200d', 'Docs'],
-    ['a zero-width space', 'Docs\u200b', 'Docs'],
-    ['a hex run', 'a1b2c3d4e5'.repeat(4), '<key>'],
-  ])('removes the exact row with %s', async (_case, name, shown) => {
-    const keep = { name: 'Docs', items: [] };
-    const repo = await boardNode({ board: boardText([], [], [keep, { name, items: [] }]) });
-    const sink = captureSink();
-    expect(await runCli(['queue', 'remove', name, '--home', HOME], repo.deps, sink)).toBe(0);
-    expect(sink.errors.join('')).toBe('');
-    expect(sink.out.join('')).toContain(`Removed the row from the queue: ${shown}`);
-    expect(sink.out.join('')).not.toMatch(/[\ufe0f\u200d\u200b]/u);
-    expect(sink.out.join('')).not.toContain('a1b2c3d4e5'.repeat(4));
-    expect(repo.textOf('board.json')).toBe(boardText([], [], [keep]));
-    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
-  });
-
-  it('hides a token-like name in JSON and in an error', async () => {
-    const name = 'a1b2c3d4e5'.repeat(4);
-    const repo = await boardNode({ board: boardText([], [], [{ name, items: [] }]) });
-    const sink = captureSink();
-    const args = ['queue', 'remove', name, '--home', HOME, '--json'];
-    expect(await runCli(args, repo.deps, sink)).toBe(0);
-    expect(JSON.parse(sink.out.join(''))).toMatchObject({ row: { name: '<key>' } });
-    const absent = captureSink();
-    expect(await runCli(args, repo.deps, absent)).toBe(2);
-    expect(absent.errors.join('')).toContain('no row with that exact name');
-    expect(absent.errors.join('')).not.toContain(name);
-  });
-});
-
 describe('parent IDs', () => {
   const setup = sampleBoard();
   const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
@@ -272,7 +239,6 @@ describe('a refused value that looks like a token', () => {
     ['epic', token],
     ['item', token],
     ['track', token],
-    ['queue', token],
     ['item', 'update', token, '--title', 'New'],
     ['item', 'update', 'B-1', '--track', token],
     ['item', 'update', 'B-1', '--field', token],

@@ -47,12 +47,11 @@ describe('board section contracts', () => {
     const deps = await boardFixture();
     const board = await boardCommand(deps, ['board', '--json']);
     const requests = await boardCommand(deps, ['request', 'list', '--json']);
-    const queue = await boardCommand(deps, ['queue', 'show', '--json']);
     const workers = await boardCommand(deps, ['worker', 'list', '--json']);
     const machine = await boardCommand(deps, ['machine', '--json']);
     const usage = captureSink();
     const usageCode = await runCli(['status', '--usage', '--json'], deps, usage);
-    expect([board.code, requests.code, queue.code, workers.code, machine.code, usageCode]).toEqual([0, 0, 0, 0, 0, 0]);
+    expect([board.code, requests.code, workers.code, machine.code, usageCode]).toEqual([0, 0, 0, 0, 0]);
     const { schema: _schema, home: _home, ...machineFacts } = docOf(machine.json);
     const { schema: usageSchema, ...usageFacts } = docOf(JSON.parse(usage.out.join('')));
     expect(usageSchema).toBe('factory.usage/v1');
@@ -62,7 +61,6 @@ describe('board section contracts', () => {
     });
     const boardFacts = docOf(board.json);
     expect(boardFacts['requests']).toEqual(docOf(requests.json)['requests']);
-    expect(boardFacts['queue']).toEqual(docOf(queue.json)['rows']);
     expect(boardFacts['workers']).toEqual(docOf(workers.json)['workers']);
     expect(boardFacts['machine']).toEqual(machineFacts);
     expect(boardFacts['usage']).toEqual(usageFacts);
@@ -73,9 +71,8 @@ describe('board section contracts', () => {
     const board = await boardCommand(deps, ['board', '--width', String(width)]);
     const requests = await boardCommand(deps, ['request', 'list']);
     const items = await boardCommand(deps, ['item', 'list']);
-    const queue = await boardCommand(deps, ['queue', 'show']);
     const machine = await boardCommand(deps, ['machine']);
-    expect([board.code, requests.code, items.code, queue.code, machine.code]).toEqual([0, 0, 0, 0, 0]);
+    expect([board.code, requests.code, items.code, machine.code]).toEqual([0, 0, 0, 0]);
     const read = parseUsageAnswer(tokenmeterRun());
     const inner = width - 4;
     const usage = usageLines(read, inner, deps.now()).map(({ text }) => text).join('\n');
@@ -85,7 +82,7 @@ describe('board section contracts', () => {
       expect(sink.out.join('')).toBe(`${usageLines(read, width, deps.now()).map(({ text }) => text).join('\n')}\n`);
     }
     const sections = [
-      ['Limits', usage], ['Requests', requests.stdout], ['Queue', queue.stdout], ['Machine', machine.stdout], ['Board', items.stdout],
+      ['Limits', usage], ['Requests', requests.stdout], ['Machine', machine.stdout], ['Board', items.stdout],
     ] as const;
     const lines = board.stdout.split('\n');
     for (const [heading, stdout] of sections) {

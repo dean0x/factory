@@ -1,6 +1,6 @@
-import { declaredFields, itemTarget, rowTarget } from '../board/fields.js';
+import { declaredFields, itemTarget } from '../board/fields.js';
 import { displayOf } from '../board/item-display.js';
-import { boardView, queueView, requestView } from '../board/list-view.js';
+import { boardView, requestView } from '../board/list-view.js';
 import { joinTokens } from '../board/token-join.js';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
@@ -19,7 +19,6 @@ import { openBoard, type OpenBoard } from './board-open.js';
 import { boardBox, boardQueueLines, boardWorkersView, boxInnerWidth } from './board-view.js';
 import { epicOf } from '../board/epics.js';
 import { machineFactsOf, machineOutput } from './machine.js';
-import { queueRowsJsonOf } from './queue.js';
 import { requestRowsOf } from './request.js';
 import { usageFactsOf, usageLines } from './usage.js';
 import { workerRowsOf } from './worker-list.js';
@@ -89,11 +88,10 @@ const readInTime = async <T>(deps: Deps, read: (timed: Deps, signal: AbortSignal
 
 const readSections = async (deps: Deps, board: OpenBoard, workItems: WorkItemPort, usageCall: UsageCall) => {
   const { home, config, connector } = board;
-  const [requests, workers, items, queue, machine, usage, tag] = await Promise.all([
+  const [requests, workers, items, machine, usage, tag] = await Promise.all([
     readInTime(deps, () => connector.listRequests()),
     readInTime(deps, (timed) => readStatus(timed, { home, config, workItems })),
     readInTime(deps, () => readItems(board)),
-    readInTime(deps, () => connector.listQueue()),
     readInTime(deps, async (timed) => {
       const [report, power] = await Promise.all([gatherMachine(timed, home, config.core.limits), readPower(timed)]);
       return ok({ report, power });
@@ -105,7 +103,7 @@ const readSections = async (deps: Deps, board: OpenBoard, workItems: WorkItemPor
     }),
     readInTime(deps, async (timed) => ok(await readHomeTag(timed, home))),
   ]);
-  return { requests, workers, items, queue, machine, usage, tag };
+  return { requests, workers, items, machine, usage, tag };
 };
 
 const boardLines = (
@@ -120,7 +118,7 @@ const boardLines = (
     ...(requestCount === null ? [] : [{ level: 'text' as const, text: `${boardWords.requestsOpen} ${requestCount}` }]),
     ...boxOf(sections.workers),
     ...queueLines,
-    ...[sections.requests, sections.queue, sections.machine, sections.items].flatMap(boxOf),
+    ...[sections.requests, sections.machine, sections.items].flatMap(boxOf),
   ].map(({ level, text }) => ({ level, text: displayLine(text, width) }));
 };
 
@@ -138,8 +136,7 @@ export const runBoard = async (
   const opened = await openBoard(deps, options.home, registry, commands.board);
   if (!opened.ok) return opened;
   const { home, config } = opened.value;
-  const rowFields = declaredFields(config.core.board, rowTarget);
-  const { requests, workers, items, queue, machine, usage, tag } = await readSections(deps, opened.value, workItems, usageCall.value);
+  const { requests, workers, items, machine, usage, tag } = await readSections(deps, opened.value, workItems, usageCall.value);
   const now = deps.now();
   const homeTag = tag.ok ? tag.value : null;
   const meter = usage.ok && usage.value.state === usageNames.ok ? usage.value : null;
@@ -154,7 +151,6 @@ export const runBoard = async (
       facts: read.items.slice(0, boardWords.maxItems).map((item) => ({ id: item.id, ...displayOf(item), epic: epicOf(item) })),
       lines: boardView({ ...read, board: config.entry.board, fields: declaredFields(config.core.board, itemTarget), all: false }),
     })),
-    queue: sectionOf(boardDocKeys.queue, queue, (read) => ({ facts: queueRowsJsonOf(read, rowFields), lines: queueView({ rows: read, fields: rowFields }) })),
     machine: sectionOf(boardDocKeys.machine, machine, ({ report, power }) => ({ facts: machineFactsOf(report, power), lines: machineOutput(home, report, power).lines })),
     usage: sectionOf(boardDocKeys.usage, usage, (read) => ({ facts: usageFactsOf(read), lines: usageLines(read, inner, now) })),
   };

@@ -43,7 +43,6 @@ import type {
   ItemRecorded,
   ItemUnassigned,
   LocalBoard,
-  QueueRowSet,
 } from './contract.js';
 import {
   decideLogRow, decisionViewOf, recheckRequest, requestStateOf, requireLogRoom, requireOpen, strictRequestOf,
@@ -68,7 +67,6 @@ import {
   checkNewTrack,
   checkNoteText,
   checkPatch,
-  checkQueueRow,
   checkRankPlace,
   checkTrackName,
   checkRequestId,
@@ -93,20 +91,17 @@ import {
   recordMessage,
   removeRequestDocIn,
   requireTrack,
-  removeRowIn,
   removeTrackIn,
   updateTrackIn,
-  setRowIn,
   settleRequestIn,
   unassignIn,
   updateRequestIn,
   type BoardSetup,
   type Edit,
 } from './edit.js';
-import { checkRequestFields, itemTarget, parentFieldOf, parentIdOf, requestTarget, rowTarget, textFieldNames } from './fields.js';
+import { checkRequestFields, itemTarget, parentFieldOf, parentIdOf, requestTarget, textFieldNames } from './fields.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
-import { queueRowsOf } from './queue.js';
 import { hasNoInformationOptions, requestsOf, type RequestLinkRules } from './requests.js';
 import { checkResultPatch } from './item-data.js';
 import { trackTaskWindows } from './task-windows.js';
@@ -116,8 +111,8 @@ import { trackTaskWindows } from './task-windows.js';
  * the callback reads the files that the helper gives it, builds the new text and returns it. The helper checks the size of
  * the text, writes the files and makes one state commit. A read takes no lock.
  *
- * The local board has the operations of the contract and more: the list and the close of the requests, the list and the write of the
- * queue, the decision log, the record of a passed check and the removal of a worker from an item. They are not in the contract suite.
+ * The local board has the operations of the contract and more: the list and the close of the requests,
+ * the decision log, the record of a passed check and the removal of a worker from an item. They are not in the contract suite.
  *
  * The local files are the board for each tracker kind (design 4.10). This version has no provider, so no read and no write of a hosted
  * kind (`github`, `jira` or `linear`) reaches one. The doctor warns about such a kind.
@@ -160,7 +155,6 @@ const commitMessages = {
   logDecision: 'chore: log a decision',
   closeDecision: (id: string): string => `chore: close decision ${id}`,
   recordDecision: (id: string): string => `chore: record decision ${id}`,
-  setQueueRow: 'chore: change the queue',
 } as const;
 
 /** The files that tell where a request stands. */
@@ -840,31 +834,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
           ]),
           value: edited.closed,
         });
-      });
-    },
-
-    async listQueue() {
-      const doc = await readBoard(deps, layout, queueKey);
-      return doc.ok ? ok(queueRowsOf(doc.value)) : doc;
-    },
-
-    async removeQueueRow(name) {
-      return boardWrite({
-        message: 'chore: remove a queue row',
-        edit: (doc) => removeRowIn(doc, name),
-        resultOf: (_doc, removed) => ok(removed),
-      });
-    },
-
-    async setQueueRow(input) {
-      const own = checkTextFields(rowTarget, Object.entries(input.fields ?? {}));
-      if (!own.ok) return own;
-      const checked = checkQueueRow(setup, input);
-      if (!checked.ok) return checked;
-      return boardWrite<QueueRowSet, QueueRowSet>({
-        message: commitMessages.setQueueRow,
-        edit: (doc) => setRowIn(doc, setup, checked.value),
-        resultOf: (_doc, set) => ok(set),
       });
     },
 

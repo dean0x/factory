@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { parseBlocks, sha256Hex } from '../blocks/managed.js';
 import { isAddedAsNewBlock, renamedFromOf, type BlockStatus } from '../blocks/status.js';
+import { openQueueRowsOf } from '../board/queue.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
@@ -325,6 +326,16 @@ export const planBoardQueueKey = async (deps: Deps, layout: Layout, queueKey: st
   const renamed = renameQueueKey(text, queueKey);
   if (!renamed.ok) return renamed;
   return ok(renamed.value === null ? current : { action: 'rename', filePath, queueKey, text: renamed.value, original: text });
+};
+
+/** The open queue rows of the board after the rename of the queue key. A board that can not be read gives none. */
+export const planOpenQueueRows = async (
+  deps: Deps, layout: Layout, plan: BoardQueueKeyPlan, closed: string | undefined,
+): Promise<readonly unknown[]> => {
+  if (plan.text !== null) return openQueueRowsOf(plan.text, plan.queueKey, closed);
+  const read = await readBoardFiles(deps, layout, [files.board]);
+  const text = read.ok ? read.value.get(files.board) : null;
+  return text === null || text === undefined ? [] : openQueueRowsOf(text, plan.queueKey, closed);
 };
 
 /** Plan the file moves for this state upgrade. Skip a missing source. Stop if the target exists. */

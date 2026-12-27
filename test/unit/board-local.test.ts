@@ -333,7 +333,6 @@ describe('the read of the board files', () => {
     const doc = valueOf(await readBoard(deps, LAYOUT, QUEUE));
     expect(doc.items.map((entry) => entry.id)).toEqual(['B-1']);
     expect(doc.tracks.map((track) => track.id)).toEqual(['core']);
-    expect(doc.queueKey).toBe(QUEUE);
   });
 
   it('reads and parses the waiting file and the decision log', async () => {
@@ -592,6 +591,28 @@ describe('the local connector: a board from 0.7.0', () => {
     valueOf(await connector.updateItem('B-1', { title: 'One', text: 'Some text', epic: 'Launch', track: 'core', fields: { priority: 'P1' } }));
     valueOf(await connector.updateItem('B-2', { title: 'Two', fields: { priority: 'P2', type: 'bug' } }));
     expectUntouched(repo, board);
+  });
+});
+
+describe('the local connector: a board from 0.9.0 with queue rows', () => {
+  it('reads the board, and each change of an item keeps the queue key and its rows', async () => {
+    const board = readFileSync(join(__dirname, '..', 'fixtures', 'board-0.9.0.json'), 'utf8');
+    const rows = [
+      { name: 'Docs', items: ['B-1', 'B-3'], note: 'Row note', release_group: 'v1', release: true },
+      { name: 'Later', items: [] },
+      { name: 'Shipped', items: ['B-2'] },
+    ];
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    const topOf = (): Record<string, unknown> => JSON.parse(repo.textOf(fileNames.board) ?? '{}') as Record<string, unknown>;
+    valueOf(await connector.updateItem('B-1', { title: 'Changed' }));
+    expect(repo.textOf(fileNames.board)).toBe(board.replace('"title": "One"', '"title": "Changed"'));
+    valueOf(await connector.rankItem('B-1', { after: 'B-3' }));
+    valueOf(await connector.addItem({ title: 'Four', fields: PRIORITY }));
+    valueOf(await connector.addTrack({ id: 'docs', name: 'Docs', roadmap: false }));
+    valueOf(await connector.closeItem('B-1', 'Complete'));
+    expect(topOf()['merge']).toEqual(rows);
+    expect(Object.keys(topOf())).toEqual(['merge', 'items', 'tracks', 'epics']);
   });
 });
 
@@ -1938,88 +1959,6 @@ describe('the local connector: the epic and the stages of an item', () => {
   });
 });
 
-describe('the local connector: the release group of a queue row', () => {
-  const GROUP = 'Spring release';
-  const ROWS = [
-    { name: 'Alpha', items: ['B-1'], release: true, note: 'First', unknown: { nested: [1] } },
-    { name: 'Beta', items: [] },
-  ];
-  const rowsOf = (repo: BoardRepo): readonly Record<string, unknown>[] => valueOf(parseBoard(repo.textOf(fileNames.board) ?? '', QUEUE)).queue;
-  const withRows = async (rows: readonly Record<string, unknown>[] = ROWS): Promise<{ repo: BoardRepo; board: string }> => {
-    const board = boardWith([item('B-1')], { [QUEUE]: rows });
-    return { repo: await repoWith(board), board };
-  };
-
-  it('stores the group on a new row, trimmed, and answers it', async () => {
-    const { repo } = await withRows();
-    const set = valueOf(await connectorOf(repo).setQueueRow({ name: 'Gamma', releaseGroup: `  ${GROUP}  ` }));
-    expect(set.releaseGroup).toBe(GROUP);
-    expect(rowsOf(repo)[2]).toEqual({ name: 'Gamma', items: [], [boardKeys.releaseGroup]: GROUP });
-  });
-
-  it('sets the group of a row, keeps every other key of the row, and the release flag stays', async () => {
-    const { repo } = await withRows();
-    valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup: GROUP }));
-    expect(rowsOf(repo)[0]).toEqual({ ...ROWS[0], [boardKeys.releaseGroup]: GROUP });
-    expect(Object.keys(rowsOf(repo)[0] ?? {})).toEqual(['name', 'items', 'release', 'note', 'unknown', boardKeys.releaseGroup]);
-  });
-
-  it('replaces the group of a row', async () => {
-    const { repo } = await withRows([{ name: 'Alpha', items: [], [boardKeys.releaseGroup]: 'Old' }]);
-    const set = valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup: GROUP }));
-    expect([set.releaseGroup, rowsOf(repo)[0]?.[boardKeys.releaseGroup]]).toEqual([GROUP, GROUP]);
-  });
-
-  it('keeps the group of a row through a change of another part, and answers it', async () => {
-    const { repo } = await withRows([{ name: 'Alpha', items: [], [boardKeys.releaseGroup]: GROUP }]);
-    const set = valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', note: 'Changed' }));
-    expect(set.releaseGroup).toBe(GROUP);
-    expect(rowsOf(repo)[0]?.[boardKeys.releaseGroup]).toBe(GROUP);
-  });
-
-  it('makes no commit for the group that the row has', async () => {
-    const { repo, board } = await withRows([{ name: 'Alpha', items: [], [boardKeys.releaseGroup]: GROUP }]);
-    const set = valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup: GROUP }));
-    expect(set.changed).toBe(false);
-    expectUntouched(repo, board);
-  });
-
-  it('answers null for a row with no group', async () => {
-    const { repo } = await withRows();
-    expect(valueOf(await connectorOf(repo).setQueueRow({ name: 'Beta', note: 'N' })).releaseGroup).toBeNull();
-  });
-
-  it('lists the group of each row as text, and as null for a row with no key or a value that is not text', async () => {
-    const { repo } = await withRows([
-      { name: 'Alpha', items: [], [boardKeys.releaseGroup]: GROUP },
-      { name: 'Beta', items: [] },
-      { name: 'Gamma', items: [], [boardKeys.releaseGroup]: 7 },
-    ]);
-    const listed = valueOf(await connectorOf(repo).listQueue());
-    expect(listed.map((row) => row.releaseGroup)).toEqual([GROUP, null, null]);
-  });
-
-  it.each([
-    ['an empty group', ' '],
-    ['a group of 61 characters', 'g'.repeat(boardTextLimits.maxReleaseGroupChars + 1)],
-    ['a group with a line break', 'one\ntwo'],
-    ['a group with a left-to-right embedding', `one${String.fromCodePoint(0x202a)}two`],
-    ['a group with a zero-width space', `one${String.fromCodePoint(0x200b)}two`],
-  ])('refuses %s with exit 2, names the group, and changes no file', async (_name, releaseGroup) => {
-    const { repo, board } = await withRows();
-    const error = errorOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(boardKeys.releaseGroup);
-    expectUntouched(repo, board);
-  });
-
-  it('takes a group of 60 characters', async () => {
-    const { repo } = await withRows();
-    const releaseGroup = 'g'.repeat(boardTextLimits.maxReleaseGroupChars);
-    expect(valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup })).releaseGroup).toBe(releaseGroup);
-  });
-});
-
 describe('the local connector: a list', () => {
   it('hides the items of the closed state, and shows them when the list asks for all', async () => {
     const repo = await repoWith(SAMPLE);
@@ -2955,14 +2894,10 @@ describe('the local connector: record a passed check', () => {
     expect(repo.textOf(fileNames.board)).not.toContain(MERGE_COMMIT);
   });
 
-  it('takes the item out of each queue row that lists it, drops a row that becomes empty, and keeps the other rows', async () => {
+  it('keeps each queue row as it is, also a row that lists the item', async () => {
     const repo = await repoWith(boardWith([workItem(), item('B-2')], { [QUEUE]: ROWS }));
     valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
-    expect(valueOf(boardAfter(repo)).queue).toEqual([
-      { name: 'First', items: ['B-2'], release: true },
-      { name: 'Other', items: ['B-2'] },
-      { name: 'Empty', items: [] },
-    ]);
+    expect(valueOf(boardAfter(repo)).top[QUEUE]).toEqual(ROWS);
   });
 
   it('makes one commit of the board file, and its message names the stage and the summary of the check', async () => {
@@ -2994,20 +2929,6 @@ describe('the local connector: record a passed check', () => {
     expect(again.changed).toBe(false);
     expect(repo.commits).toHaveLength(1);
     expect(repo.textOf(fileNames.board)).toBe(written);
-  });
-
-  it('records the item and takes it out of the queue when the item holds the stage, the state and the head and a queue row lists it', async () => {
-    const recorded = workItem({ status: 'done', stage: 'merged', merged_pr_head: PR_HEAD });
-    const repo = await repoWith(boardWith([recorded, item('B-2')], { [QUEUE]: ROWS }));
-    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
-    expect(done.changed).toBe(true);
-    expect(repo.commits).toHaveLength(1);
-    expect(valueOf(boardAfter(repo)).queue).toEqual([
-      { name: 'First', items: ['B-2'], release: true },
-      { name: 'Other', items: ['B-2'] },
-      { name: 'Empty', items: [] },
-    ]);
-    expect(itemAfter(repo, 'B-1')).toEqual({ ...recorded, result: { kind: 'merged', ref: '12', at: '2030-01-02T03:04:05.678Z' } });
   });
 
   it('does not add a result to an old recorded item when nothing else changes', async () => {
@@ -3132,7 +3053,7 @@ describe('the local connector: take a worker off an item', () => {
     const rows = [{ name: 'First', items: ['B-1'] }];
     const repo = await repoWith(boardWith([workItem()], { [QUEUE]: rows }));
     valueOf(await connectorOf(repo).unassignItem('B-1'));
-    expect(valueOf(boardAfter(repo)).queue).toEqual(rows);
+    expect(valueOf(boardAfter(repo)).top[QUEUE]).toEqual(rows);
   });
 
   it.each([

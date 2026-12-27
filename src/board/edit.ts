@@ -26,7 +26,6 @@ import {
   maxEchoChars,
   optionKeys,
   places,
-  queueLimits,
   requestGroups,
   requestFieldKeys,
   requestKinds,
@@ -50,8 +49,6 @@ import type {
   ItemPlace,
   ItemRanked,
   ItemResultPatch,
-  QueueRowInput,
-  QueueRowSet,
   RequestClosed,
   RequestGroup,
   RequestKind,
@@ -62,12 +59,11 @@ import type {
   RequestUpdated,
   TrackAddInput,
 } from './contract.js';
-import { checkRequestFields, declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
+import { checkRequestFields, declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, type FieldInput } from './fields.js';
 import { linkEntryOf, type DocEntry } from './doc-entry.js';
 import type { DocCommand, RequestDocCommand } from './doc-folders.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
-import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { boardJsonText } from './json.js';
 import { checkSince, checkUnchangedSince, linkOfFields, requestEntryRemedy, requestInBothFiles, requestLinkRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
 import { firstStageOf, requireStage, stagesOf } from './stages.js';
@@ -577,52 +573,6 @@ export const checkStoredDoc = (text: string, command: RequestDocCommand): CliRes
 export const checkRequestId = (id: string): CliResult<string> =>
   boardIds.request.test(id) ? ok(id) : usageError(`${shown(id)} is not a ${requestWords.request} id; a ${requestWords.request} id looks like D-12`);
 
-/** The row of a queue write after its input check: the optional parts are as the person gave them. */
-export interface CheckedRow {
-  readonly name: string;
-  readonly items: readonly string[] | undefined;
-  readonly note: string | undefined;
-  readonly releaseGroup: string | undefined;
-  readonly fields: FieldValues;
-  readonly position: number | undefined;
-}
-
-const rowItemsIssue = (items: readonly string[]): CliResult<void> => {
-  if (items.length > queueLimits.maxRowItems) return usageError(`a row of the queue holds at most ${queueLimits.maxRowItems} items`);
-  const seen = new Set<string>();
-  for (const id of items) {
-    const valid = checkItemId(id);
-    if (!valid.ok) return valid;
-    if (seen.has(id)) return usageError(`the item ${id} is named twice`);
-    seen.add(id);
-  }
-  return ok(undefined);
-};
-
-/**
- * A queue write: a one-line name and note, a release group of one clean line, item ids of the form `B-n` with no repeat, owner fields
- * of the row that the setup declares, and a position from 1. Whether the items are on the board, and whether a field is required,
- * depend on the board and wait for the edit under the lock.
- */
-export const checkQueueRow = (setup: BoardSetup, input: QueueRowInput): CliResult<CheckedRow> => {
-  const name = lineOf(boardKeys.name, input.name, boardTextLimits.maxTitleChars);
-  if (!name.ok) return name;
-  const note = optionalLineOf(boardKeys.note, input.note, boardTextLimits.maxTextChars);
-  if (!note.ok) return note;
-  const releaseGroup = optionalShownLineOf(boardKeys.releaseGroup, input.releaseGroup, boardTextLimits.maxReleaseGroupChars);
-  if (!releaseGroup.ok) return releaseGroup;
-  if (input.items !== undefined) {
-    const items = rowItemsIssue(input.items);
-    if (!items.ok) return items;
-  }
-  const fields = resolveFields(setup.config, rowTarget, inputsOf(input.fields), { complete: false });
-  if (!fields.ok) return fields;
-  if (input.position !== undefined && !(Number.isInteger(input.position) && input.position >= 1)) {
-    return usageError('the position is a whole number from 1');
-  }
-  return ok({ name: name.value, items: input.items, note: note.value, releaseGroup: releaseGroup.value, fields: fields.value, position: input.position });
-};
-
 // The edits of a file that was read under the lock.
 
 export const itemAt = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
@@ -945,36 +895,19 @@ export const checkWorkerField = (setup: BoardSetup): CliResult<string> => {
   return field === undefined ? usageError(`the setup names no ${roles.worker} field, so no item has a ${roles.worker}`) : ok(field);
 };
 
-/** The queue rows without the item. A row that lists it loses it, and a row that becomes empty goes. Every other row stays as it is. */
-const queueWithout = (doc: BoardDoc, id: string): { readonly rows: readonly Stored[]; readonly changed: boolean } => {
-  const rows: Stored[] = [];
-  let changed = false;
-  for (const row of doc.queue) {
-    const listed = rowItemsOf(row);
-    if (!listed.includes(id)) {
-      rows.push(row);
-      continue;
-    }
-    changed = true;
-    const left = listed.filter((entry) => entry !== id);
-    if (left.length > 0) rows.push({ ...row, [boardKeys.items]: left });
-  }
-  return { rows, changed };
-};
-
 /** The reason that the item can not record the head, or null: an item keeps the first head that it records. */
 export const headConflictOf = ({ id, record }: Pick<BoardItem, typeof boardKeys.id | 'record'>, head: string): string | null =>
   Object.hasOwn(record, boardKeys.mergedPrHead) && record[boardKeys.mergedPrHead] !== head ? `${id} records another head already` : null;
 
 /**
- * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage), the
- * closed state and the head of the check. The id leaves each queue row that lists it.
+ * Record a passed check in the item. The item gets the stage of the check (any listed stage), the closed state and the head of the
+ * check.
  * When the board changes, an item with no result gets the stage, reference and time as its result. A stored result stays as it is.
  *
  * `workerName` is the worker that the check bound to the item (null for none). The item must still hold exactly that worker in the
  * worker field, else the check read another item than the one that is on the board now: exit 1, nothing changes. An item that
  * records another head is exit 1 too. Two items can record the same head, because one change can end the work of both.
- * An item that holds the stage, the state and the head already, and that no queue row lists, is a rerun: the edit gives no top object.
+ * An item that holds the stage, the state and the head already is a rerun: the edit gives no top object.
  *
  * The item gets `at`, the exact time of the record, as the time of its stage (`boardKeys.stageAt`) only when the stored stage differs
  * from the stage of the check. An item that holds the stage already keeps its stored time, so a rerun changes nothing.
@@ -1009,13 +942,11 @@ export const recordCheckedIn = (
   ];
   if (record[boardKeys.stage] !== target.value.stage) entries.push([boardKeys.stageAt, at]);
   const next = withKeys(record, entries);
-  const queue = queueWithout(doc, id);
-  if (!next.changed && !queue.changed) return ok({ top: null, value: false });
+  if (!next.changed) return ok({ top: null, value: false });
   const updated = Object.hasOwn(record, boardKeys.result) ? next.record : {
     ...next.record, [boardKeys.result]: { kind: checked.stage, ref: checked.ref, at },
   };
-  const top = withItem(doc, id, updated);
-  return ok({ top: queue.changed ? { ...top, [doc.queueKey]: queue.rows } : top, value: true });
+  return ok({ top: withItem(doc, id, updated), value: true });
 };
 
 /**
@@ -1510,67 +1441,4 @@ export const logDecisionIn = (
     ...givenByKeyOf(settlement),
   };
   return ok({ top: { ...log.top, [decisionLogKeys.rows]: [...listAt(log.top, decisionLogKeys.rows), row] }, value: id.value });
-};
-
-/** True when the stored value is a list that holds exactly these ids, in this order. */
-const holdsItems = (stored: unknown, items: readonly string[]): boolean =>
-  Array.isArray(stored) && stored.length === items.length && items.every((id, at) => stored[at] === id);
-
-/** A required field of the rows that the new row does not set, or undefined. */
-const missingRowField = (setup: BoardSetup, fields: FieldValues): string | undefined =>
-  declaredFields(setup.config, rowTarget).find((field) => field.required && !Object.hasOwn(fields, field.name))?.name;
-
-const matchingRows = (doc: BoardDoc, name: string): readonly number[] =>
-  doc.queue.flatMap((record, at) => rowNameOf(record) === name ? [at] : []);
-
-export const removeRowIn = (doc: BoardDoc, name: string): CliResult<Edit<string>> => {
-  const matches = matchingRows(doc, name);
-  if (matches.length > 1) return usageError('the queue has two rows with that exact name');
-  const at = matches[0];
-  if (at === undefined) return usageError('the queue has no row with that exact name');
-  return ok({ top: { ...doc.top, [doc.queueKey]: doc.queue.filter((_, index) => index !== at) }, value: name });
-};
-
-/**
- * Add a row to the queue, change a row, or move it. The row is found by its name: a name that no row has makes a new row, and a name
- * that two rows have is a usage error. Every item id must be on the board (a closed item is). A new row needs every required field of
- * the rows, and the queue holds at most `queueLimits.maxRows` rows. A part that is left out stays as it is, and a change keeps every
- * other key of the row, the release flag among them. A row with the values that it has, at the place that it has, changes nothing.
- */
-export const setRowIn = (doc: BoardDoc, setup: BoardSetup, row: CheckedRow): CliResult<Edit<QueueRowSet>> => {
-  const matches = matchingRows(doc, row.name);
-  if (matches.length > 1) return usageError(`the queue has two rows with the name ${shown(row.name)}`);
-  const unknown = row.items?.find((id) => !doc.items.some((item) => item.id === id));
-  if (unknown !== undefined) return usageError(`${files.board} has no item ${unknown}`);
-  const old = matches[0];
-  const created = old === undefined;
-  if (created) {
-    if (doc.queue.length >= queueLimits.maxRows) return usageError(`the queue has at most ${queueLimits.maxRows} rows`);
-    const missing = missingRowField(setup, row.fields);
-    if (missing !== undefined) return usageError(`the field ${missing} is required`);
-  }
-  // The places are counted from 1. A new row can go after the last row, and an old row stays in the places of the queue.
-  const lastPlace = created ? doc.queue.length + 1 : doc.queue.length;
-  if (row.position !== undefined && row.position > lastPlace) return usageError(`the position is 1 to ${lastPlace}`);
-  const place = row.position ?? (created ? lastPlace : old + 1);
-  const current: Stored = created ? { [boardKeys.name]: row.name } : (doc.queue[old] ?? {});
-  const entries: [string, unknown][] = [];
-  const itemsChanged = created || (row.items !== undefined && !holdsItems(current[boardKeys.items], row.items));
-  if (itemsChanged) entries.push([boardKeys.items, row.items ?? []]);
-  if (row.note !== undefined) entries.push([boardKeys.note, row.note]);
-  if (row.releaseGroup !== undefined) entries.push([boardKeys.releaseGroup, row.releaseGroup]);
-  entries.push(...Object.entries(row.fields));
-  const next = withKeys(current, entries);
-  const others = created ? doc.queue : doc.queue.filter((_, at) => at !== old);
-  const rows = [...others.slice(0, place - 1), next.record, ...others.slice(place - 1)];
-  const changed = created || next.changed || place !== old + 1;
-  const value: QueueRowSet = {
-    name: row.name,
-    position: place,
-    items: rowItemsOf(next.record),
-    releaseGroup: rowReleaseGroupOf(next.record),
-    created,
-    changed,
-  };
-  return ok({ top: changed ? { ...doc.top, [doc.queueKey]: rows } : null, value });
 };

@@ -185,7 +185,6 @@ describe('a factory folder in the file forms of version 0.7.0 (built binary)', (
     await mustRun(['item', 'move', 'B-2', '--stage', 'plan-approved']);
     await mustRun(['item', 'close', 'B-2', '--reason', 'Not needed']);
     await mustRun(['item', 'add', '--title', 'Three']);
-    expect((await mustRun(['queue', 'show'])).stdout).toContain('Docs');
     expect((await mustRun(['track', 'list'])).stdout).toContain('Core');
     expect((await mustRun(['request', 'list'])).stdout).toMatch(/Pick a color[\s\S]*Pick a name/);
 

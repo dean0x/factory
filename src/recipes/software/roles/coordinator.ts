@@ -73,11 +73,9 @@ export const COORDINATOR_LINES: readonly string[] = [
     `\`${commandText(commands.request)}\` puts a question for the {{owner}} in \`{{waitingFile}}\`. ` +
     `Use \`${commandText(commandLines.requestUpdate)}\` to correct an open {{requestWord}} instead of a close and a new one. ` +
     `Use \`${commandText(commandLines.requestRank)}\` to change its place. ` +
-    `Use \`${commandText(commandLines.requestDoc)}\` to add a link or use \`${flagText(flags.remove)}\` to remove it. ` +
-    `\`${commandText(commands.queue)}\` sets the order of the finished work. ` +
-    `Use \`${commandText(commandLines.queueRemove)}\` with the exact row name to remove a row.`,
+    `Use \`${commandText(commandLines.requestDoc)}\` to add a link or use \`${flagText(flags.remove)}\` to remove it.`,
   `- A stage shows where the work is. The stages of an item, in order, are ${inCode(softwareStages).join(', ')}. \`{{itemMoveCommand}}\` moves the stage.`,
-  `- \`{{itemRecordCommand}}\` records a merged pull request. N is its number. A record sets the stage \`${mergedStage}\`, closes the item, and takes the item out of each queue. A second run for the same pull request makes no change.`,
+  `- \`{{itemRecordCommand}}\` records a merged pull request. N is its number. A record sets the stage \`${mergedStage}\` and closes the item. A second run for the same pull request makes no change.`,
   '- To take a {{worker}} off an item, run `{{itemUnassignCommand}}`. The item keeps its stage and its state, and it keeps a mark of the former {{worker}}.',
   '- The names `{{mergedPrHeadKey}}` and `{{unassignedFromKey}}` are reserved. {{program}} writes them. Never set them in a field.',
   '',

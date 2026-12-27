@@ -1300,9 +1300,6 @@ const itemsOf = (repo: BoardRepo): Record<string, unknown>[] =>
 
 const itemIn = (repo: BoardRepo, id: string): Record<string, unknown> => itemsOf(repo).find((item) => item.id === id) ?? {};
 
-const queueItemsOf = (repo: BoardRepo): (readonly string[])[] =>
-  (JSON.parse(repo.textOf(fileNames.board) ?? '{}') as Record<string, { items: string[] }[]>)[softwareQueueKey]?.map((row) => row.items) ?? [];
-
 const recordWorker = async (repo: BoardRepo, project = 'web'): Promise<void> => {
   const written = await writeWorkerRecord(repo.deps, HOME, { id: WORKER, project, workCopy: workCopyOf(HOME, project, WORKER), branch: branchOf(WORKER) });
   if (!written.ok) throw new Error(written.error.message);
@@ -1335,12 +1332,11 @@ const runMerge = (world: MergeWorld, overrides: Partial<ItemOptions> = {}, regis
   runItem(world.gh.deps, { ...BASE, words: ['record', 'B-1'], ref: '12', ...overrides }, registry);
 
 describe('item record with the software recipe: the record of a merge', () => {
-  it('records the stage, the closed state and the PR head in one commit of the board file, and takes the item out of the queue', async () => {
+  it('records the stage, the closed state and the PR head in one commit of the board file', async () => {
     const world = await mergeWorld();
     const text = outputOf(await runMerge(world));
     expect(text.trimEnd().split('\n')).toEqual([`Recorded B-1: PR 12, merge commit ${MERGE_SHA}`]);
     expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done', [boardKeys.mergedPrHead]: HEAD_SHA, lane: WORKER });
-    expect(queueItemsOf(world.repo)).toEqual([['B-2']]);
     expect(world.repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
   });
 

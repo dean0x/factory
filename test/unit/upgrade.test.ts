@@ -1,5 +1,6 @@
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -29,7 +30,7 @@ import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { isChange, planBlock, planBoardQueueKey } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import { finisher, type UpgradeFile, type UpgradeSpec } from '../../src/upgrade/spec.js';
-import { sampleConfig } from '../helpers/sample-config.js';
+import { sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { currentSpec, inspectConfig, parseConfigTexts, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { fileTemplates } from '../../src/templates/index.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
@@ -1167,6 +1168,46 @@ describe('upgrade: the queue key of the board', () => {
     expect(error.message).toContain(`cannot commit board.json: the new text is larger than ${maxFileBytes} bytes`);
     expect(deps.dirs.has(BACKUP)).toBe(false);
     expect(text(deps, BOARD) === old).toBe(true);
+  });
+
+  it.each(['queue', softwareQueueKey])('prints each open queue row one time for a board with the key "%s", and keeps the rows', async (key) => {
+    const board = readFileSync(join(__dirname, '..', 'fixtures', 'board-0.9.0.json'), 'utf8');
+    const old = board.replace(`"${softwareQueueKey}": [`, `"${key}": [`);
+    const { deps } = await makeNode(withHeadBoard(old));
+    deps.files.set(BOARD, old);
+    const spec: UpgradeSpec = { ...NEW_WORKER_TEXT, blocksOf: (...args) => {
+      const set = NEW_WORKER_TEXT.blocksOf(...args);
+      return set.ok ? ok({ ...set.value, config: sampleConfigWithBoard() }) : set;
+    } };
+    const rowLines = (output: CommandOutput): string[] => lineTexts(output).filter((line) => line.startsWith('queue row: '));
+    const rows = [
+      'queue row: Docs; items: B-1, B-3; note: Row note; release_group: v1; release: true',
+      'queue row: Later; items: none',
+    ];
+    const planned = success(await upgrade(deps, spec, { dryRun: true }));
+    expect(rowLines(planned)).toEqual(rows);
+    expect(text(deps, BOARD)).toBe(old);
+
+    const output = success(await upgrade(deps, spec));
+    expect(rowLines(output)).toEqual(rows);
+    expect(lineTexts(output)).toContain(
+      'These open queue rows stay in .factory/board.json. No command shows or changes them. "factory item rank" sets the order of the items.',
+    );
+    expect(output.json).toMatchObject({ queueRows: [
+      { name: 'Docs', items: ['B-1', 'B-3'], note: 'Row note', release_group: 'v1', release: true }, { name: 'Later', items: [] },
+    ] });
+    expect(text(deps, BOARD)).toBe(board);
+
+    const again = success(await upgrade(deps, spec));
+    expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
+    expect(rowLines(again)).toEqual([]);
+  });
+
+  it('prints no queue text for a board with no queue row', async () => {
+    const { deps } = await makeNode();
+    const output = success(await upgrade(deps, NEW_WORKER_TEXT));
+    expect(lineTexts(output).join('\n')).not.toMatch(/queue row/);
+    expect(output.json).not.toHaveProperty('queueRows');
   });
 
   it('names the rename in a dry run and writes nothing', async () => {
@@ -4345,7 +4386,7 @@ describe('upgrade: older role blocks', () => {
   };
 
   const changes = [
-    'block coordinator: version 11 to 14',
+    'block coordinator: version 11 to 15',
     'block context: add version 3',
     'block worker: version 7 to 10',
     'block worker-context: add version 3',
@@ -4370,7 +4411,7 @@ describe('upgrade: older role blocks', () => {
       level: 'ok', text: '6 managed blocks are intact',
     });
     const state = parseJsonText(text(deps, NODE_JSON));
-    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 14, context: 3, worker: 10, 'worker-context': 3 } });
+    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 15, context: 3, worker: 10, 'worker-context': 3 } });
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 

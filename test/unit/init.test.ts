@@ -237,7 +237,7 @@ describe('init: the files', () => {
         schema_version: STATE_SCHEMA_VERSION,
         created_with: FACTORY_VERSION,
         blocks: {
-          coordinator: 14, context: 3, worker: 10, 'worker-context': 3, setup: 1, 'setup-worker': 1,
+          coordinator: 15, context: 3, worker: 10, 'worker-context': 3, setup: 1, 'setup-worker': 1,
           'profile-format': 2, 'roadmaps-readme': 2,
         },
       },

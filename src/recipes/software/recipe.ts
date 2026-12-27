@@ -31,7 +31,7 @@ const managerFor = (input: BlockInput): BlockTemplate => ({
 /** The coordinator block lives in the coordinator folder, so its paths are written from that folder. */
 const coordinatorFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.coordinator,
-  version: 14,
+  version: 15,
   target: 'claudeFile',
   body: fillTemplate(COORDINATOR_LINES, coordinatorValuesFor(input)),
 });

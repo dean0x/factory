@@ -20,11 +20,8 @@ import { tracksOf } from './tracks.js';
 
 type Stored = Readonly<Record<string, unknown>>;
 
-/** The board file as read: the queue key of the recipe, the queue rows, the items and the tracks. */
+/** The board file as read: the items, the tracks and the epics. The queue rows stay in `top` as they are stored. */
 export interface BoardDoc {
-  readonly queueKey: string;
-  /** The queue rows as stored. The commands of the queue check the keys of a row. */
-  readonly queue: readonly Stored[];
   readonly items: readonly BoardItem[];
   /** The tracks. An absent `tracks` key is an empty list. */
   readonly tracks: readonly BoardTrack[];
@@ -169,7 +166,7 @@ export const parseBoard = (text: string, queueKey: string): CliResult<BoardDoc> 
   if (!tracks.ok) return tracks;
   const epics = epicsOf(top.value);
   if (!epics.ok) return epics;
-  return ok({ queueKey, queue: queue.value, items, tracks: tracks.value, epics: epics.value, top: top.value });
+  return ok({ items, tracks: tracks.value, epics: epics.value, top: top.value });
 };
 
 /** The waiting text as a typed view: the exact top keys, an `intro` text, a list of groups and a list of items with a `D-n` id each. */

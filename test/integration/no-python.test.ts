@@ -10,7 +10,7 @@ import { scaled } from './load.js';
 
 /**
  * No command needs python3, jq or glow. The built program runs with a PATH of one folder. The folder holds links to
- * node, git, sh, grep and tmux, and to nothing else. `init`, `item`, `track`, `request`, `decide`, `queue` and `status`
+ * node, git, sh, grep and tmux, and to nothing else. `init`, `item`, `track`, `request`, `decide` and `status`
  * must work, and so must a manual commit in the state repo.
  */
 
@@ -128,7 +128,7 @@ describe.skipIf(!hasTools)('the commands with a PATH of node, git, sh, grep, scr
   );
 
   it(
-    'runs init, track, item, request, queue and status, and each write makes one state commit',
+    'runs init, track, item, request and status, and each write makes one state commit',
     async () => {
       await makeNode();
       const before = await commitCount();
@@ -136,13 +136,11 @@ describe.skipIf(!hasTools)('the commands with a PATH of node, git, sh, grep, scr
       await mustRun(['track', 'add', 'core', '--name', 'Core']);
       await mustRun(['item', 'add', '--title', 'First item', '--track', 'core']);
       await mustRun(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes']);
-      await mustRun(['queue', 'set', 'Docs', '--item', 'B-1']);
-      expect(await commitCount()).toBe(before + 4);
+      expect(await commitCount()).toBe(before + 3);
 
       expect((await mustRun(['track', 'list'])).stdout).toContain('Core');
       expect((await mustRun(['item', 'list'])).stdout).toContain('First item');
       expect((await mustRun(['request', 'list'])).stdout).toContain('Pick');
-      expect((await mustRun(['queue', 'show'])).stdout).toContain('Docs');
       const status = JSON.parse((await mustRun(['status', '--json'])).stdout) as { schema: string; running: boolean; workers: unknown[] };
       expect(status).toMatchObject({ schema: 'factory.status/v1', running: false, workers: [] });
     },

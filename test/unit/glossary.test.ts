@@ -73,13 +73,13 @@ describe('the glossary of the program', () => {
     expect(text).toContain('A worker gets it as a file in its assignment folder.');
   });
 
-  it.each(['worker', 'session reset', 'request', 'queue'])('does not call the built word "%s" unbuilt', (term) => {
+  it.each(['worker', 'session reset', 'request'])('does not call the built word "%s" unbuilt', (term) => {
     const text = glossary.find((word) => word.term === term)?.text ?? '';
     expect(text.length, term).toBeGreaterThan(0);
     expect(text, term).not.toContain('Not built yet');
   });
 
-  it.each(['worker', 'assignment', 'session reset', 'request', 'queue'])('holds the same text as docs/glossary.md for "%s"', (term) => {
+  it.each(['worker', 'assignment', 'session reset', 'request'])('holds the same text as docs/glossary.md for "%s"', (term) => {
     const program = glossary.find((word) => word.term === term)?.text;
     const entry = partEntries(CORE_HEADING).find((candidate) => candidate.term === term);
     expect(entry, term).toBeDefined();
@@ -97,12 +97,10 @@ describe('the glossary of the program', () => {
     expect(text.match(/\bworker\b/gi) ?? []).toHaveLength(1);
   });
 
-  it('names no software word in the sentences for a queue and a check', () => {
-    for (const term of ['queue', 'check']) {
-      const text = glossary.find((word) => word.term === term)?.text ?? '';
-      expect(text.length, term).toBeGreaterThan(0);
-      expect(text, term).not.toMatch(/\b(?:merge|merged|pull request|release|git|CI)\b/i);
-    }
+  it('names no software word in the sentence for a check', () => {
+    const text = glossary.find((word) => word.term === 'check')?.text ?? '';
+    expect(text.length).toBeGreaterThan(0);
+    expect(text).not.toMatch(/\b(?:merge|merged|pull request|release|git|CI)\b/i);
   });
 
   it('has no placeholder left in any text', () => {
@@ -243,7 +241,6 @@ describe('docs/glossary.md', () => {
       'request',
       'assignment',
       'session reset',
-      'queue',
       'check',
       'track',
       'stage',
@@ -303,7 +300,6 @@ describe('docs/glossary.md', () => {
     expect(marks.get('request')).toBe('andon');
     expect(marks.get('assignment')).toBe('work order');
     expect(marks.get('session reset')).toBe('changeover');
-    expect(marks.get('queue')).toBe('staging');
     expect(marks.get('check')).toBe('inspect');
     expect(marks.get('release check')).toBe('ship');
     expect(marks.get('setup')).toBe('variant');

@@ -68,7 +68,6 @@ export const commands = {
   epic: 'epic',
   request: 'request',
   decide: 'decide',
-  queue: 'queue',
   lock: 'lock',
   pr: 'pr',
   check: 'check',
@@ -104,7 +103,6 @@ export const terms = [
   'request',
   'assignment',
   'session reset',
-  'queue',
   'check',
   'track',
   'stage',
@@ -165,9 +163,6 @@ export const epicCommands = { add: 'add', update: 'update', list: 'list', remove
  */
 export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc', update: 'update', rank: 'rank' } as const;
 
-/** The subcommands of `queue`. */
-export const queueCommands = { set: 'set', show: 'show', remove: 'remove' } as const;
-
 /** The subcommands of `lock`. */
 export const lockCommands = { run: 'run' } as const;
 
@@ -225,9 +220,6 @@ export const commandLines = {
   requestDoc: `${commands.request} ${requestCommands.doc}`,
   requestUpdate: `${commands.request} ${requestCommands.update}`,
   requestRank: `${commands.request} ${requestCommands.rank}`,
-  queueSet: `${commands.queue} ${queueCommands.set}`,
-  queueShow: `${commands.queue} ${queueCommands.show}`,
-  queueRemove: `${commands.queue} ${queueCommands.remove}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
   stateRepair: `${commands.state} ${stateCommands.repair}`,
@@ -290,7 +282,6 @@ export const flags = {
   item: 'item',
   note: 'note',
   reason: 'reason',
-  position: 'position',
   after: 'after',
   first: 'first',
   last: 'last',
@@ -302,7 +293,6 @@ export const flags = {
   issue: 'issue',
   remove: 'remove',
   removeIssue: 'remove-issue',
-  releaseGroup: 'release-group',
   dryRun: 'dry-run',
   result: 'result',
   resultVersion: 'result-version',
@@ -652,7 +642,7 @@ export const boardKeys = {
   issues: 'issues',
   result: 'result',
   note: 'note',
-  /** The list of notes on an item. The `note` key holds one line on a queue row. */
+  /** The list of notes on an item. The `note` key belongs to a queue row. */
   notes: 'notes',
   /** The time of an item note. */
   noteAt: 'at',
@@ -670,7 +660,7 @@ export const boardKeys = {
   epic: 'epic',
   /** The copy of the stage list of the recipe, stored on an item when it is added. An item from before this key has none. */
   stages: 'stages',
-  /** The release group of a queue row: one line of text that a view groups rows by. */
+  /** The release group of a queue row. */
   releaseGroup: 'release_group',
 } as const;
 
@@ -747,8 +737,8 @@ export const resultLimits = {
 /**
  * The most track lines that `item list` prints. The output holds at most 20 lines (`MAX_OUTPUT_LINES` in
  * `test/helpers/short-output.ts`). Of them, one is the summary line, one is the heading line of the table (`tableLines` in
- * `src/cli/output.ts`) and one is the more-tracks line. 20 - 3 is 17. The list of the items of one track, the list of the requests
- * and the queue hold at most this many rows, by the same count.
+ * `src/cli/output.ts`) and one is the more-tracks line. 20 - 3 is 17. The list of the items of one track and the list of the requests hold
+ * at most this many rows, by the same count.
  */
 export const maxTrackLines = 17;
 
@@ -827,19 +817,6 @@ export const relayWords = {
   useDecisionId: () => `Use an id of the form D-1 with "${commandText(commandLines.workerRelay)}".`,
 } as const;
 
-/** The words of the output of `queue`. The columns of the owner fields of a row come between the items and the note. */
-export const queueWords = {
-  queue: commands.queue,
-  row: 'row',
-  rows: 'rows',
-  columns: { position: 'NO', name: 'NAME', items: 'ITEMS', note: 'NOTE' },
-  itemSeparator: ' ',
-  maxCellChars: 60,
-  /** The word of the heading of a release group in the grouped view, and the heading of the rows that have no group. */
-  groupHeading: 'group',
-  ungroupedHeading: 'no group',
-} as const;
-
 /**
  * The most characters of one line of text output. The first line of the output of a job command holds at most 120
  * characters (`MAX_FIRST_LINE_CHARS` in `test/helpers/short-output.ts`). `displayLine` in `src/cli/output.ts` cuts to it.
@@ -850,7 +827,6 @@ export const maxDisplayWidth = 120;
 export const boardDocKeys = {
   home: 'home',
   requests: requestWords.requests,
-  queue: 'queue',
   workers: 'workers',
   workerEstimates: 'workerEstimates',
   items: 'items',
@@ -869,7 +845,7 @@ export const boardWords = {
   sectionTimeoutMs: 3_000,
   lateSection: 'Section read timed out.',
   widthPattern: /^[0-9]+$/,
-  headings: { requests: requestWords.requests, workers: 'Workers', items: 'Board', queue: 'Queue', machine: 'Machine', usage: 'Limits' },
+  headings: { requests: requestWords.requests, workers: 'Workers', items: 'Board', machine: 'Machine', usage: 'Limits' },
   requestsOpen: `── ${capitalize(requestWords.requests)} open:`,
   workerColumns: { id: 'ID', title: 'TITLE', state: 'STATE', phase: 'PHASE', tokens: 'TOKENS', project: 'PROJECT', pane: 'PANE', mark: 'MARK' },
   /** Column keys in display order. */
@@ -879,7 +855,7 @@ export const boardWords = {
     noTag: 'No usable folder tag. No token estimates match this factory folder.',
   },
   fault: 'Cannot read this section',
-  summary: `Show the ${commands.request}s, ${roles.worker}s, board, queue, machine and token usage of one ${roles.node}.`,
+  summary: `Show the ${commands.request}s, ${roles.worker}s, board, machine and token usage of one ${roles.node}.`,
   widthDescription: `Text width: a whole number from 40 to ${maxDisplayWidth}.`,
 } as const;
 
@@ -1013,8 +989,6 @@ export const boardTextLimits = {
   maxDocWebChars: 300,
   /** The most characters of the epic of an item. */
   maxEpicChars: 60,
-  /** The most characters of the release group of a queue row. */
-  maxReleaseGroupChars: 60,
   /** The most docs that one item holds. A write that would pass it is a usage error. */
   maxItemDocs: 10,
   /** The most notes that one item holds. */
@@ -1030,12 +1004,6 @@ export const boardTextLimits = {
   /** The most characters of the name of the person or session that gave an answer. */
   maxGivenByChars: 100,
 } as const;
-
-/**
- * The limits of the queue. A row of the queue holds at most `maxRowItems` item ids, and the queue holds at most `maxRows` rows. A
- * write that would pass a limit is a usage error. A board that a person edited by hand and that passes a limit still reads.
- */
-export const queueLimits = { maxRows: 30, maxRowItems: 30, positionPattern: /^[1-9][0-9]{0,2}$/ } as const;
 
 /**
  * The names that an owner field can not take: the keys that an item, a queue row, a track or a decision record already
@@ -2459,8 +2427,6 @@ export const schemaIds = {
   requestList: `${program}.${commands.request}-list/v1`,
   decide: `${program}.${commands.decide}/v1`,
   decideRead: `${program}.${commands.decide}-read/v1`,
-  queue: `${program}.${commands.queue}/v1`,
-  queueShow: `${program}.${commands.queue}-show/v1`,
   stateRepair: `${program}.state-repair/v1`,
   lock: `${program}.${commands.lock}/v1`,
   version: `${program}.version/v1`,

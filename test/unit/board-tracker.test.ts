@@ -94,8 +94,6 @@ const WRITES: readonly (readonly [string, Write])[] = [
   ['request update', (c) => c.updateRequest('D-1', { title: 'Changed' })],
   ['request rank', (c) => c.rankRequest('D-2', { edge: flags.first })],
   ['request close', (c) => c.closeRequest('D-1')],
-  ['queue set', (c) => c.setQueueRow({ name: 'Docs', items: ['B-1'] })],
-  ['queue set with a release group', (c) => c.setQueueRow({ name: 'Docs', items: ['B-1'], releaseGroup: 'Release 2' })],
 ];
 
 /** Each write of the connector, with input that the connector refuses with exit 2. */
@@ -121,8 +119,6 @@ const BAD_WRITES: readonly (readonly [string, Write])[] = [
     return c.linkRequestDoc({ id: 'nope', path: '../outside.md' });
   }],
   ['request close', (c) => c.closeRequest('nope')],
-  ['queue set', (c) => c.setQueueRow({ name: ' ' })],
-  ['queue set with a release group', (c) => c.setQueueRow({ name: 'Docs', releaseGroup: 'two\nlines' })],
   ['decision request', (c) => c.decisionRequest('nope')],
 ];
 
@@ -137,7 +133,6 @@ describe('the local files are the board for each tracker kind', () => {
     expect(valueOf(await connector.listTracks())).toEqual([]);
     const request = { title: 'Open', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'Why?', changedAt: null };
     expect(valueOf(await connector.listRequests())).toEqual([{ id: 'D-1', ...request }, { id: 'D-2', ...request }]);
-    expect(valueOf(await connector.listQueue())).toEqual([]);
     expect(valueOf(await connector.readChanges(null))).toEqual({ events: [], cursor: null });
     expect(repo.deps.warned).toEqual([]);
     expect(repo.commits).toEqual([]);

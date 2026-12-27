@@ -19,7 +19,6 @@ import {
   files,
   flags,
   itemCommands,
-  queueCommands,
   requestCommands,
   selfCommands,
   trackCommands,
@@ -1120,36 +1119,25 @@ describe('the item and track commands in the command line', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('shows one usage line for each subcommand of request and of queue', () => {
+  it('shows one usage line for each subcommand of request', () => {
     for (const subcommand of Object.values(requestCommands)) {
       expect(usageOf(commands.request), subcommand).toContain(`factory ${commands.request} ${subcommand} `);
     }
-    for (const subcommand of Object.values(queueCommands)) {
-      expect(usageOf(commands.queue), subcommand).toContain(`factory ${commands.queue} ${subcommand} `);
-    }
   });
 
-  it('lists request and queue in the help, and shows their usage and flags in their own help', async () => {
+  it('lists request in the help, and shows its usage and flags in its own help', async () => {
     const listed = await run(['help']);
     expect(listed.out).toMatch(/\n {2}request {2,}\S/);
-    expect(listed.out).toMatch(/\n {2}queue {2,}\S/);
     const asked = await run(['request', '--help']);
     expect(asked.code).toBe(0);
     expect(asked.out).toContain('factory request add --title TEXT --question TEXT [--option KEY=TEXT]... [--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc DOC]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
     expect(asked.out).toMatch(/An information request can have no options\./);
     expect(asked.out).toContain('factory request close ID [--decision TEXT [--made-by NAME] [--since TIME]] [--home DIR]');
     expect(asked.out).toMatch(/--option KEY=TEXT\s+With add and update: one answer that the owner can give/);
-    const queue = await run(['queue', '--help']);
-    expect(queue.code).toBe(0);
-    expect(queue.out).toContain('factory queue set NAME [--item ID]... [--note TEXT] [--release-group TEXT] [--field NAME=VALUE]... [--position N] [--home DIR]');
-    expect(queue.out).toMatch(/--position N\s+With set: the place of the row in the queue/);
-    expect(queue.out).toMatch(/--release-group TEXT\s+With set: the group of the row/);
   });
 
-  it('names no decide command in the help of request or of queue', async () => {
-    for (const argv of [['request', '--help'], ['queue', '--help']]) {
-      expect((await run(argv)).out.toLowerCase(), argv.join(' ')).not.toContain('decide');
-    }
+  it('names no decide command in the help of request', async () => {
+    expect((await run(['request', '--help'])).out.toLowerCase()).not.toContain('decide');
   });
 
   it('lists decide in the help and shows its usage and its flags in its own help', async () => {
@@ -1188,7 +1176,7 @@ describe('the item and track commands in the command line', () => {
     expect(repo.commits).toHaveLength(2);
   });
 
-  it('runs request add, request list, request close, queue set and queue show from the command line, with the flags in any place', async () => {
+  it('runs request add, request list and request close from the command line, with the flags in any place', async () => {
     const repo = await boardNode({ board: boardText([itemRecord('B-1')], []) });
     const runBoard = async (argv: readonly string[]) => {
       const sink = captureSink();
@@ -1198,24 +1186,8 @@ describe('the item and track commands in the command line', () => {
     const added = await runBoard(['request', 'add', '--option', 'a=Plan A', '--title', 'Pick', '--option', 'b=Plan B', '--question', 'Which?', '--recommend', 'a']);
     expect(added.out).toBe('Added D-1: Pick\n');
     expect((await runBoard(['request', 'list'])).out).toMatch(/D-1\s+Pick\s+a,b/);
-    expect((await runBoard(['queue', 'set', 'Docs', '--item', 'B-1', '--field', 'release=true', '--position', '1'])).out).toBe('Added row 1 to the queue: Docs\n');
-    expect((await runBoard(['queue', 'show'])).out).toMatch(/1\s+Docs\s+B-1\s+true/);
     expect((await runBoard(['request', 'close', 'D-1'])).out).toBe('Closed D-1: Pick\n');
-    expect(repo.commits).toHaveLength(3);
-  });
-
-  it('passes the release group flag of queue set to the command, shows the group heading, and refuses the flag on queue show', async () => {
-    const repo = await boardNode({ board: boardText([itemRecord('B-1')], []) });
-    const runBoard = async (argv: readonly string[]) => {
-      const sink = captureSink();
-      const code = await runCli([...argv, '--home', BOARD_HOME], repo.deps, sink);
-      return { code, out: sink.out.join(''), err: sink.errors.join('') };
-    };
-    expect((await runBoard(['queue', 'set', 'Docs', '--release-group', 'Release 2'])).out).toBe('Added row 1 to the queue: Docs\n');
-    expect((await runBoard(['queue', 'show'])).out).toMatch(/\ngroup: Release 2\n1\s+Docs/);
-    const refused = await runBoard(['queue', 'show', '--release-group', 'Release 2']);
-    expect(refused.code).toBe(2);
-    expect(refused.err).toContain('--release-group is not for');
+    expect(repo.commits).toHaveLength(2);
   });
 
   it('passes the later flag of request add to the command, lists the group in the JSON document, and refuses the flag on request list', async () => {
@@ -1278,19 +1250,12 @@ describe('the item and track commands in the command line', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('prints the document of request add and of queue set for the JSON flag', async () => {
+  it('prints the document of request add for the JSON flag', async () => {
     const repo = await boardNode({ board: boardText([itemRecord('B-1')], []) });
     const sink = captureSink();
     const code = await runCli(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes', '--json', '--home', BOARD_HOME], repo.deps, sink);
     expect(code).toBe(0);
     expect(JSON.parse(sink.out.join(''))).toEqual({ schema: 'factory.request/v1', action: 'add', id: 'D-1', title: 'Pick' });
-    const queueSink = captureSink();
-    await runCli(['queue', 'set', 'Docs', '--item', 'B-1', '--json', '--home', BOARD_HOME], repo.deps, queueSink);
-    expect(JSON.parse(queueSink.out.join(''))).toEqual({
-      schema: 'factory.queue/v1',
-      action: 'set',
-      row: { name: 'Docs', position: 1, items: ['B-1'], releaseGroup: null, created: true, changed: true },
-    });
   });
 
   it('moves an item to plan-review and keeps its stored stage list', async () => {

@@ -28,8 +28,8 @@ export const parentIdOf = (board: BoardConfig | undefined, fields: Readonly<Reco
   return typeof value === 'string' ? value : undefined;
 };
 
-/** The target of the fields of an item, of a queue row and of a request. */
-export const [itemTarget, rowTarget, requestTarget] = values.boardTargets;
+/** The target of the fields of an item and of a request. A field with the target `row` loads and has no use. */
+export const [itemTarget, , requestTarget] = values.boardTargets;
 
 const FLAG_ON = 'true';
 const FLAG_OFF = 'false';

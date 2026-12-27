@@ -96,7 +96,7 @@ export interface RecordCheckInput {
 
 /**
  * The record check of a recipe: how `item record` proves that the work of an item is done, before the board records it. The core
- * keeps the locked write, the queue clean-up, the kept head, the worker binding and the rerun. The recipe keeps what is checked
+ * keeps the locked write, the kept head, the worker binding and the rerun. The recipe keeps what is checked
  * and the words for it.
  * - `point` is the id of the point that a request can link to this record. The recipe must list it.
  * - `summary` is the part of the help of `item` that says what the recipe records.

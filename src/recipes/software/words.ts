@@ -32,7 +32,7 @@ export const prMergeLimits = {
   maxErrorChars: 1_024,
 } as const;
 
-/** The key of the queue in `board.json`: the merge word, because the queue holds the merge order. */
+/** The key of the queue rows in `board.json`. */
 export const softwareQueueKey = 'merge';
 
 /**
@@ -51,10 +51,6 @@ export const softwareGlossary: readonly GlossaryEntry[] = [
   {
     term: 'merge',
     text: 'To merge is to add the change of a pull request to the main line of the project. `{{program}} pr merge` does it.',
-  },
-  {
-    term: 'merge order',
-    text: 'In the software {{recipe}}, the merge order is the queue of the pull requests that are READY, first item first.',
   },
   {
     term: 'merge check',

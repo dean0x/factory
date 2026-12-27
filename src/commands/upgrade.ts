@@ -7,6 +7,7 @@ import {
   renamedFromOf,
   type BlockStatus,
 } from '../blocks/status.js';
+import { queueRowLine } from '../board/queue.js';
 import { asSentence, exitCodeFor, exitCodeOf, failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
@@ -25,10 +26,12 @@ import {
   actionTreeStates,
   blockMergeActions,
   blockNames,
+  commandLines,
   commands,
   commandText,
   configValueWarning,
   dirs,
+  files as fileNames,
   flags,
   flagText,
   keys,
@@ -82,6 +85,7 @@ import {
   planFiles,
   planLines,
   planLocal,
+  planOpenQueueRows,
   planRoot,
   planRootMoves,
   planStateGitignore,
@@ -191,6 +195,16 @@ const packetFileLines = (paths: CliResult<readonly string[]>): readonly OutLine[
       'Move the text that you need into the block. Then you can delete the files.',
   }];
 };
+
+/** The open queue rows, one line for each row. No command shows them, so the run that changes the factory prints them. */
+const queueRowLines = (rows: readonly unknown[]): readonly OutLine[] => rows.length === 0 ? [] : [
+  {
+    level: 'warn',
+    text: `These open queue rows stay in ${join(dirs.state, fileNames.board)}. No command shows or changes them. ` +
+      `"${commandText(commandLines.itemRank)}" sets the order of the items.`,
+  },
+  ...rows.map((row): OutLine => ({ level: 'warn', text: `queue row: ${queueRowLine(row)}` })),
+];
 
 const prunedLines = (problems: readonly string[]): readonly OutLine[] =>
   problems.length === 0 ? [] : [{ level: 'warn', text: `Old ${dirs.backups} could not be removed: ${problems.join('; ')}.` }];
@@ -309,6 +323,8 @@ const upgradeAt = async (
   const otherChanges = stateChanges || hooks.value.length > 0;
   const changed = otherChanges || oldHookDue;
 
+  const queueRows = stateChanges ? await planOpenQueueRows(deps, layout, boardKey.value, parsed.core.board?.closed) : [];
+
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
   // With a retired block, the record also gets the version of each block that a stopped run wrote before the record.
   const written = retiredPlan.value.length === 0 ? [] : blocks.filter(({ action }) => action === 'current').map(({ template }) => template);
@@ -335,6 +351,7 @@ const upgradeAt = async (
     ...textless.kept.map((block): OutLine => ({ level: 'warn', text: keptSetupLine(block) })),
     ...(stoppedPaths === '' ? [] : [{ level: 'text' as const, text: `commit the files of an upgrade that stopped: ${stoppedPaths}` }]),
     ...packetFileLines(packetFiles),
+    ...queueRowLines(queueRows),
     ...resumeLines(changes),
     ...(ignored === null ? [] : [{ level: 'text' as const, text: ignored }]),
     ...roleSizeWarnings.map((text): OutLine => ({ level: 'warn', text })),
@@ -359,6 +376,7 @@ const upgradeAt = async (
     gitignore: root.value.gitignore.action,
     rootRepo: root.value.repo,
     ...(packetFiles.ok && packetFiles.value.length > 0 ? { packetFiles: packetFiles.value } : {}),
+    ...(queueRows.length > 0 ? { queueRows } : {}),
     blocks: [
       ...blocks.map((plan) => ({
         name: plan.template.name,

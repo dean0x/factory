@@ -35,7 +35,7 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 14, 'claudeFile', '98631bb533a825db25a8eb6f39b852bdfdcf558696b490fd07838fb498b00394'],
+      ['coordinator', 15, 'claudeFile', '2556a927479577123356c019751273f7889906bb24fd914c7800821858793d5d'],
       ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
       ['worker', 10, 'workerFile', 'b9ccf5581dddbf503dcaaa770ad3f3335df57e60f26ceba8f13e31cc5db22407'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
@@ -130,7 +130,7 @@ const summary = (blocks: readonly { name: string; version: number; target: strin
 describe('block templates', () => {
   it('gives layer 1 the coordinator and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
-      ['coordinator', 14, 'claudeFile'],
+      ['coordinator', 15, 'claudeFile'],
       ['context', 3, 'claudeFile'],
       ['worker', 10, 'workerFile'],
       ['worker-context', 3, 'workerFile'],
@@ -324,7 +324,7 @@ describe('the facts of the coordinator text', () => {
     for (const command of [
       'factory item add', 'factory item update', 'factory item list', 'factory item close', 'factory item doc',
       'factory epic add', 'factory epic list', 'factory epic update', 'factory epic remove',
-      'factory track', 'factory track update', 'factory track remove', 'factory request', 'factory queue', 'factory queue remove',
+      'factory track', 'factory track update', 'factory track remove', 'factory request',
     ]) expect(board).toContain(`\`${command}\``);
   });
 
