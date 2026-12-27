@@ -452,8 +452,9 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         dirs.delete(path);
         return ok(undefined);
       },
-      copyTree: async (from, to, skip) => {
-        if (kindOf(from) === null) return enoent('copy', from);
+      copyTree: async (written, to, skip) => {
+        const from = at(written);
+        if (kindOf(from) === null) return enoent('copy', written);
         const skipped = (key: string): boolean => skip.some((root) => under(root, key));
         const tree = treeKeys(from);
         addDir(to);

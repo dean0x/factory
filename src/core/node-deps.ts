@@ -186,16 +186,16 @@ const infoOf = (info: Stats): PathInfo => ({
   size: info.size,
 });
 
+/** A path that does not exist, or that has a file where a folder should be, has no kind. */
+const MISSING_CODES: readonly string[] = ['ENOENT', 'ENOTDIR'];
+
 const statInfo = async (path: string): Promise<CliResult<PathInfo | null>> => {
   try {
     return ok(infoOf(await stat(path)));
   } catch (cause) {
-    return errorCode(cause) === 'ENOENT' ? ok(null) : failure(`cannot stat ${path}: ${errorCode(cause)}`);
+    return MISSING_CODES.includes(errorCode(cause)) ? ok(null) : failure(`cannot stat ${path}: ${errorCode(cause)}`);
   }
 };
-
-/** A path that does not exist, or that has a file where a folder should be, has no kind. */
-const MISSING_CODES: readonly string[] = ['ENOENT', 'ENOTDIR'];
 
 const lstatInfo = async (path: string): Promise<CliResult<LinkInfo | null>> => {
   try {

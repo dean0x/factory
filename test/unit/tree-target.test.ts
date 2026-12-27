@@ -47,18 +47,6 @@ describe('tree target paths', () => {
     expect(reads()).toEqual([]);
   });
 
-  it('does not probe a child in the user settings folder, by path or by alias', async () => {
-    const hidden = '/user/.claude/node';
-    const deps = depsWithTarget({ env: { HOME: '/user' }, links: { '/alias': '/user/.claude' } });
-    deps.seedDir('/alias/node');
-    const touched: string[] = [];
-    const watched = withFsWatch(deps, (_method, path) => { touched.push(path); });
-    for (const path of [hidden, '/alias/node']) {
-      expect(await locateTreeTarget(watched, linkTo('child', path), ROOT)).toEqual(refused(treeReasons.registrationRefused));
-    }
-    expect(touched.filter((path) => path.startsWith('/user/.claude'))).toEqual([]);
-  });
-
   it('accepts a missing local file so a registered node with the first schema can be checked', async () => {
     const deps = depsWithTarget();
     deps.files.delete(layout.localConfigFile);
@@ -68,10 +56,10 @@ describe('tree target paths', () => {
 
   it.each(['/nodes/../nodes/child', '/nodes/%child'])('refuses the address %s before it checks any path', async (path) => {
     const deps = depsWithTarget();
-    const lstat = vi.spyOn(deps.fs, 'lstat');
+    const stat = vi.spyOn(deps.fs, 'stat');
 
     expect(await locateTreeTarget(deps, linkTo('child', path), ROOT)).toEqual(refused(treeReasons.addressInvalid));
-    expect(lstat).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -116,9 +104,9 @@ describe('tree target paths', () => {
     expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.targetWrongKind));
   });
 
-  it.each(['lstat', 'stat'] as const)('refuses a fault of %s with a fixed reason', async (method) => {
+  it('refuses a fault of the status call with a fixed reason', async () => {
     const deps = depsWithTarget();
-    vi.spyOn(deps.fs, method).mockResolvedValueOnce(failure(`cannot check ${CHILD}`));
+    vi.spyOn(deps.fs, 'stat').mockResolvedValueOnce(failure(`cannot check ${CHILD}`));
 
     expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
   });

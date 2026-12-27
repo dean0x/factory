@@ -1,10 +1,9 @@
-import { dirname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseBlocks, sha256Hex, type BlockSpec } from '../blocks/managed.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps, PathInfo } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { commandLines, commands, commandText, dirs, files, maxFileBytes, mergeBlockNames, mergeLimits, packetFile, privateFile, type CommandText } from '../names.js';
 import { ignoresLine, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
@@ -449,8 +448,6 @@ export const closePacket = async (
     if (!saved.ok) return saved;
     if (!await matchesPacketFile(deps, path, info)) {
       if (review === undefined) return refusal();
-      const plain = await requireNoLinks(deps, layout.home, [dirname(path), dirname(fromPath)]);
-      if (!plain.ok) return plain;
       const held = await check?.();
       if (held?.ok === false) return held;
       const back = await moveToFreePath(deps, path, fromPath, command);

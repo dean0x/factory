@@ -3,7 +3,7 @@ import { failure, safetyRefusal, usageError, type CliResult } from '../cli/error
 import type { BoardConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { LINK_REMEDY, maxPathParts, requireNoLinks } from '../core/root-paths.js';
+import { maxPathParts } from '../core/root-paths.js';
 import {
   commandLines,
   commands,
@@ -50,7 +50,7 @@ import {
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
 import type { LinkEntry } from './doc-entry.js';
-import { DOC_FOLDER_REMEDY, docFolderLinkRemedy, docFolderOf, docLinkLine, factoryDocExists, type DocCommand } from './doc-folders.js';
+import { DOC_FOLDER_REMEDY, docFolderOf, docLinkLine, factoryDocExists, type DocCommand } from './doc-folders.js';
 
 import {
   addItemIn,
@@ -200,23 +200,17 @@ interface BoardEdited<T> {
   readonly doc: BoardDoc;
 }
 
-/** The errors of the file calls hold the path of the machine. A link refusal names only a path below the root, so it stays. */
+/** The errors of the file calls hold the path of the machine, so the text of a read fault goes. */
 const withoutMachinePath = <T>(result: CliResult<T>, path: string, command: DocCommand): CliResult<T> =>
   result.ok || result.error.kind === 'safety'
     ? result
     : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(command)}" again.`);
 
-/**
- * Each file link needs a plain file below the chosen root. Refuse a link on the way (exit 4) or a file over `maxDocBytes`
- * (exit 2). The check does not open the file.
- */
+/** Each file link needs a file below the chosen root. Refuse a file over `maxDocBytes` (exit 2). The check does not open the file. */
 const requireDocFile = async (deps: Deps, root: string, path: string, command: DocCommand, folderName?: string): Promise<CliResult<void>> => {
-  const remedy = folderName === undefined ? LINK_REMEDY : docFolderLinkRemedy(command);
   if (path.split('/').length > maxPathParts) return usageError(`the doc path has more than ${maxPathParts} parts`);
   const full = join(root, path);
-  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path, command);
-  if (!linked.ok) return linked;
-  const info = await deps.fs.lstatInfo(full);
+  const info = await deps.fs.statInfo(full);
   if (!info.ok) return withoutMachinePath(info, path, command);
   const shownPath = shown(path);
   const place = folderName === undefined ? `the ${places.folder}` : `doc folder ${folderName}`;
@@ -243,7 +237,7 @@ const checkFolderDoc = async (
   const { real } = folder.value;
   const file = await requireDocFile(deps, real, entry.path, command, entry.name);
   if (!file.ok) return file;
-  // The link walk starts below the root. A new link at the root must also stop this edit.
+  // A folder that changed during the file check must also stop this edit.
   const after = await docFolderOf(deps, factory, entry.name, declared);
   if (!after.ok) return after;
   if (after.value.kind !== 'resolved' || after.value.real !== real) return safetyRefusal(`folder ${entry.name} changed`, DOC_FOLDER_REMEDY);
@@ -375,11 +369,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       return read.ok ? waitingChange(texts, edit(read.value.waiting)) : read;
     });
 
-  /** The folder must be a folder and not a link, as `lstat` sees it. A link is a security stop (exit 4). */
   const requireFolder = async (path: string, what: string): Promise<CliResult<void>> => {
-    const kind = await deps.fs.lstat(path);
+    const kind = await deps.fs.stat(path);
     if (!kind.ok) return kind;
-    if (kind.value === 'link') return safetyRefusal(`${what} is a link, so ${program} does not use it`, LINK_REMEDY);
     return kind.value === 'dir' ? ok(undefined) : failure(`${what} is not a folder`);
   };
 

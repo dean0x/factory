@@ -6,7 +6,7 @@ import { parseJsonText, STATE_LABEL, STATE_SPEC } from '../state/load.js';
 import { readFileState } from '../migrate/inspect.js';
 import type { Deps } from './deps.js';
 import { deepestListedRootOf, entryOfHome, findHomeInIndex, homeHoldingFolder, indexPathOf, listedRootIn, readHomeIndex } from './home-index.js';
-import { folderKeyOf, isInUserClaudeFolder, isWrittenInside, realPathOf, requireOutsideUserClaudeFolder } from './paths.js';
+import { folderKeyOf, isWrittenInside, realPathOf } from './paths.js';
 import { err, ok, type Err, type Result } from './result.js';
 
 const MAX_WALK_LEVELS = 64;
@@ -243,11 +243,10 @@ const sameFolder = async (deps: Deps, first: string, second: string): Promise<bo
  * current folder is inside another factory folder of the factory list, for example a node that a person runs inside the
  * session of a parent node, the command stops: it does not act on a node that the person did not mean. The deepest listed
  * folder that holds the current folder counts, so a `factory.yaml` in a project clone does not. A list that cannot be read
- * stops the command. In the folder of Claude Code nothing is compared, because the file system gets no call there.
+ * stops the command.
  */
 const envHome = async (deps: Deps, home: string, command: CommandText): Promise<CliResult<{ readonly home: string; readonly source: HomeSource }>> => {
   const source: HomeSource = home === resolve(deps.cwd) ? 'cwd' : 'env';
-  if (isInUserClaudeFolder(deps, home) || isInUserClaudeFolder(deps, deps.cwd)) return ok({ home, source });
   const indexPath = indexPathOf(deps);
   if (indexPath === null) return ok({ home, source });
   const entries = await readHomeIndex(deps, indexPath);
@@ -270,9 +269,6 @@ const chosenHome = async (
   if (homeFlag !== undefined) return ok({ home: resolve(deps.cwd, homeFlag), source: options.tree === true ? 'tree' : 'flag' });
   const fromEnv = deps.env[env.home];
   if (fromEnv !== undefined && fromEnv !== '') return envHome(deps, resolve(deps.cwd, fromEnv), command);
-  // The walk asks about the current folder and every folder above it, so it never starts in the folder of Claude Code.
-  const outside = requireOutsideUserClaudeFolder(deps, deps.cwd, commands.doctor);
-  if (!outside.ok) return outside;
   const found = await findNearestConfig(deps, deps.cwd);
   if (!found.ok) return found;
   if (found.value !== null) {
@@ -310,13 +306,9 @@ export const locateHome = async (
   if (!chosen.ok) return chosen;
   const { source } = chosen.value;
   let home = chosen.value.home;
-  // The check comes before any call on the folder, whatever gave it: a factory folder never sits in the folder of Claude Code.
-  const outside = requireOutsideUserClaudeFolder(deps, home, commands.doctor);
-  if (!outside.ok) return outside;
   if (options.tree === true && !options.checkedRealHome) {
     const real = await deps.fs.realpath(home);
     if (!real.ok) return safetyRefusal(treeReasons.realpathFailed, actionTreeWords.readableFolder);
-    if (isInUserClaudeFolder(deps, real.value)) return safetyRefusal(treeReasons.registrationRefused, actionTreeWords.readableFolder);
     home = real.value;
   }
   const registration = await rootProblemOf(deps, home, readNodeId, options.tree === true);

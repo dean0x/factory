@@ -98,10 +98,10 @@ const markerRepoReady = (deps: Deps, layout: Layout) =>
 
 /** The marker path is a file or it is absent, and the marker is not from a newer version. */
 const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> => {
-  const state = await deps.fs.lstat(layout.stateDir);
+  const state = await deps.fs.stat(layout.stateDir);
   if (!state.ok) return state;
   if (state.value === null) return ok({ kind: 'folder' });
-  const marker = await deps.fs.lstat(layout.nodeJson);
+  const marker = await deps.fs.stat(layout.nodeJson);
   if (!marker.ok) return marker;
   if (marker.value !== null && marker.value !== 'file') {
     return safetyRefusal(

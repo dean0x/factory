@@ -332,7 +332,7 @@ const stageCopyOf = (item: BoardItem): readonly string[] | null => {
 
 /**
  * The docs of an item, in the stored order. Only a stored entry that is text and passes the doc name check is kept. This repeats the
- * name check of the write only: the checks of the file itself (no link, a plain file, the size limit) are
+ * name check of the write only: the checks of the file itself (a file, the size limit) are
  * the job of the reader of the path. A key that is not a list gives an empty list.
  */
 const docsOf = (item: BoardItem): readonly string[] => {

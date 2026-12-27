@@ -1,10 +1,9 @@
 import { join } from 'node:path';
 import { visibleLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { commandLines, program } from '../names.js';
 import { folderNameOf } from './doc-entry.js';
-import { docFolderLinkRemedy, docFolderOf, factoryDocExists } from './doc-folders.js';
+import { docFolderOf, factoryDocExists } from './doc-folders.js';
 import { docEntryOf } from './edit.js';
 
 type Folders = Readonly<Record<string, string>>;
@@ -32,10 +31,7 @@ const docPlaceOf = async (deps: Deps, factory: string, folders: Folders, text: s
   const folder = await docFolderOf(deps, factory, name, declared);
   if (!folder.ok) return none(`refused: ${folder.error.message}`);
   if (folder.value.kind === 'missing') return none(`folder ${name} is missing`);
-  const { real } = folder.value;
-  const file = join(real, entry.value.path);
-  const linked = await requireNoLinks(deps, real, [file], docFolderLinkRemedy(commandLines.requestDoc));
-  return linked.ok ? { text, place: visibleLine(file), found: true } : none('refused: the path below the folder has a link or can not be checked');
+  return { text, place: visibleLine(join(folder.value.real, entry.value.path)), found: true };
 };
 
 /**

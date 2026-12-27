@@ -320,13 +320,6 @@ describe('init: the files that a received root tracks', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('stops with exit 4 when the state path is a link', async () => {
-    const { deps } = received({}, { ...terminal, links: { [`${ROOT}/.factory`]: '/elsewhere' } });
-    const before = snapshot(deps);
-    expect(await runInit(deps, options({ yes: true }))).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('stops with exit 1 and names the step when the coordinator file of the sender holds the blocks already, and keeps the file', async () => {
     const sender = received({}, terminal);
     expect((await runInit(sender.deps, options({ yes: true }))).ok).toBe(true);
@@ -415,14 +408,12 @@ describe('init: links and caps in the tracked set of a received root', () => {
     expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo' })]);
   });
 
-  it('stops with exit 4 and writes nothing when factory.yaml is a link', async () => {
+  it('reads factory.yaml through a link, and the link stays', async () => {
     const { deps } = received({}, { ...terminal, links: { [`${ROOT}/factory.yaml`]: '/elsewhere/factory.yaml' } });
     deps.seed('/elsewhere/factory.yaml', renderConfig(sampleConfig()).shared);
-    const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('factory.yaml is a link');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(await deps.fs.lstat(`${ROOT}/factory.yaml`)).toEqual({ ok: true, value: 'link' });
   });
 
   it('registers the root and warns with the cap when the tracked list is over its cap by one', async () => {
@@ -675,11 +666,9 @@ describe('init: the projects of a received factory', () => {
   it.each([
     ['no URL', undefined],
     ['a file URL whose source is not there', 'file:///src/api'],
-    ['a file URL into the settings folder of Claude Code', 'file:///users/me/.claude/api'],
     ['a bare path', '/src/api'],
   ])('skips the clone of a project with %s, warns and names the folder to fill', async (_name, url) => {
     const { deps, log } = received({ config: withProjects(url) }, terminal);
-    deps.seedDir('/users/me/.claude/api');
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
     expect(log.clones()).toEqual([]);

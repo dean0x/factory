@@ -999,20 +999,10 @@ describe('dismiss ID: the path of the work copy', () => {
     await expectNothingChanged(made, []);
   });
 
-  it('is a security stop when a folder above the work copy is a link, and the primary clone is untouched', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], links: { [`${HOME}/work-copies/web`]: cloneOf('web') } });
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(error.kind).toBe('safety');
-    expect(made.git.commands()).toEqual([]);
-    await expectNothingChanged(made, ['alpha']);
-  });
-
-  it('is a security stop when the real path of the work copy leaves work-copies/, whatever the checks of the path said', async () => {
+  it('is a security stop when the real path of the work copy leaves work-copies/', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], links: { [`${HOME}/work-copies/web`]: '/elsewhere/web' } });
-    // The link appears after the check of the path: lstat still says folder, and the real path leads outside.
-    const hidden: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, lstat: async (path) => (path === `${HOME}/work-copies/web` ? ok('dir' as const) : made.deps.fs.lstat(path)) } };
     made.deps.seedDir('/elsewhere/web/alpha');
-    const result = await runDismiss(hidden, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
+    const result = await runDismiss(made.deps, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.kind).toBe('safety');
     expect(made.git.commands()).toEqual([]);
@@ -1042,6 +1032,7 @@ describe('dismiss ID: the path of the work copy', () => {
           const resolved = await made.deps.fs.realpath(back(path));
           return resolved.ok ? ok(real(resolved.value)) : resolved;
         },
+        stat: (path) => made.deps.fs.stat(back(path)),
         lstat: (path) => made.deps.fs.lstat(back(path)),
         readTextLimited: (path, maxBytes) => made.deps.fs.readTextLimited(back(path), maxBytes),
       },
@@ -1220,9 +1211,8 @@ describe('dismiss ID: the refusals of the path checks speak the words of dismiss
 
   it('says dismiss in the stop for a work copy whose real path leaves work-copies/', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], links: { [`${HOME}/work-copies/web`]: '/elsewhere/web' } });
-    const hidden: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, lstat: async (path) => (path === `${HOME}/work-copies/web` ? ok('dir' as const) : made.deps.fs.lstat(path)) } };
     made.deps.seedDir('/elsewhere/web/alpha');
-    const result = await runDismiss(hidden, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
+    const result = await runDismiss(made.deps, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
     if (result.ok) throw new Error('the command did not fail');
     expect(result.error.message).toBe(
       `the work copy ${alpha} of the worker alpha is not a folder of work-copies/<project>/alpha, so dismiss does not free it`,

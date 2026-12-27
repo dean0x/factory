@@ -57,15 +57,6 @@ describe('readSetupFile', () => {
       return { deps: { ...deps, fs: { ...deps.fs, readTextLimited } }, opened };
     };
 
-    it('stops for a link into the user settings folder of Claude Code, and reads nothing there', async () => {
-      const { deps, opened } = linkedTo('/user/.claude/CLAUDE.md');
-      const error = failureOf(await read(deps));
-      expect(error.kind).toBe('failure');
-      expect(error.message).toBe('setup/coordinator.md leads into the settings folder of Claude Code, or that folder is not known');
-      expect(error.hint).toBe('Correct setup/coordinator.md, then run "factory init" again.');
-      expect(opened).toEqual([]);
-    });
-
     it('reads a link to another folder', async () => {
       const { deps } = linkedTo('/user/notes/coordinator.md');
       expect(await read(deps)).toEqual({ ok: true, value: 'Linked text.\n' });

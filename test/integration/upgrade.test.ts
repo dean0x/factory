@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile, readlink } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -269,27 +269,23 @@ describe('factory upgrade (built binary)', () => {
   });
 
   it.each([
-    ['the setup text', ['setup', 'coordinator.md'], 'setup/coordinator.md'],
-    ['the coordinator CLAUDE.md', ['coordinator', 'CLAUDE.md'], 'coordinator/CLAUDE.md'],
-    ['the coordinator folder', ['coordinator'], 'coordinator'],
-    ['the setup folder', ['setup'], 'setup'],
-  ])('exits 4 for a real link at %s, writes nothing and makes no backup, also in a dry run', async (_name, parts, shown) => {
+    ['the setup text', ['setup', 'coordinator.md']],
+    ['the coordinator CLAUDE.md', ['coordinator', 'CLAUDE.md']],
+    ['the setup folder', ['setup']],
+  ])('renders the setup text through a real link at %s, and the link stays', async (_name, parts) => {
     await initNode();
     const path = join(box.node, ...parts);
     const outside = join(box.root, 'outside');
     await rename(path, outside);
     await symlink(outside, path);
-    for (const args of [['upgrade', '--home', box.node], ['upgrade', '--home', box.node, '--dry-run']]) {
-      const result = await box.run(args);
-      expect(result.code).toBe(4);
-      expect(result.stderr).toContain(`${shown} is a link, so factory does not use it`);
-      expect(result.stderr).toContain('Replace the link with a plain file inside the factory folder, then run "factory doctor".');
-    }
+    await writeFile(join(box.node, 'setup', 'coordinator.md'), 'A rule of the team.\n');
+    const result = await box.run(['upgrade', '--home', box.node, '--yes']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(await readFile(join(box.node, 'coordinator', 'CLAUDE.md'), 'utf8')).toContain('A rule of the team.');
     expect((await lstat(path)).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(box.node, '.factory', 'backups'))).toBe(false);
   });
 
-  it('works for a node home under a linked parent folder, and stops only for a link below the home', async () => {
+  it('works for a node home under a linked parent folder, with a link below the home', async () => {
     const real = join(box.root, 'real-parent');
     const linked = join(box.root, 'linked-parent');
     await mkdir(real, { recursive: true });
@@ -305,9 +301,9 @@ describe('factory upgrade (built binary)', () => {
     const claude = join(real, 'factory', 'coordinator', 'CLAUDE.md');
     await rename(claude, join(box.root, 'outside-claude.md'));
     await symlink(join(box.root, 'outside-claude.md'), claude);
-    const stopped = await box.run(['upgrade', '--home', home]);
-    expect(stopped.code).toBe(4);
-    expect(stopped.stderr).toContain('coordinator/CLAUDE.md is a link');
+    const again = await box.run(['upgrade', '--home', home]);
+    expect(again.code, again.stderr).toBe(0);
+    expect(again.stdout).toContain('Nothing to upgrade.');
   });
 
   it('stops with exit 4 and writes nothing for a copy of a node in a folder that the home index does not list', async () => {
@@ -804,23 +800,16 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
   });
 
   it.each([
-    ['link', /is a link.*Replace the link/], ['parent link', /is a link.*Replace the link/],
     ['bad UTF-8', /not valid UTF-8/], ['too large', /larger than 1048576 bytes/i],
   ] as const)('keeps a template with %s even with overwrite', async (fault, warning) => {
     await initNode();
     const path = join(box.node, '.factory', profilePath);
-    const target = fault === 'parent link' ? join(path, '..') : path;
-    const moved = join(box.root, 'original');
-    if (fault === 'link' || fault === 'parent link') {
-      await rename(target, moved);
-      await symlink(moved, target);
-    } else await writeFile(path, fault === 'bad UTF-8' ? Buffer.from([255]) : 'x'.repeat(1_048_577));
+    await writeFile(path, fault === 'bad UTF-8' ? Buffer.from([255]) : 'x'.repeat(1_048_577));
     const before = await readFile(path);
     const result = await box.run(['upgrade', '--home', box.node, '--overwrite', 'profile-format']);
     expect(result.code, result.stderr).toBe(0);
     expect(result.stderr.split('\n').filter((line) => line.startsWith(`warning: .factory/${profilePath}:`))).toEqual([expect.stringMatching(warning)]);
     expect(Buffer.compare(await readFile(path), before)).toBe(0);
-    if (fault === 'link' || fault === 'parent link') expect(await readlink(target)).toBe(moved);
   });
 
   /** The project of the fixture: a path beside the node folder and no clone URL. */

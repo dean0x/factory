@@ -1,8 +1,6 @@
 import { join, relative } from 'node:path';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { realPathOf, requireOutsideSettings } from '../core/paths.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
 import { claudeSettings, commandText, dirs, keptTexts, localFileModes, program, roles } from '../names.js';
 import { layoutOf } from './layout.js';
@@ -41,27 +39,19 @@ const KEPT_NAMES = [
 
 const takenPath = (home: string, path: string, command: string): CliResult<never> =>
   safetyRefusal(
-    `${relative(home, path)} exists already, or is a link, so ${program} does not write the backup there`,
+    `${relative(home, path)} exists already, so ${program} does not write the backup there`,
     `Move it away, then run "${commandText(command)}" again.`,
   );
 
 /**
- * Write one new file `<stamp>-<suffix>` with mode 600 and return its path. The create-only write never replaces a file and never
- * follows a link, so a file or a link at the path is a stop (exit 4).
+ * Write one new file `<stamp>-<suffix>` with mode 600 and return its path. The create-only write never replaces a file, so a
+ * file at the path is a stop (exit 4).
  */
 export const keepText = async (
   deps: Deps, home: string, suffix: string, text: string, command: string, sync?: true,
 ): Promise<CliResult<string>> => {
   const { backupsDir } = layoutOf(home);
   const path = join(backupsDir, `${timestampOf(deps)}-${suffix}`);
-  const outside = await requireOutsideSettings(deps, backupsDir, command);
-  if (!outside.ok) return outside;
-  const plain = await requireNoLinks(deps, home, [backupsDir]);
-  if (!plain.ok) return plain;
-  const real = await realPathOf(deps, backupsDir);
-  if (!real.ok) return real;
-  const checked = await requireOutsideSettings(deps, real.value, command);
-  if (!checked.ok) return checked;
   const folder = await deps.fs.mkdir(backupsDir);
   if (!folder.ok) return folder;
   const created = await deps.fs.writeTextExclusive(path, text, localFileModes.private, sync);

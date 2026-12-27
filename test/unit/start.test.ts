@@ -2235,16 +2235,6 @@ describe('start: the setup text', () => {
     expect(made.deps.files.get(store)).toBe(text);
   });
 
-  it('writes nothing through a link at the coordinator file', async () => {
-    const made = changed({ links: { [CLAUDE_FILE]: '/elsewhere/CLAUDE.md' } });
-    const before = made.deps.files.get(CLAUDE_FILE);
-    expect(await startFactory(made.deps)).toMatchObject({
-      ok: false, error: { kind: 'safety', message: 'coordinator/CLAUDE.md is a link, so factory does not use it' },
-    });
-    expect(made.deps.files.get(CLAUDE_FILE)).toBe(before);
-    expect(made.deps.files.has('/elsewhere/CLAUDE.md')).toBe(false);
-  });
-
   it('warns about a worker text above the cap, and goes on', async () => {
     const made = make();
     made.deps.seed(`${HOME}/setup/roles/worker.md`, 'x'.repeat(9_000));
@@ -2598,21 +2588,10 @@ describe('start: the managed blocks', () => {
     expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(false);
   });
 
-  it('exits 4 for a link at coordinator/CLAUDE.md, and reads nothing through it', async () => {
-    const error = await stopOf({ links: { [CLAUDE_FILE]: '/outside/CLAUDE.md' } });
-    expect(error.message).toBe('coordinator/CLAUDE.md is a link, so factory does not use it');
-    expect(error.hint).toContain('Replace the link with a plain file');
-  });
-
-  it('exits 4 for a link at the coordinator folder', async () => {
-    const error = await stopOf({ links: { [COORDINATOR]: '/outside' } });
-    expect(error.message).toBe('coordinator is a link, so factory does not use it');
-  });
-
-  it('does not write through a link when the text differs', async () => {
+  it('writes through a link when the text differs, and the link stays', async () => {
     const { deps } = make({ claudeFile: withRole(OLD), links: { [CLAUDE_FILE]: '/outside/CLAUDE.md' } });
-    const result = await startFactory(deps);
-    expect(result.ok).toBe(false);
-    expect(deps.files.has('/outside/CLAUDE.md')).toBe(false);
+    await succeeded(deps);
+    expect(await deps.fs.readTextLimited(CLAUDE_FILE, 1_000_000)).toEqual({ ok: true, value: rendered });
+    expect(await deps.fs.lstat(CLAUDE_FILE)).toEqual({ ok: true, value: 'link' });
   });
 });

@@ -11,7 +11,6 @@ import type { Deps } from '../core/deps.js';
 import { addWorkTree, branchExists, isWorkTreeRoot } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { writeInFolder } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
 import {
@@ -127,9 +126,9 @@ const locateNode = async (deps: Deps, options: WorkerOptions, registry: RecipeRe
   return located.ok ? ok(located.value.home) : located;
 };
 
-/** A folder of the work copies that exists must be a folder. A link is a stop of the link rule before this check. */
+/** A folder of the work copies that exists must be a folder. */
 const requireFolder = async (deps: Deps, path: string, shown: string, again: string): Promise<CliResult<void>> => {
-  const kind = await deps.fs.lstat(path);
+  const kind = await deps.fs.stat(path);
   if (!kind.ok) return kind;
   if (kind.value === null || kind.value === 'dir') return ok(undefined);
   return safetyRefusal(`${shown} is not a folder, so ${program} does not use it`, `Move it away, then run "${again}" again.`);
@@ -164,8 +163,6 @@ const planFolder = async (deps: Deps, home: string, plan: NewFolderPlan): Promis
   const { id, folder } = plan;
   const checked = await requireWorkerFolder(deps, home, plan, newFolderArgs(id, folder));
   if (!checked.ok) return checked;
-  const linked = await requireNoLinks(deps, home, [workerPathsOf(home, id).dir]);
-  if (!linked.ok) return linked;
   const hint = `Choose another id. Then run "${commandText(newFolderArgs('ID', folder))}" again.`;
   const unused = await requireUnusedRecord(deps, home, id, hint);
   return unused.ok ? ok(plan) : unused;
@@ -193,8 +190,6 @@ const planCopy = async (
   const projectCopies = join(layout.workCopiesDir, project.id);
   const workCopy = workCopyOf(home, project.id, id);
   const again = newLine(id, project.id);
-  const linked = await requireNoLinks(deps, home, [clone, workerPathsOf(home, id).dir, workCopy]);
-  if (!linked.ok) return linked;
   for (const [path, shown] of [
     [layout.workCopiesDir, dirs.workCopies],
     [projectCopies, join(dirs.workCopies, project.id)],

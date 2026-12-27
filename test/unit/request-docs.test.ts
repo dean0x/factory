@@ -156,14 +156,6 @@ describe('the new docs of a request', () => {
     await expectRefusal(repo, () => act(repo, 'guides:plan.md', deps), 4, 'is in a protected place or contains one');
   });
 
-  it.each(ACTS)('%s refuses a link below the folder and names itself in the remedy', async (_name, act, again) => {
-    const repo = await nodeWith();
-    const { fs } = repo.deps;
-    const deps = { ...repo.deps, fs: { ...fs, lstat: (path: string) => path === FILE ? Promise.resolve(ok('link' as const)) : fs.lstat(path) } };
-    const error = await expectRefusal(repo, () => act(repo, 'guides:plan.md', deps), 4, 'is a link');
-    expect(error.hint).toContain(`Then run "${again} NAME:PATH".`);
-  });
-
   it.each(ACTS)('%s refuses each bad link text and place', async (_name, act, again) => {
     const repo = await nodeWith();
     for (const path of ['.private/plan.md', '../plan.md', 'docs/FACTORY.local.yaml']) {

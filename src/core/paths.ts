@@ -1,6 +1,6 @@
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { commandText, dirs, env, flags, flagText, type CommandName } from '../names.js';
+import { commandText, dirs, env } from '../names.js';
 import type { Deps } from './deps.js';
 import { ok } from './result.js';
 
@@ -78,15 +78,6 @@ export const isWrittenInside = (deps: Deps, folder: string, path: string): boole
 export const userClaudeFolderOf = (deps: Deps): string | null => {
   const userHome = deps.env[env.userHome];
   return userHome === undefined || userHome === '' ? null : join(resolve(userHome), dirs.claude);
-};
-
-/**
- * True when `path` is the user settings folder of Claude Code or is inside it, by the two paths as they are written. No
- * call of the file system is made. With no user home variable, the folder is not known and the answer is false.
- */
-export const isInUserClaudeFolder = (deps: Deps, path: string): boolean => {
-  const userFolder = userClaudeFolderOf(deps);
-  return userFolder !== null && isWrittenInside(deps, userFolder, path);
 };
 
 /** The folder of the current Claude Code config, or null when its location is not known. */
@@ -186,31 +177,6 @@ export const requireOutsideWorkerSettings = async (deps: Deps, folder: string, a
     if (refused !== null) return refused;
   }
   return ok(undefined);
-};
-
-/** Treat a user folder that we cannot locate as a possible match. The caller handles a target that does not exist. */
-export const leadsToUserClaudeFolder = async (deps: Deps, path: string): Promise<boolean> => {
-  if (hasRelativeSettingsFolder(deps)) return true;
-  const written = await settingsFolderAt(deps, path);
-  if (!written.ok || written.value !== null) return true;
-  const real = await deps.fs.realpath(path);
-  if (!real.ok || real.value === path) return false;
-  const resolved = await settingsFolderAt(deps, real.value);
-  return !resolved.ok || resolved.value !== null;
-};
-
-/**
- * A stop (exit 4) when `folder` is the user settings folder of Claude Code or is inside it. The two paths are compared as
- * they are written, so no call of the file system is made and nothing asks about that folder. With no user home variable,
- * the folder is not known and nothing stops. The remedy names the command to run once the person has chosen another folder.
- */
-export const requireOutsideUserClaudeFolder = (deps: Deps, folder: string, command: CommandName): CliResult<void> => {
-  const userFolder = userClaudeFolderOf(deps);
-  if (userFolder === null || !isInUserClaudeFolder(deps, folder)) return ok(undefined);
-  return safetyRefusal(
-    `${resolve(folder)} is, or is inside, the settings folder of Claude Code ${userFolder}`,
-    `Claude Code owns that folder. Go to another folder, or name one with ${flagText(flags.home)} DIR. Then run "${commandText(command)}".`,
-  );
 };
 
 /**

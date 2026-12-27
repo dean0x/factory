@@ -9,7 +9,7 @@ import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { requireStateRepoCommit } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { err, ok } from '../core/result.js';
-import { requireNoLinks, shownPath } from '../core/root-paths.js';
+import { shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import { blockMergeActions, commandText, commands, dirs, files, flags, flagText, maxDisplayWidth, maxFileBytes, mergeBlockNames,
@@ -64,9 +64,6 @@ interface ApplyRequest {
 const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: string) => {
   const { layout, command, stored, draft, registry, spec } = request;
   const { home, claudeMd } = layout;
-  // The block backup holds owner text, so it must not go out of the node through a link either.
-  const plain = await requireNoLinks(deps, home, [claudeMd, layout.backupsDir]);
-  if (!plain.ok) return plain;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const config = loaded.value;
@@ -108,8 +105,6 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
 };
 
 const nodeStateChange = async (deps: Deps, { layout, spec }: ApplyRequest, plan: BlockPlan) => {
-  const plain = await requireNoLinks(deps, layout.home, [layout.nodeJson]);
-  if (!plain.ok) return plain;
   const state = await planFile(deps, layout.nodeJson, spec.state);
   if (!state.ok) return state;
   if (state.value.kind !== 'current') return failure(`the ${roles.node} state needs an update`, upgradeRemedy);
@@ -275,8 +270,6 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   const located = await locateHomeFolder(deps, home, (base, dir) => readNodeIdentity(base, dir, registry), command);
   if (!located.ok) return err(withRetry(located.error, command));
   const layout = layoutOf(located.value.home);
-  const plain = await requireNoLinks(deps, layout.home, [layout.stateDir]);
-  if (!plain.ok) return err(withRetry(plain.error, command));
   const stored = await readPacket(deps, layout, block, command);
   if (!stored.ok) return err(withRetry(stored.error, command));
   if (stored.value === null) return safetyRefusal(`no packet exists for block ${block}`, upgradeRemedy);

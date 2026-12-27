@@ -8,7 +8,6 @@ import { err, ok } from '../core/result.js';
 import { hasLocalFile, requireInit } from '../config/load.js';
 import { mixConfigValue, SPLIT_SCHEMA_VERSION } from '../config/schema.js';
 import { GIT_ENTRY } from '../core/git.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { stepsBetween, type FileStep, type RootMove } from '../migrate/files.js';
 import { readFileState, refuse } from '../migrate/inspect.js';
 import { planMigrations, runMigrations, type Migration } from '../migrate/runner.js';
@@ -289,17 +288,14 @@ const stateGitignoreActionOf = (original: string | null, text: string): StateGit
 
 /**
  * The plan for the `.gitignore` of the state repo. A state repo from before the registry of the workers or before the inbox
- * lacks a line: the plan adds each missing line and keeps every other line as it is. A link at the path stops the plan
- * (exit 4), and a path that is not a file stops it too (exit 1). The plan reads only.
+ * lacks a line: the plan adds each missing line and keeps every other line as it is. A path that is not a file stops the plan
+ * (exit 1). The plan reads only.
  */
 export const planStateGitignore = async (
   deps: Deps, layout: Layout, command: CommandName = commands.upgrade,
 ): Promise<CliResult<StateGitignorePlan>> => {
   const again = `then run "${commandText(command)}" again.`;
   const commit = `Commit any change in ${dirs.state}, ${again}`;
-  const plain = await requireNoLinks(deps, layout.home, [layout.stateGitignoreFile],
-    `Replace the link with a plain file. ${commit}`);
-  if (!plain.ok) return plain;
   const current = await stateGitignoreOf(deps, layout, command);
   const file = join(dirs.state, files.gitignore);
   const remedy = `Put back a plain UTF-8 file within the size limit. ${commit}`;

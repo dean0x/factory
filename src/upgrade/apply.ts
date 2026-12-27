@@ -6,7 +6,6 @@ import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, initRootRepo } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { inspectParsed, isRecord, requireValid } from '../migrate/inspect.js';
 import { isTextMigration, runMigrations, runTextMigrations, type TextMigration } from '../migrate/runner.js';
@@ -68,10 +67,8 @@ export interface Written {
 }
 
 /** A rollback must not replace an edit that came after our write, or remove a new file in its place. */
-const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<CliResult<'restored' | 'changed'>> => {
+const restoreEntry = async (deps: Deps, entry: Written): Promise<CliResult<'restored' | 'changed'>> => {
   const { path, text, previous } = entry;
-  const plain = await requireNoLinks(deps, home, [path]);
-  if (!plain.ok) return plain;
   if (text === null) {
     if (previous === null) return ok('restored');
     const created = await deps.fs.writeTextExclusive(path, previous, entry.mode ?? 0o644);
@@ -87,7 +84,7 @@ const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<C
 const keptEdit = (home: string, path: string): string => `${relative(home, path)} changed after the write. Your edit stays`;
 
 export const restoreFile = async (deps: Deps, home: string, entry: Written): Promise<CliResult<void>> => {
-  const result = await restoreEntry(deps, home, entry);
+  const result = await restoreEntry(deps, entry);
   if (!result.ok) return result;
   return result.value === 'changed'
     ? failure(`${relative(home, entry.path)} changed after the write. Check the file before you restore it`)
@@ -357,7 +354,7 @@ export const restoreWithOutcome = async (
     if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeBasesDir, entry.path)) continue;
     const allowed = await check?.();
     if (allowed?.ok === false) return { problems, restored };
-    const result = await restoreEntry(deps, home, entry);
+    const result = await restoreEntry(deps, entry);
     if (!result.ok) {
       kept.add(entry.path);
       problems.push(result.error.message);
@@ -377,8 +374,7 @@ export const restoreWithOutcome = async (
     if (kept.has(move.to)) continue;
     const allowed = await check?.();
     if (allowed?.ok === false) return { problems, restored };
-    const plain = await requireNoLinks(deps, home, [move.from, move.to]);
-    const back = plain.ok ? await moveToFreePath(deps, move.to, move.from, command) : plain;
+    const back = await moveToFreePath(deps, move.to, move.from, command);
     if (!back.ok) {
       problems.push(`Cannot move ${relative(home, move.to)} back to ${relative(home, move.from)}: ${back.error.message}`);
       continue;
@@ -389,8 +385,7 @@ export const restoreWithOutcome = async (
   for (const folder of madeDirs) {
     const allowed = await check?.();
     if (allowed?.ok === false) return { problems, restored };
-    const plain = await requireNoLinks(deps, home, [folder]);
-    const removed = plain.ok ? await deps.fs.removeEmptyDir(folder) : plain;
+    const removed = await deps.fs.removeEmptyDir(folder);
     if (removed.ok) restored.push(folder);
     else problems.push(removed.error.message);
   }
@@ -424,7 +419,7 @@ export const writeAll = async (
   for (const file of newFiles) {
     const held = await checkLock?.();
     if (held?.ok === false) return held;
-    const entry = await deps.fs.lstat(file.path);
+    const entry = await deps.fs.stat(file.path);
     if (!entry.ok) return entry;
     if (entry.value !== null && entry.value !== 'file') {
       return failure(
@@ -432,8 +427,6 @@ export const writeAll = async (
           `Move it away, then run "${commandText(command)}" again`,
       );
     }
-    const plain = await requireNoLinks(deps, home, [file.path]);
-    if (!plain.ok) return plain;
     if (file.expected === null && entry.value !== null) return changedDuringRun(relative(home, file.path), command);
     const previous = await readIfFile(deps, file.path);
     if (!previous.ok) return previous;
@@ -463,11 +456,9 @@ export const writeAll = async (
   return ok(undefined);
 };
 
-/** Read a plain file without accepting a link, a directory, or invalid UTF-8 as an absent file. */
+/** Read a file without accepting a folder or invalid UTF-8 as an absent file. */
 export const readSaveText = async (deps: Deps, home: string, path: string): Promise<CliResult<string | null>> => {
-  const plain = await requireNoLinks(deps, home, [path]);
-  if (!plain.ok) return plain;
-  const kind = await deps.fs.lstat(path);
+  const kind = await deps.fs.stat(path);
   if (!kind.ok) return kind;
   if (kind.value === null) return ok(null);
   if (kind.value !== 'file') return failure(`${relative(home, path)} is not a plain file`);
@@ -480,7 +471,7 @@ export const removeComparedFile = async (
 ): Promise<CliResult<void>> => {
   const held = await checkLock();
   if (!held.ok) return held;
-  const info = await deps.fs.lstatInfo(path);
+  const info = await deps.fs.statInfo(path);
   if (!info.ok) return info;
   const current = await readSaveText(deps, home, path);
   if (!current.ok) return current;

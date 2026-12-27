@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path';
 import { folderNameOf } from '../board/doc-entry.js';
-import { docFolderLinkRemedy, docFolderOf, factoryDocExists } from '../board/doc-folders.js';
+import { docFolderOf, factoryDocExists } from '../board/doc-folders.js';
 import { docEntryOf } from '../board/edit.js';
 import { readBoard, type BoardDoc } from '../board/files.js';
 
@@ -32,7 +32,6 @@ import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
 import { notOwnLocalFile } from '../core/own-local.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
-import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import {
   agentVersionOf,
   isAgentNewEnough,
@@ -527,7 +526,7 @@ const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig): 
 
 /**
  * The blocks come from the config of the node and from the setup texts, so a config that is not valid gives no block
- * list. A link in the paths that the check reads fails the check, and nothing is read through it.
+ * list.
  */
 export const checkNodeBlocks = async (
   deps: Deps,
@@ -536,8 +535,6 @@ export const checkNodeBlocks = async (
   openPackets?: ReadonlySet<string>,
 ): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.blocks, `${files.config} is not valid`);
-  const plain = await requireNoRootLinks(deps, layoutOf(home));
-  if (!plain.ok) return failedFrom(checkIds.blocks, plain.error);
   const blocks = await readNodeBlocks(deps, home, state.value);
   if (!blocks.ok) return failedFrom(checkIds.blocks, blocks.error);
   return checkBlocks(blocks.value.statuses, blocks.value.recorded, openPackets, blocks.value.textless);
@@ -545,13 +542,12 @@ export const checkNodeBlocks = async (
 
 /**
  * The inputs that `upgrade` would use for a packet now. Null when one of them has no proof: `upgrade` stops at the same faults, so
- * no packet can count as open. It stops at a link too.
+ * no packet can count as open.
  */
 const currentInputsOf = async (
   deps: Deps, home: string, state: DocState<FactoryConfig>,
 ): Promise<CurrentInputs | null> => {
   if (state.kind !== 'valid') return null;
-  if (!(await requireNoRootLinks(deps, layoutOf(home))).ok) return null;
   const read = await readNodeBlocks(deps, home, state.value);
   if (!read.ok) return null;
   const { statuses, recorded } = read.value;
@@ -563,15 +559,12 @@ const currentInputsOf = async (
 
 /**
  * The stored packets of the edited blocks, judged with the match of `upgrade` and of `packet apply`. Each packet is a warning, because
- * a person must act on it. The check reads nothing through a link of the state folder, and it writes nothing.
+ * a person must act on it. The check writes nothing.
  */
 export const checkPackets = async (
   deps: Deps, home: string, state: DocState<FactoryConfig>,
 ): Promise<CheckResult> => {
-  const layout = layoutOf(home);
-  const plain = await requireNoLinks(deps, home, [layout.stateDir]);
-  if (!plain.ok) return notChecked(checkIds.packets, plain.error.message);
-  const { packets, lines } = await readPacketStatus(deps, layout, () => currentInputsOf(deps, home, state));
+  const { packets, lines } = await readPacketStatus(deps, layoutOf(home), () => currentInputsOf(deps, home, state));
   if (lines.length === 0) return check(checkIds.packets, 'ok', 'no block has a packet');
   return { ...check(checkIds.packets, 'warn', lines.join(' ')), ...(packets.length === 0 ? {} : { packets }) };
 };
@@ -895,10 +888,6 @@ const storedDocFaults = async (
       if (!legacy.ok || !legacy.value) faults.set(name, check(id, 'warn', `folder ${name} is not set here`));
     } else if (!legacy.ok) faults.set(name, check(id, 'fail', `the file name for folder ${name} cannot be checked`));
     else if (legacy.value) faults.set(name, check(id, 'fail', `a doc entry for folder ${name} is not clear`));
-    else {
-      const linked = await requireNoLinks(deps, root, [join(root, entry.value.path)], docFolderLinkRemedy(commandLines.itemDoc));
-      if (!linked.ok) faults.set(name, check(id, 'fail', `folder ${name} has a refused doc path`));
-    }
   }
   return faults;
 };
@@ -946,7 +935,7 @@ const lessonEntries = (text: string): number => text.split('\n').filter((line) =
 
 /**
  * The lessons file of the coordinator against its limits. A missing file is no fault: there are no lessons yet. Any other file that
- * the check cannot show to be good is a failure with a short remedy: a link or another kind of path, a file above
+ * the check cannot show to be good is a failure with a short remedy: a path that is not a file, a file above
  * `lessonLimits.maxBytes` bytes, more than `lessonLimits.maxEntries` entries, and a file that the check cannot look at or read.
  * Only the coordinator writes the file, and the check never changes it. No code enforces that single writer: the role text states it.
  */
@@ -954,10 +943,9 @@ export const checkLessons = async (deps: Deps, home: string): Promise<CheckResul
   const name = `${dirs.state}/${files.lessons}`;
   const path = join(layoutOf(home).stateDir, files.lessons);
   const failed = (text: string): CheckResult => check(checkIds.lessons, 'fail', text);
-  const info = await deps.fs.lstatInfo(path);
+  const info = await deps.fs.statInfo(path);
   if (!info.ok) return failed(`${name} cannot be checked: ${info.error.message}. Check the file.`);
   if (info.value === null) return check(checkIds.lessons, 'ok', 'there is no lessons file yet');
-  if (info.value.kind === 'link') return failed(`${name} is a link. Replace it with a plain file.`);
   if (info.value.kind !== 'file') return failed(`${name} is not a plain file. Replace it with a plain file.`);
   if (info.value.size > lessonLimits.maxBytes) {
     return failed(`${name} is ${info.value.size} bytes, more than ${lessonLimits.maxBytes} bytes. Remove old entries.`);
@@ -1025,7 +1013,7 @@ interface CheckRun {
   readonly docFolderPaths: readonly string[];
 
   readonly localMissing: boolean;
-  /** True when the local file is a link, of another account, or open to write: a security stop. */
+  /** True when the path of the local file holds something that is not a file: a stop. */
   readonly localUnsafe: boolean;
 }
 
@@ -1316,7 +1304,7 @@ export const runDoctor = async (
     failed: summary.fail > 0,
     // The check names `init`: the person has to run it, so this is a usage problem and not a failed check of a good setup.
     ...(localMissing ? { exitCode: exitCodeOf.usage } : {}),
-    // A local file that others can write, that another account owns, or that is a link breaks the security rule.
+    // A local config path that is not a file is a stop.
     ...(localUnsafe && !localMissing ? { exitCode: exitCodeOf.safety } : {}),
   });
 };

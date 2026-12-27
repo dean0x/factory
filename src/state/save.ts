@@ -6,7 +6,7 @@ import {
   stateHeadOf, type IndexEntry, type StateEntries, type StateRepoReady,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks, shownPath } from '../core/root-paths.js';
+import { shownPath } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
 import { commandText, commands, dirs, maxFileBytes, stateLandStop, stateSaveWords, type CommandText } from '../names.js';
@@ -92,8 +92,6 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
   if (!buildCommit || entries.size === 0) return ok({ ...input, entries, commit: null });
   const indexFile = join(stateDir, dirs.locks, 'save-index');
   const clean = async (): Promise<CliResult<void>> => {
-    const plain = await requireNoLinks(deps, dirname(stateDir), [dirname(indexFile)]);
-    if (!plain.ok) return plain;
     const held = await checkLock();
     if (!held.ok) return held;
     const lock = await deps.fs.removeFile(`${indexFile}.lock`);
@@ -154,8 +152,6 @@ export const writeSave = async (
   const { stateDir, command } = plan;
   const home = dirname(stateDir);
   const moves = (plan.moves ?? []).map(({ from, to }) => ({ from, to, fromPath: join(stateDir, from), toPath: join(stateDir, to) }));
-  const plain = await requireNoLinks(deps, home, moves.flatMap(({ fromPath, toPath }) => [fromPath, toPath]));
-  if (!plain.ok) return plain;
   const moved = await applyMoves(deps, moves, journal.moved, command, saveUndoCheck(deps, plan, journal, checkLock));
   if (!moved.ok) return moved;
   for (const file of plan.files) {
@@ -394,9 +390,8 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     }
   }
   for (const { from, to } of moves) {
-    const plain = await requireNoLinks(deps, home, [from, to]);
     const [old, next] = await Promise.all([deps.fs.lstat(from), deps.fs.lstat(to)]);
-    const state = !plain.ok || !old.ok || !next.ok ? 'other' : old.value !== null && next.value === null ? 'old'
+    const state = !old.ok || !next.ok ? 'other' : old.value !== null && next.value === null ? 'old'
       : old.value === null && next.value !== null ? 'new' : 'other';
     note(`${pathName(from)} -> ${pathName(to)}`, state, state === 'old' ? '' : state === 'new' ? 'move stays' : 'move not complete or cannot be checked', restored.has(from));
   }

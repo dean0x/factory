@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import type { CoreConfig, LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { comparable, isInUserClaudeFolder, isSameOrInside } from '../core/paths.js';
+import { comparable, isSameOrInside } from '../core/paths.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
 import { actionTreeKeys, keys, treeReasons } from '../names.js';
 import { layoutOf } from '../state/layout.js';
@@ -31,13 +31,10 @@ export const locateTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: 
   if (!address.ok) return refused(treeReasons.addressInvalid);
 
   const path = resolve(address.value);
-  if (isInUserClaudeFolder(deps, path)) return refused(treeReasons.registrationRefused);
-  const seen = await deps.fs.lstat(path);
+  const seen = await deps.fs.stat(path);
   if (!seen.ok || seen.value === null) return refused(treeReasons.targetUnreadable);
-  // The real path comes before the first call that follows a link, so no call goes to the user folder of Claude Code.
   const real = await deps.fs.realpath(path);
   if (!real.ok) return refused(treeReasons.realpathFailed);
-  if (isInUserClaudeFolder(deps, real.value)) return refused(treeReasons.registrationRefused);
   const childKey = comparable(deps, real.value);
   const rootKey = comparable(deps, rootReal);
   if (isSameOrInside(rootKey, childKey) || isSameOrInside(childKey, rootKey)) return refused(treeReasons.rootOverlap);

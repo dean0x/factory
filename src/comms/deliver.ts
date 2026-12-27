@@ -1,6 +1,5 @@
 import { join, resolve } from 'node:path';
 import type { Deps, PathKind } from '../core/deps.js';
-import { leadsToUserClaudeFolder } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { createInFolder } from '../core/safe-write.js';
 import { address as addressNames, messageFile, messageHeaderLines, nodeInbox, privateFile } from '../names.js';
@@ -42,9 +41,8 @@ const kindOf = async (deps: Deps, path: string): Promise<Step<PathKind | null>> 
   return seen.ok ? ok(seen.value) : err(IO);
 };
 
-/** The real path of the home, found once: a folder with a config file, not in the user settings folder of Claude Code. */
+/** The real path of the home, found once: a folder with a config file. */
 const locateHome = async (deps: Deps, path: string): Promise<Step<string>> => {
-  if (await leadsToUserClaudeFolder(deps, path)) return err(NOT_ANSWERING);
   const home = await kindOf(deps, path);
   if (!home.ok) return home;
   if (home.value !== 'dir') return err(NOT_ANSWERING);
@@ -55,13 +53,11 @@ const locateHome = async (deps: Deps, path: string): Promise<Step<string>> => {
   return config.value === 'file' ? ok(real.value) : err(NOT_ANSWERING);
 };
 
-/** The bytes of one name in the inbox. Only a regular file adds bytes. */
+/** The bytes of one name in the inbox. Only a file adds bytes, also a file that a link leads to. */
 const bytesOf = async (deps: Deps, path: string): Promise<Step<number>> => {
-  const seen = await deps.fs.lstat(path);
-  if (!seen.ok) return err(IO);
-  if (seen.value !== 'file') return ok(0);
   const info = await deps.fs.statInfo(path);
-  return info.ok ? ok(info.value?.size ?? 0) : err(IO);
+  if (!info.ok) return err(IO);
+  return ok(info.value?.kind === 'file' ? info.value.size : 0);
 };
 
 /**

@@ -134,112 +134,6 @@ describe('home: the order', () => {
   });
 });
 
-describe('home: a folder in the settings folder of Claude Code', () => {
-  const USER = '/users/me';
-  const CLAUDE = `${USER}/.claude`;
-  const underClaude = (path: string): boolean => {
-    const lower = path.toLowerCase();
-    return lower === CLAUDE || lower.startsWith(`${CLAUDE}/`);
-  };
-
-  /** A registered factory folder with a config file, a test home at `/users/me`, and the current folder `cwd`. */
-  const factoryIn = (
-    folder: string,
-    cwd = '/w',
-    env: Record<string, string | undefined> = {},
-    os = 'linux',
-  ): { readonly deps: FakeDeps; readonly seen: string[] } => {
-    const deps = createFakeDeps({ cwd, os, env: { XDG_STATE_HOME: '/state', HOME: USER, ...env } });
-    deps.seed(`${folder}/factory.yaml`, 'schema: 2\n');
-    deps.seedDir(cwd);
-    registerRoot(deps, folder, 'demo');
-    return { deps, seen: [] };
-  };
-
-  const expectStop = async (
-    folder: string,
-    homeFlag: string | undefined,
-    cwd = '/w',
-    env: Record<string, string | undefined> = {},
-    os = 'linux',
-  ): Promise<void> => {
-    const { deps, seen } = factoryIn(folder, cwd, env, os);
-    const result = await locateHome(withFsWatch(deps, (_method, path) => seen.push(path)), homeFlag, reader, commands.node);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    if (result.ok) return;
-    expect(result.error.message).toContain('the settings folder of Claude Code /users/me/.claude');
-    expect(result.error.hint).toContain('Then run "factory doctor".');
-    expect(seen.filter(underClaude)).toEqual([]);
-  };
-
-  it.each([CLAUDE, `${CLAUDE}/factory`, `${CLAUDE}/a/b`])('stops for the home flag %s', async (folder) => {
-    await expectStop(folder, folder);
-  });
-
-  it('stops for a relative home flag that resolves into that folder', async () => {
-    await expectStop(`${CLAUDE}/factory`, 'factory', CLAUDE);
-  });
-
-  it('stops for FACTORY_HOME in that folder', async () => {
-    await expectStop(`${CLAUDE}/factory`, undefined, '/w', { FACTORY_HOME: `${CLAUDE}/factory` });
-  });
-
-  it('stops, and asks nothing about the folders, when the current folder is in that folder', async () => {
-    await expectStop(`${CLAUDE}/factory`, undefined, `${CLAUDE}/factory`);
-    await expectStop(`${CLAUDE}/factory`, undefined, `${CLAUDE}/factory/deep/er`);
-    await expectStop(CLAUDE, undefined, CLAUDE);
-  });
-
-  it('stops for a home that the factory list gives, when it is in that folder, and makes no call at or under it', async () => {
-    const { deps, seen } = factoryIn(`${CLAUDE}/factory`, '/w/web/src');
-    registerRoot(deps, `${CLAUDE}/factory`, 'demo', ['/w/web']);
-    const result = await locateHome(withFsWatch(deps, (_method, path) => seen.push(path)), undefined, reader, commands.node);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(seen.filter(underClaude)).toEqual([]);
-  });
-
-  it('stops for a folder that differs only in the case of letters on macOS', async () => {
-    await expectStop('/users/me/.CLAUDE/factory', '/users/me/.CLAUDE/factory', '/w', {}, 'darwin');
-  });
-
-  it('does not stop for a folder with the same start in its name, or for the case of letters on Linux', async () => {
-    expect(await located(factoryIn('/users/me/.claude-factory', '/w').deps, '/users/me/.claude-factory')).toMatchObject({
-      source: 'flag',
-    });
-    expect(await located(factoryIn('/users/me/.CLAUDE/factory').deps, '/users/me/.CLAUDE/factory')).toMatchObject({
-      source: 'flag',
-    });
-  });
-
-  it('refuses a tree root alias into that folder without file access there', async () => {
-    const home = `${CLAUDE}/factory`;
-    const alias = '/alias/factory';
-    const deps = createFakeDeps({ env: { XDG_STATE_HOME: '/state', HOME: USER }, links: { '/alias': CLAUDE } });
-    deps.seedDir(alias);
-    deps.seed(`${home}/factory.yaml`, 'schema: 2\n');
-    registerRoot(deps, home, 'demo');
-    const seen: string[] = [];
-
-    const result = await locateHome(withFsWatch(deps, (_method, path) => seen.push(path)), alias, reader, commands.doctor, { tree: true });
-    expect(result).toMatchObject({
-      ok: false, error: { kind: 'safety', message: treeReasons.registrationRefused, hint: actionTreeWords.readableFolder },
-    });
-    expect(seen.filter(underClaude)).toEqual([]);
-  });
-
-  it('does not stop for a home flag outside that folder when the current folder is in it, and asks nothing about it', async () => {
-    const { deps, seen } = factoryIn('/w/node', `${CLAUDE}/work`);
-    const result = await locateHome(withFsWatch(deps, (_method, path) => seen.push(path)), '/w/node', reader, commands.node);
-    expect(result).toMatchObject({ ok: true, value: { home: '/w/node', source: 'flag' } });
-    expect(seen.filter(underClaude)).toEqual([]);
-  });
-
-  it('does not stop when the variable of the user home is not set', async () => {
-    const { deps } = factoryIn(`${CLAUDE}/factory`, '/w', { HOME: undefined });
-    expect(await located(deps, `${CLAUDE}/factory`)).toMatchObject({ source: 'flag' });
-  });
-});
-
 describe('home: the index', () => {
   const INDEX_HOME = '/w/web-factory';
   const indexed = (cwd: string, env: Record<string, string | undefined> = {}): FakeDeps => {
@@ -365,18 +259,6 @@ describe('home: a git work tree of a listed project', () => {
     expect(error.message).toContain(FACTORY);
     expect(error.message).toContain('/w/second');
     expect(error.hint).toContain('--home DIR');
-  });
-
-  it('stops for a factory folder in the settings folder of Claude Code, and makes no call at or under it', async () => {
-    const claude = '/users/me/.claude/factory';
-    const { deps } = treeDeps(undefined, TREE, { HOME: '/users/me' });
-    deps.seed(`${claude}/factory.yaml`, 'schema: 2\n');
-    registerRoot(deps, claude, 'demo', [PROJECT]);
-    deps.files.delete(`${FACTORY}/factory.yaml`);
-    const seen: string[] = [];
-    const result = await locateHome(withFsWatch(deps, (_method, path) => seen.push(path)), undefined, reader, commands.node);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(seen.filter((path) => path.startsWith('/users/me/.claude'))).toEqual([]);
   });
 });
 

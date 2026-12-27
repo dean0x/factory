@@ -72,7 +72,7 @@ export const reportLines = (report: NodeReport, notes: ReportNotes): readonly Ou
  * document is the one that the builder makes for `status` too. Each run writes it to the report file, and the file holds the same
  * text as `report --json`. The flag `--since` is not available yet (the report has no events), so it is a usage error. A node whose
  * board cannot be read has no report: the command fails with the error of the board and writes no file. Any fault of the write is an
- * error of the command, and a link is a security stop (exit 4).
+ * error of the command.
  */
 export const runReport = async (
   deps: Deps,

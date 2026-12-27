@@ -146,7 +146,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
  *   is one warning that names the worker. It is not tried again, and the run goes on. A pane that the launch made stays. A worker
  *   whose pane waits on a folder trust question is one of the failed workers, and `waitsOnTrust` names it too.
  * A folder with no valid record is skipped with a warning. The warnings are printed at once. The failure is a list of the workers
- * that can not be read (a workers folder that is a link is a security stop), and nothing has started then.
+ * that can not be read, and nothing has started then.
  */
 export const recoverWorkers = async (deps: Deps, request: RecoveryRequest): Promise<CliResult<RecoveryRun>> => {
   const listed = await listWorkerRecords(deps, request.home);

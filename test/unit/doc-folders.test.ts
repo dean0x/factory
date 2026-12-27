@@ -82,18 +82,17 @@ describe('external doc folders', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['root', 'below', 'parent'] as const)('refuses a linked %s', async (where) => {
+  it.each(['root', 'parent'] as const)('refuses a linked %s', async (where) => {
     const repo = await node(dir);
     repo.deps.seed(`${dir}/plan.md`, '# Plan');
     const fs = repo.deps.fs;
     const deps = { ...repo.deps, fs: { ...fs,
       lstatInfo: (path: string) => where === 'root' && path === dir ? Promise.resolve(ok({ kind: 'link' as const })) : fs.lstatInfo(path),
       realpath: (path: string) => where === 'parent' && path === dir ? Promise.resolve(ok(HOME)) : fs.realpath(path),
-      lstat: (path: string) => where === 'below' && path === `${dir}/plan.md` ? Promise.resolve(ok('link' as const)) : fs.lstat(path),
     } };
     const sink = captureSink();
     expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
-    const reason = { root: 'is not a plain folder', below: 'is a link', parent: 'is in a protected place or contains one' }[where];
+    const reason = { root: 'is not a plain folder', parent: 'is in a protected place or contains one' }[where];
     expect(sink.errors.join('')).toContain(reason);
     expect(repo.textOf('board.json')).toBe(board);
     expect(repo.commits).toEqual([]);
@@ -143,8 +142,11 @@ describe('external doc folders', () => {
     const deps = { ...repo.deps, fs: { ...fs,
       lstatInfo: async (path: string) => {
         if (replaced && path === dir) return ok({ kind: 'link' as const });
-        if (path === `${dir}/plan.md`) replaced = true;
         return fs.lstatInfo(path);
+      },
+      statInfo: async (path: string) => {
+        if (path === `${dir}/plan.md`) replaced = true;
+        return fs.statInfo(path);
       },
     } };
     const sink = captureSink();
@@ -154,15 +156,14 @@ describe('external doc folders', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['lstatInfo', 'lstat'] as const)('keeps machine paths out of a JSON doc error from %s', async (method) => {
+  it('keeps machine paths out of a JSON doc error', async () => {
     const repo = await node(dir);
     const file = `${dir}/plan.md`;
     repo.deps.seed(file, '# Plan');
     const fs = repo.deps.fs;
     const fault = failure(`access denied for ${file}`);
     const deps = { ...repo.deps, fs: { ...fs,
-      lstatInfo: (path: string) => method === 'lstatInfo' && path === file ? Promise.resolve(fault) : fs.lstatInfo(path),
-      lstat: (path: string) => method === 'lstat' && path === file ? Promise.resolve(fault) : fs.lstat(path),
+      statInfo: (path: string) => path === file ? Promise.resolve(fault) : fs.statInfo(path),
     } };
     const sink = captureSink();
     expect(await runCli([...link, 'guides:plan.md', '--json'], deps, sink)).toBe(1);
@@ -253,9 +254,9 @@ describe('external doc folders', () => {
     let checked = false;
     const fs = repo.deps.fs;
     const deps = { ...repo.deps, fs: { ...fs,
-      lstatInfo: async (path: string) => {
+      statInfo: async (path: string) => {
         if (path === `${dir}/plan.md`) checked = true;
-        return fs.lstatInfo(path);
+        return fs.statInfo(path);
       },
       realpath: (path: string) => checked && path === dir ? Promise.resolve(ok('/exports/archive')) : fs.realpath(path),
     } };

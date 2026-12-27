@@ -883,15 +883,6 @@ describe('node send', () => {
       expect(deps.files.get('/real/web/.factory/.gitignore')).toBe('state/\nlocks/\n');
     });
 
-    it('fails with exit 1 for a link as the inbox, and writes nothing through it', async () => {
-      const deps = listedSendable({ links: { [INBOX]: '/elsewhere' } });
-      deps.seedDir(INBOX);
-      const result = await sendLine(deps);
-      expect(result.code, result.err).toBe(1);
-      expect(result.err).toContain('must not be links');
-      expect([...deps.files.keys()].filter((path) => path.startsWith('/elsewhere/') || path.startsWith(`${INBOX}/`))).toEqual([]);
-    });
-
     it('refuses a full inbox with exit 3, because the inbox stays within its count', async () => {
       const deps = listedSendable();
       for (let index = 0; index < nodeInbox.maxFiles; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
@@ -1060,9 +1051,9 @@ describe('node send', () => {
     }],
     ['a child with no state folder', 1, nodeSendReasons.io, () => ({ deps: sendable({ stateFolder: false }) })],
     ['another id in the child', 1, nodeSendReasons.mismatch, () => ({ deps: sendable({ homes: { [CHILD]: configOf('other', 1) } }) })],
-    ['a link as the inbox', 1, nodeSendReasons.io, () => {
-      const deps = sendable({ links: { [INBOX]: '/elsewhere' } });
-      deps.seedDir(INBOX);
+    ['a file as the inbox', 1, nodeSendReasons.io, () => {
+      const deps = sendable();
+      deps.seed(INBOX, 'old\n');
       return { deps };
     }],
   ];

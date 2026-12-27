@@ -6,7 +6,6 @@ import { runCli } from '../../src/cli/run.js';
 import { requireCoordinatorFolder } from '../../src/commands/launch-checks.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { ok } from '../../src/core/result.js';
 import { blockNames, maxFileBytes, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE, SHARE_LIST_PART, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
@@ -258,19 +257,6 @@ describe('start without the merge ignore rule', () => {
 });
 
 describe('launch checks of the role files', () => {
-  for (const command of launches) {
-    it(`${command} refuses a linked worker role file without a read`, async () => {
-      const { deps, tmux } = await make();
-      const counted = countReadsOf(deps, layoutOf(HOME).workerMd);
-      const linked = { ...counted.deps, fs: { ...counted.deps.fs,
-        lstat: async (path: string) => path === layoutOf(HOME).workerMd
-          ? ok('link' as const) : counted.deps.fs.lstat(path),
-      } };
-      expectRefusal(await launch(linked, command), 'link');
-      expect(counted.count()).toBe(0);
-      expect(paneStarts(tmux)).toEqual([]);
-    });
-  }
   for (const command of ['start', 'reboot'] as const) {
     it(`${command} renders intact role blocks that are out of date`, async () => {
       const { deps, config } = await make(sampleConfig(), false);
@@ -328,15 +314,11 @@ describe('launch checks of the role files', () => {
     expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([ignoreNotice]);
   });
 
-  it.each(['negation', 'link', 'large', 'invalid UTF-8', 'lock'] as const)(
+  it.each(['negation', 'large', 'invalid UTF-8', 'lock'] as const)(
     'start leaves every file unchanged after a %s refusal', async (fault) => {
       const { deps, tmux } = await makeOldNode();
       const ignore = layout.stateGitignoreFile;
       const lock = `${layout.locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
-      const lstat = deps.fs.lstat;
-      const checked = { ...deps, fs: { ...deps.fs, lstat: (path: string) =>
-        fault === 'link' && path === ignore ? Promise.resolve(ok('link' as const)) : lstat(path),
-      } };
       if (fault === 'negation') deps.seed(ignore, `!/merge/\n${oldIgnore}`);
       if (fault === 'large') deps.seed(ignore, 'x'.repeat(maxFileBytes + 1));
       if (fault === 'invalid UTF-8') deps.invalidUtf8.add(ignore);
@@ -344,8 +326,6 @@ describe('launch checks of the role files', () => {
       const expected = {
         negation: ['safety', '.factory/.gitignore has a rule on line 1 that includes the merge folder',
           'Remove that line. Commit the change in .factory, then run "factory start" again.'],
-        link: ['safety', '.factory/.gitignore is a link, so factory does not use it',
-          'Replace the link with a plain file. Commit any change in .factory, then run "factory start" again.'],
         large: ['failure', `cannot read ${ignore}: larger than ${maxFileBytes} bytes`,
           'Put back a plain UTF-8 file within the size limit. Commit any change in .factory, then run "factory start" again.'],
         'invalid UTF-8': ['failure', `cannot read ${ignore}: the bytes are not valid UTF-8`,
@@ -354,7 +334,7 @@ describe('launch checks of the role files', () => {
           'Wait for the other process to finish, then run "factory start" again.'],
       }[fault];
       const before = new Map(deps.files);
-      expect(await launch(checked, 'start')).toMatchObject({ ok: false, error: {
+      expect(await launch(deps, 'start')).toMatchObject({ ok: false, error: {
         kind: expected[0], message: expected[1], hint: expected[2],
       } });
       expect(deps.files).toEqual(before);

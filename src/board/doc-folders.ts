@@ -3,7 +3,6 @@ import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { isWrittenInside, realPathOf, userClaudeFolderOf } from '../core/paths.js';
 import { absoluteEnv, userStatePathOf } from '../core/private-file.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
 import { commandLines, commands, commandText, env, files, flags, flagText, keys, program } from '../names.js';
 
@@ -58,9 +57,6 @@ export const docFolderOf = async (deps: Deps, factory: string, name: string, pat
 
 /** A legacy factory file with this exact text is not a new folder link. Inspect its name, but do not open it. */
 export const factoryDocExists = async (deps: Deps, factory: string, text: string): Promise<CliResult<boolean>> => {
-  const path = join(factory, text);
-  const parents = await requireNoLinks(deps, factory, [dirname(path)], docFolderLinkRemedy(commandLines.itemDoc));
-  if (!parents.ok) return usageError(`the ${program} file name cannot be checked`);
-  const info = await deps.fs.lstat(path);
+  const info = await deps.fs.lstat(join(factory, text));
   return info.ok ? ok(info.value === 'file' || info.value === 'link') : usageError(`the ${program} file name cannot be checked`);
 };

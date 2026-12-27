@@ -699,17 +699,6 @@ describe('upgrade: the Git hook of an earlier version in the state repo', () => 
       expect(error.message).toContain('has an unfinished merge for these paths: node.json');
     });
 
-    it('when a link appears at a path of the factory folder after the plan, and names the link', async () => {
-      const links: Record<string, string> = {};
-      const error = await refused({ links, run: (inner) => (call) => {
-        // The ready check of the state repo runs `status`; the link check that follows it finds the link.
-        if (call.args.includes('status')) links[WORKER] = '/outside/worker.md';
-        return inner(call);
-      } });
-      expect(error.kind).toBe('safety');
-      expect(error.message).toContain('is a link');
-    });
-
     it('when the git config has a reserved filter name, and names the key', async () => {
       const error = await refused({ run: (inner) => (call) =>
         call.args.includes('--show-scope') ? exited(0, 'local\0filter.unset.clean\ngit-lfs clean\0') : inner(call) });
@@ -1156,21 +1145,15 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(wholeState(deps)).toEqual(before);
   });
 
-  it('exits 4 for a .gitignore that is a link, writes nothing, and leaves the target as it is, also in a dry run', async () => {
+  it('adds its lines to a .gitignore through a link, and the link stays', async () => {
     const links: Record<string, string> = {};
-    const { deps, gitSince } = await makeNode({ links });
-    deps.files.set(STATE_IGNORE, BEFORE_WORKERS);
+    const { deps } = await makeNode({ links });
     links[STATE_IGNORE] = '/outside/ignore';
-    deps.files.set('/outside/ignore', BEFORE_WORKERS);
-    const before = wholeState(deps);
-    for (const dryRun of [false, true]) {
-      const error = refusal(await upgrade(deps, currentSpec, { dryRun }));
-      expect(error.kind).toBe('safety');
-      expect(error.message).toBe('.factory/.gitignore is a link, so factory does not use it');
-    }
-    expect(wholeState(deps)).toEqual(before);
-    expect(text(deps, '/outside/ignore')).toBe(BEFORE_WORKERS);
-    expect(gitSince().filter(notAPlanRead)).toEqual([]);
+    deps.files.delete(STATE_IGNORE);
+    deps.seed('/outside/ignore', BEFORE_WORKERS);
+    success(await upgrade(deps, currentSpec));
+    expect(text(deps, '/outside/ignore')).toBe(`${BEFORE_WORKERS}${LINE}`);
+    expect(await deps.fs.lstat(STATE_IGNORE)).toEqual({ ok: true, value: 'link' });
   });
 
   it('adds its lines to a .gitignore with a change that is not committed, and commits the change too', async () => {
@@ -1887,12 +1870,11 @@ describe('upgrade: a replaced block keeps its old text in a backup file', () => 
     expect(text(deps, CLAUDE)).toBe(before.get(CLAUDE));
   });
 
-  it('stops with exit 4 and writes nothing when the backups folder is a link', async () => {
+  it('keeps the replaced text in a backups folder that is a link', async () => {
     const { deps } = await makeNode({ links: { [BACKUPS]: '/outside/backups' } });
     editContext(deps);
-    const before = snapshot(deps);
-    expect(refusal(await upgrade(deps, currentSpec, { overwrite: ['context'] })).kind).toBe('safety');
-    expect(snapshot(deps)).toEqual(before);
+    success(await upgrade(deps, currentSpec, { overwrite: ['context'] }));
+    expect([...deps.files.keys()].filter((path) => path.startsWith('/outside/backups/'))).toHaveLength(1);
   });
 
   describe('in a factory session', () => {
@@ -4086,22 +4068,6 @@ describe('upgrade: a write path that is not a plain file, on a real disk', () =>
         expect(await readFile(join(base, 'elsewhere', 'keep.txt'), 'utf8')).toBe('kept');
       },
     ],
-    [
-      'a link to a plain file',
-      async (path, base) => {
-        await writeFile(join(base, 'target.txt'), 'kept', 'utf8');
-        await symlink(join(base, 'target.txt'), path);
-      },
-      async (path, base) => {
-        expect((await lstat(path)).isSymbolicLink()).toBe(true);
-        expect(await readFile(join(base, 'target.txt'), 'utf8')).toBe('kept');
-      },
-    ],
-    [
-      'a link to nothing',
-      async (path, base) => symlink(join(base, 'missing'), path),
-      async (path) => expect((await lstat(path)).isSymbolicLink()).toBe(true),
-    ],
   ];
 
   it.each(shapes)('stops at %s, records no change for it, and leaves it as it is after the files are put back', async (_name, make, check) => {
@@ -4266,66 +4232,25 @@ const wholeState = (deps: FakeDeps): { readonly files: Map<string, string>; read
   };
 };
 
-describe('upgrade: the link rule', () => {
+describe('upgrade: a link in the factory folder', () => {
   it.each([
-    ['the setup folder', `${HOME}/setup`, 'setup'],
-    ['the setup text of the coordinator', `${HOME}/setup/coordinator.md`, 'setup/coordinator.md'],
-    ['the roles folder of the setup', `${HOME}/setup/roles`, 'setup/roles'],
-    ['the setup text of the workers', `${HOME}/setup/roles/worker.md`, 'setup/roles/worker.md'],
-    ['the coordinator folder', `${HOME}/coordinator`, 'coordinator'],
-    ['the coordinator CLAUDE.md', CLAUDE, 'coordinator/CLAUDE.md'],
-    ['the state folder', `${HOME}/.factory`, '.factory'],
-    ['the worker file', WORKER, '.factory/roles/worker.md'],
-    ['the backup folder', `${HOME}/.factory/backups`, '.factory/backups'],
-  ])('stops with exit 4 for a link at %s, writes nothing and makes no backup, also in a dry run', async (_name, path, shown) => {
+    ['the coordinator CLAUDE.md', CLAUDE],
+    ['the setup folder', `${HOME}/setup`],
+  ])('renders a block through a link at %s, and the link stays', async (_name, path) => {
     const links: Record<string, string> = {};
-    const { deps, gitSince } = await makeNode({ links });
-    links[path] = '/outside/target';
-    const before = wholeState(deps);
-    for (const dryRun of [false, true]) {
-      const error = refusal(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { dryRun }));
-      expect(error.kind).toBe('safety');
-      expect(error.message).toBe(`${shown} is a link, so factory does not use it`);
-      expect(error.hint).toBe('Replace the link with a plain file inside the factory folder, then run "factory doctor".');
+    const { deps } = await makeNode({ links });
+    // The entry moves away, and the link takes its place.
+    deps.seedDir('/outside');
+    for (const [file, content] of [...deps.files]) {
+      if (file !== path && !file.startsWith(`${path}/`)) continue;
+      deps.files.delete(file);
+      deps.seed(`/outside/target${file.slice(path.length)}`, content);
     }
-    expect(wholeState(deps)).toEqual(before);
-    expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
-    expect(gitSince().filter(notAPlanRead)).toEqual([]);
-  });
-
-  it('stops for a link in an overwrite run too, and does not follow it to add a block', async () => {
-    const links: Record<string, string> = {};
-    const { deps } = await makeNode({ links });
-    links[WORKER] = '/outside/worker.md';
-    deps.files.delete(WORKER);
-    const before = wholeState(deps);
-    const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['worker'] }));
-    expect(error.kind).toBe('safety');
-    expect(wholeState(deps)).toEqual(before);
-  });
-
-  it('makes the link check before it reads the setup text, so a text behind a link is never read', async () => {
-    const links: Record<string, string> = {};
-    const { deps } = await makeNode({ links });
-    links[`${HOME}/setup/coordinator.md`] = '/outside/notes.md';
-    deps.files.set(`${HOME}/setup/coordinator.md`, '<!-- factory:begin coordinator v1 sha256=abc -->\n');
-    const error = refusal(await upgrade(deps));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('is a link');
-  });
-
-  it.each([
-    ['the backup folder', `${HOME}/.factory/backups`, '.factory/backups'],
-    ['the .gitignore of the state repo', `${HOME}/.factory/.gitignore`, '.factory/.gitignore'],
-  ] as const)('stops with exit 4 for a link at %s', async (_name, path, shown) => {
-    const links: Record<string, string> = {};
-    const { deps } = await makeNode({ links });
-    registerRoot(deps, HOME, 'demo');
+    deps.dirs.delete(path);
     links[path] = '/outside/target';
-    const sink = captureSink();
-    expect(await runCli(['upgrade', '--home', HOME], deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toContain(`${shown} is a link, so factory does not use it`);
-    expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
+    success(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.'))));
+    expect(await deps.fs.readTextLimited(CLAUDE, 1_000_000)).toMatchObject({ ok: true, value: expect.stringContaining('New coordinator text.') });
+    expect(await deps.fs.lstat(path)).toEqual({ ok: true, value: 'link' });
   });
 
   it('does not move a CLAUDE.md that is a link from the top of a root of schema 1', async () => {

@@ -219,7 +219,7 @@ const nextLine = (
  * from the writer clock. Another hook event keeps that time, or takes the event time from an older Stop line with no finish
  * time. A status line write keeps the stored event, event time and finish time. A null percent clears the stored percent.
  * A write replaces a stored file that is not valid. The writer refuses a session id that is not a UUID, an event off the list
- * or a percent outside 0-100. If the folder or file is a link, the safe write gives a security stop (exit 4).
+ * or a percent outside 0-100.
  *
  * A lock file beside the line (`hookNames.heartbeatLock`) lets one writer at a time read, merge and write. The writer reads
  * the line again and takes the time inside the lock. If the writer does not get the lock within the wait bound, it writes

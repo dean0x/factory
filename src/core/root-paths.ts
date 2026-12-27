@@ -12,7 +12,6 @@ import {
   program,
   roles,
 } from '../names.js';
-import type { Layout } from '../state/layout.js';
 import type { Deps } from './deps.js';
 import { projectFolderKey } from './project-path.js';
 import { ok } from './result.js';
@@ -62,23 +61,6 @@ export const requireNoLinks = async (
   }
   return ok(undefined);
 };
-
-/**
- * The paths that `init`, `upgrade` and `doctor` read or write below the factory folder, and that the link rule covers:
- * the setup folder and its two texts, the coordinator folder and its `CLAUDE.md`, the worker file and the backups. The
- * local file has its own check, with its own remedy line, in `localFileAccess`.
- */
-export const linkCheckedPaths = (layout: Layout): readonly string[] => [
-  layout.setupCoordinatorFile,
-  layout.setupWorkerFile,
-  layout.claudeMd,
-  layout.workerMd,
-  layout.backupsDir,
-];
-
-/** Check the link rule for every path that the commands read or write below the factory folder. */
-export const requireNoRootLinks = (deps: Deps, layout: Layout): Promise<CliResult<void>> =>
-  requireNoLinks(deps, layout.home, linkCheckedPaths(layout));
 
 const lowerKey = (path: string): string => path.normalize('NFKC').toLowerCase();
 

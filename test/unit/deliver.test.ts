@@ -212,12 +212,13 @@ describe('deliver: the folders of the child', () => {
   it.each([
     ['the state folder', STATE],
     ['the inbox', INBOX],
-  ])('gives an I/O fault when %s is a link, and writes nothing', async (_name, path) => {
+  ])('writes the message through a link at %s, and the link stays', async (_name, path) => {
     const deps = readyChild({ links: { [path]: '/elsewhere' } });
-    deps.seedDir(INBOX);
-    const files = new Map(deps.files);
-    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'io' });
-    expect(deps.files).toEqual(files);
+    if (path === STATE) deps.dirs.delete(STATE);
+    deps.seedDir(`/elsewhere${INBOX.slice(path.length)}`);
+    expect(await deliver(deps, watched(deps).ping)).toMatchObject({ kind: 'written' });
+    expect(await deps.fs.readTextLimited(FILE, 1000)).toEqual({ ok: true, value: TEXT });
+    expect(await deps.fs.lstat(path)).toEqual({ ok: true, value: 'link' });
   });
 
   it('gives an I/O fault when the inbox is a file, and keeps the file', async () => {
@@ -292,10 +293,10 @@ describe('deliver: the caps of the inbox', () => {
     expect(inboxFiles(over)).toEqual([`${INBOX}/big.md`]);
   });
 
-  it('adds the bytes of regular files only: a link in the inbox adds none', async () => {
+  it('adds the bytes of a file that a link in the inbox leads to', async () => {
     const deps = readyChild({ links: { [`${INBOX}/big.md`]: '/elsewhere/big.md' } });
     deps.seed(`${INBOX}/big.md`, 'x'.repeat(nodeInbox.maxBytes));
-    expect((await deliver(deps, watched(deps).ping)).kind).toBe('written');
+    expect((await deliver(deps, watched(deps).ping)).kind).toBe('full');
   });
 
   it('gives full for a new file that is larger than the byte cap, and makes no inbox', async () => {

@@ -5,7 +5,6 @@ import type { Deps } from '../core/deps.js';
 import { workerFolderHome } from '../core/home.js';
 import { isWrittenInside, requireOutsideWorkerSettings, rerunOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
-import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
 import { tmuxFolderWord } from '../launch/tmux.js';
 import { commandLines, commands, commandText, dirs, places, roles } from '../names.js';
 import { workCopyOf, type WorkerLocation } from './registry.js';
@@ -14,7 +13,7 @@ export const resumeLine = (workerId: string): string => `${commandLines.workerRe
 
 export const resumeCommand = (workerId: string): string => commandText(resumeLine(workerId));
 
-/** The work copy must be the exact folder of its worker, with no link below the Factory folder. */
+/** The work copy must be the exact folder of its worker. */
 const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workCopy: string): Promise<CliResult<void>> => {
   if (!isAbsolute(workCopy)) return failure(`the work copy of the ${roles.worker} ${workerId} is not an absolute path`);
   const project = basename(dirname(workCopy));
@@ -24,12 +23,9 @@ const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workC
       `Check the record of the ${roles.worker}. Then run "${resumeCommand(workerId)}" again.`,
     );
   }
-  const linked = await requireNoLinks(deps, home, [workCopy]);
-  if (!linked.ok) return linked;
-  const kind = await deps.fs.lstat(workCopy);
+  const kind = await deps.fs.stat(workCopy);
   if (!kind.ok) return kind;
   if (kind.value === 'dir') return ok(undefined);
-  if (kind.value === 'link') return safetyRefusal(`the work copy of the ${roles.worker} ${workerId} became a link`, LINK_REMEDY);
   return failure(
     `the work copy ${workCopy} of the ${roles.worker} ${workerId} is not a folder`,
     `Restore the folder. Then run "${resumeCommand(workerId)}" to try again.`,

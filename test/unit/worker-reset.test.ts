@@ -5,7 +5,6 @@ import { runCli } from '../../src/cli/run.js';
 import { selfReset } from '../../src/commands/self.js';
 import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
-import { ok } from '../../src/core/result.js';
 import { launchArgv } from '../../src/launch/argv.js';
 import { maxFileBytes, resetConfirm, roleText, schemaIds, type HookEvent, type ResetKind } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
@@ -518,11 +517,7 @@ describe('the refusals of the path checks speak the words of reset', () => {
   it('a work copy whose real path leaves work-copies/ is exit 4, and says worker reset', async () => {
     const world = await make({ links: { [`${HOME}/work-copies/web`]: '/elsewhere/web' } });
     world.deps.seedDir('/elsewhere/web/alpha');
-    const hidden: FakeDeps = {
-      ...world.deps,
-      fs: { ...world.deps.fs, lstat: async (path) => (path === `${HOME}/work-copies/web` ? ok('dir' as const) : world.deps.fs.lstat(path)) },
-    };
-    const error = errorOf(await world.reset('clear', hidden));
+    const error = errorOf(await world.reset('clear'));
     expect(codeOf(error)).toBe(4);
     expect(error.message).toContain('so worker reset does not use it');
     expect(error.hint).toBe(`Check the folder and the links in its path. ${AGAIN}`);

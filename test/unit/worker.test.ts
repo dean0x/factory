@@ -937,8 +937,6 @@ describe('worker new: the checks before any write', () => {
   });
 
   it.each([
-    ['work-copies is a link', { links: { [COPIES]: '/elsewhere' } }, 'work-copies is a link'],
-    ['work-copies/web is a link', { seed: { [COPIES]: null }, links: { [PROJECT_COPIES]: '/elsewhere' } }, 'work-copies/web is a link'],
     ['work-copies is a file', { seed: { [COPIES]: 'text' } }, 'work-copies is not a folder'],
     ['work-copies/web is a file', { seed: { [PROJECT_COPIES]: 'text' } }, 'work-copies/web is not a folder'],
   ] as const)('exits 4 when %s, and changes nothing', async (_name, setup, message) => {
@@ -948,15 +946,6 @@ describe('worker new: the checks before any write', () => {
     expect(error.message).toContain(message);
     expect(error.hint).toContain('factory');
     expectNothingChanged(made);
-  });
-
-  it('exits 4 for a project clone that is a link, and for a record folder that is a link', async () => {
-    for (const links of [{ [CLONE]: '/elsewhere' }, { '/w/node/.factory/workers/alpha': '/elsewhere' }]) {
-      const made = make({ links, seed: { '/w/node/.factory/workers': null } });
-      const error = await failed(made);
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expectNothingChanged(made);
-    }
   });
 
   it('fails for a project folder that is not the top of a git work tree, before any change', async () => {
@@ -1109,7 +1098,6 @@ describe('worker new: the assignment file', () => {
     const made = taskMake();
     const fs: FakeDeps['fs'] = {
       ...made.deps.fs,
-      lstat: async (path) => path === TASK_FILE ? ok('link') : made.deps.fs.lstat(path),
       realpath: async (path) => path === TASK_FILE ? ok('/w/other/task.md') : made.deps.fs.realpath(path),
     };
     const sink = captureSink();
@@ -2537,17 +2525,6 @@ describe('worker stop and resume: a worker with a folder', () => {
 });
 
 describe('worker resume: linked folders', () => {
-  it('exits 4 for a linked work copy, shows the current remedy, and starts no pane', async () => {
-    const made = await withWorkers({ links: { [COPY]: '/elsewhere/folder' }, seed: { '/elsewhere/folder': null } });
-    const error = await resumeFailed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe('work-copies/web/alpha is a link, so factory does not use it');
-    expect(error.hint).toBe('Replace the link with a plain file inside the factory folder, then run "factory doctor".');
-    expect(made.events).not.toContain('tmux split-window');
-    expect(made.events).not.toContain('tmux new-window');
-    expect(made.events).not.toContain('tmux new-session');
-  });
-
   it('exits 4 for a linked .claude folder, names a real folder, and starts no pane', async () => {
     const made = await withWorkers({ links: { [`${COPY}/.claude`]: '/elsewhere/folder' }, seed: { '/elsewhere/folder': null } });
     const error = await resumeFailed(made);

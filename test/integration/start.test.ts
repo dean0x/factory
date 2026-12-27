@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
@@ -459,7 +459,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(await waitForLaunch()).toEqual(['launched']);
   });
 
-  it('exits 4 for a link at coordinator/CLAUDE.md, and starts no session', async () => {
+  it('starts with a link at coordinator/CLAUDE.md, and the link stays', async () => {
     await initNode();
     const path = join(box.node, 'coordinator', 'CLAUDE.md');
     const text = await readFile(path, 'utf8');
@@ -468,9 +468,8 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     await rm(path);
     await symlink(elsewhere, path);
     const result = await startFactory();
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('coordinator/CLAUDE.md is a link');
-    expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
+    expect(result.code, result.stderr).toBe(0);
+    expect((await lstat(path)).isSymbolicLink()).toBe(true);
     expect(await readFile(elsewhere, 'utf8')).toBe(text);
   });
 
@@ -652,9 +651,8 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     await writeFile(outside, await readFile(claude, 'utf8'));
     await rm(claude);
     await symlink(outside, claude);
-    const stopped = await box.run(['start', '--dry-run', '--home', home], { env: tmuxEnv });
-    expect(stopped.code).toBe(4);
-    expect(stopped.stderr).toContain('coordinator/CLAUDE.md is a link');
+    const linkedFile = await box.run(['start', '--dry-run', '--home', home], { env: tmuxEnv });
+    expect({ code: linkedFile.code, stderr: linkedFile.stderr }).toEqual({ code: 0, stderr: '' });
     expect(existsSync(socket)).toBe(false);
   });
 });

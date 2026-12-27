@@ -33,7 +33,7 @@ import { createLocalBoard, type LocalBoardOptions } from '../../src/board/local.
 import { firstStageOf, requireStage, stageShown, stagesOf, UNLISTED_MARK } from '../../src/board/stages.js';
 import { trackIdIssue, trackNameIssue, tracksOf } from '../../src/board/tracks.js';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
-import type { Deps, LinkInfo } from '../../src/core/deps.js';
+import type { Deps, PathInfo } from '../../src/core/deps.js';
 import { canonicalRequestText } from '../../src/core/request-text.js';
 import { ok } from '../../src/core/result.js';
 import {
@@ -61,9 +61,8 @@ import { softwareRecordCheck } from '../../src/recipes/software/record.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { describeBoardContract } from '../contract/board-contract.js';
 import { LINKED_ID, REQUEST_LINK, linkedRequest } from '../helpers/linked-request.js';
-import { boardRepo, type BoardRepo } from '../helpers/board-repo.js';
+import { boardRepo, type BoardRepo, type BoardRepoOptions } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, withFailingWrites, withFsWatch } from '../helpers/fake-deps.js';
-import { linkAt } from '../helpers/state-repo.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { publishBoard } from '../helpers/publish-recipe.js';
 import { sampleBoard } from '../helpers/sample-config.js';
@@ -360,18 +359,16 @@ describe('the read of the board files', () => {
     expect(errorOf(result).message).toContain(fileNames.waiting);
   });
 
-  it('stops a file that is a link with exit 4, and names the file', async () => {
+  it('reads a file through a link', async () => {
     const deps = createFakeDeps({ cwd: HOME, links: { [LOG_PATH]: '/elsewhere/log.json' } });
     deps.seed(LOG_PATH, jsonOf({ rows: [] }));
-    const result = await readDecisionLog(deps, LAYOUT);
-    expect(exitOf(result)).toBe(4);
-    expect(errorOf(result).message).toContain(fileNames.decisionLog);
+    expect(valueOf(await readDecisionLog(deps, LAYOUT)).rows).toEqual([]);
   });
 
-  it('stops a state folder that is a link with exit 4', async () => {
+  it('reads a file of a state folder that is a link', async () => {
     const deps = createFakeDeps({ cwd: HOME, links: { [LAYOUT.stateDir]: '/elsewhere/state' } });
     deps.seed(BOARD_PATH, jsonOf(boardOf()));
-    expect(exitOf(await readBoard(deps, LAYOUT, QUEUE))).toBe(4);
+    expect((await readBoard(deps, LAYOUT, QUEUE)).ok).toBe(true);
   });
 
   it('stops a file that is not there with exit 1, and names the file', async () => {
@@ -548,7 +545,7 @@ const connectorOf = (repo: BoardRepo, overrides: Partial<LocalBoardOptions> = {}
     ...overrides,
   });
 
-const repoWith = async (board: string, others: { waiting?: string; decisionLog?: string; env?: Readonly<Record<string, string | undefined>> } = {}): Promise<BoardRepo> => {
+const repoWith = async (board: string, others: Pick<BoardRepoOptions, 'waiting' | 'decisionLog' | 'env' | 'links'> = {}): Promise<BoardRepo> => {
   const repo = await boardRepo({ board, ...others });
   repo.deps.seed(join(HOME, DOC_PATH), '# Design\n');
   return repo;
@@ -1514,19 +1511,11 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expectUntouched(repo, board);
   });
 
-  it('refuses a file in a folder that is a link with exit 4, and writes nothing', async () => {
+  it('links a file in a folder that is a link', async () => {
     const board = boardWith([item('B-1')]);
-    const repo = await repoWith(board);
-    const linked = createLocalBoard(linkAt(repo.deps, join(HOME, 'docs')), LAYOUT, {
-      queueKey: QUEUE,
-      recipe: softwareBoard,
-      config: sampleBoard(),
-      command: commands.start,
-      tracker: values.trackerLocal,
-      node: NODE,
-    });
-    expect(exitOf(await linked.linkDoc({ id: 'B-1', path: DOC_PATH }))).toBe(4);
-    expectUntouched(repo, board);
+    const repo = await repoWith(board, { links: { [join(HOME, 'docs')]: '/elsewhere/docs' } });
+    expect(valueOf(await link(repo, DOC_PATH)).changed).toBe(true);
+    expect(repo.textOf(fileNames.board)).toContain(DOC_PATH);
   });
 
   const upperFirst = (text: string): string => text.replace(/^./, (letter) => letter.toUpperCase());
@@ -1617,12 +1606,11 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expect(repo.commits).toEqual([]);
   });
 
-  const DIR_INFO: LinkInfo = { kind: 'dir', mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
+  const DIR_INFO: PathInfo = { kind: 'dir', mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
 
-  it.each<[string, CliResult<LinkInfo | null>, number]>([
+  it.each<[string, CliResult<PathInfo | null>, number]>([
     ['can not be read', failure('cannot look at the file'), 1],
     ['is not there', ok(null), 2],
-    ['is a link', ok({ kind: 'link' }), 2],
     ['is a folder', ok(DIR_INFO), 2],
   ])('stops the link, and writes nothing, when the one look at the file says that it %s', async (_name, seen, exit) => {
     const board = boardWith([item('B-1')]);
@@ -1630,7 +1618,7 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     const full = join(HOME, DOC_PATH);
     const blind: Deps = {
       ...repo.deps,
-      fs: { ...repo.deps.fs, lstatInfo: async (target) => (target === full ? seen : repo.deps.fs.lstatInfo(target)) },
+      fs: { ...repo.deps.fs, statInfo: async (target) => (target === full ? seen : repo.deps.fs.statInfo(target)) },
     };
     const blinded = createLocalBoard(blind, LAYOUT, {
       queueKey: QUEUE,
@@ -1642,27 +1630,6 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     });
     expect(exitOf(await blinded.linkDoc({ id: 'B-1', path: DOC_PATH }))).toBe(exit);
     expectUntouched(repo, board);
-  });
-
-  it('gets the size of the file from the same look that gets its kind, and follows no link for it', async () => {
-    const repo = await repoWith(boardWith([item('B-1')]));
-    const full = join(HOME, DOC_PATH);
-    const blind: Deps = {
-      ...repo.deps,
-      fs: {
-        ...repo.deps.fs,
-        statInfo: async (target) => (target === full ? failure('the size was read by a look that follows a link') : repo.deps.fs.statInfo(target)),
-      },
-    };
-    const connector = createLocalBoard(blind, LAYOUT, {
-      queueKey: QUEUE,
-      recipe: softwareBoard,
-      config: sampleBoard(),
-      command: commands.start,
-      tracker: values.trackerLocal,
-      node: NODE,
-    });
-    expect(valueOf(await connector.linkDoc({ id: 'B-1', path: DOC_PATH })).changed).toBe(true);
   });
 
   describe('the most docs of an item', () => {
@@ -1816,15 +1783,6 @@ describe('the local connector: request doc links', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['add', 'link'] as const)('refuses a linked doc parent on %s with exit 4', async (operation) => {
-    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
-    const linked = createLocalBoard(linkAt(repo.deps, join(HOME, 'docs')), LAYOUT, {
-      queueKey: QUEUE, recipe: softwareBoard, config: sampleBoard(), command: commands.request, tracker: values.trackerLocal, node: NODE,
-    });
-    expect(exitOf<unknown>(await (operation === 'add' ? linked.askDecision({ ...DECISION, docs: [DOC_PATH] }) : link(linked)))).toBe(4);
-    expect(repo.commits).toEqual([]);
-  });
-
   it.each(['add', 'link'] as const)('checks the doc file size on %s and takes the exact limit', async (operation) => {
     const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
     const connector = connectorOf(repo);
@@ -1839,8 +1797,8 @@ describe('the local connector: request doc links', () => {
 
   it.each(['add', 'link'] as const)('fails closed when the doc file check fails on %s', async (operation) => {
     const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
-    const deps: Deps = { ...repo.deps, fs: { ...repo.deps.fs, lstatInfo: async (path) =>
-      path === join(HOME, DOC_PATH) ? failure('cannot read the doc file') : repo.deps.fs.lstatInfo(path) } };
+    const deps: Deps = { ...repo.deps, fs: { ...repo.deps.fs, statInfo: async (path) =>
+      path === join(HOME, DOC_PATH) ? failure('cannot read the doc file') : repo.deps.fs.statInfo(path) } };
     const connector = createLocalBoard(deps, LAYOUT, {
       queueKey: QUEUE, recipe: softwareBoard, config: sampleBoard(), command: commands.request, tracker: values.trackerLocal, node: NODE,
     });
@@ -2687,20 +2645,7 @@ describe('the local connector: record an answer', () => {
     });
   });
 
-  describe('a link or a missing folder stops the call before the first write', () => {
-    it.each([
-      ['the profile folder', PROFILE_DIR],
-      ['the decisions folder', DECISIONS_DIR],
-    ])('exits 4 for a link at %s, writes no record and keeps the files', async (_name, path) => {
-      const repo = await decideRepo();
-      repo.deps.seedDir(DECISIONS_DIR);
-      const before = new Map(repo.deps.files);
-        const error = errorOf(await localOf(linkAt(repo.deps, path)).recordDecision(callOf()));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(repo.commits).toEqual([]);
-      expect(repo.deps.files).toEqual(before);
-    });
-
+  describe('a missing folder stops the call before the first write', () => {
     it('exits 1 and writes no record when the profile folder is not there', async () => {
       const repo = await decideRepo({ profile: false });
         const error = errorOf(await localOf(repo.deps).recordDecision(callOf()));

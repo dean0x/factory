@@ -10,7 +10,6 @@ import { currentConfigValue } from '../core/git.js';
 import { rootRefusalOf } from '../core/home.js';
 import { entryOfHome, readHomeIndex } from '../core/home-index.js';
 import { err, ok } from '../core/result.js';
-import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import { describeIssues } from '../core/zod.js';
 import { refuse } from '../migrate/inspect.js';
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
@@ -76,14 +75,13 @@ const requireNoStateFolder = async (deps: Deps, layout: Layout): Promise<CliResu
 
 /** On a root that holds both config files, the state path is a folder or it is not there. Any other form is a stop. */
 const requireStateFolderOrNone = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
-  const kind = await deps.fs.lstat(layout.stateDir);
+  const kind = await deps.fs.stat(layout.stateDir);
   if (!kind.ok) return kind;
   return kind.value === null || kind.value === 'dir' ? ok(undefined) : rootRefusalOf(layout.home, { kind: 'state-not-folder' });
 };
 
 /**
- * The checks of a received root that need no answer and write nothing: the paths that the commands use are no links, the shared
- * file is valid, and the state path is not there. The findings of the root checks are warnings. A root that holds both config files
+ * The checks of a received root that need no answer and write nothing: the shared file is valid, and the state path is not there. The findings of the root checks are warnings. A root that holds both config files
  * has a state folder of its own: with `keepState`, a folder is right, and a state path of any other form is a stop.
  */
 export const checkReceivedRoot = async (
@@ -93,11 +91,6 @@ export const checkReceivedRoot = async (
   checks: { readonly keepState?: boolean } = {},
 ): Promise<CliResult<ReceivedRoot>> => {
   const layout = layoutOf(home);
-  const plain = await requireNoRootLinks(deps, layout);
-  if (!plain.ok) return plain;
-  const config = await requireNoLinks(deps, home, [layout.configFile]);
-  if (!config.ok) return config;
-
   const shared = await inspectSharedConfig(deps, home, registry);
   if (shared.kind !== 'valid') return refuse(shared, files.config);
   const noState = checks.keepState === true ? await requireStateFolderOrNone(deps, layout) : await requireNoStateFolder(deps, layout);

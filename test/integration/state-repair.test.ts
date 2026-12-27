@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, readdir, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
@@ -177,15 +177,17 @@ it('refuses an index version that is in neither the work tree nor HEAD before th
   expect(await snapshot()).toEqual(before);
 });
 
-it.each(['backups', PROFILE, RECORD])('refuses a link at %s before the first copy', async (name) => {
+it('puts the copies in a backups folder that is a link, and the link stays', async () => {
   await put(BOARD, BOARD_EDIT);
-  if (name === PROFILE) await rename(path(PROFILE), path('profile-copy'));
-  if (name === RECORD) await mkdir(path(`${PROFILE}/decisions`), { recursive: true });
-  await symlink(box.root, path(name));
-  const before = await snapshot();
+  const elsewhere = join(box.root, 'elsewhere');
+  await mkdir(elsewhere);
+  await symlink(elsewhere, path('backups'));
   const result = await repair(true);
-  expect(result).toMatchObject({ code: 4, err: expect.stringContaining(`${name} is a link`) });
-  expect(await snapshot()).toEqual(before);
+  expect(result.code, result.err).toBe(0);
+  expect(await text(BOARD)).not.toBe(BOARD_EDIT);
+  const kept = await Promise.all((await readdir(elsewhere)).map((name) => readFile(join(elsewhere, name), 'utf8')));
+  expect(kept).toEqual([BOARD_EDIT]);
+  expect((await lstat(path('backups'))).isSymbolicLink()).toBe(true);
 });
 
 it.each(['disk UTF-8', 'commit UTF-8', 'size', 'count'] as const)('refuses unsafe input before copies: %s', async (fault) => {

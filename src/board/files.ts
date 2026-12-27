@@ -1,9 +1,7 @@
-import { join } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import { displayLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { isRecord } from '../migrate/inspect.js';
 import { boardIds, boardKeys, commands, commandText, decisionLogKeys, files, maxEchoChars, waitingKeys } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
@@ -16,7 +14,7 @@ import { tracksOf } from './tracks.js';
 /**
  * The read of the three files of the local board: the board, the waiting file and the decision log. A parse function checks the text
  * of one file and gives its typed view with the stored objects as they are, so a write keeps every key that the core does not own
- * and keeps the order of the keys. A reader takes no lock (`readBoardFiles`) and refuses a link (exit 4). Every fault of a file is a
+ * and keeps the order of the keys. A reader takes no lock (`readBoardFiles`). Every fault of a file is a
  * failure (exit 1) that names the file. A message never repeats stored text, except an id that passed its form check.
  */
 
@@ -218,12 +216,10 @@ export const parseDecisionLog = (text: string): CliResult<DecisionLogDoc> => {
 };
 
 /**
- * The text of one file of the state folder, read with no lock. A link in the path is a security stop (exit 4). A file that is not
- * there, is not UTF-8 or is too large is a failure (exit 1) that names the file.
+ * The text of one file of the state folder, read with no lock. A file that is not there, is not UTF-8 or is too large is a failure
+ * (exit 1) that names the file.
  */
 const textOfFile = async (deps: Deps, layout: Layout, file: string): Promise<CliResult<string>> => {
-  const linked = await requireNoLinks(deps, layout.home, [join(layout.stateDir, file)]);
-  if (!linked.ok) return linked;
   const read = await readBoardFiles(deps, layout, [file]);
   if (!read.ok) return read;
   const text = read.value.get(file);

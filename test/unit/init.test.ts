@@ -534,65 +534,6 @@ describe('init: a new root inside a root that the factory list holds', () => {
   });
 });
 
-describe('init: a folder in the settings folder of Claude Code', () => {
-  const CLAUDE = '/users/me/.claude';
-  const CHANGES = new Set(['mkdir', 'writeText', 'writeTextExclusive', 'writeTextAtomic', 'rename', 'remove', 'chmod', 'copyTree']);
-  const underClaude = (path: string): boolean => {
-    const lower = path.toLowerCase();
-    return lower === CLAUDE || lower.startsWith(`${CLAUDE}/`);
-  };
-
-  /** Run `init` on deps that note every file call, with a test home at `/users/me`. */
-  const attempt = async (extra: FakeOptions, change: Partial<InitOptions>) => {
-    const { deps } = setup({}, extra);
-    const before = snapshot(deps);
-    const seen: { readonly method: string; readonly path: string }[] = [];
-    const result = await runInit(withFsWatch(deps, (method, path) => seen.push({ method, path })), options(change));
-    return { deps, before, seen, result };
-  };
-
-  const expectStop = (run: Awaited<ReturnType<typeof attempt>>): void => {
-    expect(run.result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(run.result)).toContain('the settings folder of Claude Code /users/me/.claude');
-    expect(messageOf(run.result)).toContain('Then run "factory init".');
-    expect(snapshot(run.deps)).toBe(run.before);
-    expect(run.seen.filter((call) => CHANGES.has(call.method))).toEqual([]);
-    expect(run.seen.filter((call) => underClaude(call.path))).toEqual([]);
-    expect(run.deps.calls).toEqual([]);
-  };
-
-  it.each([CLAUDE, `${CLAUDE}/factory`, `${CLAUDE}/a/b/c`])(
-    'stops with exit 4 for --home %s, writes nothing and makes no call at or under that folder',
-    async (home) => {
-      expectStop(await attempt({}, { home }));
-    },
-  );
-
-  it('stops for a relative --home that resolves into that folder', async () => {
-    expectStop(await attempt({ cwd: CLAUDE }, { home: 'factory' }));
-  });
-
-  it('stops with no --home when the current folder is in that folder, and runs no git command', async () => {
-    expectStop(await attempt({ cwd: `${CLAUDE}/work` }, { home: undefined }));
-  });
-
-  it('stops for a folder that differs only in the case of letters on macOS', async () => {
-    expectStop(await attempt({ os: 'darwin' }, { home: '/users/me/.CLAUDE/factory' }));
-  });
-
-  it('does not stop for a folder with the same start in its name, or for the case of letters on Linux', async () => {
-    const beside = await attempt({}, { home: '/users/me/.claude-factory' });
-    expect(beside.result.ok).toBe(true);
-    const upper = await attempt({ os: 'linux' }, { home: '/users/me/.CLAUDE/factory' });
-    expect(upper.result.ok).toBe(true);
-  });
-
-  it('does not stop when the variable of the user home is not set', async () => {
-    const run = await attempt({ env: { XDG_STATE_HOME: '/state' } }, { home: `${CLAUDE}/factory` });
-    expect(run.result.ok).toBe(true);
-  });
-});
-
 describe('init: the proposed home in a git work tree', () => {
   const REPO = '/w/web';
   const PROPOSAL = '/w/web-factory';
@@ -1583,13 +1524,11 @@ describe('init: rollback', () => {
     expect(deps.files.get(`${HOME}/coordinator/CLAUDE.md`)).not.toBe('Owner text.\n');
   });
 
-  it.each(['link', 'rename', 'taken'])('keeps the state when the kept path has a %s case', async (fault) => {
+  it.each(['rename', 'taken'])('keeps the state when the kept path has a %s case', async (fault) => {
     const state = `${HOME}/.factory`;
-    const { deps } = setup({}, { links: fault === 'link' ? { '/later-state': '/elsewhere' } : {} });
+    const { deps } = setup();
     if (fault === 'taken') deps.seed(dirname(KEPT), 'Owner file.');
     const fs: Deps['fs'] = { ...deps.fs,
-      lstat: (path) => fault === 'link' && path === state && deps.files.has(`${state}/note.txt`)
-        ? deps.fs.lstat('/later-state') : deps.fs.lstat(path),
       rename: (from, to) => from === state && fault === 'rename' ? Promise.resolve(failure('EXDEV')) : deps.fs.rename(from, to),
     };
     const result = await runInit(withFailingWrites({ ...deps, fs }, (path) => {
@@ -1721,19 +1660,6 @@ describe('init: a workspace folder that holds several repos', () => {
     expect(message).toContain('/ws/web-search');
     expect(message).toContain('--yes');
     expect(snapshot(deps)).toBe(before);
-  });
-
-  it('lists the repos of the user home as the folder, and makes no file call at or under its settings folder', async () => {
-    const user = '/users/me';
-    const { handler } = gitHandler({ repos: { [`${user}/web`]: {} } });
-    const deps = createFakeDeps({ cwd: user, run: handler, env: ENV });
-    deps.seedDir(`${user}/web/.git`);
-    deps.seedDir(`${user}/.claude/.git`);
-    const seen: string[] = [];
-    const result = await runInit(withFsWatch(deps, (_method, path) => seen.push(path)), withHome());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain('this folder holds the git repos web');
-    expect(seen.filter((path) => path === `${user}/.claude` || path.startsWith(`${user}/.claude/`))).toEqual([]);
   });
 
   it('asks on a terminal, shows the repos and the skipped folder, and goes on for y', async () => {
@@ -3090,7 +3016,7 @@ describe('init: a local file that is there already', () => {
   });
 });
 
-describe('init: the setup texts and the link rule', () => {
+describe('init: the setup texts', () => {
   const SETUP = `${HOME}/setup/coordinator.md`;
   const SETUP_WORKER = `${HOME}/setup/roles/worker.md`;
   const CLAUDE = `${HOME}/coordinator/CLAUDE.md`;
@@ -3177,31 +3103,6 @@ describe('init: the setup texts and the link rule', () => {
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
       expect(snapshot(deps)).toBe(before);
     }
-  });
-
-  it.each([
-    ['the setup folder', `${HOME}/setup`, 'setup'],
-    ['the setup text of the coordinator', SETUP, 'setup/coordinator.md'],
-    ['the roles folder of the setup', `${HOME}/setup/roles`, 'setup/roles'],
-    ['the setup text of the workers', SETUP_WORKER, 'setup/roles/worker.md'],
-    ['the coordinator folder', `${HOME}/coordinator`, 'coordinator'],
-    ['the coordinator CLAUDE.md', CLAUDE, 'coordinator/CLAUDE.md'],
-    ['the state folder', `${HOME}/.factory`, '.factory'],
-    ['the worker file', WORKER, '.factory/roles/worker.md'],
-    ['the backup folder', `${HOME}/.factory/backups`, '.factory/backups'],
-  ])('exits 4 for a link at %s, runs no clone and writes nothing', async (_name, path, shown) => {
-    const links: Record<string, string> = { [path]: '/outside/target' };
-    const { deps, log } = setup({}, { links });
-    // A link can only stand in a folder that exists.
-    deps.seedDir(dirname(path));
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ projects: ['https://host/acme/api.git'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain(`${shown} is a link, so factory does not use it`);
-    expect(messageOf(result)).toContain('Replace the link with a plain file inside the factory folder, then run "factory doctor".');
-    expect(log.clones()).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
-    expect(deps.files.has(INDEX)).toBe(false);
   });
 });
 

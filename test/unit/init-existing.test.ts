@@ -254,14 +254,6 @@ describe('init: a registered root and its checks', () => {
     expect(rootFiles(deps)).toBe(before);
   });
 
-  it('refuses a link in the setup folder again', async () => {
-    const { deps } = existing({}, { links: { [`${ROOT}/setup`]: '/elsewhere' } });
-    deps.seedDir('/elsewhere');
-    const before = snapshot(deps);
-    expect(await runInit(deps, options({ yes: true }))).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('treats a root whose state marker has an older version as registered, and leaves the marker as it is', async () => {
     const { deps } = existing({ state: 'older' });
     const marker = deps.files.get(MARKER);
@@ -1003,14 +995,12 @@ describe('init: a state path that is not a folder', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('exits 4 for a link in the place of the state folder', async () => {
+  it('keeps a state folder that is a link', async () => {
     const { deps } = existing({}, { links: { [STATE]: '/elsewhere' } });
     deps.seedDir('/elsewhere');
-    const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('.factory is a link');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(await deps.fs.lstat(STATE)).toEqual({ ok: true, value: 'link' });
   });
 });
 

@@ -25,7 +25,6 @@ import {
 import { indexPathOf, recordNode } from '../core/home-index.js';
 import { missingFolders } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
-import { requireNoRootLinks } from '../core/root-paths.js';
 import { describeIssues } from '../core/zod.js';
 import { runHomeTrust } from '../launch/home-trust.js';
 import {
@@ -547,9 +546,6 @@ const checkOptions = async (
   indexPath: string,
   registry: RecipeRegistry,
 ): Promise<CliResult<CheckedOptions>> => {
-  // The link rule comes first: a link in the setup folder or the coordinator folder stops the command before any write.
-  const plain = await requireNoRootLinks(deps, layoutOf(home));
-  if (!plain.ok) return plain;
   const fresh = await checkHomeIsNew(deps, home);
   if (!fresh.ok) return fresh;
   const layer = parseLayer(options.layer);
@@ -788,16 +784,12 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
     if (kept === null) return err(error);
     if (shareBackup === null) return err({ ...error, [keptInitState]: true });
     const backup = kept.ok ? join(kept.value, relative(layout.stateDir, shareBackup.path)) : shareBackup.path;
-    const saved = await deps.fs.lstat(backup);
+    const saved = await deps.fs.stat(backup);
     const path = saved.ok && saved.value === 'file' ? relative(layout.home, backup) : undefined;
     const warning = shareDropWarning(dropped, false, path);
     const drop = restoredIgnore?.ok === true && warning !== null ? `${warning} The undo restored ${files.gitignore}.` : warning;
     return err({ ...withShareDrop(error, drop), [keptInitState]: true });
   };
-
-  // The link rule is checked once more before the first write, because the clones before this step take time.
-  const plain = await requireNoRootLinks(deps, layout);
-  if (!plain.ok) return plain;
 
   const madeState = await makeStateFolder(deps, layout, staging, plan.stateFiles);
   if (!madeState.ok) return rollback(madeState.error);
@@ -977,7 +969,7 @@ export const runInit = async (
   const backupPath = async (): Promise<string | undefined> => {
     const path = applied.value.gitignoreBackup;
     if (path === null) return undefined;
-    const saved = await deps.fs.lstat(join(home, path));
+    const saved = await deps.fs.stat(join(home, path));
     return saved.ok && saved.value === 'file' ? path : undefined;
   };
   const dropped = checked.value.root.dropped;

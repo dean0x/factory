@@ -1866,14 +1866,12 @@ describe('doctor: the lessons file of the coordinator', () => {
     expect(deps.files.get(LESSONS)).toBe(`${atCap}x`);
   });
 
-  it('fails for a link, also when the target is a good file, and reads nothing through the link', async () => {
+  it('reads the file through a link', async () => {
     const TARGET = '/elsewhere/lessons.md';
     const deps = await initialized({ links: { [LESSONS]: TARGET } });
     deps.seed(TARGET, entries(1));
     const result = await checkLessons(deps, HOME);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain(`${dirs.state}/${files.lessons} is a link`);
-    expect(result.text).toContain('Replace it with a plain file');
+    expect(result.level, result.text).toBe('ok');
     expect(deps.files.get(TARGET)).toBe(entries(1));
   });
 
@@ -1887,7 +1885,7 @@ describe('doctor: the lessons file of the coordinator', () => {
 
   it('fails, and does not pass, when the file cannot be looked at', async () => {
     const deps = await initialized();
-    const broken: Deps = { ...deps, fs: { ...deps.fs, lstatInfo: async () => failure('cannot look at the file: EACCES') } };
+    const broken: Deps = { ...deps, fs: { ...deps.fs, statInfo: async () => failure('cannot look at the file: EACCES') } };
     const result = await checkLessons(broken, HOME);
     expect(result.level).toBe('fail');
     expect(result.text).toContain('EACCES');
@@ -2116,12 +2114,11 @@ describe('doctor: the command', () => {
   });
 
   it.each([
-    ['guides:archive/plan.md', 'has a refused doc path'],
     ['guides:.private/plan.md', 'has a refused doc path'],
     ['guides:notes/Factory.Local.yaml', 'has a refused doc path'],
     ['guides:plan.md', 'is not clear'],
   ])('checks each stored path below a doc folder without a file read: %s', async (text, reason) => {
-    const deps = await initialized({ env: { HOME: '/person' }, links: { '/exports/guides/archive': '/archive' } });
+    const deps = await initialized({ env: { HOME: '/person' } });
     const local = `${HOME}/factory.local.yaml`;
     deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /exports/guides }\n`);
     deps.seed('/exports/guides/notes.md', 'Notes');
@@ -2367,15 +2364,6 @@ describe('doctor: the setup text and the rendered blocks', () => {
     const deps = await initialized();
     deps.files.set(CLAUDE_MD, '<!-- factory:begin x v1 sha256=zz -->\nLoose text.\n');
     expect((await setupCheck(deps)).level).toBe('ok');
-  });
-
-  it('fails the blocks check for a link at a setup file, because upgrade stops at it', async () => {
-    const links: Record<string, string> = {};
-    const deps = await initialized({ links });
-    links[SETUP] = '/outside/notes.md';
-    const blocks = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
-    expect(blocks.level).toBe('fail');
-    expect(blocks.text).toContain('setup/coordinator.md is a link');
   });
 
   it.each([
@@ -2894,16 +2882,13 @@ describe('doctor: the packets of kept edits', () => {
       await deps.fs.remove(folder);
       deps.seed(folder, 'text\n');
     };
-    const withLinkAt = (deps: FakeDeps, link: string): FakeDeps => ({ ...deps, fs: { ...deps.fs,
-      lstat: async (path) => path === link ? ok('link') : deps.fs.lstat(path) } });
-    it.each<{ readonly name: string; readonly act: (deps: FakeDeps) => FakeDeps | void }>([
+    it.each<{ readonly name: string; readonly act: (deps: FakeDeps) => void }>([
       { name: 'the config is not valid', act: (deps) => { deps.files.set(`${HOME}/factory.yaml`, 'schema: 2\n'); } },
       { name: 'a marker line is broken', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(`<!-- factory:end ${NAME} -->`, '')); } },
-      { name: 'the backup folder is a link', act: (deps) => withLinkAt(deps, layout.backupsDir) },
     ])('calls the packet unknown and never open where upgrade stops: $name', async ({ act }) => {
-      const { deps: before, id } = await packetNode();
-      expect((await findingOf(before, checkIds.packets)).packets).toEqual([{ block: NAME, id, state: 'open' }]);
-      const deps = act(before) ?? before;
+      const { deps, id } = await packetNode();
+      expect((await findingOf(deps, checkIds.packets)).packets).toEqual([{ block: NAME, id, state: 'open' }]);
+      act(deps);
       await expect(upgradePackets(deps, true)).rejects.toThrow();
       const finding = await findingOf(deps, checkIds.packets);
       expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
@@ -2948,14 +2933,6 @@ describe('doctor: the packets of kept edits', () => {
       expect(finding.text).toBe(`cannot use ${layout.mergeDir}: it is not a folder. ` +
         'Move this item away, then run "factory upgrade" again.');
       expect((await findingOf(deps, checkIds.blocks)).text).toContain(UPGRADE);
-    });
-
-    it('reads no packet through a link of the state folder', async () => {
-      const { deps } = await packetNode();
-      const seen: string[] = [];
-      const watched = withFsWatch(withLinkAt(deps, layout.stateDir), (_method, path) => { seen.push(path); });
-      expect(await findingOf(watched, checkIds.packets)).toMatchObject({ level: 'warn', text: expect.stringContaining('.factory is a link') });
-      expect(seen.filter((path) => path.startsWith(layout.mergeDir))).toEqual([]);
     });
   });
 

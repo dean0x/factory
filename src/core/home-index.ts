@@ -2,11 +2,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { usageError, type CliResult } from '../cli/errors.js';
 import { absolutePath, slug } from '../config/primitives.js';
-import { commands, commandText, env, files, flagText, flags, homeIndex, places, type CommandText } from '../names.js';
+import { commandText, env, files, flagText, flags, homeIndex, places, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { currentCommonDir, GIT_ENTRY } from './git.js';
-import { comparable, folderKeyOf, isInUserClaudeFolder, isSameOrInside, realPathOf, requireOutsideUserClaudeFolder } from './paths.js';
+import { comparable, folderKeyOf, isSameOrInside, realPathOf } from './paths.js';
 import { changePrivateFile, readPrivateText, userStatePathOf } from './private-file.js';
 import { err, ok, type Result } from './result.js';
 import { describeIssues } from './zod.js';
@@ -172,12 +172,7 @@ export const homeHoldingFolder = (entries: readonly HomeEntry[], folder: string)
 /** Whether the folder of the home holds its config file. 'unknown' is a home that cannot be checked. */
 type HomeState = 'present' | 'gone' | 'unknown';
 
-/**
- * A home in the settings folder of Claude Code is not asked about: it is 'unknown', and the file system gets no call. A
- * command that finds its home from the entry stops first (see `findHomeInIndex`).
- */
 const homeStateOf = async (deps: Deps, home: string): Promise<HomeState> => {
-  if (isInUserClaudeFolder(deps, home)) return 'unknown';
   const kind = await deps.fs.stat(join(home, files.config));
   if (!kind.ok) return 'unknown';
   return kind.value === 'file' ? 'present' : 'gone';
@@ -221,8 +216,6 @@ export const deepestListedRootOf = async (
   let deepest: { readonly root: string; readonly key: string } | null = null;
   for (const entry of entries) {
     const root = entry[homeIndex.keys.home];
-    // The file system gets no call in the folder of Claude Code.
-    if (isInUserClaudeFolder(deps, root)) continue;
     const key = await folderKeyOf(deps, root);
     if (!isSameOrInside(key, wanted) || (deepest !== null && deepest.key.length >= key.length)) continue;
     if (await homeExists(deps, root)) deepest = { root, key };
@@ -238,7 +231,6 @@ export const listedRootIn = async (deps: Deps, entries: readonly HomeEntry[], fo
   const wanted = comparable(deps, folder);
   for (const entry of entries) {
     const root = entry[homeIndex.keys.home];
-    if (isInUserClaudeFolder(deps, root)) continue;
     if (isSameOrInside(wanted, await folderKeyOf(deps, root)) && (await homeExists(deps, root))) return root;
   }
   return null;
@@ -312,22 +304,17 @@ const readEntries = async (deps: Deps, command: CommandText): Promise<CliResult<
 const projectsOf = (entries: readonly HomeEntry[]): readonly IndexedProject[] =>
   entries.flatMap((entry) => entry[homeIndex.keys.projects].map((project) => ({ home: entry[homeIndex.keys.home], project })));
 
-/**
- * The candidates whose home still holds its config file. A home in the settings folder of Claude Code is a stop (exit 4) before
- * any call on it. Each home is checked once.
- */
-const presentOf = async (deps: Deps, candidates: readonly IndexedProject[]): Promise<CliResult<readonly IndexedProject[]>> => {
+/** The candidates whose home still holds its config file. Each home is checked once. */
+const presentOf = async (deps: Deps, candidates: readonly IndexedProject[]): Promise<readonly IndexedProject[]> => {
   const present: IndexedProject[] = [];
   const checked = new Map<string, boolean>();
   for (const candidate of candidates) {
-    const outside = requireOutsideUserClaudeFolder(deps, candidate.home, commands.doctor);
-    if (!outside.ok) return outside;
     const known = checked.get(candidate.home);
     const exists = known ?? (await homeExists(deps, candidate.home));
     checked.set(candidate.home, exists);
     if (exists) present.push(candidate);
   }
-  return ok(present);
+  return present;
 };
 
 /** The home that a match names: its one home, or null for none. Two homes are an error, and `tie` is the start of its message. */
@@ -355,9 +342,8 @@ const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command
   if (!folder.ok) return folder;
   const holding = projectsOf(entries).filter(({ project }) => isSameOrInside(project, folder.value));
   const present = await presentOf(deps, holding);
-  if (!present.ok) return present;
   return homeOfMatch(
-    matchFolder(present.value, folder.value),
+    matchFolder(present, folder.value),
     `the folder ${folder.value} is in a project of more than one ${places.folder}`,
     command,
   );
@@ -381,9 +367,8 @@ const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command
     deps,
     projects.filter(({ project }) => comparable(deps, project) === comparable(deps, repo)),
   );
-  if (!present.ok) return present;
   return homeOfMatch(
-    matchOfHomes(present.value.map(({ home }) => home)),
+    matchOfHomes(present.map(({ home }) => home)),
     `the git repo ${repo} belongs to a project of more than one ${places.folder}`,
     command,
   );
@@ -392,8 +377,7 @@ const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command
 /**
  * The node home whose project holds the current folder, or null when no entry does. When no project holds the folder, the home
  * whose project has the same git repo as the folder (a work tree of the project outside it). A home that is gone is ignored.
- * An index that cannot be read, and a tie between two homes, are errors that name the file or the homes. An entry that
- * holds the current folder and whose home is in the settings folder of Claude Code is a stop (exit 4) before any call on it.
+ * An index that cannot be read, and a tie between two homes, are errors that name the file or the homes.
  * `command` is the command that runs: the remedy line of an error names it.
  */
 export const findHomeInIndex = async (deps: Deps, command: CommandText): Promise<CliResult<string | null>> => {

@@ -13,7 +13,7 @@ import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath, type
 
 /**
  * The checks that `worker reset` and `self reset` share before they type a line into a session pane. Each check stands alone and
- * returns a `CliResult`: a session that is not ready is exit 3, and a link where a plain file must be is exit 4. A command that
+ * returns a `CliResult`: a session that is not ready is exit 3. A command that
  * names `again` gets it back in the remedy line, as the command to run again after the fix (without the program name).
  */
 

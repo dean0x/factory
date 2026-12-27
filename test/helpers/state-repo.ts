@@ -1,6 +1,5 @@
 import type { CliResult } from '../../src/cli/errors.js';
-import type { Deps, RunOutput } from '../../src/core/deps.js';
-import { ok } from '../../src/core/result.js';
+import type { RunOutput } from '../../src/core/deps.js';
 import { createFakeDeps, type FakeDeps, type RunCall } from './fake-deps.js';
 import { gitHandler, type GitFixture } from './git-fake.js';
 
@@ -37,8 +36,3 @@ export const make = (options: MakeOptions = {}): Made => {
   return { deps, gitCommands: () => log.commands() };
 };
 
-/** A deps in which the path is a link, as `lstat` sees it. Everything else is as it was. */
-export const linkAt = (deps: Deps, path: string): Deps => ({
-  ...deps,
-  fs: { ...deps.fs, lstat: async (target) => (target === path ? ok('link') : deps.fs.lstat(target)) },
-});

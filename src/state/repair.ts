@@ -7,7 +7,7 @@ import {
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks, shownPath } from '../core/root-paths.js';
+import { shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { commandLines, commandText, dirs, keptTexts, maxFileBytes, stateRepair } from '../names.js';
 import { workerSettingsBackupsOf } from '../workers/registry.js';
@@ -23,14 +23,11 @@ const foldersOf = (layout: Layout) => [layout.stateDir, join(layout.stateDir, GI
   join(layout.stateDir, dirs.profile), join(layout.stateDir, repairPaths.recordFolder)];
 
 const checkFolders = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
-  const folders = foldersOf(layout);
-  const plain = await requireNoLinks(deps, layout.home, folders);
-  if (!plain.ok) return plain;
-  for (const path of folders) {
-    const found = await deps.fs.lstat(path);
+  for (const path of foldersOf(layout)) {
+    const found = await deps.fs.stat(path);
     if (!found.ok) return found;
     if (found.value !== 'dir' && (found.value !== null || path === layout.stateDir || path === join(layout.stateDir, GIT_ENTRY))) {
-      return failure(`${shownPath(relative(layout.home, path))} is not a plain folder`);
+      return failure(`${shownPath(relative(layout.home, path))} is not a folder`);
     }
   }
   return ok(undefined);
@@ -48,10 +45,7 @@ interface DiskInfo {
 type DiskEntry = DiskInfo & IndexEntry;
 
 const diskInfoOf = async (deps: Deps, layout: Layout, name: string): Promise<CliResult<DiskInfo | null>> => {
-  const path = join(layout.stateDir, name);
-  const plain = await requireNoLinks(deps, layout.home, [path]);
-  if (!plain.ok) return plain;
-  const found = await deps.fs.lstatInfo(path);
+  const found = await deps.fs.statInfo(join(layout.stateDir, name));
   if (!found.ok || found.value === null) return found.ok ? ok(null) : found;
   if (found.value.kind !== 'file') return badFile(name, 'it is not a plain file');
   const { mode, size } = found.value;
@@ -101,7 +95,7 @@ interface RepairSurvey {
 const recordNames = async (deps: Deps, layout: Layout): Promise<CliResult<readonly string[]>> => {
   const dir = repairPaths.recordFolder;
   const folder = join(layout.stateDir, dir);
-  const kind = await deps.fs.lstat(folder);
+  const kind = await deps.fs.stat(folder);
   if (!kind.ok) return kind;
   if (kind.value === null) return ok([]);
   const entries = await deps.fs.listLimited(folder, stateRepair.maxRecords + 1);
@@ -194,10 +188,7 @@ interface RepairText extends RepairEntry {
 }
 
 const diskTextOf = async (deps: Deps, layout: Layout, name: string): Promise<CliResult<string>> => {
-  const path = join(layout.stateDir, name);
-  const plain = await requireNoLinks(deps, layout.home, [path]);
-  if (!plain.ok) return plain;
-  const read = await deps.fs.openChecked(path, { maxBytes: maxFileBytes, decode: 'fatal' });
+  const read = await deps.fs.openChecked(join(layout.stateDir, name), { maxBytes: maxFileBytes, decode: 'fatal' });
   if (!read.ok) return read;
   const found = read.value;
   if (found.state === 'opened' && found.text !== null) return ok(found.text);
@@ -309,8 +300,6 @@ const copyAndSave = async (
     if (file.before === null || file.before === file.after) continue;
     const held = await checkLock();
     if (!held.ok) return held;
-    const plain = await requireNoLinks(deps, layout.home, [layout.backupsDir]);
-    if (!plain.ok) return plain;
     const copied = await keepText(deps, layout.home, `${keptTexts.repair}-${suffix.value}-${slot + 1}-${file.path.replaceAll('/', '_')}`,
       file.before, commandLines.stateRepairUndo, true);
     if (!copied.ok) return copied;
@@ -378,11 +367,8 @@ export const undoRepair = async (deps: Deps, layout: Layout, findLost: FindLostA
     const done = await copyAndSave(deps, layout, texts.value, ready.value, copies, held);
     const result = await finishUndo(deps, layout, survey.value, copies, done, answers);
     if (copiedAndRestored(result) && (await held()).ok) {
-      const plain = await requireNoLinks(deps, layout.home, [layout.backupsDir]);
-      if (plain.ok) {
-        const problems = await pruneKeptTexts(deps, layout.home, copies, () => workerSettingsBackupsOf(deps, layout.home));
-        for (const warning of problems) deps.warn(warning);
-      }
+      const problems = await pruneKeptTexts(deps, layout.home, copies, () => workerSettingsBackupsOf(deps, layout.home));
+      for (const warning of problems) deps.warn(warning);
     }
     return ok(result);
   }, commandLines.stateRepairUndo);

@@ -89,7 +89,7 @@ const currentTexts = async (deps: Deps, layout: Layout, paths: readonly string[]
 /**
  * Read the files of the work tree that hold the board, with no lock. The state lock is not re-entrant, so a reader never takes it:
  * a read does not wait for a writer, and it can mix the files of two commits (a writer replaces each file whole). The paths are plain
- * paths below the state folder. A file that is not there has the text null. A link is a security stop (exit 4). A folder, a file above
+ * paths below the state folder. A file that is not there has the text null. A folder, a file above
  * `maxFileBytes` and a file that is not UTF-8 are failures that name the file.
  */
 export const readBoardFiles = async (deps: Deps, layout: Layout, paths: readonly string[]): Promise<CliResult<BoardTexts>> => {

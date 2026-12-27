@@ -21,7 +21,6 @@ import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, recordNode } from '../core/home-index.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
-import { requireNoRootLinks } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
@@ -254,10 +253,6 @@ const upgradeAt = async (
   }
   const tree = options.tree === true;
   const layout = layoutOf(home);
-  // The link rule comes first, also in a dry run: no read or write below goes through a link.
-  const plain = await requireNoRootLinks(deps, layout);
-  if (!plain.ok) return plain;
-
   const config = await planFile(deps, layout.configFile, upgrade.config);
   if (!config.ok) return config;
   const local = await planLocal(deps, layout, config.value, upgrade);
@@ -555,9 +550,6 @@ const upgradeAt = async (
     const ready = await checkStateRepo(onOpenEdit);
     if (!ready.ok) return ready;
 
-    // The paths are checked once more before the first write, because a path can change while the command plans.
-    const stillPlain = await requireNoRootLinks(deps, layout);
-    if (!stillPlain.ok) return stillPlain;
     if (rootIgnore.text !== null) {
       const label = relative(home, rootIgnore.filePath);
       const current = await readGitignore(deps, rootIgnore.filePath, label, commands.upgrade, 'fatal');

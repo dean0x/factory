@@ -1210,30 +1210,6 @@ describe('packet apply', () => {
     expect(deps.files).toEqual(files);
   });
 
-  it.each([layout.stateDir, layout.coordinatorDir, layout.nodeJson])('refuses a link at %s', async (path) => {
-    const links: Record<string, string> = {};
-    const f = await packetNode({ links });
-    const { deps } = f;
-    links[path] = join(home, 'other-item');
-    const { watched, readPaths } = watchPrivateReads(f, deps);
-    const result = await stopped(deps, watched);
-    if (path === layout.stateDir) expect(readPaths).toEqual([]);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`${relative(home, path)} is a link`) });
-    expect(result.err).toContain('Replace the link with a plain file inside the factory folder, then run "factory doctor".');
-    expect(deps.prompts).toHaveLength(path === layout.nodeJson ? 1 : 0);
-  });
-
-  it.each([false, true])('refuses a link at the backup folder and keeps the owner text in the node (link after the question: %s)', async (late) => {
-    const { deps } = await packetNode();
-    let linked = !late;
-    const source: Deps = { ...afterQuestion(deps, () => { linked = true; }), fs: { ...deps.fs,
-      lstat: async (path) => linked && path === layout.backupsDir ? ok('link') : deps.fs.lstat(path) } };
-    const result = await stopped(deps, source);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('.factory/backups is a link') });
-    expect(result.err).toContain('Replace the link');
-    expect(deps.prompts).toHaveLength(late ? 1 : 0);
-  });
-
   it.each(['\n', '\r\n'])('takes the last line end of the draft file (%j) as the end of the file, not as a blank line', async (end) => {
     const same = await packetNode();
     same.deps.seed(same.draftPath, `${same.packet.incoming.replaceAll('\n', end)}${end}`);

@@ -23,7 +23,6 @@ import {
   type IgnoredList,
 } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { shellWord } from '../core/shell-word.js';
 import type { PaneRow } from '../launch/tmux.js';
 import { commands, commandText, dirs, dismissStopCases, dismissWords, roles, workCopyGit, workerListWords } from '../names.js';
@@ -87,8 +86,7 @@ const isInside = (root: string, path: string): boolean => {
 
 /**
  * The work copy must be a folder below the real folder `work-copies/`, at the depth `<project>/<id>`. The real paths are compared
- * with `path.relative`, so a link anywhere in the path that leads outside is a security stop (exit 4), whatever the link rule said
- * before.
+ * with `path.relative`, so a link anywhere in the path that leads outside is a security stop (exit 4).
  */
 const requireBelowWorkCopies = async (
   deps: Deps,
@@ -161,7 +159,7 @@ const requireOwnGitDir = async (
 
 /**
  * The checks of the path, before anything is read from git or changed. The work copy must be the folder that the record rule gives,
- * with no link in its path (exit 4), a folder, and below the real folder of the work copies (exit 4). The project must be in the
+ * a folder, and below the real folder of the work copies (exit 4). The project must be in the
  * config, and its clone must be a git work tree that is not inside the work copy (exit 4): the clone is never freed. The file `.git`
  * of the work copy must name the git folder that the clone keeps for it (exit 4). The refusals speak the words of the caller (`words`);
  * the default is `dismiss`.
@@ -176,9 +174,7 @@ export const planDismiss = async (
   const { id, project: projectId } = target;
   const again = runAgain(words.again);
   const workCopy = workCopyOf(home, projectId, id);
-  const linked = await requireNoLinks(deps, home, [workCopy]);
-  if (!linked.ok) return linked;
-  const kind = await deps.fs.lstat(workCopy);
+  const kind = await deps.fs.stat(workCopy);
   if (!kind.ok) return kind;
   if (kind.value !== 'dir') {
     return failure(`the work copy ${workCopy} of the ${roles.worker} ${id} is not a folder`, `Restore the folder. ${again}`);
@@ -414,9 +410,7 @@ const NO_INBOX_FILES: InboxList = { paths: [], reachedCap: false };
  */
 export const inboxFilesIn = async (deps: Deps, home: string, id: string): Promise<CliResult<InboxList>> => {
   if (!isSlug(id)) return failure(`cannot read the inbox of the ${roles.worker}: the id is not a slug`);
-  const { dir, inboxDir: folder } = workerPathsOf(home, id);
-  const plain = await requireNoLinks(deps, home, [dir]);
-  if (!plain.ok) return plain;
+  const { inboxDir: folder } = workerPathsOf(home, id);
   const found = await deps.fs.stat(folder);
   if (!found.ok) return found;
   if (found.value === null) return ok(NO_INBOX_FILES);
@@ -435,7 +429,7 @@ export interface WorkerFileList {
 export const workerFilesIn = async (deps: Deps, home: string, id: string): Promise<CliResult<WorkerFileList>> => {
   const inbox = await inboxFilesIn(deps, home, id);
   if (!inbox.ok) return inbox;
-  const notes = await deps.fs.lstat(workerPathsOf(home, id).notesFile);
+  const notes = await deps.fs.stat(workerPathsOf(home, id).notesFile);
   return notes.ok ? ok({ inbox: inbox.value, hasNotes: notes.value !== null }) : notes;
 };
 

@@ -33,6 +33,8 @@ export interface BoardRepoOptions {
   readonly decisionLog?: string;
   /** The environment of the deps. Default: the fake default. */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Each path that is a link, with the path that it leads to. */
+  readonly links?: Readonly<Record<string, string>>;
 }
 
 export interface BoardRepo {
@@ -58,6 +60,7 @@ export const boardRepo = async (options: BoardRepoOptions): Promise<BoardRepo> =
   const fake = createFakeDeps({
     cwd: HOME,
     ...(options.env === undefined ? {} : { env: options.env }),
+    ...(options.links === undefined ? {} : { links: options.links }),
     run: (call) => {
       const result = handler(call);
       const [, , step, flag, message] = withoutStateWords(call.args);

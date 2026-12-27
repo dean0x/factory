@@ -10,7 +10,7 @@ import {
 } from '../core/clone-url.js';
 import type { Deps } from '../core/deps.js';
 import { gitClone, isWorkTreeRoot, originUrlOf, withoutUserinfo } from '../core/git.js';
-import { comparable, isInUserClaudeFolder, isSameOrInside, missingFolders, realPathOf } from '../core/paths.js';
+import { comparable, isSameOrInside, missingFolders, realPathOf } from '../core/paths.js';
 import { describeProjectPathIssue, projectFolderKey, projectPathIssue } from '../core/project-path.js';
 import { err, ok } from '../core/result.js';
 import { commandText, flags, flagText, places, program, type CommandName } from '../names.js';
@@ -259,9 +259,8 @@ export interface ReceivedProjects {
 const notClonedWarning = (project: ListedProject, target: string, why: string): string =>
   `The project ${project.id} ${why}, so ${program} does not clone it. Put a clone of its repo into ${target}.`;
 
-/** True when the folder of a file URL is on this machine. A folder of the settings of Claude Code gets no call and counts as not there. */
+/** True when the folder of a file URL is on this machine. */
 const sourceIsHere = async (deps: Deps, path: string): Promise<CliResult<boolean>> => {
-  if (isInUserClaudeFolder(deps, path)) return ok(false);
   const kind = await deps.fs.stat(path);
   return kind.ok ? ok(kind.value === 'dir') : kind;
 };

@@ -214,10 +214,10 @@ describe('board', () => {
       }
       return new Promise(() => {});
     };
-    const lstat = deps.fs.lstat;
+    const read = deps.fs.readTextLimited;
     const slowPaths: Readonly<Record<string, string | undefined>> = { requests: join(layoutOf(BOARD_HOME).stateDir, files.waiting), board: boardPath };
-    deps.fs.lstat = (path) => path === slowPaths[source] || (source === 'all' && Object.values(slowPaths).includes(path))
-      ? new Promise(() => {}) : lstat(path);
+    deps.fs.readTextLimited = (path, ...rest) => path === slowPaths[source] || (source === 'all' && Object.values(slowPaths).includes(path))
+      ? new Promise(() => {}) : read(path, ...rest);
     let finished = false;
     const pending = boardCommand(deps, ['board', '--json']).then((result) => { finished = true; return result; });
     await yieldTurn();
@@ -323,14 +323,10 @@ describe('board', () => {
     expect(result.json).toMatchObject({ items: [{ id: 'B-3' }, { id: 'B-1' }, { id: 'B-2' }], itemsMore: 0 });
   });
 
-  it.each(['duplicate id', 'invalid UTF-8', 'link'])('does not expose items from a board with a %s', async (fault) => {
+  it.each(['duplicate id', 'invalid UTF-8'])('does not expose items from a board with a %s', async (fault) => {
     const deps = await boardFixture();
     if (fault === 'duplicate id') deps.seed(boardPath, boardText([itemRecord('B-1'), itemRecord('B-1')]));
     if (fault === 'invalid UTF-8') deps.invalidUtf8.add(boardPath);
-    if (fault === 'link') {
-      const original = deps.fs.lstat;
-      deps.fs.lstat = (path) => path === boardPath ? Promise.resolve({ ok: true, value: 'link' }) : original(path);
-    }
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result.code).toBe(0);
     expect(result.json).toMatchObject({ items: null, queue: null });

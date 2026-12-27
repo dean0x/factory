@@ -246,8 +246,8 @@ const requireStartFolder = async (deps: Deps, paneId: string, workerId: string, 
 
 /**
  * Starts the program of a worker in a new pane of the workers window, in its work copy or its folder of the user. In order:
- * 1. the folder check (`requireWorkerFolder`): a work copy must be exactly the folder of this worker below the work copies folder with
- *    no link in its path, and a folder of the user must be fit for a worker (a failure is exit 4 or exit 1, and nothing starts);
+ * 1. the folder check (`requireWorkerFolder`): a work copy must be exactly the folder of this worker below the work copies folder,
+ *    and a folder of the user must be fit for a worker (a failure is exit 4 or exit 1, and nothing starts);
  * 2. the role text, which must have no fault (exit 1). The launch does not wait for the first session start, so this
  *    check is where a launch with no role text fails, before any pane;
  * 3. the proxy of the worker, with its health check;

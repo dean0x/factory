@@ -585,15 +585,15 @@ it.each(['lost', 'cannot check'])('stops both write and land if the lock is %s',
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
 });
 
-it('does not remove a file through a state folder that became a link', async () => {
+it('removes a file through a state folder that is a link', async () => {
   await init();
   const checked = get(await ready(['note']));
   const plan = get(await prepareSave(deps, { stateDir, ready: checked, files: [{ path: 'note', expected: 'old\n', remove: true }], command: commands.upgrade, message: 'remove note' }));
   const original = `${stateDir}-original`;
   await rename(stateDir, original);
   await symlink(original, stateDir);
-  expect(await writeSave(deps, plan, journal())).toMatchObject({ ok: false, error: { message: expect.stringContaining('is a link') } });
-  expect(await readFile(join(original, 'note'), 'utf8')).toBe('old\n');
+  expect(await writeSave(deps, plan, journal())).toMatchObject({ ok: true });
+  await expect(readFile(join(original, 'note'), 'utf8')).rejects.toThrow('ENOENT');
 });
 
 const inputFor = async (files: Parameters<typeof prepareSave>[1]['files'], target = deps) => ({

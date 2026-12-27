@@ -5,7 +5,6 @@ import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { shellWord } from '../core/shell-word.js';
 import { isTmuxNewEnough, MIN_TMUX, onPath, tmuxVersionOf, toolNames } from '../core/tools.js';
 import { tmuxFolderWord } from '../launch/tmux.js';
@@ -107,8 +106,8 @@ const staysNote = ({ action, template: { name } }: BlockPlan): readonly string[]
 /**
  * The managed blocks at a launch. An intact block of the current version that differs from the text of the package is rendered again,
  * with one notice. A dry run writes nothing, and its note ends with `renderedBy`: the sentence that says which command renders the
- * block. A block that was edited, is missing or has another version stays, and a note names the command for it. A link in the path of
- * a file is a stop, and so is a file that can not be read as blocks. The value is the notes, which a real run prints as warnings.
+ * block. A block that was edited, is missing or has another version stays, and a note names the command for it. A file that can
+ * not be read as blocks is a stop. The value is the notes, which a real run prints as warnings.
  */
 export const renderRoleBlocks = async (
   deps: Deps,
@@ -117,9 +116,6 @@ export const renderRoleBlocks = async (
   dryRun: boolean,
   renderedBy: string = RENDERED_BY_REAL_RUN,
 ): Promise<CliResult<readonly string[]>> => {
-  const layout = layoutOf(home);
-  const plain = await requireNoLinks(deps, home, [layout.claudeMd, layout.workerMd]);
-  if (!plain.ok) return plain;
   const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }));
   const statuses = await inspectBlocks(deps, home, templates);
   for (const status of statuses) {

@@ -3,7 +3,6 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { gitInit, hasStateIdentity, requireNoReservedFilterNames, requireNoStateFilters, requireWorkTreeTop, stateHeadOf } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { createInFolder } from '../core/safe-write.js';
 import { commands, commandText, dirs, files, keptStateFolder, privateFile, program, stateLock } from '../names.js';
 import { landSave, prepareSave } from '../state/save.js';
@@ -34,9 +33,9 @@ export const backupRootGitignore = async (deps: Deps, layout: Layout, text: stri
 export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Promise<CliResult<string>> => {
   const stays = (cause: string) => failure(`${stateDir} stays in place. ${cause}`,
     `Look in ${stateDir} for your text. Move ${stateDir} outside ${home}, then run "${commandText(commands.init)}" again.`);
-  const parent = await deps.fs.lstat(home);
-  if (!parent.ok || parent.value !== 'dir') return stays(`The ${program} folder cannot be checked as a plain folder.`);
-  const kind = await deps.fs.lstat(stateDir);
+  const parent = await deps.fs.stat(home);
+  if (!parent.ok || parent.value !== 'dir') return stays(`The ${program} folder cannot be checked as a folder.`);
+  const kind = await deps.fs.stat(stateDir);
   if (!kind.ok) return stays(kind.error.message);
   if (kind.value !== 'dir') return stays('The state path is not a plain folder.');
   for (let number = 1; number <= 100; number += 1) {
@@ -50,13 +49,12 @@ export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Prom
     const ignore = await createInFolder(deps, { folder, name: files.gitignore, mode: privateFile.fileMode }, text);
     if (ignore.ok) {
       const target = join(folder, keptStateFolder);
-      const plain = await requireNoLinks(deps, home, [folder]);
-      const source = plain.ok ? await deps.fs.lstat(stateDir) : plain;
+      const source = await deps.fs.stat(stateDir);
       const moved = !source.ok ? source : source.value === 'dir' ? await moveToFreePath(deps, stateDir, target, commands.init)
         : failure('The state path is not a plain folder.');
       if (moved.ok) return ok(target);
       await restoreFile(deps, home, { path: ignore.value, text, previous: null });
-      if (plain.ok) await deps.fs.removeEmptyDir(folder);
+      await deps.fs.removeEmptyDir(folder);
       return stays(moved.error.message);
     }
     await deps.fs.removeEmptyDir(folder);

@@ -660,19 +660,6 @@ describe('folder workers through the command', () => {
 });
 
 describe.each(['restart', 'reboot'] as const)('%s: linked folders', (command) => {
-  it('exits 4 for a linked work copy, shows the current remedy, and starts no pane', async () => {
-    const made = await make({ links: { [`${COPIES}/alpha`]: '/elsewhere/folder' } });
-    made.deps.seedDir('/elsewhere/folder');
-    const error = await failed(command === 'restart' ? restart(made, 'alpha') : reboot(made));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe('work-copies/web/alpha is a link, so factory does not use it');
-    expect(error.hint).toBe('Replace the link with a plain file inside the factory folder, then run "factory doctor".');
-    expectNothingStopped(made);
-    expect(countOf(made, 'split-window')).toBe(0);
-    expect(countOf(made, 'new-window')).toBe(0);
-    expect(countOf(made, 'new-session')).toBe(0);
-  });
-
   it('exits 4 for a linked .claude folder, names a plain folder, and starts no pane', async () => {
     const made = await make({ links: { [`${COPIES}/alpha/.claude`]: '/elsewhere/folder' } });
     made.deps.seedDir('/elsewhere/folder');

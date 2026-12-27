@@ -21,7 +21,7 @@ import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../help
 import { inPane } from '../helpers/coordinator-pane.js';
 import { BOARD_PATH, LAYOUT, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
 import { exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
-import { HOME, linkAt, STATE } from '../helpers/state-repo.js';
+import { HOME, STATE } from '../helpers/state-repo.js';
 import { publishBoard, publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
@@ -1918,8 +1918,7 @@ describe('item: the time of the last stage change', () => {
   });
 });
 
-describe('item: the links, the paths and the sizes of a change', () => {
-  const DOC = 'docs/design.md';
+describe('item: the paths and the sizes of a change', () => {
   const runOn = async (deps: Deps, words: readonly string[]): Promise<{ readonly code: number; readonly err: string }> => {
     const sink = captureSink();
     const code = await runCli([...words, '--home', HOME], deps, sink);
@@ -1952,13 +1951,6 @@ describe('item: the links, the paths and the sizes of a change', () => {
   it('item doc stops with exit 4 for the local config, because it is a private file', async () => {
     const repo = await boardNode({ board: START });
     expect((await runOn(repo.deps, ['item', 'doc', 'B-1', fileNames.localConfig])).code).toBe(4);
-    expectUntouched(repo, START);
-  });
-
-  it('item doc stops with exit 4 for a doc in a linked folder', async () => {
-    const repo = await boardNode({ board: START });
-    repo.deps.seed(join(HOME, DOC), '# Design\n');
-    expect((await runOn(linkAt(repo.deps, join(HOME, 'docs')), ['item', 'doc', 'B-1', DOC])).code).toBe(4);
     expectUntouched(repo, START);
   });
 
