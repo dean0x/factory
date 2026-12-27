@@ -2,11 +2,10 @@
 
 ## factory.board.yaml
 
-This file is a sample `factory.yaml` with a `board` block. The block tells the factory what an item and a queue row can hold.
+This file is a sample `factory.yaml` with a `board` block. The block names the states and the fields of an item.
 
 - `states` lists the states of an item. `in_progress` and `closed` name two of them.
-- `fields` lists the fields of the owner. A field with the target `item` belongs to an item. A field with the target `row` belongs to a queue row.
-- `release` is a flag on a queue row.
+- `fields` lists the fields of the owner. A field with the target `item` belongs to an item. The `values` and the `required` mark are help text.
 - `worker_field` names the item field that holds the id of a worker.
 
 To use the sample, copy the `board` block into the `factory.yaml` of your factory. Keep the other keys of your file as they are.

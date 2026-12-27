@@ -195,7 +195,7 @@ describe('init: the files', () => {
     expect(config.value.core.node.id).toBe('node');
     expect(config.value.core.owner.display).toBe('Test Owner');
     expect(config.value.core.owner.github).toBeUndefined();
-    expect(config.value.core.session.permission_mode).toBe('auto');
+    expect(deps.files.get(`${HOME}/factory.yaml`)).toMatch(/^ {2}permission_mode: auto$/m);
     expect(config.value.core.session.proxy).toBe('none');
     expect(config.value.recipe.projects).toEqual([]);
   });
@@ -2016,8 +2016,7 @@ describe('init: the checks before a clone', () => {
 
   it.each([
     ['--name', { name: 'Not A Slug' }],
-    ['--owner-github', { ownerGithub: '-no-login' }],
-    ['--owner-name', { ownerName: 'x'.repeat(81) }],
+    ['--owner-github', { ownerGithub: '' }],
     ['--owner-name', { ownerName: ' ' }],
   ])('gives the error for a bad value of %s and runs no clone', async (_flag, extra) => {
     const { result, log, changed } = await initWithUrl(extra);

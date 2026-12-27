@@ -12,7 +12,6 @@ export const sampleConfig = (): FactoryConfig => ({
       display: 'Test Owner',
     },
     session: {
-      permission_mode: 'auto',
       agent: 'claude',
       effort: 'high',
       model: 'default',
@@ -79,7 +78,8 @@ export const sampleConfigWithBoard = (board: BoardConfig = sampleBoard()): Facto
  */
 export const sampleObject = (): Record<string, any> => {
   const { core, recipe } = sampleConfig();
-  return JSON.parse(JSON.stringify({ schema: 2, ...core, recipe })) as Record<string, any>;
+  const session = { permission_mode: 'auto', ...core.session };
+  return JSON.parse(JSON.stringify({ schema: 2, ...core, session, recipe })) as Record<string, any>;
 };
 
 /** The shared file and the local file of a mixed document, as raw values. */

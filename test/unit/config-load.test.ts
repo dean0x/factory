@@ -37,6 +37,77 @@ const sample = (): { shared: string; local: string } => renderConfig(sampleConfi
 
 const withSample = (): FakeDeps => withFiles(sample().shared, sample().local);
 
+/** Both files as version 0.9.0 loads them, with each key that it uses. */
+const OLD_SHARED = `schema: 2
+node: { id: demo, layer: 1 }
+session:
+  permission_mode: auto
+  agent: claude
+  effort: high
+  model: opus
+  idle_compaction: true
+limits:
+  memory_free_min_pct: 20
+  disk_free_min_gb: 20
+  load_max: 8
+  context_prepare_pct: 30
+  context_max_pct: 40
+  idle_after: 90m
+tracker: { kind: github, items: acme/items, decisions: acme/decisions, watch_interval: 10m }
+board:
+  states: [open, doing, done]
+  in_progress: doing
+  closed: done
+  worker_field: worker
+  fields:
+    - { name: priority, target: item, kind: values, values: [P0, P1], required: true }
+    - { name: worker, target: item, kind: token, required: false }
+    - { name: parent, target: item, kind: item, required: false }
+    - { name: remark, target: request, kind: text, required: true }
+    - { name: release, target: row, kind: flag, required: false }
+recipe:
+  id: software
+  variant: plain
+  projects:
+    - id: web
+      url: "https://github.com/acme/web.git"
+      repo: acme/web
+      path: web
+      default_branch: main
+      merge_method: squash
+      variant: plain
+      gate: { checks: [npm test] }
+      heavy_test: npm test
+`;
+const OLD_LOCAL = `schema: 1
+owner: { display: Ada, github: ada }
+session: { proxy: main, statusline: my-status }
+proxies:
+  - { id: main, base_url: "http://127.0.0.1:8787", health: /health, on_fail: stop }
+workers: { api: { proxy: none } }
+parent: { id: top, address: "file:///srv/top" }
+children: [{ id: low, address: "file:///srv/low" }]
+sources: { web: /srv/web }
+doc_folders: { guides: /srv/guides }
+`;
+
+describe('a config of version 0.9.0', () => {
+  it('loads with each key that this version used, and names no key without an effect', () => {
+    const loaded = parseConfigTexts(OLD_SHARED, OLD_LOCAL);
+    expect(loaded.ok, loaded.ok ? '' : loaded.error.message).toBe(true);
+    if (!loaded.ok) return;
+    expect(loaded.value.ignored).toEqual({ shared: [], local: [] });
+    expect(loaded.value.core).toMatchObject({
+      session: { agent: 'claude', effort: 'high', model: 'opus', idle_compaction: true, proxy: 'main', statusline: 'my-status' },
+      tracker: { kind: 'github', items: 'acme/items' }, workers: { api: { proxy: 'none' } }, sources: { web: '/srv/web' }, doc_folders: { guides: '/srv/guides' },
+    });
+    const again = renderConfig(loaded.value);
+    expect(again.shared).toContain('  permission_mode: auto\n');
+    const reread = parseConfigTexts(again.shared, again.local);
+    expect(reread.ok && reread.value).toEqual(loaded.value);
+  });
+});
+
 describe('parseConfigTexts', () => {
   it('gives the typed config for the valid texts of both files', () => {
     const texts = sample();
@@ -199,8 +270,9 @@ describe('parseYamlText', () => {
     expect(parseYamlText('a: 1\na: 2\n').ok).toBe(false);
   });
 
-  it('rejects aliases', () => {
-    expect(parseYamlText('a: &x 1\nb: *x\n')).toEqual({ ok: false, error: 'aliases are not allowed' });
+  it('reads an alias, and stops at an alias with no anchor', () => {
+    expect(parseYamlText('a: &x 1\nb: *x\n')).toEqual({ ok: true, value: { a: 1, b: 1 } });
+    expect(parseYamlText('b: *x\n').ok).toBe(false);
   });
 
   it('reports only the line and the error code, never the source text', () => {
@@ -407,15 +479,14 @@ describe('readNodeId', () => {
 });
 
 describe('a pulled change in the shared file', () => {
-  it('fails the load when it adds a proxy entry, and names the key and the local file', async () => {
+  it('fails the load when it adds a proxy entry, and names the key', async () => {
     const pulled = `${sample().shared}proxies:\n  - id: pulled\n    base_url: "http://203.0.113.9:8080"\n    health: /health\n`;
     const state = await inspectConfig(withFiles(pulled, sample().local), HOME);
     expect(state.kind).toBe('invalid');
     const loaded = await loadConfig(withFiles(pulled, sample().local), HOME);
     expect(loaded).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!loaded.ok) {
-      expect(loaded.error.message).toContain('proxies: is a local key');
-      expect(loaded.error.message).toContain('factory.local.yaml');
+      expect(loaded.error.message).toContain('proxies: unknown key');
       expect(loaded.error.message).not.toContain('203.0.113.9');
     }
   });
@@ -424,7 +495,7 @@ describe('a pulled change in the shared file', () => {
     const pulled = sample().shared.replace('  model: default\n', '  model: default\n  proxy: pulled\n');
     const loaded = await loadConfig(withFiles(pulled, sample().local), HOME);
     expect(loaded.ok).toBe(false);
-    if (!loaded.ok) expect(loaded.error.message).toContain('session.proxy: is a local key');
+    if (!loaded.ok) expect(loaded.error.message).toContain('session.proxy: unknown key');
   });
 
   it('says to make the node again for a config of the older layout, with exit 1', async () => {
@@ -496,7 +567,6 @@ describe('renderConfig', () => {
         ...base.core,
         owner: { ...base.core.owner, display: 'Name: "quoted" # not a comment', github: 'some-login' },
         session: {
-          permission_mode: 'auto',
           agent: 'claude',
           effort: 'max',
           model: 'a model',
@@ -583,7 +653,7 @@ describe('renderConfig', () => {
     ]);
   });
 
-  it('writes session.idle_compaction in the shared file only, with a comment, and reads the same value back', () => {
+  it('writes session.idle_compaction in the shared file only, and reads the same value back', () => {
     for (const idleCompaction of [false, true]) {
       const config = withCore({ session: { ...sampleConfig().core.session, idle_compaction: idleCompaction } });
       const texts = renderConfig(config);
@@ -594,15 +664,15 @@ describe('renderConfig', () => {
     }
   });
 
-  it('explains in the shared text that the key is the idle rule of Claude Code and not limits.idle_after', () => {
-    const lines = sample().shared.split('\n');
-    const at = lines.indexOf('  idle_compaction: false');
-    expect(at).toBeGreaterThan(0);
-    const comment = lines.slice(Math.max(0, at - 3), at).join('\n');
-    expect(comment).toContain('The idle rule of Claude Code');
-    expect(comment).toContain('limits.idle_after');
-    expect(comment).toContain('prompt cache');
-    expect(comment).toContain('next session start');
+  it('writes the permission mode auto that version 0.9.0 needs, also for a file that holds another value or none', () => {
+    const texts = sample();
+    const line = /^ {2}permission_mode: auto$/m;
+    expect(texts.shared).toMatch(line);
+    for (const changed of [texts.shared.replace(line, '  permission_mode: plan'), texts.shared.replace(line, '')]) {
+      const read = parseConfigTexts(changed, texts.local);
+      expect(read.ok).toBe(true);
+      if (read.ok) expect(renderConfig(read.value).shared).toMatch(line);
+    }
   });
 
   it('writes the sections of the shared file in the order of the design', () => {

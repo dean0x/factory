@@ -408,8 +408,9 @@ describe('node add-child', () => {
   });
 
   it('keeps the config as it was when the new config would not be valid', async () => {
-    const full = Array.from({ length: 200 }, (_value, index) => ({ id: `c${index}`, address: `file:///w/c${index}` }));
-    const deps = make({ children: full, homes: webHome });
+    const deps = make({ homes: webHome });
+    const text = (deps.files.get(LOCAL_PATH) ?? '').replace('children: []', 'children: &links []').replace('proxies: []', '').concat('proxies: *links\n');
+    deps.seed(LOCAL_PATH, text);
     const before = deps.files.get(LOCAL_PATH);
     const result = await node(deps, 'add-child', '/w/web-factory');
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });

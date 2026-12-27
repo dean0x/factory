@@ -2,7 +2,6 @@ import { LineCounter, parseDocument } from 'yaml';
 import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
-import { describeIssues } from '../core/zod.js';
 import {
   inspectFile,
   inspectParsed,
@@ -32,7 +31,7 @@ import {
 const CONFIG_LABEL = files.config;
 
 /**
- * Parse YAML text. Aliases are not allowed, and duplicate keys are errors.
+ * Parse YAML text. Duplicate keys are errors.
  * An error holds the line and the error code only, because the YAML message can repeat the source text.
  */
 export const parseYamlText = (text: string): Result<unknown, string> => {
@@ -43,9 +42,9 @@ export const parseYamlText = (text: string): Result<unknown, string> => {
     return err(`line ${lineCounter.linePos(first.pos[0]).line}: ${first.code}`);
   }
   try {
-    return ok(doc.toJS({ maxAliasCount: 0 }));
+    return ok(doc.toJS());
   } catch {
-    return err('aliases are not allowed');
+    return err('an alias has no anchor, or the file has too many aliases');
   }
 };
 
@@ -75,11 +74,7 @@ const combine = (shared: DocState<SharedConfig>, local: DocState<LocalConfig>): 
   if (shared.kind !== 'valid') return shared;
   if (local.kind === 'missing') return { kind: 'missing', file: files.localConfig };
   if (local.kind !== 'valid') return { ...local, file: files.localConfig };
-  const combined = mergeConfig(shared.value, local.value);
-  if (!combined.success) {
-    return { kind: 'invalid', raw: local.raw, message: describeIssues(combined.error), file: files.localConfig };
-  }
-  return { kind: 'valid', raw: mixConfigValue(shared.raw, local.raw), version: shared.version, value: combined.data };
+  return { kind: 'valid', raw: mixConfigValue(shared.raw, local.raw), version: shared.version, value: mergeConfig(shared.value, local.value) };
 };
 
 /** The local file is missing next to the shared file: a usage error that names `init`. */

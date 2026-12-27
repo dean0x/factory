@@ -66,13 +66,12 @@ describe('doc folder config', () => {
   const path = '/srv/docs/example';
   const mapOf = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`docs-${at}`, path]));
 
-  it.each([1, 10])('loads %s absolute doc folder paths without a file check', (count) => {
+  it.each([0, 1, 11])('loads %s absolute doc folder paths without a file check', (count) => {
     const { shared, local } = sampleFiles();
     expect(parseConfig(shared, { ...local, doc_folders: mapOf(count) })).toMatchObject({ success: true, data: { core: { doc_folders: mapOf(count) } } });
   });
 
   it.each([
-    [mapOf(11), 'doc_folders: has more than 10 entries'],
     [{ guide: 'private/example' }, 'doc_folders.guide: must hold an absolute path'],
     [{ 'bad_name': path }, 'doc_folders.bad_name: must use a lower case folder name'],
     [{ 'bad\nname\t': path }, 'doc_folders.bad\\nname\\t: must use a lower case folder name'],
@@ -171,20 +170,21 @@ describe('the config keys that have no effect', () => {
 });
 
 describe('the local keys in the shared file', () => {
-  it('refuses each local key and names it', () => {
+  it('are unknown keys, and the message names each one', () => {
     const { shared, local } = sampleFiles();
     const entries: readonly (readonly [string, unknown])[] = [
       ...Object.entries(local).filter(([key]) => key !== 'schema' && key !== 'session'),
       ['session', { ...shared['session'], proxy: 'none' }],
       ['session', { ...shared['session'], statusline: null }],
-      ['state', { remote: null }],
     ];
+    const allowed = Object.keys(shared['session']);
     for (const [key, data] of entries) {
+      const name = key === 'session' ? `session.${Object.keys(data as object).find((word) => !allowed.includes(word))}` : key;
       const parsed = parseConfig({ ...shared, [key]: data }, local);
       expect(parsed.success, key).toBe(false);
       if (parsed.success) continue;
       expect(parsed.file).toBe(files.config);
-      expect(describeIssues(parsed.error)).toContain('is a local key');
+      expect(describeIssues(parsed.error)).toContain(`${name}: unknown key`);
     }
   });
 });
@@ -298,12 +298,9 @@ describe('config schema 2', () => {
       ['node.layer text', (raw: Raw) => (raw['node'].layer = 'coordinator'), 'node.layer:'],
       ['node.layer fraction', (raw: Raw) => (raw['node'].layer = 1.5), 'node.layer:'],
       ['owner.display empty', (raw: Raw) => (raw['owner'].display = ''), 'owner.display:'],
-      ['owner.display long', (raw: Raw) => (raw['owner'].display = 'x'.repeat(81)), 'owner.display:'],
-      ['owner.github', (raw: Raw) => (raw['owner'].github = '-bad'), 'owner.github:'],
-      ['permission_mode', (raw: Raw) => (raw['session'].permission_mode = 'bypassPermissions'), 'session.permission_mode:'],
+      ['owner.github empty', (raw: Raw) => (raw['owner'].github = ''), 'owner.github:'],
       ['effort', (raw: Raw) => (raw['session'].effort = 'extreme'), 'session.effort:'],
       ['model', (raw: Raw) => (raw['session'].model = ''), 'session.model:'],
-      ['agent', (raw: Raw) => (raw['session'].agent = 'codex'), 'session.agent:'],
       ['idle_after 0m', (raw: Raw) => (raw['limits'].idle_after = '0m'), 'limits.idle_after:'],
       ['idle_after 25h', (raw: Raw) => (raw['limits'].idle_after = '25h'), 'limits.idle_after:'],
       ['memory pct', (raw: Raw) => (raw['limits'].memory_free_min_pct = 91), 'limits.memory_free_min_pct:'],
@@ -324,14 +321,18 @@ describe('config schema 2', () => {
   });
 
   describe('session.agent', () => {
-    it('accepts claude, and defaults to claude when the key is missing', () => {
-      expect(parsedOf(sampleObject()).core.session.agent).toBe('claude');
+    it('accepts any name, and defaults to claude when the key is missing', () => {
+      for (const agent of ['claude', 'codex', 'claude-code']) {
+        const named = sampleObject();
+        named['session'].agent = agent;
+        expect(parsedOf(named).core.session.agent).toBe(agent);
+      }
       const raw = sampleObject();
       delete raw['session'].agent;
       expect(parsedOf(raw).core.session.agent).toBe('claude');
     });
 
-    it.each(['codex', 'Claude', '', 'claude ', 'claude-code', 1, true, null, ['claude']])(
+    it.each(['', 1, true, null, ['claude']])(
       'refuses the agent %j, and names the key as a bad value, not as an unknown key',
       (agent) => {
         const message = check((raw) => (raw['session'].agent = agent));
@@ -383,15 +384,9 @@ describe('config schema 2', () => {
 
     it.each([
       ['items empty', { items: '' }, 'tracker.items:'],
-      ['items long', { items: 'x'.repeat(201) }, 'tracker.items:'],
       ['decisions empty', { decisions: '' }, 'tracker.decisions:'],
-      ['decisions long', { decisions: 'x'.repeat(201) }, 'tracker.decisions:'],
     ])('rejects %s', (_name, extra, expected) => {
       expect(check((raw) => hosted(raw, extra))).toContain(expected);
-    });
-
-    it('accepts items and decisions of 200 characters', () => {
-      expect(check((raw) => hosted(raw, { items: 'x'.repeat(200), decisions: 'y'.repeat(200) }))).toBeNull();
     });
 
     it('rejects the kind desk: factory has no review desk', () => {
@@ -878,31 +873,18 @@ describe('the board block', () => {
     expect(message).not.toContain('SECRET');
   });
 
-  it('refuses too many states, too many fields and too many values of one field', () => {
-    expect(checkBoard((board) => (board.states = tokens(boardLimits.maxStates + 1, 's')))).toContain('board.states:');
+  it('accepts any number of states, fields and values', () => {
     expect(
       checkBoard((board) => {
-        board.fields = tokens(boardLimits.maxFields + 1, 'f').map((name) => ({ name, target: 'item', kind: 'flag' }));
-        delete board.worker_field;
-      }),
-    ).toContain('board.fields:');
-    expect(checkBoard((board) => (board.fields[0].values = tokens(boardLimits.maxValues + 1, 'v')))).toContain(
-      'board.fields.0.values:',
-    );
-  });
-
-  it('accepts the most states, the most fields and the most values', () => {
-    expect(
-      checkBoard((board) => {
-        board.states = tokens(boardLimits.maxStates, 's');
+        board.states = tokens(100, 's');
         board.in_progress = 's0';
         board.closed = 's1';
-        board.fields[0].values = tokens(boardLimits.maxValues, 'v');
+        board.fields[0].values = tokens(100, 'v');
       }),
     ).toBeNull();
     expect(
       checkBoard((board) => {
-        board.fields = tokens(boardLimits.maxFields, 'f').map((name) => ({ name, target: 'item', kind: 'flag' }));
+        board.fields = tokens(100, 'f').map((name) => ({ name, target: 'item', kind: 'flag' }));
         delete board.worker_field;
       }),
     ).toBeNull();
@@ -924,6 +906,10 @@ describe('the board block', () => {
       expect(reservedFieldNames).toContain(name);
       expect(checkBoard((board) => (board.fields[1].name = name))).toContain('board.fields.1.name:');
     }
+  });
+
+  it('refuses id and status as the name of a field', () => {
+    for (const name of ['id', 'status']) expect(checkBoard((board) => (board.fields[1].name = name))).toContain('board.fields.1.name:');
   });
 
   it('refuses every reserved name as the name of a field, and accepts a name next to it', () => {
@@ -1081,9 +1067,8 @@ describe('the shared file and the local file (design 4.4)', () => {
     expect(message).toContain('number');
   });
 
-  it('keeps session.agent in the shared file: the local file refuses it, and the shared file does not call it local', () => {
+  it('keeps session.agent in the shared file: the local file refuses it', () => {
     expect(sharedOf((raw) => (raw['session'].agent = 'claude')).success).toBe(true);
-    expect(messageOf(sharedOf((raw) => (raw['session'].agent = 'claude')))).not.toContain('is a local key');
     expect(messageOf(localOf((raw) => (raw['session'].agent = 'claude')))).toContain('session.agent: unknown key');
     expect(messageOf(localOf((raw) => (raw['limits'] = { idle_after: '2h' })))).toContain('limits: unknown key');
   });
@@ -1092,42 +1077,41 @@ describe('the shared file and the local file (design 4.4)', () => {
     ['owner', 'owner', (raw: Raw) => (raw['owner'] = { display: 'x' })],
     ['session.proxy', 'session.proxy', (raw: Raw) => (raw['session'].proxy = 'none')],
     ['session.statusline', 'session.statusline', (raw: Raw) => (raw['session'].statusline = null)],
-    ['state.remote', 'state.remote', (raw: Raw) => (raw['state'] = { remote: null })],
     ['proxies', 'proxies', (raw: Raw) => (raw['proxies'] = [])],
     ['workers', 'workers', (raw: Raw) => (raw['workers'] = {})],
     ['parent', 'parent', (raw: Raw) => (raw['parent'] = null)],
     ['children', 'children', (raw: Raw) => (raw['children'] = [])],
     ['sources', 'sources', (raw: Raw) => (raw['sources'] = {})],
-  ])('refuses %s in the shared file, and names the key and the local file', (_name, path, change) => {
-    const message = messageOf(sharedOf(change));
-    expect(message).toContain(`${path}: is a local key`);
-    expect(message).toContain(files.localConfig);
-    expect(message).toContain(files.config);
+  ])('does not load a shared file with %s, and names the key', (_name, path, change) => {
+    expect(messageOf(sharedOf(change))).toContain(`${path}: unknown key`);
   });
 
-  it('names every local key that it finds, not only the first', () => {
-    const message = messageOf(
-      sharedOf((raw) => {
-        raw['proxies'] = [];
-        raw['owner'] = {};
-      }),
-    );
-    expect(message).toContain('proxies: is a local key');
-    expect(message).toContain('owner: is a local key');
-  });
-
-  it('refuses a pulled proxy entry in the shared file before it reads the entry', () => {
+  it('does not load a pulled proxy entry or a pulled status line command, and does not repeat the value', () => {
     const message = messageOf(
       sharedOf((raw) => {
         raw['proxies'] = [{ id: 'pulled', base_url: 'http://203.0.113.9:8080', health: '/health' }];
       }),
     );
-    expect(message).toContain('proxies: is a local key');
+    expect(message).toContain('proxies: unknown key');
     expect(message).not.toContain('203.0.113.9');
+    const command = messageOf(sharedOf((raw) => (raw['session'].statusline = 'pulled-command --all')));
+    expect(command).toContain('session.statusline: unknown key');
+    expect(command).not.toContain('pulled-command');
   });
 
-  it('refuses a permission mode that is not auto, and accepts the model, the effort and the limits', () => {
-    expect(messageOf(sharedOf((raw) => (raw['session'].permission_mode = 'default')))).toContain('session.permission_mode:');
+  it('loads with any permission mode and with none, and does not give the value to the commands', () => {
+    const loaded = [
+      sharedOf((raw) => (raw['session'].permission_mode = 'default')),
+      sharedOf((raw) => (raw['session'].permission_mode = ['a', 1])),
+      sharedOf((raw) => delete raw['session'].permission_mode),
+    ];
+    for (const parsed of loaded) {
+      expect(parsed.success).toBe(true);
+      expect(parsed.success && Object.keys(parsed.data.core.session)).toEqual(['agent', 'effort', 'model', 'idle_compaction']);
+    }
+  });
+
+  it('refuses an unknown effort, and accepts the limits', () => {
     expect(messageOf(sharedOf((raw) => (raw['session'].effort = 'wild')))).toContain('session.effort:');
     expect(sharedOf((raw) => (raw['limits'].load_max = 4)).success).toBe(true);
   });
@@ -1179,16 +1163,11 @@ describe('the shared file and the local file (design 4.4)', () => {
 
   describe('sources: the local source of a project with no URL', () => {
     /** The sample project sits at `web`, so a key of `sources` can name it. */
-    const parsedWith = (sources: unknown, change: Mutate = () => undefined) => {
+    const parsedWith = (sources: unknown) => {
       const raw = sampleObject();
       raw['recipe'].projects[0].path = 'web';
-      change(raw);
       raw['sources'] = sources;
       return parseMixed(raw);
-    };
-    const messageWith = (sources: unknown, change?: Mutate): string => {
-      const parsed = parsedWith(sources, change);
-      return parsed.success ? '' : describeIssues(parsed.error);
     };
 
     it.each([
@@ -1213,41 +1192,10 @@ describe('the shared file and the local file (design 4.4)', () => {
       expect(!parsed.success && parsed.file).toBe(files.localConfig);
     });
 
-    it('refuses a key that names no listed project, and names the key and the local file', () => {
-      const raw = sampleObject();
-      raw['recipe'].projects[0].path = 'web';
-      raw['sources'] = { api: '/srv/code/api' };
-      const parsed = parseMixed(raw);
-      expect(parsed.success).toBe(false);
-      if (parsed.success) return;
-      expect(parsed.file).toBe(files.localConfig);
-      expect(describeIssues(parsed.error)).toContain('sources.api:');
-    });
-
-    it('refuses a map with more entries than the project list has', () => {
-      const message = messageWith({ web: '/srv/code/web', './web': '/srv/other/web' });
-      expect(message).toContain('sources:');
-      expect(message).toContain('more entries than');
-    });
-
-    it('refuses a source when the project list is empty', () => {
-      expect(messageWith({ web: '/srv/code/web' }, (raw) => (raw['recipe'].projects = []))).toContain('sources.web:');
-    });
-
-    it('bounds the map by itself when it holds more than 200 entries', () => {
+    it('accepts 201 sources, also of projects that are not in the list', () => {
       const sources = Object.fromEntries(Array.from({ length: 201 }, (_, index) => [`p${index}`, `/srv/p${index}`]));
-      expect(messageOf(localOf((raw) => (raw['sources'] = sources)))).toContain('sources:');
-    });
-
-    it('accepts one source for each of 100 projects', () => {
-      const projects = Array.from({ length: 100 }, (_, index) => ({
-        ...sampleObject()['recipe'].projects[0],
-        id: `p${index}`,
-        url: `https://github.com/acme/p${index}`,
-        path: `p${index}`,
-      }));
-      const sources = Object.fromEntries(projects.map((project) => [project.path, `/srv/${project.id}`]));
-      expect(messageWith(sources, (raw) => (raw['recipe'].projects = projects))).toBe('');
+      const parsed = parsedWith(sources);
+      expect(parsed.success && parsed.data.core.sources).toEqual(sources);
     });
   });
 });

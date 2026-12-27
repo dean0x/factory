@@ -549,7 +549,7 @@ export const claudeEnvStrip = {
 /** The most bytes that factory reads from one config, state or index file. A larger file is refused. */
 export const maxFileBytes = 1_048_576;
 
-export const docFolderLimits = { maxCount: 10, name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
+export const docFolderLimits = { name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
 
 /** The share of `maxFileBytes`, in percent, at which `doctor` warns about the board, the waiting file or the decision log. */
 export const boardWarnPercent = 80;
@@ -1004,19 +1004,15 @@ export const workLookupReasons = {
 } as const;
 
 /**
- * The limits of the `board` block of `factory.yaml`. A name, a state and a value is a token: 1 to `maxTokenChars` letters, digits,
- * dots, underscores or hyphens, and the first character is a letter or a digit. The cap is the length of the longest worker id (a
- * slug of at most 40 characters, `slug` in `src/config/primitives.ts`), so a worker field can hold any worker id. The counts are
- * the most states in the block, the most owner fields, and the most values of one field.
+ * The form of a token. A name, a state and a value of the `board` block of `factory.yaml` is a token: 1 to `maxTokenChars` letters,
+ * digits, dots, underscores or hyphens, and the first character is a letter or a digit. The cap is the length of the longest worker
+ * id (a slug of at most 40 characters, `slug` in `src/config/primitives.ts`), so a worker field can hold any worker id.
  */
 const maxTokenChars = 40;
 
 export const boardLimits = {
   maxTokenChars,
   tokenPattern: new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${maxTokenChars - 1}}$`),
-  maxStates: 20,
-  maxFields: 20,
-  maxValues: 30,
 } as const;
 
 /** The first commit of the root repo, which `init` and `upgrade` make: the branch, the message and the notice of a missing identity. */
@@ -1134,7 +1130,6 @@ export const keys = {
     proxy: 'proxy',
     statusline: 'statusline',
   },
-  state: { remote: 'remote' },
   proxy: { id: 'id', baseUrl: 'base_url', health: 'health', onFail: 'on_fail' },
   worker: { proxy: 'proxy' },
   limits: {

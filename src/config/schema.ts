@@ -30,7 +30,7 @@ import {
 } from '../recipes/index.js';
 import { parseProxyUrl } from '../safety/proxy.js';
 import { hideTokenKey } from '../safety/secrets.js';
-import { durationMinutes, folderKey, githubLogin, slug, uniqueIds } from './primitives.js';
+import { durationMinutes, slug, uniqueIds } from './primitives.js';
 
 /** The version of the shared file, `factory.yaml`. */
 export const CONFIG_SCHEMA_VERSION = 2;
@@ -53,35 +53,27 @@ export const MANAGER_LAYER = layers.manager;
 /** The highest layer of a node. */
 export const MAX_LAYER = layers.max;
 
-const MAX_WORKERS = 200;
-const MAX_CHILDREN = 200;
-const MAX_TRACKER_TEXT = 200;
-const MAX_STATUSLINE_CHARS = 1000;
-const MAX_SOURCES = 200;
-const MAX_SOURCE_KEY_CHARS = 200;
-
 export const nodeSchema = z.strictObject({
   [keys.node.id]: slug,
   [keys.node.layer]: z.number().int().min(COORDINATOR_LAYER).max(MAX_LAYER),
 });
 
 const ownerSchema = z.strictObject({
-  [keys.owner.display]: z.string().min(1).max(80),
-  [keys.owner.github]: githubLogin.optional(),
+  [keys.owner.display]: z.string().min(1),
+  [keys.owner.github]: z.string().min(1).optional(),
 });
 
-/** The way of working of the sessions. It is shared: every machine runs the same way. */
+/**
+ * The way of working of the sessions. It is shared: every machine runs the same way. The permission mode can hold any value, and
+ * no command uses it. The writer of the file writes it for version 0.9.0, which needs the key.
+ */
 const sharedSessionSchema = z.strictObject({
-  [keys.session.permissionMode]: z.literal(values.permissionMode, {
-    error: `must be ${values.permissionMode}: every session runs in ${values.permissionMode} mode`,
-  }),
-  [keys.session.agent]: z
-    .literal(values.agent, { error: `must be ${values.agent}: it is the only agent that a session starts` })
-    .default(values.agent),
+  [keys.session.permissionMode]: z.unknown().optional(),
+  [keys.session.agent]: z.string().min(1).default(values.agent),
   [keys.session.effort]: z.enum(values.efforts, { error: `must be one of: ${values.efforts.join(', ')}` }),
-  [keys.session.model]: z.string().min(1).max(80),
+  [keys.session.model]: z.string().min(1),
   [keys.session.idleCompaction]: z.boolean({ error: 'must be true or false' }).default(values.defaultIdleCompaction),
-});
+}).transform(({ [keys.session.permissionMode]: _unused, ...session }) => session);
 
 /** What is true for one machine only: the proxy of the sessions, and the status line command of the owner. */
 const localSessionSchema = z
@@ -90,7 +82,6 @@ const localSessionSchema = z
     [keys.session.statusline]: z
       .string()
       .min(1)
-      .max(MAX_STATUSLINE_CHARS)
       .regex(/^[^\r\n]+$/, 'must be one line')
       .nullable()
       .default(null),
@@ -134,24 +125,15 @@ const limitsSchema = z
 /**
  * The local source of a project with no shareable URL, by project path: a file URL or a path. The source never goes into
  * the shared file.
- * The keys are checked against the project list when the two files are combined.
  */
-const sourcesSchema = z
-  .record(
-    z.string().min(1).max(MAX_SOURCE_KEY_CHARS),
-    z.string().min(1),
-  )
-  .refine((sources) => Object.keys(sources).length <= MAX_SOURCES, { error: 'has too many entries' })
-  .default({});
+const sourcesSchema = z.record(z.string().min(1), z.string().min(1)).default({});
 
 const docFoldersSchema = z.record(z.string(), z.string()).superRefine((folders, ctx) => {
   const names = Object.keys(folders);
-  const { maxCount, name, reserved } = docFolderLimits;
+  const { name, reserved } = docFolderLimits;
   const issue = (message: string, key?: string): void => {
     ctx.addIssue({ code: 'custom', message, path: key === undefined ? [] : [visibleLine(hideTokenKey(key))] });
   };
-  if (names.length > maxCount) return issue(`has more than ${maxCount} entries`);
-  if (names.length === 0) return issue('must hold at least one folder');
   if (new Set(names.map(projectFolderKey)).size !== names.length) return issue('has names that match in another form');
   const badName = names.find((key) => !name.test(key));
   if (badName !== undefined) return issue('must use a lower case folder name', badName);
@@ -161,7 +143,7 @@ const docFoldersSchema = z.record(z.string(), z.string()).superRefine((folders, 
   if (relative !== undefined) return issue('must hold an absolute path', relative[0]);
 }).optional();
 
-const trackerText = z.string().min(1).max(MAX_TRACKER_TEXT);
+const trackerText = z.string().min(1);
 
 /** The local tracker keeps its items in the state folder, so it takes no other key. */
 const localTrackerSchema = z.strictObject({ [keys.tracker.kind]: z.literal(values.trackerLocal) });
@@ -182,13 +164,11 @@ const boardToken = z.string().regex(boardLimits.tokenPattern, {
   error: `must be a token: 1 to ${boardLimits.maxTokenChars} letters, digits, dots, underscores or hyphens, starting with a letter or a digit`,
 });
 
-/** A list of tokens with no repeated entry, from one entry to `max` entries. */
-const boardTokens = (max: number) =>
-  z
-    .array(boardToken)
-    .min(1)
-    .max(max)
-    .refine((list) => new Set(list).size === list.length, { error: 'has a repeated entry' });
+/** A list of one token or more, with no repeated entry. */
+const boardTokens = z
+  .array(boardToken)
+  .min(1)
+  .refine((list) => new Set(list).size === list.length, { error: 'has a repeated entry' });
 
 const boardFieldName = boardToken.refine((name) => !reservedFieldNames.includes(name), {
   error: `is reserved: an item, a queue row, a track or a decision already holds the keys ${reservedFieldNames.join(', ')}. Rename the field`,
@@ -210,7 +190,7 @@ const boardFieldSchema = z.discriminatedUnion(
     z.strictObject({
       ...boardFieldBase,
       [keys.boardField.kind]: z.literal(valuesKind),
-      [keys.boardField.values]: boardTokens(boardLimits.maxValues),
+      [keys.boardField.values]: boardTokens,
     }),
     z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(flagKind) }),
     z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(tokenKind) }),
@@ -231,11 +211,11 @@ const boardFieldSchema = z.discriminatedUnion(
  */
 const boardSchema = z
   .strictObject({
-    [keys.board.states]: boardTokens(boardLimits.maxStates).optional(),
+    [keys.board.states]: boardTokens.optional(),
     [keys.board.inProgress]: boardToken.optional(),
     [keys.board.closed]: boardToken.optional(),
     [keys.board.workerField]: boardToken.optional(),
-    [keys.board.fields]: z.array(boardFieldSchema).max(boardLimits.maxFields).optional(),
+    [keys.board.fields]: z.array(boardFieldSchema).optional(),
   })
   .superRefine((board, ctx) => {
     const states = board.states ?? [];
@@ -296,13 +276,10 @@ const localFileSchema = z
     [keys.root.schema]: z.literal(LOCAL_SCHEMA_VERSION),
     [keys.root.owner]: ownerSchema,
     [keys.root.session]: localSessionSchema,
-    [keys.root.proxies]: z.array(proxySchema).max(20).default([]),
-    [keys.root.workers]: z
-      .record(slug, z.strictObject({ [keys.worker.proxy]: slug }))
-      .refine((workers) => Object.keys(workers).length <= MAX_WORKERS, { error: 'has too many entries' })
-      .default({}),
+    [keys.root.proxies]: z.array(proxySchema).default([]),
+    [keys.root.workers]: z.record(slug, z.strictObject({ [keys.worker.proxy]: slug })).default({}),
     [keys.root.parent]: linkSchema.nullable().default(null),
-    [keys.root.children]: z.array(linkSchema).max(MAX_CHILDREN).default([]),
+    [keys.root.children]: z.array(linkSchema).default([]),
     [keys.root.sources]: sourcesSchema,
     [keys.root.docFolders]: docFoldersSchema,
 
@@ -386,7 +363,7 @@ const customIssue = (path: readonly (string | number)[], message: string): z.cor
 
 const errorOf = (issues: readonly z.core.$ZodIssue[]): z.ZodError => new z.ZodError([...issues]);
 
-/** The keys of the shared file that belong in the local file. The reason for each is in design 4.4. */
+/** The keys that the local file owns. The reason for each is in design 4.4. */
 const LOCAL_ROOT_KEYS: readonly string[] = [
   keys.root.owner,
   keys.root.proxies,
@@ -403,34 +380,15 @@ const LOCAL_ROOT_KEYS: readonly string[] = [
 
 const LOCAL_SESSION_KEYS: readonly string[] = [keys.session.proxy, keys.session.statusline];
 
-/** The paths of the keys in a raw shared file that belong in the local file. */
-const localKeyPaths = (raw: unknown): readonly (readonly string[])[] => {
-  if (!isRecord(raw)) return [];
-  const root = Object.keys(raw)
-    .filter((key) => LOCAL_ROOT_KEYS.includes(key) && key !== keys.root.state)
-    .map((key) => [key]);
-  const session = raw[keys.root.session];
-  const inSession = isRecord(session)
-    ? Object.keys(session)
-        .filter((key) => LOCAL_SESSION_KEYS.includes(key))
-        .map((key) => [keys.root.session, key])
-    : [];
-  const state = raw[keys.root.state];
-  const inState = isRecord(state) && keys.state.remote in state ? [[keys.root.state, keys.state.remote]] : [];
-  const stateOther = keys.root.state in raw && inState.length === 0 ? [[keys.root.state]] : [];
-  return [...root, ...inSession, ...inState, ...stateOther];
-};
-
 /** The paths of the keys of a FAC-M2 config. That layout has one file, and a key of it has another name now. */
 const olderLayoutPaths = (raw: unknown): readonly (readonly string[])[] => {
   return isRecord(raw) && schema2.workersKey in raw ? [[schema2.workersKey]] : [];
 };
 
 /**
- * The parser of the shared file. The keys that have no effect go out first. Then three steps each fail closed. A key of the
- * older layout gets the remake message. A key that belongs in the local file is refused with its name and the name of the
- * local file. Then the core parses every key except the inside of the `recipe` block, and the parser of the recipe that the core named
- * in the registry parses the block. An issue of the recipe has the path of the block in front, so it names the key in the file.
+ * The parser of the shared file. The keys that have no effect go out first. A key of the older layout gets the remake message.
+ * The core parses every key except the inside of the `recipe` block, and the parser of the recipe that the core named in the
+ * registry parses the block. An unknown key, also a key of the local file, is an issue. An issue of the recipe has the path of the block in front, so it names the key in the file.
  */
 export const sharedConfigSchemaFor = (registry: RecipeRegistry): SchemaParser<SharedConfig> => {
   const coreSchema = sharedCoreSchemaFor(recipeIds(registry));
@@ -447,17 +405,6 @@ export const sharedConfigSchemaFor = (registry: RecipeRegistry): SchemaParser<Sh
                 path,
                 `is from an older layout of ${files.config}. Make the ${roles.node} again with "${commandText(commands.init)}"`,
               ),
-            ),
-          ),
-        };
-      }
-      const local = localKeyPaths(raw);
-      if (local.length > 0) {
-        return {
-          success: false,
-          error: errorOf(
-            local.map((path) =>
-              customIssue(path, `is a local key: put it in ${files.localConfig}, not in ${files.config}`),
             ),
           ),
         };
@@ -490,48 +437,19 @@ export const localConfigSchema: SchemaParser<LocalConfig> = {
   },
 };
 
-/**
- * The problems of the `sources` map against the project list: each key names a listed project path, and the map holds
- * at most as many entries as the list. The messages name the key and never repeat a value.
- */
-const sourceIssues = (shared: SharedConfig, local: LocalConfig): readonly z.core.$ZodIssue[] => {
-  const projects = shared.recipe.projects;
-  const listed = new Set(projects.map((project) => folderKey(project.path)));
-  const keysOfMap = Object.keys(local.sources);
-  const unlisted = keysOfMap
-    .filter((key) => !listed.has(folderKey(key)))
-    .map((key) => customIssue([keys.root.sources, key], `names no project path of the list in ${files.config}`));
-  const tooMany =
-    keysOfMap.length > projects.length
-      ? [customIssue([keys.root.sources], 'has more entries than the project list')]
-      : [];
-  return [...unlisted, ...tooMany];
-};
-
-/**
- * Put the two parsed files together. Each key of `sources` must name a listed project path. The error belongs to the
- * local file.
- */
-export const mergeConfig = (
-  shared: SharedConfig,
-  local: LocalConfig,
-): { readonly success: true; readonly data: FactoryConfig } | { readonly success: false; readonly error: z.ZodError } => {
-  const issues = sourceIssues(shared, local);
-  if (issues.length > 0) return { success: false, error: errorOf(issues) };
+/** Put the two parsed files together. */
+export const mergeConfig = (shared: SharedConfig, local: LocalConfig): FactoryConfig => {
   const { session: sharedSession, ...sharedRest } = shared.core;
   const { session: localSession, ignored, ...localRest } = local;
   return {
-    success: true,
-    data: {
-      core: {
-        ...sharedRest,
-        ...localRest,
-        session: { ...sharedSession, ...localSession },
-      },
-      recipe: shared.recipe,
-      entry: shared.entry,
-      ignored: { shared: shared.ignored, local: ignored },
+    core: {
+      ...sharedRest,
+      ...localRest,
+      session: { ...sharedSession, ...localSession },
     },
+    recipe: shared.recipe,
+    entry: shared.entry,
+    ignored: { shared: shared.ignored, local: ignored },
   };
 };
 
@@ -546,8 +464,7 @@ export const parseConfig = (sharedRaw: unknown, localRaw: unknown, registry: Rec
   if (!shared.success) return { success: false, file: files.config, error: shared.error };
   const local = localConfigSchema.safeParse(localRaw);
   if (!local.success) return { success: false, file: files.localConfig, error: local.error };
-  const combined = mergeConfig(shared.data, local.data);
-  return combined.success ? combined : { success: false, file: files.localConfig, error: combined.error };
+  return { success: true, data: mergeConfig(shared.data, local.data) };
 };
 
 /** The parts of a combined config that belong in the shared file. */
@@ -560,7 +477,6 @@ export const sharedOf = (config: FactoryConfig): SharedConfig => {
       tracker,
       ...(board === undefined ? {} : { board }),
       session: {
-        [keys.session.permissionMode]: session.permission_mode,
         [keys.session.agent]: session.agent,
         [keys.session.effort]: session.effort,
         [keys.session.model]: session.model,

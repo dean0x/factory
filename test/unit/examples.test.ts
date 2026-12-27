@@ -32,12 +32,6 @@ describe('the sample setup in examples/', () => {
     expect(workerField).toBeDefined();
     expect(board?.fields?.find((field) => field.name === workerField)).toMatchObject({ target: 'item' });
   });
-
-  it('declares a release field with the target row', () => {
-    const loaded = parseConfigTexts(readExample('factory.board.yaml'), LOCAL_TEXT);
-    const fields = loaded.ok ? (loaded.value.core.board?.fields ?? []) : [];
-    expect(fields.find((field) => field.name === 'release')).toMatchObject({ target: 'row', kind: 'flag' });
-  });
 });
 
 describe('the README of the sample setup', () => {

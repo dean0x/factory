@@ -152,8 +152,7 @@ const requireFlagsThatApply = (options: InitOptions): CliResult<void> => {
 const configOf = (shared: SharedConfig, owner: OwnerFields): CliResult<FactoryConfig> => {
   const local = localConfigSchema.safeParse(localSettingsOf({ ownerName: owner.name }, owner.github, {}));
   if (!local.success) return usageError(`invalid settings: ${describeIssues(local.error)}`, CHECK_FLAGS_REMEDY);
-  const merged = mergeConfig(shared, local.data);
-  return merged.success ? ok(merged.data) : usageError(`invalid settings: ${describeIssues(merged.error)}`, CHECK_FLAGS_REMEDY);
+  return ok(mergeConfig(shared, local.data));
 };
 
 /** What arrived, for the output: the repos with their URLs, the node id and the shared values. */

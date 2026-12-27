@@ -480,7 +480,6 @@ const settingsOf = (
     [keys.root.schema]: CONFIG_SCHEMA_VERSION,
     [keys.root.node]: { [keys.node.id]: checked.id, [keys.node.layer]: checked.layer },
     [keys.root.session]: {
-      [keys.session.permissionMode]: values.permissionMode,
       [keys.session.effort]: values.efforts[2],
       [keys.session.model]: DEFAULT_MODEL,
     },

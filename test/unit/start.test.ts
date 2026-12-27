@@ -1680,8 +1680,7 @@ describe('start:the two config files', () => {
     const result = await startFactory(deps);
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) {
-      expect(result.error.message).toContain('proxies');
-      expect(result.error.message).toContain('factory.local.yaml');
+      expect(result.error.message).toContain('proxies: unknown key');
     }
     expect(tmux.calls).toEqual([]);
     expect(deps.fetched).toEqual([]);

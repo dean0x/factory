@@ -218,14 +218,13 @@ describe('doctor: config, version and state', () => {
     expect(result.text).toContain('session.proxy');
   });
 
-  it('fails, and names the key and the local file, for a local key in the shared file', async () => {
+  it('fails, and names the key, for a local key in the shared file', async () => {
     const deps = await initialized();
     const path = `${HOME}/factory.yaml`;
     deps.files.set(path, `${deps.files.get(path) ?? ''}proxies: []\n`);
     const result = checkConfig(await inspectConfig(deps, HOME));
     expect(result.level).toBe('fail');
-    expect(result.text).toContain('proxies: is a local key');
-    expect(result.text).toContain('factory.local.yaml');
+    expect(result.text).toContain('proxies: unknown key');
   });
 
   it('fails the version check for a schema that is newer, and warns when it cannot check', async () => {
@@ -1927,20 +1926,19 @@ describe('doctor: a pulled change in the shared file of a registered root (S-S1)
   };
 
   it.each([
-    ['a proxies entry', (shared: string) => `${shared}${PROXY_ENTRY}`, 'proxies: is a local key'],
+    ['a proxies entry', (shared: string) => `${shared}${PROXY_ENTRY}`, 'proxies: unknown key'],
     [
       'the proxy of the session',
       (shared: string) => shared.replace('  model: default\n', `  model: default\n  proxy: pulled\n`),
-      'session.proxy: is a local key',
+      'session.proxy: unknown key',
     ],
-  ])('fails the config check for %s, names the key and the local file, sends no request and prints no address', async (_name, change, key) => {
+  ])('fails the config check for %s, names the key, sends no request and prints no address', async (_name, change, key) => {
     const deps = await pulledRoot(change);
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
     const config = checks.find((check) => check.id === 'config');
     expect(config?.level).toBe('fail');
     expect(config?.text).toContain(key);
-    expect(config?.text).toContain('factory.local.yaml');
     expect(output.failed).toBe(true);
     expect(deps.fetched).toEqual([]);
     expect(checks.find((check) => check.id === 'proxy')).toMatchObject({
