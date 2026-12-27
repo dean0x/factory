@@ -399,9 +399,9 @@ describe('the folder of a factory in the help text', () => {
     }
   });
 
-  it('names the proposed folder of --yes with the plain word', async () => {
+  it('says that --yes of init has no effect', async () => {
     const result = await run(['init', '--help']);
-    expect(result.out).toContain('Use the proposed factory folder, and register a factory folder that is there already.');
+    expect(result.out).toMatch(/--yes +No effect\. The command asks no question\./);
   });
 });
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { changeStateIndex, requireStateRepoCommit, stateBlobId } from '../../src/core/git.js';
@@ -209,13 +209,11 @@ it.each([
 });
 
 it.each([
-  ['linked file', { [path]: '/target' }, false, edited, /README-format\.md is a link.*Replace the link/],
-  ['linked folder', { [dirname(path)]: '/target' }, false, edited, /decision-profile is a link.*Replace the link/],
-  ['bad UTF-8', {}, true, edited, /not valid UTF-8.*plain UTF-8/],
-  ['oversize file', {}, false, 'x'.repeat(maxFileBytes + 1), /larger than 1048576 bytes.*try again/i],
-] as const)('does not overwrite a file with a %s', async (_label, links, invalidUtf8, original, message) => {
+  ['bad UTF-8', true, edited, /not valid UTF-8.*plain UTF-8/],
+  ['oversize file', false, 'x'.repeat(maxFileBytes + 1), /larger than 1048576 bytes.*try again/i],
+] as const)('does not overwrite a file with a %s', async (_label, invalidUtf8, original, message) => {
   expect((await plan(original.slice(0, maxFileBytes), second, overwrite)).file).toMatchObject({ action: 'replace' });
-  const deps = createFakeDeps({ links });
+  const deps = createFakeDeps();
   deps.seed(path, original);
   if (invalidUtf8) deps.invalidUtf8.add(path);
   const sibling = { ...second, ...roadmaps };
@@ -226,6 +224,16 @@ it.each([
     { action: 'replace', template: sibling, original: first, text: latest },
   ]);
   expect(result.plans[0]).toMatchObject({ line: { text: expect.stringContaining('.factory/decision-profile/README-format.md') } });
+});
+
+it.each([
+  ['file', { [path]: '/target' }, '/target'],
+  ['folder', { [dirname(path)]: '/target' }, join('/target', basename(path))],
+])('updates a file behind a linked %s as any other file', async (_label, links, target) => {
+  const deps = createFakeDeps({ links });
+  deps.seed(target, first);
+  const result = await planTemplateFiles(deps, layout, [second], local);
+  expect(result.plans).toEqual([{ action: 'replace', template: second, original: first, text: latest }]);
 });
 
 it('skips even with overwrite when the needed base is absent', async () => {

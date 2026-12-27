@@ -62,13 +62,10 @@ describe('check', () => {
     expect(ghCalls().map(({ args }) => args.slice(0, 2))).toEqual([['pr', 'view'], ['api', '--hostname']]);
   });
 
-  it('keeps exit 4 for a refusal at the marker', async () => {
-    const { run, seed, ghCalls } = setup();
+  it('gives READY also when node.json is not valid, because the config file is enough', async () => {
+    const { run, seed } = setup();
     seed(files.nodeState, '{}');
-    expect(await run()).toEqual({
-      code: 4, out: 'UNREADABLE\ncould not read the node or its project\nCheck the node and project with factory doctor. Run check again.\n', err: '',
-    });
-    expect(ghCalls()).toEqual([]);
+    expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
   it('gives READY with an open linked request and with an answered one', async () => {

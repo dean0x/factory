@@ -195,7 +195,7 @@ it.each(['check', 'pr merge'] as const)('uses one config snapshot for %s', async
   const sink = captureSink();
   const code = await runCli(args, { ...world.deps, fs: { ...fs, readTextLimited } }, sink);
   expect({ repo: world.gh()[0]?.args.slice(2, 4), sharedReads, localReads }).toEqual({
-    repo: ['--repo', 'github.com/acme/web'], sharedReads: 2, localReads: 1,
+    repo: ['--repo', 'github.com/acme/web'], sharedReads: 1, localReads: 1,
   });
   expect(code).toBe(0);
   expect(sink.out.join('')).toMatch(merge ? /^MERGED AND RECORDED\n/ : /^READY\n/);

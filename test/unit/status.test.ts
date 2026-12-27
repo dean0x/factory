@@ -1078,15 +1078,11 @@ describe('status: it changes only the report file', () => {
     expect(await reportJsonOf(made)).toBe(fromStatus);
   });
 
-  it('writes no file and no folder, and keeps its exit code, when the node has no factory folder', async () => {
+  it('writes no file and no folder when the node has no state folder', async () => {
     const made = await make({ noState: true });
     const before = snapshot(made.deps);
     const sink = captureSink();
-    // The step that finds the factory folder stops the command first, so the report writer does not run here.
-    // The tests of the writer call it direct for its `skipped` result.
-    expect(await runCli(['status', '--home', HOME], made.deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toContain('marker');
-    expect(sink.out.join('')).toBe('');
+    expect(await runCli(['status', '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
     expect(snapshot(made.deps)).toBe(before);
   });
 
