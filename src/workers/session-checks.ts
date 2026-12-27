@@ -62,14 +62,11 @@ export const isLineAfterStart = (eventAt: string, start: number, boundary: 'stri
 };
 
 /**
- * Compare the last-seen time with the process start. Reset and watch use a strict bound on the elapsed-time estimate.
- * Refresh, stop and status use the first millisecond of the start second from `ps`. A report in that second counts, but an earlier
- * second does not. Refuse an invalid timestamp in either case (exit 3).
+ * Compare the last-seen time with the elapsed-time estimate of the process start, for reset and watch. An event that is not later,
+ * and an invalid timestamp, are exit 3.
  */
-export const requireLineAfterStart = (
-  eventAt: string, start: number, again: string, boundary: 'strict' | 'inclusive' = 'strict',
-): CliResult<void> => {
-  if (isLineAfterStart(eventAt, start, boundary)) return ok(undefined);
+export const requireLineAfterStart = (eventAt: string, start: number, again: string): CliResult<void> => {
+  if (isLineAfterStart(eventAt, start, 'strict')) return ok(undefined);
   return notReady(
     LINE_NOT_LATER,
     `Wait until the session reports, or look at the pane in tmux. Then run "${commandText(again)}" again.`,
@@ -196,21 +193,11 @@ export const hooksOffFileOf = async (deps: Deps, worker: WorkerRecord): Promise<
   return ok(read.value.state === 'plain' && read.value.hooksOff ? read.value.file : null);
 };
 
-/** What the last-seen line says about the program that runs now in the pane of a worker. */
-export type LiveSessionRead =
-  | OwnSessionRead
-  /** The event is not from the process of the pane, or the start of that process is not known. */
-  | { readonly state: 'unknown'; readonly why: 'not-current'; readonly reason: string }
-  /** The settings file turns every hook off, so the last event says nothing about the work after it. */
-  | { readonly state: 'unknown'; readonly why: 'hooks-off'; readonly reason: string; readonly file: string };
-
 export interface LiveSessionRequest {
   readonly home: string;
   readonly workerId: string;
   /** The process of the live pane of the worker. */
   readonly pid: number;
-  /** The first millisecond of the start second of the process, when the caller read it. */
-  readonly startMs?: number;
 }
 
 /**
@@ -218,17 +205,17 @@ export interface LiveSessionRequest {
  * of its folder turn every hook off, and when the event is older than the start second of the process. A worker with no valid
  * record has no known folder, so only the time counts. The failure is a fault of the file system only.
  */
-export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
+export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<OwnSessionRead>> => {
   const record = await readWorkerRecord(deps, request.home, request.workerId);
   if (!record.ok) return record;
   const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, record.value.record) : ok(null);
   if (!file.ok) return file;
-  if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });
+  if (file.value !== null) return ok({ state: 'unknown', reason: hooksOffReason(file.value) });
   const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;
   if (eventAt === null) return ok(seen);
-  const start = request.startMs === undefined ? await processStartSecondOf(deps, request.pid) : ok(request.startMs);
-  if (!start.ok) return ok({ state: 'unknown', why: 'not-current', reason: start.error });
-  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen : { state: 'unknown', why: 'not-current', reason: LINE_NOT_LATER });
+  const start = await processStartSecondOf(deps, request.pid);
+  if (!start.ok) return ok({ state: 'unknown', reason: start.error });
+  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen : { state: 'unknown', reason: LINE_NOT_LATER });
 };
 
 /**

@@ -12,8 +12,6 @@ import {
   newProxyAnswers,
   resumeLine,
   resumeWorker,
-  sessionProxyWish,
-  workerProxyWish,
   type ProxyAnswers,
   type WorkerLaunch,
 } from '../workers/launch.js';
@@ -23,7 +21,6 @@ import {
   checkTargets,
   endSession,
   rebootFault,
-  requireProxies,
   runsInside,
   stopWorkers,
 } from '../workers/lifecycle.js';
@@ -36,8 +33,8 @@ import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js'
 
 /**
  * The lifecycle verbs (design 4.11): `shutdown` ends this factory, `restart` stops one worker and starts it again with its session
- * id, and `reboot` does that for every worker. Each one reads the list of the panes of its session once, checks every worker before
- * the first stop (`checkTargets`) and stops only the panes that this factory made.
+ * id, and `reboot` does that for every worker. Each one reads the list of the panes of its session once, makes its checks before
+ * the first stop (`checkTargets`) and stops only the panes with the mark of a worker.
  */
 
 export interface LifecycleOptions {
@@ -70,9 +67,9 @@ const announceEnd = (deps: Deps, session: string, stopped: readonly string[]): v
 
 /**
  * `shutdown`: ends this factory and nothing else. With no session it says that nothing runs and exits 0. A session of the same
- * name that belongs to another folder, or that has no home option, stays (exit 4). Every worker that has a live pane needs a known
- * case before the first stop (exit 3). Then each worker stops, and the session ends by its exact name. From a pane of the session,
- * the report is printed before the session ends (`announceEnd`).
+ * name that belongs to another folder, or that has no home option, stays (exit 4). From the pane of a worker, the command stops
+ * nothing (exit 2). Else each worker stops, and the session ends by its exact name. From a pane of the session, the report is
+ * printed before the session ends (`announceEnd`).
  */
 export const runShutdown = async (
   deps: Deps,
@@ -95,14 +92,7 @@ export const runShutdown = async (
       failed: false,
     });
   }
-  const checked = await checkTargets(deps, {
-    home,
-    config: loaded.value,
-    session,
-    again: commands.shutdown,
-    panes: panes.value,
-    launches: [],
-  });
+  const checked = await checkTargets(deps, { home, again: commands.shutdown, panes: panes.value, launches: [] });
   if (!checked.ok) return checked;
   const ended = await endSession(deps, {
     home,
@@ -156,11 +146,10 @@ const restartOutput = (input: {
 /**
  * `restart ID`: stops one worker and starts it again with its session id. The other workers keep their panes. In order: the checks
  * of `start` for the root and the tools (exit 4) and the session (exit 3, which names `start`, or exit 4 for a session of another
- * folder); the record of the worker (exit 2); one list of the panes; then the checks of this worker before the stop: a session id
- * that passed the owner check, a known case, a folder whose settings file the launch can write (exit 4 or exit 1), a role text that
- * has no fault (exit 1), and the proxy of the worker (exit 1). After these checks the worker stops (`stopWorker`) and
- * starts again (`resumeWorker`), with the answer of the proxy check. A fault of a check stops no worker. The conversation is looked
- * for after the stop, because the session can save it until then. A session that never got a prompt gives a new one (`chooseConversation`).
+ * folder); the record of the worker (exit 2); one list of the panes; then the checks before the stop (`checkTargets`): the pane of
+ * the caller (exit 2) and the session id of the worker (exit 3). After these checks the worker stops (`stopWorker`) and starts again
+ * (`resumeWorker`). A fault of a check stops no worker. The conversation is looked for after the stop, because the session can save
+ * it until then. A session that never got a prompt gives a new one (`chooseConversation`).
  */
 export const runRestart = async (
   deps: Deps,
@@ -187,16 +176,12 @@ export const runRestart = async (
   const listed = await listPanes(deps, session);
   if (!listed.ok) return listed;
   const panes = listed.value.filter((row) => row.worker === id);
-  const checked = await checkTargets(deps, { home, config, session, again, panes, launches: [record.value] });
+  const checked = await checkTargets(deps, { home, again, panes, launches: [record.value] });
   if (!checked.ok) return checked;
   const line = checked.value.get(id);
   if (line === undefined) {
     return failure(`no session id was checked for the ${roles.worker} ${id}`, `Run "${commandText(again)}" again.`);
   }
-  const proxyAnswers = newProxyAnswers();
-  const proxy = await requireProxies(deps, config, [workerProxyWish(config, id, again)], proxyAnswers);
-  if (!proxy.ok) return proxy;
-
   const stopped = await stopWorker(deps, { home, session, workerId: id, panes, again });
   if (!stopped.ok) return stopped;
   const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line });
@@ -208,7 +193,6 @@ export const runRestart = async (
     worker: record.value,
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
-    proxyAnswers,
   });
   if (!launched.ok) return err(notStarted(launched.error, id, stopped.value));
   const newNotes = resumeId === null ? [homeTrustWords.workerNew(launched.value.paneId, id)] : [];
@@ -311,9 +295,8 @@ const rebootOutside = async (
 /**
  * `reboot`: every recorded worker stops and starts again with its session id. In order: the checks of `start` for the root and the
  * tools (exit 4); the session of the node, which must be the session of this folder when it runs (exit 4); one list of the panes;
- * then the checks of every worker before the first stop (`checkTargets`), which need a session id that passed the owner check
- * for each recorded worker (exit 3), a role text with no fault (exit 1), and the proxy of each launch
- * after the stop (exit 1). With no session, nothing stops and the start path recovers the workers as `start` does.
+ * then the checks before the first stop (`checkTargets`): the pane of the caller (exit 2) and a session id for each recorded worker
+ * (exit 3). With no session, nothing stops and the start path recovers the workers as `start` does.
  * Outside the session, the steps of `start` that change a file come first (the managed blocks rendered again, and the hook
  * settings), before the first stop. Then the session ends as `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane
  * of the caller is a pane of it), only the workers stop and start again, and the coordinator pane stays. A fault after the first
@@ -338,25 +321,11 @@ export const runReboot = async (
   const listed = running === null ? null : await listWorkerRecords(deps, home);
   if (listed !== null && !listed.ok) return listed;
   const checked = await checkTargets(deps, {
-    home,
-    config,
-    session,
-    again: commands.reboot,
-    panes: running ?? [],
-    launches: listed === null ? [] : listed.value.workers,
+    home, again: commands.reboot, panes: running ?? [], launches: listed === null ? [] : listed.value.workers,
   });
   if (!checked.ok) return checked;
   const inside = running !== null && runsInside(deps, running);
   const run: RebootRun = { home, session, config, answers: newProxyAnswers() };
-  if (running !== null) {
-    // The launches come after the stop, so their proxies are asked first: a proxy with `on_fail: stop` that does not answer ends the reboot before any stop.
-    const wishes = [
-      ...(inside ? [] : [sessionProxyWish(config, commands.reboot)]),
-      ...[...checked.value.keys()].map((id) => workerProxyWish(config, id, commands.reboot)),
-    ];
-    const proxies = await requireProxies(deps, config, wishes, run.answers);
-    if (!proxies.ok) return proxies;
-  }
   if (running !== null && inside) {
     for (const note of prepared.value.launchNotes) deps.warn(note);
     return rebootInside(deps, run, running);

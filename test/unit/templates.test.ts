@@ -35,15 +35,15 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 15, 'claudeFile', '2556a927479577123356c019751273f7889906bb24fd914c7800821858793d5d'],
+      ['coordinator', 15, 'claudeFile', 'e9374bb121f036646ac441d0d6407e089c5868cad92fd64553fe5339164acd93'],
       ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
-      ['worker', 10, 'workerFile', 'b9ccf5581dddbf503dcaaa770ad3f3335df57e60f26ceba8f13e31cc5db22407'],
+      ['worker', 11, 'workerFile', 'f675044a9d19864cf0ff8a29e482595bec0d267cebc4d55caf237268b0c34f61'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
     [
       ['manager', 6, 'claudeFile', '814078347f6e99bcf8bc34b97dcf496cac2e08fd32069d2157f95049ef88e890'],
       ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
-      ['worker', 10, 'workerFile', '871e6b909652fcd6e31c118aaddcd6f741f4d9d1b61f34957bbc8d8f4ba1b67c'],
+      ['worker', 11, 'workerFile', 'abd472e50a15ca5c64dd6ef4775910f63237f6068c65e77b32f3452b5cff351b'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
   ]);
@@ -132,7 +132,7 @@ describe('block templates', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
       ['coordinator', 15, 'claudeFile'],
       ['context', 3, 'claudeFile'],
-      ['worker', 10, 'workerFile'],
+      ['worker', 11, 'workerFile'],
       ['worker-context', 3, 'workerFile'],
     ]);
   });
@@ -141,7 +141,7 @@ describe('block templates', () => {
     expect(summary(blockTemplatesFor(blockInput(2)))).toEqual([
       ['manager', 6, 'claudeFile'],
       ['context', 3, 'claudeFile'],
-      ['worker', 10, 'workerFile'],
+      ['worker', 11, 'workerFile'],
       ['worker-context', 3, 'workerFile'],
     ]);
   });
@@ -149,7 +149,7 @@ describe('block templates', () => {
   it.each([3, 4, 16])('gives layer %i the context and worker blocks without a home role block', (layer) => {
     expect(summary(blockTemplatesFor(blockInput(layer)))).toEqual([
       ['context', 3, 'claudeFile'],
-      ['worker', 10, 'workerFile'],
+      ['worker', 11, 'workerFile'],
       ['worker-context', 3, 'workerFile'],
     ]);
   });
@@ -525,7 +525,7 @@ describe('the worker file templates of a config (workerFileTemplatesFor)', () =>
   it('puts the setup worker block after the worker and context blocks', () => {
     const templates = workerFileTemplatesFor(config, worker);
     expect(summary(templates)).toEqual([
-      ['worker', 10, 'workerFile'],
+      ['worker', 11, 'workerFile'],
       ['worker-context', 3, 'workerFile'],
       ['setup-worker', 1, 'workerFile'],
     ]);

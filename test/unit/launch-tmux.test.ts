@@ -19,7 +19,7 @@ import {
   parsePaneBind,
   parseAgentPanes,
   parsePaneList,
-  parsePaneMode,
+  isInMode,
   parseSlotList,
   parseSummonMark,
   respawnPaneArgs,
@@ -164,7 +164,7 @@ describe('the tmux call that reads one pane', () => {
 describe('the answer of tmux for a pane that does not exist', () => {
   it('is the format with every field empty: the pane id is empty', () => {
     expect(paneAbsent('|||\n')).toBe(true);
-    expect(paneAbsent('|||0|0|0|0|\n')).toBe(true);
+    expect(paneAbsent('|||0|0|\n')).toBe(true);
   });
 
   it('is not the answer for the line of a pane, also when its worker option is empty', () => {
@@ -180,13 +180,13 @@ describe('the answer of tmux for a pane that does not exist', () => {
 });
 
 describe('the tmux call that reads one pane to bind it to a worker', () => {
-  it('prints the id, the pid, the end flag, four flags that tmux computes, and the start command last', () => {
+  it('prints the id, the pid, the end flag, two flags that tmux computes, and the start command last', () => {
     expect(paneBindArgs('%12', 'alpha')).toEqual([
       'display-message',
       '-p',
       '-t',
       '%12',
-      '#{pane_id}|#{pane_pid}|#{pane_dead}|#{==:#{@worker},alpha}|#{!=:#{@node},}|#{==:#{@slot},board}|#{==:#{window_name},view}|#{pane_start_command}',
+      '#{pane_id}|#{pane_pid}|#{pane_dead}|#{==:#{@worker},alpha}|#{==:#{window_name},view}|#{pane_start_command}',
     ]);
   });
 
@@ -198,42 +198,39 @@ describe('the tmux call that reads one pane to bind it to a worker', () => {
 
 describe('the pane that the read for the binding gives', () => {
   const START = 'env FACTORY_SESSION=alpha claude --permission-mode auto';
-  const line = (flags = '1|0|0|0', start = START, head = '%3|4777|0'): string => `${head}|${flags}|${start}\n`;
+  const line = (flags = '1|0', start = START, head = '%3|4777|0'): string => `${head}|${flags}|${start}\n`;
 
   it('gives the pane with its flags and its start command', () => {
     expect(parsePaneBind(line())).toEqual({
       ok: true,
-      value: { paneId: '%3', pid: 4777, dead: false, marked: true, node: false, board: false, view: false, startCommand: START },
+      value: { paneId: '%3', pid: 4777, dead: false, marked: true, view: false, startCommand: START },
     });
   });
 
   it('reads each flag from its own place', () => {
-    expect(parsePaneBind(line('0|1|0|0'))).toMatchObject({ ok: true, value: { marked: false, node: true, board: false, view: false } });
-    expect(parsePaneBind(line('0|0|1|0'))).toMatchObject({ ok: true, value: { marked: false, node: false, board: true, view: false } });
-    expect(parsePaneBind(line('0|0|0|1'))).toMatchObject({ ok: true, value: { view: true } });
-    expect(parsePaneBind(line('1|0|0|0', START, '%3|4777|1'))).toMatchObject({ ok: true, value: { dead: true } });
+    expect(parsePaneBind(line('0|1'))).toMatchObject({ ok: true, value: { marked: false, view: true } });
+    expect(parsePaneBind(line('1|0', START, '%3|4777|1'))).toMatchObject({ ok: true, value: { dead: true } });
   });
 
-  it('keeps the separator inside the start command: the start command is all that comes after the seventh separator', () => {
-    expect(parsePaneBind(line('1|0|0|0', 'a|b|c'))).toMatchObject({ ok: true, value: { startCommand: 'a|b|c' } });
+  it('keeps the separator inside the start command: the start command is all that comes after the fifth separator', () => {
+    expect(parsePaneBind(line('1|0', 'a|b|c'))).toMatchObject({ ok: true, value: { startCommand: 'a|b|c' } });
   });
 
   it('gives an empty start command for a pane that runs the shell', () => {
-    expect(parsePaneBind(line('1|0|0|0', ''))).toMatchObject({ ok: true, value: { startCommand: '' } });
+    expect(parsePaneBind(line('1|0', ''))).toMatchObject({ ok: true, value: { startCommand: '' } });
   });
 
   it.each([
     ['no text', ''],
-    ['a pane id that is not one', `x3|4777|0|1|0|0|0|${'a'}\n`],
-    ['a pid of 0', '%3|0|0|1|0|0|0|a\n'],
-    ['a pid with a leading zero', '%3|0477|0|1|0|0|0|a\n'],
-    ['a dead pane without a pid', line('1|0|0|0', START, '%3||1')],
-    ['an end flag that is not 0 or 1', '%3|4777|2|1|0|0|0|a\n'],
-    ['a mark flag that is not 0 or 1', '%3|4777|0|x|0|0|0|a\n'],
-    ['a node flag that is not 0 or 1', '%3|4777|0|1|2|0|0|a\n'],
-    ['a board flag that is not 0 or 1', '%3|4777|0|1|0|y|0|a\n'],
-    ['a view flag that is not 0 or 1', '%3|4777|0|1|0|0|z|a\n'],
-    ['too few fields', '%3|4777|0|1|0|0|0\n'],
+    ['a pane id that is not one', 'x3|4777|0|1|0|a\n'],
+    ['a pid of 0', '%3|0|0|1|0|a\n'],
+    ['a pid below 0', '%3|-1|0|1|0|a\n'],
+    ['a pid with a leading zero', '%3|0477|0|1|0|a\n'],
+    ['a dead pane without a pid', line('1|0', START, '%3||1')],
+    ['an end flag that is not 0 or 1', '%3|4777|2|1|0|a\n'],
+    ['a mark flag that is not 0 or 1', '%3|4777|0|x|0|a\n'],
+    ['a view flag that is not 0 or 1', '%3|4777|0|1|z|a\n'],
+    ['too few fields', '%3|4777|0|1|0\n'],
     ['two lines', `${line()}${line()}`],
     ['text after an empty line', `${line()}\n`],
     ['text that is not a pane line', 'no such pane\n'],
@@ -242,7 +239,7 @@ describe('the pane that the read for the binding gives', () => {
   });
 
   it('does not repeat the text of the read in the reason', () => {
-    const result = parsePaneBind('%3|4777|0|1|0|0|0|a\nSECRET-TEXT\n');
+    const result = parsePaneBind('%3|4777|0|1|0|a\nSECRET-TEXT\n');
     if (result.ok) throw new Error('the read should have been refused');
     expect(result.error).not.toContain('SECRET-TEXT');
   });
@@ -448,13 +445,11 @@ describe('the tmux call that asks if a pane is in a mode', () => {
   });
 
   it.each([
-    ['0\n', 'none'],
-    ['1\n', 'active'],
-    ['2\n', 'unknown'],
-    ['\n', 'absent'],
-    ['', 'absent'],
-  ] as const)('reads the answer %j as %s', (text, mode) => {
-    expect(parsePaneMode(text)).toBe(mode);
+    ['0\n', false],
+    ['1\n', true],
+    ['2\n', true],
+  ])('reads the answer %j, the count of open modes, as %s', (text, open) => {
+    expect(isInMode(text)).toBe(open);
   });
 });
 
@@ -643,14 +638,14 @@ describe('the summon mark', () => {
   });
 
   it('reads the mark back, and reads an empty text as no mark', () => {
-    expect(parseSummonMark(`%3:${TOKEN}`)).toEqual({ ok: true, value: { pane: '%3', token: TOKEN } });
-    expect(parseSummonMark('')).toEqual({ ok: true, value: null });
+    expect(parseSummonMark(`%3:${TOKEN}`)).toEqual({ pane: '%3', token: TOKEN });
+    expect(parseSummonMark('')).toBeNull();
   });
 
   it.each(['%3', `3:${TOKEN}`, `%3:${TOKEN.toUpperCase()}`, `%3:${TOKEN}\n`, `%3:${TOKEN}:%4`, `%3: ${TOKEN}`, 'board'])(
-    'refuses to read the text %j',
+    'reads the text %j as no mark',
     (text) => {
-      expect(parseSummonMark(text).ok).toBe(false);
+      expect(parseSummonMark(text)).toBeNull();
     },
   );
 });

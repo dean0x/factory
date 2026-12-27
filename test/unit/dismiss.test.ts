@@ -1864,14 +1864,6 @@ describe('dismiss: a session whose last event says nothing about it now', () => 
     expect((await outputOf(old, { idle: true }, free)).json).toMatchObject({ workers: [] });
   });
 
-  it('checks the settings again right before the signal', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], atFetch: turnHooksOff });
-    const error = await errorOf(made, { words: ['alpha'], yes: true }, free);
-    expect(exitCodeOf[error.kind]).toBe(3);
-    expect(error.message).toContain(`disableAllHooks is true in ${settingsFile}`);
-    await expectKept(made);
-  });
-
   it('frees the worker after the step of the remedy: its pane ended', async () => {
     const made = await make({ workers: [{ id: 'alpha', pane: false }] });
     turnHooksOff(made);

@@ -57,7 +57,7 @@ export interface DecideRequest extends DecisionRecordRequest {
 }
 
 /** Where a `D-n` stands in the waiting file and in the decision log. */
-export type RequestState =
+type RequestState =
   | { readonly kind: typeof requestStates.open }
   | { readonly kind: typeof requestStates.closed; readonly date: string | null }
   | { readonly kind: typeof requestStates.unknown };

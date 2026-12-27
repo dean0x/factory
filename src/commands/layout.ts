@@ -72,15 +72,13 @@ export const runLayout = async (deps: Deps, options: LayoutOptions, registry: Re
   const tiled = await tmuxStep(deps, tileWorkersArgs(session));
   if (!tiled.ok) return tiled;
 
-  // The windows are made before the marks are read, so a mark that is not valid stops the command only after the windows exist.
   const state = slotStateOf(rows.value);
-  if (!state.ok) return state;
-  const restored = await restoreSlot(deps, state.value);
+  const restored = await restoreSlot(deps, state);
   if (!restored.ok) return restored;
 
   const view = hasWindow(tmuxNames.windowView) ? 'present' : 'missing';
   const slot = slotOutput(restored.value);
-  const joinHint = boardJoinHint(state.value, restored.value);
+  const joinHint = boardJoinHint(state, restored.value);
   const viewWarning =
     view === 'missing'
       ? [

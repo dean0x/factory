@@ -794,15 +794,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       return docs.ok ? decisionViewOf(docs.value.waiting, docs.value.log, id, options.requestLinkRules) : docs;
     },
 
-    async requestState(id) {
-      const valid = checkRequestId(id);
-      if (!valid.ok) return valid;
-      const read = await readBoardFiles(deps, layout, requestFiles);
-      if (!read.ok) return read;
-      const docs = requestDocsOf(read.value);
-      return docs.ok ? requestStateOf(docs.value.waiting, docs.value.log, id) : docs;
-    },
-
     async recordDecision(input) {
       const { request } = input;
       const path = decisionRecordPath({ id: request.id, title: request.title, at: input.at });

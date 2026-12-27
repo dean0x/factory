@@ -128,7 +128,6 @@ export const workerCommands = {
   resume: 'resume',
   summon: 'summon',
   reset: 'reset',
-  relay: 'relay',
   watch: 'watch',
   mark: 'mark',
 } as const;
@@ -192,7 +191,6 @@ export const commandLines = {
   workerResume: `${commands.worker} ${workerCommands.resume}`,
   workerSummon: `${commands.worker} ${workerCommands.summon}`,
   workerReset: `${commands.worker} ${workerCommands.reset}`,
-  workerRelay: `${commands.worker} ${workerCommands.relay}`,
   workerWatch: `${commands.worker} ${workerCommands.watch}`,
   workerMark: `${commands.worker} ${workerCommands.mark}`,
   itemAdd: `${commands.item} ${itemCommands.add}`,
@@ -799,13 +797,6 @@ export const decideReadLabels = {
   point: 'Point', item: 'Board item', ref: 'Reference', head: 'Head',
 } as const;
 
-export const relayWords = {
-  /** The line that a relay types. It holds no text of the request. */
-  pointer: (id: string): string =>
-    `The ${requestWords.request} ${id} is closed. Read the answer: ${commandText(`${commands.decide} ${decideWords.read}`)} ${id}`,
-  useDecisionId: () => `Use an id of the form D-1 with "${commandText(commandLines.workerRelay)}".`,
-} as const;
-
 /**
  * The most characters of one line of text output. The first line of the output of a job command holds at most 120
  * characters (`MAX_FIRST_LINE_CHARS` in `test/helpers/short-output.ts`). `displayLine` in `src/cli/output.ts` cuts to it.
@@ -1071,7 +1062,7 @@ export const summonLimits = { defaultFor: '15m', minMinutes: 1, maxMinutes: 120,
 
 /**
  * The typed input of one line into a pane (design 4.12). `lines` are the only lines that a command types. `keys` are the only
- * key names: one clears the input line before the text, one ends the line. A text longer than `maxChars` is refused.
+ * key names: one clears the input line before the text, one ends the line. A text longer than `maxTextChars` is refused.
  * `choicePointer` is a line that starts with a pointer sign, then digits and a dot. It allows spaces and the box-drawing signs
  * (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
  * The input box has a top rule that can show a session name and a plain bottom rule. The normal prompt sign has a no-break
@@ -1082,7 +1073,6 @@ export const summonLimits = { defaultFor: '15m', minMinutes: 1, maxMinutes: 120,
 export const typing = {
   lines: { clear: '/clear', compact: '/compact' },
   keys: { clearLine: 'C-u', enter: 'Enter' },
-  maxChars: 300,
   maxTextChars: 4_000,
   choicePointer: /^[ ─-╿]*[❯>] *[0-9]+\./u,
   inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u },
@@ -1511,7 +1501,6 @@ export const watchWords = {
     gone: 'pane gone',
     other: 'pane is not its launch',
     lineNotValid: 'line not valid',
-    lineNotOwned: 'line not owned',
     waits: workerListWords.states.waits,
     stalled: 'stalled?',
     readyAfterBlock: 'ready',
@@ -1832,7 +1821,7 @@ export const statuslinePrefixOf = (id: string, layer: number): string => `${id} 
 
 /** The read of the live sessions of the agent program. */
 export const agentSessionList = {
-  subcommand: 'agents', timeoutMs: 2000, maxRows: 256, maxChars: 1024 * 1024,
+  subcommand: 'agents', timeoutMs: 2000,
   states: { idle: 'idle', busy: 'busy', waiting: 'waiting', unknown: 'unknown' },
 } as const;
 
@@ -2345,7 +2334,6 @@ export const schemaIds = {
   workerResume: `${program}.worker-resume/v1`,
   workerSummon: `${program}.worker-summon/v1`,
   workerReset: `${program}.worker-reset/v1`,
-  workerRelay: `${program}.worker-relay/v1`,
   workerWatch: `${program}.worker-watch/v1`,
   workerMark: `${program}.worker-mark/v1`,
   selfReset: `${program}.self-reset/v1`,

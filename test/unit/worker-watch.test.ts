@@ -160,10 +160,6 @@ const lineText = (
     ...fields,
   })}\n`;
 
-/** The text of a line for alpha with the marker of another session. */
-const foreignLineText = (deps: FakeDeps): string =>
-  lineText(ALPHA, 'Stop', deps.now().toISOString(), { session_marker: BETA });
-
 const writesLiteralLine = async (deps: FakeDeps, id: string, event: HookEvent, eventAt: string, finishedAt?: string): Promise<void> => {
   const sessionId = await writesPointer(deps, id);
   deps.seed(lineFile(sessionId), lineText(id, event, eventAt, finishedAt === undefined ? {} : { finished_at: finishedAt }));
@@ -340,7 +336,6 @@ describe('the checks of the watch', () => {
     ['the pane is gone', 'gone', (world) => world.kill(PANE_OF[ALPHA] ?? '')],
     ['the pane runs another program', 'other', (world) => world.foreign(PANE_OF[ALPHA] ?? '')],
     ['the line is not valid', 'lineNotValid', (world) => void world.deps.seed(lineFile(SESSION_OF[ALPHA] ?? ''), 'not json')],
-    ['the line belongs to another session', 'lineNotOwned', (world) => void world.deps.seed(lineFile(SESSION_OF[ALPHA] ?? ''), foreignLineText(world.deps))],
     ['a dialog waits', 'waits', (world) => writesEvent(world.deps, ALPHA, 'Notification')],
   ])('%s, and the watch ends at that check with the kind %s', async (_name, kind, change) => {
     const world = await make();
@@ -408,15 +403,6 @@ describe('the baseline of the watch', () => {
     const world = await make(setup);
     const outcome = changedOf(valueOf(await world.watch()));
     expect(outcome.changes).toEqual([{ workerId: ALPHA, kind }]);
-    expect(outcome.checks).toBe(0);
-    expect(world.deps.sleeps).toEqual([]);
-  });
-
-  it('a line of another session at the baseline is a change at once, with no grace', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION_OF[ALPHA] ?? ''), foreignLineText(world.deps));
-    const outcome = changedOf(valueOf(await world.watch()));
-    expect(outcome.changes).toEqual([{ workerId: ALPHA, kind: 'lineNotOwned' }]);
     expect(outcome.checks).toBe(0);
     expect(world.deps.sleeps).toEqual([]);
   });
@@ -511,13 +497,6 @@ describe('a worker of --ready waits out its block', () => {
     const world = await make({ events: { [ALPHA]: null } });
     const outcome = changedOf(valueOf(await world.watch([], atWait(2, () => world.end(PANE_OF[ALPHA] ?? '')), [ALPHA])));
     expect(outcome.changes).toEqual([{ workerId: ALPHA, kind: 'ended' }]);
-  });
-
-  it('a line of another session stays a change for a worker of --ready', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION_OF[ALPHA] ?? ''), foreignLineText(world.deps));
-    const outcome = changedOf(valueOf(await world.watch([], undefined, [ALPHA])));
-    expect(outcome.changes).toEqual([{ workerId: ALPHA, kind: 'lineNotOwned' }]);
   });
 
   it('the other workers keep their rules while one worker waits to be ready', async () => {

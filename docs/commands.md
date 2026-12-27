@@ -26,7 +26,6 @@ A node is a folder with a config file, a layer and an owner. A node on layer 1 o
 | `factory worker list` | List the workers: the pane, the state (`at prompt`, `busy`, `waits` or `unknown`), the context percent and the mark `PREPARE` or `MAX`. It changes nothing. See "List the workers". |
 | `factory worker mark ID parked\|on-hold\|none` | Set the hold word of a worker, `parked` or `on-hold`, or clear it with `none`. It writes only the hold file of the worker. See "List the workers". |
 | `factory worker reset ID --clear` or `--compact` | Type `/clear` or `/compact` into the pane of one worker, and check that it happened. See "Give work to a worker". |
-| `factory worker relay ID --decision D-n` | Type a pointer to a closed request into the pane of an idle worker. See [Point a worker to a decision](#point-a-worker-to-a-decision). |
 | `factory worker watch [ID]... [--ready ID]... [--since TIME]` | Check the workers every 30 seconds, at most 2,880 times (24 hours). It exits at the first report: a finish of a worker, a pane that ended, a dialog that waits, a worker that looks stalled, or a worker of `--ready` that is ready after a block. It writes only its run marker, and only in the coordinator pane. See "Give work to a worker". |
 | `factory self reset` | Queue a `/compact` for the coordinator itself, after it wrote its resume notes. See "Give work to a worker". |
 | `factory worker stop ID` | End the program of the pane of the worker with `kill -TERM`, and close the pane. It exits with code 3 when the state of the session is not known. See "Stop a worker". |
@@ -242,7 +241,7 @@ The commands that start or reset a worker check the role text before they act. A
 - `worker resume`, `restart` and `reboot` check the role text before they start a pane. `restart` and `reboot` check before they stop any worker, so a fault stops no worker. The recovery in `start` warns for a worker that can not start, and goes on.
 - `worker reset` checks the role text before it types a key.
 
-Each start of a worker writes the hook settings that are missing in its work copy or folder. If `disableAllHooks` is `true` in that settings file, Claude Code runs no hook. The start then prints one line: the worker gets no role text. Factory also cannot see what this worker does, so its state is `unknown`. `worker stop`, `restart`, `shutdown`, `reboot`, `dismiss`, `worker reset`, `worker relay` and `refresh` do not end its session or type into it. To correct this, remove the key. When the worker waits at its prompt, end its pane. Then run `factory worker resume ID`.
+Each start of a worker writes the hook settings that are missing in its work copy or folder. If `disableAllHooks` is `true` in that settings file, Claude Code runs no hook. The start then prints one line: the worker gets no role text. Factory also cannot see what this worker does, so its state is `unknown`. `worker stop`, `restart`, `shutdown`, `reboot`, `dismiss`, `worker reset` and `refresh` do not end its session or type into it. To correct this, remove the key. When the worker waits at its prompt, end its pane. Then run `factory worker resume ID`.
 
 ### Start a factory
 
@@ -698,30 +697,6 @@ With `--json`, the command prints `factory.decide-read/v1` with these keys: `sch
 | 0 | The request is closed. This includes a request that closed with no answer. |
 | 1 | The request is open, or the board files cannot be read. |
 | 2 | No id, a bad id, an unknown id, an extra argument or a flag of the answer form. |
-
-### Point a worker to a decision
-
-```sh
-factory worker relay ID --decision D-1
-```
-
-The command types one line into the pane of a worker. The line tells the worker that the request is closed and how to read the answer:
-
-```text
-The request D-1 is closed. Read the answer: factory decide read D-1
-```
-
-The line holds only the id of the request. The worker reads the answer from the board.
-
-The request must be closed, and the worker must wait at its prompt. The pane must not be in the window `view`, in a mode of tmux or at a dialog. The command types nothing if the input box is at a different prompt, for example in shell mode. `synchronize-panes` must be off for the pane. The command clears the input line, types the line and submits it. Then it looks for a later event from the same session. It makes at most 10 checks, one second apart. The event does not show which text started the turn. `--json` prints `factory.worker-relay/v1` with the keys `id`, `decision`, `pane` and `confirmed`.
-
-| Exit code | Meaning |
-| --- | --- |
-| 0 | The command typed the line and found a later event from the same session. |
-| 1 | The request is open, the worker is busy or waits for an answer, or tmux gave a fault. |
-| 2 | Invalid arguments, an unknown request, an unknown worker or two live panes of the worker. `--decision` applies only to `worker relay` within the `worker` command. |
-| 3 | The session or the pane is not ready, or the command found no later event from the same session. If the command typed the line, look at the pane before you run it again. A second run types the line again. |
-| 4 | The session belongs to another factory folder, a file of the worker is a link, or `synchronize-panes` is not known to be off. |
 
 ### Dismiss a worker
 

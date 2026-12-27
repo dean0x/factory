@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
-import { launchArgv, workerLaunchArgv } from '../../src/launch/argv.js';
+import { launchArgv } from '../../src/launch/argv.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { isCoordinatorCaller, readCoordinatorPane, requireCoordinatorPane } from '../../src/workers/panes.js';
 import { createFakeDeps, exited, type RunHandler } from '../helpers/fake-deps.js';
@@ -103,7 +103,7 @@ describe('the session of the coordinator pane', () => {
   });
 });
 
-describe('the state and the start command of the coordinator pane', () => {
+describe('the state of the coordinator pane', () => {
   it('a coordinator pane that ended exits 3 and the remedy is factory start', async () => {
     const { check } = setup({ fixture: { endedCoordinators: [NODE] } });
     const result = await check();
@@ -127,33 +127,9 @@ describe('the state and the start command of the coordinator pane', () => {
     expect(codeOf(await check())).toBe(1);
   });
 
-  it.each([
-    ['a pane that runs the shell', []],
-    ['a program that is not the launch', ['sleep', '3000']],
-    ['the launch of a coordinator of another node', launchWords({ sessionId: 'other' })],
-    ['the launch of a coordinator in another factory folder', launchWords({ home: '/other/node' })],
-    ['the launch of a coordinator with another state folder', launchWords({ stateDir: '/w/node/.factory/other' })],
-    [
-      'the launch of a worker, also when its id is the id of the node',
-      (() => {
-        const argv = workerLaunchArgv({ ...session, home: HOME, nodeId: NODE, workerId: NODE });
-        if (!argv.ok) throw new Error(argv.error);
-        return argv.value;
-      })(),
-    ],
-  ])('a start command that is %s exits 4 and types nothing', async (_name, words) => {
-    const { check, log } = setup({ fixture: { coordinatorCommands: { [NODE]: words } } });
-    const result = await check();
-    expect(codeOf(result)).toBe(4);
-    expect(errorOf(result).hint).toBeDefined();
-    expect(log.typed()).toEqual([]);
-  });
-
-  it('the refusal for a start command names no text of the start command', async () => {
-    const secret = 'PROXY-SECRET-TEXT';
-    const { check } = setup({ fixture: { coordinatorCommands: { [NODE]: ['env', `TOKEN=${secret}`, 'claude'] } } });
-    const error = errorOf(await check());
-    expect(`${error.message} ${error.hint ?? ''}`).not.toContain(secret);
+  it('a pane with the node mark passes, whatever program started in it', async () => {
+    const { check } = setup({ fixture: { coordinatorCommands: { [NODE]: ['sleep', '3000'] } } });
+    expect(await check()).toMatchObject({ ok: true, value: { paneId: COORDINATOR_PANE, node: true, dead: false } });
   });
 });
 

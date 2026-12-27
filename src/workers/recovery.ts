@@ -12,9 +12,8 @@ import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './regi
 
 /**
  * The recovery after the tmux server was killed (design 4.11, "After a machine restart"): `start` makes the session again, and
- * then the coordinator and each recorded worker run again with the session id that they had. A session id enters a command line
- * only when the pointer and the last-seen line pass the owner check. The check keeps a pointer from naming the session of the
- * coordinator or of another worker. It does not prove who wrote the line: the pointer and the line stay hints.
+ * then the coordinator and each recorded worker run again with the session id that they had. The id comes from the pointer and the
+ * last-seen line.
  * A coordinator or a worker with no usable id never gets a guess: the coordinator starts a new conversation, and a worker is
  * skipped with a warning that names the command to start it by hand.
  */
@@ -24,14 +23,12 @@ const coordinatorWarning = (home: string, reason: string): string =>
   'A new conversation starts.';
 
 /**
- * The session that the coordinator resumes. The pointer in the run-time folder is a hint, so the id counts only when the line
- * that it names records the id of the node (`readOwnCoordinatorSession`). No pointer gives a new conversation with no warning.
- * A pointer that is not valid, a line that is not the line of the node, and a pointer that can not be read each give a new
- * conversation and one warning. So does a session that never got a prompt (`chooseConversation`). This call never fails: a
- * coordinator that can not resume still starts.
+ * The session that the coordinator resumes (`readOwnCoordinatorSession`). No pointer gives a new conversation with no warning.
+ * A pointer or a line that is not valid, and a pointer that can not be read, each give a new conversation and one warning. So does
+ * a session that never got a prompt (`chooseConversation`). This call never fails: a coordinator that can not resume still starts.
  */
-export const coordinatorResumeOf = async (deps: Deps, home: string, nodeId: string): Promise<ConversationChoice> => {
-  const read = await readOwnCoordinatorSession(deps, home, nodeId);
+export const coordinatorResumeOf = async (deps: Deps, home: string): Promise<ConversationChoice> => {
+  const read = await readOwnCoordinatorSession(deps, home);
   if (!read.ok) {
     return { resumeId: null, warning: coordinatorWarning(home, `the pointer can not be read: ${read.error.message}`) };
   }
@@ -41,7 +38,6 @@ export const coordinatorResumeOf = async (deps: Deps, home: string, nodeId: stri
     case 'absent':
       return { resumeId: null, warning: null };
     case 'invalid':
-    case 'not-owned':
       return { resumeId: null, warning: coordinatorWarning(home, read.value.reason) };
     default: {
       const unreachable: never = read.value;
@@ -137,10 +133,9 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
 /**
  * Resume each recorded worker with the id of its newest session, one worker at a time. The caller has checked the root, tools
  * and session. For each worker, in order of the ids:
- * - the id comes from the pointer and the line of the worker (`readOwnLastSeen`): a pointer that is absent or not valid, a line
- *   of another session, a line with no session marker (an old hook) and a pointer that another worker shares are not owned.
- *   The worker is skipped with one warning that names the worker, its pointer file and the command that starts it;
- * - an owned session that never got a prompt gives a new conversation and one warning (`chooseConversation`);
+ * - the id comes from the pointer and the line of the worker (`readOwnLastSeen`). With no valid line, the worker is skipped with
+ *   one warning that names the worker, its pointer file and the command that starts it;
+ * - a session that never got a prompt gives a new conversation and one warning (`chooseConversation`);
  * - the launch writes the hook settings of the worker folder before the pane (`resumeWorker`), asks the proxy of the worker at most
  *   once for the run (`proxyAnswers`) and waits for the session to write its line. A launch that fails, or that is not confirmed,
  *   is one warning that names the worker. It is not tried again, and the run goes on. A pane that the launch made stays. A worker

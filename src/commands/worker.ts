@@ -44,14 +44,12 @@ import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
 import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
-import { checkRelayIds, relayOutput, relayWorker } from '../workers/relay.js';
 import { parseReset, resetOutput, resetWorker } from '../workers/reset.js';
 import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
 import { stopWorker, type StopOutcome } from '../workers/stop.js';
 import { resolveUsageTarget, type UsageCall, type UsageTargetOptions } from '../workers/usage-target.js';
 import { watchOutput, watchWorkers } from '../workers/watch.js';
-import { localBoardOf } from './board-open.js';
 import { prepareLaunch } from './launch-checks.js';
 import { syncUsageAfterChange } from './usage-trigger.js';
 import { runWorkerList } from './worker-list.js';
@@ -70,8 +68,6 @@ export interface WorkerOptions extends UsageTargetOptions {
   readonly clear?: boolean;
   /** True when the person gave the compact flag. Only a reset reads it. Absent: false. */
   readonly compact?: boolean;
-  /** The exact id of a closed request. Only `relay` reads it. */
-  readonly decision?: string | undefined;
   /** The path of the assignment file of a new worker. Only `new` reads it. Absent: the worker has no assignment. */
   readonly assignment?: string | undefined;
   /** The ids of `--ready`: workers that the watch waits for after a block. Only `watch` reads them. Absent: none. */
@@ -399,7 +395,7 @@ const stopOutput = (id: string, outcome: StopOutcome): CommandOutput => {
       return {
         lines: [
           text(`Stopped the ${roles.worker} ${id}.`),
-          text(`The process ${outcome.pid} of the pane ${outcome.paneId} ended after ${outcome.way}. The session was ${outcome.state}.`),
+          text(`The process ${outcome.pid} of the pane ${outcome.paneId} ended after ${outcome.way}.${outcome.state === null ? '' : ` The session was ${outcome.state}.`}`),
           text(outcome.pane === 'closed' ? 'The pane is closed.' : 'tmux closed the pane when the process ended.'),
         ],
         json: {
@@ -450,11 +446,9 @@ const runStop = async (
 };
 
 /**
- * The session that a resume continues. A program in a worker pane can write the pointer to its own last session, so the pointer
- * counts only when the line belongs to this worker (`readOwnLastSeen`): the session of the coordinator and the session of another
- * worker never pass. The caller stops first when a pane of the worker runs (`requireNoLivePane`), so no live pane holds the session.
- * Any other state starts a new conversation, with a warning that says that the earlier one is NOT resumed. So does an owned session
- * that never got a prompt (`chooseConversation`).
+ * The session that a resume continues (`readOwnLastSeen`). The caller stops first when a pane of the worker runs
+ * (`requireNoLivePane`), so no live pane holds the session. With no valid line, a new conversation starts, with a warning that says
+ * that the earlier one is NOT resumed. So does a session that never got a prompt (`chooseConversation`).
  */
 const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ConversationChoice>> => {
   const seen = await readOwnLastSeen(deps, home, id);
@@ -462,14 +456,10 @@ const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliR
   if (seen.value.state === 'valid') {
     return ok(await chooseConversation(deps, { home, workerId: id, line: seen.value.line }));
   }
-  const cause =
-    seen.value.why === 'no-line'
-      ? 'no valid last-seen line'
-      : `the last-seen line does not belong to this ${roles.worker}`;
   return ok({
     resumeId: null,
     warning:
-      `The earlier conversation of the ${roles.worker} ${id} is NOT resumed. Reason: ${cause} (${seen.value.reason}). ` +
+      `The earlier conversation of the ${roles.worker} ${id} is NOT resumed. Reason: no valid last-seen line (${seen.value.reason}). ` +
       `A new conversation starts.`,
   });
 };
@@ -488,10 +478,8 @@ const requireNoLivePane = (panes: readonly BoundPane[], id: string): CliResult<v
  * `worker resume ID`: starts the program of a stopped worker again, in a new pane, with the earlier conversation when it is
  * the one of this worker. In order:
  * 1. the checks of `worker new` (the root, the tools and the tmux session): a project folder outside the root is exit 4 and changes nothing;
- * 2. the record must exist (exit 2). Each pane that carries the mark of the worker is read and bound to the worker
- *    (`readWorkerPanes`): a pane that the launch of the worker did not make is a stop (exit 4), and it is not taken for the
- *    pane of the worker that runs. A pane of the worker that runs is a stop (exit 2);
- * 3. the session to resume. No valid line, or a line that does not belong to the worker, gives no `--resume` and one warning;
+ * 2. the record must exist (exit 2). A pane of the worker that runs is a stop (exit 2);
+ * 3. the session to resume. No valid line gives no `--resume` and one warning;
  * 4. `resumeWorker` closes the old panes of the worker whose programs ended, by their ids (a pane that a summon left in the slot
  *    goes back first, and the board comes back into the slot), then launches by the same path as `worker new` (it writes the hook
  *    settings of the work copy or folder).
@@ -651,32 +639,6 @@ const runReset = async (
   return reset.ok ? ok(resetOutput(reset.value)) : reset;
 };
 
-/** Check the relay words before any read. The local board of the target node tells if the request is closed. */
-const runRelay = async (
-  deps: Deps,
-  options: WorkerOptions,
-  args: readonly string[],
-  registry: RecipeRegistry,
-): Promise<CliResult<CommandOutput>> => {
-  const [workerId] = args;
-  const id = options.decision;
-  if (args.length !== 1 || workerId === undefined) {
-    return needsUsage(`${workerCommands.relay} takes one argument: the id of the ${roles.worker}`);
-  }
-  if (id === undefined) return needsUsage(`${workerCommands.relay} needs ${flagText(flags.decision)} D-n`);
-  const words = checkRelayIds(workerId, id);
-  if (!words.ok) return words;
-  const located = await locateHomeFolder(deps, options.home, commands.worker);
-  if (!located.ok) return located;
-  const home = located.value;
-  const loaded = await loadConfig(deps, home, registry);
-  if (!loaded.ok) return loaded;
-  const config = loaded.value;
-  const connector = localBoardOf(deps, home, config, commands.worker);
-  const relayed = await relayWorker(deps, { home, config, workerId, id }, (request) => connector.requestState(request));
-  return relayed.ok ? ok(relayOutput(relayed.value)) : relayed;
-};
-
 /**
  * The time of `--since`: an ISO time in UTC, the form that the watch prints at the end of its lines. Absent: none. Any other text is
  * exit 2, so the time that the watch starts from is a time that the program wrote or a person typed in full.
@@ -765,9 +727,6 @@ const requireNoResetFlags = (options: WorkerOptions): CliResult<void> => {
 const requireNoAssignment = (options: WorkerOptions): CliResult<void> =>
   options.assignment === undefined ? ok(undefined) : needsUsage(`${flagText(flags.assignment)} belongs to ${workerCommands.new} only`);
 
-const requireNoDecision = (options: WorkerOptions): CliResult<void> =>
-  options.decision === undefined ? ok(undefined) : needsUsage(`${flagText(flags.decision)} belongs to ${workerCommands.relay} only`);
-
 /** The flags `--ready` and `--since` belong to `watch`. Another subcommand refuses them (exit 2), so no flag is taken and then ignored. */
 const requireNoWatchFlags = (options: WorkerOptions): CliResult<void> => {
   const given = [...((options.ready ?? []).length === 0 ? [] : [flags.ready]), ...(options.since === undefined ? [] : [flags.since])];
@@ -788,9 +747,7 @@ const requireOwnFlags = (subcommand: string, options: WorkerOptions): CliResult<
   if (subcommand !== workerCommands.new && options.folder !== undefined) {
     return needsUsage(`${flagText(flags.in)} belongs to ${workerCommands.new} only`);
   }
-  const assignment = subcommand === workerCommands.new ? ok(undefined) : requireNoAssignment(options);
-  if (!assignment.ok) return assignment;
-  return subcommand === workerCommands.relay ? ok(undefined) : requireNoDecision(options);
+  return subcommand === workerCommands.new ? ok(undefined) : requireNoAssignment(options);
 };
 
 const isSubcommand = (word: string | undefined): word is string => Object.values<string>(workerCommands).includes(word ?? '');
@@ -822,8 +779,6 @@ export const runWorker = async (
       return runSummon(deps, options, args, registry);
     case workerCommands.reset:
       return runReset(deps, options, args, registry);
-    case workerCommands.relay:
-      return runRelay(deps, options, args, registry);
     case workerCommands.watch:
       return runWatch(deps, options, args, registry);
     case workerCommands.mark:

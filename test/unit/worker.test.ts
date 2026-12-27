@@ -1539,8 +1539,6 @@ const NEW_PANE = '%7';
 const COORDINATOR_PANE = '%4';
 const ALPHA_SESSION = 'a3f1c2d4-1b2c-4d5e-8f90-123456789abc';
 const NEW_SESSION = 'd6c4f5a7-4e5f-4081-9c23-4567890abcde';
-const BETA_SESSION = 'b4a2d3e5-2c3d-4e6f-9a01-23456789abcd';
-const COORDINATOR_SESSION = '0b6c1f9e-2d3a-4b5c-8d7e-9f0a1b2c3d4e';
 const SEEN_AT = '2030-01-02T03:04:05.678Z';
 
 /** The pane of alpha: the launch of alpha made it, so its start command is the launch words. */
@@ -1571,8 +1569,6 @@ interface Seeded {
   readonly record?: boolean;
   /** The session that the pointer of alpha names. Null: alpha has no pointer. Default: the session of alpha. */
   readonly pointer?: string | null;
-  /** The session that the pointer of the worker beta names. Default: beta has no pointer. */
-  readonly betaPointer?: string;
   /** False: the conversation of the session of alpha is not on disk. */
   readonly saved?: boolean;
   /** The lines of the heartbeat folder. Default: one idle line of the session of alpha, with the marker alpha. */
@@ -1613,7 +1609,6 @@ const withWorkers = async (setup: Setup = {}, change: Seeded = {}): Promise<Made
   if (change.saved !== false) seedConversations(deps, ALPHA_SESSION);
   const pointer = change.pointer === undefined ? ALPHA_SESSION : change.pointer;
   if (pointer !== null) must(await writeWorkerSession(deps, HOME, 'alpha', pointer));
-  if (change.betaPointer !== undefined) must(await writeWorkerSession(deps, HOME, 'beta', change.betaPointer));
   for (const line of change.lines ?? [{ session: ALPHA_SESSION }]) {
     deps.seed(`${layoutOf(HOME).heartbeatDir}/${line.session}`, lineText(line));
   }
@@ -1791,13 +1786,10 @@ describe('worker stop: the stop of one worker', () => {
     expect(made.tmux.calls).toEqual([]);
   });
 
-  it('refuses to end the pane that it runs in (exit 2), and sends nothing', async () => {
+  it('ends the worker from its own pane', async () => {
     const made = await withWorkers({ tmux: { panes: [alphaPane()] }, env: { TMUX_PANE: ALPHA_PANE } });
-    const error = await stopFailed(made);
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('own pane');
-    expect(made.deps.terminated).toEqual([]);
-    expect(killed(made)).toEqual([]);
+    await stopped(made);
+    expect(made.deps.terminated).toEqual([ALPHA_PID]);
   });
 
   it('stops a worker from another pane of the same session', async () => {
@@ -1807,41 +1799,18 @@ describe('worker stop: the stop of one worker', () => {
   });
 });
 
-describe('worker stop: a state that is not known is exit 3', () => {
-  it('exits 3 and names the pane and the process when the worker has no last-seen line', async () => {
-    const made = await withWorkers({ tmux: { panes: [alphaPane()] } }, { pointer: null, lines: [] });
-    const error = await stopFailed(made);
-    expect(error.kind).toBe('not-ready');
-    expect(exitCodeOf[error.kind]).toBe(3);
-    expect(error.message).toContain(ALPHA_PANE);
-    expect(error.message).toContain(`${ALPHA_PID}`);
-    expect(error.hint).toContain(`kill -TERM ${ALPHA_PID}`);
-    expect(made.deps.terminated).toEqual([]);
-    expect(killed(made)).toEqual([]);
-  });
-
-  it('exits 3 for a last-seen line with no event', async () => {
-    const made = await withWorkers({ tmux: { panes: [alphaPane()] } }, { lines: [{ session: ALPHA_SESSION, event: null }] });
-    expect(exitCodeOf[(await stopFailed(made)).kind]).toBe(3);
-    expect(made.deps.terminated).toEqual([]);
-  });
-
-  it('exits 3 for a pointer that names the session of the coordinator', async () => {
-    const made = await withWorkers(
-      { tmux: { panes: [alphaPane()] } },
-      { pointer: COORDINATOR_SESSION, lines: [{ session: COORDINATOR_SESSION, marker: 'demo' }] },
-    );
-    expect(exitCodeOf[(await stopFailed(made)).kind]).toBe(3);
-    expect(made.deps.terminated).toEqual([]);
-  });
-
-  it('exits 3 for a pointer that names the session of another worker', async () => {
-    const made = await withWorkers(
-      { tmux: { panes: [alphaPane()] } },
-      { pointer: BETA_SESSION, betaPointer: BETA_SESSION, lines: [{ session: BETA_SESSION, marker: 'beta' }] },
-    );
-    expect(exitCodeOf[(await stopFailed(made)).kind]).toBe(3);
-    expect(made.deps.terminated).toEqual([]);
+describe('worker stop: a state that is not known', () => {
+  it.each([
+    ['no last-seen line', { pointer: null, lines: [] }],
+    ['a last-seen line with no event', { lines: [{ session: ALPHA_SESSION, event: null }] }],
+  ])('stops a worker with %s, and says no state', async (_name, seed) => {
+    const made = await withWorkers({ tmux: { panes: [alphaPane()] } }, seed);
+    const output = await stopped(made);
+    expect(made.deps.terminated).toEqual([ALPHA_PID]);
+    expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);
+    expect(plainText(output)).toContain(`The process ${ALPHA_PID} of the pane ${ALPHA_PANE} ended after kill -TERM.`);
+    expect(plainText(output)).not.toContain('The session was');
+    expect(output.json).toMatchObject({ state: null });
   });
 });
 
@@ -1977,15 +1946,6 @@ describe('worker resume: a live pane of the worker', () => {
     const code = await runCli(['worker', 'resume', 'alpha', '--home', HOME], made.deps, sink);
     expect(code, sink.errors.join('')).toBe(2);
     expect(sink.errors.join('')).toContain(`runs already in the pane ${ALPHA_PANE}`);
-    expect(launches(made)).toBe(0);
-  });
-
-  it('refuses a pane with the mark of the worker that its launch did not make', async () => {
-    const made = await withWorkers({
-      tmux: { panes: [alphaPane({ command: ['claude'] })] },
-    });
-    const sink = captureSink();
-    expect(await runCli(['worker', 'resume', 'alpha', '--home', HOME], made.deps, sink)).toBe(4);
     expect(launches(made)).toBe(0);
   });
 });
@@ -2149,17 +2109,6 @@ describe('worker resume: the command says Resumed only when the session wrote it
     expect(error.message).toContain('not valid');
   });
 
-  it('counts a line of another session marker as not confirmed, also with the right event and a later time', async () => {
-    const other = lineText({ session: ALPHA_SESSION, event: 'SessionStart', marker: 'beta', at: LATER });
-    const error = await notConfirmed(await withWorkers({ program: writesLine(other) }));
-    expect(error.message).toContain('beta');
-  });
-
-  it('counts a line with no session marker as not confirmed', async () => {
-    const bare = lineText({ session: ALPHA_SESSION, event: 'SessionStart', marker: null, at: LATER });
-    await notConfirmed(await withWorkers({ program: writesLine(bare) }));
-  });
-
   it.each([[EARLIER], [SEEN_AT]])('counts a SessionStart line of the time %s, which is not after the launch, as not confirmed', async (at) => {
     const made = await withWorkers({ program: () => undefined }, { lines: [{ session: ALPHA_SESSION, event: 'SessionStart', at }] });
     await notConfirmed(made);
@@ -2240,12 +2189,11 @@ describe('worker resume: the command says Resumed only when the session wrote it
   );
 });
 
-describe('worker resume: a conversation that does not belong to the worker is not resumed', () => {
-  const expectNewConversation = (made: Made, warning: readonly string[], forbidden: readonly string[] = []): void => {
+describe('worker resume: a worker with no valid last-seen line', () => {
+  const expectNewConversation = (made: Made, warning: readonly string[]): void => {
     const words = launchWords(made);
     expect(words.length).toBeGreaterThan(0);
     expect(words).not.toContain('--resume');
-    for (const session of forbidden) expect(words).not.toContain(session);
     expect(warning.join('\n')).toContain('NOT resumed');
     expect(warning.join('\n')).toContain('A new conversation starts');
   };
@@ -2267,96 +2215,14 @@ describe('worker resume: a conversation that does not belong to the worker is no
     expect(output.warnings.join('\n')).toContain('no valid last-seen line');
   });
 
-  it('does not resume the session of the coordinator that a pointer names, and says that the line does not belong to the worker', async () => {
-    const made = await withWorkers(
-      {},
-      { pointer: COORDINATOR_SESSION, lines: [{ session: COORDINATOR_SESSION, marker: 'demo' }] },
-    );
-    const output = await resumed(made);
-    expectNewConversation(made, output.warnings, [COORDINATOR_SESSION]);
-    expect(output.warnings.join('\n')).toContain('does not belong to this worker');
-    expect(output.json).toMatchObject({ resumed: false, sessionId: null });
-  });
-
-  it('does not resume a session of the coordinator whose line has no session marker', async () => {
-    const made = await withWorkers({}, { pointer: COORDINATOR_SESSION, lines: [{ session: COORDINATOR_SESSION, marker: null }] });
-    const output = await resumed(made);
-    expectNewConversation(made, output.warnings, [COORDINATOR_SESSION]);
-    expect(output.warnings.join('\n')).toContain('does not belong to this worker');
-  });
-
-  it('does not resume the session of another worker that a pointer names', async () => {
-    const made = await withWorkers(
-      {},
-      { pointer: BETA_SESSION, betaPointer: BETA_SESSION, lines: [{ session: BETA_SESSION, marker: 'beta' }] },
-    );
-    const output = await resumed(made);
-    expectNewConversation(made, output.warnings, [BETA_SESSION]);
-    expect(output.warnings.join('\n')).toContain('does not belong to this worker');
-  });
-
-  it('does not resume a session that the pointer of another worker names too, also when the line has the mark of this worker', async () => {
-    const made = await withWorkers({}, { betaPointer: ALPHA_SESSION });
-    const output = await resumed(made);
-    expectNewConversation(made, output.warnings, [ALPHA_SESSION]);
-    expect(output.warnings.join('\n')).toContain('does not belong to this worker');
-    expect(output.warnings.join('\n')).toContain('beta');
-  });
-
   it('says once that the earlier conversation is not resumed', async () => {
     const made = await withWorkers({}, { pointer: null, lines: [] });
     expect((await resumed(made)).warnings).toHaveLength(1);
   });
 });
 
-describe('worker resume: a pane that the launch of the worker did not make', () => {
-  /** The coordinator pane after a program in a worker pane set the mark of alpha on it: it has the node mark, and it was not launched for alpha. */
-  const coordinatorWithMark = (change: Partial<PaneFixture> = {}): PaneFixture => ({
-    id: '%8',
-    session: 'demo',
-    window: 'view',
-    options: { '@worker': 'alpha', '@node': 'demo' },
-    pid: 4999,
-    command: ['claude'],
-    ...change,
-  });
-
-  /** The resume must stop with exit 4, close no pane and start no pane. */
-  const refused = async (made: Made): Promise<CliError> => {
-    const error = await resumeFailed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(killed(made)).toEqual([]);
-    expect(made.events).not.toContain('tmux split-window');
-    expect(made.deps.terminated).toEqual([]);
-    return error;
-  };
-
-  it('refuses a pane that carries the mark of the worker and the node mark, and names the pane', async () => {
-    const error = await refused(await withWorkers({ tmux: { panes: [coordinatorWithMark()] } }));
-    expect(error.message).toContain('%8');
-  });
-
-  it('refuses the mark on a pane whose program ended, and does not close it', async () => {
-    await refused(await withWorkers({ tmux: { panes: [coordinatorWithMark({ dead: true })] } }));
-  });
-
-  it('refuses a pane of the shell that carries the mark of the worker', async () => {
-    await refused(await withWorkers({ tmux: { panes: [alphaPane({ command: [] })] } }));
-  });
-
-  it('refuses the forged pane as exit 4, and not as a worker that runs already (exit 2), when the pane of the worker runs too', async () => {
-    const error = await refused(await withWorkers({ tmux: { panes: [alphaPane(), coordinatorWithMark()] } }));
-    expect(error.message).not.toContain('runs already');
-    expect(error.hint).not.toContain('worker stop');
-  });
-
-  it('names the tmux command that clears the mark, and the command to run again', async () => {
-    const error = await refused(await withWorkers({ tmux: { panes: [coordinatorWithMark()] } }));
-    expect(error.hint).toContain('set-option -p -u -t %8 @worker');
-    expect(error.hint).toContain('worker resume alpha');
-  });
-
-  it('still says that the worker runs already, with exit 2, for a pane that the launch made', async () => {
+describe('worker resume: the panes of the worker', () => {
+  it('says that the worker runs already, with exit 2, for a live pane', async () => {
     const made = await withWorkers({ tmux: { panes: [alphaPane()] } });
     const error = await resumeFailed(made);
     expect(exitCodeOf[error.kind]).toBe(2);
@@ -2364,7 +2230,7 @@ describe('worker resume: a pane that the launch of the worker did not make', () 
     expect(made.events).not.toContain('tmux split-window');
   });
 
-  it('closes a pane that the launch made and that ended, and starts the worker again', async () => {
+  it('closes a pane that ended, and starts the worker again', async () => {
     const made = await withWorkers({ tmux: { panes: [alphaPane({ dead: true })] } });
     await resumed(made);
     expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);

@@ -1195,12 +1195,10 @@ describe('start:the recovery after a kill of the server', () => {
     readonly workers?: readonly string[];
     /** The text of the pointer of a worker. Null: no pointer. Default: the session of the worker. */
     readonly pointers?: Readonly<Record<string, string | null>>;
-    /** The session marker of the line of a worker. Null: the line has none. Default: the id of the worker. */
-    readonly markers?: Readonly<Record<string, string | null>>;
     /** The text of the settings file of the work copy of a worker. */
     readonly settings?: Readonly<Record<string, string>>;
     /** The pointer of the coordinator. Default: none. */
-    readonly coordinator?: 'none' | 'owned' | 'junk' | 'line-of-a-worker';
+    readonly coordinator?: 'none' | 'owned' | 'junk';
     /** The sessions whose conversation is not on disk. Default: each known session has one. */
     readonly unsaved?: readonly string[];
     /** What the program of a new pane does. Default: each resume starts the session of its worker. */
@@ -1243,7 +1241,6 @@ describe('start:the recovery after a kill of the server', () => {
   /** A home whose state folder holds the records, the pointers and the lines of the seed. No pane of a worker exists. */
   const seeded = async (seed: Seed = {}): Promise<Made> => {
     const { deps, tmux } = make(seed);
-    const lines = new Set<string>();
     for (const id of seed.workers ?? IDS) {
       must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
       deps.seedDir(`${COPIES}/${id}`);
@@ -1252,18 +1249,13 @@ describe('start:the recovery after a kill of the server', () => {
       const pointer = seed.pointers !== undefined && id in seed.pointers ? seed.pointers[id] : own === undefined ? null : SESSION[own];
       if (pointer === null || pointer === undefined) continue;
       deps.seed(workerPathsOf(HOME, id).lastSessionFile, `${pointer}\n`);
-      const marker = seed.markers !== undefined && id in seed.markers ? seed.markers[id] : id;
-      if (pointer in byResume && !lines.has(pointer)) {
-        lines.add(pointer);
-        must(await writeLastSeen(deps, HOME, pointer, lastEventOf(seed.unsaved?.includes(pointer) !== true), marker === null ? undefined : marker));
-      }
+      if (pointer in byResume) must(await writeLastSeen(deps, HOME, pointer, lastEventOf(seed.unsaved?.includes(pointer) !== true), id));
     }
     for (const [id, text] of Object.entries(seed.settings ?? {})) deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, text);
     if (seed.coordinator === 'junk') deps.seed(layoutOf(HOME).coordinatorLastSessionFile, 'junk\n');
-    if (seed.coordinator === 'owned' || seed.coordinator === 'line-of-a-worker') {
+    if (seed.coordinator === 'owned') {
       must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
-      const marker = seed.coordinator === 'owned' ? 'demo' : 'alpha';
-      must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(seed.unsaved?.includes(COORDINATOR_SESSION) !== true), marker));
+      must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(seed.unsaved?.includes(COORDINATOR_SESSION) !== true), 'demo'));
     }
     seedConversations(deps, ...[...Object.values(SESSION), COORDINATOR_SESSION].filter((id) => seed.unsaved?.includes(id) !== true));
     deps.warned.splice(0);
@@ -1455,11 +1447,8 @@ describe('start:the recovery after a kill of the server', () => {
       expect(made.deps.warned).toEqual([]);
     });
 
-    it.each<[string, NonNullable<Seed['coordinator']>]>([
-      ['a pointer that holds no session id', 'junk'],
-      ['a line that belongs to a worker', 'line-of-a-worker'],
-    ])('starts a new conversation, with one warning that names the pointer file, for %s', async (_name, coordinator) => {
-      const made = await seeded({ coordinator, workers: [] });
+    it('starts a new conversation, with one warning that names the pointer file, for a pointer that holds no session id', async () => {
+      const made = await seeded({ coordinator: 'junk', workers: [] });
       const output = await succeeded(made.deps);
       expect(startArgs(made.tmux)).not.toContain('--resume');
       expect(output.json).toMatchObject({ started: true, coordinatorResumed: false });
@@ -1483,8 +1472,6 @@ describe('start:the recovery after a kill of the server', () => {
     it.each<[string, Seed]>([
       ['no pointer', { pointers: { beta: null } }],
       ['a pointer that holds no session id', { pointers: { beta: 'junk' } }],
-      ['a line of the coordinator', { markers: { beta: 'demo' } }],
-      ['a line with no session marker', { markers: { beta: null } }],
     ])('skips the worker with one warning, resumes the others and exits 0, for %s', async (_name, seed) => {
       const made = await seeded(seed);
       const result = await startFactory(made.deps);

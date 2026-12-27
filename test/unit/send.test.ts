@@ -1,4 +1,3 @@
-import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
@@ -27,29 +26,29 @@ const pathOf = (sessionId: string) => `${home}/.claude/projects/-placeholder-pro
 
 interface Options {
   readonly rows?: (list: number, chains: number) => readonly Row[] | null;
-  readonly ownPane?: string;
-  readonly tmuxFault?: 'mode' | 'choices' | 'shared' | 'read' | 'chain';
+  readonly tmuxFault?: 'mode' | 'choices' | 'other-prompt' | 'no-box' | 'read' | 'chain';
   readonly proof?: (read: number) => readonly object[];
-  readonly slow?: boolean;
   readonly failedProof?: number;
-  readonly hungProof?: boolean;
-  readonly hungList?: number;
-  readonly stat?: Deps['fs']['stat'];
-  readonly clockJump?: { readonly onList: number; readonly ms: number };
 }
+
+const screenOf = (fault: Options['tmuxFault']): string => {
+  switch (fault) {
+    case 'choices': return '❯ 1. Yes\n  2. No';
+    case 'other-prompt': return recordedScreen('shell-mode');
+    case 'no-box': return '$ ';
+    default: return recordedScreen('numbered');
+  }
+};
 
 const fixture = (options: Options = {}) => {
   let list = 0;
   let reads = 0;
   let rows: readonly Row[] = [];
   let typedAt = now;
-  const deps: FakeDeps = createFakeDeps({ cwd, now, env: { HOME: home, TMUX_PANE: options.ownPane }, run: (call) => {
-    const { command, args, timeoutMs = 0 } = call;
-    // Pane and process reads run in parallel. Charge their common time once.
-    if (options.slow && !(command === 'tmux' && args[0] === 'list-panes')) deps.advance(timeoutMs);
+  const deps: FakeDeps = createFakeDeps({ cwd, now, env: { HOME: home }, run: (call) => {
+    const { command, args } = call;
     if (command === 'claude') {
       list += 1;
-      if (options.clockJump?.onList === list) deps.advance(options.clockJump.ms);
       const current = options.rows === undefined ? [{}] : options.rows(list, chains().length);
       if (current === null) return exited(1);
       rows = current;
@@ -58,10 +57,8 @@ const fixture = (options: Options = {}) => {
     if (command === 'ps') return exited(0, rows.flatMap(({ pid = valid.pid, stat = 'S+' }) => stat === null ? [] : [`${pid} 1 ${stat}`]).join('\n'));
     switch (args[0]) {
       case 'list-panes': return exited(0, rows.flatMap(({ pid = valid.pid, pane = '%1' }) => pane === null ? [] : [`${pane}|${pid}|0|`]).join('\n'));
-      case 'display-message': return exited(0, args.includes('#{pane_in_mode}')
-        ? (options.tmuxFault === 'mode' ? '1' : '0') : (options.tmuxFault === 'shared' ? '1' : '0'));
-      case 'capture-pane': return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0,
-        options.tmuxFault === 'choices' ? '❯ 1. Yes\n  2. No' : recordedScreen('numbered'));
+      case 'display-message': return exited(0, options.tmuxFault === 'mode' ? '1' : '0');
+      case 'capture-pane': return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0, screenOf(options.tmuxFault));
       case 'load-buffer':
       case 'send-keys':
         if (!args.includes('Enter')) return exited(0);
@@ -73,22 +70,16 @@ const fixture = (options: Options = {}) => {
   const chains = () => deps.calls.filter(({ args }) => args.includes('send-keys') && args.includes('Enter'));
   const readTail: Deps['fs']['readTail'] = async (path, max) => {
     reads += 1;
-    if (options.hungProof) return new Promise(() => {});
     if (reads === options.failedProof) return failure('read failed');
-    if (options.slow) deps.advance(1_000);
     if (deps.files.has(path) || deps.dirs.has(path)) return deps.fs.readTail(path, max);
     const records = options.proof === undefined ? [record()] : options.proof(reads);
     return ok({ cut: false, text: records.map((entry) => JSON.stringify({
       ...entry, sessionId: path === pathOf(nextId) ? nextId : id, timestamp: typedAt.toISOString(),
     })).join('\n') });
   };
-  const run: Deps['run'] = (command, args, callOptions) => {
-    const result = deps.run(command, args, callOptions);
-    return command === 'claude' && list === options.hungList ? new Promise(() => {}) : result;
-  };
   const send = async (args: readonly string[] = ['a1', text], code = 0, out = 'SENT a1\n', count = 1) => {
     const sink = captureSink();
-    const exit = await runCli(['send', ...args], { ...deps, run, fs: { ...deps.fs, readTail, stat: options.stat ?? deps.fs.stat } }, sink);
+    const exit = await runCli(['send', ...args], { ...deps, fs: { ...deps.fs, readTail } }, sink);
     const receipt = sink.out.join('');
     expect(chains()).toHaveLength(count);
     expect({ code: exit, out: receipt, err: sink.errors.join('') }).toEqual({ code, out, err: '' });
@@ -118,7 +109,7 @@ it('accepts 4,000 characters without an output echo', async () => {
 it('sends at once to a busy session and reports proof of a queue entry', async () => {
   const { send, deps, reads } = fixture({ rows: () => [{ status: 'busy' }], proof: () => [enqueue(text)] });
   await send(['a1', text], 0, 'QUEUED a1\n');
-  expect(deps.calls.filter(({ command }) => command === 'claude')).toHaveLength(2);
+  expect(deps.calls.filter(({ command }) => command === 'claude')).toHaveLength(1);
   expect(reads()).toBe(1);
 });
 
@@ -160,19 +151,6 @@ it('reports no arrival record when the last read succeeds but finds no match', a
     .send(['a1', text], 1, 'UNCONFIRMED a1: no arrival record. Do not send again. Run "factory look a1"\n');
 });
 
-it('ends with an unreadable record when the arrival reads never resolve', { timeout: 1500 }, async () => {
-  const { send, deps, reads } = fixture({ hungProof: true });
-  const done = send(['a1', text], 1, arrivalUnreadable);
-  for (let attempt = 1; attempt <= 10; attempt += 1) {
-    for (let turn = 0; turn < 3 && reads() < attempt; turn += 1) await yieldTurn();
-    if (reads() < attempt) break;
-    deps.advance(1_000);
-  }
-  await done;
-  expect(reads()).toBe(10);
-  expect(deps.now().getTime() - now.getTime()).toBe(19_000);
-});
-
 it.each([
   [[], 'NOT SENT -: give a session ID\n'],
   [['a1'], 'NOT SENT a1: give one text or --file\n'],
@@ -202,15 +180,6 @@ it.each([
   expect(deps.calls).toEqual([]);
 });
 
-it('ends without a send when the file check never resolves', { timeout: 1500 }, async () => {
-  const { send, deps } = fixture({ stat: () => new Promise(() => {}) });
-  const done = send(['a1', '--file', 'note'], 2, 'NOT SENT a1: --file needs a regular file\n', 0);
-  await yieldTurn();
-  deps.advance(80_000);
-  await done;
-  expect(deps.calls).toEqual([]);
-});
-
 it('sends an absolute file pointer, not the contents of the file', async () => {
   const pointer = 'Read /placeholder/project/read me.md and do what it says.';
   const { send, deps } = fixture({ proof: () => [record(pointer)] });
@@ -223,8 +192,8 @@ it.each([
   ['absent', [], 2, 'NOT SENT a1: no session matches\n'],
   ['no pane', [{ pane: null }], 2, 'NOT SENT a1: the session has no pane\n'],
   ['a tie', [{}, { pid: 4102, pane: '%2' }], 2, 'NOT SENT a1: more than one session matches: %1, %2\n'],
-  ['waiting', [{ status: 'waiting' }], 3, 'NOT SENT a1: the session has a dialog\n'],
-  ['unknown', [{ status: 'other' }], 3, 'NOT SENT a1: the session state is unknown\n'],
+  ['a session that is stopped', [{ stat: 'T+' }], 3, 'NOT SENT a1: the session is not in front\n'],
+  ['a session in the background, with a shell in front', [{ stat: 'S' }], 3, 'NOT SENT a1: the session is not in front\n'],
   ['no process state', [{ stat: null }], 3, 'NOT SENT a1: the session is not in front\n'],
   ['failed list', null, 3, 'NOT SENT a1: cannot read the session list\n'],
 ] as const)('types nothing for %s at the first check', async (_case, rows, code, out) => {
@@ -283,24 +252,16 @@ describe('an ID that is a session name and a worker ID', () => {
   });
 });
 
-it.each([
-  ['it ends', [], 'NOT SENT a1: the target changed\n'],
-  ['its process changes', [{ pid: 4102 }], 'NOT SENT a1: the target changed\n'],
-  ['its session changes', [{ sessionId: nextId }], 'NOT SENT a1: the target changed\n'],
-  ['its pane changes', [{ pane: '%2' }], 'NOT SENT a1: the target changed\n'],
-  ['it stops', [{ stat: 'T+' }], 'NOT SENT a1: the session is not in front\n'],
-  ['it moves to the background', [{ stat: 'S' }], 'NOT SENT a1: the session is not in front\n'],
-  ['it opens a dialog', [{ status: 'waiting' }], 'NOT SENT a1: the session has a dialog\n'],
-  ['it becomes unknown', [{ status: 'other' }], 'NOT SENT a1: the session state is unknown\n'],
-  ['the list fails', null, 'NOT SENT a1: cannot read the session list\n'],
-] as const)('types nothing if %s at the second check', async (_case, rows, out) => {
-  await fixture({ rows: (list) => list === 1 ? [{}] : rows }).send(['a1', text], 3, out, 0);
+it('sends to a session that waits or has no known state when the screen shows the normal prompt', async () => {
+  await fixture({ rows: () => [{ status: 'waiting' }] }).send();
+  await fixture({ rows: () => [{ status: 'other' }] }).send();
 });
 
 it.each([
   ['mode', 'NOT SENT a1: the pane %1 is in a mode of tmux, so the keys would not reach the session. Press q in pane %1 to leave the mode. Then try again.\n'],
   ['choices', 'NOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n'],
-  ['shared', 'NOT SENT a1: cannot confirm single-pane input for pane %1\n'],
+  ['other-prompt', 'NOT SENT a1: the input box of pane %1 is not at its normal prompt. Look at pane %1 and clear its input box. Then try again.\n'],
+  ['no-box', 'NOT SENT a1: no input box was found. Look at pane %1 and clear its input box. Then try again.\n'],
   ['read', 'NOT SENT a1: tmux capture-pane failed (exit code 1)\n'],
 ] as const)('types nothing when the pane has a %s fault', async (tmuxFault, out) => {
   await fixture({ tmuxFault }).send(['a1', text], 3, out, 0);
@@ -337,19 +298,19 @@ it('finds idle after a failed list read without a second clear or send', async (
 it('does not clear when the session list still fails at the end of the idle wait', async () => {
   const { send, deps } = fixture({ rows: (list) => list < 27 ? [{ status: 'busy' }] : null });
   await send(clear, 3, 'NOT SENT a1: cannot read the session list\n', 0);
-  expect(deps.now().getTime() - now.getTime()).toBe(26_000);
+  expect(deps.now().getTime() - now.getTime()).toBe(29_000);
 });
 
-it('ends the idle wait at once after a failed list and a change of target', async () => {
+it('ends the idle wait at once when the session ends', async () => {
   const { send, deps } = fixture({ rows: (list) => list === 2 ? null : [{ status: 'busy', pid: list === 1 ? 4101 : 4102 }] });
-  await send(clear, 3, 'NOT SENT a1: the target changed\n', 0);
+  await send(clear, 3, 'NOT SENT a1: the session ended\n', 0);
   expect(deps.now().getTime() - now.getTime()).toBe(2_000);
 });
 
 it('never clears a session that stays busy', async () => {
   const { send, deps } = fixture({ rows: () => [{ status: 'busy' }] });
   await send(clear, 3, 'NOT SENT a1: the session is still busy\n', 0);
-  expect(deps.now().getTime() - now.getTime()).toBeLessThanOrEqual(30_000);
+  expect(deps.now().getTime() - now.getTime()).toBe(29_000);
 });
 
 it('clears a session that becomes idle near the end of the wait', async () => {
@@ -359,29 +320,19 @@ it('clears a session that becomes idle near the end of the wait', async () => {
 });
 
 it.each([['failed', null], ['empty', []]] as const)('reads the list again after a %s list that follows the clear', async (_case, rows) => {
-  await fixture({ rows: (list, count) => count === 0 ? [{}] : list === 3 ? rows : [{ sessionId: nextId }] }).send(clear, 0, 'SENT a1\n', 2);
+  await fixture({ rows: (list, count) => count === 0 ? [{}] : list === 2 ? rows : [{ sessionId: nextId }] }).send(clear, 0, 'SENT a1\n', 2);
 });
 
-it('without a new session ID, does not type the text and stops after 10 seconds', async () => {
+it('without a new session ID, does not type the text and stops after ten looks', async () => {
   const { send, deps } = fixture();
   await send(clear, 1, uncleared);
-  expect(deps.now().getTime() - now.getTime()).toBe(10_000);
-});
-
-it('finds the new session nine seconds after the clear', async () => {
-  const { send, deps } = fixture({ rows: (list) => [{ sessionId: list < 12 ? id : nextId }] });
-  await send(clear, 0, 'SENT a1\n', 2);
   expect(deps.now().getTime() - now.getTime()).toBe(9_000);
 });
 
-it('ends the wait at ten seconds if its last session list read does not end', { timeout: 1500 }, async () => {
-  const { send, deps } = fixture({ hungList: 12 });
-  const done = send(clear, 1, uncleared);
-  for (let turn = 0; turn < 12; turn += 1) await yieldTurn();
-  const elapsed = deps.now().getTime() - now.getTime();
-  deps.advance(1_000);
-  await done;
-  expect(elapsed).toBe(9_000);
+it('finds the new session nine seconds after the clear', async () => {
+  const { send, deps } = fixture({ rows: (list) => [{ sessionId: list < 11 ? id : nextId }] });
+  await send(clear, 0, 'SENT a1\n', 2);
+  expect(deps.now().getTime() - now.getTime()).toBe(9_000);
 });
 
 it('a new session of another process does not prove the clear', async () => {
@@ -396,20 +347,18 @@ it('reports the unconfirmed clear in JSON', async () => {
   await fixture().send([...clear, '--json'], 1, '{\n  "schema": "factory.send/v1",\n  "status": "clear-unconfirmed",\n  "reason": "no new session after /clear",\n  "pane": "%1"\n}\n');
 });
 
-it.each([
-  ['a changed process', [{ pid: 4102 }], 'NOT SENT a1: the target changed\n'],
-  ['a busy session', [{ status: 'busy' }], 'NOT SENT a1: the session is still busy\n'],
-] as const)('does not clear if the second check sees %s', async (_case, rows, out) => {
-  await fixture({ rows: (list) => list === 1 ? [{}] : rows }).send(clear, 3, out, 0);
+it('does not clear when a shell is in front of the session at the end of the wait', async () => {
+  await fixture({ rows: (list) => list === 1 ? [{ status: 'busy' }] : [{ stat: 'S' }] })
+    .send(clear, 3, 'NOT SENT a1: the session is not in front\n', 0);
 });
 
-it.each([
-  ['dialog', [{ sessionId: nextId, status: 'waiting' }]],
-  ['lost pane', [{ sessionId: nextId, pane: null }]],
-  ['failed list', null],
-  ['old session', [{}]],
-] as const)('reports a proven clear but no text after a %s', async (_case, rows) => {
-  const { send, chains } = fixture({ rows: (list, count) => count === 0 ? [{}] : list === 3 ? [{ sessionId: nextId }] : rows });
+it('does not clear when the pane shows a dialog', async () => {
+  await fixture({ tmuxFault: 'choices', rows: () => [{ status: 'waiting' }] }).send(clear, 3,
+    'NOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n', 0);
+});
+
+it('reports a proven clear but no text when a shell is in front of the new session', async () => {
+  const { send, chains } = fixture({ rows: (_list, count) => count === 0 ? [{}] : [{ sessionId: nextId, stat: 'S' }] });
   await send(clear, 1, cleared);
   expect(chains()[0]?.args).toContain('/clear');
 });
@@ -417,38 +366,6 @@ it.each([
 it('reports unconfirmed text after a proven clear if the keys went but no record follows', async () => {
   const { send } = fixture({ rows: (_list, count) => count === 0 ? [{}] : [{ sessionId: nextId }], proof: () => [] });
   await send(clear, 1, 'UNCONFIRMED a1: no arrival record. Do not send again. Run "factory look a1"\n', 2);
-});
-
-it('refuses clear on the caller pane and permits plain send', async () => {
-  await fixture({ ownPane: '%1' }).send(clear, 2, 'NOT SENT a1: cannot clear the caller pane\n', 0);
-  await fixture({ ownPane: '%1' }).send();
-});
-
-it('has enough time for slow calls through clear, a new session and all ten proof reads', async () => {
-  const { send, deps, reads } = fixture({ slow: true, rows: (list, count) => count === 0 ? [{}] : [{ sessionId: list < 4 ? id : nextId }],
-    proof: (read) => read === 10 ? [record()] : [] });
-  await send(clear, 0, 'SENT a1\n', 2);
-  expect(reads()).toBe(10);
-  expect(deps.now().getTime() - now.getTime()).toBeLessThanOrEqual(80_000);
-});
-
-it('does not start a clear when too little time remains for all its steps', async () => {
-  const { send, deps } = fixture({ slow: true, rows: (list) => [{ status: list < 7 ? 'busy' : 'idle' }] });
-  await send(clear, 3, 'NOT SENT a1: too little time left to clear and send\n', 0);
-  expect(deps.now().getTime() - now.getTime()).toBeLessThanOrEqual(80_000);
-});
-
-it('does not type if the clock goes back during the second check', async () => {
-  await fixture({ clockJump: { onList: 2, ms: -60_000 } }).send(['a1', text], 3, 'NOT SENT a1: too little time left to send\n', 0);
-});
-
-it('does not type if the second check leaves too little time to prove receipt', async () => {
-  await fixture({ clockJump: { onList: 2, ms: 59_000 } }).send(['a1', text], 3, 'NOT SENT a1: too little time left to send\n', 0);
-});
-
-it('reports a proven clear when too little time is left for text', async () => {
-  await fixture({ rows: (_list, count) => count === 0 ? [{}] : [{ sessionId: nextId }],
-    clockJump: { onList: 4, ms: 59_000 } }).send(clear, 1, cleared);
 });
 
 it('keeps the receipt line in quiet mode', async () => {

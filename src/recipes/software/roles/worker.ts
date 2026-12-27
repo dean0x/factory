@@ -1,4 +1,4 @@
-import { decideWords, relayWords } from '../../../names.js';
+import { decideWords } from '../../../names.js';
 
 export const WORKER_LINES: readonly string[] = [
   '# {{Worker}} instructions',
@@ -6,7 +6,7 @@ export const WORKER_LINES: readonly string[] = [
   '## Reports and questions',
   '',
   '- The {{coordinator}} session has the name `{{nodeId}}`. Send it reports and questions with `SendMessage`.',
-  `- For the line \`${relayWords.pointer('D-n')}\`, run \`{{decideCommand}} ${decideWords.read} D-n {{jsonFlag}}\`.`,
+  `- \`{{decideCommand}} ${decideWords.read} D-n {{jsonFlag}}\` shows the answer to a closed {{requestWord}}.`,
   '',
   '## Assignments',
   '',

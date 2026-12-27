@@ -1,11 +1,11 @@
-import { failure, notReady, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
-import { capturePaneArgs, chainedArgs, isPaneId, paneModeArgs, paneSyncArgs, parsePaneMode, type TmuxArgs } from '../launch/tmux.js';
+import { capturePaneArgs, chainedArgs, isInMode, paneModeArgs, type TmuxArgs } from '../launch/tmux.js';
 import { tmuxCall, tmuxStep } from '../launch/tmux-run.js';
-import { boardIds, commandLines, commandText, relayWords, typing } from '../names.js';
+import { typing } from '../names.js';
 
-/** Only this module holds the tmux input verbs. Free text and relay lines go through stdin, not through tmux arguments. */
+/** Only this module holds the tmux input verbs. Free text goes through stdin, not through tmux arguments. */
 const SEND_KEYS = 'send-keys';
 const LOAD_BUFFER = 'load-buffer';
 const PASTE_BUFFER = 'paste-buffer';
@@ -14,28 +14,13 @@ const BUFFER_PREFIX = 'factory-input-';
 const BUFFER_NAME_BYTES = 16;
 
 export type TypingOutcome =
-  | { readonly kind: 'bad-input'; readonly error: CliError }
   | { readonly kind: 'not-typed'; readonly error: CliError }
   | { readonly kind: 'unconfirmed'; readonly error: CliError }
   | { readonly kind: 'typed'; readonly typedAt: Date };
 
-export interface TypingOptions {
-  /** Check the target directly before the keys. The error must not contain the text to type. */
-  readonly rebind: () => Promise<CliResult<unknown>>;
-  /** Limit each tmux call, including each clean-up call. The default is 15 seconds. */
-  readonly timeoutMs?: number;
-}
-
 /** One of the fixed lines that the module types. */
 export type TypedLine = (typeof typing.lines)[keyof typeof typing.lines];
 
-const FIXED_LINES: readonly string[] = Object.values(typing.lines);
-
-declare const relayLineBrand: unique symbol;
-type RelayLine = string & { readonly [relayLineBrand]: true };
-
-/** The signs from space to tilde: the printable ASCII signs, with no control sign and no new line. */
-const PRINTABLE = /^[ -~]+$/;
 const CONTROL_CHARACTER = /\p{Cc}/u;
 
 /** Check and trim the text before any pane or session reads. */
@@ -51,23 +36,6 @@ export const checkFreeText = (input: string): CliResult<string> => {
 };
 
 const TRAILING_RETURN = /\r$/;
-
-/** The restrictions for fixed lines and the generated relay line. */
-const lineProblem = (line: string): string | null => {
-  if (line === '') return 'is empty';
-  if (!PRINTABLE.test(line)) return 'has a sign that is not a printable ASCII sign';
-  if (line.length > typing.maxChars) return `has more than ${typing.maxChars} signs`;
-  if (line.endsWith(';')) return 'ends with a semicolon';
-  return null;
-};
-
-/** The line that points to a closed request. It holds the id and no text of the request, so nothing from a file is typed. */
-export const relayLineOf = (id: string): CliResult<RelayLine> => {
-  if (!boardIds.canonicalRequest.test(id)) return usageError('the relay needs a canonical decision id', relayWords.useDecisionId());
-  const line = relayWords.pointer(id);
-  const problem = lineProblem(line);
-  return problem === null ? ok(line as RelayLine) : failure(`the relay line is refused: it ${problem}`);
-};
 
 /** One call of the input verb for one pane. The target is the pane id, and the words are key names or the text. */
 const sendWords = (pane: string, ...words: readonly string[]): readonly string[] => [SEND_KEYS, '-t', pane, ...words];
@@ -138,30 +106,18 @@ export const readScreenState = (screen: string): ScreenState => {
 };
 
 /**
- * Reads whether the pane is in a mode of tmux, for example the copy mode. The keys of a pane in a mode go to the mode, not to the
- * session. A failed read, and an answer with no text (tmux has no such pane), are exit 1. The answer `0` passes. Any other answer
- * is exit 3.
+ * A pane in a mode of tmux, for example the copy mode, is exit 3: the keys go to the mode, not to the session. A failed read is
+ * exit 1.
  */
 const requireNoMode = async (readTmux: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
   const answer = await readTmux(paneModeArgs(pane));
   if (!answer.ok) return answer;
-  const mode = parsePaneMode(answer.value);
-  switch (mode) {
-    case 'none':
-      return ok(undefined);
-    case 'absent':
-      return failure(`the mode of the pane ${pane} cannot be read: tmux has no such pane`);
-    case 'active':
-    case 'unknown':
-      return notReady(
+  return isInMode(answer.value)
+    ? notReady(
         `the pane ${pane} is in a mode of tmux, so the keys would not reach the session`,
         `Press q in pane ${pane} to leave the mode. ${thenAgain}`,
-      );
-    default: {
-      const unreachable: never = mode;
-      return unreachable;
-    }
-  }
+      )
+    : ok(undefined);
 };
 
 type PromptCheck = 'require-normal' | 'allow-missing';
@@ -191,18 +147,9 @@ const requireTypedScreen = async (readTmux: ReadTmux, pane: string, thenAgain: s
   }
 };
 
-const requirePaneId = (pane: string): CliResult<void> =>
-  isPaneId(pane) ? ok(undefined) : failure('the target of the typed line is not a pane id');
-
 const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string, prompt: PromptCheck): Promise<CliResult<void>> => {
   const mode = await requireNoMode(read, pane, thenAgain);
   return mode.ok ? requireTypedScreen(read, pane, thenAgain, prompt) : mode;
-};
-
-/** An absent or unreadable flag gives no assurance that only one pane gets the keys. */
-const requireSingleInput = async (read: ReadTmux, pane: string): Promise<CliResult<void>> => {
-  const synced = await read(paneSyncArgs(pane));
-  return synced.ok && synced.value.trim() === '0' ? ok(undefined) : failure(`cannot confirm single-pane input for pane ${pane}`);
 };
 
 const notTyped = (error: CliError): TypingOutcome => ({ kind: 'not-typed', error });
@@ -239,14 +186,11 @@ const clearFailedLine = async (
     : failure(`${error.message}; the input line of pane ${pane} may still hold text`).error;
 };
 
-/** Take the time after the last target check. Load and submit in one tmux run, with no retry. */
-const submitChecked = async (deps: Deps, pane: string, input: Submission, options: TypingOptions): Promise<TypingOutcome> => {
-  const { rebind, timeoutMs } = options;
+/** Take the time right before the keys. Load and submit in one tmux run, with no retry. */
+const submit = async (deps: Deps, pane: string, input: Submission, timeoutMs?: number): Promise<TypingOutcome> => {
   const prepared = prepareInput(deps, pane, input);
   if (!prepared.ok) return notTyped(prepared.error);
   const { args, buffer } = prepared.value;
-  const bound = await rebind();
-  if (!bound.ok) return notTyped(bound.error);
   const typedAt = deps.now();
   const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
   if (sent.ok) return { kind: 'typed', typedAt };
@@ -254,75 +198,36 @@ const submitChecked = async (deps: Deps, pane: string, input: Submission, option
   return { kind: 'unconfirmed', error: await clearFailedLine(deps, pane, sent.error, timeoutMs) };
 };
 
-const typeWithRebind = async (
-  deps: Deps, pane: string, input: Submission, thenAgain: string, options: TypingOptions,
+const typeAtPrompt = async (
+  deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number,
 ): Promise<TypingOutcome> => {
-  const target = requirePaneId(pane);
-  if (!target.ok) return notTyped(target.error);
-  const read = (args: TmuxArgs) => quietStep(deps, args, options.timeoutMs);
-  const single = await requireSingleInput(read, pane);
-  if (!single.ok) return notTyped(single.error);
-  const ready = await requireTypedPane(read, pane, thenAgain, 'require-normal');
-  return ready.ok ? submitChecked(deps, pane, input, options) : notTyped(ready.error);
+  const ready = await requireTypedPane((args) => quietStep(deps, args, timeoutMs), pane, thenAgain, 'require-normal');
+  return ready.ok ? submit(deps, pane, input, timeoutMs) : notTyped(ready.error);
 };
 
-/** Free text uses bracketed paste so that the following Enter submits even a long line. */
+/**
+ * Free text uses bracketed paste so that the following Enter submits even a long line. `timeoutMs` limits each tmux call, the
+ * clean-up calls too. The default is 15 seconds.
+ */
 export const typeText = async (
-  deps: Deps, pane: string, input: string, thenAgain: string, options: TypingOptions,
-): Promise<TypingOutcome> => {
+  deps: Deps, pane: string, input: string, thenAgain: string, timeoutMs?: number,
+): Promise<TypingOutcome | { readonly kind: 'bad-input'; readonly error: CliError }> => {
   const text = checkFreeText(input);
   if (!text.ok) return { kind: 'bad-input', error: text.error };
   // Claude Code reads Enter directly after a backslash as a new line in the draft.
   const loaded = text.value.endsWith('\\') ? `${text.value} ` : text.value;
-  return typeWithRebind(deps, pane, { kind: 'buffered', text: loaded }, thenAgain, options);
+  return typeAtPrompt(deps, pane, { kind: 'buffered', text: loaded }, thenAgain, timeoutMs);
 };
 
-const checkFixedLine = (line: TypedLine): CliResult<void> => {
-  const problem = lineProblem(line);
-  if (problem !== null) return failure(`the line to type is refused: it ${problem}`);
-  return FIXED_LINES.includes(line) ? ok(undefined) : failure('the line to type is refused: it is not one of the fixed lines');
-};
+/** A fixed line at the normal prompt, as literal keys. `timeoutMs` is as in `typeText`. */
+export const typeAtNormalPrompt = (
+  deps: Deps, pane: string, line: TypedLine, thenAgain: string, timeoutMs?: number,
+): Promise<TypingOutcome> => typeAtPrompt(deps, pane, { kind: 'fixed', line }, thenAgain, timeoutMs);
 
-/** Fixed short lines stay as literal keys. A caller with a second check also requires single-pane input. */
-export function typeLine(deps: Deps, pane: string, line: TypedLine, thenAgain: string, options: TypingOptions): Promise<TypingOutcome>;
-export function typeLine(deps: Deps, pane: string, line: TypedLine, thenAgain: string, options?: undefined): Promise<CliResult<void>>;
-export async function typeLine(
-  deps: Deps, pane: string, line: TypedLine, thenAgain: string, options?: TypingOptions,
-): Promise<CliResult<void> | TypingOutcome> {
-  const checked = checkFixedLine(line);
-  if (options !== undefined) {
-    if (!checked.ok) return { kind: 'bad-input', error: checked.error };
-    return typeWithRebind(deps, pane, { kind: 'fixed', line }, thenAgain, options);
-  }
-  if (!checked.ok) return checked;
-  const target = requirePaneId(pane);
-  if (!target.ok) return target;
+/** A fixed line for a reset, as literal keys. A screen with no input box passes. */
+export const typeLine = async (deps: Deps, pane: string, line: TypedLine, thenAgain: string): Promise<CliResult<void>> => {
   const ready = await requireTypedPane((args) => tmuxStep(deps, args), pane, thenAgain, 'allow-missing');
   if (!ready.ok) return ready;
   const typed = await tmuxStep(deps, typeArgs(pane, line));
   return typed.ok ? ok(undefined) : err(await clearFailedLine(deps, pane, typed.error));
-}
-
-/** Relay keeps its check order and exit codes. It uses the same paste path as free text. */
-export const typeRelayLine = async (
-  deps: Deps,
-  pane: string,
-  line: RelayLine,
-  thenAgain: string,
-  rebind: TypingOptions['rebind'],
-): Promise<CliResult<Date>> => {
-  const target = requirePaneId(pane);
-  if (!target.ok) return target;
-  const read = (args: TmuxArgs) => tmuxStep(deps, args);
-  const ready = await requireTypedPane(read, pane, thenAgain, 'allow-missing');
-  if (!ready.ok) return ready;
-  const single = await requireSingleInput(read, pane);
-  if (!single.ok) {
-    return safetyRefusal(
-      single.error.message,
-      `Check that synchronize-panes is off for pane ${pane}. Then retry with "${commandText(commandLines.workerRelay)}".`,
-    );
-  }
-  const typed = await submitChecked(deps, pane, { kind: 'buffered', text: line }, { rebind });
-  return typed.kind === 'typed' ? ok(typed.typedAt) : err(typed.error);
 };

@@ -23,7 +23,6 @@ const WORKER = 'alpha';
 const IDLE_SCREEN = 'The task is done.\n\n> \n';
 const DIALOG_SCREEN = 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n';
 const LIST_ENDING_SCREEN = 'The steps:\n1. first\n2. second\n\n> \n';
-const COORDINATOR_PID = 4000;
 const MINUTE = 60_000;
 
 const RESUME_DIR = join(layoutOf(HOME).stateDir, 'resume');
@@ -60,9 +59,7 @@ interface Setup {
   readonly settings?: string | null;
   /** The text of the resume file. `null`: no file. Default: some notes. */
   readonly resume?: string | null;
-  /** Changes the text of the n-th read of the coordinator pane (from 1). */
-  readonly rewriteRead?: (nth: number, stdout: string) => string;
-  /** Gets the first word of each tmux call, `coordinator` for each read of the coordinator pane, and `line` and `resume` for the reads of those files. */
+  /** Gets the first word of each tmux call, `coordinator` for each read of the coordinator pane, and `resume` for the read of that file. */
   readonly watch?: (event: string) => void;
 }
 
@@ -81,7 +78,6 @@ const make = async (setup: Setup = {}): Promise<World> => {
     coordinatorCommands: { [NODE]: coordinatorWords() },
     ...setup.tmux,
   });
-  let reads = 0;
   let running = false;
   const run: RunHandler = (call) => {
     setup.watch?.(isCoordinatorRead(call) ? 'coordinator' : (call.args[0] ?? ''));
@@ -89,10 +85,6 @@ const make = async (setup: Setup = {}): Promise<World> => {
     // The fake tmux holds no screen for the coordinator pane that it makes itself, so the capture of that pane prints the screen of the setup.
     if (call.args[0] === 'capture-pane' && call.args.includes(COORDINATOR_PANE) && result.ok && result.value.exitCode === 0) {
       return exited(0, setup.screen ?? IDLE_SCREEN);
-    }
-    if (setup.rewriteRead !== undefined && isCoordinatorRead(call) && result.ok) {
-      reads += 1;
-      return exited(result.value.exitCode, setup.rewriteRead(reads, result.value.stdout), result.value.stderr);
     }
     return result;
   };
@@ -107,9 +99,7 @@ const make = async (setup: Setup = {}): Promise<World> => {
     setup.watch === undefined
       ? created
       : withFsWatch(created, (method, path) => {
-          // The setup writes the line under a lock, and the free step of that lock reads the lock file: that read is no read of the line by self reset.
           if (method !== 'readTextLimited' || !running) return;
-          if (path.startsWith(layoutOf(HOME).heartbeatDir)) setup.watch?.('line');
           if (path === RESUME_FILE) setup.watch?.('resume');
         });
   const settings = setup.settings === undefined ? JSON.stringify(ownSettingsEntries) : setup.settings;
@@ -240,14 +230,6 @@ describe('self reset types the compact line into its own pane', () => {
 });
 
 describe('self reset refuses a session that waits and a coordinator without the hook events', () => {
-  it('an own line in the state waits is exit 3, the remedy says to answer the dialog, and nothing is typed', async () => {
-    const world = await make({ line: { event: 'Notification' } });
-    const error = await refused(world);
-    expect(codeOf(error)).toBe(3);
-    expect(error.message).toContain('dialog');
-    expect(error.hint).toContain('factory self reset');
-  });
-
   it('coordinator settings without the event Notification are exit 3, and the remedy is upgrade, then reboot', async () => {
     const hooks = Object.fromEntries(Object.entries(ownSettingsEntries.hooks).filter(([name]) => name !== 'Notification'));
     const world = await make({ settings: JSON.stringify({ hooks }) });
@@ -288,29 +270,15 @@ describe('the output of a self reset is short, and its size is in the token budg
   });
 });
 
-describe('the own line of the coordinator', () => {
-  it('no pointer to a session is exit 3', async () => {
-    const world = await make({ line: null });
-    const error = await refused(world);
-    expect(codeOf(error)).toBe(3);
-    expect(error.hint).toContain('factory self reset');
-  });
-
-  it('a line of a session that another node or a worker wrote is not owned: exit 3', async () => {
-    const world = await make({ line: { event: 'Stop', marker: WORKER } });
-    expect(codeOf(await refused(world))).toBe(3);
-  });
-
-  it('a line that holds no event says nothing about a dialog: exit 3', async () => {
-    const world = await make({ line: { event: null } });
-    expect(codeOf(await refused(world))).toBe(3);
-  });
-
-  it('a pointer to a session that has no line is exit 3', async () => {
-    const world = await make({ line: null });
-    const pointer = await writeCoordinatorSession(world.deps, HOME, 'b4a2d3e5-2c3d-4e6f-9a01-23456789abcd');
-    expect(pointer.ok).toBe(true);
-    expect(codeOf(await refused(world))).toBe(3);
+describe('the last-seen line of the coordinator', () => {
+  it.each<[string, Setup]>([
+    ['no line', { line: null }],
+    ['a line with no event', { line: { event: null } }],
+    ['a line that says that a dialog waits', { line: { event: 'Notification' } }],
+  ])('is not needed: with %s, the line goes in when the screen shows no dialog', async (_name, setup) => {
+    const world = await make(setup);
+    valueOf(await world.run());
+    expect(world.tmux.typed()).toEqual(COMPACT_KEYS);
   });
 });
 
@@ -341,34 +309,21 @@ describe('the pane that gets the keys', () => {
     expect(error.hint).toContain('factory start');
   });
 
-  it('a coordinator pane with a start command that is not the launch of the coordinator is exit 4', async () => {
-    expect(codeOf(await refused(await make({ tmux: { coordinatorCommands: { [NODE]: ['sleep', '3000'] } } })))).toBe(4);
-  });
-
-  it('checks the pane before the settings, the line and the resume file are read', async () => {
-    const world = await make({ tmux: { endedCoordinators: [NODE] }, settings: null, resume: null, line: null });
-    expect((await refused(world)).message).toContain('ended');
-  });
 });
 
 describe('the state of the pane', () => {
   const withoutNotification = JSON.stringify({ hooks: Object.fromEntries(Object.entries(ownSettingsEntries.hooks).filter(([name]) => name !== 'Notification')) });
 
-  it.each([
-    ['a dialog in the last-seen line', 'a dialog waits', { line: { event: 'Notification' } }],
-    ['a numbered list of choices on the screen', 'shows a dialog', { screen: DIALOG_SCREEN }],
-  ] as const)('stops for %s and types no keys', async (_name, reason, setup: Setup) => {
-    const world = await make(setup);
+  it('stops for a numbered list of choices on the screen and types no keys', async () => {
+    const world = await make({ screen: DIALOG_SCREEN });
     const error = errorOf(await world.run());
     expectNothingTyped(world);
     expect(codeOf(error)).toBe(3);
-    expect(error.message).toContain(reason);
+    expect(error.message).toContain('shows a dialog');
     expect(error.hint).toContain('Then run "factory self reset" again.');
   });
 
   it.each([
-    ['no last-seen line', { line: null }],
-    ['a last-seen line with no event', { line: { event: null } }],
     ['no resume notes', { resume: null }],
     ['settings without a hook event', { settings: withoutNotification }],
     ['a pane in a mode of tmux', { tmux: { panesInMode: [COORDINATOR_PANE] } }],
@@ -382,15 +337,6 @@ describe('the state of the pane', () => {
     expectNothingTyped(world);
   });
 
-  it('refuses a pane with another pid in the second read', async () => {
-    const world = await make({
-      rewriteRead: (nth, stdout) => (nth === 2 ? stdout.replace(`|${COORDINATOR_PID}|`, `|${COORDINATOR_PID + 1}|`) : stdout),
-    });
-    const error = errorOf(await world.run());
-    expect(codeOf(error)).toBe(3);
-    expect(error.message).toContain('changed');
-    expectNothingTyped(world);
-  });
 });
 
 describe('self reset: a pane in a mode of tmux', () => {
@@ -405,69 +351,13 @@ describe('self reset: a pane in a mode of tmux', () => {
   });
 });
 
-describe('self reset: the target pane', () => {
-  const runSelfReset = async (world: World): Promise<{ readonly code: number; readonly err: string }> => {
-    const sink = captureSink();
-    const code = await runCli(['self', 'reset', '--home', HOME], world.deps, sink);
-    return { code, err: sink.errors.join('') };
-  };
-
-  it('stops with exit 4 for a coordinator pane that factory did not start', async () => {
-    const world = await make({ env: { TMUX_PANE: '%3' }, tmux: { panes: [workerPane(WORKER)], coordinatorCommands: { [NODE]: ['sleep', '3000'] } } });
-    seedListedNode(world.deps, HOME);
-    const result = await runSelfReset(world);
-    expect(result.code, result.err).toBe(4);
-    expectNothingTyped(world);
-  });
-});
-
-describe('the pane is bound again right before the keys', () => {
-  const COORDINATOR_FIELDS = 4;
-  const fieldsOf = (stdout: string): string[] => stdout.replace(/\n$/, '').split('|');
-  const rewriteSecond =
-    (change: (fields: string[]) => string[]) =>
-    (nth: number, stdout: string): string =>
-      nth === 2 ? `${change(fieldsOf(stdout)).join('|')}\n` : stdout;
-
-  it('a pane with another pid in the second read is exit 3, and nothing is typed', async () => {
-    const world = await make({
-      rewriteRead: rewriteSecond((fields) => fields.map((field, index) => (index === 1 ? String(COORDINATOR_PID + 1) : field))),
-    });
-    const error = await refused(world);
-    expect(codeOf(error)).toBe(3);
-    expect(error.message).toContain('changed');
-  });
-
-  it('a pane that ended in the second read is exit 3', async () => {
-    const world = await make({ rewriteRead: rewriteSecond((fields) => fields.map((field, index) => (index === 2 ? '1' : field))) });
-    expect(codeOf(await refused(world))).toBe(3);
-  });
-
-  it('a pane with another start command in the second read is exit 4', async () => {
-    const world = await make({
-      rewriteRead: rewriteSecond((fields) => [...fields.slice(0, COORDINATOR_FIELDS), 'sleep 3000']),
-    });
-    expect(codeOf(await refused(world))).toBe(4);
-  });
-
-  it('a pane that is gone in the second read is exit 3', async () => {
-    const world = await make({ rewriteRead: (nth, stdout) => (nth === 2 ? '||||\n' : stdout) });
-    expect(codeOf(await refused(world))).toBe(3);
-  });
-});
-
 describe('the order of the reads', () => {
-  it('the line, then the resume file, then the second read of the pane, then the capture, then the keys', async () => {
+  it('one read of the pane, then the resume file, then the capture, then the keys', async () => {
     const seen: string[] = [];
     const world = await make({ watch: (event) => seen.push(event) });
     valueOf(await world.run());
-    const first = (event: string): number => seen.indexOf(event);
-    const last = (event: string): number => seen.lastIndexOf(event);
-    expect(first('line')).toBeGreaterThan(first('coordinator'));
-    expect(first('resume')).toBeGreaterThan(last('line'));
-    expect(last('coordinator')).toBeGreaterThan(last('resume'));
-    expect(first('capture-pane')).toBeGreaterThan(last('coordinator'));
-    expect(first('send-keys')).toBeGreaterThan(first('capture-pane'));
+    expect(seen.filter((event) => ['resume', 'coordinator', 'capture-pane', 'send-keys'].includes(event)))
+      .toEqual(['coordinator', 'resume', 'capture-pane', 'send-keys']);
   });
 
   it('the capture is the last call before the keys', async () => {

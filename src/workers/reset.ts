@@ -214,8 +214,8 @@ export const requireSamePane = async (
   pane: BoundPane,
   again: string,
 ): Promise<CliResult<BoundPane>> => {
-  const { home, workerId } = target;
-  const bound = await requireBoundPane(deps, { home, paneId: pane.paneId, workerId, again });
+  const { workerId } = target;
+  const bound = await requireBoundPane(deps, { paneId: pane.paneId, workerId, again });
   if (!bound.ok) return bound;
   const now = bound.value;
   if (now.dead) {

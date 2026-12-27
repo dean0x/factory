@@ -262,7 +262,7 @@ describe('the remedy line of every stop in the source', () => {
 
   it('names a command in the remedy line of each of the stops of src', () => {
     const sweep = sweepOf(sourcesOfSrc());
-    expect(sweep.calls).toBeGreaterThanOrEqual(36);
+    expect(sweep.calls).toBeGreaterThanOrEqual(24);
     expect(sweep.missing).toEqual([]);
   });
 

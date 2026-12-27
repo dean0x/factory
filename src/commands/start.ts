@@ -180,7 +180,7 @@ export const coordinatorLaunchWords = async (
 
 /**
  * The tmux calls that start the session, once with the real proxy URL and once with the label of the proxy. The coordinator
- * resumes its newest session when the pointer passes the owner check, and else it starts a new conversation (`coordinatorResumeOf`).
+ * resumes its newest session when the pointer names a valid line, and else it starts a new conversation (`coordinatorResumeOf`).
  * `answers` holds the proxy answers of the run: the recovery of the workers uses them, so each proxy is asked once.
  */
 const planStart = async (
@@ -200,7 +200,7 @@ const planStart = async (
   const { core, recipe } = config;
   const projects = await presentProjects(deps, home, recipe.projects);
   if (!projects.ok) return projects;
-  const resume = await coordinatorResumeOf(deps, home, core.node.id);
+  const resume = await coordinatorResumeOf(deps, home);
   const stepsFor = async (proxyBaseUrl: string | null): Promise<CliResult<readonly TmuxArgs[]>> => {
     const launch = await coordinatorLaunchWords(deps, { home, config, proxyBaseUrl, resumeId: resume.resumeId }, projects.value.folders);
     if (!launch.ok) return launch;

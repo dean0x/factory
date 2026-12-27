@@ -139,15 +139,12 @@ const newestWriteMs = (line: LastSeen): number =>
 const isStalled = (line: LastSeen, nowMs: number): boolean => nowMs - newestWriteMs(line) > watchPoll.stalledAfterMs;
 
 /**
- * What the last-seen line says. A line that is not owned is a change: the watch can not tell what the session does. So is a line that
- * is absent or not valid, unless `missingIsChange` is false: a new worker may have no line yet. A line with no event, which holds only
+ * What the last-seen line says. A line that is absent or not valid is a change: the watch can not tell what the session does. It is
+ * none when `missingIsChange` is false: a new worker may have no line yet. A line with no event, which holds only
  * a percent, says nothing, as does a session that waits at its prompt.
  */
 const lineChange = (read: OwnSessionRead, nowMs: number, missingIsChange: boolean): WatchKind | null => {
-  if (read.state === 'unknown') {
-    if (read.why === 'not-owned') return 'lineNotOwned';
-    return missingIsChange ? 'lineNotValid' : null;
-  }
+  if (read.state === 'unknown') return missingIsChange ? 'lineNotValid' : null;
   const state = promptStateOf(read.line);
   switch (state) {
     case 'waits':
@@ -165,12 +162,12 @@ const lineChange = (read: OwnSessionRead, nowMs: number, missingIsChange: boolea
 };
 
 /**
- * What the last-seen line says for a worker that waits to be ready, before the check against the start of the panes. A line that is
- * not owned stays a change. A valid line of its own at the prompt or busy is `readyAfterBlock`. Every other line is the block that the
+ * What the last-seen line says for a worker that waits to be ready, before the check against the start of the panes. A valid line at
+ * the prompt or busy is `readyAfterBlock`. Every other line is the block that the
  * worker waits out: no line yet, a line that is not valid, a dialog that waits, or a line with no event.
  */
 const readyChange = (read: OwnSessionRead): WatchKind | null => {
-  if (read.state === 'unknown') return read.why === 'not-owned' ? 'lineNotOwned' : null;
+  if (read.state === 'unknown') return null;
   const state = promptStateOf(read.line);
   switch (state) {
     case 'prompt':

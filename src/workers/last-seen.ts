@@ -7,12 +7,12 @@ import { ok } from '../core/result.js';
 import { withFolderLock, writeInFolder, type FolderTarget } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import {
-  commandLines, commandText, emptyStartSources, eventState, files, hookNames, lastSeen, privateFile, roles, schemaIds, sessionStartState,
+  emptyStartSources, eventState, files, hookNames, lastSeen, privateFile, roles, schemaIds, sessionStartState,
   watchPoll, type HookEvent, type HookStartSource, type HookState,
 } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
-import { listWorkerRecords, readCheckedFile, readWorkerFile, type CheckedFileRead } from './registry.js';
+import { readCheckedFile, readWorkerFile, type CheckedFileRead } from './registry.js';
 
 /**
  * The last-seen line of a session (design 4.6). The hook of Claude Code writes the last event and its time. A Stop also
@@ -23,11 +23,8 @@ import { listWorkerRecords, readCheckedFile, readWorkerFile, type CheckedFileRea
  * node. This module is the only writer and the only reader of these files.
  *
  * The line also records the session marker: the id that the session marker held when the line was made, which is the id of the
- * node for a coordinator session and the id of a worker for a worker session. A program in a worker pane can write the pointer
- * of its own worker, so a command that acts on a session of a worker (stop, resume) reads the line with `readOwnLastSeen`,
- * which accepts a session only when the line carries the id of this worker as its session marker. A command that resumes the
- * coordinator reads the line with `readOwnCoordinatorSession`, which accepts a session only when the line carries the id of
- * the node.
+ * node for a coordinator session and the id of a worker for a worker session. A command that stops or resumes a worker reads its
+ * line with `readOwnLastSeen`. A command that resumes the coordinator reads the line with `readOwnCoordinatorSession`.
  */
 
 const keys = lastSeen.keys;
@@ -356,15 +353,9 @@ const readPointerFile = (deps: Deps, home: string, owner: PointerOwner): Promise
   );
 };
 
-const readPointer = async (deps: Deps, home: string, owner: PointerOwner, requireReadable = false): Promise<CliResult<PointerRead>> => {
+const readPointer = async (deps: Deps, home: string, owner: PointerOwner): Promise<CliResult<PointerRead>> => {
   const pointer = await readPointerFile(deps, home, owner);
   if (!pointer.ok) return pointer;
-  if (requireReadable && pointer.value.state === 'invalid') {
-    return failure(
-      `cannot check the session pointer: ${pointer.value.reason}`,
-      `Run "${commandText(commandLines.workerList)}" to check the ${roles.worker} records. Fix the pointer before you retry.`,
-    );
-  }
   if (pointer.value.state !== 'text') return ok(pointer.value);
   const sessionId = pointer.value.text.endsWith('\n') ? pointer.value.text.slice(0, -1) : pointer.value.text;
   return isSessionId(sessionId)
@@ -372,62 +363,30 @@ const readPointer = async (deps: Deps, home: string, owner: PointerOwner, requir
     : ok({ state: 'invalid', reason: 'the pointer does not hold a session id' });
 };
 
-/** What a command may use of the newest session of a worker: its line, or the reason that there is no line it may use. */
+/** What a command may use of the newest session of a worker: its line, or the reason that there is no valid line. */
 export type OwnSessionRead =
   | { readonly state: 'valid'; readonly line: LastSeen }
-  | {
-      readonly state: 'unknown';
-      /** `no-line`: there is no valid line. `not-owned`: there is a line, and it does not belong to this worker. */
-      readonly why: 'no-line' | 'not-owned';
-      readonly reason: string;
-    };
-
-const unknown = (why: 'no-line' | 'not-owned', reason: string): CliResult<OwnSessionRead> => ok({ state: 'unknown', why, reason });
-
-/** Why a line is not the line of the owner: it records no session marker, or the marker of another session. */
-const foreignMarkerReason = (marker: string | undefined): string =>
-  marker === undefined ? 'the last-seen line records no session marker' : `the last-seen line belongs to the session of ${marker}`;
-
-/** The id of a worker whose pointer names the session. Skip only the worker whose id the caller gives, if any. */
-const otherHolderOf = async (deps: Deps, home: string, skipId: string | null, sessionId: string): Promise<CliResult<string | null>> => {
-  const listed = await listWorkerRecords(deps, home);
-  if (!listed.ok) return listed;
-  const ids = listed.value.workers.map(({ id }) => id);
-  // A worker folder can retain its session pointer even if it has no usable record.
-  if (skipId === null) ids.push(...listed.value.invalid.map(({ name }) => name).filter(isSlug));
-  for (const id of ids) {
-    if (id === skipId) continue;
-    const pointer = await readPointer(deps, home, workerPointer(id), skipId === null);
-    if (!pointer.ok) return pointer;
-    if (pointer.value.state === 'found' && pointer.value.sessionId === sessionId) return ok(id);
-  }
-  return ok(null);
-};
-
-const otherHolderReason = (id: string): string => `the pointer of the ${roles.worker} ${id} names the same session`;
+  | { readonly state: 'unknown'; readonly reason: string };
 
 /**
- * The last-seen line of the newest session of a worker, for a command that acts on that session (stop, resume). A program in a
- * worker pane can write the pointer of its own worker, so the line counts only when all of these hold:
- * - the pointer and the line are valid (`readWorkerLastSeen`), else the state is unknown with `no-line`;
- * - the line records the id of this worker as its session marker. A session of the coordinator, of another worker, and a line
- *   that records no session marker all fail here, so the state is unknown with `not-owned`;
- * - no other worker has a pointer that names the same session.
- * The failure is a fault of the file system only.
+ * The last-seen line of the newest session of a worker, for a command that acts on that session (stop, resume). With no valid line,
+ * the state is unknown, with the reason. The failure is a fault of the file system only.
  */
 export const readOwnLastSeen = async (deps: Deps, home: string, workerId: string): Promise<CliResult<OwnSessionRead>> => {
   const read = await readWorkerLastSeen(deps, home, workerId);
   if (!read.ok) return read;
-  if (read.value.state === 'absent') return unknown('no-line', `the ${roles.worker} has no last-seen line`);
-  if (read.value.state === 'invalid') return unknown('no-line', `the last-seen line is not valid: ${read.value.reason}`);
-  const { line } = read.value;
-  const marker = line[keys.sessionMarker];
-  if (marker !== workerId) return unknown('not-owned', foreignMarkerReason(marker));
-  const holder = await otherHolderOf(deps, home, workerId, line[keys.sessionId]);
-  if (!holder.ok) return holder;
-  return holder.value === null
-    ? ok({ state: 'valid', line })
-    : unknown('not-owned', otherHolderReason(holder.value));
+  switch (read.value.state) {
+    case 'valid':
+      return ok(read.value);
+    case 'absent':
+      return ok({ state: 'unknown', reason: `the ${roles.worker} has no last-seen line` });
+    case 'invalid':
+      return ok({ state: 'unknown', reason: `the last-seen line is not valid: ${read.value.reason}` });
+    default: {
+      const unreachable: never = read.value;
+      return unreachable;
+    }
+  }
 };
 
 /** What a command may use of the newest session of the coordinator: its id and line, or the reason that there is none it may use. */
@@ -435,49 +394,23 @@ export type CoordinatorSessionRead =
   | { readonly state: 'valid'; readonly sessionId: string; readonly line: LastSeen }
   /** There is no pointer: the coordinator never ran a session that recorded one. */
   | { readonly state: 'absent' }
-  /** The pointer, or the line that it names, can not be used: not valid, a link, or a pointer to a session with no line. */
-  | { readonly state: 'invalid'; readonly reason: string }
-  /** The line has no matching marker, or a worker pointer also names the session. */
-  | { readonly state: 'not-owned'; readonly reason: string };
+  /** The pointer, or the line that it names, can not be used: not valid, or a pointer to a session with no line. */
+  | { readonly state: 'invalid'; readonly reason: string };
 
 /**
- * The newest session of the coordinator, for a command that resumes it. The pointer in the run-time folder is a hint, so the id
- * counts only when the line that it names records the id of the node (`nodeId`) as its session marker. A session of a worker, of
- * another node, and a line with no session marker are not owned. The check does not prove who wrote the line.
- * No pointer is absent: the caller starts a new conversation. The failure is a fault of the file system only.
+ * The newest session of the coordinator, for a command that resumes it: the session that the pointer in the run-time folder names,
+ * with its line. No pointer is absent: the caller starts a new conversation. The failure is a fault of the file system only.
  */
-export const readOwnCoordinatorSession = async (
-  deps: Deps,
-  home: string,
-  nodeId: string,
-): Promise<CliResult<CoordinatorSessionRead>> => {
+export const readOwnCoordinatorSession = async (deps: Deps, home: string): Promise<CliResult<CoordinatorSessionRead>> => {
   const pointer = await readPointer(deps, home, COORDINATOR_POINTER);
   if (!pointer.ok) return pointer;
-  if (pointer.value.state === 'absent') return ok({ state: 'absent' });
-  if (pointer.value.state === 'invalid') return ok({ state: 'invalid', reason: pointer.value.reason });
+  if (pointer.value.state !== 'found') return ok(pointer.value);
   const { sessionId } = pointer.value;
   const read = await readLastSeen(deps, home, sessionId);
   if (!read.ok) return read;
   if (read.value.state === 'absent') return ok({ state: 'invalid', reason: 'the pointer names a session that has no last-seen line' });
   if (read.value.state === 'invalid') return ok({ state: 'invalid', reason: `the last-seen line is not valid: ${read.value.reason}` });
-  const { line } = read.value;
-  const marker = line[keys.sessionMarker];
-  return marker === nodeId
-    ? ok({ state: 'valid', sessionId, line })
-    : ok({ state: 'not-owned', reason: foreignMarkerReason(marker) });
-};
-
-/** Read the owned coordinator session for refresh. No worker folder may have a pointer to the same session. */
-export const readOwnCoordinatorResume = async (
-  deps: Deps,
-  home: string,
-  nodeId: string,
-): Promise<CliResult<CoordinatorSessionRead>> => {
-  const read = await readOwnCoordinatorSession(deps, home, nodeId);
-  if (!read.ok || read.value.state !== 'valid') return read;
-  const holder = await otherHolderOf(deps, home, null, read.value.sessionId);
-  if (!holder.ok) return holder;
-  return holder.value === null ? read : ok({ state: 'not-owned', reason: otherHolderReason(holder.value) });
+  return ok({ state: 'valid', sessionId, line: read.value.line });
 };
 
 /**

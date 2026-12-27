@@ -28,7 +28,7 @@ import {
   type InvalidWorker,
   type SettingsFacts,
 } from './registry.js';
-import { stopWorker, type StopOutcome } from './stop.js';
+import { requireOtherPane, stopWorker, type StopOutcome } from './stop.js';
 
 /**
  * The dismiss of a worker with a folder of the user. Factory did not make that folder, so this path removes nothing there that
@@ -188,6 +188,8 @@ const returnedStep = ({ write, remove, givenBack }: ReturnPlan): readonly string
  */
 export const freeFolderWorker = async (deps: Deps, request: FolderFreeRequest): Promise<CliResult<FreedFolderWorker>> => {
   const { home, session, workerId, panes, lineSession, beforeRemoval } = request;
+  const other = requireOtherPane(deps, panes ?? [], [workerId], dismissLine(workerId));
+  if (!other.ok) return other;
   const giveBackStep = 'give back the settings file';
   const recordStep = `delete the record of the ${roles.worker} ${workerId}`;
   const done: string[] = [];

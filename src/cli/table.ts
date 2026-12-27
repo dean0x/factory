@@ -474,7 +474,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.workerResume)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerSummon)} ID [${flagText(flags.for)} TIME] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerReset)} ID ${flagText(flags.clear)}|${flagText(flags.compact)} [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.workerRelay)} ID ${flagText(flags.decision)} D-n [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerWatch)} [ID]... [${flagText(flags.ready)} ID]... [${flagText(flags.since)} TIME] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerMark)} ID ${[...Object.values(workerHold.words), workerHold.none].join('|')} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
@@ -538,11 +537,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `With ${workerCommands.reset}: compact the session of the ${roles.worker} (types ${typing.lines.compact} in its pane). ` +
           `The session continues with a short summary.`,
       },
-      [flags.decision]: {
-        type: 'string',
-        placeholder: 'D-n',
-        description: `With ${workerCommands.relay}: the closed ${requestWords.request} that the ${roles.worker} must read.`,
-      },
     },
     run: (given, deps) =>
       runWorker(
@@ -559,7 +553,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           assignment: given.string(flags.assignment),
           ready: given.strings(flags.ready),
           since: given.string(flags.since),
-          decision: given.string(flags.decision),
         },
         registry,
       ),

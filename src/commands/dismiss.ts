@@ -30,12 +30,11 @@ import {
 } from '../workers/dismiss.js';
 import { freeFolderWorker, planFolderDismiss, type FolderDismissPlan, type FreedFolderWorker } from '../workers/dismiss-folder.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
-import { requireOtherPane } from '../workers/lifecycle.js';
 import { readPanes } from '../workers/panes.js';
 import { requireRecord, type FolderWorkerRecord } from '../workers/registry.js';
 import { readStatus } from '../workers/status-read.js';
 import type { CopyWorkerStatus, WorkerStatus } from '../workers/status.js';
-import type { StopOutcome } from '../workers/stop.js';
+import { requireOtherPane, type StopOutcome } from '../workers/stop.js';
 import { unknownItem, type WorkItem, type WorkItemPort } from '../workers/work-items.js';
 
 export interface DismissOptions {
@@ -698,12 +697,8 @@ const requirePick = (deps: Deps, id: string, listed: readonly CopyWorkerStatus[]
   }
   const endable = requireEndable(entry);
   if (!endable.ok) return failure(endable.error.reason, `${endable.error.remedy} Run "${commandText(IDLE_LINE)}" again.`);
-  const pane = panes.find((row) => row.worker === id && !row.dead);
-  if (pane !== undefined) {
-    const other = requireOtherPane(deps, id, pane, IDLE_LINE);
-    if (!other.ok) return other;
-  }
-  return ok(entry);
+  const other = requireOtherPane(deps, panes, [id], IDLE_LINE);
+  return other.ok ? ok(entry) : other;
 };
 
 /** The ids of an answer: words parted by spaces or commas, each once, in order. */

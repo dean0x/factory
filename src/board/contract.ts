@@ -1,7 +1,7 @@
 import type { CliResult } from '../cli/errors.js';
 import type { epicLimits, flags, requestGroups, requestKinds } from '../names.js';
 import type { CheckedRecord } from '../recipes/entry.js';
-import type { DecideRequest, DecisionView, RequestState } from './decide.js';
+import type { DecideRequest, DecisionView } from './decide.js';
 
 /**
  * The board connector contract (design 4.10). Every board connector gives these operations, and the contract suite
@@ -418,8 +418,6 @@ export interface LocalBoard extends BoardConnector {
   decisionRequest(id: string): Promise<CliResult<DecideRequest>>;
   /** Read one request, open or closed, with no lock and no write. */
   decisionRead(id: string): Promise<CliResult<DecisionView>>;
-  /** Tell where a request stands in the waiting file and the decision log: open, closed, or not there. */
-  requestState(id: string): Promise<CliResult<RequestState>>;
   /**
    * Record an answer in one commit: the request leaves the waiting file, the log gets its row, and the profile gets its record. Under the
    * lock, the request must still be open with the text that the caller read.

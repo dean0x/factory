@@ -489,7 +489,7 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     const asNode = (options: MakeOptions = {}): Promise<FakeDeps> =>
       makeWorker({ ...options, env: { FACTORY_SESSION: NODE_ID, ...options.env } });
     const ownRead = async (deps: Deps) => {
-      const read = await readOwnCoordinatorSession(deps, HOME, NODE_ID);
+      const read = await readOwnCoordinatorSession(deps, HOME);
       if (!read.ok) throw new Error(read.error.message);
       return read.value;
     };
@@ -541,16 +541,6 @@ describe('factory hook: the id of a worker in the registry as the session', () =
       expect(errorOf(await runHook(deps, ['Stop']))).toContain(other);
       expect(deps.files.get(FILE)).toBe(before);
       expect(deps.files.has(POINTER)).toBe(false);
-    });
-
-    it.each([
-      ['a worker', WORKER_ID],
-      ['another node', 'other-node'],
-    ])('does not own a pointer that names a line of %s', async (_name, marker) => {
-      const deps = await asNode();
-      await writeLastSeen(deps, HOME, SESSION, { kind: 'event', event: 'SessionStart' }, marker);
-      deps.seed(POINTER, `${SESSION}\n`);
-      expect(await ownRead(deps)).toMatchObject({ state: 'not-owned' });
     });
 
     it('exits 0 and records the pointer through runCli', async () => {

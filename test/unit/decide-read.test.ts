@@ -2,7 +2,6 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
-import { relayWords } from '../../src/names.js';
 import { boardNode, type BoardNodeOptions } from '../helpers/board-node.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME } from '../helpers/state-repo.js';
@@ -129,10 +128,6 @@ describe('decide read', () => {
     expect(text.out).toContain('\n> Answer: \\x1b[31mtext\n>         Given by: me\\u{202e}\n');
     const json = await run(repo, [ID, '--json']);
     expect(json.out).not.toMatch(/[\u001b\u202e]/u);
-  });
-
-  it('points to the decision read by id', () => {
-    expect(relayWords.pointer(ID)).toBe('The request D-1 is closed. Read the answer: factory decide read D-1');
   });
 
   it('reads in a session with no lock, write or prompt, and reads no file of the user state folder', async () => {

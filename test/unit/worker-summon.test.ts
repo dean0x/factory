@@ -5,11 +5,11 @@ import { runCli } from '../../src/cli/run.js';
 import type { WorkerOptions } from '../../src/commands/worker.js';
 import { schemaIds } from '../../src/names.js';
 import { runWorker } from '../helpers/package-registry.js';
+import type { FakeDeps } from '../helpers/fake-deps.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { HOME, NODE, makeSlot, workerPane, type SlotMade, type SlotSetup } from '../helpers/slot-fixture.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxCallOfShellText } from '../helpers/tmux-fake.js';
-import { launchWordsOf } from '../helpers/worker-launch-words.js';
 
 /** The panes of the session `demo` that the fixture makes: the coordinator, the board pane (the slot) and the shell of the workers window. */
 const COORDINATOR = '%0';
@@ -63,66 +63,20 @@ const swaps = (made: SlotMade): string[] => made.tmux.commands().filter((command
 
 const TOKEN_PATTERN = /^%[0-9]+:[0-9a-f]{32}$/;
 
-describe('worker summon: a pane that the launch of the worker did not make', () => {
-  const SHELL = '%2';
-  /** The pane of alpha after a program in it removed its own mark: the launch made it, and it has no mark. */
-  const unmarked = (): SlotSetup => ({ workers: ['alpha'], panes: [workerPane('alpha', { options: {} })] });
-
-  /** The summon must stop with exit 4, move no pane, and set no mark and no timer. */
-  const refused = async (made: SlotMade): Promise<CliError> => {
-    const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+describe('worker summon: a pane that lost the mark of the worker', () => {
+  it('exits 4, moves no pane, and starts no timer when the mark is gone at the read of the pane', async () => {
+    const made = await makeSlot(ALPHA_ONLY);
+    const { run } = made.deps;
+    const deps: FakeDeps = { ...made.deps, run: (command, args, callOptions) => {
+      if (args[0] === 'display-message') made.serverCall(['set-option', '-p', '-u', '-t', ALPHA, '@worker']);
+      return run(command, args, callOptions);
+    } };
+    const result = await runWorker(deps, options());
+    if (result.ok) throw new Error('the summon should have failed');
+    expect(exitCodeOf[result.error.kind]).toBe(4);
+    expect(result.error.message).toContain(ALPHA);
     expect(swaps(made)).toEqual([]);
     expect(timers(made)).toEqual([]);
-    expect(optionsOf(made, BOARD)['@slot_summon']).toBeUndefined();
-    return error;
-  };
-
-  it.each([
-    ['the coordinator pane', COORDINATOR],
-    ['the board pane', BOARD],
-    ['a pane of the workers window that runs the shell', SHELL],
-  ])('refuses %s that carries the mark of the worker', async (_name, pane) => {
-    const made = await makeSlot(unmarked());
-    made.serverCall(['set-option', '-p', '-t', pane, '@worker', 'alpha']);
-    const error = await refused(made);
-    expect(error.message).toContain(pane);
-  });
-
-  it('refuses the coordinator pane as the exit 4 that it is, and not as two live panes of the worker (exit 2), when the pane of the worker keeps its mark', async () => {
-    const made = await makeSlot(ALPHA_ONLY);
-    made.serverCall(['set-option', '-p', '-t', COORDINATOR, '@worker', 'alpha']);
-    const error = await refused(made);
-    expect(error.message).not.toContain('live panes');
-  });
-
-  it('refuses a pane that the launch of another worker made', async () => {
-    const made = await makeSlot({ workers: ['alpha', 'beta'], panes: [workerPane('alpha', { command: launchWordsOf(HOME, 'beta') })] });
-    await refused(made);
-  });
-
-  it('refuses a pane that has the mark and runs another program than the launch', async () => {
-    const made = await makeSlot({ workers: ['alpha'], panes: [workerPane('alpha', { command: ['sleep', '3000'] })] });
-    await refused(made);
-  });
-
-  it('refuses a pane that the launch made, in the window view, when no summon names it', async () => {
-    const made = await makeSlot({ workers: ['alpha'], panes: [workerPane('alpha', { window: 'view' })] });
-    const error = await refused(made);
-    expect(error.message).toContain('view');
-  });
-
-  it('names the tmux command that clears the mark', async () => {
-    const made = await makeSlot(unmarked());
-    made.serverCall(['set-option', '-p', '-t', COORDINATOR, '@worker', 'alpha']);
-    const error = await refused(made);
-    expect(error.hint).toContain(`set-option -p -u -t ${COORDINATOR} @worker`);
-  });
-
-  it('does not check a pane of another worker', async () => {
-    const made = await makeSlot({ workers: ['alpha', 'beta'], panes: [workerPane('alpha'), workerPane('beta', { command: [] })] });
-    expect(await summoned(made)).toMatchObject({ failed: false });
-    expect(swaps(made)).toEqual([`swap-pane -d -s ${ALPHA} -t ${BOARD}`]);
   });
 });
 
@@ -437,30 +391,18 @@ describe('worker summon: the marks of the slot', () => {
     expect(swaps(made)).toEqual([]);
   });
 
-  it('exits 4 for two panes that carry the board mark, and names both and the fix', async () => {
+  it('uses the first pane of two that carry the board mark', async () => {
     const made = await makeSlot({ workers: ['alpha'], panes: [workerPane('alpha'), workerPane('rogue', { options: { '@slot': 'board' } })] });
-    const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(BOARD);
-    expect(error.message).toContain(BETA);
-    expect(error.hint).toContain('set-option -p -u');
-    expect(swaps(made)).toEqual([]);
+    await summoned(made);
+    expect(swaps(made)).toEqual([`swap-pane -d -s ${ALPHA} -t ${BOARD}`]);
   });
 
-  it('exits 4 when the pane of the worker carries the board mark', async () => {
-    const made = await makeSlot({ workers: ['alpha'], panes: [workerPane('alpha', { options: { '@worker': 'alpha', '@slot': 'board' } })] });
-    const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(swaps(made)).toEqual([]);
-  });
-
-  it('exits 4 for a summon mark that is not a pane id and a token, and tells how to clear it', async () => {
+  it('replaces a summon mark that is not a pane id and a token', async () => {
     const made = await makeSlot(ALPHA_ONLY);
     made.serverCall(['set-option', '-p', '-t', BOARD, '@slot_summon', 'anything']);
-    const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.hint).toContain(`set-option -p -u -t ${BOARD} @slot_summon`);
-    expect(swaps(made)).toEqual([]);
+    await summoned(made);
+    expect(swaps(made)).toEqual([`swap-pane -d -s ${ALPHA} -t ${BOARD}`]);
+    expect(optionsOf(made, BOARD)['@slot_summon']).toMatch(TOKEN_PATTERN);
   });
 
   it('exits 1 when the board pane is not in the view window and no pane is summoned', async () => {
@@ -472,14 +414,14 @@ describe('worker summon: the marks of the slot', () => {
     expect(swaps(made)).toHaveLength(1);
   });
 
-  it('exits 1 when the summon mark names a pane that is gone, and names layout', async () => {
+  it('names the board pane and the tmux command when the summoned pane is gone and the board is out of the view window', async () => {
     const made = await makeSlot(TWO_WORKERS);
     await summoned(made);
     made.serverCall(['kill-pane', '-t', ALPHA]);
     const error = await failedWith(made, { words: ['summon', 'beta'] });
     expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(ALPHA);
-    expect(error.hint).toContain('"factory layout"');
+    expect(error.message).toContain(BOARD);
+    expect(error.hint).toContain('join-pane');
     expect(windowsOf(made)[BETA]).toBe('workers');
   });
 });

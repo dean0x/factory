@@ -48,17 +48,35 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     expect(again.stdout).toContain('Nothing runs: the tmux session demo does not run.');
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 3 and stops nothing when one worker is in an unknown state', async () => {
+  it('stops a worker whose state is not known too', async () => {
     await lab.node({ sessions: ['beta', 'demo'] });
     const before = await lab.workerPanes();
     expect(before).toHaveLength(2);
 
     const result = await lab.factory('shutdown');
-    expect(result.code, result.stderr).toBe(3);
-    expect(result.stderr).toContain('alpha');
-    expect(await lab.hasSession('demo')).toBe(true);
-    expect(await lab.workerPanes()).toEqual(before);
-    for (const fact of before) expect(isAlive(fact.pid)).toBe(true);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Stopped the workers: alpha, beta.');
+    expect(await lab.hasSession('demo')).toBe(false);
+    for (const { pid } of before) expect(await waitUntilEnded(pid), loadNote()).toBe(true);
+  }, LIFECYCLE_CASE_MS);
+
+  it('leaves a factory with a similar name alone, with its own session and also when its own session does not run', async () => {
+    await lab.node();
+    const made = await lab.tmux(['new-session', '-d', '-s', 'demo-2', '-P', '-F', '#{pane_pid}', 'sleep 300']);
+    expect(made.code, made.stderr).toBe(0);
+    const pid = Number(made.stdout.trim());
+    const other = join(lab.box.root, 'other-node');
+    expect((await lab.tmux(['set-option', '-t', '=demo-2:', '@factory_home', other])).code).toBe(0);
+    expect((await lab.tmux(['set-option', '-p', '-t', '=demo-2:', '@worker', 'alpha'])).code).toBe(0);
+
+    for (const text of ['Ended the tmux session demo.', 'Nothing runs: the tmux session demo does not run.']) {
+      const result = await lab.factory('shutdown');
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain(text);
+      expect(await lab.hasSession('demo')).toBe(false);
+      expect(await lab.hasSession('demo-2')).toBe(true);
+      expect(isAlive(pid)).toBe(true);
+    }
   }, LIFECYCLE_CASE_MS);
 
   it('exits 4 and keeps a session of the same name that has no home option', async () => {

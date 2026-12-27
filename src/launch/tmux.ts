@@ -117,28 +117,13 @@ export const paneReadArgs = (pane: string): TmuxArgs => call('display-message', 
 export const capturePaneArgs = (pane: string): TmuxArgs => call('capture-pane', '-p', '-t', pane);
 
 /**
- * Prints the mode flag of one pane, for the pane id only: `1` for a pane that shows a mode of tmux (the copy mode, for example) and `0`
- * for any other pane. A pane in a mode takes the keys itself, so they never reach the program of the pane. The read of a pane id that
- * does not exist exits 0 and prints nothing (the target of the read may fail). `parsePaneMode` reads the output.
+ * Prints the count of the open modes of one pane, for the pane id only: a mode is, for example, the copy mode. A pane in a mode takes
+ * the keys itself, so they never reach the program of the pane. `isInMode` reads the output.
  */
 export const paneModeArgs = (pane: string): TmuxArgs => call('display-message', '-p', '-t', pane, '#{pane_in_mode}');
 
-/** Read the effective input synchronization flag of this pane, including an inherited window setting. */
-export const paneSyncArgs = (pane: string): TmuxArgs => call('display-message', '-p', '-t', pane, '#{pane_synchronized}');
-
-/** What the answer of the mode read says: no mode, a mode, an answer that tmux never gives, or no answer at all (no such pane). */
-export type PaneMode = 'none' | 'active' | 'unknown' | 'absent';
-
-/**
- * Reads the output of `paneModeArgs`. Only the text `0` means no mode, and only the text `1` means a mode. Any other text is
- * unknown, and the caller refuses it as a mode: the read fails closed.
- */
-export const parsePaneMode = (text: string): PaneMode => {
-  const value = text.trim();
-  if (value === '') return 'absent';
-  if (value === '0') return 'none';
-  return value === '1' ? 'active' : 'unknown';
-};
+/** Reads the output of `paneModeArgs`: tmux prints the count of the open modes. */
+export const isInMode = (text: string): boolean => Number(text) > 0;
 
 /**
  * True when the answer of a pane read, in a format of fields with the separator, says that tmux has no such pane. The read of a
@@ -155,11 +140,8 @@ const optionIs = (option: string, value: string): string => `#{==:#{${option}},$
 
 /**
  * Prints the facts that a command needs before it acts on the pane of a worker, for the pane id only: the id, the pid and the end
- * flag; then four flags that tmux computes itself (the pane has the worker mark of this worker, the pane has a node mark, the
- * pane has the board mark, the pane is in the window `view`); then the start command of the pane, last. A program in a pane can set
- * each mark to any text, so the call never prints a mark: tmux compares it, and a flag is `0` or `1` whatever the text holds. The
- * start command is the one fact that no program in a pane can set, so it is the one that binds the pane to a launch. `parsePaneBind`
- * reads the output.
+ * flag; then two flags that tmux computes itself (the pane has the worker mark of this worker, the pane is in the window `view`);
+ * then the start command of the pane, last. `parsePaneBind` reads the output.
  */
 export const paneBindArgs = (pane: string, workerId: string): TmuxArgs => {
   const format = [
@@ -167,8 +149,6 @@ export const paneBindArgs = (pane: string, workerId: string): TmuxArgs => {
     '#{pane_pid}',
     '#{pane_dead}',
     optionIs(tmuxNames.optionWorker, workerId),
-    `#{!=:#{${tmuxNames.optionNode}},}`,
-    optionIs(tmuxNames.optionSlot, tmuxNames.slotBoard),
     `#{==:#{window_name},${tmuxNames.windowView}}`,
     '#{pane_start_command}',
   ].join(FIELD_SEPARATOR);
@@ -182,18 +162,14 @@ export interface PaneBind {
   readonly dead: boolean;
   /** True when the worker mark of the pane is the worker id of the call. */
   readonly marked: boolean;
-  /** True when the pane has a node mark: it is the pane of the coordinator. */
-  readonly node: boolean;
-  /** True when the pane has the board mark. */
-  readonly board: boolean;
   /** True when the pane is in the window `view`. */
   readonly view: boolean;
   /** The command that made the pane, as tmux shows it. Empty for a pane that runs the shell. */
   readonly startCommand: string;
 }
 
-/** The count of fields before the start command: the id, the pid, the end flag and the four flags of the read. */
-const FIELDS_BEFORE_START = 7;
+/** The count of fields before the start command: the id, the pid, the end flag and the two flags of the read. */
+const FIELDS_BEFORE_START = 5;
 
 /** The flags of the fields: `1` is true and `0` is false. Any other text gives null. */
 const flagsOf = (fields: readonly string[]): readonly boolean[] | null => {
@@ -206,8 +182,8 @@ const flagsOf = (fields: readonly string[]): readonly boolean[] | null => {
 };
 
 /**
- * Reads the output of the call from `paneBindArgs`: one line, with seven fields that have a fixed form and the start command
- * after the seventh separator. The start command is the rest of the line, because it holds text of the launch (paths, the PATH)
+ * Reads the output of the call from `paneBindArgs`: one line, with five fields that have a fixed form and the start command
+ * after the fifth separator. The start command is the rest of the line, because it holds text of the launch (paths, the PATH)
  * that can hold the separator, and it holds no new line, because tmux writes a control character as an escape. The error names no
  * text of the output.
  */
@@ -219,14 +195,12 @@ export const parsePaneBind = (text: string): Result<PaneBind, string> => {
   const [paneId = '', pid = ''] = fields;
   const flags = flagsOf(fields.slice(2, FIELDS_BEFORE_START));
   if (!isPaneId(paneId) || !PID_PATTERN.test(pid) || flags === null) return malformed;
-  const [dead = false, marked = false, node = false, board = false, view = false] = flags;
+  const [dead = false, marked = false, view = false] = flags;
   return ok({
     paneId,
     pid: Number(pid),
     dead,
     marked,
-    node,
-    board,
     view,
     startCommand: fields.slice(FIELDS_BEFORE_START).join(FIELD_SEPARATOR),
   });
@@ -444,11 +418,10 @@ export interface SummonMark {
 /** The text of the summon mark: the pane id, a colon and the token. */
 export const summonMarkText = (pane: string, token: string): string => `${pane}${MARK_SEPARATOR}${token}`;
 
-/** Reads the text of the summon mark of the board pane: no mark (null) for an empty text, an error for a text that factory did not write. */
-export const parseSummonMark = (text: string): Result<SummonMark | null, string> => {
-  if (text === '') return ok(null);
+/** Reads the text of the summon mark of the board pane: null for no mark, and for a text of another form. */
+export const parseSummonMark = (text: string): SummonMark | null => {
   const match = SUMMON_MARK_PATTERN.exec(text);
-  return match === null ? err('the summon mark is not a pane id, a colon and a token') : ok({ pane: match[1] ?? '', token: match[2] ?? '' });
+  return match === null ? null : { pane: match[1] ?? '', token: match[2] ?? '' };
 };
 
 /**

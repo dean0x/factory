@@ -77,10 +77,14 @@ it.each([
 
 it.each([
   ['a tmux error', exited(1, '', 'error connecting to /placeholder/tmux (Permission denied)'), undefined, 'cannot read the list of panes'],
-  ['a malformed process row', undefined, exited(0, '4101 1 S\n4102 4010 T\n4103 4001 0\n'), 'cannot read the session processes'],
-  ['an unrequested process row', undefined, exited(0, '4101 1 S\n4102 4010 T\n4199 4001 S\n'), 'cannot read the session processes'],
+  ['a failed process list', undefined, exited(2, '', 'ps: illegal option'), 'cannot read the session processes'],
 ] as const)('fails on %s', async (_name, tmux, ps, message) => {
   expect(await listLiveSessions(withList(agents, tmux, ps))).toMatchObject({ ok: false, error: { message } });
+});
+
+it('gives no process state for a process row that it cannot read, and keeps the other rows', async () => {
+  const rows = await rowsOf(withList(agents, undefined, exited(0, '4101 1 S\n4102 4010 T\n4103 4001 0\n')));
+  expect(rows.map(({ stat }) => stat)).toEqual(['S', 'T', null]);
 });
 
 it('keeps the pane that a linked window lists twice', async () => {
@@ -119,7 +123,7 @@ it.each([{ pid: 0 }, { pid: undefined }, { cwd: 'relative' }, { name: 7 }])('ski
   expect(rows.map(({ name }) => name)).toEqual(['alpha']);
 });
 
-it.each(['{', '{}', JSON.stringify(Array.from({ length: 257 }, () => alpha))])('refuses an invalid list (%#)', async (text) => {
+it.each(['{', '{}'])('refuses an invalid list (%#)', async (text) => {
   expect(await listLiveSessions(withList(text))).toMatchObject({ ok: false, error: { message: 'cannot read the session list' } });
 });
 

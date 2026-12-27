@@ -32,7 +32,7 @@ import { removeLastSeen } from './last-seen.js';
 import { branchOf, removeWorkerRecord, workCopyOf } from './registry.js';
 import type { WorkerStatus } from './status.js';
 import { hooksOffReason } from './session-checks.js';
-import { stopWorker, type StopOutcome } from './stop.js';
+import { requireOtherPane, stopWorker, type StopOutcome } from './stop.js';
 
 /**
  * The checks and the steps of `dismiss` (design 4.11, "Dismiss"). A worker is freed in one order: the checks of the path, the state
@@ -509,6 +509,8 @@ export const stoppedStep = (stopped: StopOutcome): readonly string[] => {
  */
 export const freeWorker = async (deps: Deps, request: FreeRequest): Promise<CliResult<FreedWorker>> => {
   const { home, session, plan, panes, lineSession, beforeRemoval } = request;
+  const other = requireOtherPane(deps, panes ?? [], [plan.id], dismissLine(plan.id));
+  if (!other.ok) return other;
   const done: string[] = [];
   const stopped: CliResult<StopOutcome> =
     panes === null

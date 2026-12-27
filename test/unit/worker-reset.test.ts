@@ -557,18 +557,12 @@ describe('the resume file (refusal 13)', () => {
 });
 
 describe('the bind right before the keys, and the line of the session (refusals 14 to 17)', () => {
-  const BIND_REMEDY = `run "tmux set-option -p -u -t ${PANE} @worker" to clear its mark`;
   const LOOK_AT_PANE = `Look at the pane ${PANE} in tmux`;
   const WAIT_FOR_LINE = 'Wait until the session reports';
 
-  it('a pane that loses the mark of the worker after the checks is exit 4, and the remedy clears the mark', async () => {
+  it('a pane that loses the mark of the worker after the checks is exit 4, and the remedy is to look at the pane', async () => {
     const world = await make({ atPs: (made) => made.serverCall(['set-option', '-p', '-u', '-t', PANE, '@worker']) });
-    expect(codeOf(await refused(world, BIND_REMEDY))).toBe(4);
-  });
-
-  it('a pane whose start command changes after the checks is exit 4, and the remedy clears the mark', async () => {
-    const world = await make({ rewriteBind: (nth, stdout) => (nth === 1 ? stdout : withStartCommand(stdout, 'sleep 300')) });
-    expect(codeOf(await refused(world, BIND_REMEDY))).toBe(4);
+    expect(codeOf(await refused(world, 'Look at the pane in tmux'))).toBe(4);
   });
 
   it('a pane whose process id changes after the checks is exit 3', async () => {
@@ -582,20 +576,6 @@ describe('the bind right before the keys, and the line of the session (refusals 
     const world = await make({ rewriteBind: (nth, stdout) => (nth === 1 ? stdout : withPid(stdout, 4778)) });
     world.deps.seed(lineFile(SESSION), lineText('UserPromptSubmit', NOW));
     expect(codeOf(await refused(world, LOOK_AT_PANE))).toBe(3);
-  });
-
-  it('a line of another session marker is not owned: exit 3, and the remedy is to wait for the session', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, 'beta'));
-    const error = await refused(world, WAIT_FOR_LINE);
-    expect(codeOf(error)).toBe(3);
-    expect(error.message).toContain('last-seen line');
-  });
-
-  it('a line with no session marker is not owned: exit 3, and the remedy is to wait for the session', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, null));
-    expect(codeOf(await refused(world, WAIT_FOR_LINE))).toBe(3);
   });
 
   it('a worker with no pointer has no line: exit 3, and the remedy is to wait for the session', async () => {
@@ -752,7 +732,6 @@ describe('the state of the pane and the notes', () => {
   });
 
   it.each([
-    ['a pane whose start command changes after the checks', 4, (nth: number, stdout: string) => (nth === 1 ? stdout : withStartCommand(stdout, 'sleep 300'))],
     ['a pane whose process id changes after the checks', 3, (nth: number, stdout: string) => (nth === 1 ? stdout : withPid(stdout, 4778))],
   ] as const)('refuses %s', async (_name, code, rewriteBind) => {
     const world = await make({ rewriteBind });
@@ -760,12 +739,6 @@ describe('the state of the pane and the notes', () => {
     expectNothingTyped(world);
   });
 
-  it('refuses a line of another session marker', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, 'beta'));
-    expect(codeOf(errorOf(await compact(world)))).toBe(3);
-    expectNothingTyped(world);
-  });
 });
 
 describe('worker reset: a pane in a mode of tmux', () => {
@@ -789,7 +762,7 @@ describe('the order of the checks', () => {
     world.setPs(exited(1, '', 'no such process\n'));
     world.deps.seed(SETTINGS_FILE, JSON.stringify({ hooks: noEvent }));
     world.deps.files.delete(RESUME_FILE);
-    world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, 'beta'));
+    world.deps.seed(lineFile(SESSION), lineText(null, NOW - MINUTE));
 
     const next = async (): Promise<string> => {
       const error = errorOf(await world.reset());

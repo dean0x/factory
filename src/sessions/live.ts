@@ -21,7 +21,7 @@ const rowSchema = z.object({
   status: stateSchema.catch(agentSessionList.states.unknown),
   waitingFor: z.string().max(1024).nullish().catch(null),
 });
-const listSchema = z.array(z.unknown()).max(agentSessionList.maxRows);
+const listSchema = z.array(z.unknown());
 
 export interface LiveSession {
   readonly pid: number;
@@ -39,7 +39,7 @@ const readRows = async (deps: Deps): Promise<CliResult<readonly z.infer<typeof r
   const list = await deps.run(values.agent, [agentSessionList.subcommand, flagText(flags.json)], { timeoutMs: agentSessionList.timeoutMs });
   if (!list.ok) return list;
   const { exitCode, stdout } = list.value;
-  if (exitCode !== 0 || stdout.length > agentSessionList.maxChars) return failure('cannot read the session list');
+  if (exitCode !== 0) return failure('cannot read the session list');
   const json = parseJsonText(stdout);
   const rows = json.ok ? listSchema.safeParse(json.value) : null;
   if (rows === null || !rows.success) return failure('cannot read the session list');
@@ -58,7 +58,7 @@ const readPaneList = async (deps: Deps, args: TmuxArgs): Promise<CliResult<strin
   if (list.value.exitCode !== 0) {
     return noTmuxServer.test(list.value.stderr) ? ok('') : failure('cannot read the list of panes');
   }
-  return list.value.stdout.length > agentSessionList.maxChars ? failure('cannot read the list of panes') : ok(list.value.stdout);
+  return ok(list.value.stdout);
 };
 
 const readPaneIds = async (deps: Deps): Promise<CliResult<ReadonlyMap<number, string | null>>> => {
@@ -90,16 +90,12 @@ const readProcesses = async (deps: Deps, pids: ReadonlySet<number>): Promise<Cli
   const { exitCode, stdout, stderr } = list.value;
   const rows = new Map<number, ProcessRow>();
   if (exitCode === 1 && stdout === '' && stderr === '') return ok(rows);
-  if (exitCode !== 0 || stdout.length > agentSessionList.maxChars) return failure('cannot read the session processes');
-  const text = stdout.trim();
-  if (text === '') return ok(rows);
-  for (const line of text.split('\n', pids.size + 1)) {
+  if (exitCode !== 0) return failure('cannot read the session processes');
+  for (const line of stdout.split('\n')) {
     const match = processLine.exec(line.trim());
-    if (match === null) return failure('cannot read the session processes');
-    const [, pidText, parentText, stat = ''] = match;
-    const pid = Number(pidText);
-    if (!pids.has(pid) || rows.has(pid)) return failure('cannot read the session processes');
-    rows.set(pid, { parent: Number(parentText), stat });
+    if (match === null) continue;
+    const [, pid, parent, stat = ''] = match;
+    rows.set(Number(pid), { parent: Number(parent), stat });
   }
   return ok(rows);
 };
@@ -133,7 +129,7 @@ export const listQuestionSessions = async (deps: Deps, listed: readonly LiveSess
   const known = new Set(listed.map(({ paneId }) => paneId));
   const panes = new Map(parseAgentPanes(list.value).filter(({ paneId }) => !known.has(paneId)).map((pane) => [pane.paneId, pane]));
   const found: LiveSession[] = [];
-  for (const { paneId, pid, node, worker } of [...panes.values()].slice(0, agentSessionList.maxRows)) {
+  for (const { paneId, pid, node, worker } of panes.values()) {
     if (!(await showsTrustQuestion(deps, paneId))) continue;
     const name = worker === null ? sessionNames.coordinator(node) : sessionNames.worker(node, worker);
     found.push({

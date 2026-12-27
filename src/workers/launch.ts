@@ -135,8 +135,6 @@ export interface WorkerLaunchRequest {
   readonly retry: string;
   /** The answers of the run, for the proxy check. Absent: this launch asks its proxy by itself. */
   readonly proxyAnswers?: ProxyAnswers;
-  /** Recheck a planned resume after the launch checks and immediately before the pane starts. */
-  readonly beforeStart?: () => Promise<CliResult<void>>;
 }
 
 export interface WorkerLaunch {
@@ -279,10 +277,6 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   // The line comes before the pane, so it shows also when the launch is not confirmed.
   if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
   const session = config.core.node.id;
-  if (request.beforeStart !== undefined) {
-    const ready = await request.beforeStart();
-    if (!ready.ok) return launchError(ready.error);
-  }
   const launchedAt = deps.now();
   const pane = await startPane(deps, session, workerId, folder, argv.value);
   if (!pane.ok) return launchError(pane.error);

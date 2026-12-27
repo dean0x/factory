@@ -851,10 +851,10 @@ describe('the launch of a worker: a launch with a resume id', () => {
 
 describe('the launch of a worker: a resume with a prompt', () => {
   const resume = { resumeId: UUID, prompt: refreshText.continue };
-  const recordEvent = async (deps: FakeDeps, event: HookEvent, marker = 'alpha'): Promise<void> => {
+  const recordEvent = async (deps: FakeDeps, event: HookEvent): Promise<void> => {
     const pointer = await writeWorkerSession(deps, HOME, 'alpha', UUID);
     if (!pointer.ok) throw new Error(pointer.error.message);
-    const line = await writeLastSeen(deps, HOME, UUID, { kind: 'event', event }, marker);
+    const line = await writeLastSeen(deps, HOME, UUID, { kind: 'event', event }, 'alpha');
     if (!line.ok) throw new Error(line.error.message);
   };
 
@@ -902,19 +902,6 @@ describe('the launch of a worker: a resume with a prompt', () => {
       error: {
         kind: 'not-ready',
         message: expect.stringContaining('the last UserPromptSubmit came before the start of the pane'),
-        hint: expect.stringContaining('"factory worker summon alpha"'),
-      },
-    });
-  });
-
-  it('does not confirm a line from a session of another worker', async () => {
-    const made = make({ program: atWait(1, ({ deps }) => recordEvent(deps, 'UserPromptSubmit', 'beta')) });
-    const result = await launchWorker(made.deps, request(resume));
-    expect(result).toMatchObject({
-      ok: false,
-      error: {
-        kind: 'not-ready',
-        message: expect.stringContaining('the last-seen line belongs to the session of beta'),
         hint: expect.stringContaining('"factory worker summon alpha"'),
       },
     });

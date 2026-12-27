@@ -8,7 +8,6 @@ import {
   parsePercent,
   promptStateOf,
   readLastSeen,
-  readOwnCoordinatorResume,
   readOwnCoordinatorSession,
   readOwnLastSeen,
   readWorkerLastSeen,
@@ -842,7 +841,6 @@ describe('the session pointer of a worker', () => {
 
   describe('readOwnLastSeen', () => {
     const OTHER = 'fix-search';
-    const OTHER_POINTER = workerPathsOf(HOME, OTHER).lastSessionFile;
     const NODE_ID = 'demo';
     const MARKED_BY_WORKER = { session_marker: WORKER };
 
@@ -898,40 +896,16 @@ describe('the session pointer of a worker', () => {
     ])('says that the line is missing for %s', async (_name, change) => {
       const deps = await own();
       change(deps);
-      expect(await readOwn(deps)).toMatchObject({ state: 'unknown', why: 'no-line' });
+      expect(await readOwn(deps)).toMatchObject({ state: 'unknown' });
     });
 
-    it('says that a line with no session marker is not the worker line', async () => {
+    it('gives the line that the pointer of the worker names, also when the line has another session marker or none', async () => {
       const deps = await own();
       await writeWorkerSession(deps, HOME, WORKER, ID);
-      seedSession(deps, ID);
-      const read = await readOwn(deps);
-      expect(read).toMatchObject({ state: 'unknown', why: 'not-owned' });
-    });
-
-    it('says that the session of the coordinator is not the worker line', async () => {
-      const deps = await own();
-      await writeWorkerSession(deps, HOME, WORKER, ID);
-      seedSession(deps, ID, { session_marker: NODE_ID });
-      expect(await readOwn(deps)).toMatchObject({ state: 'unknown', why: 'not-owned' });
-    });
-
-    it('says that a session of another worker is not the worker line', async () => {
-      const deps = await own();
-      await writeWorkerSession(deps, HOME, WORKER, ID);
-      await writeWorkerSession(deps, HOME, OTHER, ID);
-      seedSession(deps, ID, { session_marker: OTHER });
-      expect(await readOwn(deps)).toMatchObject({ state: 'unknown', why: 'not-owned' });
-    });
-
-    it('says that a session is not the worker line when another pointer holds it too, also with the worker as its marker', async () => {
-      const deps = await own();
-      await writeWorkerSession(deps, HOME, WORKER, ID);
-      await writeWorkerSession(deps, HOME, OTHER, ID);
-      seedSession(deps, ID, MARKED_BY_WORKER);
-      const read = await readOwn(deps);
-      expect(read).toMatchObject({ state: 'unknown', why: 'not-owned' });
-      if (read.state === 'unknown') expect(read.reason).toContain(OTHER);
+      for (const fields of [{}, { session_marker: NODE_ID }]) {
+        seedSession(deps, ID, fields);
+        expect(await readOwn(deps)).toMatchObject({ state: 'valid', line: { session_id: ID } });
+      }
     });
 
     it('gives the reason that the line is not valid', async () => {
@@ -943,16 +917,6 @@ describe('the session pointer of a worker', () => {
       expect(read.reason).toContain('not valid JSON');
     });
 
-    it('fails when the pointer of another worker cannot be read', async () => {
-      const deps = await own();
-      await writeWorkerSession(deps, HOME, WORKER, ID);
-      seedSession(deps, ID, MARKED_BY_WORKER);
-      const broken: Deps = {
-        ...deps,
-        fs: { ...deps.fs, stat: async (path) => (path === OTHER_POINTER ? failure('cannot stat: EIO') : deps.fs.stat(path)) },
-      };
-      expect(errorOf(await readOwnLastSeen(broken, HOME, WORKER)).message).toContain('EIO');
-    });
   });
 });
 
@@ -1005,12 +969,9 @@ describe('the session pointer of the coordinator', () => {
 
   });
 
-  describe.each([
-    ['readOwnCoordinatorSession', readOwnCoordinatorSession],
-    ['readOwnCoordinatorResume', readOwnCoordinatorResume],
-  ] as const)('%s', (_name, readCoordinator) => {
+  describe('readOwnCoordinatorSession', () => {
     const readOwn = async (deps: Deps): Promise<CoordinatorSessionRead> => {
-      const result = await readCoordinator(deps, HOME, NODE_ID);
+      const result = await readOwnCoordinatorSession(deps, HOME);
       if (!result.ok) throw new Error(`the read failed: ${result.error.message}`);
       return result.value;
     };
@@ -1068,24 +1029,6 @@ describe('the session pointer of the coordinator', () => {
       expect(await readOwn(deps)).toMatchObject({ state: 'invalid', reason: expect.stringContaining('not valid JSON') });
     });
 
-    it.each([
-      ['a line with no session marker', {}],
-      ['a line of a worker session', { session_marker: WORKER }],
-      ['a line of another node', { session_marker: 'other-node' }],
-    ])('says that %s is not owned', async (_name, fields) => {
-      const deps = withRuntime();
-      await writeCoordinatorSession(deps, HOME, ID);
-      seedSession(deps, ID, fields);
-      expect(await readOwn(deps)).toMatchObject({ state: 'not-owned' });
-    });
-
-    it('names the marker of a foreign line', async () => {
-      const deps = withRuntime();
-      await writeCoordinatorSession(deps, HOME, ID);
-      seedSession(deps, ID, { session_marker: WORKER });
-      expect(await readOwn(deps)).toMatchObject({ state: 'not-owned', reason: expect.stringContaining(WORKER) });
-    });
-
     it('does not use a worker pointer when there is no coordinator pointer', async () => {
       const deps = withRuntime();
       await addWorker(deps, WORKER);
@@ -1097,65 +1040,7 @@ describe('the session pointer of the coordinator', () => {
     it('fails when the file system fails', async () => {
       const deps = withRuntime();
       const broken: Deps = { ...deps, fs: { ...deps.fs, stat: async () => failure('cannot stat: EIO') } };
-      expect(errorOf(await readCoordinator(broken, HOME, NODE_ID)).message).toContain('EIO');
-    });
-  });
-
-  describe('readOwnCoordinatorResume worker pointers', () => {
-    const withCoordinator = async (): Promise<FakeDeps> => {
-      const deps = withRuntime();
-      await writeCoordinatorSession(deps, HOME, ID);
-      seedSession(deps, ID, { session_marker: NODE_ID });
-      await addWorker(deps, 'alpha');
-      await writeWorkerSession(deps, HOME, 'alpha', NEXT);
-      return deps;
-    };
-
-    it('accepts an owned session when workers point to a different session', async () => {
-      const deps = await withCoordinator();
-      expect(await readOwnCoordinatorResume(deps, HOME, NODE_ID)).toMatchObject({ ok: true, value: { state: 'valid', sessionId: ID } });
-    });
-
-    it.each([WORKER, NODE_ID])('refuses a session that worker %s also names', async (workerId) => {
-      const deps = await withCoordinator();
-      await addWorker(deps, workerId);
-      await writeWorkerSession(deps, HOME, workerId, ID);
-      expect(await readOwnCoordinatorSession(deps, HOME, NODE_ID)).toMatchObject({ ok: true, value: { state: 'valid', sessionId: ID } });
-      expect(await readOwnCoordinatorResume(deps, HOME, NODE_ID)).toEqual({
-        ok: true,
-        value: { state: 'not-owned', reason: `the pointer of the worker ${workerId} names the same session` },
-      });
-    });
-
-    it('refuses a shared pointer in a worker folder without a record', async () => {
-      const deps = await withCoordinator();
-      deps.seedDir(workerPathsOf(HOME, WORKER).dir);
-      await writeWorkerSession(deps, HOME, WORKER, ID);
-      expect(await readOwnCoordinatorResume(deps, HOME, NODE_ID)).toMatchObject({
-        ok: true, value: { state: 'not-owned', reason: `the pointer of the worker ${WORKER} names the same session` },
-      });
-    });
-
-    it('does not infer ownership from an unreadable worker pointer', async () => {
-      const deps = await withCoordinator();
-      const pointer = workerPathsOf(HOME, 'alpha').lastSessionFile;
-      const unusable: Deps = { ...deps, fs: { ...deps.fs, stat: async (path) => path === pointer ? { ok: true, value: 'dir' } : deps.fs.stat(path) } };
-      expect(await readOwnCoordinatorResume(unusable, HOME, NODE_ID)).toMatchObject({
-        ok: false, error: {
-          message: expect.stringContaining('cannot check the session pointer: the pointer is not a file'),
-          hint: expect.stringContaining('"factory worker list"'),
-        },
-      });
-    });
-
-    it('fails when a worker pointer cannot be read', async () => {
-      const deps = await withCoordinator();
-      const pointer = workerPathsOf(HOME, 'alpha').lastSessionFile;
-      const broken: Deps = {
-        ...deps,
-        fs: { ...deps.fs, stat: async (path) => (path === pointer ? failure('cannot stat: EIO') : deps.fs.stat(path)) },
-      };
-      expect(await readOwnCoordinatorResume(broken, HOME, NODE_ID)).toEqual(failure('cannot stat: EIO'));
+      expect(errorOf(await readOwnCoordinatorSession(broken, HOME)).message).toContain('EIO');
     });
   });
 });

@@ -24,7 +24,7 @@ Rules:
 | 9 | Issue audit and labels | `factory issues audit` | FAC-M5 | 1 call plus the new issues only (no figure) | 1000 | - |
 | 10 | Decision record and profile update | `factory decide <D-n> <option>` | FAC-M5 | 1 call, 1–2k | 2000 | - |
 | 11 | Work copy cleanup | `factory copies clean` | FAC-M5b | 1 call, 1k | 1000 | - |
-| 12 | Pointer to a decision for a worker | `factory worker relay` | FAC-M5 | 1 call, <1k | 1000 | 27 |
+| 12 | Pointer to a decision for a worker | `factory send` | FAC-M5 | 1 call, <1k | 1000 | 27 |
 | 13 | CI watch | `factory pr watch` | FAC-M5 | 1 call, <1k | 1000 | 28 |
 | 14 | Stopped-worker watch and limit recovery | `factory worker watch`, `factory worker recover` | FAC-M4 (watch), FAC-M5 (recover) | <1k plus (no figure) | 1000 | 33 |
 | 15 | Move of an outside session into tmux | `factory worker adopt` | FAC-M7 | 1 call, <1k | 1000 | - |
@@ -44,6 +44,6 @@ These figures use the same measure as the job table. They are not additional job
 
 ## Worker role text
 
-The sample software worker block (version 10) uses 190 tokens with no setup text.
-With the source line and context rules, the full sample uses 282 tokens.
+The sample software worker block (version 11) uses 177 tokens with no setup text.
+With the source line and context rules, the full sample uses 269 tokens.
 These estimates use the same rule as the table: divide the character count by 4 and round up.
