@@ -28,7 +28,7 @@ import {
   type FakeDeps,
   type FakeOptions,
 } from '../helpers/fake-deps.js';
-import { gitHandler, NO_HOOKS, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { captureSink } from '../helpers/sink.js';
 
 const HOME = '/w/node';
@@ -1146,7 +1146,7 @@ describe('init: the state repository', () => {
       'config user.name',
       'config user.email',
       'add -- .gitignore factory.yaml setup',
-      `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
+      '-c commit.gpgsign=false commit -q -m chore: initialize the config repo',
     ]);
   });
 

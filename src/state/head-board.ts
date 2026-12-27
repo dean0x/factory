@@ -35,7 +35,7 @@ const headBoardEntry = async (deps: Deps, dir: string, hasCommit: boolean): Prom
 
 /**
  * The board file of an entry. The kind, the mode and the size of the entry are checked before the file is read. A read of git that
- * fails is an error. The read runs with the hooks off.
+ * fails is an error.
  */
 const boardOfEntry = async (deps: Deps, dir: string, entry: TreeEntry | null): Promise<CliResult<BoardAtCommit>> => {
   if (entry === null) return ok(ABSENT);

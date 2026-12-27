@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -195,47 +195,6 @@ describe('factory upgrade (built binary)', () => {
       expect(result.code).toBe(0);
       expect(`${result.stdout}${result.stderr}`).toContain('core.hooksPath has more than one value');
       expect(await configOf()).toBe(before);
-    });
-  });
-
-  describe('the git steps of the state commit run no program that the state repo names', () => {
-    const stateOf = (): string => join(box.node, '.factory');
-    const markerOf = (name: string): string => join(box.root, 'markers', name);
-    const writeProgram = async (path: string, marker: string): Promise<void> => {
-      await writeFile(path, `#!/bin/sh\n: > '${marker}'\n`);
-      await chmod(path, 0o755);
-    };
-
-    it('commits the upgrade with no file monitor program and no hook file started', async () => {
-      await initNode();
-      const state = stateOf();
-      // A read of the test uses the file monitor off, so that it leaves no marker of its own.
-      const quiet = (args: readonly string[]): ReturnType<Sandbox['git']> => box.git(state, ['-c', 'core.fsmonitor=', ...args]);
-
-      // The state repo lacks a line of its .gitignore, so the upgrade has a file to commit.
-      await writeFile(join(state, '.gitignore'), 'state/\nlocks/\nbackups/\n');
-      expect((await quiet(['add', '.gitignore'])).code).toBe(0);
-      expect((await quiet(['commit', '-q', '-m', 'drop a line'])).code).toBe(0);
-      const before = Number((await quiet(['rev-list', '--count', 'HEAD'])).stdout.trim());
-
-      await mkdir(join(box.root, 'markers'));
-      const monitor = join(box.root, 'file-monitor.sh');
-      await writeProgram(monitor, markerOf('file-monitor'));
-      expect((await quiet(['config', 'core.fsmonitor', monitor])).code).toBe(0);
-      const hooks = join(await realpath(state), '.git', 'hooks');
-      await mkdir(hooks, { recursive: true });
-      await writeProgram(join(hooks, 'pre-commit'), markerOf('pre-commit'));
-      await writeProgram(join(hooks, 'post-commit'), markerOf('post-commit'));
-
-
-      const upgraded = await box.run(['upgrade', '--home', box.node]);
-      expect(upgraded.code, upgraded.stderr).toBe(0);
-
-      expect(Number((await quiet(['rev-list', '--count', 'HEAD'])).stdout.trim())).toBe(before + 1);
-      expect((await quiet(['show', '--name-only', '--format=', 'HEAD'])).stdout.split('\n')).toContain('.gitignore');
-      for (const name of ['file-monitor', 'pre-commit', 'post-commit']) {
-        expect(existsSync(markerOf(name)), `${name} ran`).toBe(false);
-      }
     });
   });
 

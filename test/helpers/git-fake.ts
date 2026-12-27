@@ -109,26 +109,8 @@ const PIN_WORDS = 6;
 /** The setting that turns the file monitor off: an empty value, which git before 2.36 reads as "no program" and git 2.36 and later reads as "off". */
 export const FILE_MONITOR_OFF_WORD = 'core.fsmonitor=';
 
-/** The repo and work tree of a state config read. The hook path stays as set. */
-export const STATE_READ_WORDS: readonly string[] = ['-c', FILE_MONITOR_OFF_WORD, '-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
-
-/** The words that turn off the hook files of a repo and the hooks that its config names. */
-const NO_HOOKS_WORDS: readonly string[] = [
-  '-c', 'core.hooksPath=/dev/null',
-  '-c', 'hook.post-index-change.enabled=false',
-  '-c', 'hook.pre-commit.enabled=false',
-  '-c', 'hook.prepare-commit-msg.enabled=false',
-  '-c', 'hook.commit-msg.enabled=false',
-  '-c', 'hook.post-commit.enabled=false',
-  '-c', 'hook.reference-transaction.enabled=false',
-  '-c', 'hook.pre-auto-gc.enabled=false',
-];
-
-/** The same words as one text, for the commit of a command line. */
-export const NO_HOOKS = NO_HOOKS_WORDS.join(' ');
-
-/** The words that pin a state Git step and turn off hooks. */
-export const STATE_GIT_WORDS: readonly string[] = [...NO_HOOKS_WORDS, ...STATE_READ_WORDS];
+/** The words that pin the repo and the work tree of a state Git step. */
+export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
 
 /** The same words as one text, for the pin of a command line. */
 export const STATE_GIT = STATE_GIT_WORDS.join(' ');
@@ -137,14 +119,11 @@ const wordsAt = (args: readonly string[], at: number, words: readonly string[]):
   words.every((word, index) => args[at + index] === word);
 
 /**
- * The argument list of a git call without the words of a step in a state folder (`STATE_GIT_WORDS`, `STATE_READ_WORDS`). A test that
- * reads what a step does uses this and leaves the check of the words to the tests of the git module. Any other list stays as it is.
+ * The argument list of a git call without the words of a step in a state folder (`STATE_GIT_WORDS`). A test that reads what a step
+ * does uses this and leaves the check of the words to the tests of the git module. Any other list stays as it is.
  */
-export const withoutStateWords = (args: readonly string[]): readonly string[] => {
-  if (wordsAt(args, 2, STATE_GIT_WORDS)) return [...args.slice(0, 2), ...args.slice(2 + STATE_GIT_WORDS.length)];
-  if (wordsAt(args, 2, STATE_READ_WORDS)) return [...args.slice(0, 2), ...args.slice(2 + STATE_READ_WORDS.length)];
-  return args;
-};
+export const withoutStateWords = (args: readonly string[]): readonly string[] =>
+  wordsAt(args, 2, STATE_GIT_WORDS) ? [...args.slice(0, 2), ...args.slice(2 + STATE_GIT_WORDS.length)] : args;
 
 /**
  * The argument list of a git call without the words of a pinned read (`-c core.fsmonitor= --git-dir X --work-tree Y`) or of a step

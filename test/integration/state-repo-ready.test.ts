@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { appendFile, chmod, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
@@ -82,13 +82,12 @@ describe('the ready check of the state repo', () => {
 });
 
 /**
- * A program that git runs for a filter, a hook or a file monitor: it writes the marker file. A filter also passes its input on,
- * and a hook or a file monitor reads none.
+ * A program that git runs for a filter: it writes the marker file and passes its input on.
  */
-const writeProgram = async (name: string, passInput = false): Promise<{ readonly program: string; readonly marker: string }> => {
+const writeProgram = async (name: string): Promise<{ readonly program: string; readonly marker: string }> => {
   const program = join(box.root, `${name}.sh`);
   const marker = join(box.root, `${name}.marker`);
-  await writeFile(program, `#!/bin/sh\n: > '${marker}'\n${passInput ? 'cat\n' : ''}`);
+  await writeFile(program, `#!/bin/sh\n: > '${marker}'\ncat\n`);
   await chmod(program, 0o755);
   return { program, marker };
 };
@@ -158,27 +157,12 @@ describe('the state repo of a Git child', () => {
   });
 });
 
-describe('the git steps of the state repo start no file monitor program', () => {
-  it('reads the status without the program that the local config names for the file monitor, where git itself starts it', async () => {
-    const { program, marker } = await writeProgram('monitor');
-    await appendToLocalConfig(`[core]\n\tfsmonitor = ${program}\n`);
-
-    const status = await stateStatusOf(deps, stateDir);
-
-    expect(status).toEqual({ ok: true, value: [] });
-    expect(existsSync(marker), 'the file monitor program ran').toBe(false);
-    // Control: a plain status of git starts that program, so the marker proves the state step kept it from running.
-    await mustGit(['status', '--porcelain']);
-    expect(existsSync(marker), 'the control did not start the file monitor program').toBe(true);
-  });
-});
-
 describe('the state config from the parent command', () => {
-  it.each(configSources.flatMap((source) => ['filter.x.clean', 'hook.x.command'].map((key) => [source, key] as const)))(
-    'goes on for %s with %s when no file of the save has the filter, without a program start', async (source, key) => {
+  it.each(configSources)(
+    'goes on for a filter in %s when no file of the save has it, without a program start', async (source) => {
       await expectReady();
-      const { program, marker } = await writeProgram('command', true);
-      setCommandConfig(source, key, program);
+      const { program, marker } = await writeProgram('command');
+      setCommandConfig(source, 'filter.x.clean', program);
 
       const checked = await ready();
       if (!checked.ok) throw new Error(checked.error.message);
@@ -189,7 +173,7 @@ describe('the state config from the parent command', () => {
 });
 
 const enableGlobalFilter = async () => {
-  const filter = await writeProgram('attr-filter', true);
+  const filter = await writeProgram('attr-filter');
   await appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', `[filter "checked"]\n\tclean = ${filter.program}\n`);
   return filter.marker;
 };
@@ -273,7 +257,7 @@ describe('an unfinished state merge', () => {
 
 describe('a state repo whose local config names a program', () => {
   it('saves with a filter that no file of the save has, and stops with exit 4 when a file of the save has it', async () => {
-    const { program, marker } = await writeProgram('filter', true);
+    const { program, marker } = await writeProgram('filter');
     const included = join(box.root, 'filter.cfg');
     await writeFile(included, `[filter "x"]\n\tclean = ${program}\n\tsmudge = ${program}\n`);
     await appendToLocalConfig(`[include]\n\tpath = ${included}\n`);
@@ -290,32 +274,5 @@ describe('a state repo whose local config names a program', () => {
     // Control: git itself starts that program when a file matches the filter.
     await mustGit(['add', 'notes.txt']);
     expect(existsSync(marker), 'the control did not start the filter program').toBe(true);
-  });
-
-  it('saves and starts no hook that the local config or the folder names', async () => {
-    const { program, marker } = await writeProgram('hook');
-    const named = await writeProgram('named-hook');
-    // Git accepts no hook with the name of an event.
-    await appendToLocalConfig(['reference-transaction', 'post-index-change', 'pre-commit', 'post-commit']
-      .map((event) => `[hook "own-${event}"]\n\tevent = ${event}\n\tcommand = ${named.program}\n`).join(''));
-    const hook = join(stateDir, '.git', 'hooks', 'reference-transaction');
-    await mkdir(join(stateDir, '.git', 'hooks'), { recursive: true });
-    await writeFile(hook, `#!/bin/sh\nexec '${program}'\n`);
-    await chmod(hook, 0o755);
-
-    const checked = await ready();
-    if (!checked.ok) throw new Error(checked.error.message);
-    expect(await saveBoard(checked.value)).toMatchObject({ kind: 'saved', committed: true });
-    expect(existsSync(marker), 'the hook program ran').toBe(false);
-    const [major = 0, minor = 0] = ((await mustGit(['--version'])).stdout.match(/\d+/g) ?? []).map(Number);
-    // Git 2.54 can still start a hook that the config names.
-    if (major !== 2 || minor !== 54) expect(existsSync(named.marker), 'the hook program of the config ran').toBe(false);
-
-    // Control: git itself starts the hook of the folder, and from git 2.54 also the hook of the config.
-    await rm(named.marker, { force: true });
-    await mustGit(['commit', '-q', '--allow-empty', '-m', 'control']);
-    expect(existsSync(marker), 'the control did not start the hook program').toBe(true);
-    const readsNamedHooks = major > 2 || (major === 2 && minor >= 54);
-    expect(existsSync(named.marker), 'the control and the hook of the config').toBe(readsNamedHooks);
   });
 });

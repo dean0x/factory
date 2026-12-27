@@ -657,17 +657,14 @@ const setCommandConfig = (source: typeof configSources[number], config: Readonly
   }
 };
 
-it.each(['local', ...configSources] as const)('saves without calls to hooks, monitor or signer from %s', async (source) => {
+it.each(['local', ...configSources] as const)('saves without a call to the signer from %s', async (source) => {
   await init();
   const script = join(box.root, 'marker.sh'), marker = `${script}.ran`;
   await writeFile(script, `#!/bin/sh\nprintf 'ran' > '${marker}'\ncat\n`);
   await chmod(script, 0o755);
-  const hooks = join(box.root, 'hooks');
-  await mkdir(hooks);
-  for (const name of ['reference-transaction', 'pre-commit', 'commit-msg']) await symlink(script, join(hooks, name));
   const template = join(box.root, 'template');
   await writeFile(template, 'not the message\n');
-  const config = { 'core.hooksPath': hooks, 'core.fsmonitor': script, 'gpg.program': script, 'commit.gpgsign': 'true', 'commit.template': template };
+  const config = { 'gpg.program': script, 'commit.gpgsign': 'true', 'commit.template': template };
   if (source === 'local') {
     for (const [key, value] of Object.entries(config)) await git('config', key, value);
   } else {

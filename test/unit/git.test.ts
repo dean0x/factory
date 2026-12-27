@@ -45,11 +45,9 @@ import { createFakeDeps, exited, type FakeDeps, type RunHandler } from '../helpe
 import {
   FILE_MONITOR_OFF_WORD,
   gitHandler,
-  NO_HOOKS,
   NO_REPO_AT_MOUNT_POINT,
   STATE_GIT,
   STATE_GIT_WORDS,
-  STATE_READ_WORDS,
   type FakeRepo,
   type GitFixture,
 } from '../helpers/git-fake.js';
@@ -345,7 +343,7 @@ describe('git: the repo of the root', () => {
       'config user.name',
       'config user.email',
       'add -- .gitignore factory.yaml setup',
-      `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: first`,
+      '-c commit.gpgsign=false commit -q -m chore: first',
     ]);
   });
 
@@ -550,7 +548,7 @@ describe('git: the repository of a named folder', () => {
   });
 });
 
-describe('git: every git step in a state folder runs with hooks off', () => {
+describe('git: every git step in a state folder names the repo of that folder', () => {
   const STATE_DIR = '/w/node/.factory';
   const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<unknown>])[] = [
     ['stateStatusOf', (deps) => stateStatusOf(deps, STATE_DIR)],
@@ -559,7 +557,7 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     ['requireStateRepoReady', (deps) => requireStateRepoReady(deps, STATE_DIR, [], commands.upgrade)],
   ];
 
-  it.each(steps)('%s: each git call has the hooks off and the file monitor off', async (_name, step) => {
+  it.each(steps)('%s: each git call names the git folder and the work tree', async (_name, step) => {
     const { handler, log } = gitHandler();
     await step(createFakeDeps({ cwd: WS, run: handler }));
     expect(log.calls.length).toBeGreaterThan(0);
@@ -569,10 +567,10 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     }
   });
 
-  it('does not put the file monitor words on the calls that make the root repo, as they were', async () => {
+  it('does not put these words on the calls that make the root repo', async () => {
     const { handler, log } = gitHandler();
     await initRootRepo(createFakeDeps({ cwd: WS, run: handler }), '/w/node', { paths: ['setup'], message: 'm', branch: 'main' });
-    expect(log.calls.some((call) => call.args.includes(FILE_MONITOR_OFF_WORD))).toBe(false);
+    expect(log.calls.some((call) => call.args.some((word) => word.startsWith('--git-dir')))).toBe(false);
   });
 });
 
@@ -618,11 +616,11 @@ describe('git: one setting of a state folder', () => {
   const HOOKS = '/f/.factory/.git/factory-guard';
 
   describe('the read of a value', () => {
-    it('reads the config file of the folder: the hooks are not forced off, because the read would then always give /dev/null', async () => {
+    it('reads the config file of the folder', async () => {
       const { handler, log } = gitHandler({ hooksPath: { [STATE_DIR]: HOOKS } });
       const result = await stateConfigValue(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, 'core.hooksPath');
       expect(result).toEqual({ ok: true, value: HOOKS });
-      expect(log.calls.map((call) => call.args)).toEqual([['-C', STATE_DIR, ...STATE_READ_WORDS, 'config', '--local', 'core.hooksPath']]);
+      expect(log.calls.map((call) => call.args)).toEqual([['-C', STATE_DIR, ...STATE_GIT_WORDS, 'config', '--local', 'core.hooksPath']]);
     });
 
     it('is null for a setting that is not set', async () => {

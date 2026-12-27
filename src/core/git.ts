@@ -27,7 +27,7 @@ export const parseGithubRepo = (url: string): string | null => {
 /**
  * The setting that turns off the program that git runs to find the changed files. The value is empty on purpose. Before git 2.36,
  * `core.fsmonitor` is the path of a program, so the value `false` would make git run a program with that name; an empty value
- * names no program there. From git 2.36 an empty value reads as "off". So the file monitor is off on every git that factory accepts.
+ * names no program there. From git 2.36 an empty value reads as "off". So the file monitor is off on every version of git.
  */
 const FILE_MONITOR_OFF = 'core.fsmonitor=';
 
@@ -264,41 +264,21 @@ export const addWorkTree = async (deps: Deps, clone: string, branch: string, fol
 };
 
 export const gitInit = (deps: Deps, dir: string): Promise<CliResult<void>> =>
-  gitStepWith(stateGit(deps, dir, { mode: 'init' }), ['init', '-q'], 'create the state repository');
-
-/** The events of git that a step of this tool can start: a change of the index, a commit, a change of a ref and the clean-up after it. */
-const HOOK_EVENTS = [
-  'post-index-change', 'pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'reference-transaction', 'pre-auto-gc',
-] as const;
-
-/**
- * The hooks of a repo do not run for a step of this tool. `/dev/null` is a file, so git finds no hook below it.
- * That turns off every hook file, where the option of a commit turns off only two. An empty value is not documented as "no hooks".
- * From git 2.54 the config can name a hook too, and the folder setting does not turn that off. From git 2.55 the switch of
- * each event does. An older git ignores the switch.
- */
-const NO_HOOKS: readonly string[] = [
-  'core.hooksPath=/dev/null', ...HOOK_EVENTS.map((event) => `hook.${event}.enabled=false`),
-].flatMap((setting) => ['-c', setting]);
+  gitStep(deps, dir, ['init', '-q'], 'create the state repository');
 
 /** The setting that turns off the signing of a commit. */
 const NO_SIGNING = ['-c', 'commit.gpgsign=false'] as const;
 
 const commitWords = (message: string): readonly string[] => ['commit', '-q', '-m', message];
 
-const STATE_REPO_WORDS = ['-c', FILE_MONITOR_OFF, '-c', 'core.bare=false', `--git-dir=${GIT_ENTRY}`, '--work-tree=.'] as const;
+const STATE_REPO_WORDS = ['-c', 'core.bare=false', `--git-dir=${GIT_ENTRY}`, '--work-tree=.'] as const;
 
-type StateGitOptions = NonNullable<RunOptions['stateRepo']> & Pick<RunOptions, 'input' | 'timeoutMs'> & {
-  readonly mode?: 'init' | 'read-config';
-};
+type StateGitOptions = NonNullable<RunOptions['stateRepo']> & Pick<RunOptions, 'input' | 'timeoutMs'>;
 
-/** Run Git without parent repo variables. Init has no repo to pin. Only a config read sees the hook path. */
-const stateGit = (deps: Deps, dir: string, { indexFile, mode, timeoutMs = GIT_TIMEOUT_MS, input }: StateGitOptions = {}): GitRun => {
-  const lead = ['-C', dir];
-  if (mode === undefined) lead.push(...NO_HOOKS);
-  if (mode !== 'init') lead.push(...STATE_REPO_WORDS);
+/** Run Git in the state repo of `dir`, without parent repo variables. */
+const stateGit = (deps: Deps, dir: string, { indexFile, timeoutMs = GIT_TIMEOUT_MS, input }: StateGitOptions = {}): GitRun => {
   const stateRepo = indexFile === undefined ? {} : { indexFile };
-  return (args) => deps.run('git', [...lead, ...args], { timeoutMs, stateRepo, ...(input === undefined ? {} : { input }) });
+  return (args) => deps.run('git', ['-C', dir, ...STATE_REPO_WORDS, ...args], { timeoutMs, stateRepo, ...(input === undefined ? {} : { input }) });
 };
 
 /** Ask Git for the folder of its repo, with no repo named in the call. */
@@ -338,7 +318,7 @@ export interface RootRepo {
 
 /**
  * Make the root a git repo and commit the allowed paths. The root must hold no git folder yet. The paths are staged by
- * name, so a path that the share list ignores can not enter the commit. The hooks of git do not run for the commit.
+ * name, so a path that the share list ignores can not enter the commit.
  */
 export const initRootRepo = async (deps: Deps, root: string, input: RootRepoInput): Promise<CliResult<RootRepo>> => {
   const entry = await deps.fs.stat(join(root, GIT_ENTRY));
@@ -352,7 +332,7 @@ export const initRootRepo = async (deps: Deps, root: string, input: RootRepoInpu
   const committed = await gitStep(
     deps,
     root,
-    [...NO_SIGNING, ...NO_HOOKS, ...commitWords(input.message)],
+    [...NO_SIGNING, ...commitWords(input.message)],
     'commit the config files',
   );
   return committed.ok ? ok({ committed: true }) : committed;
@@ -481,7 +461,7 @@ const entriesWith = async (
   return ok(entries);
 };
 
-/** As `headEntriesAt`, for the state repo at `dir`, with the hooks off. */
+/** As `headEntriesAt`, for the state repo at `dir`. */
 export const stateEntriesAt = (deps: Deps, dir: string, path: string): Promise<CliResult<readonly TreeEntry[]>> =>
   entriesWith(stateGit(deps, dir), dir, path);
 
@@ -498,7 +478,7 @@ const blobTextWith = async (run: GitRun, dir: string, id: string): Promise<CliRe
 export const blobTextOf = (deps: Deps, dir: string, id: string): Promise<CliResult<string>> =>
   blobTextWith(gitAt(deps, dir), dir, id);
 
-/** As `blobTextOf`, for the state repo at `dir`, with the hooks off. */
+/** As `blobTextOf`, for the state repo at `dir`. */
 export const stateBlobTextOf = (deps: Deps, dir: string, id: string): Promise<CliResult<string>> =>
   blobTextWith(stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS }), dir, id);
 
@@ -574,9 +554,8 @@ export const isOnBranch = async (deps: Deps, dir: string, commit: string): Promi
 const GIT_NOT_FOUND_EXIT = 1;
 
 /**
- * As `headOf`, for the state repo at `dir`, with the hooks off and the file monitor off. Only the exit code that means "not found" (1,
- * with the quiet form of `rev-parse`) is a repo with no commit. Any other exit code is an error, so a HEAD that git cannot read is never
- * taken for a repo with no commit.
+ * As `headOf`, for the state repo at `dir`. Only the exit code that means "not found" (1, with the quiet form of `rev-parse`) is a repo
+ * with no commit. Any other exit code is an error, so a HEAD that git cannot read is never taken for a repo with no commit.
  */
 export const stateHeadOf = async (deps: Deps, dir: string): Promise<CliResult<string | null>> => {
   const what = `cannot read the last commit of ${dir}`;
@@ -957,8 +936,7 @@ export const stateRepairStatusOf = async (deps: Deps, dir: string): Promise<CliR
   statusEntriesOf(await stateGit(deps, dir)(['--no-optional-locks', ...STATUS_WORDS, '--no-renames', '--ignore-submodules=dirty']), dir);
 
 /**
- * The value of one setting in the config file of the state folder, or null when the file has none. This read leaves the hooks as they
- * are set: with the hooks forced off, the value of `core.hooksPath` would always be `/dev/null`. The key is a name of the code.
+ * The value of one setting in the config file of the state folder, or null when the file has none. The key is a name of the code.
  * A value of the global or system config does not show.
  */
 export const stateConfigValue = async (
@@ -967,7 +945,7 @@ export const stateConfigValue = async (
   key: string,
 ): Promise<CliResult<string | null>> => {
   const what = `read ${key} of ${dir}`;
-  const result = await stateGit(deps, dir, { mode: 'read-config' })(['config', '--local', key]);
+  const result = await stateGit(deps, dir)(['config', '--local', key]);
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   if (result.value.exitCode === 1) return ok(null);
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
