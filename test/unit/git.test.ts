@@ -29,7 +29,6 @@ import {
   removeWorkTree,
   requireStateRepoCommit,
   requireStateRepoReady,
-  requireWorkTreeTop,
   stashCountOf,
   stateConfigValue,
   stateFileBlobIds,
@@ -732,28 +731,11 @@ describe('git: the state paths of a save', () => {
     inspect(await ready(testDeps(status), true), 'notes.md');
   });
 
-  it('stops before status when Git cannot read the index of a moved folder', async () => {
-    const check = (deps: FakeDeps) => requireStateRepoReady(deps, dir, [path], commands.upgrade, {
-      folderMoves: [{ from: 'briefs', to: 'notes' }],
-    });
-    const { handler, log } = gitHandler();
-    let indexExit = 0;
-    const deps = createFakeDeps({ cwd: WS, run: (call) => call.args.includes('ls-files') ? exited(indexExit) : handler(call) });
-    expect(await check(deps)).toMatchObject({ ok: true });
-    log.calls.splice(0);
-    indexExit = 128;
-    expect(await check(deps)).toMatchObject({ ok: false, error: {
-      message: expect.stringContaining('cannot read the index'), hint: expect.stringContaining('briefs'),
-    } });
-    expect(log.calls.some(({ args }) => args.includes('status'))).toBe(false);
-  });
-
   it('checks HEAD, filters and merge state before status', async () => {
     const { handler, log } = gitHandler();
     await requireStateRepoReady(createFakeDeps({ cwd: WS, run: handler }), dir, ['board.json'], commands.upgrade);
     expect(log.rawCommands()).toEqual([
       `${STATE_GIT} rev-parse -q --verify HEAD`,
-      `${STATE_GIT} --no-literal-pathspecs ls-files -v -z -- :(icase,literal)board.json`,
       `${STATE_GIT} check-attr -z --stdin filter`,
       `${STATE_GIT} rev-parse -q --verify MERGE_HEAD`,
       `${STATE_GIT} --no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty`,
@@ -910,27 +892,6 @@ describe('git: the ignore check', () => {
   it('puts the paths after a double hyphen, so a path that starts with a hyphen is never an option', async () => {
     const { log } = await ask(['-x']);
     expect(log.commands()).toEqual(['check-ignore -q -- -x']);
-  });
-});
-
-describe('git: a folder is the top of its own work tree', () => {
-  const check = async (repos: Readonly<Record<string, FakeRepo>>) => {
-    const { handler } = gitHandler({ repos });
-    return requireWorkTreeTop(createFakeDeps({ run: handler }), '/r/.factory', 'the state folder');
-  };
-
-  it('passes for the top folder of a work tree', async () => {
-    expect(await check({ '/r/.factory': {} })).toEqual({ ok: true, value: undefined });
-  });
-
-  it('stops with exit 4 for a folder that is inside the work tree of another repo', async () => {
-    const result = await check({ '/r/.factory': { topLevel: false } });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(!result.ok && result.error.message).toContain('the state folder');
-  });
-
-  it('stops with exit 4 for a folder that no work tree holds', async () => {
-    expect(await check({})).toMatchObject({ ok: false, error: { kind: 'safety' } });
   });
 });
 

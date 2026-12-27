@@ -730,11 +730,8 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect(await readdir(state)).not.toContain('backups');
     if (fault === 'absent') expect(existsSync(path)).toBe(false);
     else expect(await box.read(path)).toBe(old);
-    if (fault === 'skip-worktree' || fault === 'assume-unchanged') {
-      expect(result.stderr).toContain('an index mark in .factory hides the edits');
-      return;
-    }
     expect(result.stderr).toContain('has uncommitted changes');
+    if (fault === 'skip-worktree' || fault === 'assume-unchanged') return;
     const command = result.stderr.match(/"(git -C [^"\n]+)"/)?.[1] ?? '';
     expect(command).toContain(state);
     expect(command.endsWith(`-- ${profilePath}`)).toBe(true);

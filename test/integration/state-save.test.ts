@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, realpath, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
@@ -139,80 +139,12 @@ it('refuses a text over the size cap before it changes the repo', async () => {
   expect(await git('status', '--porcelain')).toBe('');
 });
 
-const CHECK_FIRST = 'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit.';
-const BOARD_TEXT = '{"items":[{"id":"keep"}]}\n';
-it.each([
-  ['in the index and the last commit', [], [['mv', '--', 'Board.json', 'board.json']], []],
-  ['only in the last commit', [['rm', '-q', '--cached', 'Board.json']], [], [['update-index', '--add', '--cacheinfo', '100644,ID,board.json']]],
-  ['next to the expected name', [['update-index', '--add', '--cacheinfo', '100644,ID,board.json']], [['rm', '-q', '--cached', '--', 'Board.json']], []],
-  ['before the commit of the new name', [['mv', 'Board.json', 'board.json']], [], []],
-] as const)('A save stops if Git tracks a state file under another letter case: %s', async (_case, setup, steps, ownerSteps) => {
-  await init([file('Board.json', BOARD_TEXT)]);
-  const id = (await git('rev-parse', 'HEAD:Board.json')).trim();
-  for (const words of setup) await git(...words.map((word) => word.replace('ID', id)));
-  const state = async () => [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage'), await readdir(stateDir)];
-  const before = await state();
-  const result = await ready(['board.json']);
-  expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('Board.json (expected: board.json)') } });
-  const hint = result.ok ? '' : result.error.hint ?? '';
-  expect(hint.match(/git -C \.factory [^"]+/g) ?? []).toEqual(steps.map((words) => `git -C .factory ${words.join(' ')}`));
-  expect(hint).not.toContain('reset');
-  expect(hint).toContain(`${CHECK_FIRST} Then run "factory upgrade" again.`);
-  expect(await state()).toEqual(before);
-
-  for (const words of [...steps, ...ownerSteps]) await git(...words.map((word) => word.replace('ID', id)));
-  await git('commit', '-qm', 'use the expected name');
-  await writeFile(join(stateDir, 'board.json'), BOARD_TEXT);
-  const next = '{"items":[{"id":"keep"},{"id":"new"}]}\n';
-  expect(await saveState(deps, await inputFor([file('board.json', BOARD_TEXT, next)]))).toMatchObject({ kind: 'saved', committed: true });
-  expect(await git('ls-tree', '--name-only', 'HEAD')).toBe('board.json\n');
-  expect(await git('show', 'HEAD:board.json')).toBe(next);
-});
-
-it('A save stops if Git tracks a state file under another letter case below a moved folder', async () => {
-  vi.stubEnv('GIT_LITERAL_PATHSPECS', '1');
-  await mkdir(join(stateDir, 'Briefs'));
-  await init([file('Briefs/first.md')]);
-  const head = await git('rev-parse', 'HEAD');
-  const folderMoves = [{ from: 'briefs', to: 'orders' }];
-  expect(await requireStateRepoReady(deps, stateDir, [], commands.upgrade, { folderMoves })).toMatchObject({
-    ok: false, error: { kind: 'failure', message: expect.stringContaining('Briefs/first.md (expected: briefs/first.md)') },
-  });
-  expect(await git('rev-parse', 'HEAD')).toBe(head);
-  expect(await git('status', '--porcelain')).toBe('');
-});
-
 it.each([undefined, '1'])('finds a tracked local config under another letter case (GIT_LITERAL_PATHSPECS: %s)', async (literal) => {
   vi.stubEnv('GIT_LITERAL_PATHSPECS', literal);
   await init([file('Factory.local.yaml')]);
   expect(await notOwnLocalFile(deps, stateDir)).toContain('Git tracks factory.local.yaml.');
   await git('rm', '-q', '--cached', '--', 'Factory.local.yaml');
   expect(await notOwnLocalFile(deps, stateDir)).toBeNull();
-});
-
-it.each([
-  ['assume-unchanged', ['--assume-unchanged'], ['--no-assume-unchanged']],
-  ['skip-worktree', ['--skip-worktree'], ['--no-skip-worktree']],
-  ['both marks', ['--assume-unchanged', '--skip-worktree'], ['--no-assume-unchanged', '--no-skip-worktree']],
-] as const)('stops a save of a file whose edits an index mark hides: %s', async (_case, marks, remedies) => {
-  await init([file('note'), file('keep')]);
-  await writeFile(join(stateDir, 'note'), 'owner\n');
-  for (const mark of marks) await git('update-index', mark, 'note');
-  expect(await git('status', '--porcelain')).toBe('');
-  const state = async () => [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage'), await git('ls-files', '-v')];
-  const before = await state();
-  const result = await ready(['note']);
-  expect(result).toMatchObject({ ok: false, error: {
-    kind: 'failure', message: 'an index mark in .factory hides the edits of these files: note', hint: expect.stringContaining(CHECK_FIRST),
-  } });
-  expect((result.ok ? '' : result.error.hint ?? '').match(/git -C \.factory [^"]+/g))
-    .toEqual(remedies.map((option) => `git -C .factory update-index ${option} note`));
-  expect(await state()).toEqual(before);
-  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('owner\n');
-  expect(await ready(['keep'])).toMatchObject({ ok: true });
-
-  for (const option of remedies) await git('update-index', option, 'note');
-  expect(await ready(['note'])).toMatchObject({ ok: true });
 });
 
 it('refuses a commit with an extra changed path', async () => {

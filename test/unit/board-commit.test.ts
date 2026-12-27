@@ -293,28 +293,6 @@ describe('the board commit helper: a change that stops before any write', () => 
     expect(stateFiles(deps)).toEqual(before);
     expect(writesOf(seen)).toEqual([]);
   });
-
-  it.each([
-    ['no file', []],
-    ['an empty path', ['']],
-    ['a path above the state folder', ['../x']],
-    ['a path inside the git folder', ['.git/config']],
-    ['a path inside the git folder in capital letters, for a disk that ignores case', ['.GIT/config']],
-    ['a path inside the git folder in mixed case', ['.Git/x']],
-    ['a path with a git folder as a later part', ['a/.GIT/config']],
-    ['an absolute path', ['/etc/passwd']],
-    ['a path with an empty part', ['a//b']],
-    ['a path with a dot part', ['./board.json']],
-    ['a path that goes up and down', ['a/../board.json']],
-  ])('refuses %s, runs no change and no git command', async (_name, touched) => {
-    const { deps, seen } = await setup();
-    const { change, got } = changing(ok(texts({})));
-    const result = await commitBoardChange(deps, LAYOUT, request({ touched, change }));
-    expect(result.ok).toBe(false);
-    expect(got).toEqual([]);
-    expect(seen).toEqual([]);
-    expect(deps.files.has(LOCK_FILE)).toBe(false);
-  });
 });
 
 describe('the board commit helper: a write or a commit that fails', () => {
@@ -685,12 +663,5 @@ describe('the board commit helper: the read with no lock', () => {
     const error = errorOf(await readBoardFiles(deps, LAYOUT, ['board.json']));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(BOARD);
-  });
-
-  it('reads no file for a path that is not a plain path below the state folder', async () => {
-    const { deps, seen } = await setup();
-    const result = await readBoardFiles(deps, LAYOUT, ['../x']);
-    expect(result.ok).toBe(false);
-    expect(seen).toEqual([]);
   });
 });

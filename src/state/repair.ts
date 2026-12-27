@@ -2,7 +2,7 @@ import { join, relative } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
-  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoStateFilters,
+  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts,
   requireStateRepoReady, sameEntry, stateBlobId, stateBlobTextOf, stateEntriesForCommit, stateFileBlobId, stateFileBlobIds, stateHeadOf, stateRepairStatusOf,
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
@@ -117,15 +117,10 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   if (!tree.ok) return tree;
   const records = await recordNames(deps, layout);
   if (!records.ok) return records;
-  const known = [...repairPaths.fixed, ...tree.value.keys(), ...records.value];
-  const plain = await requireNoStateFilters(deps, dir, new Set(known.filter(isRepairPath)), commandLines.stateRepair);
-  if (!plain.ok) return plain;
   const status = await stateRepairStatusOf(deps, dir);
   if (!status.ok) return status;
-  const names = [...new Set([...known, ...status.value.map(({ path }) => path)])].sort();
-  const variant = names.find((name) => !isRepairPath(name) && isRepairPath(name.toLowerCase()));
-  if (variant !== undefined) return badFile(variant, 'Git or the work tree uses another letter case');
-  const targets = names.filter(isRepairPath);
+  const names = new Set([...repairPaths.fixed, ...tree.value.keys(), ...records.value, ...status.value.map(({ path }) => path)]);
+  const targets = [...names].filter(isRepairPath).sort();
   const inIndex = await readStateIndex(deps, dir, targets);
   if (!inIndex.ok) return inIndex;
   const workTree = await diskEntriesOf(deps, layout, targets);

@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import {
-  currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit,
-  requireStateRepoReady, requireWorkTreeTop, stateStatusOf, type StateRepoReady,
+  currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit, requireStateRepoReady, stateStatusOf, type StateRepoReady,
 } from '../../src/core/git.js';
 import { saveState } from '../../src/state/save.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
@@ -142,7 +141,6 @@ describe('the state repo of a Git child', () => {
     selectStateRepo();
 
     expect(await gitInit(deps, fresh)).toMatchObject({ ok: true });
-    expect(await requireWorkTreeTop(deps, fresh, '.factory')).toMatchObject({ ok: true });
     const ready = await requireStateRepoReady(deps, fresh, ['note'], commands.init);
     if (!ready.ok) throw new Error(ready.error.message);
     expect(await saveState(deps, { stateDir: fresh, ready: ready.value, message: 'first state', command: commands.init,
@@ -214,22 +212,19 @@ describe('attributes of state save paths', () => {
     },
   );
 
-  it.each([true, false].flatMap((committed) => ['briefs', 'notes'].map((folder) => [committed, folder] as const)))(
-    'checks a moved file (committed: %s) for a filter at %s', async (committed, folder) => {
+  it.each(['briefs', 'notes'])('checks a moved file for a filter at %s', async (folder) => {
       const marker = await enableGlobalFilter();
       const path = 'briefs/a note.md';
       await mkdir(join(stateDir, 'briefs'));
       await writeFile(join(stateDir, path), 'owner text\n');
       await mustGit(['add', path]);
-      if (committed) await mustGit(['commit', '-qm', 'add note']);
+      await mustGit(['commit', '-qm', 'add note']);
       const run = vi.fn(deps.run);
       const check = () => requireStateRepoReady({ ...deps, run }, stateDir, [BOARD], commands.upgrade, {
         folderMoves: [{ from: 'briefs', to: 'notes' }],
       });
       const control = await check();
-      expect(control).toMatchObject({ ok: true, value: { paths: committed
-        ? [BOARD, 'briefs', 'notes', path, 'notes/a note.md'] : [BOARD, 'briefs', 'notes'] } });
-      expect(control.ok && control.value.oldEntries.has(path)).toBe(committed);
+      expect(control).toMatchObject({ ok: true, value: { paths: [BOARD, 'briefs', 'notes', path, 'notes/a note.md'] } });
       run.mockClear();
       await writeFile(join(stateDir, '.git', 'info', 'attributes'), `"${folder}/a note.md" filter=checked\n`);
       expect(await check()).toMatchObject({ ok: false, error: {
@@ -237,8 +232,7 @@ describe('attributes of state save paths', () => {
       } });
       expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
       expect(existsSync(marker)).toBe(false);
-    },
-  );
+  });
 });
 
 describe('an unfinished state merge', () => {
@@ -255,11 +249,9 @@ describe('an unfinished state merge', () => {
     const status = (await mustGit(['status', '--porcelain'])).stdout;
     expect(status).toContain(`UU ${BOARD}`);
 
-    for (const result of [await ready(), await requireStateRepoReady(deps, stateDir, [BOARD.toUpperCase()], commands.upgrade)]) {
-      expect(result).toMatchObject({ ok: false, error: {
-        message: expect.stringContaining(BOARD), hint: expect.stringMatching(/^Finish the (merge|open change)(?!.*git -C)/),
-      } });
-    }
+    expect(await ready()).toMatchObject({ ok: false, error: {
+      message: expect.stringContaining(BOARD), hint: expect.stringMatching(/^Finish the (merge|open change)(?!.*git -C)/),
+    } });
     expect((await mustGit(['status', '--porcelain'])).stdout).toBe(status);
   });
 

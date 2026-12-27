@@ -3,7 +3,7 @@ import type { CommandOutput, OutLine } from '../cli/output.js';
 import { inspectSharedConfig, loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { hasStateIdentity, requireGitAccepts, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
+import { hasStateIdentity, requireGitAccepts, requireStateRepoReady } from '../core/git.js';
 import { entryOfHome, recordNode } from '../core/home-index.js';
 import { err, ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
@@ -102,8 +102,6 @@ const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> 
   if (found.kind === 'unsafe' || (found.kind !== 'missing' && text === null)) return refuse(found, STATE_LABEL);
   const accepted = await requireGitAccepts(deps, layout.stateDir, commands.init);
   if (!accepted.ok) return accepted;
-  const top = await requireWorkTreeTop(deps, layout.stateDir, dirs.state);
-  if (!top.ok) return top;
   const ready = await markerRepoReady(deps, layout);
   return ready.ok ? ok({ kind: 'marker', previous: text }) : ready;
 };

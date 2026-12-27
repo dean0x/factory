@@ -70,7 +70,7 @@ interface Existing {
   readonly entry?: string | null;
   readonly origin?: 'own' | 'received';
   readonly state?: StateKind;
-  /** False: the state folder is not the top of a work tree of its own. */
+  /** False: the state folder has no git repo of its own. */
   readonly stateRepo?: boolean;
   readonly tracked?: readonly string[];
   readonly texts?: Readonly<Record<string, string>>;
@@ -129,7 +129,10 @@ const existing = (made: Existing = {}, extra: FakeOptions = {}) => {
     saves: { [STATE]: { files: { 'node.json': NODE_MARKER } } },
     ...made.fixture,
   });
-  const deps = createFakeDeps({ cwd: ROOT, run: handler, env: ENV, ...extra });
+  // As real git does: a call that names the git folder of the state folder fails when that folder has none.
+  const noStateRepo: typeof handler = (call) =>
+    call.args[1] === STATE && call.args.includes('--git-dir=.git') ? exited(128, '', "fatal: not a git repository: '.git'") : handler(call);
+  const deps = createFakeDeps({ cwd: ROOT, run: made.stateRepo === false ? noStateRepo : handler, env: ENV, ...extra });
   deps.seedDir('/state/factory');
   deps.seedDir(ROOT);
   seedConfig(deps, ROOT, configOf(made));
@@ -321,10 +324,10 @@ describe('init: the git config and the state folder of a registered root', () =>
     expect([...deps.files.keys(), ...deps.dirs].filter((path) => path.startsWith(`${STATE}/.git/`))).toEqual([]);
   });
 
-  it('keeps the stop for a state folder with no marker that is not the top of its own work tree because the folder is no node yet', async () => {
+  it('writes no marker into a state folder that is not a git repo of its own', async () => {
     const { code, errors, deps } = await initWith({ state: 'no-marker', stateRepo: false });
-    expect(code, errors).toBe(4);
-    expect(errors).toContain('is not the top folder of a git work tree of its own');
+    expect(code, errors).toBe(1);
+    expect(errors).toContain('cannot read the last commit of');
     expect(deps.files.has(MARKER)).toBe(false);
   });
 });
@@ -817,11 +820,11 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     });
   });
 
-  it('refuses a state folder that is not the top of its own work tree: exit 4, and nothing is written', async () => {
+  it('exits 1 and writes nothing for a state folder that is not a git repo of its own', async () => {
     const { deps, log } = existing({ state: 'no-marker', stateRepo: false });
     const before = snapshot(deps);
     const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain(STATE);
     expect(snapshot(deps)).toBe(before);
     expect(stateGit(log).some((command) => command.startsWith('update-ref') || command.startsWith('add'))).toBe(false);

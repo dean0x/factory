@@ -68,8 +68,8 @@ export const currentConfigValue = (deps: Deps, key: string): Promise<string | nu
 const NO_REPO_LINE = /^fatal: not a git repository(?: \(or any (?:of the )?parent directories\): \.git| \(or any parent up to mount point .+\))?$/;
 
 /** Keep a failed read distinct from a folder that git identifies as outside a work tree or below its top. */
-const workTreeRootWith = async (run: GitRun, dir: string): Promise<CliResult<boolean>> => {
-  const result = await run(['rev-parse', '--is-inside-work-tree', '--show-prefix']);
+export const workTreeRootOf = async (deps: Deps, dir: string): Promise<CliResult<boolean>> => {
+  const result = await gitAt(deps, dir)(['rev-parse', '--is-inside-work-tree', '--show-prefix']);
   if (!result.ok) return result;
   const { exitCode, stdout, stderr } = result.value;
   if (exitCode === 128 && NO_REPO_LINE.test(stderr.trim().split('\n')[0] ?? '')) return ok(false);
@@ -77,9 +77,6 @@ const workTreeRootWith = async (run: GitRun, dir: string): Promise<CliResult<boo
   if (exitCode !== 0 || (inside !== 'true' && inside !== 'false')) return failure(`cannot check the git work tree of ${dir}`);
   return ok(inside === 'true' && (prefix ?? '') === '');
 };
-
-export const workTreeRootOf = (deps: Deps, dir: string): Promise<CliResult<boolean>> =>
-  workTreeRootWith(gitAt(deps, dir), dir);
 
 /** True when git identifies `dir` as the top folder of a work tree. */
 export const isWorkTreeRoot = async (deps: Deps, dir: string): Promise<boolean> => {
@@ -534,20 +531,6 @@ export const ignoredPathsOf = async (
 };
 
 /**
- * `dir` is the top folder of a work tree of its own. A git write in a folder that is inside the work tree of another repo
- * would change that repo, so the write waits for this check. `what` names the folder for the message.
- */
-export const requireWorkTreeTop = async (deps: Deps, dir: string, what: string): Promise<CliResult<void>> => {
-  const root = await workTreeRootWith(stateGit(deps, dir), dir);
-  return root.ok && root.value
-    ? ok(undefined)
-    : safetyRefusal(
-        `${what} ${dir} is not the top folder of a git work tree of its own, so ${program} makes no git change there`,
-        `Move ${dir} away, then run "${commandText(commands.init)}" again.`,
-      );
-};
-
-/**
  * The id of the commit that HEAD names, or null when the repo has no commit. It is an error when git cannot run. `gitDir` is the git
  * folder that the repo of `dir` has; see `gitIn`.
  */
@@ -662,8 +645,8 @@ interface StateReadyOptions {
 const pathWithin = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`);
 
 /**
- * A path in the change is a plain path below the state folder: no folder above it, no empty or dotted part, and no part that is
- * a git folder. The git folder is compared in lower case, because a disk that ignores case gives `.GIT` the same folder as `.git`.
+ * A plain relative path: no folder above it, no empty or dotted part, and no part that is a git folder. The git folder is compared
+ * in lower case, because a disk that ignores case gives `.GIT` the same folder as `.git`.
  */
 export const isPlainPath = (path: string): boolean => {
   const parts = path.split('/');
@@ -699,70 +682,12 @@ const treeForReady = async (run: GitRun, head: string | null, paths: readonly st
   if (!records.ok) return records;
   for (const record of records.value) {
     const entry = treeEntryOf(record);
-    if (entry === null || !isPlainPath(entry.path) || entries.has(entry.path) || !paths.some((path) => pathWithin(entry.path, path))) {
+    if (entry === null || entries.has(entry.path) || !paths.some((path) => pathWithin(entry.path, path))) {
       return failure('cannot read the state tree: git printed an unexpected entry');
     }
     entries.set(entry.path, entry);
   }
   return ok(entries);
-};
-
-/** One path of `git ls-files -v`. */
-interface TrackedPath {
-  readonly tag: string;
-  readonly path: string;
-}
-
-/** The tag of a path that only the last commit has, or of a path in conflict. */
-const NOT_IN_INDEX = 'M';
-
-/** Each path of the index and of the last commit that is one of `roots` or below one, when letter case is ignored. */
-const trackedInAnyCase = async (run: GitRun, head: string | null, roots: readonly string[]): Promise<CliResult<readonly TrackedPath[]>> => {
-  if (roots.length === 0) return ok([]);
-  const words = ['--no-literal-pathspecs', 'ls-files', '-v', '-z', ...(head === null ? [] : [`--with-tree=${head}`]), '--'];
-  const what = 'cannot read the names of the state files';
-  const records = readyRecords(await run([...words, ...roots.map((root) => `:(icase,literal)${root}`)]), what);
-  if (!records.ok) return records;
-  const found: TrackedPath[] = [];
-  for (const record of records.value) {
-    const [, tag, path] = /^([A-Za-z]) ([\s\S]+)$/.exec(record) ?? [];
-    if (tag === undefined || path === undefined) return failure(`${what}: git printed an unexpected entry`);
-    found.push({ tag, path });
-  }
-  return ok(found);
-};
-
-/** Refuse a path that Git tracks under another letter case. The remedy is for the first path; the next run names the next one. */
-const requireExactNames = (tracked: readonly TrackedPath[], roots: readonly string[], command: CommandText): CliResult<void> => {
-  const others = tracked.filter(({ path }) => !roots.some((root) => pathWithin(path, root)));
-  const [first] = others;
-  if (first === undefined) return ok(undefined);
-  const expectedOf = (path: string): string => {
-    const root = roots.find((name) => pathWithin(path.toLowerCase(), name.toLowerCase())) ?? '';
-    return `${root}${path.slice(root.length)}`;
-  };
-  const expected = expectedOf(first.path);
-  const inIndex = (name: string): boolean => tracked.some(({ tag, path }) => path === name && tag !== NOT_IN_INDEX);
-  const [from, to] = [shellWord(first.path), shellWord(expected)];
-  const step = !inIndex(first.path) ? '' : ` with "git -C ${dirs.state} ${inIndex(expected) ? `rm -q --cached -- ${from}` : `mv -- ${from} ${to}`}"`;
-  const unfinished = inIndex(first.path) || inIndex(expected) ? '' : `Finish the open change of ${first.path} first. `;
-  const names = [...new Set(others.map(({ path }) => `${path} (expected: ${expectedOf(path)})`))];
-  return failure(`Git tracks files of ${dirs.state} under another letter case: ${shownPaths(names)}`,
-    readyHint(command, `${unfinished}Use the name ${expected} in Git${step}, and commit it. `));
-};
-
-/** Refuse a path with an index mark that hides its edits. A lower-case tag is `assume-unchanged`; the letter S is `skip-worktree`. */
-const requireNoIndexMarks = (tracked: readonly TrackedPath[], command: CommandText): CliResult<void> => {
-  const assumed = tracked.filter(({ tag }) => tag !== tag.toUpperCase());
-  const skipped = tracked.filter(({ tag }) => tag.toUpperCase() === 'S');
-  const marked = [...new Set([...assumed, ...skipped].map(({ path }) => path))];
-  if (marked.length === 0) return ok(undefined);
-  const steps = ([['--no-assume-unchanged', assumed], ['--no-skip-worktree', skipped]] as const).flatMap(([option, entries]) => {
-    const paths = entries.slice(0, MAX_SHOWN_PATHS).map(({ path }) => shellWord(path));
-    return paths.length === 0 ? [] : [`"git -C ${dirs.state} update-index ${option} ${paths.join(' ')}"`];
-  });
-  return failure(`an index mark in ${dirs.state} hides the edits of these files: ${shownPaths(marked)}`,
-    readyHint(command, `Remove the mark with ${steps.join(', then ')}. `));
 };
 
 export type StateEntries = ReadonlyMap<string, IndexEntry | null>;
@@ -909,30 +834,6 @@ export const buildStateCommit = async (
   return verified.ok ? commit : verified;
 };
 
-const moveIndexPaths = async (run: GitRun, moves: readonly StateFolderMove[]): Promise<CliResult<readonly string[]>> => {
-  if (moves.length === 0) return ok([]);
-  const words = ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...moves.map(({ from }) => from)];
-  const records = readyRecords(await run(words), 'cannot read the index of the moved folders');
-  if (!records.ok) return records;
-  const paths = new Set<string>();
-  for (const record of records.value) {
-    const [, , , stage, path] = INDEX_ENTRY.exec(record) ?? [];
-    if (path === undefined || stage === undefined || !'0123'.includes(stage) || !isPlainPath(path) ||
-        !moves.some(({ from }) => pathWithin(path, from))) {
-      return failure('cannot read the index of the moved folders: git printed an unexpected entry');
-    }
-    paths.add(path);
-  }
-  return ok([...paths]);
-};
-
-const addMoveNames = (paths: Set<string>, entries: Iterable<string>, moves: readonly StateFolderMove[]): void => {
-  for (const path of entries) {
-    paths.add(path);
-    for (const { from, to } of moves) if (pathWithin(path, from)) paths.add(`${to}${path.slice(from.length)}`);
-  }
-};
-
 export const requireNoStateFilters = async (
   deps: Deps, dir: string, paths: ReadonlySet<string>, command: CommandText,
 ): Promise<CliResult<void>> => {
@@ -967,9 +868,9 @@ const inConflict = ({ index, tree }: StatusEntry): boolean => index === 'U' || t
   (index === tree && (index === 'A' || index === 'D'));
 
 /**
- * Check the paths of a state save, and read the commit that the save starts from. A filter, a conflict, an open Git operation, another
- * letter case and an index mark stop the save. A staged change and an edit do not: the save commits its own files only, with the
- * text on disk, and it leaves each staged entry of the owner.
+ * Read the commit that a state save starts from. A filter on a path of the save, an unfinished Git operation and a conflict stop the
+ * save: it writes the text on disk into a commit with one parent. A staged change and an edit do not stop it: the save commits its own
+ * files only, and it leaves each staged entry of the owner.
  */
 export const requireStateRepoReady = async (
   deps: Deps,
@@ -980,32 +881,24 @@ export const requireStateRepoReady = async (
 ): Promise<CliResult<StateRepoReady>> => {
   const direct = [...new Set([...touched, ...moves.flatMap(({ from, to }) => [from, to])])];
   const unreadable = (error: CliError) => readyReadFailure(error, direct, command);
-  if (!direct.every(isPlainPath)) return failure('cannot check the state files: a path is not relative to the state folder');
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return unreadable(head.error);
   const run = stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS });
-  const [oldEntries, indexPaths, tracked] = await Promise.all([
-    treeForReady(run, head.value, direct), moveIndexPaths(run, moves), trackedInAnyCase(run, head.value, direct),
-  ]);
+  const oldEntries = await treeForReady(run, head.value, direct);
   if (!oldEntries.ok) return unreadable(oldEntries.error);
-  if (!indexPaths.ok) return unreadable(indexPaths.error);
-  if (!tracked.ok) return unreadable(tracked.error);
   const paths = new Set(direct);
-  addMoveNames(paths, oldEntries.value.keys(), moves);
-  const filterPaths = new Set(paths);
-  addMoveNames(filterPaths, indexPaths.value, moves);
-  const filters = await requireNoStateFilters(deps, dir, filterPaths, command);
-  if (!filters.ok) return filters.error.kind === 'safety' ? filters : readyReadFailure(filters.error, [...filterPaths], command);
+  for (const path of oldEntries.value.keys()) {
+    paths.add(path);
+    for (const { from, to } of moves) if (pathWithin(path, from)) paths.add(`${to}${path.slice(from.length)}`);
+  }
+  const filters = await requireNoStateFilters(deps, dir, paths, command);
+  if (!filters.ok) return filters.error.kind === 'safety' ? filters : readyReadFailure(filters.error, [...paths], command);
   const pending = await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   if (!pending.ok) return unreadable(pending.error);
   if (pending.value.exitCode === 0) return unfinishedChange(direct, command);
   if (pending.value.exitCode !== GIT_NOT_FOUND_EXIT) {
     return unreadable({ kind: 'failure', message: `${stateSaveWords.unreadableMerge} of ${dirs.state}: git exited with ${pending.value.exitCode}` });
   }
-  const named = requireExactNames(tracked.value, direct, command);
-  if (!named.ok) return named;
-  const unmarked = requireNoIndexMarks(tracked.value, command);
-  if (!unmarked.ok) return unmarked;
   const status = await (repair ? stateRepairStatusOf(deps, dir) : stateStatusOf(deps, dir));
   if (!status.ok) return unreadable(status.error);
   const conflicts = status.value.filter((entry) => inConflict(entry) && (repair || direct.some((path) => pathWithin(entry.path, path))));

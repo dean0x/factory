@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { isPlainPath, requireStateRepoCommit, stateBlobId, type StateRepoReady } from '../core/git.js';
+import { requireStateRepoCommit, stateBlobId, type StateRepoReady } from '../core/git.js';
 import { err, ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
@@ -51,13 +51,6 @@ export interface BoardCommit {
   readonly earlier: readonly string[];
 }
 
-const requirePlainPaths = (paths: readonly string[]): CliResult<readonly string[]> => {
-  if (paths.length === 0) return failure('a board change names no file');
-  const bad = paths.find((path) => !isPlainPath(path));
-  if (bad !== undefined) return failure(`a board change names ${JSON.stringify(bad)}, which is not a plain path below ${dirs.state}`);
-  return ok([...new Set(paths)]);
-};
-
 /**
  * The text of one touched file as it is on disk, or null when the file is not there. A folder, a large file and a file that is not UTF-8 are failures. The decode is strict: the helper writes the text back, so a byte that a lenient
  * decode would change must stop the call instead of changing the file.
@@ -76,7 +69,12 @@ const currentTextOf = async (deps: Deps, layout: Layout, path: string): Promise<
   return ok(read.value.text);
 };
 
-const currentTexts = async (deps: Deps, layout: Layout, paths: readonly string[]): Promise<CliResult<BoardTexts>> => {
+/**
+ * Read the files of the work tree that hold the board, with no lock. The state lock is not re-entrant, so a reader never takes it:
+ * a read does not wait for a writer, and it can mix the files of two commits (a writer replaces each file whole). A file that is not
+ * there has the text null. A folder, a file above `maxFileBytes` and a file that is not UTF-8 are failures that name the file.
+ */
+export const readBoardFiles = async (deps: Deps, layout: Layout, paths: readonly string[]): Promise<CliResult<BoardTexts>> => {
   const texts = new Map<string, string | null>();
   for (const path of paths) {
     const text = await currentTextOf(deps, layout, path);
@@ -84,18 +82,6 @@ const currentTexts = async (deps: Deps, layout: Layout, paths: readonly string[]
     texts.set(path, text.value);
   }
   return ok(texts);
-};
-
-/**
- * Read the files of the work tree that hold the board, with no lock. The state lock is not re-entrant, so a reader never takes it:
- * a read does not wait for a writer, and it can mix the files of two commits (a writer replaces each file whole). The paths are plain
- * paths below the state folder. A file that is not there has the text null. A folder, a file above
- * `maxFileBytes` and a file that is not UTF-8 are failures that name the file.
- */
-export const readBoardFiles = async (deps: Deps, layout: Layout, paths: readonly string[]): Promise<CliResult<BoardTexts>> => {
-  const plain = requirePlainPaths(paths);
-  if (!plain.ok) return plain;
-  return currentTexts(deps, layout, plain.value);
 };
 
 /**
@@ -139,13 +125,12 @@ const commitLocked = async (
   deps: Deps,
   layout: Layout,
   request: BoardChange,
-  touched: readonly string[],
   checkLock: CheckLock,
 ): Promise<CliResult<BoardCommit>> => {
-  const { command, message } = request;
+  const { command, message, touched } = request;
   const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, command);
   if (!ready.ok) return ready;
-  const now = await currentTexts(deps, layout, touched);
+  const now = await readBoardFiles(deps, layout, touched);
   if (!now.ok) return now;
 
   const changed = await request.change(now.value);
@@ -175,8 +160,5 @@ const commitLocked = async (
 };
 
 /** Check and save one board change under the state lock. The callbacks must not take the state lock. */
-export const commitBoardChange = async (deps: Deps, layout: Layout, request: BoardChange): Promise<CliResult<BoardCommit>> => {
-  const touched = requirePlainPaths(request.touched);
-  if (!touched.ok) return touched;
-  return withStateLock(deps, layout, (checkLock) => commitLocked(deps, layout, request, touched.value, checkLock));
-};
+export const commitBoardChange = (deps: Deps, layout: Layout, request: BoardChange): Promise<CliResult<BoardCommit>> =>
+  withStateLock(deps, layout, (checkLock) => commitLocked(deps, layout, request, checkLock));

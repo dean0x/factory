@@ -427,13 +427,6 @@ const saveTranscript = (files: Readonly<Record<string, string>> | undefined) => 
     if (command === 'ls-files' && first === '--stage' && second === '-z' && target !== undefined) {
       return exited(0, [...target].filter(([path]) => contains(path)).map(([path, { mode, id }]) => `${mode} ${id} 0\t${path}\0`).join(''));
     }
-    if (command === 'ls-files' && first === '-v' && second === '-z' && target !== undefined) {
-      const roots = afterDash.map((spec) => spec.replace(':(icase,literal)', '').toLowerCase());
-      const below = (path: string) => roots.some((root) => path.toLowerCase() === root || path.toLowerCase().startsWith(`${root}/`));
-      const last = words.some((word) => word.startsWith('--with-tree=')) ? commits.get(head ?? '') ?? emptyTree : emptyTree;
-      return exited(0, [...new Set([...target.keys(), ...last.keys()])].filter(below)
-        .map((path) => `${target.has(path) ? 'H' : 'M'} ${path}\0`).join(''));
-    }
     if (command === 'ls-tree' && words.includes('-z') && words.includes('-l')) {
       const rev = words.find((word, i) => i > 0 && !word.startsWith('-'));
       const tree = commits.get(rev === 'HEAD' ? head ?? '' : rev ?? '');

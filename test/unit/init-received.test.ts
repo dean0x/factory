@@ -284,18 +284,20 @@ describe('init: the files that a received root tracks', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('makes no git change in a state folder that is not the top of its own work tree, and undoes its work', async () => {
+  it('makes no git change in a state folder that has no git repo of its own, and undoes its work', async () => {
     const { handler, log } = gitHandler({ repos: { [ROOT]: {} }, tracked: { [ROOT]: TRACKED_SETUP } });
-    // The command that makes the repo of the state folder works, but the folder is not a work tree of its own.
-    const run: typeof handler = (call) => (call.args[2] === 'init' && call.args[1] !== ROOT ? exited(0) : handler(call));
+    // The command that makes the repo of the state folder works, but the folder has no repo of its own.
+    const run: typeof handler = (call) => {
+      if (call.args[2] === 'init' && call.args[1] !== ROOT) return exited(0);
+      return call.args.includes('--git-dir=.git') ? exited(128, '', "fatal: not a git repository: '.git'") : handler(call);
+    };
     const deps = createFakeDeps({ cwd: ROOT, run, env: ENV, ...terminal });
     deps.seedDir(ROOT);
     deps.seed(`${ROOT}/factory.yaml`, renderConfig(sampleConfig()).shared);
     for (const [path, text] of Object.entries(SETUP_FILES)) deps.seed(`${ROOT}/${path}`, text);
     const before = snapshot(deps);
     const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('top folder of a git work tree');
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('git exited with 128') } });
     expect(log.commands().some((line) => line.startsWith('add ') || line.includes('commit'))).toBe(false);
     expect(snapshot(deps)).toBe(before);
   });

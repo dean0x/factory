@@ -56,7 +56,7 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
   const checked = new Set(ready.paths);
   const entries = new Map<string, IndexEntry | null>();
   const texts = new Map<string, string | null>();
-  const badPath = (path: string) => failure(`cannot save ${shownPath(path)}: it is not a checked plain path`);
+  const badPath = (path: string) => failure(`cannot save ${shownPath(path)}: the command did not check this path`);
   for (const { from, to } of moves) {
     if (!checked.has(from) || !checked.has(to)) return badPath(checked.has(from) ? to : from);
     for (const [path, entry] of ready.oldEntries) {

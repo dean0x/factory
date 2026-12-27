@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { gitInit, hasStateIdentity, requireNoStateFilters, requireWorkTreeTop, stateHeadOf } from '../core/git.js';
+import { gitInit, hasStateIdentity, requireNoStateFilters, stateHeadOf } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { createInFolder } from '../core/safe-write.js';
 import { commands, commandText, dirs, files, keptStateFolder, privateFile, stateLock } from '../names.js';
@@ -86,8 +86,6 @@ export const makeStateFolder = async (
 
   const initialized = await gitInit(deps, staging);
   if (!initialized.ok) return initialized;
-  const top = await requireWorkTreeTop(deps, staging, dirs.state);
-  if (!top.ok) return top;
   const paths = stateFiles.map(({ rel }) => rel);
   const filter = await requireNoStateFilters(deps, staging, new Set(paths), commands.init);
   if (!filter.ok) return filter;
