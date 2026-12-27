@@ -214,18 +214,19 @@ describe('upgrade merge', () => {
   it.each([['nothing to change', false, incoming], ['a dry run', true, incoming], ['a merge', false, incoming]] as const)(
     'names each waiting packet file and leaves it in place: %s', async (name, dryRun, next) => {
       const deps = name === 'nothing to change' ? await makeNode() : await editedNode();
-      const files = ['coordinator.json', 'coordinator-0123abcd.md', 'notes.txt'];
-      for (const file of files) deps.seed(join(layout.mergeDir, 'packets', file), `Text of ${file}.\n`);
+      const files = ['packets/coordinator.json', 'packets/coordinator-0123abcd.md', 'closing/89ab.json', 'closing/89ab.md-4567'];
+      for (const file of files) deps.seed(join(layout.mergeDir, file), `Text of ${file}.\n`);
       const output = valueOf(await upgrade(deps, name === 'nothing to change' ? currentSpec : specWith(next), { dryRun }));
       const line = 'These packet files of an older version stay: .factory/merge/packets/coordinator-0123abcd.md, ' +
-        '.factory/merge/packets/coordinator.json, .factory/merge/packets/notes.txt. No command reads them. ' +
+        '.factory/merge/packets/coordinator.json, .factory/merge/closing/89ab.json, .factory/merge/closing/89ab.md-4567. No command reads them. ' +
         'Move the text that you need into the block. Then you can delete the files.';
       expect(output.warnings.filter((text) => text.includes('packet'))).toEqual([line]);
       expect(output.json?.['packetFiles']).toEqual([
-        '.factory/merge/packets/coordinator-0123abcd.md', '.factory/merge/packets/coordinator.json', '.factory/merge/packets/notes.txt',
+        '.factory/merge/packets/coordinator-0123abcd.md', '.factory/merge/packets/coordinator.json',
+        '.factory/merge/closing/89ab.json', '.factory/merge/closing/89ab.md-4567',
       ]);
       expect(output.json).toMatchObject({ changed: name !== 'nothing to change' });
-      for (const file of files) expect(read(deps, join(layout.mergeDir, 'packets', file))).toBe(`Text of ${file}.\n`);
+      for (const file of files) expect(read(deps, join(layout.mergeDir, file))).toBe(`Text of ${file}.\n`);
       if (name === 'a merge') expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
     },
   );

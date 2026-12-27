@@ -210,11 +210,19 @@ const prepareStoreFolders = async (
   return ok(undefined);
 };
 
-/** The files in the packet folder of an older version, by path from the home. No command reads them, so they stay as they are. */
+/**
+ * The files in the two packet folders of an older version, by path from the home: the open packets with their drafts, and the closed
+ * ones that a stopped run left. Both folders hold files only. No command reads them, so they stay as they are.
+ */
 export const packetFilesOf = async (deps: Deps, layout: Layout): Promise<CliResult<readonly string[]>> => {
-  const folder = await deps.fs.stat(layout.mergePacketsDir);
-  if (!folder.ok) return folder;
-  if (folder.value !== 'dir') return ok([]);
-  const names = await deps.fs.listLimited(layout.mergePacketsDir, mergeLimits.maxPruneEntries);
-  return names.ok ? ok(names.value.map((name) => relative(layout.home, join(layout.mergePacketsDir, name))).sort()) : names;
+  const paths: string[] = [];
+  for (const dir of [layout.mergePacketsDir, layout.mergeClosingDir]) {
+    const folder = await deps.fs.stat(dir);
+    if (!folder.ok) return folder;
+    if (folder.value !== 'dir') continue;
+    const names = await deps.fs.listLimited(dir, mergeLimits.maxPruneEntries);
+    if (!names.ok) return names;
+    paths.push(...names.value.map((name) => relative(layout.home, join(dir, name))).sort());
+  }
+  return ok(paths);
 };

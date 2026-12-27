@@ -404,6 +404,7 @@ export const dirs = {
   merge: 'merge',
   mergeBases: 'bases',
   mergePackets: 'packets',
+  mergeClosing: 'closing',
   runtime: 'state',
   /** The folder of the last-seen files, inside the run-time folder: one file for each session. */
   heartbeat: 'heartbeat',
