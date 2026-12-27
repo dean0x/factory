@@ -96,6 +96,7 @@ const make = (setup: Setup = {}): Made => {
     },
     ...(setup.links === undefined ? {} : { links: setup.links }),
   });
+  base.seedDir(workerPathsOf(HOME, 'alpha').dir);
   for (const folder of setup.work ?? [COPY]) {
     base.seedDir(folder);
     seedOwnHooks(base, folder);

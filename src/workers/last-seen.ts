@@ -4,7 +4,7 @@ import { failure, type CliResult } from '../cli/errors.js';
 import { isSlug, slug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { withFolderLock, writeInFolder, type FolderTarget } from '../core/safe-write.js';
+import { withFolderLock, writeInFolder } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import {
   emptyStartSources, eventState, files, hookNames, lastSeen, privateFile, roles, schemaIds, sessionStartState,
@@ -247,16 +247,17 @@ export const writeLastSeen = async (
   });
 };
 
-/** Write a pointer file: the session id and a new line, replaced as a whole. `who` names the owner in the failure. */
-const writePointer = async (deps: Deps, who: string, target: FolderTarget, sessionId: string): Promise<CliResult<void>> => {
-  if (!isSessionId(sessionId)) return failure(`cannot record the session of the ${who}: the session id is not a UUID`);
-  return writeInFolder(deps, target, `${sessionId}\n`);
-};
+/** The text of a pointer file: the session id and a new line. `who` names the owner in the failure. */
+const pointerText = (who: string, sessionId: string): CliResult<string> =>
+  isSessionId(sessionId)
+    ? ok(`${sessionId}\n`)
+    : failure(`cannot record the session of the ${who}: the session id is not a UUID`);
 
 /**
  * Record the newest session of a worker: the pointer in the folder of the worker holds the session id and a new line. The
  * file is replaced as a whole, so a reader sees the old id or the new id. The write is refused, and nothing changes, for a
- * worker id that is not a slug and a session id that is not a UUID.
+ * worker id that is not a slug and a session id that is not a UUID. The write never makes the folder: a launch makes it with the
+ * record, and a worker with no folder is dismissed, so its late hook writes nothing.
  */
 export const writeWorkerSession = async (
   deps: Deps,
@@ -265,36 +266,31 @@ export const writeWorkerSession = async (
   sessionId: string,
 ): Promise<CliResult<void>> => {
   if (!isSlug(workerId)) return failure(`cannot record the session of the ${roles.worker}: the id is not a slug`);
-  return writePointer(
-    deps,
-    roles.worker,
-    {
-      folder: workerPathsOf(home, workerId).dir,
-      name: files.workerLastSession,
-      mode: privateFile.fileMode,
-      folderMode: privateFile.folderMode,
-    },
-    sessionId,
-  );
+  const text = pointerText(roles.worker, sessionId);
+  if (!text.ok) return text;
+  const { dir, lastSessionFile } = workerPathsOf(home, workerId);
+  const folder = await deps.fs.stat(dir);
+  if (!folder.ok) return folder;
+  return folder.value === null ? ok(undefined) : deps.fs.writeTextAtomic(lastSessionFile, text.value, privateFile.fileMode);
 };
 
 /**
  * Record the newest session of the coordinator: the pointer in the run-time folder holds the session id and a new line. The
- * rules are those of `writeWorkerSession`: the file is replaced as a whole, and a session id that is not a UUID is refused and
- * nothing changes. The caller has written the last-seen line of the session first, under the session marker of the node.
+ * file is replaced as a whole. A session id that is not a UUID is refused, and nothing changes. The caller has written the
+ * last-seen line of the session first, under the session marker of the node.
  */
 export const writeCoordinatorSession = async (deps: Deps, home: string, sessionId: string): Promise<CliResult<void>> => {
-  const layout = layoutOf(home);
-  return writePointer(
+  const text = pointerText(roles.coordinator, sessionId);
+  if (!text.ok) return text;
+  return writeInFolder(
     deps,
-    roles.coordinator,
     {
-      folder: layout.runtimeDir,
+      folder: layoutOf(home).runtimeDir,
       name: files.coordinatorLastSession,
       mode: privateFile.fileMode,
       folderMode: privateFile.folderMode,
     },
-    sessionId,
+    text.value,
   );
 };
 

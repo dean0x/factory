@@ -729,6 +729,12 @@ describe('the session pointer of a worker', () => {
       expect(snapshot(deps)).toBe(before);
     });
 
+    it('writes nothing and makes no folder when the worker has no folder', async () => {
+      const deps = createFakeDeps();
+      const before = snapshot(deps);
+      expect(await writeWorkerSession(deps, HOME, WORKER, ID)).toEqual({ ok: true, value: undefined });
+      expect(snapshot(deps)).toBe(before);
+    });
   });
 
   describe('readWorkerLastSeen', () => {

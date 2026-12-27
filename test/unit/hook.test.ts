@@ -358,8 +358,16 @@ describe('factory hook: the id of a worker as the session', () => {
     expect(lineOf(deps)).toMatchObject({ session_id: SESSION, event });
   });
 
-  it('writes the line and the pointer for the id of a worker that has no record', async () => {
+  it('writes the line and no pointer for a worker that has no folder, and ends with exit 0', async () => {
     const deps = make({ stdin: payload('Stop'), env: { FACTORY_SESSION: WORKER_ID } });
+    expect(await runLine(['hook', 'Stop'], deps)).toEqual({ code: 0, out: '', err: '' });
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop', session_marker: WORKER_ID });
+    expect([...deps.files.keys(), ...deps.dirs].filter((path) => path.startsWith(paths.dir))).toEqual([]);
+  });
+
+  it('writes the line and the pointer for the id of a worker that has a folder and no record', async () => {
+    const deps = make({ stdin: payload('Stop'), env: { FACTORY_SESSION: WORKER_ID } });
+    deps.seedDir(paths.dir);
     expect(await runHook(deps, ['Stop'])).toEqual(SILENT);
     expect(lineOf(deps)).toMatchObject({ event: 'Stop', session_marker: WORKER_ID });
     expect(deps.files.get(paths.lastSessionFile)).toBe(`${SESSION}\n`);

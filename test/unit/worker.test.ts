@@ -1608,6 +1608,7 @@ const withWorkers = async (setup: Setup = {}, change: Seeded = {}): Promise<Made
   deps.seed(SETTINGS_FILE, OWN_SETTINGS);
   if (change.saved !== false) seedConversations(deps, ALPHA_SESSION);
   const pointer = change.pointer === undefined ? ALPHA_SESSION : change.pointer;
+  deps.seedDir(`${layoutOf(HOME).workersDir}/alpha`);
   if (pointer !== null) must(await writeWorkerSession(deps, HOME, 'alpha', pointer));
   for (const line of change.lines ?? [{ session: ALPHA_SESSION }]) {
     deps.seed(`${layoutOf(HOME).heartbeatDir}/${line.session}`, lineText(line));
