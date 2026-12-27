@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ import { runCli } from '../../src/cli/run.js';
 import { renderConfig } from '../../src/config/render.js';
 import { indexPathOf, recordHome } from '../../src/core/home-index.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
-import { boardKeys, commands, env, eventFile, files } from '../../src/names.js';
+import { boardKeys, commands, env, files } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { mergeCheck } from '../../src/recipes/software/github-pr.js';
 import type { ReadinessPr } from '../../src/recipes/software/merge-ready.js';
@@ -26,7 +26,6 @@ const { item, point, ref, head } = REQUEST_LINK;
 const worker = 'alpha';
 const query = { point, ref, branch: branchOf(worker) };
 const target = { item, ref, head };
-const event = { name: 'work-42.json', fields: { kind: 'done', count: 42 } };
 const host = recipeHostFor(recipes);
 const valueOf = <T>(result: CliResult<T>): T => {
   if (!result.ok) throw new Error(result.error.message);
@@ -102,15 +101,6 @@ const setup = async ({ runGh, realGit = false }: Setup = {}) => {
 };
 
 describe('the work host on a local board', () => {
-  it('writes an event in the outbox of the open node', async () => {
-    const world = await setup();
-    const work = await world.open();
-    expect(work.writeEvent).toBeTypeOf('function');
-    expect(valueOf(await work.writeEvent(event))).toBe('written');
-    const text = await readFile(join(layoutOf(world.home).outboxDir, event.name), 'utf8');
-    expect(JSON.parse(text)).toEqual(event.fields);
-  });
-
   it('does not fall back to a branch when the linked id differs only by case', async () => {
     const world = await setup();
     await world.writeWaiting(linkedRequest());
@@ -150,13 +140,11 @@ const mergeFixture = async ({ view, ...options }: MergeFixture = {}) => {
   const at = '2030-01-02T03:04:05.678Z';
   let merged = view?.state === 'MERGED';
   const work = await setup({ ...options, runGh: (call) => {
-    if (call.args[0] === 'api') return exited(0, '{"behind_by":0}');
     if (call.args[1] === 'merge') { merged = true; return exited(0); }
-    const state = { state: merged ? 'MERGED' : 'OPEN', mergedAt: merged ? at : null, headRefOid: head,
-      mergeCommit: merged ? { oid: 'c'.repeat(40) } : null } as const;
-    if (call.args.includes('state,mergedAt,headRefOid,mergeCommit')) return exited(0, JSON.stringify(state));
-    const fields = call.args.includes(mergeCheck.fieldList) ? {} : {
-      headRefName: query.branch, baseRefName: 'main', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
+    const state = { state: merged ? 'MERGED' : 'OPEN', mergedAt: merged ? at : null, headRefOid: head } as const;
+    if (call.args.includes('state,mergedAt,headRefOid')) return exited(0, JSON.stringify(state));
+    const fields = call.args.includes(mergeCheck.fieldList) ? { mergeCommit: null } : {
+      headRefName: query.branch, isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
       statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...view,
     };
     return exited(0, JSON.stringify({ ...state, ...fields }));
@@ -171,8 +159,6 @@ const mergeFixture = async ({ view, ...options }: MergeFixture = {}) => {
   };
   return { ...work, run, gh: () => work.calls.filter(({ command }) => command === 'gh') };
 };
-
-const mergeEventName = `merge-${ref}-${head}.json`;
 
 it.each(['check', 'pr merge'] as const)('uses one config snapshot for %s', async (command) => {
   const merge = command === 'pr merge';
@@ -202,49 +188,33 @@ it.each(['check', 'pr merge'] as const)('uses one config snapshot for %s', async
 });
 
 describe('pr merge through the local work host', () => {
-  it('makes one board commit before the event and makes no extra commit or event on rerun', async () => {
+  it('makes one board commit, writes no other file and makes no extra commit on rerun', async () => {
     const world = await mergeFixture({ realGit: true });
     await world.commitBase();
-    const outbox = layoutOf(world.home).outboxDir;
-    const event = join(outbox, mergeEventName);
     expect(await world.run()).toMatchObject({ code: 0, out: expect.stringMatching(/^MERGED AND RECORDED\n/) });
     expect(await world.git('rev-list', '--count', 'HEAD')).toBe('2');
     expect(await world.git('show', 'HEAD:board.json')).toContain(head);
-    expect(world.gh()).toHaveLength(5);
-    expect(await readdir(outbox)).toEqual([mergeEventName]);
-    const text = await readFile(event, 'utf8');
-    expect(JSON.parse(text)).toEqual({ schema: 'factory.merge-event/v1', kind: 'merge', item, pr: Number(ref), head,
-      merge_commit: 'c'.repeat(40), at: expect.stringMatching(/Z$/) });
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(eventFile.maxBytes);
-    expect((await stat(event)).mode & 0o777).toBe(0o600);
-    expect((await stat(outbox)).mode & 0o777).toBe(0o700);
+    expect(world.gh().map(({ args }) => args[1])).toEqual(['view', 'merge', 'view', 'view']);
     expect(await world.run()).toMatchObject({ code: 0, out: expect.stringMatching(/^MERGED AND ALREADY RECORDED\n/) });
     expect(await world.git('rev-list', '--count', 'HEAD')).toBe('2');
-    expect(world.gh().slice(5).map(({ args }) => args[1])).toEqual(['view', 'view']);
-    expect(await readdir(outbox)).toEqual([mergeEventName]);
-    expect(await readFile(event, 'utf8')).toBe(text);
+    expect(world.gh().slice(4).map(({ args }) => args[1])).toEqual(['view', 'view']);
+    await expect(stat(layoutOf(world.home).outboxDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   const recorded = { status: 'done', stage: 'merged', [boardKeys.mergedPrHead]: head };
   const closedItem = itemRecord(item, { ...recorded, lane: worker });
   const decoys = [itemRecord('B-2', { lane: 'beta' }), itemRecord('B-3', { lane: 'beta' })] as const;
 
-  it('writes the first event for a recorded merge from a former worker branch', async () => {
+  it('finds the item of a recorded merge from a former worker branch', async () => {
     const world = await mergeFixture({ view: { state: 'MERGED' }, realGit: true });
     await world.writeState(files.board, boardText([itemRecord(item, { ...recorded, unassigned_from: [worker] })]));
     await world.commitBase();
-    const outbox = layoutOf(world.home).outboxDir;
     expect(await world.run()).toMatchObject({ code: 0, out: expect.stringMatching(/^MERGED AND ALREADY RECORDED\n/) });
     expect(await world.git('rev-list', '--count', 'HEAD')).toBe('1');
     expect(world.gh().map(({ args }) => args[1])).toEqual(['view', 'view']);
-    expect(await readdir(outbox)).toEqual([mergeEventName]);
-    expect(JSON.parse(await readFile(join(outbox, mergeEventName), 'utf8'))).toMatchObject({ item, head });
   });
 
   const closedHeadReason = 'the closed item does not record the pinned head';
-  const closedHeadRemedy = 'To reopen the item, run "factory item move ID --state STATE" with an open state. '
-    + 'If the PR is merged and the item has no head, run "factory item record ID --ref PR". '
-    + 'If the item records another head, check the item and PR.';
 
   it('accepts a closed branch match at the pin for an open PR', async () => {
     const world = await mergeFixture({ realGit: true });
@@ -257,15 +227,17 @@ describe('pr merge through the local work host', () => {
   it.each([
     { name: 'has no recorded head for an open PR', state: 'OPEN', fields: {} },
     { name: 'records another head on a rerun', state: 'MERGED', fields: { [boardKeys.mergedPrHead]: 'b'.repeat(40) } },
-  ] as const)('refuses a settled link when the closed item $name', async ({ state, fields }) => {
+  ] as const)('changes no item and gives the reason when the closed item $name', async ({ state, fields }) => {
     const { [boardKeys.mergedPrHead]: _head, ...withoutHead } = closedItem;
     const world = await mergeFixture({ view: { state }, realGit: true });
     const board = boardText([decoys[0], { ...withoutHead, ...fields }, decoys[1]]);
     await world.writeState(files.board, board);
     await world.writeLog(closedLinkRow());
     await world.commitBase();
-    expect(await world.run()).toEqual({ code: 1, out: `NOT READY\n${closedHeadReason}\n${closedHeadRemedy}\n`, err: '' });
-    expect(world.gh().filter(({ args }) => args[1] === 'merge')).toEqual([]);
+    const result = await world.run();
+    expect(result).toMatchObject({ code: 0, err: '' });
+    expect(result.out.endsWith(`MERGED\nNo item changed: ${closedHeadReason}.\n`)).toBe(true);
+    expect(world.gh().filter(({ args }) => args[1] === 'merge')).toHaveLength(state === 'OPEN' ? 1 : 0);
     expect(await world.git('rev-list', '--count', 'HEAD')).toBe('1');
     expect(await readFile(join(layoutOf(world.home).stateDir, files.board), 'utf8')).toBe(board);
     await expect(stat(layoutOf(world.home).outboxDir)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -274,7 +246,7 @@ describe('pr merge through the local work host', () => {
   it.each([
     {
       name: 'the closed item records another head',
-      rows: [{ ...closedItem, [boardKeys.mergedPrHead]: 'b'.repeat(40) }], cause: closedHeadReason, remedy: closedHeadRemedy,
+      rows: [{ ...closedItem, [boardKeys.mergedPrHead]: 'b'.repeat(40) }], cause: closedHeadReason,
     },
     {
       name: 'the closed item at the pin has another worker branch',
@@ -284,44 +256,23 @@ describe('pr merge through the local work host', () => {
       name: 'two closed items match',
       rows: [closedItem, { ...closedItem, id: 'B-4' }], cause: 'several items match the head branch',
     },
-  ])('refuses a closed branch match when $name', async ({ rows, cause, remedy = 'Check the board and its request links. Run check again.' }) => {
+  ])('changes no item and gives the reason for a merged PR when $name', async ({ rows, cause }) => {
     const world = await mergeFixture({ view: { state: 'MERGED' } });
     const board = boardText([decoys[0], ...rows, decoys[1]]);
     await world.writeState(files.board, board);
-    expect(await world.run()).toMatchObject({
-      code: 1, out: expect.stringContaining(`${cause}\n${remedy}`),
-    });
+    expect(await world.run()).toEqual({ code: 0, out: `MERGED\nNo item changed: ${cause}.\n`, err: '' });
     expect(world.gh().map(({ args }) => args[1])).toEqual(['view']);
     expect(await readFile(join(layoutOf(world.home).stateDir, files.board), 'utf8')).toBe(board);
     await expect(stat(layoutOf(world.home).outboxDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
-
-  it('warns about an event file that it cannot write, after the board commit', async () => {
-    const world = await mergeFixture({ realGit: true });
-    await world.commitBase();
-    const { outboxDir } = layoutOf(world.home);
-    await writeFile(outboxDir, 'text\n');
-    const result = await world.run();
-    expect(result.code).toBe(0);
-    expect(result.out.split('\n')[0]).toBe('MERGED AND RECORDED');
-    expect(result.err).toContain('Could not write the event file.');
-    expect(await world.git('rev-list', '--count', 'HEAD')).toBe('2');
-    expect(await readFile(outboxDir, 'utf8')).toBe('text\n');
-  });
-
 });
 
 describe('the fake work host', () => {
   it('lists calls in order and returns the result that the test gives it', async () => {
     const facts = { project: { id: 'web', path: 'web' }, headConflict: null };
-    const { work, calls } = fakeWorkHost({
-      facts: async () => ({ ok: true, value: facts }),
-      writeEvent: async () => ({ ok: true, value: 'exists' }),
-    });
+    const { work, calls } = fakeWorkHost({ facts: async () => ({ ok: true, value: facts }) });
     await work.find(query);
     expect(valueOf(await work.facts(target))).toEqual(facts);
-    expect(work.writeEvent).toBeTypeOf('function');
-    expect(valueOf(await work.writeEvent(event))).toBe('exists');
-    expect(calls).toEqual([['find', query], ['facts', target], ['writeEvent', event]]);
+    expect(calls).toEqual([['find', query], ['facts', target]]);
   });
 });

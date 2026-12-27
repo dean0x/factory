@@ -204,8 +204,7 @@ const traverseTree = async <Entry extends { readonly id: string }, Target, Row>(
   };
 
   if (source.entries.length > 0) stack.push({ entries: source.entries, depth: root === undefined ? 0 : 1, next: 0 });
-  // A checked config or report can add at most 200 children per visit.
-  const maxSteps = source.entries.length + treeLimits.maxNodes * reportLimits.maxChildren;
+  const maxSteps = source.entries.length + treeLimits.maxNodes * treeLimits.maxChildren;
   for (let step = 0; step < maxSteps; step += 1) {
     const node = takeNext(stack);
     if (node === undefined) return result();

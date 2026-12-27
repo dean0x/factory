@@ -334,8 +334,6 @@ const attachFailureText = (end: AttachedEnd): string => {
       return `${toolNames.tmux} attach ended with exit code ${end.code}`;
     case 'signal':
       return `${toolNames.tmux} was stopped by ${end.signal}`;
-    case 'limit':
-      return `${toolNames.tmux} was stopped at the time limit`;
     case 'spawn':
       return `cannot run ${toolNames.tmux}: ${end.code}`;
     default: {

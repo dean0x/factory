@@ -516,11 +516,11 @@ describe('request list', () => {
     expect(linesOf(await run(repo, { words: ['list'] })).slice(1).map((line) => line.split(/ {2,}/))).toEqual([['ID', 'TITLE', 'OPTIONS'], ['D-1', '-', '-']]);
   });
 
-  it('prints a title with a bidi mark and a line break as one clean line', async () => {
-    const bidi = String.fromCodePoint(0x202e);
-    const repo = await boardNode({ waiting: waitingText([entry('D-1', { title: `Pick${bidi}\na plan` })]) });
+  it('prints a title with a control character and a line break as one clean line', async () => {
+    const escape = String.fromCodePoint(0x1b);
+    const repo = await boardNode({ waiting: waitingText([entry('D-1', { title: `Pick${escape}\na plan` })]) });
     const text = plainText(valueOf(await run(repo, { words: ['list'] })));
-    expect(text).not.toContain(bidi);
+    expect(text).not.toContain(escape);
     const lines = text.trimEnd().split('\n');
     expect(lines).toHaveLength(3);
     expect(lines[2]).toContain('Pick a plan');

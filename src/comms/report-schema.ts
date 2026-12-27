@@ -2,15 +2,12 @@ import { z } from 'zod';
 import { slug } from '../config/primitives.js';
 import { err, ok, type Result } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
-import { layers, lastSeen, reportKeys, reportLimits, reportWords, schemaIds } from '../names.js';
-import { MAX_ADDRESS_LENGTH } from './address.js';
+import { layers, reportKeys, reportLimits, reportWords, schemaIds } from '../names.js';
 
 /**
- * The report of a node (design 5.4) as a contract between two nodes. This one schema has two jobs. A node writes only a
- * document that passes it, so the schema is the list of fields that may leave the node: every object is strict, so a key that is
- * not in the list (an owner name, a proxy, a session id, a pane) can not enter a report. A parent node
- * reads the report file of a child with the same schema, so a file that does not fit the schema gives no field to a row.
- * Every text and every list has a cap, so a file of a child can not grow without a bound.
+ * The report of a node (design 5.4) as a contract between two nodes: the fields that a node writes, and the fields that a parent node
+ * reads from the report file of a child. A file with a missing field or with a field of another type gives no field to a row. The
+ * reader drops a field that is not in the list.
  *
  * The child row is final in this version of the report: `id`, `address`, `state`, `reason`, `counts` and `age`. A later change
  * of the reader or of the tree view adds no key to it, so the schema version stays 1.
@@ -28,69 +25,68 @@ const requestKeys = reportKeys.request;
 const childKeys = reportKeys.child;
 const countKeys = reportKeys.counts;
 
-const text = z.string().max(reportLimits.maxTextChars);
-const name = z.string().min(1).max(reportLimits.maxTextChars);
-const count = z.number().int().min(0).max(reportLimits.maxNumber);
+const text = z.string();
+const count = z.number().int().min(0);
 
 /**
  * What the board says of the work of a worker. A known work item holds the item, or null for a worker with no open work. An unknown
  * work item has no item key. So null has one meaning only: no open work.
  */
 const workItemSchema = z.discriminatedUnion(workItemKeys.state, [
-  z.strictObject({ [workItemKeys.state]: z.literal(workItemStates.known), [workItemKeys.item]: text.nullable() }),
-  z.strictObject({ [workItemKeys.state]: z.literal(workItemStates.unknown) }),
+  z.object({ [workItemKeys.state]: z.literal(workItemStates.known), [workItemKeys.item]: text.nullable() }),
+  z.object({ [workItemKeys.state]: z.literal(workItemStates.unknown) }),
 ]);
 
-const workerSchema = z.strictObject({
+const workerSchema = z.object({
   [workerKeys.id]: slug,
-  [workerKeys.project]: name,
+  [workerKeys.project]: text,
   [workerKeys.state]: z.enum(reportWords.workerStates),
-  [workerKeys.contextPct]: z.number().min(lastSeen.minPercent).max(lastSeen.maxPercent).nullable(),
+  [workerKeys.contextPct]: z.number().nullable(),
   [workerKeys.activityAt]: z.iso.datetime().nullable(),
   [workerKeys.workItem]: workItemSchema,
   [workerKeys.idle]: z.boolean(),
 });
 
-const tallySchema = z.strictObject({ [tallyKeys.name]: name, [tallyKeys.count]: count });
+const tallySchema = z.object({ [tallyKeys.name]: text, [tallyKeys.count]: count });
 
-const tallies = z.array(tallySchema).max(reportLimits.maxCountRows);
+const tallies = z.array(tallySchema);
 
-const fieldSchema = z.strictObject({
-  [fieldKeys.field]: name,
+const fieldSchema = z.object({
+  [fieldKeys.field]: text,
   [fieldKeys.values]: tallies,
   [fieldKeys.valuesOmitted]: count,
 });
 
-const boardSchema = z.strictObject({
+const boardSchema = z.object({
   [boardKeys.states]: tallies,
   [boardKeys.statesOmitted]: count,
-  [boardKeys.fields]: z.array(fieldSchema).max(reportLimits.maxCountRows),
+  [boardKeys.fields]: z.array(fieldSchema),
 });
 
-const itemSchema = z.strictObject({
-  [itemKeys.id]: name,
+const itemSchema = z.object({
+  [itemKeys.id]: text,
   [itemKeys.title]: text,
-  [itemKeys.state]: name,
+  [itemKeys.state]: text,
   [itemKeys.track]: text.nullable(),
   [itemKeys.stage]: text.nullable(),
 });
 
-const requestSchema = z.strictObject({
-  [requestKeys.id]: name,
+const requestSchema = z.object({
+  [requestKeys.id]: text,
   [requestKeys.title]: text.nullable(),
-  [requestKeys.origin]: name,
+  [requestKeys.origin]: text,
 });
 
-const countsSchema = z.strictObject({
+const countsSchema = z.object({
   [countKeys.workers]: count,
   [countKeys.inProgress]: count,
   [countKeys.requests]: count,
   [countKeys.children]: count,
 });
 
-const childSchema = z.strictObject({
+const childSchema = z.object({
   [childKeys.id]: slug,
-  [childKeys.address]: z.string().min(1).max(MAX_ADDRESS_LENGTH),
+  [childKeys.address]: text,
   [childKeys.state]: z.enum([reportWords.childStates.ok, reportWords.childStates.unknown, reportWords.childStates.mismatch]),
   [childKeys.reason]: text.nullable(),
   [childKeys.counts]: countsSchema.nullable(),
@@ -98,22 +94,22 @@ const childSchema = z.strictObject({
 });
 
 /**
- * The report document. The version of the schema is 1. The cursor is null and the list of events is empty in this version: the
- * event file comes later, and a version that sets them has a higher schema version.
+ * The report document. The version of the schema is 1. The cursor is null and the list of events is empty. A version
+ * that sets them has a higher schema version.
  */
-export const reportSchema = z.strictObject({
+export const reportSchema = z.object({
   [doc.schema]: z.literal(schemaIds.report),
   [doc.schemaVersion]: z.literal(reportLimits.schemaVersion),
   [doc.id]: slug,
   [doc.layer]: z.number().int().min(layers.coordinator).max(layers.max),
-  [doc.factoryVersion]: z.string().min(1).max(reportLimits.maxVersionChars),
+  [doc.factoryVersion]: text,
   [doc.cursor]: z.null(),
-  [doc.workers]: z.array(workerSchema).max(reportLimits.maxWorkers),
+  [doc.workers]: z.array(workerSchema),
   [doc.board]: boardSchema,
-  [doc.inProgress]: z.array(itemSchema).max(reportLimits.maxItems),
-  [doc.requests]: z.array(requestSchema).max(reportLimits.maxRequests),
+  [doc.inProgress]: z.array(itemSchema),
+  [doc.requests]: z.array(requestSchema),
   [doc.events]: z.tuple([]),
-  [doc.children]: z.array(childSchema).max(reportLimits.maxChildren),
+  [doc.children]: z.array(childSchema),
 });
 
 /** The report document of one node. */
@@ -129,8 +125,8 @@ export type ReportChild = NodeReport[typeof doc.children][number];
 export type ReportCounts = NonNullable<ReportChild[typeof childKeys.counts]>;
 
 /**
- * Check a value against the report schema. The error is the key path and the broken rule of each fault, at most five. It never
- * repeats a rejected value, and a key that looks like a token is hidden. The check never throws, and it does not change the input.
+ * Check a value against the report schema. The error is the key path and the broken rule of each fault, at most five. The
+ * check never throws, and it does not change the input.
  */
 export const parseReport = (input: unknown): Result<NodeReport, string> => {
   const parsed = reportSchema.safeParse(input);

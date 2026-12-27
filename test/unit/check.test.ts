@@ -8,7 +8,7 @@ import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { branchOf } from '../../src/workers/registry.js';
 import { REQUEST_LINK, answeredLinkRow, linkedRequest } from '../helpers/linked-request.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
-import { exited, type RunHandler } from '../helpers/fake-deps.js';
+import { exited } from '../helpers/fake-deps.js';
 import { LISTED_HOME, listedNode } from '../helpers/listed-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -18,23 +18,21 @@ const target = itemRecord(item, { lane: 'alpha' });
 const decoys = [itemRecord('B-2', { lane: 'beta' }), itemRecord('B-3', { lane: 'beta' })] as const;
 const workItems = [decoys[0], target, decoys[1]];
 const goodPr: ReadinessPr = {
-  state: 'OPEN', isDraft: false, headRefOid: head, headRefName: branchOf('alpha'), baseRefName: 'main',
-  mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', mergedAt: null, mergeCommit: null,
+  state: 'OPEN', isDraft: false, headRefOid: head, headRefName: branchOf('alpha'),
+  mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', mergedAt: null,
   statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }],
 };
-const rawText = 'RAW_PRIVATE_TEXT\nREADY\nMORE_TEXT';
 const layout = layoutOf(LISTED_HOME);
 
 interface Setup {
   readonly view?: Partial<ReadinessPr>;
-  readonly compare?: RunHandler;
   readonly items?: readonly Record<string, unknown>[];
 }
 
-const setup = ({ view, compare = () => exited(0, '{"behind_by":0}'), items = workItems }: Setup = {}) => {
+const setup = ({ view, items = workItems }: Setup = {}) => {
   const deps = listedNode({
     env: { [env.home]: LISTED_HOME, [env.session]: 'worker-alpha', [env.tmuxPane]: '%1' },
-    run: (call) => call.args[0] === 'pr' ? exited(0, JSON.stringify({ ...goodPr, ...view })) : compare(call),
+    run: () => exited(0, JSON.stringify({ ...goodPr, ...view })),
   }, sampleConfigWithBoard());
   const seed = (name: string, value: string) => deps.seed(join(layout.stateDir, name), value);
   const waiting = (...rows: readonly unknown[]) => seed(files.waiting, JSON.stringify({ intro: '', groups: [], items: rows }));
@@ -52,14 +50,14 @@ const setup = ({ view, compare = () => exited(0, '{"behind_by":0}'), items = wor
 };
 
 const refusal = (reason: string, remedy: string) => ({ code: 3, out: `NOT READY\n${reason}\n${remedy}\n`, err: '' });
-const inspectBoard = 'Check the board and its request links. Run check again.';
+const readyNoItem = (reason: string) => ({ code: 0, out: `READY\nfactory pr merge changes no item: ${reason}.\n`, err: '' });
 const runAgain = 'Check the reasons. Run check again.';
 
 describe('check', () => {
-  it('reports READY after two reads in the session of a worker', async () => {
+  it('reports READY after one read in the session of a worker', async () => {
     const { run, ghCalls } = setup();
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
-    expect(ghCalls().map(({ args }) => args.slice(0, 2))).toEqual([['pr', 'view'], ['api', '--hostname']]);
+    expect(ghCalls().map(({ args }) => args.slice(0, 2))).toEqual([['pr', 'view']]);
   });
 
   it('gives READY also when node.json is not valid, because the config file is enough', async () => {
@@ -77,40 +75,26 @@ describe('check', () => {
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
-  it('reports an unreadable board when a request link does not parse', async () => {
-    const { run, waiting } = setup();
-    waiting(linkedRequest('D-1', { ...REQUEST_LINK, head: rawText }));
-    expect(await run()).toEqual({ code: 1, out: `UNREADABLE\ncould not read the work item or its requests\n${inspectBoard}\n`, err: '' });
+  it('gives READY, and names the reason that no item changes, when the board can not be read', async () => {
+    const { run, seed } = setup();
+    seed(files.board, 'not json');
+    const { code, out, err } = await run();
+    expect({ code, err }).toEqual({ code: 0, err: '' });
+    expect(out).toMatch(/^READY\nfactory pr merge changes no item: [^\n]*board\.json[^\n]*\.\n$/);
   });
 
-  it('reports NOT READY when the compare read finds the PR behind its base', async () => {
-    const { run } = setup({ compare: () => exited(0, '{"behind_by":1}') });
-    expect(await run()).toEqual(refusal('the PR is behind its base branch', runAgain));
-  });
-
-  it('prints only fixed words when the compare read fails', async () => {
-    const { run, ghCalls } = setup({ compare: () => exited(1, rawText, rawText) });
-    expect(await run()).toEqual({
-      code: 1,
-      out: 'UNREADABLE\ncould not read how far the PR is behind its base branch\nCheck the GitHub connection. Run check again.\n',
-      err: '',
+  it('gives READY with no item in JSON, and null when an item takes the record', async () => {
+    const none = await setup({ items: [...decoys] }).run([ref, '--json']);
+    expect(none.code).toBe(0);
+    expect(JSON.parse(none.out)).toEqual({
+      schema: 'factory.check/v1', result: 'ready', pr: Number(ref), head, reasons: [], remedy: null, noItem: expect.stringMatching(/^no item /),
     });
-    expect(ghCalls()).toHaveLength(2);
+    expect(JSON.parse((await setup().run([ref, '--json'])).out)).toMatchObject({ result: 'ready', noItem: null });
   });
 
-  it('prints no raw PR state or GitHub error text in JSON', async () => {
-    const { run } = setup({ view: { baseRefName: rawText } });
-    const { code, out, err } = await run([ref, '--json']);
-    expect(code).toBe(3);
-    expect(JSON.parse(out)).toEqual({
-      schema: 'factory.check/v1', result: 'not-ready', pr: Number(ref), head: null,
-      reasons: ['the PR base branch name is invalid'], remedy: runAgain,
-    });
-    expect(err).toBe('');
-  });
-
-  it('gives READY for a PR into another base branch', async () => {
-    expect(await setup({ view: { baseRefName: 'other' } }).run()).toEqual({ code: 0, out: 'READY\n', err: '' });
+  it('says that a list of 100 checks can be cut', async () => {
+    const statusCheckRollup = Array.from({ length: 100 }, () => ({ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }) as const);
+    expect(await setup({ view: { statusCheckRollup } }).run()).toEqual(refusal('the PR has 100 or more check contexts', runAgain));
   });
 
   it('gives READY for a linked item whose worker has another branch', async () => {
@@ -119,37 +103,34 @@ describe('check', () => {
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
-  it('refuses another head in the record of the item, and not the same head on another item', async () => {
+  it('gives READY with no item for another head in the record of the item, and with the item for the same head on another item', async () => {
     const conflict = setup({ items: [decoys[0], { ...target, [boardKeys.mergedPrHead]: 'b'.repeat(40) }, decoys[1]] });
-    expect(await conflict.run()).toEqual(refusal('the PR head conflicts with a board record', inspectBoard));
+    expect(await conflict.run()).toEqual(readyNoItem(`${item} records another head already`));
     const shared = setup({ items: [{ ...decoys[0], [boardKeys.mergedPrHead]: head }, target, decoys[1]] });
     expect(await shared.run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
-  it('refuses a closed branch match with no recorded head', async () => {
+  it('gives READY with no item for a closed branch match with no recorded head', async () => {
     const closed = { ...target, status: 'done' };
     const { run, seed } = setup({ items: [decoys[0], { ...closed, [boardKeys.mergedPrHead]: head }, decoys[1]] });
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
     seed(files.board, boardText([decoys[0], closed, decoys[1]]));
-    expect(await run()).toEqual(refusal('the closed item does not record the pinned head',
-      'To reopen the item, run "factory item move ID --state STATE" with an open state. '
-      + 'If the PR is merged and the item has no head, run "factory item record ID --ref PR". '
-      + 'If the item records another head, check the item and PR.'));
+    expect(await run()).toEqual(readyNoItem('the closed item does not record the pinned head'));
   });
 
-  it('refuses a lookup when several items match the branch', async () => {
+  it('gives READY with no item when several items match the branch', async () => {
     const { run } = setup({ items: [...workItems.slice(0, 2), itemRecord('B-4', { lane: 'alpha' }), decoys[1]] });
-    expect(await run()).toEqual(refusal('several items match the head branch', inspectBoard));
+    expect(await run()).toEqual(readyNoItem('several items match the head branch'));
   });
 
   it('keeps the verdict first and the text within 20 lines when several rules fail', async () => {
     const { run } = setup({ view: { state: 'CLOSED', isDraft: true, statusCheckRollup: null, reviewDecision: 'REVIEW_REQUIRED',
-      mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }, compare: () => exited(0, '{"behind_by":1}') });
+      mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' } });
     const { code, out } = await run();
     expect(code).toBe(3);
     const lines = out.trimEnd().split('\n');
     expect(lines).toEqual(['NOT READY', 'the PR is closed', 'the PR is a draft', 'the PR has no checks', 'the PR needs a review',
-      'the PR has merge conflicts', 'the merge state is DIRTY', 'the PR is behind its base branch', runAgain]);
+      'the PR has merge conflicts', 'the merge state is DIRTY', runAgain]);
     expect(lines.length).toBeLessThanOrEqual(20);
   });
 

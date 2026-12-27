@@ -4,7 +4,6 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { agentSessionList, commands, flags, flagText, roles, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { HIDDEN_KEY, pathHasToken } from '../safety/secrets.js';
 import { listLiveSessions, listQuestionSessions, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer } from '../sessions/transcript.js';
 import { findSession, panesOf } from './session-target.js';
@@ -34,9 +33,7 @@ interface FullAnswer {
 }
 
 const cleanText = (text: string): string =>
-  text.replaceAll('\r\n', '\n').split('\n').map((line) =>
-    displayLine(line, line.length).replace(/\S+/gu, (word) => pathHasToken(word) ? HIDDEN_KEY : word),
-  ).join('\n').trim();
+  text.replaceAll('\r\n', '\n').split('\n').map((line) => displayLine(line, line.length)).join('\n').trim();
 
 const cleanCell = (text: string | null, width: number): string | null =>
   text === null ? null : displayLine(cleanText(text), width).trim() || null;

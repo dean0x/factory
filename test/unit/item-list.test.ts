@@ -141,17 +141,14 @@ describe('item list filters', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['no match', 'one match'] as const)('masks a token-like epic filter in JSON with %s', async (match) => {
-    const token = `ghp_${'a'.repeat(36)}`;
-    const stored = boardText([itemRecord('B-1', { epic: 'Delivery' }), itemRecord('B-2', { epic: token })]);
+  it.each(['no match', 'one match'] as const)('shows a long epic filter as it is in JSON with %s', async (match) => {
+    const label = `not-a-real-key-${'0'.repeat(40)}`;
+    const stored = boardText([itemRecord('B-1', { epic: 'Delivery' }), itemRecord('B-2', { epic: label })]);
     const repo = await boardNode({ board: stored });
-    const query = match === 'one match' ? token : `ghp_${'b'.repeat(36)}`;
+    const query = match === 'one match' ? label : `${label}1`;
     const sink = captureSink();
     expect(await runCli(['item', 'list', '--epic', query, '--json', '--home', HOME], repo.deps, sink)).toBe(0);
-    const output = sink.out.join('');
-    const json: unknown = JSON.parse(output);
-    expect(json).toMatchObject({ epic: '<key>', items: match === 'one match' ? [{ id: 'B-2', epic: token }] : [] });
-    if (match === 'no match') expect(`${output}${sink.errors.join('')}`).not.toContain(query);
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ epic: query, items: match === 'one match' ? [{ id: 'B-2', epic: label }] : [] });
     expect(repo.textOf('board.json')).toBe(stored);
     expect(repo.commits).toEqual([]);
   });
@@ -349,14 +346,14 @@ describe('item list shows a stage that the list does not hold as written, with a
 });
 
 describe('item list prints text from the board file as one clean line', () => {
-  const BIDI = String.fromCodePoint(0x202e);
+  const ESCAPE = String.fromCodePoint(0x1b);
 
-  it('cleans a title and a stage that hold a line break or a bidi mark', async () => {
-    const items = [itemRecord('B-1', { track: 'core', title: `Two\nlines${BIDI} here`, stage: `re\nview${BIDI}` })];
+  it('cleans a title and a stage that hold a line break or a control character', async () => {
+    const items = [itemRecord('B-1', { track: 'core', title: `Two\nlines${ESCAPE} here`, stage: `re\nview${ESCAPE}` })];
     const repo = await boardNode({ board: boardText(items, [track('core', 'Core', true)]) });
     for (const overrides of [{}, { track: 'core' }]) {
       const text = plainText(valueOf(await list(repo, overrides)));
-      expect(text).not.toContain(BIDI);
+      expect(text).not.toContain(ESCAPE);
       expect(text.trimEnd().split('\n').every((line) => !/[\r\t]/.test(line))).toBe(true);
     }
     expect((await linesOf(repo))[2]).toContain('B-1 re view*: Two lines here');

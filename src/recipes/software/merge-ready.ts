@@ -1,14 +1,12 @@
 import { z } from 'zod';
-import type { BoardItem } from '../../board/contract.js';
-import type { CliError, CliResult } from '../../cli/errors.js';
+import { displayLine } from '../../cli/output.js';
 import type { Deps } from '../../core/deps.js';
 import { parseGithubRepo } from '../../core/git.js';
-import { ok } from '../../core/result.js';
 import type { RecipeProject, WorkHost } from '../entry.js';
 import { softwareRequestPoints } from './request-points.js';
 import { checkSchema, countsOf, totalOf, type Counts } from './check-runs.js';
-import { compareBaseSchema, mergeCheck, runCompare, runPrView } from './github-pr.js';
-import { checkCount, checkReasons, checkRollupLimit, checkRollupReason, prWatchLabels, readinessKinds } from './words.js';
+import { mergeCheck, runPrView } from './github-pr.js';
+import { checkCount, checkReasons, checkRollupLimit, checkRollupReason, prMergeLimits, prWatchLabels, readinessKinds } from './words.js';
 
 const MAX_VIEW_CHARS = 262_144;
 const MERGE_POINT = softwareRequestPoints[0].id;
@@ -20,12 +18,10 @@ export const readinessPrSchema = z.strictObject({
   isDraft: z.boolean(),
   headRefOid: z.string().regex(mergeCheck.shaPattern),
   headRefName: z.string().min(1).max(255),
-  baseRefName: z.string(),
   mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
   mergeStateStatus: z.enum(['CLEAN', 'HAS_HOOKS', 'DIRTY', 'BLOCKED', 'BEHIND', 'UNSTABLE', 'DRAFT', 'UNKNOWN']),
   reviewDecision: z.enum(['', 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED']),
   mergedAt: z.iso.datetime().nullable(),
-  mergeCommit: z.object({ oid: z.string().regex(mergeCheck.shaPattern) }).nullable(),
   statusCheckRollup: z.array(checkSchema).nullable(),
 });
 
@@ -34,8 +30,7 @@ export const readinessView = { fields: Object.keys(readinessPrSchema.shape).join
 
 type NotReady = { readonly kind: typeof readinessKinds.notReady; readonly reasons: readonly string[] };
 type HeadMoved = { readonly kind: typeof readinessKinds.headMoved; readonly head: string };
-type Unreadable = { readonly kind: typeof readinessKinds.unreadable; readonly cause: string; readonly safety: boolean };
-type WorkLookup = { readonly kind: typeof readinessKinds.lookup; readonly cause: string };
+type Unreadable = { readonly kind: typeof readinessKinds.unreadable; readonly cause: string };
 
 interface OnePr {
   readonly pr: ReadinessPr;
@@ -43,14 +38,17 @@ interface OnePr {
   readonly repo: string;
 }
 
+/** The id of the item that a merge records, or the reason that no item changes. */
+export type MergeItem =
+  | { readonly kind: 'found'; readonly id: string }
+  | { readonly kind: 'none'; readonly reason: string };
+
 interface BoundWork extends OnePr {
-  readonly item: BoardItem;
-  /** The project of the item, from the config. */
-  readonly project: RecipeProject;
+  readonly item: MergeItem;
 }
 
 /** Why a read gives no work to act on. */
-export type ReadinessStop = NotReady | HeadMoved | Unreadable | WorkLookup;
+export type ReadinessStop = NotReady | HeadMoved | Unreadable;
 
 export type Readiness = ({ readonly kind: typeof readinessKinds.ready } & BoundWork) | ReadinessStop;
 
@@ -76,8 +74,8 @@ export interface ReadinessTarget {
 type ReadinessHost = Pick<WorkHost, 'find' | 'facts'>;
 
 const notReady = (...reasons: readonly string[]): NotReady => ({ kind: readinessKinds.notReady, reasons });
-const unreadable = (cause: string, safety = false): Unreadable => ({ kind: readinessKinds.unreadable, cause, safety });
-const readFault = ({ kind }: CliError, cause: string): Unreadable => unreadable(cause, kind === 'safety');
+const unreadable = (cause: string): Unreadable => ({ kind: readinessKinds.unreadable, cause });
+const noItem = (reason: string): MergeItem => ({ kind: 'none', reason: displayLine(reason, prMergeLimits.maxErrorChars) });
 
 const stateReasonOf = (state: z.infer<typeof prState>): string | null => {
   switch (state) {
@@ -144,7 +142,7 @@ const mergeStateReasonsOf = (pr: ReadinessPr): readonly string[] => present([
   mergeReasonOf(pr.mergeStateStatus),
 ]);
 
-/** Each reason that the PR is not ready, without the compare result. An empty list is a ready PR. */
+/** Each reason that the PR is not ready. An empty list is a ready PR. */
 export const readinessReasonsOf = (pr: ReadinessPr): readonly string[] => [
   ...openReasonsOf(pr),
   ...checkReasonsOf(pr.statusCheckRollup),
@@ -167,47 +165,28 @@ const readPr = async (deps: Deps, target: ReadinessTarget): Promise<({ readonly 
   return { kind: 'read', pr, repo };
 };
 
-/** The reason that the head is behind its base, or null. A base name that can not go in a compare path is a reason too. */
-const behindReasonOf = async (deps: Deps, { pr, repo }: OnePr): Promise<CliResult<string | null>> => {
-  const base = compareBaseSchema.safeParse(pr.baseRefName);
-  if (!base.success) return ok(checkReasons.invalidBase);
-  const compare = await runCompare(deps, { repo, base: base.data, head: pr.headRefOid });
-  if (!compare.ok) return compare;
-  return ok(compare.value > 0 ? checkReasons.behindBase : null);
-};
-
-/** Find the item of the PR. An item that records another head can not record this one, so it stops the work before a merge. */
-const bindWork = async (work: ReadinessHost, target: ReadinessTarget, { pr, repo }: OnePr): Promise<({ readonly kind: 'bound' } & BoundWork) | ReadinessStop> => {
+/** Find the item of the PR. A board that gives no item for the record never stops the merge: the value holds the reason. */
+const itemOf = async (work: ReadinessHost, target: ReadinessTarget, pr: ReadinessPr): Promise<MergeItem> => {
   const ref = String(target.pr);
   const found = await work.find({ point: MERGE_POINT, ref, branch: pr.headRefName, recordedHead: pr.headRefOid });
-  if (!found.ok) return readFault(found.error, checkReasons.boardUnreadable);
-  const lookup = found.value;
-  switch (lookup.kind) {
-    case readinessKinds.lookup: return lookup;
-    case 'found': {
-      const { item } = lookup;
-      const facts = await work.facts({ item: item.id, ref, head: pr.headRefOid, project: target.project.id });
-      if (!facts.ok) return readFault(facts.error, checkReasons.boardUnreadable);
-      const { project, headConflict } = facts.value;
-      const itemRepo = parseGithubRepo(project.url ?? '');
-      if (project.id !== target.project.id || itemRepo?.toLowerCase() !== repo.toLowerCase()) return unreadable(checkReasons.otherProject);
-      if (headConflict !== null) return notReady(headConflict);
-      return { kind: 'bound', pr, repo, item, project };
-    }
-    default: return lookup satisfies never;
-  }
+  if (!found.ok) return noItem(found.error.message);
+  if (found.value.kind === 'lookup') return noItem(found.value.cause);
+  const { id } = found.value.item;
+  const facts = await work.facts({ item: id, ref, head: pr.headRefOid, project: target.project.id });
+  if (!facts.ok) return noItem(facts.error.message);
+  const { project, headConflict } = facts.value;
+  if (project.id !== target.project.id) return noItem(checkReasons.otherProject);
+  return headConflict === null ? { kind: 'found', id } : noItem(headConflict);
 };
 
-/** Read one view and compare its head with the base. Read the board only for a PR that is ready. */
+/** Read one view of the PR. Read the board only for a PR that is ready. */
 export const readinessFor = async (deps: Deps, work: ReadinessHost, target: ReadinessTarget): Promise<Readiness> => {
   const read = await readPr(deps, target);
   if (read.kind !== 'read') return read;
-  const behind = await behindReasonOf(deps, read);
-  if (!behind.ok) return readFault(behind.error, checkReasons.compareUnreadable);
-  const reasons = [...readinessReasonsOf(read.pr), ...present([behind.value])];
+  const { pr, repo } = read;
+  const reasons = readinessReasonsOf(pr);
   if (reasons.length > 0) return notReady(...reasons);
-  const bound = await bindWork(work, target, read);
-  return bound.kind === 'bound' ? { ...bound, kind: readinessKinds.ready } : bound;
+  return { kind: readinessKinds.ready, pr, repo, item: await itemOf(work, target, pr) };
 };
 
 const checksText = (counts: Counts): string => {
@@ -221,13 +200,12 @@ const checksText = (counts: Counts): string => {
 };
 
 /** Say in one line which head and checks GitHub shows, and in a second line what else is not ready. */
-const mergeStateOf = (pr: ReadinessPr, number: number, behind: string | null): MergeState => {
+const mergeStateOf = (pr: ReadinessPr, number: number): MergeState => {
   const counts = countsOf(pr.statusCheckRollup ?? []);
   const others = [
     ...openReasonsOf(pr),
     ...(isCutRollup(pr.statusCheckRollup) ? [checkRollupReason] : []),
     ...mergeStateReasonsOf(pr),
-    ...present([behind]),
   ];
   return {
     state: [`PR ${number} at ${pr.headRefOid}: ${checksText(counts)}.`, ...(others.length === 0 ? [] : [`State: ${others.join('; ')}.`])],
@@ -239,14 +217,9 @@ const mergeStateOf = (pr: ReadinessPr, number: number, behind: string | null): M
 export const mergeWorkFor = async (deps: Deps, work: ReadinessHost, target: ReadinessTarget): Promise<MergeWork | ReadinessStop> => {
   const read = await readPr(deps, target);
   if (read.kind !== 'read') return read;
-  const { pr } = read;
-  if (pr.state === mergeCheck.mergedState) {
-    if (pr.mergedAt === null) return unreadable(checkReasons.noMergeTime);
-    const bound = await bindWork(work, target, read);
-    return bound.kind === 'bound' ? { ...bound, kind: 'work', merged: true, state: [], clean: true } : bound;
-  }
-  const behind = await behindReasonOf(deps, read);
-  const bound = await bindWork(work, target, read);
-  if (bound.kind !== 'bound') return bound;
-  return { ...bound, kind: 'work', merged: false, ...mergeStateOf(pr, target.pr, behind.ok ? behind.value : checkReasons.compareUnreadable) };
+  const { pr, repo } = read;
+  const merged = pr.state === mergeCheck.mergedState;
+  if (merged && pr.mergedAt === null) return unreadable(checkReasons.noMergeTime);
+  const state = merged ? { state: [], clean: true } : mergeStateOf(pr, target.pr);
+  return { kind: 'work', pr, repo, item: await itemOf(work, target, pr), merged, ...state };
 };

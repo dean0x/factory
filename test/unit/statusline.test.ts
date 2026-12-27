@@ -26,8 +26,8 @@ const OWNER_OUTPUT = 'owner \u001b[32mgreen\u001b[0m  line\nsecond line\n';
 const PREFIX = 'demo layer 1  ';
 const PREFIXED_OWNER_OUTPUT = `${PREFIX}${OWNER_OUTPUT}`;
 const ONE_STDERR_LINE = /^factory hook: [^\n]+\n$/;
-/** The failure of a group run that passes its time limit: the stop of the group is a SIGKILL. */
-const TIMED_OUT = 'cannot run /bin/sh: SIGKILL';
+/** The failure of a run that passes the time limit of the port. */
+const TIMED_OUT = 'cannot run /bin/sh: timed out';
 
 /** The environment that Claude Code gives the status line of a session that factory started. The names are written out: they are the contract. */
 const IN_FACTORY = { XDG_STATE_HOME: '/state', FACTORY_HOME: HOME, FACTORY_SESSION: NODE_ID };
@@ -120,7 +120,7 @@ describe('factory hook statusline: the command of the owner', () => {
     expect((await statusline(make({ statusline: OWNER_COMMAND, run: () => exited(0, '') }))).out).toBe(PREFIX);
   });
 
-  it('runs the command with /bin/sh -c, the same input text, the time limit of the wrapper, the environment of the process and its own process group', async () => {
+  it('runs the command with /bin/sh -c, the same input text and the environment of the process', async () => {
     const stdin = ` ${input()}\n\n`;
     const deps = make({ statusline: OWNER_COMMAND, stdin, run: () => exited(0, OWNER_OUTPUT) });
     await statusline(deps);
@@ -129,9 +129,7 @@ describe('factory hook statusline: the command of the owner', () => {
       command: '/bin/sh',
       args: ['-c', OWNER_COMMAND],
       input: stdin,
-      timeoutMs: hookNames.statuslineTimeoutMs,
       inheritEnv: true,
-      processGroup: true,
     });
   });
 
@@ -252,7 +250,7 @@ describe('factory hook statusline: the fallback line', () => {
     expect(exit.err).not.toContain('half an output');
     const late = await statusline(make({ statusline: OWNER_COMMAND, run: () => failure(TIMED_OUT) }));
     expect(late.err).toMatch(ONE_STDERR_LINE);
-    expect(late.err).toContain('SIGKILL');
+    expect(late.err).toContain('timed out');
   });
 
   it('does not repeat the command of the owner on stderr', async () => {
@@ -359,30 +357,21 @@ describe('factory hook statusline: the context percent', () => {
     expect(lineOf(deps)).toEqual(stored);
   });
 
-  it.each([[101], [100.6], [-1], [1e9]])('writes nothing for the percent %s, which is outside 0-100, and prints one line on stderr', async (given) => {
-    const deps = make({ stdin: withWindow({ used_percentage: given }) });
-    const before = snapshot(deps);
-    const result = await statusline(deps);
-    expect(result.code).toBe(0);
-    expect(result.out).toBe(`${PREFIX}context ?%`);
-    expect(result.err).toMatch(ONE_STDERR_LINE);
-    expect(result.err).toContain('0-100');
-    expect(snapshot(deps)).toBe(before);
-  });
+  it('shows and records a percent above 100', async () => {
+    const given = make({ stdin: withWindow({ used_percentage: 104 }) });
+    expect(await statusline(given)).toEqual({ code: 0, out: `${PREFIX}context 104%`, err: '' });
+    expect(lineOf(given)).toMatchObject({ context_pct: 104, pct_at: NOW });
 
-  it('writes nothing for a sum that is above 100 percent', async () => {
-    const window = { used_percentage: 12, current_usage: { input_tokens: 1_010_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } };
-    const deps = make({ stdin: withWindow(window) });
-    const result = await statusline(deps);
-    expect(result.out).toBe(`${PREFIX}context ?%`);
-    expect(result.err).toMatch(ONE_STDERR_LINE);
-    expect(heartbeatFiles(deps)).toEqual([]);
+    const usage = { input_tokens: 1_010_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    const counted = make({ stdin: withWindow({ used_percentage: 12, current_usage: usage }) });
+    expect(await statusline(counted)).toEqual({ code: 0, out: `${PREFIX}context 101%`, err: '' });
+    expect(lineOf(counted)).toMatchObject({ context_pct: 101 });
   });
 });
 
 describe('factory hook statusline: the checks of the write', () => {
-  it('writes nothing for a FACTORY_SESSION that is not the id of the node, and still prints a line (one stderr line)', async () => {
-    const deps = make({ statusline: OWNER_COMMAND, env: { FACTORY_SESSION: 'someone-else' }, run: () => exited(0, OWNER_OUTPUT) });
+  it('writes nothing for a FACTORY_SESSION that is not an id, and still prints a line (one stderr line)', async () => {
+    const deps = make({ statusline: OWNER_COMMAND, env: { FACTORY_SESSION: 'Someone Else' }, run: () => exited(0, OWNER_OUTPUT) });
     const result = await statusline(deps);
     expect(result.code).toBe(0);
     expect(result.out).toBe('context 8%');
@@ -413,13 +402,10 @@ describe('factory hook statusline: the checks of the write', () => {
     expect(deps.files.get(FILE)).toBe(before);
   });
 
-  it('writes nothing for the id of a worker that has no record, and still prints a line', async () => {
+  it('records the percent for the id of a worker that has no record', async () => {
     const deps = make({ env: { FACTORY_SESSION: 'fix-login' } });
-    const result = await statusline(deps);
-    expect(result.code).toBe(0);
-    expect(result.out).toBe('context 8%');
-    expect(result.err).toMatch(ONE_STDERR_LINE);
-    expect(heartbeatFiles(deps)).toEqual([]);
+    expect(await statusline(deps)).toEqual({ code: 0, out: `${PREFIX}context 8%`, err: '' });
+    expect(lineOf(deps)).toMatchObject({ context_pct: 8, session_marker: 'fix-login' });
   });
 
   it.each([
@@ -563,82 +549,6 @@ describe('factory hook statusline: the input', () => {
     expect(result.err).toContain('larger than');
     expect(deps.calls).toEqual([]);
     expect(snapshot(deps)).toBe(before);
-  });
-});
-
-describe('factory hook statusline: the stop signals', () => {
-  /** The number of handlers on each stop signal. */
-  const handlersOf = (deps: FakeDeps): number[] => hookNames.stopSignals.map((name) => deps.signals.listenerCount(name));
-  const NONE = hookNames.stopSignals.map(() => 0);
-  const ONE_EACH = hookNames.stopSignals.map(() => 1);
-
-  it('stops on the signals SIGTERM, SIGHUP and SIGINT', () => {
-    expect([...hookNames.stopSignals]).toEqual(['SIGTERM', 'SIGHUP', 'SIGINT']);
-  });
-
-  it('has a handler for each stop signal while the command of the owner runs, and none before or after', async () => {
-    let during: number[] = [];
-    const deps = make({
-      statusline: OWNER_COMMAND,
-      run: () => {
-        during = handlersOf(deps);
-        return exited(0, OWNER_OUTPUT);
-      },
-    });
-    expect(handlersOf(deps)).toEqual(NONE);
-    expect(await statusline(deps)).toEqual({ code: 0, out: PREFIXED_OWNER_OUTPUT, err: '' });
-    expect(during).toEqual(ONE_EACH);
-    expect(handlersOf(deps)).toEqual(NONE);
-  });
-
-  it('removes the handlers when the command does not end in time', async () => {
-    const deps = make({ statusline: OWNER_COMMAND, run: () => failure(TIMED_OUT) });
-    expect((await statusline(deps)).out).toBe(`${PREFIX}context 8%`);
-    expect(handlersOf(deps)).toEqual(NONE);
-  });
-
-  it('removes the handlers when the route throws', async () => {
-    const deps = make();
-    const throwing: Deps = {
-      ...deps,
-      readStdin: async () => {
-        throw new Error('boom');
-      },
-    };
-    expect((await statusline(throwing)).err).toMatch(/internal error: boom/);
-    expect(handlersOf(deps)).toEqual(NONE);
-  });
-
-  it.each(hookNames.stopSignals)('aborts the signal of the command of the owner on %s, and still exits 0', async (name) => {
-    let aborted: boolean | undefined;
-    const deps = make({
-      statusline: OWNER_COMMAND,
-      run: (call) => {
-        expect(call.signal?.aborted).toBe(false);
-        deps.signals.emit(name);
-        aborted = call.signal?.aborted;
-        return failure(TIMED_OUT);
-      },
-    });
-    const result = await statusline(deps);
-    expect(aborted).toBe(true);
-    expect(result.code).toBe(0);
-    expect(result.out).toBe(`${PREFIX}context 8%`);
-    expect(handlersOf(deps)).toEqual(NONE);
-  });
-
-  it('installs no handler for an event of the hook', async () => {
-    const deps = make();
-    let during: number[] = [];
-    const spy: Deps = {
-      ...deps,
-      readStdin: (maxBytes) => {
-        during = handlersOf(deps);
-        return deps.readStdin(maxBytes);
-      },
-    };
-    await runLine(['hook', hookNames.events[0]], spy);
-    expect(during).toEqual(NONE);
   });
 });
 

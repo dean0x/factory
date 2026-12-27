@@ -751,27 +751,27 @@ describe('worker list: the board port', () => {
 });
 
 describe('worker list: the name of a folder prints clean', () => {
-  const BIDI = String.fromCodePoint(0x202e);
-  const NAME = `bad${BIDI}na\nme`;
+  const ESCAPE = String.fromCodePoint(0x1b);
+  const NAME = `bad${ESCAPE}na\nme`;
 
-  it('shows the name of a folder with a bidi mark and a line break as one clean text in the warning', async () => {
+  it('shows the name of a folder with a control character and a line break as one clean text in the warning', async () => {
     const made = await make({ workers: [{ id: 'alpha', line: { event: 'Stop', percent: 5 } }] });
     made.deps.seed(`/w/node/.factory/workers/${NAME}/worker.json`, '{}');
     const output = await listed(made);
     expect(output.warnings).toHaveLength(1);
-    expect(output.warnings[0]).toContain('"badna\\nme"');
+    expect(output.warnings[0]).toContain('"bad\\u001bna\\nme"');
     expect(output.warnings[0]).not.toMatch(/[\n\r\t]/);
-    expect(output.warnings[0]).not.toContain(BIDI);
+    expect(output.warnings[0]).not.toContain(ESCAPE);
   });
 
-  it('prints no hidden character in the JSON, for the name of a folder that has some', async () => {
+  it('prints no raw control character in the JSON, for the name of a folder that has some', async () => {
     const made = await make({ workers: [{ id: 'alpha', line: { event: 'Stop', percent: 5 } }] });
     made.deps.seed(`/w/node/.factory/workers/${NAME}/worker.json`, '{}');
     const sink = captureSink();
     expect(await runCli(['worker', 'list', '--home', HOME, '--json'], made.deps, sink)).toBe(0);
     const text = sink.out.join('');
-    expect(text).not.toContain(BIDI);
-    expect(JSON.parse(text).invalid).toEqual([{ name: '"badna\\nme"', reason: expect.any(String) }]);
+    expect(text).not.toContain(ESCAPE);
+    expect(JSON.parse(text).invalid).toEqual([{ name: '"bad\\u001bna\\nme"', reason: expect.any(String) }]);
   });
 });
 
@@ -884,11 +884,11 @@ describe('worker mark: the hold word of a worker', () => {
 
   it('echoes a word that is not a mark as one clean and short text', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
-    const bidi = String.fromCodePoint(0x202e);
-    const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', `pa${bidi}rked\n${'x'.repeat(80)}`] }));
+    const escape = String.fromCodePoint(0x1b);
+    const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', `pa${escape}rked\n${'x'.repeat(80)}`] }));
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.message).not.toContain(bidi);
+      expect(result.error.message).not.toContain(escape);
       expect(result.error.message).not.toContain('x'.repeat(41));
     }
   });

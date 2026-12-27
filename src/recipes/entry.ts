@@ -5,7 +5,6 @@ import type { CliResult } from '../cli/errors.js';
 import type { Command } from '../cli/table.js';
 import type { Deps } from '../core/deps.js';
 import { boardKeys, keys, type CommandName, type flags } from '../names.js';
-import type { EventFileInput, EventWrite } from '../report/event-file.js';
 import type { BlockInput, BlockTemplate } from '../templates/types.js';
 
 /** A step of the work that the link of a request can name, as a recipe names it. */
@@ -128,7 +127,6 @@ export interface WorkHost {
   readonly find: (query: Pick<WorkItemQuery, 'point' | typeof flags.ref | 'branch' | 'recordedHead'>) => Promise<CliResult<WorkItemLookup>>;
   readonly facts: (target: Omit<RequestLink, 'point'> & { readonly project?: string }) => Promise<CliResult<WorkFacts>>;
   readonly record: (target: { readonly item: string; readonly ref: string; readonly head?: string; readonly project?: string }) => Promise<CliResult<RecordedWork>>;
-  readonly writeEvent: (event: EventFileInput) => Promise<CliResult<EventWrite>>;
 }
 
 /**
@@ -139,7 +137,7 @@ export interface WorkHost {
  * - `locateNode` gives the folder of the node: the folder of the home flag, else the one that the current folder is in.
  * - `loadProject` reads the config of the node in `home` and gives one project. The id names it. Without an id, the node must list
  *   exactly one project. Any other case is a usage error (exit 2) that lists the projects.
- * - `openWork` finds the node and loads its config. Record access also checks that the board names a closed state.
+ * - `openWork` finds the node and loads its config. Record access also updates the usage tasks after a change of the board.
  */
 export interface RecipeHost {
   readonly registry: RecipeRegistry;

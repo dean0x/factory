@@ -123,20 +123,6 @@ describe('node children', () => {
     expect(output.failed).toBe(false);
   });
 
-  it('cleans each cell of a row before it measures the columns', async () => {
-    const deps = make({
-      children: [
-        { id: 'web', address: 'file:///w/we‮b-factory' },
-        { id: 'api', address: 'file:///w/api-factory' },
-      ],
-    });
-    const output = await succeeded(deps, 'children');
-    expect(output.lines.map((line) => line.text)).toEqual([
-      'web  file:///w/web-factory  -  unknown: no factory.yaml found there',
-      'api  file:///w/api-factory  -  unknown: no factory.yaml found there',
-    ]);
-  });
-
   it('cuts a cell of a row to the display width', async () => {
     const address = `file:///w/${'a'.repeat(300)}`;
     const deps = make({ children: [{ id: 'web', address }] });
@@ -637,7 +623,7 @@ describe('node tree', () => {
       reason: null,
       report: {
         source: '/c/web/report.json',
-        id: 'we\u202Eb\nevil',
+        id: 'we\u0007b\nevil',
         address: 'file:///c/web',
         layer: 1,
         counts: { workers: 1, inProgress: 2, requests: 3, children: 4 },
@@ -649,11 +635,11 @@ describe('node tree', () => {
     const nodeOf = { home: HOME, config: configOf('mgr', 2) };
 
     it('cleans each part of a line and cuts it to the display width', () => {
-      const output = treeOutput(nodeOf, { rows: [rowOf(), rowOf({ state: 'unknown', reason: 'a\nb\u202E' })], omitted: 0 });
+      const output = treeOutput(nodeOf, { rows: [rowOf(), rowOf({ state: 'unknown', reason: 'a\nb\u0007' })], omitted: 0 });
       const [, first, second] = textOf(output);
       expect(first).toBe(`  web evil  ok  workers 1, in progress 2, requests 3, children 4  5s  reported by ${'x'.repeat(108)}`);
       expect(second).toContain('  unknown: a b  ');
-      for (const line of textOf(output)) expect(line).not.toMatch(/[\n\r\u202E]/);
+      for (const line of textOf(output)) expect(line).not.toMatch(/[\n\r\u0007]/);
     });
 
     it('keeps the text of the child in the field report of the document, and nowhere else', () => {

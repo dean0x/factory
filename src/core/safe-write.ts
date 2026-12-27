@@ -30,25 +30,16 @@ export const writeInFolder = async (deps: Deps, target: FolderTarget, text: stri
 /**
  * Create a new file in the folder with the text, and give its path. The call makes the folder when it does not exist, but never a
  * folder above it: a parent that is not there is a failure (exit 1), also when it went away after the caller looked. The call never
- * replaces a path. By default, a path that exists is a failure. With `accept-file`, a file at that path gives null, and any other
- * path is a failure. A failed write leaves no part of the file.
+ * replaces a path: a path that exists is a failure. A failed write leaves no part of the file.
  */
-export function createInFolder(deps: Deps, target: FolderTarget, text: string): Promise<CliResult<string>>;
-export function createInFolder(deps: Deps, target: FolderTarget, text: string, onExists: 'accept-file'): Promise<CliResult<string | null>>;
-export async function createInFolder(
-  deps: Deps, target: FolderTarget, text: string, onExists?: 'accept-file',
-): Promise<CliResult<string | null>> {
+export const createInFolder = async (deps: Deps, target: FolderTarget, text: string): Promise<CliResult<string>> => {
   const folder = await deps.fs.mkdirOne(target.folder, target.folderMode);
   if (!folder.ok) return folder;
   const file = join(target.folder, target.name);
   const created = await deps.fs.writeTextExclusive(file, text, target.mode);
   if (!created.ok) return created;
-  if (created.value) return ok(file);
-  if (onExists === undefined) return failure(`cannot write ${file}: it exists already`);
-  const found = await deps.fs.stat(file);
-  if (!found.ok) return found;
-  return found.value === 'file' ? ok(null) : failure(`cannot write ${file}: it is not a file`);
-}
+  return created.value ? ok(file) : failure(`cannot write ${file}: it exists already`);
+};
 
 /** The bounds of a lock beside a file, and the end of its name: the lock file is the name of the file and the suffix. */
 export interface FolderLock extends LockPolicy {

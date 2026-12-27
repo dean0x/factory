@@ -624,9 +624,7 @@ const attachedEndOf = (code: number | null, signal: NodeJS.Signals | null): Atta
 /**
  * Run the program with the terminal of this process (`Deps.runAttached`). A held run starts the program as the leader of a new
  * process group with no standard input. While it runs, INT, TERM and HUP go on to that group only, and the handlers are removed at
- * every end. At `maxMs` the group gets TERM, then KILL after `killGraceMs`; the run ends `GROUP_STOP_GRACE_MS` after the KILL, also
- * when the first process has not ended. When the first process ends after `maxMs`, the group gets KILL once at that moment, the
- * timers end, and the run ends at once. A run that is not held has no group, no handler and no limit.
+ * every end. A run that is not held has no group and no handler.
  */
 const runAttachedProgram = (command: string, args: readonly string[], options: AttachedOptions = {}): Promise<AttachedEnd> =>
   new Promise((resolve) => {
@@ -645,9 +643,6 @@ const runAttachedProgram = (command: string, args: readonly string[], options: A
       resolve({ kind: 'spawn', code: errorCode(error) });
       return;
     }
-    const timers: { limit?: NodeJS.Timeout; kill?: NodeJS.Timeout; end?: NodeJS.Timeout } = {};
-    let limited = false;
-    let killSent = false;
     let settled = false;
 
     const toGroup = (signal: NodeJS.Signals): void => {
@@ -663,39 +658,13 @@ const runAttachedProgram = (command: string, args: readonly string[], options: A
     const settle = (end: AttachedEnd): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timers.limit);
-      clearTimeout(timers.kill);
-      clearTimeout(timers.end);
       for (const { signal, handler } of forwarders) process.off(signal, handler);
-      child.off('close', onClose);
-      // After the limit the first process may still run. Then the run does not wait for it.
-      child.unref();
       resolve(end);
-    };
-    const onClose = (code: number | null, signal: NodeJS.Signals | null): void => {
-      if (!limited) {
-        settle(attachedEndOf(code, signal));
-        return;
-      }
-      // The first process has ended after the limit. The group number is still ours now, so one KILL stops what is left of the group.
-      // The timers end here, so no later KILL can reach a group that has taken the number.
-      if (!killSent) toGroup('SIGKILL');
-      settle({ kind: 'limit' });
-    };
-    const stopAtLimit = (): void => {
-      limited = true;
-      toGroup('SIGTERM');
-      timers.kill = setTimeout(() => {
-        killSent = true;
-        toGroup('SIGKILL');
-        timers.end = setTimeout(() => settle({ kind: 'limit' }), GROUP_STOP_GRACE_MS);
-      }, options.killGraceMs ?? GROUP_STOP_GRACE_MS);
     };
 
     for (const { signal, handler } of forwarders) process.on(signal, handler);
-    if (held && options.maxMs !== undefined) timers.limit = setTimeout(stopAtLimit, options.maxMs);
     child.once('error', (error) => settle({ kind: 'spawn', code: errorCode(error) }));
-    child.on('close', onClose);
+    child.on('close', (code, signal) => settle(attachedEndOf(code, signal)));
   });
 
 /** The largest pid of a 32-bit pid_t. A pid of 0 or 1, or a negative pid, names a process group or every process. */

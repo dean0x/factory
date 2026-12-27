@@ -1,4 +1,4 @@
-import type { CliError, CliResult } from '../cli/errors.js';
+import type { CliResult } from '../cli/errors.js';
 import { displayLine, tableLines, type CommandOutput, type OutLine } from '../cli/output.js';
 import { fileTransport } from '../comms/transport.js';
 import type { Deps } from '../core/deps.js';
@@ -30,22 +30,15 @@ const cellsOf = (entry: WorkerStatus): readonly string[] =>
     entry.idle ? statusWords.idle.yes : statusWords.idle.no,
   ].map((cell) => displayLine(cell));
 
-/** A fault of the report file that does not stop `status`: one warning line, with the reason as one clean line. */
-const notWritten = (error: CliError): CliResult<readonly string[]> =>
-  ok([`the report file was not written: ${displayLine(error.message)}`]);
-
 /**
- * Write the report file from the facts that this run read, so `status` and `report` give one picture. The writer makes no file and
- * no folder for a node with no factory folder, and that is no fault. A link at the file, at its folder or at the factory folder is a
- * security stop (exit 4), the only error here. Any other fault gives a warning line: a board that cannot be read (the report would
- * hold a wrong picture), a document over a cap and a write that fails. A warning never changes the exit code or the text of `status`.
+ * Write the report file from the facts that this run read. The writer makes no file and no folder for a node with no factory folder,
+ * and that is no fault. A board that cannot be read (the report would hold a wrong picture) and a write that fails give one warning
+ * line. A warning never changes the exit code or the text of `status`.
  */
-const refreshReport = async (deps: Deps, home: string, facts: NodeFacts): Promise<CliResult<readonly string[]>> => {
+const refreshReport = async (deps: Deps, home: string, facts: NodeFacts): Promise<readonly string[]> => {
   const document = reportDocOf(facts);
-  if (!document.ok) return notWritten(document.error);
-  const written = await writeReportFile(deps, home, document.value);
-  if (written.ok) return ok([]);
-  return written.error.kind === 'safety' ? written : notWritten(written.error);
+  const written = document.ok ? await writeReportFile(deps, home, document.value) : document;
+  return written.ok ? [] : [`the report file was not written: ${displayLine(written.error.message)}`];
 };
 
 /** The run record adds at most one warning. It does not change the report or the status JSON. */
@@ -72,8 +65,8 @@ const refreshWarning = async (deps: Deps, home: string): Promise<string | null> 
 /**
  * `status`: each worker with its state, its work item and its idle state. It reads the facts of the node with the one builder of the
  * report (`readNodeFacts`), which reads what `worker list` reads (the registry, one list of the panes and the last-seen line of each
- * worker) and asks the work item port for the work items. Its one change is the report file, which it writes from the same facts as
- * `report` does (`refreshReport`). With no tmux session of this factory, every worker is stopped. A worker is idle only when its pane
+ * worker) and asks the work item port for the work items. Its one change is the report file, which it writes from the same facts
+ * (`refreshReport`). With no tmux session of this factory, every worker is stopped. A worker is idle only when its pane
  * lives, its session waits at the prompt and its last event is older than `limits.idle_after`. The work item is shown but it does
  * not set the idle state. The port is a required parameter, so no caller can leave the work items out. Each worker of the JSON carries the
  * `boardRowOf` facts, the same as in `worker list`, and its `workItem` holds the evidence alone (`evidenceOf`). Each cell of the table is one
@@ -91,7 +84,6 @@ export const runStatus = async (
   const read = await readNodeFacts(deps, { home, config, board: connector, workItems, transport: fileTransport(deps, registry) });
   if (!read.ok) return read;
   const refreshed = await refreshReport(deps, home, read.value);
-  if (!refreshed.ok) return refreshed;
   const refresh = await refreshWarning(deps, home);
   const { entries, invalid, running, warnings } = read.value.status;
   return ok({
@@ -114,7 +106,7 @@ export const runStatus = async (
       })),
       invalid,
     },
-    warnings: [...warnings, ...refreshed.value, ...(refresh === null ? [] : [refresh])],
+    warnings: [...warnings, ...refreshed, ...(refresh === null ? [] : [refresh])],
     failed: false,
   });
 };

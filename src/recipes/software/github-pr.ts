@@ -6,7 +6,6 @@ import { ok } from '../../core/result.js';
 import { toolNames } from '../../core/tools.js';
 import { commandLines, commandText, flags, flagText, ghTimeoutMs, type CommandText } from '../../names.js';
 import { parseJsonText } from '../../state/load.js';
-import { checkReasons } from './words.js';
 
 /**
  * The answer of `gh pr view --json`: the four fields that the merge check reads, under the names that `gh` gives them. A key that
@@ -140,33 +139,6 @@ export const readGhJson = async (deps: Pick<Deps, 'run'>, argv: readonly string[
   if (run.value.stdout.length > maxOutputChars) return { kind: 'too-long' };
   const json = parseJsonText(run.value.stdout);
   return json.ok ? { kind: 'parsed', value: json.value } : { kind: 'not-json' };
-};
-
-/** Read a plain ref before it becomes part of a compare path. */
-export const compareBaseSchema = z.string()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/)
-  .refine((ref) => !ref.includes('..') && ref.split('/').every(
-    (part) => part !== '' && !part.startsWith('.') && !part.endsWith('.') && !part.endsWith('.lock'),
-  ))
-  .brand<'CompareBase'>();
-
-const compareSchema = z.strictObject({ behind_by: z.int().nonnegative() });
-const MAX_COMPARE_CHARS = 1024;
-
-export interface CompareRequest {
-  /** `owner/name` from the parsed project URL. */
-  readonly repo: string;
-  readonly base: z.infer<typeof compareBaseSchema>;
-  /** Full SHA from the parsed PR view, not a mutable branch name. */
-  readonly head: string;
-}
-
-/** Read the behind count at one head. Do not paginate or use text from gh in the result. */
-export const runCompare = async (deps: Deps, { repo, base, head }: CompareRequest): Promise<CliResult<number>> => {
-  const path = `repos/${repo}/compare/${encodeURIComponent(base)}...${head}?per_page=1`;
-  const read = await readGhJson(deps, ['api', '--hostname', mergeCheck.host, '--method', 'GET', path, '--jq', '{behind_by}'], MAX_COMPARE_CHARS);
-  const parsed = read.kind === 'parsed' ? compareSchema.safeParse(read.value) : null;
-  return parsed?.success === true ? ok(parsed.data.behind_by) : failure(checkReasons.compareUnreadable);
 };
 
 const isSha = (text: string): boolean => mergeCheck.shaPattern.test(text);

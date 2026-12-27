@@ -277,8 +277,8 @@ describe('factory hook: the factory folder and the session', () => {
     return message;
   };
 
-  it('writes nothing for a FACTORY_SESSION that is not the id of the node', async () => {
-    expect(await refuses(make({ stdin: payload('Stop'), env: { FACTORY_SESSION: 'someone-else' } }))).toContain('FACTORY_SESSION');
+  it('writes nothing for a FACTORY_SESSION that is not an id', async () => {
+    expect(await refuses(make({ stdin: payload('Stop'), env: { FACTORY_SESSION: 'Someone Else' } }))).toContain('FACTORY_SESSION');
   });
 
   it('writes nothing when FACTORY_SESSION is not set', async () => {
@@ -312,7 +312,7 @@ describe('factory hook: the factory folder and the session', () => {
   });
 });
 
-describe('factory hook: the id of a worker in the registry as the session', () => {
+describe('factory hook: the id of a worker as the session', () => {
   const WORKER_ID = 'fix-login';
   const paths = workerPathsOf(HOME, WORKER_ID);
 
@@ -358,14 +358,11 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     expect(lineOf(deps)).toMatchObject({ session_id: SESSION, event });
   });
 
-  it('writes nothing for an id that has no record, and names the variable', async () => {
+  it('writes the line and the pointer for the id of a worker that has no record', async () => {
     const deps = make({ stdin: payload('Stop'), env: { FACTORY_SESSION: WORKER_ID } });
-    expect(await refuses(deps)).toContain('FACTORY_SESSION');
-  });
-
-  it('writes nothing for an id that differs from the ids of the records', async () => {
-    const deps = await makeWorker({ env: { FACTORY_SESSION: 'someone-else' } });
-    expect(await refuses(deps)).toContain('FACTORY_SESSION');
+    expect(await runHook(deps, ['Stop'])).toEqual(SILENT);
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop', session_marker: WORKER_ID });
+    expect(deps.files.get(paths.lastSessionFile)).toBe(`${SESSION}\n`);
   });
 
   it.each([
@@ -383,21 +380,11 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     expect(snapshot(deps)).toBe(before);
   });
 
-  it.each([
-    ['a record that is not JSON', 'not json'],
-    ['a record with a field too many', JSON.stringify({ extra: 1 })],
-    ['an empty record', ''],
-  ])('writes nothing for %s', async (_name, content) => {
+  it('does not read the record of the worker', async () => {
     const deps = await makeWorker();
-    deps.files.set(paths.recordFile, content);
-    await refuses(deps);
-  });
-
-  it('writes nothing when the record names another id than its folder', async () => {
-    const deps = await makeWorker();
-    const record = JSON.parse(deps.files.get(paths.recordFile) ?? 'null') as Record<string, unknown>;
-    deps.files.set(paths.recordFile, JSON.stringify({ ...record, id: 'other-worker' }));
-    await refuses(deps);
+    deps.files.set(paths.recordFile, 'not json');
+    expect(await runHook(deps, ['Stop'])).toEqual(SILENT);
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop', session_marker: WORKER_ID });
   });
 
   it('writes nothing for a worker record in a folder that holds no config', async () => {
@@ -550,33 +537,15 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     });
   });
 
-  it('exits 0 with an empty stdout and one line on stderr for an id with no record, through runCli', async () => {
-    const deps = make({ stdin: payload('Stop'), env: { FACTORY_SESSION: WORKER_ID } });
-    const before = snapshot(deps);
-    const result = await runLine(['hook', 'Stop'], deps);
-    expect(result.code).toBe(0);
-    expect(result.out).toBe('');
-    expect(result.err).toMatch(/^factory hook: [^\n]+\n$/);
-    expect(snapshot(deps)).toBe(before);
-  });
 });
 
 describe('factory hook: outside a factory session', () => {
-  it.each([[undefined], ['']])('does nothing and touches nothing for FACTORY_HOME %j', async (value) => {
+  it.each([[undefined], ['']])('exits 0, prints one line on stderr and writes nothing for FACTORY_HOME %j', async (value) => {
     const deps = make({ stdin: payload('Stop'), env: { FACTORY_HOME: value } });
     const before = snapshot(deps);
-    const touched: string[] = [];
-    let reads = 0;
-    const spy: Deps = {
-      ...withFsWatch(deps, (method, path) => touched.push(`${method} ${path}`)),
-      readStdin: (maxBytes) => {
-        reads += 1;
-        return deps.readStdin(maxBytes);
-      },
-    };
-    expect(await runHook(spy, ['Stop'])).toEqual(SILENT);
-    expect(touched).toEqual([]);
-    expect(reads).toBe(0);
+    const result = await runLine(['hook', 'Stop'], deps);
+    expect(result).toMatchObject({ code: 0, out: '' });
+    expect(result.err).toMatch(/^factory hook: [^\n]+\n$/);
     expect(snapshot(deps)).toBe(before);
   });
 });
@@ -722,7 +691,6 @@ describe('factory hook: the role text of a worker session', () => {
     ['no home variable', { FACTORY_HOME: undefined }],
     ['an empty session marker', { FACTORY_SESSION: '' }],
     ['an id that is not a slug', { FACTORY_SESSION: '../fix-login' }],
-    ['a slug with no record', { FACTORY_SESSION: 'other-worker' }],
   ])('prints nothing to stdout for %s, with a decoy file in place', async (_name, env) => {
     const deps = await makeStart({ env });
     deps.seed(DECOY_FILE, 'DECOY TEXT');
@@ -766,7 +734,6 @@ describe('factory hook: the role text of a worker session', () => {
     });
 
     it.each([
-      ['a slug with no record', { FACTORY_SESSION: 'other-worker' }],
       ['an id that is not a slug', { FACTORY_SESSION: '../fix-login' }],
       ['an empty session marker', { FACTORY_SESSION: '' }],
     ])('prints nothing to stdout for %s: a fault of the identity cannot prove a worker', async (_name, env) => {
@@ -775,13 +742,6 @@ describe('factory hook: the role text of a worker session', () => {
       expect(ran.code).toBe(0);
       expect(ran.out).toEqual([]);
       expect(ran.err).toHaveLength(1);
-    });
-
-    it('prints nothing to stdout for a worker whose record is a link', async () => {
-      const links: Record<string, string> = {};
-      const deps = await makeStart({ links, stdin: 'this is not json' });
-      links[paths.recordFile] = '/elsewhere/worker-record';
-      expect((await ranFor(deps)).out).toEqual([]);
     });
 
     it.each(hookNames.events.filter((event) => event !== 'SessionStart'))(
@@ -942,7 +902,7 @@ describe('factory hook through runCli: exit 0 and an empty stdout on every path'
     ['an unknown flag', ['hook', '--bogus', 'Stop'], () => make({ stdin: stopInput })],
     ['the help flag', ['hook', '--help'], () => make({ stdin: stopInput })],
     ['the json flag', ['hook', 'Stop', '--json'], () => make({ stdin: stopInput })],
-    ['a session that is not the node', ['hook', 'Stop'], () => make({ stdin: stopInput, env: { FACTORY_SESSION: 'other' } })],
+    ['a session marker that is not an id', ['hook', 'Stop'], () => make({ stdin: stopInput, env: { FACTORY_SESSION: 'Not An Id' } })],
     ['a heartbeat folder that is a link', ['hook', 'Stop'], () => make({ stdin: stopInput, links: { [FOLDER]: '/elsewhere' } })],
   ])('exits 0 and prints nothing to stdout for %s', async (_name, argv, build) => {
     const result = await runLine(argv, build());
@@ -951,7 +911,7 @@ describe('factory hook through runCli: exit 0 and an empty stdout on every path'
   });
 
   it('exits 0 on Windows too, before the check of the platform', async () => {
-    const result = await runLine(['hook', 'Stop'], make({ stdin: stopInput, os: 'win32', env: { FACTORY_HOME: undefined } }));
+    const result = await runLine(['hook', 'Stop'], make({ stdin: stopInput, os: 'win32' }));
     expect(result).toEqual({ code: 0, out: '', err: '' });
   });
 
@@ -959,11 +919,6 @@ describe('factory hook through runCli: exit 0 and an empty stdout on every path'
     const deps = make({ stdin: stopInput });
     expect(await runLine(['hook', 'Stop'], deps)).toEqual({ code: 0, out: '', err: '' });
     expect(lineOf(deps)).toMatchObject({ event: 'Stop', session_id: SESSION });
-  });
-
-  it('prints nothing at all outside a factory session', async () => {
-    const deps = make({ stdin: stopInput, env: { FACTORY_HOME: undefined } });
-    expect(await runLine(['hook', 'Stop'], deps)).toEqual({ code: 0, out: '', err: '' });
   });
 
   it('prints one line on stderr when it writes nothing, and names the reason', async () => {

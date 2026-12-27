@@ -75,7 +75,7 @@ export interface Layout {
   readonly inboxDir: string;
   /** The folder of the review results of the node: the kept place, because the free of a worker deletes its inbox. Git ignores it. */
   readonly reviewsDir: string;
-  /** The event file folder: it holds the report of this node for the parent node. Git ignores it. */
+  /** The outbox folder: it holds the report of this node for the parent node. Git ignores it. */
   readonly outboxDir: string;
   /** The report of this node: the file that a parent node reads. */
   readonly reportFile: string;

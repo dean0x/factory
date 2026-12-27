@@ -183,8 +183,8 @@ describe('the words and the flags of track', () => {
 
 describe('track: a track name from the board file is one line', () => {
   it.each([
-    ['a bidi mark', 0x202e],
-    ['a line separator', 0x2028],
+    ['an escape character', 0x1b],
+    ['a next line character', 0x85],
     ['a line break', 0x0a],
   ])('prints a track name that holds %s in one line and without the character', async (_name, code) => {
     const mark = String.fromCodePoint(code);

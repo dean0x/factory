@@ -232,7 +232,7 @@ describe('action tree walk', () => {
 
   it('reports a step cap even when the output cap leaves that row out', async () => {
     const deps = worldOf([nodeOf('a')]).deps;
-    const children = Array<ActionEntry>(treeLimits.maxNodes * reportLimits.maxChildren + 1).fill(actionEntry('a'));
+    const children = Array<ActionEntry>(treeLimits.maxNodes * treeLimits.maxChildren + 1).fill(actionEntry('a'));
     let last: ActionRow | undefined;
     const walk = await actionOf(deps, actionEntry(OWN_ID, children), (row) => { last = row; });
     expect(last).toMatchObject({ exitCode: 1, reason: treeReasons.stepCap });
@@ -521,11 +521,11 @@ describe('tree walk: the caps', () => {
   });
 
   it('keeps at most the line cap of rows, and counts the rows that it left out', async () => {
-    const bad = Array.from({ length: reportLimits.maxChildren }, (_, at) => ({ id: `x${at}`, address: 'ssh://host/x' }));
+    const bad = Array.from({ length: treeLimits.maxChildren }, (_, at) => ({ id: `x${at}`, address: 'ssh://host/x' }));
     const folders = Array.from({ length: 11 }, (_, at) => `p${at}`);
     const world = worldOf(folders.map((name) => nodeOf(name, [], { children: bad.map(childRowOf) })));
     const walk = await walkOf(world, names(...folders));
-    const total = folders.length * (1 + reportLimits.maxChildren);
+    const total = folders.length * (1 + treeLimits.maxChildren);
     expect(total).toBeGreaterThan(treeLimits.maxLines);
     expect(walk.rows).toHaveLength(treeLimits.maxLines);
     expect(walk.omitted).toBe(total - treeLimits.maxLines);

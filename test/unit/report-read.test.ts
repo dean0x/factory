@@ -264,7 +264,7 @@ describe('child report reader: the content of the file', () => {
   });
 
   it.each([
-    ['a document with a key that is not on the list', { ...REPORT, session: 'abc' }],
+    ['a document with a field left out', { ...REPORT, workers: undefined }],
     ['a document with a wrong type', { ...REPORT, workers: 'none' }],
     ['a document of version 1.5, which is not a whole number', { ...REPORT, schemaVersion: 1.5 }],
     ['a document of version 0', { ...REPORT, schemaVersion: 0 }],
@@ -281,11 +281,17 @@ describe('child report reader: the content of the file', () => {
   });
 
   it('shows no key name or value of a document that does not pass the schema', async () => {
-    const text = JSON.stringify({ ...REPORT, leakedKeyName: 'LEAKED-VALUE' });
+    const text = JSON.stringify({ ...REPORT, workers: { leakedKeyName: 'LEAKED-VALUE' } });
     const result = await readChildReport(childWith(text), ADDRESS, BIG);
     expect(unknownOf(result).reason).toBe(childReasons.reportInvalid);
     expect(JSON.stringify(result)).not.toContain('leakedKeyName');
     expect(JSON.stringify(result)).not.toContain('LEAKED-VALUE');
+  });
+
+  it('reads a document of a later program with one more field, and drops that field', async () => {
+    const result = await readChildReport(childWith(JSON.stringify({ ...REPORT, later: 'abc' })), ADDRESS, BIG);
+    if (result.state !== 'read') throw new Error('the report should read');
+    expect(result.report).not.toHaveProperty('later');
   });
 
   it('gives a report that passes the schema as the schema returns it', async () => {

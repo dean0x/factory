@@ -291,7 +291,7 @@ describe('factory node tree (built binary)', () => {
   };
 
   const reportIn = async (home: string): Promise<void> => {
-    const result = await box.run(['report', '--home', home]);
+    const result = await box.run(['status', '--home', home]);
     expect(result.code, result.stderr).toBe(0);
   };
 
@@ -339,9 +339,8 @@ describe('factory node tree (built binary)', () => {
     await reportIn(shop);
     await reportIn(middle);
 
-    const result = await box.run(['report', '--json', '--home', manager]);
-    expect(result.code, result.stderr).toBe(0);
-    const report = JSON.parse(result.stdout) as { children: { id: string; state: string; counts: unknown; age: number | null }[] };
+    await reportIn(manager);
+    const report = JSON.parse(await readFile(reportFileOf(manager), 'utf8')) as { children: { id: string; state: string; counts: unknown; age: number | null }[] };
     expect(report.children.map((child) => child.id)).toEqual(['mid']);
     expect(report.children[0]).toMatchObject({ state: 'ok', counts: { workers: 0, inProgress: 0, requests: 0, children: 1 } });
     expect(typeof report.children[0]?.age).toBe('number');
@@ -374,7 +373,7 @@ describe('factory node tree (built binary)', () => {
     expect(tree.nodes[0]).toMatchObject({ state: 'mismatch', report: { id: 'mid' } });
   });
 
-  it('reads a child whose config and report file are links, in node children, report and node tree', async () => {
+  it('reads a child whose config and report file are links, in node children, status and node tree', async () => {
     await threeLayers();
     await reportIn(shop);
     await reportIn(middle);
@@ -386,8 +385,8 @@ describe('factory node tree (built binary)', () => {
 
     const listed = await node('children', '--json');
     expect(JSON.parse(listed.stdout), listed.stderr).toMatchObject({ children: [{ id: 'mid', status: 'ok', reason: null }] });
-    const reported = await box.run(['report', '--json', '--home', manager]);
-    expect(JSON.parse(reported.stdout), reported.stderr).toMatchObject({ children: [{ id: 'mid', state: 'ok', counts: { children: 1 } }] });
+    await reportIn(manager);
+    expect(JSON.parse(await readFile(reportFileOf(manager), 'utf8'))).toMatchObject({ children: [{ id: 'mid', state: 'ok', counts: { children: 1 } }] });
     const tree = await treeJson();
     expect(tree.verdict).toBe('ok');
     expect(tree.nodes.map((row) => [row.report.id, row.state])).toEqual([['mid', 'ok'], ['web', 'ok']]);

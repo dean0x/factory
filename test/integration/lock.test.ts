@@ -120,14 +120,19 @@ describe('lock run with real processes', { timeout: TEST_TIMEOUT_MS }, () => {
 
   it.each([
     ['a program that is not found', ['lock', 'run', '--', 'factory-no-such-program'], 1, lockWords.notFound],
-    ['the program itself', ['lock', 'run', '--', 'factory', 'version'], 4, lockWords.refused],
-    ['the node program with the script of this program', ['lock', 'run', '--', process.execPath, DIST, 'version'], 4, lockWords.refused],
     ['no double dash', ['lock', 'run'], 2, lockWords.usage],
   ])('writes one line that starts with the program and the fixed word for %s, and nothing on stdout', async (_name, argv, code, word) => {
     const run = await factory(argv).done;
     expect(run.code).toBe(code);
     expect(run.stdout).toBe('');
     expect(run.stderr.split('\n')[0]).toMatch(new RegExp(`^error: factory lock run: ${word}\\. `));
+  });
+
+  it('runs a command of this program as the child', async () => {
+    const run = await factory(['lock', 'run', '--', process.execPath, DIST, 'version']).done;
+    expect(run).toMatchObject({ code: 0, stderr: '' });
+    expect(run.stdout).toMatch(/\d+\.\d+\.\d+/);
+    expect(await exists(lockFile())).toBe(false);
   });
 
   it('starts the second child only after the first child has ended', async () => {

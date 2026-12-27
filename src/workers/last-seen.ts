@@ -39,7 +39,7 @@ const lastSeenSchema = z
     [keys.eventAt]: time.nullable(),
     [keys.startSource]: z.enum(hookNames.startSources).optional(),
     [keys.finishedAt]: time.optional(),
-    [keys.contextPct]: z.number().min(lastSeen.minPercent).max(lastSeen.maxPercent).nullable(),
+    [keys.contextPct]: z.number().nullable(),
     [keys.pctAt]: time.nullable(),
     [keys.sessionMarker]: slug.optional(),
   })
@@ -75,17 +75,6 @@ export type LastSeenRead =
 export type LastSeenChange =
   | { readonly kind: 'event'; readonly event: HookEvent; readonly startSource?: HookStartSource }
   | { readonly kind: 'percent'; readonly percent: number | null };
-
-/**
- * The context percent of a status line input. A null, an absent or a non-numeric value means no percent (null). A number
- * outside 0-100 is a failure: the caller writes nothing.
- */
-export const parsePercent = (value: unknown): CliResult<number | null> => {
-  if (typeof value !== 'number' || Number.isNaN(value)) return ok(null);
-  return value >= lastSeen.minPercent && value <= lastSeen.maxPercent
-    ? ok(value)
-    : failure(`the context percent ${value} is outside ${lastSeen.minPercent}-${lastSeen.maxPercent}`);
-};
 
 const isSessionId = (sessionId: string): boolean => lastSeen.sessionIdPattern.test(sessionId);
 
@@ -215,8 +204,8 @@ const nextLine = (
  * Write the last-seen line of a session. A hook write keeps the stored percent and its time. A Stop sets the finish time
  * from the writer clock. Another hook event keeps that time, or takes the event time from an older Stop line with no finish
  * time. A status line write keeps the stored event, event time and finish time. A null percent clears the stored percent.
- * A write replaces a stored file that is not valid. The writer refuses a session id that is not a UUID, an event off the list
- * or a percent outside 0-100.
+ * A write replaces a stored file that is not valid. The writer refuses a session id that is not a UUID and an event off
+ * the list.
  *
  * A lock file beside the line (`hookNames.heartbeatLock`) lets one writer at a time read, merge and write. The writer reads
  * the line again and takes the time inside the lock. If the writer does not get the lock within the wait bound, it writes
@@ -267,7 +256,7 @@ const writePointer = async (deps: Deps, who: string, target: FolderTarget, sessi
 /**
  * Record the newest session of a worker: the pointer in the folder of the worker holds the session id and a new line. The
  * file is replaced as a whole, so a reader sees the old id or the new id. The write is refused, and nothing changes, for a
- * worker id that is not a slug and a session id that is not a UUID. The caller has checked that the worker has a record.
+ * worker id that is not a slug and a session id that is not a UUID.
  */
 export const writeWorkerSession = async (
   deps: Deps,

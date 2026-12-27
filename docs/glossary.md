@@ -57,7 +57,6 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **merge**: To merge is to add the change of a pull request to the main line of the project. `factory pr merge` does it.
 - **merge check**: The merge check reads a pull request and its board item. It tells if the pull request is ready to merge. Run `factory check <pr>`.
 - **merge record**: A merge record shows that the pull request of a work item is merged. `factory item record` writes it after a check on GitHub.
-- **merge event file**: A merge event file describes one pull request merge. Its name is `merge-<pr>-<head>.json`.
 - **release**: A release is a version of a project that you publish.
 - **release check** (was: ship): The release check tests that a release is ready and works after it is out. It never publishes. Not built yet.
 

@@ -4,7 +4,6 @@ import { failure } from '../../src/cli/errors.js';
 import { inspectParsed, requireValid } from '../../src/migrate/inspect.js';
 import { planMigrations, runMigrations, type Migration } from '../../src/migrate/runner.js';
 import { ok } from '../../src/core/result.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 
 const bump = (from: number, extra: string): Migration => ({
   from,
@@ -120,9 +119,10 @@ describe('inspectParsed with a newer supported version', () => {
     expect(inspectParsed({ v: 2 }, spec)).toMatchObject({ kind: 'invalid' });
   });
 
-  it('does not repeat a key that looks like a token in the invalid message', () => {
-    const state = inspectParsed({ v: 2, name: 'a', [FAKE_GITHUB_TOKEN]: 1 }, spec);
-    expect(state).toMatchObject({ kind: 'invalid', message: '<key>: unknown key' });
+  it('shows a long unknown key as it is in the invalid message', () => {
+    const key = `not_a_real_key_${'0'.repeat(40)}`;
+    const state = inspectParsed({ v: 2, name: 'a', [key]: 1 }, spec);
+    expect(state).toMatchObject({ kind: 'invalid', message: `${key}: unknown key` });
   });
 
   it('gives each state its own error text from requireValid', () => {

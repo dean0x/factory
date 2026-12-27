@@ -1,12 +1,11 @@
 import type { z } from 'zod';
-import { hideTokenKey } from '../safety/secrets.js';
 
 const MAX_ISSUES_SHOWN = 5;
 
-const joinPath = (path: readonly PropertyKey[]): string => path.map(hideTokenKey).join('.');
+const joinPath = (path: readonly PropertyKey[]): string => path.map(String).join('.');
 
 /**
- * One line for each issue, with the key path. A key that looks like a token is hidden.
+ * One line for each issue, with the key path.
  * The text never repeats a rejected value, because the Zod messages name the rule, not the value.
  */
 export const describeIssues = (error: z.ZodError): string => {

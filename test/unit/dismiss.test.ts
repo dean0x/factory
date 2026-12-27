@@ -368,9 +368,9 @@ describe('dismiss ID: the dry run', () => {
     await expectKept(made);
   });
 
-  describe('an ignored file with a hidden character in its name', () => {
-    const BIDI = String.fromCodePoint(0x202e);
-    const NAME = `cache/a${BIDI}b\nSTUCK c.log`;
+  describe('an ignored file with a control character in its name', () => {
+    const ESCAPE = String.fromCodePoint(0x1b);
+    const NAME = `cache/a${ESCAPE}b\nSTUCK c.log`;
     const dirtyCopy = async (): Promise<Made> =>
       make({ workers: [{ id: 'alpha' }], git: { ignoredFiles: { [ALPHA]: [NAME, 'dist/'] } } });
 
@@ -378,14 +378,14 @@ describe('dismiss ID: the dry run', () => {
       const output = await outputOf(await dirtyCopy(), { words: ['alpha'] });
       const line = output.lines.find((candidate) => candidate.text.startsWith('The removal deletes'));
       expect(line?.text).toBe('The removal deletes 2 ignored files: cache/ab STUCK c.log, dist/.');
-      expect(output.lines.every((candidate) => !/[\n\r\t]/.test(candidate.text) && !candidate.text.includes(BIDI))).toBe(true);
+      expect(output.lines.every((candidate) => !/[\n\r\t]/.test(candidate.text) && !candidate.text.includes(ESCAPE))).toBe(true);
     });
 
-    it('removes only the hidden characters from the JSON, and keeps the line break as an escape', async () => {
+    it('keeps the name as it is in the JSON, with each control character as an escape', async () => {
       const output = await outputOf(await dirtyCopy(), { words: ['alpha'] });
       const text = renderJson(output.json);
-      expect(text).not.toContain(BIDI);
-      expect(text).toContain('cache/ab\\nSTUCK c.log');
+      expect(text).not.toContain(ESCAPE);
+      expect(text).toContain('cache/a\\u001bb\\nSTUCK c.log');
     });
   });
 

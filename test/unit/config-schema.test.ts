@@ -10,7 +10,6 @@ import { describeIssues } from '../../src/core/zod.js';
 import { boardKeys, boardLimits, files, ignoredKeys, reservedFieldNames, values } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { parseProxyUrl } from '../../src/safety/proxy.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { parseConfig, sharedConfigSchema } from '../helpers/package-registry.js';
 import { parseMixed, sampleBoard, sampleConfig, sampleFiles, sampleObject } from '../helpers/sample-config.js';
 
@@ -75,7 +74,6 @@ describe('doc folder config', () => {
     [{ guide: 'private/example' }, 'doc_folders.guide: must hold an absolute path'],
     [{ 'bad_name': path }, 'doc_folders.bad_name: must use a lower case folder name'],
     [{ 'bad\nname\t': path }, 'doc_folders.bad\\nname\\t: must use a lower case folder name'],
-    [{ [FAKE_GITHUB_TOKEN]: path }, 'doc_folders.<key>: must use a lower case folder name'],
     [{ 'https': path }, 'doc_folders.https: is a reserved folder name'],
     [{ 'guide': path, 'Guide': path }, 'doc_folders: has names that match in another form'],
   ])('refuses a wrong map and names no path', (doc_folders, message) => {
@@ -87,7 +85,6 @@ describe('doc folder config', () => {
     expect(reason).toBe(message);
     expect(reason).not.toContain(path);
     expect(reason).not.toContain('private/example');
-    expect(reason).not.toContain(FAKE_GITHUB_TOKEN);
   });
 });
 

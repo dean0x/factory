@@ -5,7 +5,6 @@ import { eventState, hookNames, lastSeen, schemaIds, type HookEvent, type HookSt
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import {
   neverPrompted,
-  parsePercent,
   promptStateOf,
   readLastSeen,
   readOwnCoordinatorSession,
@@ -76,22 +75,6 @@ describe('the names of the last-seen line', () => {
   it('starts the list of hook events with the four first events, and names no event twice', () => {
     expect(hookNames.events.slice(0, 4)).toEqual(['SessionStart', 'UserPromptSubmit', 'Stop', 'PreCompact']);
     expect(new Set(hookNames.events).size).toBe(hookNames.events.length);
-  });
-});
-
-describe('parsePercent', () => {
-  it.each([null, undefined, 'x', '42', {}, [], true, Number.NaN])('means no percent for %j', (value) => {
-    expect(parsePercent(value)).toEqual({ ok: true, value: null });
-  });
-
-  it.each([0, 1, 42, 42.5, 100])('keeps the number %j', (value) => {
-    expect(parsePercent(value)).toEqual({ ok: true, value });
-  });
-
-  it.each([101, -1, -0.1, 100.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])('refuses %j, outside 0-100', (value) => {
-    const error = errorOf(parsePercent(value));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain('0-100');
   });
 });
 
@@ -185,19 +168,17 @@ describe('writeLastSeen', () => {
     expect(storedLine(deps)).toEqual(line({ context_pct: value, pct_at: T0 }));
   });
 
-  it.each([101, -1, Number.NaN, Number.POSITIVE_INFINITY])('writes nothing for the percent %j', async (value) => {
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])('writes nothing for the percent %j', async (value) => {
     const deps = createFakeDeps();
     expect(errorOf(await writeLastSeen(deps, HOME, ID, percent(value))).kind).toBe('failure');
     expect(deps.files.size).toBe(0);
     expect(deps.dirs.has(FOLDER)).toBe(false);
   });
 
-  it('keeps the stored line when the new percent is outside 0-100', async () => {
+  it('writes a percent above 100, and reads it back', async () => {
     const deps = createFakeDeps();
-    seedLine(deps, { event: 'Stop', event_at: T0 });
-    const before = snapshot(deps);
-    expect(errorOf(await writeLastSeen(deps, HOME, ID, percent(101))).kind).toBe('failure');
-    expect(snapshot(deps)).toBe(before);
+    expect((await writeLastSeen(deps, HOME, ID, percent(104))).ok).toBe(true);
+    expect(await readLastSeen(deps, HOME, ID)).toMatchObject({ ok: true, value: { state: 'valid', line: { context_pct: 104 } } });
   });
 
   it('writes nothing for an event that is not on the list', async () => {
@@ -472,7 +453,7 @@ describe('writeLastSeen: two writers at once', () => {
       ...deps,
       fs: { ...deps.fs, writeTextExclusive: async (path, text, mode) => (created.push(path), deps.fs.writeTextExclusive(path, text, mode)) },
     };
-    expect(errorOf(await writeLastSeen(watched, HOME, ID, percent(101))).kind).toBe('failure');
+    expect(errorOf(await writeLastSeen(watched, HOME, ID, event('Bogus' as HookEvent))).kind).toBe('failure');
     expect(created).toEqual([]);
     expect(deps.dirs.has(FOLDER)).toBe(false);
   });
@@ -540,8 +521,7 @@ describe('readLastSeen', () => {
   it.each([
     ['an unknown key', { extra: 1 }, 'extra: unknown key'],
     ['an event off the list', { event: 'Bogus', event_at: T0 }, 'event'],
-    ['a percent of 101', { context_pct: 101, pct_at: T0 }, 'context_pct'],
-    ['a percent of -1', { context_pct: -1, pct_at: T0 }, 'context_pct'],
+    ['a percent that is not a number', { context_pct: '42', pct_at: T0 }, 'context_pct'],
     ['a percent with no time', { context_pct: 5 }, 'pct_at'],
     ['a time with no percent', { pct_at: T0 }, 'pct_at'],
     ['an event with no time', { event: 'Stop' }, 'event_at'],

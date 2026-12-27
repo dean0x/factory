@@ -194,7 +194,7 @@ describe('a factory folder in the file forms of version 0.7.0 (built binary)', (
     const log = JSON.parse(await box.read(join(stateDir(), 'decision-log.json'))) as { rows: Record<string, unknown>[] };
     expect(log.rows).toHaveLength(3);
     expect(log.rows).toContainEqual(LOG.rows[0]);
-    for (const args of [['board'], ['status'], ['report'], ['worker', 'list'], ['node', 'children']]) await mustRun(args);
+    for (const args of [['board'], ['status'], ['worker', 'list'], ['node', 'children']]) await mustRun(args);
 
     await writeFile(join(stateDir(), 'mine.md'), 'my text\n');
     await mustGit(['add', '--', 'mine.md']);

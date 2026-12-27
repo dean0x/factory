@@ -5,9 +5,10 @@ import { displayLine, type CommandOutput } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { hasFactoryHome, sessionIdentityOf } from '../hooks/hook.js';
-import { capitalize, commands, commandText, coordinatorNotesFile, env, places, program, schemaIds } from '../names.js';
+import { capitalize, commands, commandText, coordinatorNotesFile, env, places, program, roles, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
+import { readWorkerRecord } from '../workers/registry.js';
 
 const MAX_LINES = 10;
 /** The sizes of the reads of the end of the file. The second read holds the last lines also when each one is as long as a command line can be. */
@@ -48,6 +49,11 @@ export const runNote = async (deps: Deps, words: readonly string[], registry: Re
     return identity.error.kind === 'safety' ? identity : usageError(identity.error.message, USE_SESSION);
   }
   const { home, marker, worker } = identity.value;
+  if (worker !== null) {
+    const record = await readWorkerRecord(deps, home, worker);
+    if (!record.ok) return record;
+    if (record.value.state !== 'valid') return usageError(`${env.session} is not the id of a ${roles.worker} of ${home}`, USE_SESSION);
+  }
   const resume = layoutOf(home).resumeDir;
   const path = worker === null ? join(resume, coordinatorNotesFile(marker)) : workerPathsOf(home, worker).notesFile;
 

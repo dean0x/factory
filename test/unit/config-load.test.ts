@@ -405,17 +405,17 @@ describe('inspectConfig and loadConfig', () => {
     }
   });
 
-  it('hides a key that looks like a token in the error', async () => {
+  it('shows a long unknown key as it is in the error', async () => {
+    const key = `not_a_real_key_${'0'.repeat(40)}`;
     const texts = sample();
-    const unknownKey = await loadConfig(withFiles(`${texts.shared}${FAKE_GITHUB_TOKEN}: 1\n`, texts.local), HOME);
-    const worker = withCore({ workers: { [FAKE_GITHUB_TOKEN]: { proxy: 'none' } } });
+    const unknownKey = await loadConfig(withFiles(`${texts.shared}${key}: 1\n`, texts.local), HOME);
+    const worker = withCore({ workers: { [key]: { proxy: 'none' } } });
     const workerKey = await loadConfig(withFiles(renderConfig(worker).shared, renderConfig(worker).local), HOME);
     for (const loaded of [unknownKey, workerKey]) {
       expect(loaded.ok).toBe(false);
       if (!loaded.ok) {
         expect(loaded.error.message).toContain('is invalid');
-        expect(loaded.error.message).toContain('<key>');
-        expect(loaded.error.message).not.toContain(FAKE_GITHUB_TOKEN);
+        expect(loaded.error.message).toContain(key);
       }
     }
   });

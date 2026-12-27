@@ -478,11 +478,10 @@ describe('control characters in text output', () => {
     expect(renderWarnings(['bad \u001b[31m value\u0085'])).toBe('warning: bad ?[31m value?\n');
   });
 
-  it('removes hidden characters from the string values of the JSON document', () => {
-    const doc = { schema: 'x/v1', path: 'a\u001bb', note: 'c‮d' };
-    expect(JSON.parse(renderJson(doc))).toEqual({ schema: 'x/v1', path: 'ab', note: 'cd' });
-    expect(renderJson(doc)).not.toContain('\u001b');
-    expect(renderJson(doc)).not.toContain('‮');
+  it('writes a control character of a JSON value as an escape, and keeps the value', () => {
+    const doc = { schema: 'x/v1', path: 'a\u001bb', note: 'c\u009bd' };
+    expect(JSON.parse(renderJson(doc))).toEqual(doc);
+    expect(renderJson(doc)).not.toMatch(/[\u001b\u009b]/);
   });
 });
 
@@ -556,20 +555,6 @@ describe('the reset, watch and self commands in the command line', () => {
   it('has one entry in the command table for each command name, except help', () => {
     const names = commandTable.map((command) => command.name).sort();
     expect(names).toEqual(Object.values(commands).filter((name) => name !== commands.help).sort());
-  });
-
-  it('shows report with its flag --since in the help, and exits 2 with a remedy that names the command for a use of the flag', async () => {
-    const { deps } = made();
-    const list = await runOn(deps, ['--help']);
-    expect(list.out).toMatch(/^ {2}report {4}\S/m);
-    const help = await runOn(deps, ['report', '--help']);
-    expect(help.code).toBe(0);
-    expect(help.out).toContain('factory report [--home DIR] [--since CURSOR]');
-    expect(help.out).toMatch(/--since CURSOR\s+\S/);
-    const since = await runOn(deps, ['report', '--since', 'cursor-1', '--home', HOME]);
-    expect(since.code).toBe(2);
-    expect(since.err).toContain('"factory report"');
-    expect(since.out).toBe('');
   });
 
   it('shows refresh and its forms in the command help', async () => {
@@ -976,14 +961,15 @@ describe('the item and track commands in the command line', () => {
       expect(result.err).toContain('factory item --help');
     });
 
-    it('removes hidden characters from JSON values and escapes a line break', async () => {
-      const hidden = String.fromCodePoint(0x1b, 0x85, 0x202e, 0x2028, 0x200b, 0xd800);
+    it('keeps each JSON value as it is, with a control character and a line break as an escape', async () => {
+      const hidden = String.fromCodePoint(0x1b, 0x85, 0x202e, 0x200b);
       const board = boardText([itemRecord('B-1', { title: `A${hidden}B\nC`, priority: `D${hidden}E\nF` })]);
       const result = await runListJson(board);
       expect(result.code, result.err).toBe(0);
-      expect(JSON.parse(result.out)).toMatchObject({ items: [{ title: 'AB\nC', fields: { priority: 'DE\nF' } }] });
-      expect(result.out).toContain('"AB\\nC"');
-      expect(result.out).toContain('"DE\\nF"');
+      expect(JSON.parse(result.out)).toMatchObject({ items: [{ title: `A${hidden}B\nC`, fields: { priority: `D${hidden}E\nF` } }] });
+      expect(result.out).toContain('\\u001b\\u0085');
+      expect(result.out).toContain('B\\nC"');
+      expect(result.out).not.toMatch(/[\u001b\u0085]/);
     });
   });
 

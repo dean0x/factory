@@ -1605,13 +1605,8 @@ describe('the names and limits of refresh', () => {
 });
 
 describe('the heavy lock policy and the lock words', () => {
-  it('waits 5 s between 1,080 tries, so a priority file counts for 90 minutes at most', () => {
-    expect(heavyLock).toMatchObject({ waitMs: 5_000, attempts: 1_080, priorityMaxAgeMs: 5_400_000, mode: 0o600, maxPriorityBytes: 256 });
-    expect(heavyLock.priorityMaxAgeMs).toBe(heavyLock.waitMs * heavyLock.attempts);
-  });
-
-  it('holds the child for 3 hours at most, and gives TERM 10 s before KILL, longer than the group stop of other runs', () => {
-    expect(heavyLock).toMatchObject({ maxHoldMs: 10_800_000, killGraceMs: 10_000, startToleranceMs: 3_000, claimStaleMs: 60_000 });
+  it('waits 5 s between two tries, and reads a small private file', () => {
+    expect(heavyLock).toMatchObject({ waitMs: 5_000, mode: 0o600, maxPriorityBytes: 256, startToleranceMs: 3_000, claimStaleMs: 60_000 });
   });
 
   it('starts every line with the command and the fixed word, and has no word twice', () => {

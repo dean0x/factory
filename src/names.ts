@@ -55,7 +55,6 @@ export const commands = {
   look: 'look',
   send: 'send',
   note: 'note',
-  report: 'report',
   dismiss: 'dismiss',
   node: 'node',
   doctor: 'doctor',
@@ -365,7 +364,7 @@ export const files = {
   heavyLock: 'heavy-test.lock',
   /** The mark of a heavy run that goes first (`lock run --priority`), beside the lock. The per-user state folder holds the file. */
   heavyPriority: 'heavy-test.priority',
-  /** The report of this node, in the event file folder: the file that a parent node reads. */
+  /** The report of this node, in the outbox folder: the file that a parent node reads. */
   report: 'report.json',
 } as const;
 
@@ -383,7 +382,7 @@ export const dirs = {
   inbox: 'inbox',
   /** The folder of the review results in the state folder, one place for the whole node. Git ignores it, and `start` makes it private. */
   reviews: 'reviews',
-  /** The event file folder in the state folder: it holds the report of this node for the parent node. Git ignores it. */
+  /** The outbox folder in the state folder: it holds the report of this node for the parent node. Git ignores it. */
   outbox: 'outbox',
   /** The folder of the resume notes of the coordinator in the state folder: one file for each node, named by the node id. */
   resume: 'resume',
@@ -1185,12 +1184,8 @@ export const hookNames = {
   maxStdinBytes: maxFileBytes,
   /** The hook reads its input for at most this many milliseconds. An input that is not whole by then is an error. */
   stdinTimeoutMs: 2_000,
-  /** The status line wrapper waits this many milliseconds for the command of the owner. */
-  statuslineTimeoutMs: 2_000,
   /** The program that runs the command of the owner, as `<shell> -c <command>`. */
   shell: '/bin/sh',
-  /** The signals that stop the status line wrapper. The wrapper stops the command group of the owner, then exits 0. */
-  stopSignals: ['SIGTERM', 'SIGHUP', 'SIGINT'],
   /** The only keys that the status line wrapper reads from the input of Claude Code, besides the session id. Every other key is dropped unread. */
   statuslineKeys: {
     model: 'model',
@@ -1522,50 +1517,34 @@ export const statusWords = {
 } as const;
 
 /**
- * The most workers of a node. The worker list reads at most this many entries of the workers folder (`workerRecord.maxEntries`), and a
- * report holds at most this many worker rows (`reportLimits.maxWorkers`), so every worker that the list reads can be in the report.
- * The widest row of a worker that the builder makes takes less than 1,000 bytes in the indented file text, so this many rows take
- * less than 256,000 bytes, and the report byte cap of 262,144 bytes holds them.
+ * The most workers of a node. The worker list reads at most this many entries of the workers folder (`workerRecord.maxEntries`).
+ * The widest row of a worker that the builder of the report makes takes less than 1,000 bytes in the indented file text, so this many
+ * rows take less than 256,000 bytes, and a reader of the report takes 262,144 bytes.
  */
 const maxWorkers = 256;
 
-/** The name form and UTF-8 byte cap of one event file. */
-export const eventFile = {
-  suffix: '.json',
-  namePattern: /^[a-z0-9-]{1,96}\.json$/,
-  maxBytes: 1_024,
-  nameRemedy: `Use a new event file name with 1 to 96 lower-case letters, digits or hyphens and a .json suffix. Do not use ${files.report}.`,
-} as const;
-
 /**
- * The limits of the report of a node (design 5.4). `schemaVersion` is the number that a report holds in its version key: a reader
- * that finds a higher number reads no more of the file. A report file has at most `maxBytes` bytes. One build of the report reads at
- * most `maxBuildBytes` bytes from the report files of its children in all. The lists of the report have at most `maxWorkers`,
- * `maxChildren`, `maxRequests` and `maxItems` entries, and a list of counts (the states, or the values of one owner field) at most
- * `maxCountRows` rows. `maxCountRows` is the same number as `maxWorkers`, so the lanes of all workers fit in the values of the worker
- * field. A list of counts is never a cause of failure: when it has more different names, it keeps the rows with the highest counts and
- * gives the number of the other names beside it. A text is at most `maxTextChars` characters, a version text at most `maxVersionChars`,
- * and a count or an age (in whole seconds) at most `maxNumber`.
+ * The numbers of the report of a node (design 5.4). `schemaVersion` is the number that a report holds in its version key: a reader
+ * that finds a higher number reads no more of the file. A reader takes at most `maxBytes` bytes of a report file. One build of the
+ * report reads at most `maxBuildBytes` bytes from the report files of its children in all. A list of counts (the states, or the values
+ * of one owner field) has at most `maxCountRows` rows. That is the same number as `maxWorkers`, so the lanes of all workers fit in the
+ * values of the worker field. When a list has more different names, it keeps the rows with the highest counts and gives the number of
+ * the other names beside it. The builder cuts a text to `maxTextChars` characters and holds a percent at `maxPercent` or less, so a
+ * parent node with an older version reads the file. An age (in whole seconds) is at most `maxNumber`.
  */
 export const reportLimits = {
   schemaVersion: 1,
   maxBytes: 256 * 1_024,
   maxBuildBytes: 4 * 1_048_576,
-  maxWorkers,
-  maxChildren: 200,
-  maxRequests: 500,
-  maxItems: 500,
   maxCountRows: maxWorkers,
   maxTextChars: 200,
-  maxVersionChars: 64,
+  maxPercent: 100,
   maxNumber: maxBoardNumber,
 } as const;
 
 /**
- * The keys of the report document (design 5.4), by the part of the document that holds them. `report --json` prints the document
- * and `report` and `status` write the same document to the report file, so a parent node reads these keys from a child. The
- * report allows these keys and no other: the schema is strict, so a key that is not here can not enter the file. A key never
- * changes inside one schema version.
+ * The keys of the report document (design 5.4), by the part of the document that holds them. `status` writes the document to the
+ * report file, so a parent node reads these keys from a child. A key never changes inside one schema version.
  */
 export const reportKeys = {
   doc: {
@@ -1615,24 +1594,19 @@ export const reportKeys = {
 } as const;
 
 /**
- * The words of the report: the first word of the verdict line of `report`, the text between a node id and a request id in the
- * origin of a request, the states of a child row (the report file holds the same words), the states of a worker row (the words
- * of `status`), the words of the verdict line, and the titles of the columns of the child table. A cell that has no value shows
- * `empty`, and an age in seconds has the unit `ageUnit`.
+ * The words of the report: the first word of the verdict line of `node tree`, the words of its counts, the text between a node id and
+ * a request id in the origin of a request, the states of a child row (the report file holds the same words) and the states of a worker
+ * row (the words of `status`). An age in seconds has the unit `ageUnit`.
  */
 export const reportWords = {
   verdict: { ok: 'OK:', check: 'CHECK:' },
-  /** The words of the counts in the verdict line, and the notes after a count: a worker record that is not valid, a child that is not ok. */
   summary: {
     layer: 'layer',
     workers: 'workers',
     inProgress: 'in progress',
     requests: requestWords.requests,
     children: 'children',
-    notValid: 'not valid',
-    notOk: 'not ok',
   },
-  empty: '-',
   ageUnit: 's',
   originSeparator: '#',
   childStates: { ok: 'ok', unknown: 'unknown', mismatch: 'mismatch' },
@@ -1645,26 +1619,18 @@ export const reportWords = {
     workerListWords.states.waits,
     workerListWords.states.unknown,
   ],
-  columns: {
-    id: 'ID',
-    state: 'STATE',
-    workers: 'WORKERS',
-    items: 'ITEMS',
-    requests: requestWords.requests.toUpperCase(),
-    children: 'CHILDREN',
-    age: 'AGE',
-    reason: 'REASON',
-  },
 } as const;
 
 /**
- * A node walk goes at most `maxDepth` layers down and visits at most `maxNodes` targets. The output has at most `maxLines` lines.
+ * A node walk goes at most `maxDepth` layers down and visits at most `maxNodes` targets, with at most `maxChildren` children for each
+ * target in the count of its steps. The output has at most `maxLines` lines.
  * A report walk also reads at most `maxWalkBytes` bytes in all. That is 64 report files of the full size `reportLimits.maxBytes`.
  * One build of a report reads at most `reportLimits.maxBuildBytes` bytes of its children.
  */
 export const treeLimits = {
   maxDepth: layers.max,
   maxNodes: 1_000,
+  maxChildren: 200,
   maxLines: 2_000,
   maxWalkBytes: 16 * 1_048_576,
 } as const;
@@ -1872,8 +1838,6 @@ export const lastSeen = {
   maxBytes: 4_096,
   /** A reader refuses a worker pointer of more bytes than this. A session id and a new line are 37 bytes. */
   pointerMaxBytes: 64,
-  minPercent: 0,
-  maxPercent: 100,
 } as const;
 
 /**
@@ -1942,27 +1906,17 @@ export const stateLock = {
   },
 } as const;
 
-/** The wait of a heavy run for its turn: it tries `HEAVY_ATTEMPTS` times and waits `HEAVY_WAIT_MS` between two tries. */
-const HEAVY_WAIT_MS = 5_000;
-const HEAVY_ATTEMPTS = 1_080;
-
 /**
- * The bounds of the heavy lock (`lock run`). A run waits 5 seconds between two tries and tries 1,080 times, so it waits 90 minutes at
- * most. A priority file that is older than the whole wait never blocks a waiter, because no run waits longer than that
- * (`priorityMaxAgeMs` is derived, so the two cannot differ). A run may hold the lock for 3 hours (`maxHoldMs`); then its child group
- * gets TERM, and KILL after `killGraceMs`. The lock is stale by the state of its holder (the pid and the start time, which may differ
- * by `startToleranceMs`); a file that holds no valid token is stale after `claimStaleMs`, and so is a claim file. A file of the lock,
- * the claim and the priority mark has mode `mode`, and the priority file holds at most `maxPriorityBytes` bytes. `stopSignals` are the
- * signals that end the wait, with the number of each for the exit code (128 plus the number).
+ * The values of the heavy lock (`lock run`). A run waits `waitMs` between two tries. The lock is stale by the state of its holder (the
+ * pid and the start time, which may differ by `startToleranceMs`); a file that holds no valid token is stale after `claimStaleMs`, and
+ * so is a claim file. A file of the lock, the claim and the priority mark has mode `mode`, and the priority file holds at most
+ * `maxPriorityBytes` bytes. `stopSignals` are the signals that end the wait, with the number of each for the exit code (128 plus the
+ * number).
  */
 export const heavyLock = {
-  waitMs: HEAVY_WAIT_MS,
-  attempts: HEAVY_ATTEMPTS,
-  maxHoldMs: 10_800_000,
-  priorityMaxAgeMs: HEAVY_WAIT_MS * HEAVY_ATTEMPTS,
+  waitMs: 5_000,
   startToleranceMs: 3_000,
   claimStaleMs: 60_000,
-  killGraceMs: 10_000,
   mode: privateFile.fileMode,
   takeoverSuffix: privateFile.takeoverSuffix,
   maxPriorityBytes: 256,
@@ -2372,10 +2326,7 @@ export const ignoredKeys = { guards: 'guards', sharedGuards: 'shared_guards', ap
  */
 export const lockWords = {
   waiting: 'WAITING',
-  waitEnded: 'WAIT ENDED',
-  holdEnded: 'HOLD ENDED',
   priorityHeld: 'PRIORITY HELD',
-  refused: 'REFUSED',
   notFound: 'NOT FOUND',
   notStarted: 'NOT STARTED',
   stopped: 'STOPPED',
@@ -2385,7 +2336,7 @@ export const lockWords = {
 /** The text of a note of `lock run` that has no fixed word, for example a warning: the command and the detail. */
 export const lockNote = (detail: string): string => `${commandText(commandLines.lockRun)}: ${detail}`;
 
-/** The text of one line of `lock run`: the command, the fixed word and the detail, for example `factory lock run: WAIT ENDED. The lock stayed busy.` */
+/** The text of one line of `lock run`: the command, the fixed word and the detail, for example `factory lock run: STOPPED. The signal SIGINT ended the wait.` */
 export const lockLine = (word: string, detail: string): string => lockNote(`${word}. ${detail}`);
 
 /**

@@ -26,7 +26,7 @@ import { isatty } from 'node:tty';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNodeDeps, GROUP_STOP_SIGNAL, OUTPUT_TOO_LARGE, programArgvOf } from '../../src/core/node-deps.js';
 import { hookNames } from '../../src/names.js';
-import { isOwnChildPid, killKeptGroups, pidOfReadyText, readyPid, textWhenThere } from '../helpers/own-group.js';
+import { isOwnChildPid, killKeptGroups, readyPid } from '../helpers/own-group.js';
 
 // The real `isatty` stays the default. A test sets one answer, so that the check of a live terminal can be seen.
 vi.mock('node:tty', async (importOriginal) => {
@@ -331,7 +331,7 @@ describe('node deps: run with the terminal', { timeout: ATTACHED_TEST_TIMEOUT_MS
 
   it.each([
     ['plain', undefined],
-    ['held', { held: true, maxMs: 5_000 }],
+    ['held', { held: true }],
   ] as const)('gives a spawn value, not a throw, for an empty program name (%s run)', async (_name, options) => {
     const before = ['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => process.listenerCount(signal));
     const end = await deps.runAttached('', [], options);
@@ -351,14 +351,6 @@ describe('node deps: run with the terminal, held', { timeout: ATTACHED_TEST_TIME
   const children: number[] = [];
   const quick = ['-e', 'process.exit(0)'];
 
-  const isGone = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch {
-      return true;
-    }
-  };
   /** The program of the child: it writes the file, and the child of the test ends it with its own bounded timer. */
   const script = (body: string): string[] => [
     '-e',
@@ -429,15 +421,14 @@ describe('node deps: run with the terminal, held', { timeout: ATTACHED_TEST_TIME
     expect(await running).toEqual({ kind: 'code', code: 0 });
   });
 
-  it('holds no handler of INT, TERM or HUP after a code, a signal, a limit or a spawn end', async () => {
+  it('holds no handler of INT, TERM or HUP after a code, a signal or a spawn end', async () => {
     const before = listenerCounts();
     const ends = [
-      await deps.runAttached('node', quick, { held: true, maxMs: 5000 }),
+      await deps.runAttached('node', quick, { held: true }),
       await deps.runAttached('node', ['-e', 'process.kill(process.pid, "SIGTERM")'], { held: true }),
-      await deps.runAttached('node', ['-e', 'setTimeout(() => undefined, 8000)'], { held: true, maxMs: 100, killGraceMs: 100 }),
       await deps.runAttached('factory-no-such-program', [], { held: true }),
     ];
-    expect(ends.map((end) => end.kind)).toEqual(['code', 'signal', 'limit', 'spawn']);
+    expect(ends.map((end) => end.kind)).toEqual(['code', 'signal', 'spawn']);
     expect(listenerCounts()).toEqual(before);
   });
 
@@ -446,85 +437,6 @@ describe('node deps: run with the terminal, held', { timeout: ATTACHED_TEST_TIME
     const running = deps.runAttached('node', quick);
     expect(listenerCounts()).toEqual(before);
     await running;
-  });
-
-  it('sends TERM to the group at the time limit, then KILL after the grace, and gives the limit end', async () => {
-    const log = fresh('limit');
-    // The child ignores TERM, so only the KILL ends it.
-    const stubborn = `process.on("SIGTERM", () => fs.writeFileSync(file + ".term", "1")); fs.writeFileSync(file + ".ready", String(process.pid)); setTimeout(() => undefined, 8000)`;
-    // The limit is long enough for a slow start: the child adds its TERM handler before it writes the ready file.
-    const running = deps.runAttached('node', [...script(stubborn), log], { held: true, maxMs: 1_500, killGraceMs: 300 });
-    const pid = await readyPid(children, `${log}.ready`);
-    expect(await running).toEqual({ kind: 'limit' });
-    expect(await readFile(`${log}.term`, 'utf8')).toBe('1');
-    for (let tries = 0; tries < 50 && !isGone(pid); tries += 1) await wait(20);
-    expect(isGone(pid)).toBe(true);
-  });
-
-  it('gives the limit end also when the child ends at the TERM of the limit', async () => {
-    const result = await deps.runAttached('node', ['-e', 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => undefined, 8000)'], {
-      held: true,
-      maxMs: 300,
-      killGraceMs: 100,
-    });
-    expect(result).toEqual({ kind: 'limit' });
-  });
-
-  describe('when the first process ends after the time limit', () => {
-    const KILL_GRACE_MS = 2_000;
-    // The child ends at the TERM of the limit. The process of its group ignores TERM and does not end by itself within the test.
-    const leaderWithStraggler = `process.on("SIGTERM", () => process.exit(0)); const straggler = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM', () => undefined); setTimeout(() => undefined, 8000)"], { stdio: "ignore" }); fs.writeFileSync(file + ".straggler", String(straggler.pid)); fs.writeFileSync(file + ".ready", String(process.pid)); setInterval(() => undefined, 1000)`;
-    // The child ignores TERM, so only the KILL after the grace ends it.
-    const leaderIgnoringTerm = `process.on("SIGTERM", () => undefined); fs.writeFileSync(file + ".ready", String(process.pid)); setInterval(() => undefined, 1000)`;
-
-    /**
-     * Run the held program to its limit, then wait past the grace. The value has the end of the run, and each signal that was sent to
-     * the group of the program, with the time since the start. The stub of `process.kill` passes a signal on only to that group.
-     */
-    const signalsToGroup = async (name: string, body: string) => {
-      const log = fresh(name);
-      const sent: Array<{ pid: number; signal: string | number | undefined; at: number }> = [];
-      const realKill = process.kill.bind(process);
-      const started = Date.now();
-      const running = deps.runAttached('node', [...script(body), log], { held: true, maxMs: 1_500, killGraceMs: KILL_GRACE_MS });
-      const leader = await readyPid(children, `${log}.ready`);
-      const spy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
-        sent.push({ pid, signal, at: Date.now() - started });
-        return signal === 0 || pid === -leader ? realKill(pid, signal) : true;
-      }) as typeof process.kill);
-      try {
-        const end = await running;
-        await wait(KILL_GRACE_MS + 500);
-        return { end, toGroup: sent.filter((call) => call.pid === -leader && call.signal !== 0) };
-      } finally {
-        spy.mockRestore();
-      }
-    };
-
-    it('stops the rest of the group with KILL at once and gives the limit end, with no wait for the grace', async () => {
-      const log = fresh('straggler');
-      const started = Date.now();
-      const running = deps.runAttached('node', [...script(leaderWithStraggler), log], { held: true, maxMs: 1_500, killGraceMs: KILL_GRACE_MS });
-      await readyPid(children, `${log}.ready`);
-      const straggler = pidOfReadyText(await textWhenThere(`${log}.straggler`));
-      expect(await running).toEqual({ kind: 'limit' });
-      expect(Date.now() - started).toBeLessThan(KILL_GRACE_MS + 1_000);
-      for (let tries = 0; tries < 100 && !isGone(straggler); tries += 1) await wait(20);
-      expect(isGone(straggler)).toBe(true);
-    });
-
-    it('sends the group one KILL, when the first process ends, and no signal after the run has ended', async () => {
-      const { end, toGroup } = await signalsToGroup('one-kill', leaderWithStraggler);
-      expect(end).toEqual({ kind: 'limit' });
-      expect(toGroup.map((call) => call.signal)).toEqual(['SIGTERM', 'SIGKILL']);
-      expect(toGroup[1]?.at).toBeLessThan(KILL_GRACE_MS);
-    });
-
-    it('sends the group no second KILL when the KILL after the grace has ended the first process', async () => {
-      const { end, toGroup } = await signalsToGroup('timer-kill', leaderIgnoringTerm);
-      expect(end).toEqual({ kind: 'limit' });
-      expect(toGroup.map((call) => call.signal)).toEqual(['SIGTERM', 'SIGKILL']);
-    });
   });
 });
 

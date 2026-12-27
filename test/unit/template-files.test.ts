@@ -369,8 +369,8 @@ it.each([
   ['a removed file', null, null, `${commit}.${again}`],
   ['an edit with another staged edit', 'edit\n', 'staged\n', `${diff}${again}`],
   ['a staged edit', 'edit\n', 'edit\n', `${add}.${again}`],
-  ['an edit in a folder with a hidden character', 'edit\n', null,
-    `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\uFE0F/.factory'],
+  ['an edit in a folder with a control character', 'edit\n', null,
+    `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\u0007/.factory'],
 ] as const)('names the step that keeps %s', async (_name, disk, staged, hint, stateDir: string = repo) => {
   const saved = 'committed\n';
   const fixture = gitHandler({ saves: { [stateDir]: { files: { [profile.path]: saved } } } });

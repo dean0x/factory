@@ -29,7 +29,6 @@ import {
   type RecipeRegistry,
 } from '../recipes/index.js';
 import { parseProxyUrl } from '../safety/proxy.js';
-import { hideTokenKey } from '../safety/secrets.js';
 import { durationMinutes, slug, uniqueIds } from './primitives.js';
 
 /** The version of the shared file, `factory.yaml`. */
@@ -132,7 +131,7 @@ const docFoldersSchema = z.record(z.string(), z.string()).superRefine((folders, 
   const names = Object.keys(folders);
   const { name, reserved } = docFolderLimits;
   const issue = (message: string, key?: string): void => {
-    ctx.addIssue({ code: 'custom', message, path: key === undefined ? [] : [visibleLine(hideTokenKey(key))] });
+    ctx.addIssue({ code: 'custom', message, path: key === undefined ? [] : [visibleLine(key)] });
   };
   if (new Set(names.map(projectFolderKey)).size !== names.length) return issue('has names that match in another form');
   const badName = names.find((key) => !name.test(key));

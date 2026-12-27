@@ -7,7 +7,7 @@ import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { blockNames, commands, env, maxFileBytes, mergeLimits, schemaIds, stateLock } from '../../src/names.js';
-import { checkReport } from '../../src/report/build.js';
+import { parseReport } from '../../src/comms/report-schema.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf, type Layout } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
@@ -408,7 +408,7 @@ describe('upgrade merge', () => {
     let stderr = '';
     const reportDeps: Deps = { ...deps, cwd: LEAF, run: async (command, args, options) =>
       command === 'tmux' && args.includes('has-session') ? exited(1) : deps.run(command, args, options) };
-    const exit = await runCli(['report', '--home', LEAF, '--json'], reportDeps, {
+    const exit = await runCli(['status', '--home', LEAF, '--json'], reportDeps, {
       isTTY: false,
       stdout: async () => undefined,
       stderr: async (text) => { stderr += text; },
@@ -419,7 +419,7 @@ describe('upgrade merge', () => {
     expect(report).not.toMatch(/Local note|after update|packet/);
   });
 
-  it('keeps the lines of the root .gitignore out of the report that report and status write', async () => {
+  it('keeps the lines of the root .gitignore out of the report that status writes', async () => {
     const deps = await makeNode();
     const ownerLine = 'owner-only-share-rule';
     const original = read(deps, layout.gitignoreFile);
@@ -431,15 +431,12 @@ describe('upgrade merge', () => {
     expect(await runCli(['upgrade', '--home', HOME], cliDeps, sink), sink.errors.join('')).toBe(0);
     expect(read(deps, layout.gitignoreFile).split('\n').slice(-2)).toEqual([ownerLine, '']);
 
-    for (const command of [commands.report, commands.status]) {
-      deps.seed(layout.reportFile, 'Old report.\n');
-      const output = captureSink();
-      expect(await runCli([command, '--home', HOME, '--json'], cliDeps, output), output.errors.join('')).toBe(0);
-      const report = read(deps, layout.reportFile);
-      const document: unknown = JSON.parse(report);
-      expect(report, command).not.toContain(ownerLine);
-      expect(valueOf(checkReport(document))).toMatchObject({ schema: schemaIds.report, id: 'demo' });
-    }
+    deps.seed(layout.reportFile, 'Old report.\n');
+    const output = captureSink();
+    expect(await runCli(['status', '--home', HOME, '--json'], cliDeps, output), output.errors.join('')).toBe(0);
+    const report = read(deps, layout.reportFile);
+    expect(report).not.toContain(ownerLine);
+    expect(parseReport(JSON.parse(report))).toMatchObject({ ok: true, value: { schema: schemaIds.report, id: 'demo' } });
   });
 
   it('writes the new state ignore rule under the lock before a base or the block', async () => {

@@ -418,8 +418,8 @@ describe('the stages of the recipe', () => {
     expect(stageShown({}, 'building')).toBe(`building${UNLISTED_MARK}`);
   });
 
-  it('shows a stored stage with a bidi mark or a line break as one clean line', () => {
-    expect(stageShown(softwareBoard, 'bui‮lding')).toBe(`building${UNLISTED_MARK}`);
+  it('shows a stored stage with a control character or a line break as one clean line', () => {
+    expect(stageShown(softwareBoard, 'bui\u001blding')).toBe(`building${UNLISTED_MARK}`);
     expect(stageShown(softwareBoard, 're\nview')).toBe(`re view${UNLISTED_MARK}`);
   });
 });

@@ -43,10 +43,10 @@ describe('fake deps: run with the terminal', () => {
   it('records the options and the extra environment of each call, and no options for a call that gave none', async () => {
     const deps = createFakeDeps();
     await deps.runAttached('tmux', ['attach']);
-    await deps.runAttached('npm', ['test'], { held: true, maxMs: 1000, killGraceMs: 10, extraEnv: { TOKEN: 't-1' } });
+    await deps.runAttached('npm', ['test'], { held: true, extraEnv: { TOKEN: 't-1' } });
     expect(deps.attached).toEqual([
       { command: 'tmux', args: ['attach'] },
-      { command: 'npm', args: ['test'], options: { held: true, maxMs: 1000, killGraceMs: 10, extraEnv: { TOKEN: 't-1' } } },
+      { command: 'npm', args: ['test'], options: { held: true, extraEnv: { TOKEN: 't-1' } } },
     ]);
     expect(deps.attached[0]).not.toHaveProperty('options');
   });

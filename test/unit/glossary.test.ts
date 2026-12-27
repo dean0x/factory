@@ -270,16 +270,13 @@ describe('docs/glossary.md', () => {
 
   it('teaches the words of the software recipe in the second part', () => {
     const recipe = partEntries(RECIPE_HEADING).map((entry) => entry.term);
-    const words = ['release check', 'merge check', 'merge record', 'merge event file', 'pull request'];
+    const words = ['release check', 'merge check', 'merge record', 'pull request'];
     expect(words.filter((word) => !recipe.includes(word))).toEqual([]);
   });
 
-  it.each([
-    ['report file', '`.factory/outbox/report.json`'],
-    ['merge event file', '`merge-<pr>-<head>.json`'],
-  ])('names the path of the %s', (term, path) => {
-    const text = docEntries().find((entry) => entry.term === term)?.text ?? '';
-    expect(text).toContain(path);
+  it('names the path of the report file', () => {
+    const text = docEntries().find((entry) => entry.term === 'report file')?.text ?? '';
+    expect(text).toContain('`.factory/outbox/report.json`');
   });
 
   it('says that a merge record shows a merged pull request and that the item record command writes it', () => {

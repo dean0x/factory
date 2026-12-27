@@ -6,7 +6,7 @@ import type { CoreConfig, FactoryConfig, LinkConfig } from '../config/schema.js'
 import type { Deps } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
 import { isRecord, type DocState } from '../migrate/inspect.js';
-import { actionTreeKeys, actionTreeStates as states, files, keys, maxDisplayWidth, reportLimits, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
+import { actionTreeKeys, actionTreeStates as states, files, keys, maxDisplayWidth, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
 import { walkActionTree, type TreeVisit } from '../report/tree.js';
 
 type TreeState = (typeof states)[keyof typeof states];
@@ -100,7 +100,7 @@ const badAddress = (link: unknown): boolean => {
 export const treeConfigFault = (state: Exclude<DocState<FactoryConfig>, { kind: 'valid' }>): TreeFault => {
   if (state.kind === 'invalid' && state.file === files.localConfig && isRecord(state.raw)) {
     const children = state.raw[keys.root.children];
-    if (Array.isArray(children) && children.length <= reportLimits.maxChildren && children.some(badAddress)) {
+    if (Array.isArray(children) && children.length <= treeLimits.maxChildren && children.some(badAddress)) {
       return { reason: treeReasons.addressInvalid, exitCode: exitCodeOf.safety };
     }
   }

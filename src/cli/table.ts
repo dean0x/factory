@@ -17,7 +17,6 @@ import { runNode } from '../commands/node.js';
 import { runNote } from '../commands/note.js';
 import { runEpic } from '../commands/epic.js';
 import { runRefreshCommand } from '../commands/refresh.js';
-import { runReport } from '../commands/report.js';
 import { runRequest } from '../commands/request.js';
 import { runSelf } from '../commands/self.js';
 import { invalidSendFlags, runSend } from '../commands/send.js';
@@ -378,23 +377,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         home: given.string(flags.home), ...meterTarget(given),
       }, registry);
     },
-  },
-  {
-    name: commands.report,
-    summary:
-      `Show the report of the ${roles.node}: its ${roles.worker}s, its board counts, its ${requestWords.requests} and its children. ` +
-      `It writes the report file that the parent ${roles.node} reads.`,
-    usage: `${commandText(commands.report)} [${flagText(flags.home)} DIR] [${flagText(flags.since)} CURSOR]`,
-    options: {
-      [flags.home]: foundHomeOption,
-      [flags.since]: {
-        type: 'string',
-        placeholder: 'CURSOR',
-        description: 'Show the events after CURSOR. Not available yet: the command exits 2.',
-      },
-    },
-    run: (given, deps) =>
-      runReport(deps, { home: given.string(flags.home), since: given.string(flags.since) }, registry, boardWorkItems(registry)),
   },
   {
     name: commands.dismiss,

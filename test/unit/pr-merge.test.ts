@@ -27,20 +27,18 @@ import { fakeWorkHost } from '../helpers/work-host.js';
 const { item, ref, head } = REQUEST_LINK;
 const pr = Number(ref);
 const moved = 'b'.repeat(40);
-const mergeCommit = 'c'.repeat(40);
 const at = '2030-01-02T03:04:05.678Z';
 const privateText = 'PRIVATE_LOCAL_TEXT\nMERGED';
 const ghError = 'GraphQL: Base branch was modified\nMERGED\n';
 const ghErrorLine = 'gh could not complete the merge call: GraphQL: Base branch was modified MERGED';
 const project = { id: 'web', path: 'web', url: 'https://github.com/acme/web.git', default_branch: 'main', merge_method: 'rebase' };
 const openPr: ReadinessPr = {
-  state: 'OPEN', isDraft: false, headRefOid: head, headRefName: branchOf('alpha'), baseRefName: 'main', mergeable: 'MERGEABLE',
-  mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', mergedAt: null, mergeCommit: null,
+  state: 'OPEN', isDraft: false, headRefOid: head, headRefName: branchOf('alpha'), mergeable: 'MERGEABLE',
+  mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', mergedAt: null,
   statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }],
 };
-const mergedPr = { ...openPr, state: 'MERGED', mergedAt: at, mergeCommit: { oid: mergeCommit } } as const;
-const confirmationOf = ({ state, mergedAt, headRefOid, mergeCommit }: ReadinessPr) =>
-  exited(0, JSON.stringify({ state, mergedAt, headRefOid, mergeCommit }));
+const mergedPr = { ...openPr, state: 'MERGED', mergedAt: at } as const;
+const confirmationOf = ({ state, mergedAt, headRefOid }: ReadinessPr) => exited(0, JSON.stringify({ state, mergedAt, headRefOid }));
 const args = { head, home: '/factory', project: 'web' };
 const boardItem: BoardItem = { id: item, title: 'Private title', status: 'open', track: null, stage: null, record: {} };
 const workFacts: WorkFacts = { project, headConflict: null };
@@ -72,7 +70,6 @@ const setup = (options: Setup = {}) => {
     find: async () => mark('find', ok({ kind: 'found', item: boardItem })),
     facts: async () => mark('facts', ok(workFacts)),
     record: async () => mark('record', ok(recordedWork)),
-    writeEvent: async () => mark('event', ok('written')),
     ...options.work,
   });
   const host: RecipeHost = {
@@ -82,9 +79,8 @@ const setup = (options: Setup = {}) => {
     openWork: options.open ?? (async () => mark('open', ok(work))),
   };
   const deps = createFakeDeps({ run: (call) => {
-    if (call.args[0] === 'api') return mark('compare', exited(0, '{"behind_by":0}'));
     if (call.args[1] === 'merge') return mark('merge', options.merge?.(call) ?? exited(0));
-    if (call.args.includes('state,mergedAt,headRefOid,mergeCommit')) return mark('confirm', options.confirm?.(call) ?? confirmationOf(mergedPr));
+    if (call.args.includes('state,mergedAt,headRefOid')) return mark('confirm', options.confirm?.(call) ?? confirmationOf(mergedPr));
     return mark('view', options.read?.(call) ?? exited(0, JSON.stringify({ ...openPr, ...options.view })));
   } });
   const command: Command = prCommandFor(host);
@@ -102,8 +98,7 @@ const output = async (run: ReturnType<typeof setup>['run'], flags?: Readonly<Rec
   return { ...result.value, text: result.value.lines.map(({ text }) => `${text}\n`).join('') };
 };
 
-const beforeMerge = ['open', 'project', 'view', 'compare', 'find', 'facts'];
-const eventName = `merge-${ref}-${head}.json`;
+const beforeMerge = ['open', 'project', 'view', 'find', 'facts'];
 const stateLine = (checks: string) => `PR ${ref} at ${head}: ${checks}.`;
 const cleanLine = stateLine('1 check passed');
 const recordCommand = `"factory item record ${item} --ref ${ref} --project web"`;
@@ -155,21 +150,18 @@ describe('pr merge', () => {
     const result = await output(world.run);
     expect(result).toMatchObject({ exitCode: 0, text: 'MERGED AND RECORDED\n' });
     expect(seen).toEqual([`${cleanLine}\n`]);
-    expect(result.json).toEqual({ schema: 'factory.pr-merge/v1', result: 'merged', pr, head, item, state: [cleanLine], event: 'done' });
+    expect(result.json).toEqual({ schema: 'factory.pr-merge/v1', result: 'merged', pr, head, item, state: [cleanLine] });
     expect(world.warned).toEqual([]);
-    expect(world.log).toEqual([...beforeMerge, 'merge', 'confirm', 'record', 'event']);
+    expect(world.log).toEqual([...beforeMerge, 'merge', 'confirm', 'record']);
     expect(world.calls).toContainEqual(['record', { item, ref, head, project: project.id }]);
-    expect(world.calls.at(-1)).toEqual(['writeEvent', { name: eventName, fields: {
-      schema: 'factory.merge-event/v1', kind: 'merge', item, pr, head, merge_commit: mergeCommit, at,
-    } }]);
-    expect(world.ghCalls[2]?.args).toEqual(['pr', 'merge', '--repo', 'github.com/acme/web', '--match-head-commit', head, '--rebase', '--', ref]);
-    expect(world.ghCalls).toHaveLength(4);
+    expect(world.ghCalls[1]?.args).toEqual(['pr', 'merge', '--repo', 'github.com/acme/web', '--match-head-commit', head, '--rebase', '--', ref]);
+    expect(world.ghCalls).toHaveLength(3);
   });
 
   it('pins the merge to the head of the first read when the user gives no head', async () => {
     const world = setup({ view: { headRefOid: moved }, confirm: () => confirmationOf({ ...mergedPr, headRefOid: moved }) });
     expect(await output(world.run, { home: args.home })).toMatchObject({ exitCode: 0, json: { result: 'merged', head: moved } });
-    expect(world.ghCalls[2]?.args).toEqual(expect.arrayContaining(['--match-head-commit', moved]));
+    expect(world.ghCalls[1]?.args).toEqual(expect.arrayContaining(['--match-head-commit', moved]));
     expect(world.calls).toContainEqual(['record', { item, ref, head: moved, project: project.id }]);
   });
 
@@ -187,13 +179,6 @@ describe('pr merge', () => {
     expect(world.log).toContain('record');
   });
 
-  it('writes a null merge commit when GitHub gives none', async () => {
-    const world = setup({ confirm: () => confirmationOf({ ...mergedPr, mergeCommit: null }) });
-    expect(await output(world.run)).toMatchObject({ exitCode: 0 });
-    expect(world.calls.at(-1)).toMatchObject(['writeEvent', { name: eventName, fields: { head, merge_commit: null } }]);
-    expect(world.ghCalls).toHaveLength(4);
-  });
-
   it('stops when work cannot open', async () => {
     const world = setup({ open: async () => failure('could not open work') });
     expect(await world.run()).toMatchObject({ ok: false, error: { message: 'could not open work' } });
@@ -207,11 +192,11 @@ describe('pr merge', () => {
   });
 
   it('refuses an invalid project merge method before the merge call', async () => {
-    const world = setup({ work: { facts: async () => ok({ ...workFacts, project: { ...project, merge_method: 'fast-forward' } }) } });
+    const world = setup({ work: { project: () => ok({ ...project, merge_method: 'fast-forward' }) } });
     const result = await world.run();
     expect(result).toEqual(failure('The project merge method is invalid.', 'Check the node and project with factory doctor. Run check again.'));
     expect(result.ok ? result.value.exitCode : exitCodeFor(result.error)).toBe(1);
-    expect(world.ghCalls.map(({ args: call }) => call.slice(0, 2))).toEqual([['pr', 'view'], ['api', '--hostname']]);
+    expect(world.ghCalls.map(({ args: call }) => call.slice(0, 2))).toEqual([['pr', 'view']]);
   });
 
   it('treats missing gh on the first read as unreadable, without a probe', async () => {
@@ -221,11 +206,33 @@ describe('pr merge', () => {
     expect(world.ghCalls).toHaveLength(1);
   });
 
-  it('refuses a missing item with exit 1', async () => {
-    const world = setup({ work: { find: async () => ok({ kind: 'lookup', cause: 'no item matches the reference or head branch' }) } });
-    expect(await output(world.run)).toMatchObject({ exitCode: 1, text: expect.stringContaining('no item matches the reference or head branch') });
-    expect(world.calls.map(([step]) => step)).toEqual(['project', 'find']);
-    expect(world.log).not.toContain('merge');
+  it.each<[string, Partial<WorkHost>, string]>([
+    ['the board can not be read', { find: async () => failure('cannot read board.json', 'Check the file.') }, 'cannot read board.json'],
+    ['the links of the board can not be read', { facts: async () => safetyRefusal('the link is invalid', 'Check the link.') }, 'the link is invalid'],
+    ['the setup has no closed state', { find: async () => usageError('the setup names no closed state', 'See the sample.') }, 'the setup names no closed state'],
+    ['no item matches', { find: async () => ok({ kind: 'lookup', cause: 'no item matches the head branch' }) }, 'no item matches the head branch'],
+    ['several items match', { find: async () => ok({ kind: 'lookup', cause: 'several items match the head branch' }) }, 'several items match the head branch'],
+    ['the item is in another project', { facts: async () => ok({ ...workFacts, project: { ...project, id: 'api' } }) },
+      'the project of the item does not match the PR project'],
+    ['the item records another head', { facts: async () => ok({ ...workFacts, headConflict: 'the item records another head' }) }, 'the item records another head'],
+  ])('merges, changes no item and gives the reason when %s, and check gives READY for the same PR', async (_name, work, reason) => {
+    const world = setup({ work });
+    const result = await output(world.run);
+    expect(result).toMatchObject({ exitCode: 0, failed: false, text: `MERGED\nNo item changed: ${reason}.\n` });
+    expect(result.json).toEqual({ schema: 'factory.pr-merge/v1', result: 'merged-no-item', pr, head, item: null, state: [cleanLine], noItem: reason });
+    expect(world.ghCalls.map(({ args: call }) => call[1])).toEqual(['view', 'merge', 'view']);
+    expect(world.calls.map(([step]) => step)).not.toContain('record');
+
+    expect(await setup({ work }).check()).toMatchObject({ ok: true, value: {
+      exitCode: 0, failed: false, lines: [{ text: 'READY' }, { text: `factory pr merge changes no item: ${reason}.` }],
+      json: { result: 'ready', reasons: [], noItem: reason },
+    } });
+  });
+
+  it('gives the same answer for a merged PR with no item, with no merge call', async () => {
+    const world = setup({ view: mergedPr, work: { find: async () => ok({ kind: 'lookup', cause: 'no item matches the head branch' }) } });
+    expect(await output(world.run)).toMatchObject({ exitCode: 0, text: 'MERGED\nNo item changed: no item matches the head branch.\n' });
+    expect(world.ghCalls.map(({ args: call }) => call[1])).toEqual(['view']);
   });
 
   it('stops at a head that moved from the pin, before any other read', async () => {
@@ -237,10 +244,10 @@ describe('pr merge', () => {
   it('passes admin only when given', async () => {
     const normal = setup();
     await output(normal.run);
-    expect(normal.ghCalls[2]?.args).not.toContain('--admin');
+    expect(normal.ghCalls[1]?.args).not.toContain('--admin');
     const admin = setup();
     expect(await output(admin.run, { ...args, admin: true })).toMatchObject({ exitCode: 0 });
-    expect(admin.ghCalls[2]?.args.filter((word) => word === '--admin')).toEqual(['--admin']);
+    expect(admin.ghCalls[1]?.args.filter((word) => word === '--admin')).toEqual(['--admin']);
   });
 
   const checkState = 'Check the PR state before any new merge call.';
@@ -265,21 +272,20 @@ describe('pr merge', () => {
     expect(world.log.filter((step) => step === 'merge')).toHaveLength(1);
     expect(world.log.filter((step) => step === 'confirm')).toHaveLength(reads);
     expect(world.log.includes('record')).toBe(exitCode === 0);
-    expect(world.log.includes('event')).toBe(exitCode === 0);
   });
 
   const recordLine = 'The board did not record the merge: The state is locked MERGED';
   it.each([
-    { view: openPr, record: failure('The state is locked\nMERGED'), exitCode: 1, cause: [recordLine], fields: { recordError: recordLine } },
-    { view: mergedPr, record: failure('The state is locked\nMERGED', 'Wait.\nTry again.'), exitCode: 1, cause: [recordLine, 'Wait. Try again.'],
+    { view: openPr, record: failure('The state is locked\nMERGED'), cause: [recordLine], fields: { recordError: recordLine } },
+    { view: mergedPr, record: failure('The state is locked\nMERGED', 'Wait.\nTry again.'), cause: [recordLine, 'Wait. Try again.'],
       fields: { recordError: recordLine, remedy: 'Wait. Try again.' } },
-    { view: openPr, record: safetyRefusal('The state is locked\u001b\nMERGED', 'Remove\u202e the link.'), exitCode: 4, cause: [recordLine, 'Remove the link.'],
-      fields: { recordError: recordLine, remedy: 'Remove the link.' } },
-  ])('keeps exit $exitCode and gives the cause after the verdict when the record of a PR in the state $view.state refuses', async ({ view, record, exitCode, cause, fields }) => {
+    { view: openPr, record: safetyRefusal('The state is locked\u001b\nMERGED', 'Wait.'), cause: [recordLine, 'Wait.'],
+      fields: { recordError: recordLine, remedy: 'Wait.' } },
+  ])('exits 0 and gives the cause after the verdict when the board does not take the record of a PR in the state $view.state', async ({ view, record, cause, fields }) => {
     const world = setup({ view, work: { record: async () => record } });
     const result = await output(world.run);
-    expect(result.exitCode).toBe(exitCode);
-    expect(result.lines.map(({ text }) => text)).toEqual(['MERGED NOT RECORDED', ...cause, `If GitHub merged ${head}, run ${recordCommand}.`]);
+    expect(result).toMatchObject({ exitCode: 0, failed: false });
+    expect(result.lines.map(({ text }) => text)).toEqual(['MERGED NOT RECORDED', ...cause, `To record the merge, run ${recordCommand}.`]);
     expect(result.json).toEqual({ schema: 'factory.pr-merge/v1', result: 'merged-not-recorded', pr, head, item, state: expect.any(Array), ...fields });
     expect(world.calls.map(([step]) => step)).toEqual(['project', 'find', 'facts', 'record']);
   });
@@ -292,15 +298,14 @@ describe('pr merge', () => {
     expect(result.text + JSON.stringify(result.json)).not.toContain('PRIVATE_LOCAL_TEXT');
   });
 
-  it.each([args, { home: args.home }])('repairs a missing record and event of a merged PR with no merge call: %j', async (flags) => {
+  it.each([args, { home: args.home }])('repairs a missing record of a merged PR with no merge call: %j', async (flags) => {
     const world = setup({ view: mergedPr });
     expect(await output(world.run, flags)).toMatchObject({ exitCode: 0, text: 'MERGED AND RECORDED\n' });
-    expect(world.log).toEqual(['open', 'project', 'view', 'find', 'facts', 'record', 'event']);
-    expect(world.calls.at(-1)).toMatchObject(['writeEvent', { name: eventName, fields: { head, merge_commit: mergeCommit } }]);
+    expect(world.log).toEqual(['open', 'project', 'view', 'find', 'facts', 'record']);
     expect(world.ghCalls.map(({ args: call }) => call[1])).toEqual(['view']);
   });
 
-  it('writes the first event only after a rerun repairs the failed record', async () => {
+  it('repairs the failed record in a rerun, with no second merge call', async () => {
     let merged = false;
     let records = 0;
     const world = setup({
@@ -308,24 +313,10 @@ describe('pr merge', () => {
       read: () => exited(0, JSON.stringify(merged ? mergedPr : openPr)),
       work: { record: async () => ++records === 1 ? failure('the record refused') : ok(recordedWork) },
     });
-    expect(await output(world.run)).toMatchObject({ exitCode: 1, text: expect.stringMatching(/^MERGED NOT RECORDED\n/) });
-    expect(world.calls.filter(([step]) => step === 'writeEvent')).toEqual([]);
+    expect(await output(world.run)).toMatchObject({ exitCode: 0, text: expect.stringMatching(/^MERGED NOT RECORDED\n/) });
     expect(await output(world.run)).toMatchObject({ exitCode: 0, text: expect.stringMatching(/^MERGED AND RECORDED\n/) });
-    expect(world.calls.filter(([step]) => step === 'writeEvent')).toHaveLength(1);
+    expect(records).toBe(2);
     expect(world.ghCalls.filter(({ args: call }) => call[1] === 'merge')).toHaveLength(1);
-  });
-
-  it('reports an event failure as a warning after the record', async () => {
-    const world = setup({ work: { writeEvent: async () => failure('no space left') } });
-    expect(await output(world.run)).toMatchObject({ exitCode: 0, warnings: [expect.stringContaining('event file')] });
-  });
-
-  it.each(['find', 'facts'] as const)('keeps exit 4 in check and merge when %s stops', async (step) => {
-    const world = setup({ work: { [step]: async () => safetyRefusal(privateText, privateText) } });
-    const lines = ['UNREADABLE', 'could not read the work item or its requests', 'Check the board and its request links. Run check again.'];
-    expect(await world.check()).toMatchObject({ ok: true, value: { exitCode: 4, lines: lines.map((text) => ({ text })) } });
-    expect(await output(world.run)).toMatchObject({ exitCode: 4, text: `${lines.join('\n')}\n` });
-    expect(world.ghCalls.map(({ args: call }) => call[0])).toEqual(['pr', 'api', 'pr', 'api']);
   });
 
   it('reports a fixed unreadable result when check cannot open the node', async () => {
@@ -386,11 +377,10 @@ const nodeWorld = async ({ hosted = false, noClosedState = false, recordHead = h
   let merged = false;
   const gh: RunHandler = ({ args: call }) => {
     ghCalls.push(call);
-    if (call[0] === 'api') return exited(0, '{"behind_by":0}');
     if (call[1] === 'merge') { merged = true; return exited(0); }
     const view = merged ? mergedPr : openPr;
-    if (!call.includes(mergeCheck.fieldList)) return call.includes('state,mergedAt,headRefOid,mergeCommit') ? confirmationOf(view) : exited(0, JSON.stringify(view));
-    return exited(0, JSON.stringify({ state: view.state, mergedAt: view.mergedAt, mergeCommit: view.mergeCommit, headRefOid: recordHead }));
+    if (!call.includes(mergeCheck.fieldList)) return call.includes('state,mergedAt,headRefOid') ? confirmationOf(view) : exited(0, JSON.stringify(view));
+    return exited(0, JSON.stringify({ state: view.state, mergedAt: view.mergedAt, mergeCommit: null, headRefOid: recordHead }));
   };
   const deps = {
     ...repo.deps,
@@ -442,24 +432,23 @@ describe('pr merge on the board of a factory', () => {
     expect(world.commits).toHaveLength(1);
   });
 
-  it('requires a closed state before any external read', async () => {
+  it('merges and changes no item when the setup names no closed state', async () => {
     const world = await nodeWorld({ noClosedState: true });
     const result = await world.run();
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('the setup names no closed state');
-    expect(result.err).toContain('see the sample setup');
-    expect(world.ghCalls).toEqual([]);
+    expect(result).toMatchObject({ code: 0, err: '' });
+    expect(result.out).toMatch(/\nMERGED\nNo item changed: [^\n]*the setup names no closed state[^\n]*\n$/);
+    expect(world.merges()).toHaveLength(1);
+    expect(world.commits).toEqual([]);
   });
 
   it('records nothing if the final read no longer matches the pin', async () => {
     const world = await nodeWorld({ recordHead: 'c'.repeat(40) });
-    expect(await world.run()).toEqual({ code: 1, err: '', out: [
+    expect(await world.run()).toEqual({ code: 0, err: '', out: [
       cleanLine, 'MERGED NOT RECORDED', 'The board did not record the merge: the head of the record does not match the confirmed head',
       'Check the reference and its current head. Run "factory item record --help" to see the options.',
-      `If GitHub merged ${head}, run ${recordCommand}.\n`,
+      `To record the merge, run ${recordCommand}.\n`,
     ].join('\n') });
     expect(world.merges()).toHaveLength(1);
     expect(world.commits).toHaveLength(0);
-    expect([...world.files.keys()].filter((file) => file.endsWith(eventName))).toEqual([]);
   });
 });

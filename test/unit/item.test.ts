@@ -1164,13 +1164,13 @@ describe('item list: the JSON', () => {
 });
 
 describe('item: text from the board file prints as one clean line', () => {
-  it('prints a stored title with a line break and a bidi mark as one clean line', async () => {
-    const bidi = String.fromCodePoint(0x202e);
-    const board = boardText([itemRecord('B-1', { title: `Two\nlines${bidi} here`, stage: 'ticket' })], []);
+  it('prints a stored title with a line break and a control character as one clean line', async () => {
+    const escape = String.fromCodePoint(0x1b);
+    const board = boardText([itemRecord('B-1', { title: `Two\nlines${escape} here`, stage: 'ticket' })], []);
     const repo = await boardNode({ board });
     const text = await textOf(repo, { words: ['close', 'B-1'] });
     expect(text.trimEnd().split('\n')).toEqual(['Closed B-1: Two lines here']);
-    expect(text).not.toContain(bidi);
+    expect(text).not.toContain(escape);
   });
 });
 

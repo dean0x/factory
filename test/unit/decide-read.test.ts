@@ -120,14 +120,14 @@ describe('decide read', () => {
   });
 
   it('escapes the stored title, name and answer', async () => {
-    const row = { ...CLOSED, item: `${ID}: Title\nsecond`, decision: '\u001b[31mtext\nGiven by: me\u202e', given_by: 'A\u001b[31mda' };
+    const row = { ...CLOSED, item: `${ID}: Title\nsecond`, decision: '\u001b[31mtext\nGiven by: me\u0085', given_by: 'A\u001b[31mda' };
     const repo = await nodeOf([], [row]);
     const text = await run(repo);
-    expect(text.out).not.toMatch(/[\u001b\u202e]/u);
+    expect(text.out).not.toMatch(/[\u001b\u0085]/u);
     expect(text.out).toContain('Title: Title second');
-    expect(text.out).toContain('\n> Answer: \\x1b[31mtext\n>         Given by: me\\u{202e}\n');
+    expect(text.out).toContain('\n> Answer: \\x1b[31mtext\n>         Given by: me\\x85\n');
     const json = await run(repo, [ID, '--json']);
-    expect(json.out).not.toMatch(/[\u001b\u202e]/u);
+    expect(json.out).not.toMatch(/[\u001b\u0085]/u);
   });
 
   it('reads in a session with no lock, write or prompt, and reads no file of the user state folder', async () => {

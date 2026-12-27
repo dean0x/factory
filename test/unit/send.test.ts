@@ -268,8 +268,8 @@ it.each([
 });
 
 it('does not retry a failed chain and uses the pane in the hint for a non-plain ID', async () => {
-  const { send } = fixture({ tmuxFault: 'chain', rows: () => [{ name: 'a 1\u200b' }] });
-  await send(['a 1\u200b', text], 1, 'UNCONFIRMED a 1: tmux load-buffer failed (exit code 1); the input line of pane %1 was cleared, with any draft in it. Do not send again. Run "factory look %1"\n');
+  const { send } = fixture({ tmuxFault: 'chain', rows: () => [{ name: 'a 1\u001b' }] });
+  await send(['a 1\u001b', text], 1, 'UNCONFIRMED a 1: tmux load-buffer failed (exit code 1); the input line of pane %1 was cleared, with any draft in it. Do not send again. Run "factory look %1"\n');
 });
 
 it('prints one JSON result and no text of the message', async () => {

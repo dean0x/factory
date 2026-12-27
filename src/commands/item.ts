@@ -37,7 +37,6 @@ import {
   schemaIds,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hideTokenKey } from '../safety/secrets.js';
 import { layoutOf } from '../state/layout.js';
 import { resolveUsageTarget, type UsageTargetOptions } from '../workers/usage-target.js';
 import { openBoard, type OpenBoard } from './board-open.js';
@@ -418,7 +417,7 @@ const listAnswer = async (
     return ok({
       lines: [], json: {
         schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows,
-        epic: query.epic === undefined ? null : hideTokenKey(query.epic), parent: query.parent ?? null,
+        epic: query.epic ?? null, parent: query.parent ?? null,
       }, warnings: [], failed: false,
     });
   }
