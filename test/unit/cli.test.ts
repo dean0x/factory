@@ -108,15 +108,15 @@ describe('the forms of dismiss', () => {
   it('shows the two forms in the help', async () => {
     const result = await run(['dismiss', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory dismiss ID [--home DIR] [--yes [--force]]');
+    expect(result.out).toContain('factory dismiss ID [--home DIR] [--yes]');
     expect(result.out).toContain('factory dismiss --idle [--home DIR]');
-    expect(result.out).not.toMatch(/--closed|--ask-owner|owner/);
+    expect(result.out).not.toMatch(/--closed|--ask-owner|owner|--force/);
   });
 
   it.each([
     [['alpha', '--closed'], '--closed'],
     [['alpha', '--ask-owner'], '--ask-owner'],
-    [['--idle', '--force'], '--idle takes no --force'],
+    [['alpha', '--yes', '--force'], '--force'],
   ])('refuses %j before any read', async (argv, message) => {
     const calls: string[] = [];
     const deps = withFsWatch(createFakeDeps(), (method) => calls.push(method));

@@ -15,6 +15,7 @@ import { ok } from '../core/result.js';
 import { writeInFolder } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
 import {
+  capitalize,
   commandLines,
   commands,
   commandText,
@@ -162,11 +163,11 @@ const removeCopyAndBranch = (plan: NewCopyPlan): string => {
 };
 
 /**
- * The ways to remove a worker: the command that frees it once its branch is pushed, and the steps by hand, which are the way for a
- * branch that is not pushed: the work copy and its branch, then the folder of its record.
+ * The ways to remove a worker: the command that frees it and keeps its branch, and the steps by hand, which also delete the branch: the
+ * work copy and its branch, then the folder of its record.
  */
 const removeByHand = (plan: NewCopyPlan, home: string): string =>
-  `After its branch is pushed, ${program} can remove it: run "${commandText(dismissLine(plan.id))}" to see the steps, ` +
+  `${capitalize(program)} can remove it and keep its branch: run "${commandText(dismissLine(plan.id))}" to see the steps, ` +
   `then add ${flagText(flags.yes)}. ` +
   `To remove the ${roles.worker} by hand, run ${removeCopyAndBranch(plan)}. ` +
   `Then delete the folder ${shellWord(workerPathsOf(home, plan.id).dir)}.`;

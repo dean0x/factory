@@ -494,7 +494,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     stdinIsTTY: options.stdinIsTTY ?? false,
     stdoutIsTTY: options.stdoutIsTTY ?? false,
     stdoutIsTerminal: () => stdoutTerminal,
-    promptTerminal: () => options.stdinIsTTY === true && options.stdoutIsTTY === true ? { columns: maxDisplayWidth } : null,
     stdoutColumns: () => options.stdoutIsTTY === true ? maxDisplayWidth : null,
     parentPid: () => parentPid,
     writeStdout: async (text) => {

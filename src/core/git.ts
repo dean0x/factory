@@ -515,7 +515,7 @@ const DETACHED_EXIT = 1;
  * The branch that HEAD names, or null when HEAD names a commit and no branch. A HEAD that git can not read is a failure, never a
  * null. `gitDir` is the git folder that the repo of `dir` has; see `gitIn`.
  */
-export const headBranchOf = async (deps: Deps, dir: string, gitDir: string): Promise<CliResult<string | null>> => {
+export const headBranchOf = async (deps: Deps, dir: string, gitDir?: string): Promise<CliResult<string | null>> => {
   const what = `read the branch of ${dir}`;
   const result = await gitAt(deps, dir, { gitDir })(['symbolic-ref', '--quiet', HEAD_REV]);
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
@@ -892,7 +892,7 @@ const STATUS_WORDS = ['status', '--porcelain', '-z', '--untracked-files=all'] as
  * The changes in the index and in the work tree of the repo at `dir`. Every untracked file has its own entry. `gitDir` is the git
  * folder that the repo of `dir` has; see `gitIn`.
  */
-export const statusOf = async (deps: Deps, dir: string, gitDir: string): Promise<CliResult<readonly StatusEntry[]>> =>
+export const statusOf = async (deps: Deps, dir: string, gitDir?: string): Promise<CliResult<readonly StatusEntry[]>> =>
   statusEntriesOf(await gitAt(deps, dir, { gitDir })(STATUS_WORDS), dir);
 
 /**
@@ -1034,6 +1034,12 @@ export const stashCountOf = async (deps: Deps, dir: string): Promise<CliResult<n
   return ok(result.value.stdout.split('\n').filter((line) => line !== '').length);
 };
 
+/** Git looks for untracked files before it removes a work copy, also when the config of the user hides them from the status. */
+const SHOW_UNTRACKED = ['-c', 'status.showUntrackedFiles=all'] as const;
+
+/** The advice of git to use force. It has no place in an output: the removal would delete work that git keeps now. */
+const FORCE_ADVICE = /[,;]?\s*use (?:--force|'remove -f -f')[^\n]*/g;
+
 /**
  * Remove the work copy `folder` of the repo of `clone` with the plain git command: it never uses force, so git refuses a work copy
  * that holds a changed file or an untracked file. Git deletes the files that it ignores. The branch of the work copy stays.
@@ -1041,24 +1047,18 @@ export const stashCountOf = async (deps: Deps, dir: string): Promise<CliResult<n
 export const removeWorkTree = async (deps: Deps, clone: string, folder: string): Promise<CliResult<void>> => {
   if (!isAbsolute(folder)) return failure('cannot remove the work copy: the folder is not an absolute path');
   const what = `remove the work copy ${folder}`;
-  const result = await gitAt(deps, clone, { timeoutMs: WORKTREE_TIMEOUT_MS })(['worktree', 'remove', '--', folder]);
+  const result = await gitAt(deps, clone, { timeoutMs: WORKTREE_TIMEOUT_MS })([...SHOW_UNTRACKED, 'worktree', 'remove', '--', folder]);
   if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
     return failure(`cannot ${what}: git took longer than ${WORKTREE_TIMEOUT_MS / 1000} seconds`);
   }
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  return result.value.exitCode === 0 ? ok(undefined) : exitFailure(what, result.value.exitCode, result.value.stderr);
+  const { exitCode, stderr } = result.value;
+  return exitCode === 0 ? ok(undefined) : exitFailure(what, exitCode, stderr.replace(FORCE_ADVICE, ''));
 };
 
 /** The command line, for a remedy text, that unlocks the work copy `folder` of the repo of `clone`. */
 export const unlockWorkTreeLine = (clone: string, folder: string): string =>
   `git -C ${shellWord(clone)} worktree unlock ${shellWord(folder)}`;
-
-/**
- * The command line, for a remedy text, that removes the work copy `folder` of the repo of `clone` with force. Git needs force for
- * a work copy that holds submodules.
- */
-export const forceRemoveWorkTreeLine = (clone: string, folder: string): string =>
-  `git -C ${shellWord(clone)} worktree remove --force ${shellWord(folder)}`;
 
 /** The paths that git ignores in a work tree, and whether git named more paths than the list holds. */
 export interface IgnoredList {
@@ -1070,12 +1070,12 @@ export interface IgnoredList {
 
 /**
  * The files that git ignores in the work tree at `dir` (`git status --ignored`): the files that the removal of a work copy deletes
- * and that no commit holds. A folder that is ignored whole is one entry. `gitDir` is the git folder that the repo of `dir` has; see
- * `gitIn`.
+ * and that no commit holds. A folder that is ignored whole is one entry. The words of the command win over the config of the user: git
+ * lists no ignored file when that config hides untracked files.
  */
-export const ignoredFilesOf = async (deps: Deps, dir: string, maxCount: number, gitDir?: string): Promise<CliResult<IgnoredList>> => {
+export const ignoredFilesOf = async (deps: Deps, dir: string, maxCount: number): Promise<CliResult<IgnoredList>> => {
   const what = `read the ignored files of ${dir}`;
-  const result = await gitAt(deps, dir, { gitDir })(['status', '--porcelain', '-z', '--ignored']);
+  const result = await gitAt(deps, dir)(['status', '--porcelain', '-z', '--ignored', '--untracked-files=normal']);
   if (!result.ok) {
     return result.error.message.endsWith(OUTPUT_TOO_LARGE) ? ok({ paths: [], reachedCap: true }) : failure(`cannot ${what}: ${result.error.message}`);
   }

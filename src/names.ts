@@ -242,7 +242,6 @@ export const flags = {
   layer: 'layer',
   yes: 'yes',
   idle: 'idle',
-  force: 'force',
   for: 'for',
   clear: 'clear',
   compact: 'compact',
@@ -1773,28 +1772,24 @@ export const treeReasons = {
 } as const;
 
 /**
- * The rules and the words of `dismiss` (design 4.11). The work of a worker is pushed when, after a fetch of `remote`, its head is on
- * the branch of the worker or on the default branch of that remote. A line of a reason that stops the free starts with `stuck`. A line
- * of a reason that needs the consent of the user starts with `consent`. The dry run and the free name at most `maxIgnoredShown` of the
- * ignored files and at most `maxInboxShown` of the inbox files that the removal deletes, and a reason names at most `maxFilesNamed`
- * changed files. The table of `--idle` has the columns `columns`.
+ * The rules and the words of `dismiss` (design 4.11). A line of a reason that stops the free starts with `stuck`. The dry run and the
+ * free name at most `maxIgnoredShown` of the ignored files that the removal deletes and at most `maxInboxShown` of the inbox files
+ * that move, and a reason names at most `maxFilesNamed` changed files. The table of `--idle` has the columns `columns`. The work of a
+ * worker is pushed when, after a fetch of `remote`, its head is on the branch of the worker or on the default branch of that remote:
+ * `worker reset` asks for it.
  */
 export const dismissWords = {
   remote: 'origin',
   stuck: 'STUCK:',
-  consent: 'NEEDS CONSENT:',
-  /** What a line says in the place of a commit id for a work copy with no commit. */
-  noCommit: 'no commit',
   maxIgnoredShown: 20,
   maxFilesNamed: 5,
   /** The most inbox files that a line names. The read takes one name more, to know that the inbox holds more. */
   maxInboxShown: 20,
-  columns: { id: 'ID', project: 'PROJECT', state: 'STATE', pushed: 'PUSHED', ignored: 'IGNORED' },
-  /** What the removal deletes, as the line about a list of files names it. */
-  fileKinds: { ignored: 'ignored', inbox: dirs.inbox },
-  /** The cell of the ignored count for a worker whose files are not read: its work is not pushed, so it is not freed. */
+  /** The most folder names that a free tries in the reviews folder for the inbox and the notes of one worker id. */
+  maxKeptFolders: 100,
+  columns: { id: 'ID', project: 'PROJECT', state: 'STATE', ignored: 'IGNORED' },
+  /** The cell of the ignored count for a worker whose files can not be read. */
   noCount: '-',
-  pushed: { yes: 'yes', no: 'no' },
 } as const;
 
 /**

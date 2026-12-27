@@ -337,12 +337,12 @@ const RECORD_DIR = '/w/node/.factory/workers/alpha';
 
 /**
  * The remedy of a step that failed after the work copy, the branch and the record exist: nothing is undone, and the hint names the
- * command that frees the worker once its branch is pushed, and the steps that remove the worker by hand, in the order that works.
+ * command that frees the worker and keeps its branch, and the steps that remove the worker by hand, in the order that works.
  */
 const expectKeptCopyHint = (error: CliError): void => {
   const hint = error.hint ?? '';
   expect(hint).toContain('Nothing is undone: the work copy, the branch and the record of the worker stay.');
-  expect(hint).toContain('After its branch is pushed, factory can remove it: run "factory dismiss alpha" to see the steps');
+  expect(hint).toContain('Factory can remove it and keep its branch: run "factory dismiss alpha" to see the steps');
   expect(hint).toContain('to see the steps, then add --yes. To remove');
   expect(hint).toContain(`To remove the worker by hand, run "${REMOVE_COPY}" and then "${DELETE_BRANCH}". Then delete the folder ${RECORD_DIR}.`);
 };

@@ -109,6 +109,9 @@ const PIN_WORDS = 6;
 /** The setting that turns the file monitor off: an empty value, which git before 2.36 reads as "no program" and git 2.36 and later reads as "off". */
 export const FILE_MONITOR_OFF_WORD = 'core.fsmonitor=';
 
+/** The setting that makes git look for untracked files before it removes a work copy, whatever the config of the user says. */
+const SHOW_UNTRACKED_WORDS: readonly string[] = ['-c', 'status.showUntrackedFiles=all'];
+
 /** The words that pin the repo and the work tree of a state Git step. */
 export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
 
@@ -129,10 +132,12 @@ export const withoutStateWords = (args: readonly string[]): readonly string[] =>
  * The argument list of a git call without the words of a pinned read (`-c core.fsmonitor= --git-dir X --work-tree Y`) or of a step
  * in a state folder, so the call gets the same answer as the same call without them. Any other list stays as it is.
  */
-const unpinned = (args: readonly string[]): readonly string[] =>
-  args[2] === '-c' && args[3] === FILE_MONITOR_OFF_WORD && args[4] === '--git-dir' && args[6] === '--work-tree'
+const unpinned = (args: readonly string[]): readonly string[] => {
+  if (wordsAt(args, 2, SHOW_UNTRACKED_WORDS)) return [...args.slice(0, 2), ...args.slice(2 + SHOW_UNTRACKED_WORDS.length)];
+  return args[2] === '-c' && args[3] === FILE_MONITOR_OFF_WORD && args[4] === '--git-dir' && args[6] === '--work-tree'
     ? [...args.slice(0, 2), ...args.slice(2 + PIN_WORDS)]
     : withoutStateWords(args);
+};
 
 /** Count overlapping Git calls as one step with the largest limit. */
 export const traceGitLimits = (run: Deps['run'], underLock: () => boolean = () => true) => {
@@ -278,7 +283,7 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       const count = fixture.stashes?.[dir] ?? 0;
       return exited(0, Array.from({ length: count }, (_, index) => `stash@{${index}}\n`).join(''));
     }
-    if (rest === 'status --porcelain -z --ignored') {
+    if (rest === 'status --porcelain -z --ignored --untracked-files=normal') {
       const refused = fixture.ignoredReadFails?.[dir];
       if (refused !== undefined) return exited(128, '', `${refused}\n`);
       const ignored = (fixture.ignoredFiles?.[dir] ?? []).map((path) => `!! ${path}\0`).join('');

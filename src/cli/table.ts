@@ -400,10 +400,10 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.dismiss,
     summary:
       `End a ${roles.worker} and free its work copy. Its branch stays. A folder of yours stays. It changes nothing until ${flagText(flags.yes)}. ` +
-      `Changed files in a work copy stop it. Work that is not pushed and an open item need your consent. ` +
+      `Changed files and commits on no branch stop it. Its inbox and notes move to ${dirs.state}/${dirs.reviews}/. ` +
       `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss.`,
     usage: [
-      `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)} [${flagText(flags.force)}]]`,
+      `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)}]`,
       `${commandText(commands.dismiss)} ${flagText(flags.idle)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
@@ -415,13 +415,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Free the ${roles.worker}: end its pane, remove its work copy if it has one, and delete its record. ` +
-          `It asks one question in a terminal window when a reason needs your consent.`,
-      },
-      [flags.force]: {
-        type: 'boolean',
-        description: `With ${flagText(flags.yes)}: free the ${roles.worker} with no question, also when its work is not pushed or an item is open.`,
+        description: `Free the ${roles.worker}: end its pane, remove its work copy if it has one, and delete its record.`,
       },
     },
     run: (given, deps) =>
@@ -432,7 +426,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           words: given.positionals(),
           idle: given.bool(flags.idle),
           yes: given.bool(flags.yes),
-          force: given.bool(flags.force),
           json: given.bool(flags.json),
         },
         registry,

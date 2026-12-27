@@ -186,9 +186,6 @@ export interface FetchStatus {
 /** The longest answer that `prompt` returns. A longer line is cut. */
 export const MAX_ANSWER_CHARS = 200;
 
-/** The answers that mean yes to a question of a command. Any other answer, and an empty one, means no. */
-export const ACCEPT_ANSWER = /^y(?:es)?$/i;
-
 /**
  * The signals that this process gets. A signal that has a handler no longer ends the process: the code that installs a
  * handler must remove it when it has no more need of it.
@@ -245,8 +242,6 @@ export interface Deps {
    * its terminal goes. `stdoutIsTTY` is the value at the start and never changes.
    */
   stdoutIsTerminal(): boolean;
-  /** The width of the prompt terminal now. Null unless stdin and stderr use the same terminal. */
-  promptTerminal(): { readonly columns: number } | null;
   /** Width of the stdout terminal, or null when there is no measured width. */
   stdoutColumns(): number | null;
   /**

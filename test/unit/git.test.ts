@@ -504,7 +504,7 @@ describe('git: the repository of a named folder', () => {
     ['blobTextOf', (deps) => blobTextOf(deps, dir, sha)],
     ['headOf', (deps) => headOf(deps, dir, gitDir)],
     ['statusOf', (deps) => statusOf(deps, dir, gitDir)],
-    ['ignoredFilesOf', (deps) => ignoredFilesOf(deps, dir, 1, gitDir)],
+    ['ignoredFilesOf', (deps) => ignoredFilesOf(deps, dir, 1)],
   ];
 
   it.each(steps)('%s uses the repository of the folder', async (_name, step) => {
@@ -993,12 +993,6 @@ describe('git: the checks before a work copy is freed', () => {
       expect(await statusOf(deps, COPY, GIT_DIR)).toEqual({ ok: true, value: [{ index: ' ', tree: 'M', path: 'a.ts' }] });
       expect(calls).toEqual([[...named, 'status', '--porcelain', '-z', '--untracked-files=all']]);
     });
-
-    it('reads the ignored files from that git folder, with the file monitor off', async () => {
-      const { deps, calls } = asked(exited(0, '!! cache/\0'));
-      expect(await ignoredFilesOf(deps, COPY, 10, GIT_DIR)).toEqual({ ok: true, value: { paths: ['cache/'], reachedCap: false } });
-      expect(calls).toEqual([[...named, 'status', '--porcelain', '-z', '--ignored']]);
-    });
   });
 
   describe('the fetch of the branches of one remote', () => {
@@ -1113,7 +1107,7 @@ describe('git: the checks before a work copy is freed', () => {
     it('runs the plain git command from the clone, with no force', async () => {
       const { deps, calls } = asked(exited(0));
       expect(await removeWorkTree(deps, CLONE, COPY)).toEqual({ ok: true, value: undefined });
-      expect(calls).toEqual([['-C', CLONE, 'worktree', 'remove', '--', COPY]]);
+      expect(calls).toEqual([['-C', CLONE, '-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', COPY]]);
       expect(calls.flat()).not.toContain('--force');
       expect(calls.flat()).not.toContain('-f');
     });
@@ -1122,7 +1116,20 @@ describe('git: the checks before a work copy is freed', () => {
       const { deps } = asked(exited(128, '', "fatal: '/w/node/work-copies/web/alpha' contains modified or untracked files, use --force to delete it\n"));
       const result = await removeWorkTree(deps, CLONE, COPY);
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      expect(!result.ok && result.error.message).toContain('contains modified or untracked files');
+      expect(!result.ok && result.error.message).toBe(
+        `cannot remove the work copy ${COPY}: git exited with 128 (fatal: '/w/node/work-copies/web/alpha' contains modified or untracked files)`,
+      );
+    });
+
+    it.each([
+      ["fatal: cannot remove a locked working tree, lock reason: on a disk\nuse 'remove -f -f' to override or unlock first\n", 'lock reason: on a disk'],
+      ["fatal: cannot remove a locked working tree;\nuse 'remove -f -f' to override or unlock first\n", 'cannot remove a locked working tree'],
+      ['fatal: working trees containing submodules cannot be moved or removed\n', 'containing submodules cannot be moved or removed'],
+    ])('keeps the cause and leaves out the advice of git to use force: %j', async (stderr, cause) => {
+      const result = await removeWorkTree(asked(exited(128, '', stderr)).deps, CLONE, COPY);
+      const message = result.ok ? '' : result.error.message;
+      expect(message).toContain(cause);
+      expect(message).not.toMatch(/force|-f\b/);
     });
 
     it('refuses a folder that is not an absolute path, before any call', async () => {
@@ -1139,7 +1146,7 @@ describe('git: the checks before a work copy is freed', () => {
         ok: true,
         value: { paths: ['.claude/settings.local.json', 'node_modules/'], reachedCap: false },
       });
-      expect(calls).toEqual([['-C', COPY, 'status', '--porcelain', '-z', '--ignored']]);
+      expect(calls).toEqual([['-C', COPY, 'status', '--porcelain', '-z', '--ignored', '--untracked-files=normal']]);
     });
 
     it('stops at the cap and says that it did', async () => {

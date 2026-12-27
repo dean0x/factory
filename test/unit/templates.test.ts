@@ -35,13 +35,13 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 15, 'claudeFile', 'e9374bb121f036646ac441d0d6407e089c5868cad92fd64553fe5339164acd93'],
+      ['coordinator', 15, 'claudeFile', 'b3546480722c793a3e1f6e2b6e81048d922d7912d58a4277985cea25a4064d15'],
       ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
       ['worker', 11, 'workerFile', 'f675044a9d19864cf0ff8a29e482595bec0d267cebc4d55caf237268b0c34f61'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
     ],
     [
-      ['manager', 6, 'claudeFile', '814078347f6e99bcf8bc34b97dcf496cac2e08fd32069d2157f95049ef88e890'],
+      ['manager', 6, 'claudeFile', '5ad3715d6fcae7c9648632239ea06e3a6438dd42e768a2f9653eaade50beadaf'],
       ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
       ['worker', 11, 'workerFile', 'abd472e50a15ca5c64dd6ef4775910f63237f6068c65e77b32f3452b5cff351b'],
       ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
@@ -298,9 +298,7 @@ describe('the text of the kept rules', () => {
     'gives the dry run of a dismiss, the copy of the review files and the trust question in the %s text', (_name, body) => {
       const workers = sectionOf(body, 'Workers');
       expect(workers).toContain('`factory dismiss <id>` is a dry run. It lists the files that the free deletes.');
-      expect(workers).toContain(
-        '`factory dismiss <id> --yes --force` also frees a worker with commits that are not pushed or with an open item. It never deletes changed files.',
-      );
+      expect(workers).not.toContain('--force');
       expect(workers).toContain('First copy each review file that the worker named from `../.factory/workers/<id>/inbox/` to `../.factory/reviews/`.');
       expect(workers).toContain('If its output names a trust question, tell the owner which pane waits.');
     },

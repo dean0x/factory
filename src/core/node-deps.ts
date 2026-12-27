@@ -1,6 +1,6 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { constants, createReadStream, fstatSync, realpathSync, type Stats } from 'node:fs';
+import { constants, createReadStream, realpathSync, type Stats } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -28,7 +28,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { failure, type CliResult } from '../cli/errors.js';
 import { renderWarnings } from '../cli/output.js';
-import { hookNames, maxDisplayWidth } from '../names.js';
+import { hookNames } from '../names.js';
 import { ok } from './result.js';
 import {
   MAX_ANSWER_CHARS,
@@ -778,20 +778,7 @@ export const programArgvOf = (execPath: string, script: string | undefined): rea
   }
 };
 
-const STDIN_FD = 0;
 const STDOUT_FD = 1;
-const STDERR_FD = 2;
-
-const promptTerminal = (): ReturnType<Deps['promptTerminal']> => {
-  if (!isatty(STDIN_FD) || !isatty(STDERR_FD)) return null;
-  try {
-    if (fstatSync(STDIN_FD, { bigint: true }).rdev !== fstatSync(STDERR_FD, { bigint: true }).rdev) return null;
-    const columns = process.stderr.columns;
-    return { columns: columns > 0 ? columns : maxDisplayWidth };
-  } catch {
-    return null;
-  }
-};
 
 /**
  * Write the text to stdout and wait for the write. A failed write gives the callback an error, and then the stream emits it too: a
@@ -824,7 +811,6 @@ export const createNodeDeps = (): Deps => ({
   stdinIsTTY: stdinIsTerminal(),
   stdoutIsTTY: process.stdout.isTTY === true,
   stdoutIsTerminal: () => isatty(STDOUT_FD),
-  promptTerminal,
   stdoutColumns: () => isatty(STDOUT_FD) && process.stdout.columns > 0 ? process.stdout.columns : null,
   parentPid: () => process.ppid,
   writeStdout: writeStdoutText,
