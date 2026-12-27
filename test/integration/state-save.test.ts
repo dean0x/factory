@@ -6,6 +6,8 @@ import { createNodeDeps } from '../../src/core/node-deps.js';
 import { notOwnLocalFile } from '../../src/core/own-local.js';
 import type { Deps } from '../../src/core/deps.js';
 import { hasStateIdentity, requireStateRepoReady } from '../../src/core/git.js';
+import { commitBoardChange } from '../../src/state/board-commit.js';
+import { layoutOf } from '../../src/state/layout.js';
 import { landSave, prepareSave, saveState, undoSave, writeSave, type SaveJournal } from '../../src/state/save.js';
 import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
@@ -641,6 +643,41 @@ it('lands a root commit with only its checked files', async () => {
   expect(await git('show', 'HEAD:note')).toBe('new\n');
   expect(await git('show', ':note')).toBe('new\n');
   expect(await git('status', '--porcelain')).toBe('?? foreign\n');
+});
+
+const BOARD = 'board.json';
+const itemIds = (text: string): string[] => (JSON.parse(text) as { items: { id: string }[] }).items.map(({ id }) => id).sort();
+const addItem = (id: string) => commitBoardChange(deps, layoutOf(box.root), {
+  touched: [BOARD], command: commands.item, message: `add ${id}`,
+  change: (texts) => Promise.resolve(ok(new Map([
+    [BOARD, `${JSON.stringify({ items: [...itemIds(texts.get(BOARD) ?? '').map((known) => ({ id: known })), { id }] })}\n`],
+  ]))),
+});
+
+it('puts the old board text back when a hook of the user refuses the commit', async () => {
+  const old = '{"items":[{"id":"B-1"}]}\n';
+  await init([file(BOARD, old)]);
+  const before = [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage')];
+  const hook = join(stateDir, '.git', 'hooks', 'reference-transaction');
+  await mkdir(join(stateDir, '.git', 'hooks'), { recursive: true });
+  await writeFile(hook, '#!/bin/sh\nexit 1\n');
+  await chmod(hook, 0o755);
+
+  expect(await addItem('B-2')).toMatchObject({ ok: false, error: { message: expect.stringContaining('The files are as they were.') } });
+
+  expect(await readFile(join(stateDir, BOARD), 'utf8')).toBe(old);
+  expect([await git('rev-parse', 'HEAD'), await git('ls-files', '--stage')]).toEqual(before);
+});
+
+it('keeps both items when two board writes run at one time', async () => {
+  await init([file(BOARD, '{"items":[]}\n')]);
+
+  const results = await Promise.all([addItem('B-1'), addItem('B-2')]);
+
+  expect(results).toMatchObject([{ ok: true, value: { committed: true } }, { ok: true, value: { committed: true } }]);
+  expect(itemIds(await readFile(join(stateDir, BOARD), 'utf8'))).toEqual(['B-1', 'B-2']);
+  expect(itemIds(await git('show', `HEAD:${BOARD}`))).toEqual(['B-1', 'B-2']);
+  expect(await git('rev-list', '--count', 'HEAD')).toBe('3\n');
 });
 
 const configSources = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS'] as const;

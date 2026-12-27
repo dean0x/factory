@@ -1,11 +1,14 @@
 import { existsSync } from 'node:fs';
-import { appendFile, chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import {
   currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit, requireStateRepoReady, stateStatusOf, type StateRepoReady,
 } from '../../src/core/git.js';
+import { ok } from '../../src/core/result.js';
+import { commitBoardChange } from '../../src/state/board-commit.js';
+import { layoutOf } from '../../src/state/layout.js';
 import { saveState } from '../../src/state/save.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { commands } from '../../src/names.js';
@@ -220,6 +223,48 @@ describe('attributes of state save paths', () => {
 });
 
 describe('an unfinished state merge', () => {
+  const writeBoard = () => commitBoardChange(deps, layoutOf(join(box.root, 'node')), {
+    touched: [BOARD], command: commands.upgrade, message: 'change the board',
+    change: () => Promise.resolve(ok(new Map([[BOARD, '{"new":true}\n']]))),
+  });
+
+  it('stops a board write while a merge is open, and keeps the board text and the merge', async () => {
+    await mustGit(['switch', '-qc', 'side']);
+    await writeFile(join(stateDir, BOARD), '{"side":true}\n');
+    await mustGit(['commit', '-qam', 'edit on side']);
+    await mustGit(['switch', '-q', 'main']);
+    await mustGit(['merge', '-q', '--no-ff', '--no-commit', 'side']);
+    const head = (await mustGit(['rev-parse', 'HEAD', 'MERGE_HEAD'])).stdout;
+
+    expect(await writeBoard()).toMatchObject({ ok: false, error: { hint: expect.stringContaining('Finish the merge') } });
+
+    expect(await readFile(join(stateDir, BOARD), 'utf8')).toBe('{"side":true}\n');
+    expect((await mustGit(['rev-parse', 'HEAD', 'MERGE_HEAD'])).stdout).toBe(head);
+    expect((await mustGit(['status', '--porcelain'])).stdout).toBe(`M  ${BOARD}\n`);
+  });
+
+  it('stops a board write while the board has a conflict, and keeps the file', async () => {
+    await mustGit(['switch', '-qc', 'side']);
+    await writeFile(join(stateDir, BOARD), '{"side":true}\n');
+    await mustGit(['commit', '-qam', 'edit on side']);
+    await mustGit(['switch', '-q', 'main']);
+    await writeFile(join(stateDir, BOARD), '{"main":true}\n');
+    await mustGit(['commit', '-qam', 'edit on main']);
+    expect(await git(['merge', 'side'])).toMatchObject({ code: 1 });
+    await mustGit(['merge', '--quit']);
+    const text = await readFile(join(stateDir, BOARD), 'utf8');
+    expect(text).toContain('<<<<<<<');
+    const head = (await mustGit(['rev-parse', 'HEAD'])).stdout;
+
+    expect(await writeBoard()).toMatchObject({ ok: false, error: {
+      message: expect.stringContaining(BOARD), hint: expect.stringContaining('Finish the merge'),
+    } });
+
+    expect(await readFile(join(stateDir, BOARD), 'utf8')).toBe(text);
+    expect((await mustGit(['rev-parse', 'HEAD'])).stdout).toBe(head);
+    expect((await mustGit(['status', '--porcelain'])).stdout).toContain(`UU ${BOARD}`);
+  });
+
   it('refuses a conflict left in the index after Git forgets the merge', async () => {
     await expectReady();
     await mustGit(['switch', '-qc', 'side']);
