@@ -185,7 +185,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.init,
     summary: `Create a ${roles.node} in a folder.`,
     usage:
-      `${commandText(commands.init)} [${flagText(flags.home)} DIR] [${flagText(flags.yes)}] ` +
+      `${commandText(commands.init)} [${flagText(flags.home)} DIR] ` +
       `[${flagText(flags.name)} ID] [${flagText(flags.ownerName)} NAME] [${flagText(flags.ownerGithub)} LOGIN] ` +
       `[${flagText(flags.project)} PATH|URL]... [${flagText(flags.layer)} N] [${flagText(flags.recipe)} ID]`,
     options: {
@@ -194,13 +194,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'DIR',
         description:
           `The ${places.folder}. Default: in a git work tree, a folder beside it; in a folder that holds git repos, ` +
-          'a folder inside it; in both cases after you confirm. Else the current folder.',
+          'a folder inside it. Else the current folder.',
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Use the proposed ${places.folder}, and register a ${places.folder} that is there already. Ask no question. ` +
-          `With no terminal window, each of the two needs the flag.`,
+        description: 'No effect. The command asks no question.',
       },
       [flags.name]: {
         type: 'string',
@@ -223,7 +221,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'PATH|URL',
         description:
           `A git work tree to clone into the ${places.folder}, or the URL of a repo to clone into it ` +
-          '(https://, ssh:// or user@host:path). Repeat the flag for more projects.',
+          '(for example https://, ssh:// or user@host:path). Repeat the flag for more projects.',
       },
       [flags.layer]: {
         type: 'string',
@@ -247,7 +245,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           ownerName: given.string(flags.ownerName),
           ownerGithub: given.string(flags.ownerGithub),
           projects: given.strings(flags.project),
-          yes: given.bool(flags.yes),
           recipe: given.string(flags.recipe),
           layer: given.string(flags.layer),
           json: given.bool(flags.json),

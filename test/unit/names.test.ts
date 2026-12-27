@@ -526,7 +526,6 @@ describe('words of the old names', () => {
       ownerName: 'Test Owner',
       ownerGithub: undefined,
       projects: [],
-      yes: true,
       recipe: undefined,
       layer: undefined,
     });

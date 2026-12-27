@@ -44,10 +44,9 @@ import {
   stateKeys,
   stateSaveWords,
   treeReasons,
-  upgradeTreeFailureReason,
 } from '../names.js';
 import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
-import { readGitignore, shareDropWarning } from '../state/gitignore.js';
+import { readGitignore } from '../state/gitignore.js';
 import { pruneKeptTexts } from '../state/kept-texts.js';
 import type { KeptSettings } from '../state/session-settings.js';
 import { layoutOf, type Layout } from '../state/layout.js';
@@ -96,7 +95,6 @@ import {
   planRoot,
   planRootMoves,
   planStateGitignore,
-  mergeIgnoreRuleLine,
   refusalOf,
   settleSetupBlocks,
   type BlockPlan,
@@ -351,7 +349,7 @@ const upgradeAt = async (
   const stoppedPaths = stopped.value.map(({ path }) => relative(home, path)).join(', ');
   const lines: OutLine[] = [
     ...planLines(config.value, local.value, state.value, files, templatePlans, stateGitignore.value, boardKey.value,
-      root.value, blocks, upgrade, !tree, options.dryRun),
+      root.value, blocks, upgrade, options.dryRun),
     ...retiredBlockLines(retired),
     ...textless.kept.map((block): OutLine => ({ level: 'warn', text: keptSetupLine(block) })),
     ...(stoppedPaths === '' ? [] : [{ level: 'text' as const, text: `commit the files of an upgrade that stopped: ${stoppedPaths}` }]),
@@ -378,7 +376,6 @@ const upgradeAt = async (
     stateGitignore: stateGitignore.value.action,
     boardQueueKey: boardKey.value.action,
     gitignore: root.value.gitignore.action,
-    ...(root.value.gitignore.dropped.length === 0 ? {} : { droppedShareLines: root.value.gitignore.dropped.length }),
     rootRepo: root.value.repo,
     ...(packets.value.length === 0 ? {} : { packets: packets.value.map(packetSummaryOf) }),
     blocks: [
@@ -738,12 +735,9 @@ const upgradeAt = async (
       facts.push(...valueLines(backupPath), ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines, ...indexed);
       return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
     }
-    // Keep counts in the error. Only the local renderer shows the affected paths and lines.
-    const drop = shareDropWarning(rootIgnore.dropped, false);
-    const details = shareDropWarning(rootIgnore.dropped, true);
-    const facts = [stateFact, ...(drop === null ? [] : [drop]),
+    const facts = [stateFact,
       ...[...valueLines(backupPath), ...hookLines, ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines].map(({ text }) => text)];
-    return err(withErrorFacts(hookApplied.error, facts, details === null ? [] : [details]));
+    return err(withErrorFacts(hookApplied.error, facts));
   }
   const oldTexts = await pruneKeptTexts(deps, home, [
     ...savedBlocks.map(({ path }) => path), ...keptSettings.map(({ path }) => path),
@@ -767,11 +761,7 @@ const upgradeAt = async (
   );
 };
 
-const upgradeFault = (error: CliError): TreeFault => {
-  const line = mergeIgnoreRuleLine in error ? error[mergeIgnoreRuleLine] : undefined;
-  if (typeof line === 'number') return treeFaultOf(error, upgradeTreeFailureReason(line));
-  return treeFaultOf(error, treeReasons.upgradeFailed);
-};
+const upgradeFault = (error: CliError): TreeFault => treeFaultOf(error, treeReasons.upgradeFailed);
 
 /** Keep completed writes in the row, also when a later step failed. */
 const upgradeRow = (

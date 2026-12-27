@@ -29,7 +29,6 @@ import {
   type FakeOptions,
 } from '../helpers/fake-deps.js';
 import { gitHandler, NO_HOOKS, type GitFixture } from '../helpers/git-fake.js';
-import { oldWordsIn } from '../helpers/old-words.js';
 import { captureSink } from '../helpers/sink.js';
 
 const HOME = '/w/node';
@@ -44,7 +43,6 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
   ownerName: 'Test Owner',
   ownerGithub: undefined,
   projects: [],
-  yes: true,
   recipe: undefined,
   layer: undefined,
   ...extra,
@@ -409,6 +407,16 @@ describe('init: refusals', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
+  it('clones nothing into a factory that is there, and keeps each file', async () => {
+    const { deps, log } = setup();
+    expect((await runInit(deps, options())).ok).toBe(true);
+    const before = snapshot(deps);
+    const second = await runInit(deps, options({ ownerName: undefined, projects: ['https://host/acme/api.git'] }));
+    expect(second).toMatchObject({ ok: false, error: { kind: 'usage' } });
+    expect(log.clones()).toEqual([]);
+    expect(snapshot(deps)).toBe(before);
+  });
+
   it('refuses when a state folder already exists', async () => {
     const { deps } = setup();
     deps.seedDir(`${HOME}/.factory`);
@@ -417,12 +425,14 @@ describe('init: refusals', () => {
     expect(messageOf(result)).toContain('.factory already exists');
   });
 
-  it('refuses a home that is a file', async () => {
+  it('fails for a home that is a file, and keeps the file', async () => {
     const { deps } = setup();
     deps.seed(HOME, 'x');
+    const before = snapshot(deps);
     const result = await runInit(deps, options());
     expect(result.ok).toBe(false);
-    expect(messageOf(result)).toContain(`${HOME} is not a folder`);
+    expect(messageOf(result)).toContain(HOME);
+    expect(snapshot(deps)).toBe(before);
   });
 
   it('refuses a CLAUDE.md that already holds a block of the same name', async () => {
@@ -517,9 +527,8 @@ describe('init: the proposed home in a git work tree', () => {
     return deps;
   };
 
-  const withHome = (extra: Partial<InitOptions> = {}): InitOptions => options({ home: undefined, yes: false, ...extra });
+  const withHome = (extra: Partial<InitOptions> = {}): InitOptions => options({ home: undefined, ...extra });
   const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
-  const answers = (answer: string): FakeOptions => ({ ...terminal, prompt: () => ok(answer) });
   const projectsOf = async (deps: FakeDeps) => {
     const config = await loadConfig(deps, PROPOSAL);
     return config.ok ? config.value.recipe.projects.map((project) => [project.id, project.path]) : null;
@@ -527,11 +536,11 @@ describe('init: the proposed home in a git work tree', () => {
 
   const ORIGIN = 'git@github.com:acme/web.git';
 
-  it('uses the folder beside the work tree for --yes, and clones the repo into the root from its origin', async () => {
+  it('makes the factory beside the work tree with no flag and no terminal, and clones the repo into the root from its origin', async () => {
     const { handler, log } = gitHandler({ repos });
     const deps = createFakeDeps({ cwd: `${REPO}/src`, run: handler, env: ENV });
     deps.seedDir(`${REPO}/src`);
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     expect(result.ok && result.value.json['home']).toBe(PROPOSAL);
     expect(result.ok && result.value.json['nodeId']).toBe('web-factory');
     expect(log.clones()).toEqual([['clone', '--', ORIGIN, `${PROPOSAL}/web`]]);
@@ -547,7 +556,7 @@ describe('init: the proposed home in a git work tree', () => {
     const deps = inRepo();
     const inOldFolder = ([path]: [string, string]): boolean => path.startsWith(`${REPO}/`);
     const before = [...deps.files.entries()].filter(inOldFolder);
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     const warnings = result.ok ? result.value.warnings : [];
     expect(warnings).toContain(
       `The old folder ${REPO} keeps the work that is not pushed. The clone holds only what the origin holds.`,
@@ -559,7 +568,7 @@ describe('init: the proposed home in a git work tree', () => {
     const { handler, log } = gitHandler({ repos: { [REPO]: {} } });
     const deps = createFakeDeps({ cwd: `${REPO}/src`, run: handler, env: ENV });
     deps.seedDir(`${REPO}/src`);
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     expect(log.clones()).toEqual([['clone', '--', REPO, `${PROPOSAL}/web`]]);
     const warnings = result.ok ? result.value.warnings : [];
     expect(warnings.filter((text) => text.includes('cannot be shared'))).toHaveLength(1);
@@ -576,7 +585,7 @@ describe('init: the proposed home in a git work tree', () => {
 
   it('puts the work tree before every --project, and does not repeat it', async () => {
     const deps = inRepo({}, { repos: { ...repos, '/w/api': {} } });
-    const result = await runInit(deps, withHome({ yes: true, projects: ['/w/api', '..', '/w/web'] }));
+    const result = await runInit(deps, withHome({ projects: ['/w/api', '..', '/w/web'] }));
     expect(result.ok).toBe(true);
     expect(await projectsOf(deps)).toEqual([
       ['web', 'web'],
@@ -584,58 +593,8 @@ describe('init: the proposed home in a git work tree', () => {
     ]);
   });
 
-  it('asks on a terminal and goes on for y and for yes in any case', async () => {
-    for (const answer of ['y', 'yes', ' Y ', 'YES\n']) {
-      const deps = inRepo(answers(answer));
-      const result = await runInit(deps, withHome());
-      expect({ answer, ok: result.ok }).toEqual({ answer, ok: true });
-      expect(deps.prompts).toHaveLength(1);
-      expect(deps.prompts[0]).toContain(`The proposed factory folder is ${PROPOSAL}`);
-      expect(deps.prompts[0]).toContain('Create the factory folder here? [y/N]');
-      expect(await projectsOf(deps)).toEqual([['web', 'web']]);
-    }
-  });
-
-  it.each(['n', 'no', '', 'maybe', 'yess', 'y y'])('stops with exit 2 and writes nothing for the answer "%s"', async (answer) => {
-    const deps = inRepo(answers(answer));
-    const before = snapshot(deps);
-    const result = await runInit(deps, withHome());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain(`${PROPOSAL} was not accepted`);
-    expect(messageOf(result)).toContain('--home DIR');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('does not ask when --yes is given, also on a terminal', async () => {
-    const deps = inRepo(answers('n'));
-    expect((await runInit(deps, withHome({ yes: true }))).ok).toBe(true);
-    expect(deps.prompts).toEqual([]);
-  });
-
-  it.each([
-    ['no terminal at all', {}],
-    ['a terminal for the input only', { stdinIsTTY: true }],
-    ['a terminal for the output only', { stdoutIsTTY: true }],
-  ])('prints the proposal and exits 2 with %s and no --yes', async (_name, extra) => {
-    const deps = inRepo({ ...extra, prompt: () => ok('y') });
-    const before = snapshot(deps);
-    const result = await runInit(deps, withHome());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain(`The proposed factory folder is ${PROPOSAL}`);
-    expect(messageOf(result)).toContain('--yes');
-    expect(deps.prompts).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('fails when the question gets no answer', async () => {
-    const deps = inRepo(terminal);
-    const result = await runInit(deps, withHome());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(deps.prompts).toHaveLength(1);
-  });
-
   it('makes no proposal when the home is given, and adds no first project', async () => {
-    const deps = inRepo(answers('y'));
+    const deps = inRepo(terminal);
     const result = await runInit(deps, withHome({ home: HOME }));
     expect(result.ok).toBe(true);
     expect(deps.prompts).toEqual([]);
@@ -645,27 +604,27 @@ describe('init: the proposed home in a git work tree', () => {
 
   it('uses the current folder, and asks nothing, when the folder is in no work tree', async () => {
     const { deps } = setup();
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     expect(result.ok && result.value.json['home']).toBe('/w');
     expect(deps.prompts).toEqual([]);
   });
 
   it('accepts the proposal when it is inside another work tree: the root is a repo of its own', async () => {
     const deps = inRepo({}, { repos: { [REPO]: {}, '/w': {} } });
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     expect(result.ok && result.value.json['home']).toBe(PROPOSAL);
   });
 
   it('fails with exit 1 when the proposed folder holds a node already', async () => {
     const deps = inRepo();
     deps.seed(`${PROPOSAL}/factory.yaml`, 'schema: 2\n');
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain('already exists');
   });
 
   it('fails with exit 1, and proposes nothing, when the top of the work tree holds a config file', async () => {
-    const deps = inRepo(answers('y'));
+    const deps = inRepo(terminal);
     deps.seed(`${REPO}/factory.yaml`, 'schema: 2\n');
     deps.seed(`${REPO}/factory.local.yaml`, 'schema: 1\n');
     const before = snapshot(deps);
@@ -1336,15 +1295,13 @@ describe('init: rollback', () => {
     expect(message).not.toContain('ENOTEMPTY');
   });
 
-  it('writes CLAUDE.md, .gitignore, the config files, the factory list and then the hook settings with the atomic write', async () => {
+  it('writes CLAUDE.md, .gitignore, the factory list and then the hook settings with the atomic write', async () => {
     const { deps } = setup();
     deps.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.atomicWrites.filter((path) => !path.startsWith(`${HOME}/.factory/merge/bases/`))).toEqual([
       `${HOME}/coordinator/CLAUDE.md`,
       `${HOME}/.gitignore`,
-      `${HOME}/factory.local.yaml`,
-      `${HOME}/factory.yaml`,
       INDEX,
       `${HOME}/coordinator/.claude/settings.local.json`,
     ]);
@@ -1410,17 +1367,27 @@ describe('init: rollback', () => {
     expect(snapshot(deps, true)).toBe(before.replace('"/w"]]', '"/w","/w/node"]]'));
   });
 
-  it('never removes a git folder that was in the root before the run, and changes nothing else', async () => {
+  it('makes the factory in a folder that is a git repo already, runs no git add and no commit there, and says so', async () => {
+    const { deps, log } = setup();
+    deps.seed(`${HOME}/.git/HEAD`, 'ref: refs/heads/trunk\n');
+    const result = await runInit(deps, options());
+    expect(result.ok, messageOf(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.json['rootCommitted']).toBe(false);
+    const warnings = result.value.warnings.join('\n');
+    expect(warnings).toContain('is a git repo already, so init added and committed nothing there');
+    expect(warnings).toContain('hides each other new file from "git status"');
+    const inHome = log.calls.filter((call) => call.args[0] === '-C' && call.args[1] === HOME).map((call) => call.args[2]);
+    expect(inHome.filter((word) => ['init', 'add', 'commit', 'config'].includes(word ?? ''))).toEqual([]);
+    expect(deps.files.get(`${HOME}/.git/HEAD`)).toBe('ref: refs/heads/trunk\n');
+  });
+
+  it('keeps a git folder that was there before the run when a later step fails', async () => {
     const { deps } = setup();
-    const plan = await planInit(deps, options());
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
     deps.seed(`${HOME}/.git/HEAD`, 'ref: refs/heads/trunk\n');
     const before = snapshot(deps);
-    const result = await applyInit(deps, plan.value);
+    const result = await runInit(failingWrite(deps, '/homes.json'), options());
     expect(result.ok).toBe(false);
-    expect(messageOf(result)).toContain('holds a git repository already');
-    expect(deps.files.get(`${HOME}/.git/HEAD`)).toBe('ref: refs/heads/trunk\n');
     expect(snapshot(deps, true)).toBe(before);
   });
 
@@ -1445,7 +1412,7 @@ describe('init: rollback', () => {
     if (!plan.ok) return;
     await applyInit(failingWrite(deps, '/factory.yaml'), plan.value);
     expect(deps.atomicWrites.filter((path) => !path.startsWith(`${HOME}/.factory/merge/bases/`)))
-      .toEqual([claude, `${HOME}/.gitignore`, `${HOME}/factory.local.yaml`, claude]);
+      .toEqual([claude, `${HOME}/.gitignore`, claude]);
     expect([...deps.files.keys()].some((path) => path.startsWith(`${HOME}/.factory/merge/`))).toBe(false);
     expect(deps.files.get(claude)).toBe('Owner text.\n');
   });
@@ -1564,16 +1531,16 @@ describe('init: a workspace folder that holds several repos', () => {
     deps.seedDir('/ws/docs');
     return deps;
   };
-  const withHome = (extra: Partial<InitOptions> = {}): InitOptions => options({ home: undefined, yes: false, ...extra });
+  const withHome = (extra: Partial<InitOptions> = {}): InitOptions => options({ home: undefined, ...extra });
   const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
   const projectsOf = async (deps: FakeDeps) => {
     const config = await loadConfig(deps, PROPOSAL);
     return config.ok ? config.value.recipe.projects.map((project) => [project.id, project.path]) : null;
   };
 
-  it('uses ./<folder>-factory for --yes, lists each repo as a project and names the skipped checkout', async () => {
+  it('uses ./<folder>-factory with no flag and no terminal, lists each repo as a project and names the skipped checkout', async () => {
     const deps = inWorkspace();
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     expect(result.ok && result.value.json['home']).toBe(PROPOSAL);
     expect(await projectsOf(deps)).toEqual([
       ['api', 'api'],
@@ -1589,44 +1556,13 @@ describe('init: a workspace folder that holds several repos', () => {
 
   it('puts the repos of the folder before every --project, and does not repeat one', async () => {
     const deps = inWorkspace({}, { repos: { ...repos, '/ws/more/lib': {} } });
-    const result = await runInit(deps, withHome({ yes: true, projects: ['/ws/more/lib', '/ws/web'] }));
+    const result = await runInit(deps, withHome({ projects: ['/ws/more/lib', '/ws/web'] }));
     expect(result.ok).toBe(true);
     expect((await projectsOf(deps))?.map(([id]) => id)).toEqual(['api', 'web', 'lib']);
   });
 
-  it('prints the proposal and exits 2 without a terminal and without --yes, and writes nothing', async () => {
-    const deps = inWorkspace();
-    const before = snapshot(deps);
-    const result = await runInit(deps, withHome());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    const message = messageOf(result);
-    expect(message).toContain('this folder holds the git repos api, web');
-    expect(message).toContain(`The proposed factory folder is ${PROPOSAL}`);
-    expect(message).toContain('/ws/web-search');
-    expect(message).toContain('--yes');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('asks on a terminal, shows the repos and the skipped folder, and goes on for y', async () => {
-    const deps = inWorkspace({ ...terminal, prompt: () => ok('y') });
-    const result = await runInit(deps, withHome());
-    expect(result.ok).toBe(true);
-    expect(deps.prompts).toHaveLength(1);
-    expect(deps.prompts[0]).toContain('this folder holds the git repos api, web');
-    expect(deps.prompts[0]).toContain('/ws/web-search');
-    expect(deps.prompts[0]).toContain('Create the factory folder here? [y/N]');
-  });
-
-  it('replaces the control characters of a folder name in the question', async () => {
-    const deps = inWorkspace({ ...terminal, prompt: () => ok('y') }, { repos: { '/ws/we\u001b[2Jb': {} } });
-    await runInit(deps, withHome());
-    expect(deps.prompts).toHaveLength(1);
-    expect(deps.prompts[0]).toContain('this folder holds the git repos we?[2Jb');
-    expect(deps.prompts[0]).not.toContain('\u001b');
-  });
-
   it('refuses a folder whose name holds a control character with exit 4, and writes nothing', async () => {
-    const deps = inWorkspace({ ...terminal, prompt: () => ok('y') }, { repos: { '/ws/we\u001b[2Jb': {} } });
+    const deps = inWorkspace({}, { repos: { '/ws/we\u001b[2Jb': {} } });
     const before = snapshot(deps);
     const result = await runInit(deps, withHome());
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
@@ -1634,16 +1570,9 @@ describe('init: a workspace folder that holds several repos', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('stops with exit 2 when the person does not accept', async () => {
-    const deps = inWorkspace({ ...terminal, prompt: () => ok('n') });
-    const before = snapshot(deps);
-    expect(await runInit(deps, withHome())).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('makes the workspace folder the root when --home names it, and lists no project that the person did not name', async () => {
     const deps = inWorkspace();
-    const result = await runInit(deps, withHome({ home: WS, yes: true }));
+    const result = await runInit(deps, withHome({ home: WS }));
     expect(result.ok && result.value.json['home']).toBe(WS);
     const config = await loadConfig(deps, WS);
     expect(config.ok && config.value.recipe.projects).toEqual([]);
@@ -1651,60 +1580,16 @@ describe('init: a workspace folder that holds several repos', () => {
 
   it('uses the current folder when it holds no repo', async () => {
     const deps = inWorkspace({}, { repos: {} });
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     expect(result.ok && result.value.json['home']).toBe(WS);
     expect(deps.prompts).toEqual([]);
   });
 
-  it('does not stop for a temp folder that a stopped init left, names it with the words temp folder, and removes nothing', async () => {
-    // The pid of the fake run is 4242, so a temp folder of another pid is a leftover.
-    const deps = inWorkspace({}, { repos: { '/ws/.factory.tmp-77': {} } });
-    deps.seedDir('/ws/.factory.tmp-77');
-    deps.seed('/ws/.factory.tmp-77/mine.txt', 'left by a stopped run');
-    const result = await runInit(deps, withHome({ home: WS, yes: true }));
-    expect(result.ok).toBe(true);
-    const warnings = result.ok ? result.value.warnings : [];
-    expect(warnings.some((text) => text.includes('the temp folder /ws/.factory.tmp-77'))).toBe(true);
-    expect(deps.files.get('/ws/.factory.tmp-77/mine.txt')).toBe('left by a stopped run');
-  });
-
-  it('plans a warning, not a stop, for a temp folder of a stopped init, and the plan removes nothing', async () => {
-    const deps = inWorkspace({}, { repos: { '/ws/.factory.tmp-4242': {} } });
-    const before = snapshot(deps);
-    const plan = await planInit(deps, options({ home: WS }));
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
-    const warning = plan.value.warnings.find((text) => text.includes('temp folder'));
-    expect(warning).toBe(
-      'The factory folder holds the temp folder /ws/.factory.tmp-4242, left by a stopped init. ' +
-        'Remove /ws/.factory.tmp-4242 by hand when no init runs.',
-    );
-    expect(oldWordsIn(warning ?? '')).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('warns about a temp folder that comes after the first 200 names of the folder', async () => {
-    const deps = inWorkspace({}, { repos: { '/ws/.factory.tmp-4243': {} } });
-    for (let i = 0; i < 205; i += 1) deps.seedDir(`/ws/.a${String(i).padStart(3, '0')}`);
-    const plan = await planInit(deps, options({ home: WS }));
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
-    expect(plan.value.warnings.some((text) => text.includes('the temp folder /ws/.factory.tmp-4243'))).toBe(true);
-  });
-
-  it.each([['.factory.tmp-'], ['.factory.tmp-4a'], ['.factory.tmp']])(
-    'does not call %s a temp folder, because the name is not the name of a temp folder',
-    async (name) => {
-      const deps = inWorkspace({}, { repos: { [`/ws/${name}`]: {} } });
-      const plan = await planInit(deps, options({ home: WS }));
-      expect(plan.ok && plan.value.warnings.some((text) => text.includes('temp folder'))).toBe(false);
-    },
-  );
 
   it('reports a folder with more entries than the scan reads', async () => {
     const deps = inWorkspace();
     for (let i = 0; i < 205; i += 1) deps.seedDir(`/ws/z${String(i).padStart(3, '0')}`);
-    const result = await runInit(deps, withHome({ yes: true }));
+    const result = await runInit(deps, withHome());
     expect(result.ok && result.value.warnings.join('\n')).toContain('Only the first 200 entries');
   });
 
@@ -1717,16 +1602,15 @@ describe('init: a workspace folder that holds several repos', () => {
       return deps;
     };
 
-    it.each([[false], [true]])('exits 1 with "already exists" and proposes no home, with --yes %s', async (yes) => {
-      const deps = inNode(WS, { ...terminal, prompt: () => ok('y') });
+    it('exits 1 with "already exists"', async () => {
+      const deps = inNode(WS, terminal);
       const before = snapshot(deps);
 
-      const result = await runInit(deps, withHome({ yes }));
+      const result = await runInit(deps, withHome());
 
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
       expect(messageOf(result)).toContain('factory.yaml already exists in /ws');
       expect(messageOf(result)).toContain('factory doctor');
-      expect(messageOf(result)).not.toContain('proposed');
       expect(deps.prompts).toEqual([]);
       expect(snapshot(deps)).toBe(before);
     });
@@ -1737,7 +1621,7 @@ describe('init: a workspace folder that holds several repos', () => {
       deps.seedDir('/ws/web/.git');
       deps.seedDir('/ws/.factory/.git');
 
-      const result = await runInit(deps, withHome({ yes: true }));
+      const result = await runInit(deps, withHome());
 
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
       expect(messageOf(result)).toContain('.factory already exists in /ws');
@@ -1757,7 +1641,7 @@ describe('init: a workspace folder that holds several repos', () => {
       const deps = inNode('/ws/sub');
       prepare(deps);
 
-      const result = await runInit(deps, withHome({ yes: true }));
+      const result = await runInit(deps, withHome());
 
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
       expect(messageOf(result)).toContain(text);
@@ -1785,7 +1669,7 @@ describe('init: a workspace folder that holds several repos', () => {
     const { deps, log, urls } = crowded(41, false);
     const before = snapshot(deps);
 
-    const result = await runInit(deps, withHome({ yes: true, projects: urls }));
+    const result = await runInit(deps, withHome({ projects: urls }));
 
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(messageOf(result)).toContain('at most 100 projects are allowed');
@@ -1795,7 +1679,7 @@ describe('init: a workspace folder that holds several repos', () => {
 
   it('accepts exactly 100 projects in all', async () => {
     const { deps, urls } = crowded(40, true);
-    const result = await runInit(deps, withHome({ yes: true, projects: urls }));
+    const result = await runInit(deps, withHome({ projects: urls }));
     expect(result.ok && result.value.json['home']).toBe(PROPOSAL);
   });
 });
@@ -1933,6 +1817,40 @@ describe('init: a project URL', () => {
       expect(messageOf(result)).toContain('cannot clone https://host/acme/docs.git');
       expect(messageOf(result)).toContain('Removed the clone that this run made: /w/node/api.');
       expect(deps.dirs.has('/w/node/api')).toBe(false);
+    });
+
+    it.each(['factory.yaml', 'factory.local.yaml'])('keeps a %s that appears during the clones, and undoes its own work', async (name) => {
+      const deps = cloneSetup({}, undefined, (fake) => fake.seed(`${HOME}/${name}`, 'mine: true\n'));
+      deps.seed(`${HOME}/.gitignore`, '!/notes.md\n');
+      const before = snapshot(deps);
+
+      const result = await runInit(deps, options({ projects: [URL_API] }));
+
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+      expect(messageOf(result)).toContain(`${name} already exists in ${HOME}`);
+      expect(deps.files.get(`${HOME}/${name}`)).toBe('mine: true\n');
+      deps.files.delete(`${HOME}/${name}`);
+      expect(snapshot(deps, true)).toBe(before);
+    });
+
+    it.each([
+      ['a good run', null],
+      ['a run whose last write fails', '/homes.json'],
+      ['a run whose shared file fails', '/factory.yaml'],
+    ])('keeps an edit of .gitignore that a person makes during the clones after %s', async (_name, failing) => {
+      const late = '# mine\r\n!/later.md\n';
+      const deps = cloneSetup({}, undefined, (fake) => fake.seed(`${HOME}/.gitignore`, late));
+      deps.seed(`${HOME}/.gitignore`, '!/notes.md\n');
+
+      const used = failing === null ? deps : failingWrite(deps, failing);
+      const result = await runInit(used, options({ projects: [URL_API] }));
+
+      expect(result.ok, messageOf(result)).toBe(failing === null);
+      const text = deps.files.get(`${HOME}/.gitignore`);
+      if (failing === null) expect(text).toBe(`${SHARE_LIST_PART}\n${late}`);
+      else expect(text).toBe(late);
+      const saved = [...deps.files].filter(([path]) => path.endsWith('-root.gitignore')).map(([, old]) => old);
+      expect(saved).toEqual([late]);
     });
 
     it('names a clone that it cannot remove', async () => {
@@ -2143,7 +2061,6 @@ describe('init: the checks before a clone', () => {
       'factory.yaml already exists',
     ],
     ['a state folder', (deps: FakeDeps) => deps.seedDir(`${HOME}/.factory`), '.factory already exists'],
-    ['a home that is a file', (deps: FakeDeps) => deps.seed(HOME, 'x'), `${HOME} is not a folder`],
   ])('refuses %s with exit 1 and runs no clone', async (_name, prepare, text) => {
     const { result, log, changed } = await initWithUrl({}, {}, prepare);
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
@@ -2209,17 +2126,6 @@ describe('init: the checks before a clone', () => {
     expect(messageOf(result)).toContain('already holds the block coordinator');
     expect(log.clones()).toEqual([]);
     expect(changed).toBe(false);
-  });
-
-  it('warns about a temp folder of a stopped init, does not stop for it, and keeps the folder', async () => {
-    const leftover = `${HOME}/.factory.tmp-77`;
-    const { deps } = setup({ repos: { [leftover]: {} } });
-    deps.seedDir(`${leftover}/.git`);
-    const result = await runInit(deps, options({ projects: [URL_API] }));
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.warnings.join('\n')).toContain(`temp folder ${leftover}, left by a stopped init`);
-    expect(deps.dirs.has(`${leftover}/.git`)).toBe(true);
   });
 
   it('refuses a project folder name that the root keeps for itself and runs no clone', async () => {
@@ -2422,7 +2328,7 @@ describe('init: when the factory list can not be written', () => {
     const result = await applyInit(deps, plan.value);
 
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(messageOf(result)).toContain('factory.local.yaml was made by another program during the run');
+    expect(messageOf(result)).toContain(`factory.local.yaml already exists in ${HOME}`);
     expect(deps.files.get(`${HOME}/factory.local.yaml`)).toBe('owner: mine\n');
     expect(deps.files.get(`${HOME}/coordinator/notes.txt`)).toBe('my notes\n');
     expect(deps.files.get(`${HOME}/coordinator/CLAUDE.md`)).toBe('Owner text.\n');
@@ -2435,40 +2341,36 @@ describe('init: when the factory list can not be written', () => {
   });
 
   it.each([
-    ['coordinator/CLAUDE.md', 'Owner text.\n', 'coordinator/CLAUDE.md was made or changed by another program'],
-    ['.gitignore', '!/notes.md\n', '.gitignore was made or changed by another program'],
-  ])('keeps %s when another program makes it after the plan, and removes nothing of it', async (name, text, message) => {
-    const { deps } = withRootRepo();
+    ['is new', null],
+    ['was there', 'Owner text.\n'],
+  ])('stops and keeps an edit of coordinator/CLAUDE.md that comes during the run when the file %s', async (_name, first) => {
+    const file = `${HOME}/coordinator/CLAUDE.md`;
+    const { deps } = withRootRepo((fake) => {
+      if (first !== null) fake.seed(file, first);
+    });
     const plan = await planInit(deps, options());
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    deps.seed(`${HOME}/${name}`, text);
+    deps.seed(file, '# Later owner edit.\r\n');
+    const before = snapshot(deps);
     const result = await applyInit(deps, plan.value);
-    expect(result).toMatchObject({ ok: false });
-    expect(messageOf(result)).toContain(message);
-    expect(deps.files.get(`${HOME}/${name}`)).toBe(text);
-    expect(deps.files.has(INDEX)).toBe(false);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    expect(messageOf(result)).toContain('coordinator/CLAUDE.md');
+    expect(deps.files.get(file)).toBe('# Later owner edit.\r\n');
+    expect(snapshot(deps, true)).toBe(before);
   });
 
-  it.each(['coordinator/CLAUDE.md', '.gitignore'])('keeps an owner edit of %s made after the plan', async (name) => {
-    const { deps } = withRootRepo((fake) => {
-      fake.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
-      fake.seed(`${HOME}/.gitignore`, '# Owner rule.\n!/notes.md\n');
-      fake.seed(`${HOME}/setup/coordinator.md`, 'My shared text.\n');
-    });
-    const plan = await planInit(deps, options());
-    if (!plan.ok) throw new Error(plan.error.message);
-    const late = '# Later owner edit.\r\n';
-    deps.seed(`${HOME}/${name}`, late);
-    const before = snapshot(deps);
-
-    const result = await applyInit(deps, plan.value);
-
-    expect(result).toMatchObject({ ok: false, error: {
-      kind: 'failure', message: expect.stringContaining(`${name} was made or changed by another program during the run`),
-    } });
-    expect(deps.files.get(`${HOME}/${name}`)).toBe(late);
-    expect(snapshot(deps, true)).toBe(before);
+  it('keeps a setup text that appears during the run, also when a later step fails', async () => {
+    for (const fails of [false, true]) {
+      const { deps } = withRootRepo();
+      const plan = await planInit(deps, options());
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      deps.seed(`${HOME}/setup/coordinator.md`, 'My shared text.\n');
+      const result = await applyInit(fails ? listFails(deps) : deps, plan.value);
+      expect({ fails, ok: result.ok }).toEqual({ fails, ok: !fails });
+      expect(deps.files.get(`${HOME}/setup/coordinator.md`)).toBe('My shared text.\n');
+    }
   });
 
   it('keeps a shared file that appeared after the plan, and writes no list entry', async () => {
@@ -2479,7 +2381,7 @@ describe('init: when the factory list can not be written', () => {
     deps.seed(`${HOME}/factory.yaml`, 'schema: 2\n');
     const result = await applyInit(deps, plan.value);
     expect(result).toMatchObject({ ok: false });
-    expect(messageOf(result)).toContain('factory.yaml was made by another program during the run');
+    expect(messageOf(result)).toContain(`factory.yaml already exists in ${HOME}`);
     expect(deps.files.get(`${HOME}/factory.yaml`)).toBe('schema: 2\n');
     expect(deps.files.has(INDEX)).toBe(false);
     expect(deps.files.has(`${HOME}/factory.local.yaml`)).toBe(false);
@@ -2492,8 +2394,7 @@ describe('init: when the factory list can not be written', () => {
     if (!plan.ok) return;
     deps.seed(`${HOME}/.factory/mine.txt`, 'my state\n');
     const result = await applyInit(deps, plan.value);
-    expect(result).toMatchObject({ ok: false });
-    expect(messageOf(result)).toContain('.factory was made by another program during the run');
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(deps.files.get(`${HOME}/.factory/mine.txt`)).toBe('my state\n');
     expect(deps.files.has(INDEX)).toBe(false);
   });
@@ -2580,9 +2481,10 @@ describe('init: the root .gitignore and the setup text', () => {
   const BACKUPS = `${HOME}/.factory/backups`;
   const BACKUP_REL = '.factory/backups/2030-01-02T03-04-05-678Z-root.gitignore';
   const BACKUP = `${HOME}/${BACKUP_REL}`;
-  const DROPPED = '/private-rule';
-  const ORIGINAL = `# My café\r\n${SHARE_LIST_BEGIN}\n${DROPPED}\n${SHARE_LIST_END}\n# No final line end`;
-  const DROP_WARNING = `.gitignore: render the share list again and drop 1 line. Backup: ${BACKUP_REL}. Put your lines after the end marker.`;
+  const OWN_LINE = '/private-rule';
+  const ORIGINAL = `# My café\r\n${SHARE_LIST_BEGIN}\n${OWN_LINE}\n${SHARE_LIST_END}\n# No final line end`;
+  const WRITTEN = `# My café\r\n${SHARE_LIST_PART}${OWN_LINE}\n# No final line end`;
+  const SAVED = `The old .gitignore is saved in ${BACKUP_REL}.`;
 
   const withOldShareList = (extra: FakeOptions = {}) => {
     const { deps } = setup({}, extra);
@@ -2605,15 +2507,16 @@ describe('init: the root .gitignore and the setup text', () => {
     deps.seed(GITIGNORE, '!/notes.md\n# mine\n');
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.files.get(GITIGNORE)).toBe(`${SHARE_LIST_PART}\n!/notes.md\n# mine\n`);
-    expect(deps.dirs.has(BACKUPS)).toBe(false);
+    expect(deps.files.get(BACKUP)).toBe('!/notes.md\n# mine\n');
   });
 
-  it('reports the dropped count and backup path, but no owner line, in JSON', async () => {
-    const deps = withOldShareList();
-    const result = await runInit(deps, options({ json: true }));
-    if (!result.ok) throw new Error(result.error.message);
-    expect(result.value.json['warnings']).toContain(DROP_WARNING);
-    expect(JSON.stringify(result.value)).not.toContain(DROPPED);
+  it('saves no copy and gives no notice for a .gitignore that holds the current share list', async () => {
+    const { deps } = setup();
+    deps.seed(GITIGNORE, `${SHARE_LIST_PART}!/notes.md\n`);
+    const result = await runInit(deps, options());
+    expect(result.ok && result.value.warnings).toEqual([]);
+    expect(deps.files.get(GITIGNORE)).toBe(`${SHARE_LIST_PART}!/notes.md\n`);
+    expect(deps.dirs.has(BACKUPS)).toBe(false);
   });
 
   it('saves the exact old .gitignore in a private backup before the share list changes', async () => {
@@ -2628,21 +2531,20 @@ describe('init: the root .gitignore and the setup text', () => {
     expect(deps.files.get(BACKUP)).toBe(ORIGINAL);
     expect(deps.modes.get(BACKUP)).toBe(0o600);
     expect(deps.modes.get(BACKUPS)).toBe(0o700);
-    expect(result.value.warnings).toContain(DROP_WARNING.replace('drop 1 line.', `drop 1 line: "${DROPPED}".`));
-    expect(deps.files.get(GITIGNORE)).toBe(`# My café\r\n${SHARE_LIST_PART}# No final line end`);
+    expect(result.value.warnings).toContain(SAVED);
+    expect(deps.files.get(GITIGNORE)).toBe(WRITTEN);
   });
 
-  it('changes no owner file when the share list backup write fails', async () => {
+  it('leaves .gitignore as it is when the copy of the old text cannot be written', async () => {
     const deps = withOldShareList();
-    const claude = `${HOME}/coordinator/CLAUDE.md`;
-    deps.seed(claude, 'Owner text.\n');
+    deps.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
     const before = snapshot(deps);
     const written: string[] = [];
     const fs = { ...deps.fs, writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) =>
       args[0] === BACKUP ? failure(`cannot write ${BACKUP}: disk full`) : deps.fs.writeTextExclusive(...args),
     };
     const used = withFsWatch({ ...deps, fs }, (method, path) => {
-      if (method === 'writeTextAtomic' && (path === GITIGNORE || path === claude)) written.push(path);
+      if (method === 'writeTextAtomic' && path === GITIGNORE) written.push(path);
     });
 
     const result = await runInit(used, options());
@@ -2673,8 +2575,8 @@ describe('init: the root .gitignore and the setup text', () => {
     expect(result).toMatchObject({ ok: false, error: {
       message: expect.stringContaining(`cannot write ${local}: disk full`),
     } });
-    expect(messageOf(result)).toContain('The undo restored .gitignore.');
-    expect(messageOf(result)).toContain(DROP_WARNING.replace('.factory/', '.factory.kept-1/state/'));
+    expect(deps.files.get(GITIGNORE)).toBe(ORIGINAL);
+    expect(deps.files.get(BACKUP.replace(`${HOME}/.factory/`, `${KEPT}/`))).toBe(ORIGINAL);
     expect(snapshot(deps, true)).toBe(before);
   });
 
@@ -2685,10 +2587,9 @@ describe('init: the root .gitignore and the setup text', () => {
     const deps = withOldShareList();
     const local = `${HOME}/factory.local.yaml`;
     const late = '# Later owner edit.\n';
-    const written = `# My café\r\n${SHARE_LIST_PART}# No final line end`;
     const used = withFsWatch(withFailingWrites(deps, (path, attempt) => path === local ||
       (fault === 'a failed write' && path === GITIGNORE && attempt === 2)), (method, path) => {
-      if (fault === 'an owner edit' && method === 'writeTextAtomic' && path === local) deps.seed(GITIGNORE, late);
+      if (fault === 'an owner edit' && method === 'writeTextExclusive' && path === local) deps.seed(GITIGNORE, late);
     });
 
     const result = await runInit(used, options());
@@ -2696,8 +2597,8 @@ describe('init: the root .gitignore and the setup text', () => {
     expect(result).toMatchObject({ ok: false, error: {
       message: expect.stringContaining(`These steps of the undo failed, so some changes stay: ${problem}.`),
     } });
-    expect(deps.files.get(GITIGNORE)).toBe(fault === 'an owner edit' ? late : written);
-    expect(messageOf(result)).toContain(DROP_WARNING.replace('.factory/', '.factory.kept-1/state/'));
+    expect(deps.files.get(GITIGNORE)).toBe(fault === 'an owner edit' ? late : WRITTEN);
+    expect(messageOf(result)).toContain(KEPT);
     expect(deps.files.get(BACKUP.replace(`${HOME}/.factory/`, `${KEPT}/`))).toBe(ORIGINAL);
   });
 
@@ -2713,23 +2614,6 @@ describe('init: the root .gitignore and the setup text', () => {
     expect(messageOf(result)).toContain('Cannot save hook settings.');
     expect(messageOf(result)).toContain('the first commit of .factory was not made');
     expect(messageOf(result)).toContain('the first commit of the config repo was not made');
-  });
-
-  it('names the backup but not the owner line after a failed hook settings step', async () => {
-    const deps = withOldShareList({ stdinIsTTY: true, stdoutIsTTY: true });
-    const settings = `${HOME}/coordinator/.claude/settings.local.json`;
-    const cause = 'Cannot save hook settings.';
-    const fs = {
-      ...deps.fs,
-      writeTextAtomic: async (...args: Parameters<Deps['fs']['writeTextAtomic']>) =>
-        args[0] === settings ? failure(cause) : deps.fs.writeTextAtomic(...args),
-    };
-
-    const result = await runInit({ ...deps, fs }, options({ json: true }));
-
-    expect(result).toMatchObject({ ok: false, error: { message: `${cause} ${DROP_WARNING}` } });
-    expect(JSON.stringify(result)).not.toContain(DROPPED);
-    expect(deps.files.get(BACKUP)).toBe(ORIGINAL);
   });
 
   it('keeps a setup text that is there, and writes no other file in the setup folder than the worker text', async () => {
@@ -2872,17 +2756,17 @@ describe('init: the setup text on a new root', () => {
   const COORDINATOR = 'setup/coordinator.md';
 
   it.each([
-    ['with no terminal window', {}, false],
-    ['with the yes flag', {}, true],
-    ['in a factory session', { env: { ...ENV, [env.session]: 'demo' } }, true],
-  ])('renders a setup file that was there before the run, asks nothing about it, and writes no store %s', async (_name, extra, yes) => {
+    ['with no terminal window', {}],
+    ['on a terminal window', { stdinIsTTY: true, stdoutIsTTY: true }],
+    ['in a factory session', { env: { ...ENV, [env.session]: 'demo' } }],
+  ])('renders a setup file that was there before the run, asks nothing, and writes no store %s', async (_name, extra) => {
     const { deps } = setup({}, extra);
     deps.seed(`${HOME}/${COORDINATOR}`, 'My own rules.\n');
-    const result = await runInit(deps, options({ yes }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect(deps.files.get(`${HOME}/${COORDINATOR}`)).toBe('My own rules.\n');
     expect(deps.files.get(`${HOME}/coordinator/CLAUDE.md`)).toContain('My own rules.');
-    expect(deps.prompts.filter((question) => question.includes('My own rules.'))).toEqual([]);
+    expect(deps.prompts).toEqual([]);
     expect(deps.files.has(ACCEPTANCES)).toBe(false);
     expect(result.ok && Object.keys(result.value.json)).not.toContain('accepted');
   });

@@ -2,7 +2,7 @@ import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock, sha256Hex, verifyBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
-import { exitCodeFor, failure } from '../../src/cli/errors.js';
+import { failure } from '../../src/cli/errors.js';
 import { createStyle, renderJson, renderText, renderWarnings, type CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -66,7 +66,7 @@ const makeNode = async (terminal = false) => {
   let run = git.handler;
   const deps = createFakeDeps({ cwd: HOME, env: { [env.stateHome]: '/state' }, run: (call) => run(call), stdinIsTTY: terminal, stdoutIsTTY: terminal });
   const init = await runInit(deps, {
-    home: HOME, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined,
+    home: HOME, name: 'demo', layer: '1', ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined,
   });
   expect(init.ok).toBe(true);
   run = gitHandler({
@@ -534,24 +534,6 @@ describe('upgrade merge', () => {
     expect(deps.files.has(packetPath)).toBe(true);
   });
 
-  it('rolls back a new ignore rule when the packet-only run cannot read it back', async () => {
-    const deps = await editedNode();
-    const original = read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, '');
-    deps.seed(layout.stateGitignoreFile, original);
-    const saved = read(deps, layout.claudeMd);
-    const broken: Deps = { ...deps, fs: { ...deps.fs, openChecked: async (file, request) =>
-      file === layout.stateGitignoreFile && read(deps, file).includes(MERGE_GITIGNORE_LINE)
-        ? ok({ state: 'absent' }) : deps.fs.openChecked(file, request) } };
-    const error = errorOf(await upgrade(broken, specWith(conflicted)));
-    expect(error.message).toContain('cannot use .factory/.gitignore');
-    expect(error.hint).toContain('factory upgrade');
-    expect(read(deps, layout.stateGitignoreFile)).toBe(original);
-    expect(read(deps, layout.claudeMd)).toBe(saved);
-    expect(deps.files.has(packetPath)).toBe(false);
-    valueOf(await upgrade(laterRun(deps), specWith(conflicted)));
-    expect(deps.files.has(packetPath)).toBe(true);
-  });
-
   it.each(['owner text', 'config', 'shared config comment'])('refuses a packet plan after a change to the %s, before backup or write', async (part) => {
     const deps = await editedNode();
     let changed = new Map<string, string>();
@@ -718,21 +700,7 @@ describe('upgrade merge', () => {
     expect(report).not.toMatch(/Local note|after update|packets|fullDiff/);
   });
 
-  it('reports the share-list drop count without its lines in tree mode', async () => {
-    const deps = await makeTree();
-    const child = layoutOf(LEAF);
-    const original = read(deps, child.gitignoreFile);
-    deps.seed(child.gitignoreFile, original.replace('/*\n', '/*\nowner-only-share-rule\n'));
-
-    const result = valueOf(await runUpgrade(deps, { home: ROOT, tree: true, dryRun: true, overwrite: [] }, specWith(incoming, child)));
-    expect(result.lines).toContainEqual(expect.objectContaining({ level: 'warn', text: expect.stringContaining('drop 1 line') }));
-    expect(result.json).toMatchObject({ nodes: expect.arrayContaining([expect.objectContaining({
-      id: 'leaf', result: expect.objectContaining({ droppedShareLines: 1 }),
-    })]) });
-    expect(JSON.stringify(result)).not.toContain('owner-only-share-rule');
-  });
-
-  it('keeps dropped share lines out of the report that report and status write', async () => {
+  it('keeps the lines of the root .gitignore out of the report that report and status write', async () => {
     const deps = await makeNode();
     const ownerLine = 'owner-only-share-rule';
     const original = read(deps, layout.gitignoreFile);
@@ -742,7 +710,7 @@ describe('upgrade merge', () => {
       command === 'tmux' && args.includes('has-session') ? exited(1) : deps.run(command, args, options) };
     const sink = captureSink();
     expect(await runCli(['upgrade', '--home', HOME], cliDeps, sink), sink.errors.join('')).toBe(0);
-    expect(read(deps, layout.gitignoreFile)).not.toContain(ownerLine);
+    expect(read(deps, layout.gitignoreFile).split('\n').slice(-2)).toEqual([ownerLine, '']);
 
     for (const command of [commands.report, commands.status]) {
       deps.seed(layout.reportFile, 'Old report.\n');
@@ -751,56 +719,24 @@ describe('upgrade merge', () => {
       const report = read(deps, layout.reportFile);
       const document: unknown = JSON.parse(report);
       expect(report, command).not.toContain(ownerLine);
-      expect(document, command).not.toHaveProperty('droppedShareLines');
       expect(valueOf(checkReport(document))).toMatchObject({ schema: schemaIds.report, id: 'demo' });
     }
   });
 
-  it('writes and checks the new state ignore rule under the lock before a base or the block', async () => {
+  it('writes the new state ignore rule under the lock before a base or the block', async () => {
     const deps = await editedNode();
     deps.seed(layout.stateGitignoreFile, read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, ''));
     const order: string[] = [];
     const watched = withFsWatch(deps, (method, file) => {
       if (method === 'writeTextAtomic' && file === layout.stateGitignoreFile) order.push('ignore');
-      else if (method === 'openChecked' && file === layout.stateGitignoreFile && order.includes('ignore')) order.push('check');
       else if (method === 'writeTextAtomic' && file === basePath(incoming)) order.push('base');
       else if (method === 'writeTextAtomic' && file === layout.claudeMd) order.push('block');
       else return;
       expect(deps.files.has(lock)).toBe(true);
     });
     valueOf(await upgrade(watched));
-    expect(order).toEqual(['ignore', 'check', 'base', 'block']);
+    expect(order).toEqual(['ignore', 'base', 'block']);
     expect(read(deps, layout.stateGitignoreFile)).toContain(MERGE_GITIGNORE_LINE);
-  });
-
-  it('restores the ignore file if its read-back fails before a merge', async () => {
-    const deps = await editedNode();
-    const original = read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, '');
-    deps.seed(layout.stateGitignoreFile, original);
-    const before = baseFiles(deps);
-    const watched = { ...deps, fs: { ...deps.fs, openChecked: (file: string, request: Parameters<Deps['fs']['openChecked']>[1]) =>
-      file === layout.stateGitignoreFile && read(deps, file).includes(MERGE_GITIGNORE_LINE)
-        ? Promise.resolve({ ok: true, value: { state: 'absent' } } as const) : deps.fs.openChecked(file, request) } };
-    const error = errorOf(await upgrade(watched));
-    expect(error.message).toContain('cannot use .factory/.gitignore');
-    expect(error.hint).toContain('factory upgrade');
-    expect(read(deps, layout.stateGitignoreFile)).toBe(original);
-    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(owner);
-    expect(baseFiles(deps)).toEqual(before);
-  });
-
-  it('refuses a late ignore negation before the backup or a write', async () => {
-    const deps = await editedNode();
-    const rule = '!**/merge/**';
-    const negated = `${read(deps, layout.stateGitignoreFile)}${rule}\n`;
-    const result = await upgrade(atLock(deps, () => deps.seed(layout.stateGitignoreFile, negated)));
-    const error = errorOf(result);
-    expect(exitCodeFor(error)).toBe(4);
-    expect(error.message).toBe(`.factory/.gitignore has a rule on line ${negated.split('\n').indexOf(rule) + 1} that includes the merge folder`);
-    expect(error.hint).toBe('Remove that line, then run "factory upgrade" again.');
-    expect(read(deps, layout.stateGitignoreFile)).toBe(negated);
-    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(owner);
-    expect(deps.files.has(basePath(incoming))).toBe(false);
   });
 
   it.each([

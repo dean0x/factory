@@ -130,7 +130,6 @@ const makeNode = async (
       ownerName: 'Test Owner',
       ownerGithub: undefined,
       projects: [],
-      yes: true,
       recipe: undefined,
       layer: undefined,
     },
@@ -517,25 +516,16 @@ describe('upgrade: the root .gitignore', () => {
     deps.files.set(GITIGNORE, `${OLD_PART}${MINE}`);
     const before = snapshot(deps);
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-    expect(lineTexts(output)).toContain('.gitignore: render the share list again. Your lines stay as they are.');
+    expect(lineTexts(output)).toContain('.gitignore: render the share list again. Your lines stay.');
     expect(output.json).toMatchObject({ changed: true, dryRun: true, gitignore: 'render' });
     expect(snapshot(deps)).toEqual(before);
   });
 
-  it.each([false, true])('warns once about escaped and clipped dropped lines (dry run: %s)', async (dryRun) => {
+  it('moves a line of a person from inside the part to the place below it', async () => {
     const { deps } = await makeNode();
-    const long = 'x'.repeat(200);
-    const dropped = ['!local\t\x1b.md', long, 'extra-1', 'extra-2', 'extra-3', 'extra-4'];
-    deps.seed(GITIGNORE, OLD_PART.replace(SHARE_LIST_END, `${dropped.join('\n')}\n${SHARE_LIST_END}`));
-
-    const output = success(await upgrade(deps, currentSpec, { dryRun }));
-    const warnings = output.lines.filter(({ level, text }) => level === 'warn' && text.startsWith('.gitignore:'));
-    expect(warnings).toEqual([{ level: 'warn', text: expect.stringMatching(/drop 6 lines.*!local\\t\\x1b\.md.*x+….*1 more.*after the end marker/) }]);
-    expect(warnings[0]?.text).not.toMatch(/[\t\x1b]|extra-4/);
-    expect(warnings[0]?.text).not.toContain(long);
-    expect(lineTexts(output).join('\n')).not.toContain('Your lines stay as they are');
-    expect(output.json).toMatchObject({ schema: 'factory.upgrade/v1', droppedShareLines: 6 });
-    expect(JSON.stringify(output.json)).not.toMatch(/!local|extra-4|xxx/);
+    deps.files.set(GITIGNORE, `${OLD_PART.replace(SHARE_LIST_END, `!/mine.md\n${SHARE_LIST_END}`)}${MINE}`);
+    success(await upgrade(deps));
+    expect(text(deps, GITIGNORE)).toBe(`${SHARE_LIST_PART}!/mine.md\n${MINE}`);
   });
 
   it('exits 1 for a marker line with no pair, names the fix, and writes nothing, also in a dry run', async () => {
@@ -881,24 +871,6 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(gitWrites(gitSince()).join('\n')).not.toContain('merge/');
   });
 
-  it('restores the old ignore file when the written file fails the store check', async () => {
-    const { deps, gitSince } = await makeNode();
-    deps.seed(STATE_IGNORE, BEFORE_WORKERS);
-    const before = text(deps, CLAUDE);
-    const base = join(layoutOf(HOME).mergeBasesDir, sha256Hex('New coordinator text.'));
-    const wrapped = { ...deps, fs: { ...deps.fs, openChecked: async (...args: Parameters<typeof deps.fs.openChecked>) =>
-      args[0] === STATE_IGNORE ? ok({ state: 'absent' as const }) : deps.fs.openChecked(...args),
-    } };
-    const spec = { ...currentSpec, ...fixedBlocks(withBlock('coordinator', 'New coordinator text.')) };
-    const error = refusal(await upgrade(wrapped, spec));
-    expect(error.hint).toContain('factory upgrade');
-    expect(error.message).toContain('.factory/.gitignore');
-    expect(text(deps, STATE_IGNORE)).toBe(BEFORE_WORKERS);
-    expect(text(deps, CLAUDE)).toBe(before);
-    expect(deps.files.has(base)).toBe(false);
-    expect(gitWrites(gitSince())).toEqual([]);
-  });
-
   it('adds and lists the missing lines in a state repo that has the workers line', async () => {
     const { deps } = await makeNode();
     deps.files.set(STATE_IGNORE, `${BEFORE_WORKERS}workers/\n`);
@@ -943,14 +915,6 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(text(deps, STATE_IGNORE)).toBe(`${mine}reviews/\nmerge/\n${NOTES_RULE}\n`);
   });
 
-  it('adds the reviews line again when a later line of the person takes the folder back into the repo', async () => {
-    const { deps } = await makeNode();
-    const mine = `${BEFORE_WORKERS}${LINE}!reviews/\nmerge/\n`;
-    deps.files.set(STATE_IGNORE, mine);
-    success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}reviews/\n`);
-  });
-
   it('lists each added line in the preview, and keeps the plan action as add', async () => {
     const { deps } = await makeNode();
     deps.files.set(STATE_IGNORE, BEFORE_WORKERS);
@@ -966,52 +930,14 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(output.json).toMatchObject({ stateGitignore: 'add' });
   });
 
-  it('adds the inbox line again when a later line of the person takes the folder back into the repo', async () => {
+  it.each(['!inbox/', '!/outbox/', '!merge/', '!*'])('keeps the line %s of the person, and adds nothing because of it', async (line) => {
     const { deps } = await makeNode();
-    const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n!inbox/\nreviews/\nmerge/\n`;
+    const mine = `${BEFORE_WORKERS}${LINE}${line}\n`;
     deps.files.set(STATE_IGNORE, mine);
-    success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}inbox/\n${NOTES_RULE}\n`);
+    const output = success(await upgrade(deps));
+    expect(output.lines.at(-1)?.text).toBe('Nothing to upgrade.');
+    expect(text(deps, STATE_IGNORE)).toBe(mine);
   });
-
-  it('adds the outbox line again when a later line of the person takes the folder back into the repo', async () => {
-    const { deps } = await makeNode();
-    const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n!outbox/\nreviews/\nmerge/\n`;
-    deps.files.set(STATE_IGNORE, mine);
-    success(await upgrade(deps));
-    expect(text(deps, STATE_IGNORE)).toBe(`${mine}outbox/\n${NOTES_RULE}\n`);
-  });
-
-  it.each(['!inbox', '!/inbox/', '!inbox/**', '!*'])(
-    'adds the inbox line again after the later line %s, and then adds nothing',
-    async (negation) => {
-      const { deps } = await makeNode();
-      const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n${negation}\nreviews/\nmerge/\n`;
-      deps.files.set(STATE_IGNORE, mine);
-      success(await upgrade(deps));
-      const written = text(deps, STATE_IGNORE);
-      expect(written.startsWith(mine)).toBe(true);
-      expect(written.slice(mine.length).split('\n')).toContain('inbox/');
-      const again = success(await upgrade(deps));
-      expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
-      expect(text(deps, STATE_IGNORE)).toBe(written);
-    },
-  );
-
-  it.each(['!outbox', '!/outbox/'])(
-    'adds the outbox line again after the later line %s, and then adds nothing',
-    async (negation) => {
-      const { deps } = await makeNode();
-      const mine = `${BEFORE_WORKERS}workers/\ninbox/\noutbox/\n${negation}\nreviews/\nmerge/\n`;
-      deps.files.set(STATE_IGNORE, mine);
-      success(await upgrade(deps));
-      const written = text(deps, STATE_IGNORE);
-      expect(written).toBe(`${mine}outbox/\n${NOTES_RULE}\n`);
-      const again = success(await upgrade(deps));
-      expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
-      expect(text(deps, STATE_IGNORE)).toBe(written);
-    },
-  );
 
   it('adds the inbox line when the line of the person ends in a tab, because git does not ignore that folder', async () => {
     const { deps } = await makeNode();
@@ -5356,10 +5282,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await olderFactory();
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
     const spec = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
-    deps.seed(GITIGNORE, SHARE_LIST_PART.replace(SHARE_LIST_END, `!owner-only-rule\n${SHARE_LIST_END}`));
     const error = refusal(await upgrade(renameFailing(deps, copySettings('alpha')), spec, { overwrite: ['coordinator'] }));
-    expect(error.message).toContain('.gitignore: render the share list again and drop 1 line');
-    expect(JSON.stringify(error)).not.toContain('owner-only-rule');
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('disk full');
     expect(error.message).toContain(`The state upgrade is done and committed. The backup is in ${STATE_BACKUP}.`);

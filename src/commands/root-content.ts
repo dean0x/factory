@@ -1,4 +1,4 @@
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import type { CliResult } from '../cli/errors.js';
 import type { SharedConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -28,7 +28,6 @@ import {
   program,
   trackedFiles,
 } from '../names.js';
-import { leftoverTempFolders } from './init-home.js';
 
 /**
  * The checks of the root repo (design 4.4). `doctor` shows the findings as check results. `init` shows them as warnings. `start` and
@@ -61,9 +60,6 @@ export interface TextCaps {
   readonly maxCount: number;
   readonly maxFileBytes: number;
 }
-
-/** The most temp folders that the check asks git about. */
-const MAX_TEMP_FOLDERS = 16;
 
 const NUL = '\u0000';
 const USER_FOLDER_PATH = /(?:^|[^A-Za-z0-9_.-])(?:\/Users\/[^\s/\\]+|\/home\/[^\s/\\]+|[A-Za-z]:\\Users\\[^\s\\]+)/;
@@ -124,15 +120,10 @@ const scanIgnoreRules = async (
   // Git never ignores a path that it tracks. The tracked path is the problem, and it has its own finding.
   const missing = required.filter((entry) => !answer.value.has(entry.probe) && !tracked.includes(entry.probe));
 
-  const temps = await leftoverTempFolders(deps, home);
   const advised = [
     { line: `${dirs.coordinator}/`, probe: probes.coordinator },
     { line: `${dirs.workCopies}/`, probe: probes.workCopies },
     ...projectPaths.map((path, index) => ({ line: `${path}/`, probe: probes.clones[index] ?? join(path, files.claudeMd) })),
-    ...(temps.ok ? temps.value.slice(0, MAX_TEMP_FOLDERS) : []).map((folder) => ({
-      line: `${basename(folder)}/`,
-      probe: join(basename(folder), files.nodeState),
-    })),
   ];
   const second = await ignoredPathsOf(deps, home, advised.map((entry) => entry.probe));
   if (!second.ok) return [notChecked(id, second.error.message)];

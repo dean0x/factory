@@ -94,7 +94,6 @@ import { resumeLine } from '../workers/launch.js';
 import { listWorkerRecords, workerHasId, type WorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultError, type RoleRead } from '../workers/role-text.js';
 import { readHookSettings, readWorkerHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
-import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
 import { rootCheckResults, scanRoot } from './root-content.js';
 import { runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
@@ -233,15 +232,6 @@ export const checkRoot = async (deps: Deps, home: string): Promise<CheckResult> 
   return problems.length === 0
     ? check(checkIds.root, 'ok', `the ${places.folder} is the top folder of its own git work tree and holds the ${shareListLabel}`)
     : check(checkIds.root, 'warn', problems.join(' '));
-};
-
-/** A temp folder of a stopped `init` is a warning. Nothing is removed. */
-export const checkTempFolders = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const found = await leftoverTempFolders(deps, home);
-  if (!found.ok) return notChecked(checkIds.tempFolder, found.error.message);
-  return found.value.length === 0
-    ? check(checkIds.tempFolder, 'ok', `no temp folder of a stopped ${commands.init} in the ${places.folder}`)
-    : check(checkIds.tempFolder, 'warn', found.value.map(tempFolderWarning).join(' '));
 };
 
 /**
@@ -1090,7 +1080,6 @@ const runChecks = async (
   const packets = await checkPackets(deps, home, config);
   const [
     root,
-    tempFolder,
     index,
     nodeId,
     blocks,
@@ -1109,7 +1098,6 @@ const runChecks = async (
     projects,
   ] = await Promise.all([
     checkRoot(deps, home),
-    checkTempFolders(deps, home),
     machine?.index() ?? checkIndex(deps),
     checkNodeId(deps, home, config, tree !== undefined),
     checkNodeBlocks(deps, home, config, openPacketsOf(packets)),
@@ -1133,7 +1121,6 @@ const runChecks = async (
     checkConfigVersion(config),
     checkState(state),
     root,
-    tempFolder,
     index,
     nodeId,
     blocks,

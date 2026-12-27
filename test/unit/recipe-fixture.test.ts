@@ -30,7 +30,6 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
   ownerName: 'Test Owner',
   ownerGithub: undefined,
   projects: [],
-  yes: false,
   recipe: undefined,
   layer: undefined,
   ...extra,
@@ -246,7 +245,7 @@ describe('the fixture recipe: init with a project', () => {
 
   it('takes the project with --yes as well', async () => {
     const deps = make({ repos: { '/w/book': {} } });
-    succeeded(await runInit(deps, options({ projects: ['/w/book'], yes: true }), publishRegistry));
+    succeeded(await runInit(deps, options({ projects: ['/w/book'] }), publishRegistry));
     expect(await projectsOf(deps)).toEqual([BOOK]);
   });
 });

@@ -1,13 +1,12 @@
 import { basename, dirname, join, resolve } from 'node:path';
-import { failure, usageError, type CliResult } from '../cli/errors.js';
-import { printable } from '../cli/output.js';
+import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { hasLocalFile } from '../config/load.js';
-import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
-import { currentWorkTreeTop, listRepoChildren, MAX_SCAN_ENTRIES, type SkippedFolder } from '../core/git.js';
+import type { Deps } from '../core/deps.js';
+import { currentWorkTreeTop, listRepoChildren, type SkippedFolder } from '../core/git.js';
 import { readHomeIndex, type HomeEntry } from '../core/home-index.js';
-import { ok } from '../core/result.js';
+import { ok, type Err } from '../core/result.js';
 import { commands, commandText, dirs, files, flags, flagText, places, program, roles } from '../names.js';
-import { isStagingDirName, layoutOf } from '../state/layout.js';
+import { layoutOf } from '../state/layout.js';
 
 export interface HomeChoice {
   readonly home: string;
@@ -44,38 +43,6 @@ export const folderKindOf = async (deps: Deps, folder: string): Promise<CliResul
   return ok(local.value === null ? 'received' : 'both');
 };
 
-const describeSkipped = (skipped: readonly SkippedFolder[]): string =>
-  skipped.length === 0
-    ? ''
-    : ` Skipped: ${skipped.map((folder) => `${folder.path} (${folder.reason})`).join('; ')}.`;
-
-/**
- * Ask for the proposed home. The yes flag accepts it. A person accepts it on a terminal.
- * With no terminal and no yes flag, the command prints the proposal and exits with a usage error.
- */
-const confirmProposal = async (
-  deps: Deps,
-  yes: boolean,
-  choice: HomeChoice,
-  reason: string,
-): Promise<CliResult<HomeChoice>> => {
-  if (yes) return ok(choice);
-  const about = `${reason}.${describeSkipped(choice.skipped)} The proposed ${places.folder} is ${choice.home}`;
-  if (!(deps.stdinIsTTY && deps.stdoutIsTTY)) {
-    return usageError(
-      about,
-      `Run "${commandText(commands.init)}" again with ${flagText(flags.yes)} to use it, or with ${flagText(flags.home)} DIR to choose another folder.`,
-    );
-  }
-  const answer = await deps.prompt(printable(`${about}\nCreate the ${places.folder} here? [y/N] `));
-  if (!answer.ok) return answer;
-  if (ACCEPT_ANSWER.test(answer.value.trim())) return ok(choice);
-  return usageError(
-    `the ${places.folder} ${choice.home} was not accepted`,
-    `Run "${commandText(commands.init)}" again with ${flagText(flags.home)} DIR to choose a folder.`,
-  );
-};
-
 /** The name of the home beside a folder: `<folder name>-factory`. */
 const proposedName = (folder: string): string | null => {
   const name = basename(folder);
@@ -88,7 +55,14 @@ export const nodeExists = (home: string): CliResult<never> =>
     `That folder is already a ${roles.node}. Run "${commandText(commands.doctor)}".`,
   );
 
-/** The folder holds no node: no config file, no state folder, and it is a folder or does not exist. */
+/** A path that `init` must make is there already, so `init` stops and does not replace it. */
+export const alreadyThere = (name: string, home: string): Err<CliError> =>
+  failure(
+    `${name} already exists in ${home}`,
+    `Move it away, or use another folder. Then run "${commandText(commands.init)}" again.`,
+  );
+
+/** The folder holds no node: no config file and no state folder. */
 export const checkHomeIsNew = async (deps: Deps, home: string): Promise<CliResult<void>> => {
   const layout = layoutOf(home);
   const configKind = await deps.fs.stat(layout.configFile);
@@ -97,29 +71,10 @@ export const checkHomeIsNew = async (deps: Deps, home: string): Promise<CliResul
   // A local file with no shared file next to it is not ours to replace: it can hold values of a person.
   const local = await hasLocalFile(deps, home);
   if (!local.ok) return local;
-  if (local.value) {
-    return failure(
-      `${files.localConfig} already exists in ${home}`,
-      `Move it away, or use another folder. Then run "${commandText(commands.init)}" again.`,
-    );
-  }
+  if (local.value) return alreadyThere(files.localConfig, home);
   const stateKind = await deps.fs.stat(layout.stateDir);
   if (!stateKind.ok) return stateKind;
-  if (stateKind.value !== null) {
-    return failure(
-      `${dirs.state} already exists in ${home}`,
-      `Move it away, or use another folder. Then run "${commandText(commands.init)}" again.`,
-    );
-  }
-  const homeKind = await deps.fs.stat(home);
-  if (!homeKind.ok) return homeKind;
-  if (homeKind.value !== null && homeKind.value !== 'dir') {
-    return failure(
-      `${home} is not a folder`,
-      `Run "${commandText(commands.init)}" again with ${flagText(flags.home)} DIR to choose a folder.`,
-    );
-  }
-  return ok(undefined);
+  return stateKind.value === null ? ok(undefined) : alreadyThere(dirs.state, home);
 };
 
 /** The entries of the factory list. An unreadable list stops `init` before a clone, because its last step writes the list. */
@@ -139,11 +94,11 @@ export const readFactoryList = async (deps: Deps, indexPath: string): Promise<Cl
  * which: `received` with no local file, `both` with a local file. Else, in a folder that holds `factory.yaml`, that
  * folder is the home, with the same two kinds. Else, in a folder that holds git repos one level down, the proposal is a
  * folder inside it, and each repo is a project.
- * A person confirms the proposal on a terminal, or the yes flag confirms it. Else the home is the current folder.
+ * Else the home is the current folder.
  */
 export const chooseHome = async (
   deps: Deps,
-  options: { readonly home: string | undefined; readonly yes: boolean },
+  options: { readonly home: string | undefined },
 ): Promise<CliResult<HomeChoice>> => {
   const named = options.home === undefined ? undefined : resolve(deps.cwd, options.home);
   if (named !== undefined) {
@@ -165,8 +120,7 @@ export const chooseHome = async (
     if (!known.ok) return known;
     const name = proposedName(top);
     if (name === null) return refuse(top);
-    const choice = { home: join(dirname(top), name), found: [top], skipped: [], truncated: false, kind: 'other' as const };
-    return confirmProposal(deps, options.yes, choice, `this folder is in the git work tree ${top}`);
+    return ok({ home: join(dirname(top), name), found: [top], skipped: [], truncated: false, kind: 'other' });
   }
 
   const folder = resolve(deps.cwd);
@@ -181,30 +135,5 @@ export const chooseHome = async (
   const name = proposedName(folder);
   if (name === null) return refuse(folder);
   const { repos, skipped, truncated } = scan.value;
-  const choice = { home: join(folder, name), found: repos, skipped, truncated, kind: 'other' as const };
-  const names = repos.map((repo) => basename(repo)).join(', ');
-  return confirmProposal(deps, options.yes, choice, `this folder holds the git repos ${names}`);
+  return ok({ home: join(folder, name), found: repos, skipped, truncated, kind: 'other' });
 };
-
-/**
- * The temp folders in the home that a stopped `init` left: the staging folders of the state repo. The list is empty when
- * the home does not exist. It names all staging folders of the home, up to `MAX_SCAN_ENTRIES` of them. Nothing is removed.
- */
-export const leftoverTempFolders = async (deps: Deps, home: string): Promise<CliResult<readonly string[]>> => {
-  const kind = await deps.fs.stat(home);
-  if (!kind.ok) return kind;
-  if (kind.value !== 'dir') return ok([]);
-  const names = await deps.fs.list(home);
-  if (!names.ok) return names;
-  return ok(
-    names.value
-      .filter(isStagingDirName)
-      .slice(0, MAX_SCAN_ENTRIES)
-      .map((name) => join(home, name)),
-  );
-};
-
-/** The warning for a temp folder that a stopped `init` left. The remedy is to remove it by hand. */
-export const tempFolderWarning = (folder: string): string =>
-  `The ${places.folder} holds the temp folder ${folder}, left by a stopped ${commands.init}. ` +
-  `Remove ${folder} by hand when no ${commands.init} runs.`;

@@ -314,18 +314,15 @@ describe('launch checks of the role files', () => {
     expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([ignoreNotice]);
   });
 
-  it.each(['negation', 'large', 'invalid UTF-8', 'lock'] as const)(
+  it.each(['large', 'invalid UTF-8', 'lock'] as const)(
     'start leaves every file unchanged after a %s refusal', async (fault) => {
       const { deps, tmux } = await makeOldNode();
       const ignore = layout.stateGitignoreFile;
       const lock = `${layout.locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
-      if (fault === 'negation') deps.seed(ignore, `!/merge/\n${oldIgnore}`);
       if (fault === 'large') deps.seed(ignore, 'x'.repeat(maxFileBytes + 1));
       if (fault === 'invalid UTF-8') deps.invalidUtf8.add(ignore);
       if (fault === 'lock') deps.seed(lock, 'busy');
       const expected = {
-        negation: ['safety', '.factory/.gitignore has a rule on line 1 that includes the merge folder',
-          'Remove that line. Commit the change in .factory, then run "factory start" again.'],
         large: ['failure', `cannot read ${ignore}: larger than ${maxFileBytes} bytes`,
           'Put back a plain UTF-8 file within the size limit. Commit any change in .factory, then run "factory start" again.'],
         'invalid UTF-8': ['failure', `cannot read ${ignore}: the bytes are not valid UTF-8`,

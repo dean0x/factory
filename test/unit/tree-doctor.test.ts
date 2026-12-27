@@ -286,11 +286,12 @@ describe('doctor --tree', () => {
 
   it('cleans a child check to one line within the width cap, including the status symbol', async () => {
     const deps = await setup();
-    const list = async (path: string) => path === BRANCH ? failure(`first\nsecond ${'Z'.repeat(maxDisplayWidth)}`) : deps.fs.list(path);
-    const { stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, list } });
+    const lessons = `${BRANCH}/.factory/lessons.md`;
+    const statInfo = async (path: string) => path === lessons ? failure(`first\nsecond ${'Z'.repeat(maxDisplayWidth)}`) : deps.fs.statInfo(path);
+    const { stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, statInfo } });
     expect(stderr).toBe('');
     const lines = stdout.split('\n');
-    expect(lines.some((line) => line.includes('temp-folder') && line.includes('first second'))).toBe(true);
+    expect(lines.some((line) => line.includes('lessons') && line.includes('first second'))).toBe(true);
     expect(lines.every((line) => [...line].length <= maxDisplayWidth)).toBe(true);
   });
 
@@ -298,7 +299,7 @@ describe('doctor --tree', () => {
     const deps = await setup();
     const message = `fault\n${'Z'.repeat(maxDisplayWidth * 2)}`;
     const noisy = withFsWatch(deps, (method, path) => {
-      if (method === 'list' && path === BRANCH) throw new Error(message);
+      if (method === 'statInfo' && path === `${BRANCH}/.factory/lessons.md`) throw new Error(message);
     });
     const { doc, exitCode, stdout } = await documentOf(noisy);
     expect(doc.nodes.find((row) => row.id === 'branch')?.state).toBe('fail');

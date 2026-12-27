@@ -1,8 +1,7 @@
 import { join } from 'node:path';
 import { failure, safetyRefusal, usageError, withErrorFacts, type CliResult } from '../cli/errors.js';
-import { printable, type CommandOutput, type OutLine } from '../cli/output.js';
+import type { CommandOutput, OutLine } from '../cli/output.js';
 import { inspectSharedConfig } from '../config/load.js';
-import { isGithubLogin } from '../config/primitives.js';
 import { renderConfig } from '../config/render.js';
 import { localConfigSchema, mergeConfig, type FactoryConfig, type SharedConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -19,7 +18,6 @@ import {
   files,
   flags,
   flagText,
-  ownerQuestion,
   places,
   program,
   roles,
@@ -38,7 +36,7 @@ import {
   type InitOptions,
   type InitPlan,
 } from './init.js';
-import { leftoverTempFolders, readFactoryList, tempFolderWarning } from './init-home.js';
+import { readFactoryList } from './init-home.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import { planReceivedProjects, runClones, undoClones } from './init-clone.js';
 import { rootWarnings, scanRoot } from './root-content.js';
@@ -49,8 +47,6 @@ import { rootWarnings, scanRoot } from './root-content.js';
  *
  * `init` in a folder that holds both config files uses `checkReceivedRoot` too.
  */
-
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
 /** What `checkReceivedRoot` finds in a received root, before anything is written. */
 export interface ReceivedRoot {
@@ -82,8 +78,9 @@ const requireStateFolderOrNone = async (deps: Deps, layout: Layout): Promise<Cli
 };
 
 /**
- * The checks of a received root that need no answer and write nothing: the shared file is valid, and the state path is not there. The findings of the root checks are warnings. A root that holds both config files
- * has a state folder of its own: with `keepState`, a folder is right, and a state path of any other form is a stop.
+ * The checks of a received root, which write nothing: the shared file is valid, and the state path is not there. The findings of the
+ * root checks are warnings. A root that holds both config files has a state folder of its own: with `keepState`, a folder is
+ * right, and a state path of any other form is a stop.
  */
 export const checkReceivedRoot = async (
   deps: Deps,
@@ -99,38 +96,6 @@ export const checkReceivedRoot = async (
   return ok({ layout, shared: shared.value, warnings: rootWarnings(await scanRoot(deps, home, shared.value)) });
 };
 
-/** The `Deps` whose first question starts with `prefix`: the text that the owner reads before the first answer. */
-export const withFirstQuestion = (deps: Deps, prefix: string): Deps => {
-  let pending = true;
-  return {
-    ...deps,
-    prompt: (question: string) => {
-      const text = pending ? `${printable(prefix)}\n\n${question}` : question;
-      pending = false;
-      return deps.prompt(text);
-    },
-  };
-};
-
-const askLine = async <T>(
-  deps: Deps,
-  question: string,
-  parse: (text: string) => T | null,
-  what: string,
-): Promise<CliResult<T | null>> => {
-  for (let attempt = 0; attempt < ownerQuestion.maxAttempts; attempt += 1) {
-    const answer = await deps.prompt(question);
-    if (!answer.ok) return answer;
-    if (answer.value.trim() === '') return ok(null);
-    const parsed = parse(answer.value.trim());
-    if (parsed !== null) return ok(parsed);
-  }
-  return usageError(`no valid answer for ${what}`, `Pass the flag for ${what}, or run "${commandText(commands.init)}" again.`);
-};
-
-const parseName = (text: string): string | null =>
-  text.length <= ownerQuestion.maxNameChars && !CONTROL_CHARACTER.test(text) ? text : null;
-
 interface OwnerFields {
   readonly name: string;
   readonly github: string | undefined;
@@ -142,36 +107,11 @@ export const OWNER_NAME_REMEDY = `Set git config user.name, or run "${commandTex
 /** The remedy line of settings that are not valid because of the values of the flags. */
 export const CHECK_FLAGS_REMEDY = `Check the flags. Then run "${commandText(commands.init)}" again.`;
 
-/**
- * The personal values: the flags win, then the answers of the owner in a terminal window, then the defaults from the git
- * identity and the GitHub login. The yes flag takes the defaults without a question.
- */
-const ownerFieldsOf = async (deps: Deps, options: InitOptions, ask: boolean): Promise<CliResult<OwnerFields>> => {
-  const defaultName = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
-  const defaultGithub = options.ownerGithub ?? (await detectGithubLogin(deps));
-  let name = defaultName;
-  if (options.ownerName === undefined && ask) {
-    const shown = defaultName === '' ? '' : ` [${printable(defaultName)}]`;
-    const answer = await askLine(deps, `Your name${shown}: `, parseName, `${roles.owner} name`);
-    if (!answer.ok) return answer;
-    name = answer.value ?? defaultName;
-  }
-  if (name === '') {
-    return usageError(`no ${roles.owner} name`, OWNER_NAME_REMEDY);
-  }
-  let github = defaultGithub;
-  if (options.ownerGithub === undefined && ask) {
-    const shown = defaultGithub === undefined ? '' : ` [${printable(defaultGithub)}]`;
-    const answer = await askLine(
-      deps,
-      `Your GitHub login${shown}: `,
-      (text) => (isGithubLogin(text) ? text : null),
-      `${roles.owner} GitHub login`,
-    );
-    if (!answer.ok) return answer;
-    github = answer.value ?? defaultGithub;
-  }
-  return ok({ name, github });
+/** The personal values: the flags win, then the git identity and the GitHub login. */
+const ownerFieldsOf = async (deps: Deps, options: InitOptions): Promise<CliResult<OwnerFields>> => {
+  const name = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
+  if (name === '') return usageError(`no ${roles.owner} name`, OWNER_NAME_REMEDY);
+  return ok({ name, github: options.ownerGithub ?? (await detectGithubLogin(deps)) });
 };
 
 /** The flags that name values of a new root, as typed. A factory that is there already has its values in its files. */
@@ -201,7 +141,7 @@ const configOf = (shared: SharedConfig, owner: OwnerFields): CliResult<FactoryCo
   return merged.success ? ok(merged.data) : usageError(`invalid settings: ${describeIssues(merged.error)}`, CHECK_FLAGS_REMEDY);
 };
 
-/** The lines that the owner reads before the first clone: the repos with their URLs, the node id and the shared values. */
+/** What arrived, for the output: the repos with their URLs, the node id and the shared values. */
 const listingOf = (home: string, shared: SharedConfig): readonly string[] => {
   const { node, session, limits } = shared.core;
   const pairs = (values: object): string =>
@@ -229,10 +169,9 @@ export const sameIdWarnings = async (deps: Deps, indexPath: string, home: string
     .map((entry) => `The ${roles.node} id ${id} is in the ${places.list} for another ${places.folder}: ${entry.home}.`);
 };
 
-
 /**
- * `init` for a received factory. Every check comes before the first question, and every question comes before the first
- * clone and before the first write. A run that fails after a clone removes the clones that it made.
+ * `init` for a received factory. Every check comes before the first clone and before the first write. A run that fails after
+ * a clone removes the clones that it made.
  */
 export const runReceived = async (
   deps: Deps,
@@ -241,13 +180,6 @@ export const runReceived = async (
   home: string,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  const tty = deps.stdinIsTTY && deps.stdoutIsTTY;
-  if (!options.yes && !tty) {
-    return usageError(
-      `a received ${places.folder} needs a terminal window to ask for the personal values`,
-      `Run "${commandText(commands.init)}" in a terminal window, or pass ${flagText(flags.yes)} to use the defaults.`,
-    );
-  }
   const applies = requireFlagsThatApply(options);
   if (!applies.ok) return applies;
 
@@ -257,16 +189,13 @@ export const runReceived = async (
   const id = shared.core.node.id;
   const list = await readFactoryList(deps, indexPath);
   if (!list.ok) return list;
-  const leftover = await leftoverTempFolders(deps, home);
-  if (!leftover.ok) return leftover;
   const projects = await planReceivedProjects(deps, home, shared.recipe.projects, commands.init);
   if (!projects.ok) return projects;
   const setup = await readSetupTexts(deps, root.value.layout, commands.init);
   if (!setup.ok) return setup;
 
   const listing = listingOf(home, shared);
-  const asking = withFirstQuestion(deps, listing.join('\n'));
-  const owner = await ownerFieldsOf(asking, options, !options.yes && tty);
+  const owner = await ownerFieldsOf(deps, options);
   if (!owner.ok) return owner;
   // The hook settings come after the last write. The check of their target comes before the first write.
   const idleCompaction = shared.core.session.idle_compaction;
@@ -282,7 +211,6 @@ export const runReceived = async (
     warnings: [
       ...root.value.warnings,
       ...(await sameIdWarnings(deps, indexPath, home, id)),
-      ...leftover.value.map(tempFolderWarning),
       ...projects.value.warnings,
     ],
   });

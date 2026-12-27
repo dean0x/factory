@@ -21,7 +21,7 @@ import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor, roleBlockRenames } from '../templates/index.js';
 import { backupBlocks, blockFileText, blockVersionMismatches, nextStateRaw, readSaveText, writeAll } from '../upgrade/apply.js';
 import {
-  baseFilesFor, canStoreMergeFiles, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf, matchesPacketFile,
+  baseFilesFor, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf, matchesPacketFile,
   packetBindingOf, packetCloseWarning, packetStateOf, preparePacketStore, readBase, readPacket, readPacketDraft, reservePacketClose,
   type PacketDraft, type StoredPacket,
 } from '../upgrade/merge-store.js';
@@ -148,8 +148,6 @@ const applyLocked = async (
   const { plan, file } = checked.value;
   const draftMatches = await matchesPacketFile(deps, draft.path, draft.info);
   const notes: string[] = draftMatches ? [] : [`${relative(home, draft.path)} changed during the review. That file stays.`];
-  const allowed = await canStoreMergeFiles(deps, layout, command);
-  if (!allowed.ok) return allowed;
   const state = await nodeStateChange(deps, request, plan);
   if (!state.ok) return state;
   const prepared = await (async () => {

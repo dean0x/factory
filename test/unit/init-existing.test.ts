@@ -56,24 +56,10 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
   ownerName: undefined,
   ownerGithub: undefined,
   projects: [],
-  yes: false,
   recipe: undefined,
   layer: undefined,
   ...extra,
 });
-
-type Prompt = NonNullable<FakeOptions['prompt']>;
-
-interface Answers {
-  readonly register?: string;
-}
-
-/** A person at the terminal. Every question that the list does not name gets its default (an empty answer). */
-const person = (answers: Answers = {}, asked: string[] = []): Prompt => (question) => {
-  asked.push(question);
-  if (question.includes('Register this')) return ok(answers.register ?? 'y');
-  return ok('');
-};
 
 type StateKind = 'valid' | 'older' | 'newer' | 'absent' | 'no-marker' | 'broken-marker' | 'file';
 
@@ -200,13 +186,12 @@ const stateGit = (log: { calls: { command: string; args: readonly string[] }[] }
 
 describe('init: a registered root and its checks', () => {
   it('asks nothing about the setup text and the tracked files, and changes no file of the root', async () => {
-    const asked: string[] = [];
-    const { deps } = existing({ tracked: [...TRACKED_SETUP, 'CLAUDE.md'] }, { ...terminal, prompt: person({}, asked) });
+    const { deps } = existing({ tracked: [...TRACKED_SETUP, 'CLAUDE.md'] }, terminal);
     deps.seed(`${STATE}/state/home-trust-done`, '0\n');
     const before = rootFiles(deps);
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
-    expect(asked).toEqual([]);
+    expect(deps.prompts).toEqual([]);
     expect(rootFiles(deps)).toBe(before);
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
     expect(result.ok && Object.keys(result.value.json)).not.toContain('accepted');
@@ -215,12 +200,12 @@ describe('init: a registered root and its checks', () => {
   it.each(['{"schema":1,"acceptances":[]}\n', 'not json'])('keeps the bytes of the acceptance store of an older version (%j)', async (stored) => {
     const { deps } = existing();
     deps.seed(ACCEPTANCES, stored);
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.files.get(ACCEPTANCES)).toBe(stored);
   });
 
   it('counts the entry as saved when only its lock file stays: no rollback, exit 0, and a warning that names the lock file', async () => {
-    const { deps } = existing({}, { ...terminal, prompt: person() });
+    const { deps } = existing({}, terminal);
     const result = await runInit(withFailingRemoves(deps, (path) => path === `${INDEX}.lock`), options());
     expect(result.ok).toBe(true);
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
@@ -236,7 +221,7 @@ describe('init: a registered root and its checks', () => {
   ])('warns again about a tracked path and changes no file, for %s', async (_name, path) => {
     const { deps } = existing({ fixture: { tracked: { [ROOT]: [...TRACKED_SETUP, path] } } });
     const before = rootFiles(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok, messageOf(result)).toBe(true);
     expect(warningsOf(result).join('\n')).toContain(path);
     expect(warningsOf(result).join('\n')).toContain('git rm --cached');
@@ -246,7 +231,7 @@ describe('init: a registered root and its checks', () => {
   it('warns about a missing ignore rule and the next start, and changes no file', async () => {
     const { deps } = existing({ fixture: { ignored: { [ROOT]: ['.factory/node.json', 'coordinator/CLAUDE.md', 'web/CLAUDE.md'] } } });
     const before = rootFiles(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok, messageOf(result)).toBe(true);
     expect(warningsOf(result).join('\n')).toContain('git does not ignore factory.local.yaml');
     expect(warningsOf(result).join('\n')).toContain('The next "factory start" adds the missing lines');
@@ -256,7 +241,7 @@ describe('init: a registered root and its checks', () => {
   it('treats a root whose state marker has an older version as registered, and leaves the marker as it is', async () => {
     const { deps } = existing({ state: 'older' });
     const marker = deps.files.get(MARKER);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect(deps.files.get(MARKER)).toBe(marker);
     expect(result.ok && result.value.json['existing']).toBe('registered');
@@ -264,14 +249,14 @@ describe('init: a registered root and its checks', () => {
 
   it('finds the root from the current folder when no home flag is given', async () => {
     const { deps } = existing();
-    const result = await runInit(deps, options({ home: undefined, yes: true }));
+    const result = await runInit(deps, options({ home: undefined }));
     expect(result.ok && result.value.json['home']).toBe(ROOT);
     expect(result.ok && result.value.json['existing']).toBe('registered');
   });
 
   it.each([['own'], ['received'], [undefined]] as const)('keeps the origin %s of the entry', async (origin) => {
     const { deps } = existing(origin === undefined ? {} : { origin });
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
     expect(entryOf(deps)?.origin).toBe(origin);
   });
 
@@ -285,7 +270,7 @@ describe('init: a registered root and its checks', () => {
   ])('refuses the flag %s with exit 2, because the files of the root hold its values', async (flag, extra) => {
     const { deps } = existing();
     const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true, ...extra }));
+    const result = await runInit(deps, options({ ...extra }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(messageOf(result)).toContain(flag);
     expect(snapshot(deps)).toBe(before);
@@ -295,7 +280,7 @@ describe('init: a registered root and its checks', () => {
     const { deps } = existing();
     deps.seed(`${ROOT}/factory.yaml`, 'schema: 2\n');
     const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain('factory.yaml already exists');
     expect(messageOf(result)).toContain('factory doctor');
@@ -309,23 +294,11 @@ describe('init: a root that holds both config files in a factory session', () =>
     ['a moved root', { entry: null }],
     ['a root with an entry of another node id', { entry: 'old' }],
     ['a root with no state folder', { state: 'absent' as const }],
-  ])('registers %s with the yes flag, and asks nothing', async (_name, made) => {
+  ])('registers %s and asks nothing', async (_name, made) => {
     const { deps } = existing(made, { ...terminal, env: inSession, prompt: () => ok('n') });
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.prompts).toEqual([]);
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
-  });
-
-  it('asks for the registration on a terminal, and exits 2 with no terminal and no yes flag', async () => {
-    const asked: string[] = [];
-    const terminalRun = existing({ entry: null }, { ...terminal, env: inSession, prompt: person({}, asked) });
-    expect((await runInit(terminalRun.deps, options())).ok).toBe(true);
-    expect(asked).toEqual([expect.stringContaining('Register this')]);
-    expect(entryOf(terminalRun.deps)).toMatchObject({ id: 'demo' });
-    const { deps } = existing({ entry: null }, { env: inSession });
-    const before = snapshot(deps);
-    expect(await runInit(deps, options())).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(snapshot(deps)).toBe(before);
   });
 });
 
@@ -350,7 +323,7 @@ describe('init: the git config and the state folder of a registered root', () =>
   it('writes no Git setting and no hook folder into a state repo that exists, and keeps its own hook setting', async () => {
     const { deps, log } = existing({ state: 'no-marker', fixture: { hooksPath: { [STATE]: '/own/hooks' } } });
     deps.seedDir(`${STATE}/.git`);
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
     expect(stateGit(log).filter((command) => command.includes('hooksPath'))).toEqual([]);
     expect([...deps.files.keys(), ...deps.dirs].filter((path) => path.startsWith(`${STATE}/.git/`))).toEqual([]);
   });
@@ -388,7 +361,7 @@ describe('init: the keys and the store of an earlier version on a listed root', 
 describe('init: the coordinator file of a registered root', () => {
   it('stays byte-equal after a run', async () => {
     const file = `${ROOT}/coordinator/CLAUDE.md`;
-    const { deps } = existing({}, { ...terminal, prompt: person() });
+    const { deps } = existing({}, terminal);
     const text = 'Owner text.\n<!-- factory:begin old broken -->\n';
     deps.seed(file, text);
     const result = await runInit(deps, options());
@@ -400,7 +373,7 @@ describe('init: the coordinator file of a registered root', () => {
 
 describe('init: the folder question of Claude Code', () => {
   it('asks it once for a registered root', async () => {
-    const { deps } = existing({}, { ...terminal, prompt: person() });
+    const { deps } = existing({}, terminal);
     deps.files.delete(`${STATE}/state/home-trust-done`);
     expect((await runInit(deps, options())).ok).toBe(true);
     expect((await runInit(deps, options())).ok).toBe(true);
@@ -408,7 +381,7 @@ describe('init: the folder question of Claude Code', () => {
   });
 
   it('leaves the question for start with a moved root', async () => {
-    const { deps } = existing({ entry: null }, { ...terminal, prompt: person() });
+    const { deps } = existing({ entry: null }, terminal);
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.attached).toEqual([]);
   });
@@ -421,10 +394,10 @@ describe('init: a moved root, with no entry in the factory list', () => {
     return made2;
   };
 
-  it('registers the root with the yes flag, changes no file of the root, and keeps the old entry', async () => {
+  it('registers the root with no question, changes no file of the root, and keeps the old entry', async () => {
     const { deps } = moved();
     const before = rootFiles(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect(rootFiles(deps)).toBe(before);
     expect(indexOf(deps).map((entry) => entry.home).sort()).toEqual(['/w/node', '/w/old']);
@@ -432,64 +405,9 @@ describe('init: a moved root, with no entry in the factory list', () => {
     expect(result.ok && result.value.json['existing']).toBe('moved');
   });
 
-  it('shows the root, the node id and the reason also with the yes flag', async () => {
-    const { deps } = moved();
-    const result = await runInit(deps, options({ yes: true }));
-    const text = linesOf(result);
-    expect(text).toContain(ROOT);
-    expect(text).toContain('demo');
-    expect(text).toContain('has no entry');
-  });
-
-  it('shows the proxy host of the local file also with the yes flag, and still registers the root', async () => {
-    const { deps } = moved({ proxyUrl: 'http://203.0.113.9:8080/v1' });
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok).toBe(true);
-    expect(linesOf(result)).toContain('Proxy: gate (203.0.113.9:8080)');
-    expect(linesOf(result)).not.toContain('/v1');
-    expect(entryOf(deps)).toEqual({ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] });
-  });
-
-  it('shows the proxy host of the local file in the question, and says none when the local file names no proxy', async () => {
-    const asked: string[] = [];
-    const proxied = moved({ proxyUrl: 'https://proxy.example.net/v1' }, { ...terminal, prompt: person({}, asked) });
-    expect((await runInit(proxied.deps, options())).ok).toBe(true);
-    expect(asked[0]).toContain('Proxy: gate (proxy.example.net:443)');
-
-    const plain = moved();
-    expect(linesOf(await runInit(plain.deps, options({ yes: true })))).toContain('Proxy: none');
-  });
-
-  it('shows them before the first question on a terminal window and registers after a yes', async () => {
-    const asked: string[] = [];
-    const { deps } = moved({}, { ...terminal, prompt: person({}, asked) });
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(asked[0]).toContain(ROOT);
-    expect(asked[0]).toContain('demo');
-    expect(asked[0]).toContain('has no entry');
-    expect(asked[0]).toContain('Register this');
-    expect(entryOf(deps)).toEqual({ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] });
-  });
-
-  it.each([['n'], ['']])('writes nothing and exits 2 when the answer is %j (the default is no)', async (answer) => {
-    const { deps } = moved({}, { ...terminal, prompt: person({ register: answer }) });
-    const before = snapshot(deps);
-    const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('exits 2 and writes nothing with no terminal window and no yes flag', async () => {
-    const { deps } = moved();
-    const before = snapshot(deps);
-    const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('registers a root with a tracked instruction file and no terminal window with the yes flag', async () => {
+  it('registers a root with a tracked instruction file and no terminal window', async () => {
     const { deps } = moved({ tracked: [...TRACKED_SETUP, 'CLAUDE.md'] });
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
     expect(entryOf(deps)).toEqual({ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] });
     expect(deps.files.has(ACCEPTANCES)).toBe(false);
   });
@@ -500,7 +418,7 @@ describe('init: a moved root, with no entry in the factory list', () => {
     ['a path in the coordinator folder', 'coordinator/CLAUDE.md'],
   ])('registers the root and warns when the root repo tracks %s', async (_name, path) => {
     const { deps } = moved({ fixture: { tracked: { [ROOT]: [...TRACKED_SETUP, path] } } });
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok, messageOf(result)).toBe(true);
     expect(warningsOf(result).join('\n')).toContain(path);
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
@@ -508,7 +426,7 @@ describe('init: a moved root, with no entry in the factory list', () => {
 
   it('registers a root with no git repo', async () => {
     const { deps } = moved({ fixture: { repos: { [STATE]: {} } } });
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok, messageOf(result)).toBe(true);
     expect(warningsOf(result).join('\n')).toContain('git cannot list the files that git tracks');
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
@@ -516,12 +434,12 @@ describe('init: a moved root, with no entry in the factory list', () => {
 
   it('warns that another entry of the list has the same node id', async () => {
     const { deps } = moved();
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(warningsOf(result).join('\n')).toContain('/w/old');
   });
 
   it('exits 1 and changes nothing when the factory list can not be written', async () => {
-    const { deps } = moved({}, { ...terminal, prompt: person() });
+    const { deps } = moved({}, terminal);
     const before = snapshot(deps);
     const result = await runInit(failingWrite(deps, '/homes.json'), options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
@@ -530,34 +448,16 @@ describe('init: a moved root, with no entry in the factory list', () => {
 });
 
 describe('init: an entry with another node id', () => {
-  it('shows the old and the new id and the reason, and replaces the id and keeps the origin', async () => {
-    const asked: string[] = [];
-    const { deps } = existing({ entry: 'old', origin: 'own' }, { ...terminal, prompt: person({}, asked) });
+  it('replaces the id and keeps the origin', async () => {
+    const { deps } = existing({ entry: 'old', origin: 'own' }, terminal);
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
-    expect(asked[0]).toContain('"old"');
-    expect(asked[0]).toContain('demo');
-    expect(asked[0]).toContain('another id');
+    expect(deps.prompts).toEqual([]);
     expect(indexOf(deps).filter((entry) => entry.home === ROOT)).toEqual([
       expect.objectContaining({ id: 'demo', origin: 'own' }),
     ]);
     expect(result.ok && result.value.json['existing']).toBe('other-id');
   });
-
-  it('shows both ids also with the yes flag', async () => {
-    const { deps } = existing({ entry: 'old' });
-    const text = linesOf(await runInit(deps, options({ yes: true })));
-    expect(text).toContain('old');
-    expect(text).toContain('demo');
-  });
-
-  it('writes nothing and exits 2 when the owner answers no', async () => {
-    const { deps } = existing({ entry: 'old' }, { ...terminal, prompt: person({ register: 'n' }) });
-    const before = snapshot(deps);
-    expect(await runInit(deps, options())).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
 });
 
 describe('init: a root with no state folder', () => {
@@ -570,7 +470,7 @@ describe('init: a root with no state folder', () => {
       values: { 'install-rules': { value: 'off', at: '2030-01-02T03:04:05.678Z' } },
     }] });
     deps.seed(store, record);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     const expected = blockTemplatesFor(blockInputOf(configOf({}), {
       coordinator: COORDINATOR_TEXT, worker: WORKER_TEXT,
@@ -587,7 +487,7 @@ describe('init: a root with no state folder', () => {
   it('makes the state folder as the received path does and registers the root', async () => {
     const { deps, log } = existing({ state: 'absent', origin: 'own' });
     const before = outsideState(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     for (const name of ['node.json', 'board.json', 'waiting.json', 'decision-log.json', '.gitignore', 'roles/worker.md', 'decision-profile/README-format.md', 'roadmaps/README.md']) {
       expect(deps.files.has(`${STATE}/${name}`), name).toBe(true);
@@ -603,52 +503,52 @@ describe('init: a root with no state folder', () => {
 
   it('leaves no staging folder', async () => {
     const { deps } = existing({ state: 'absent' });
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
     expect([...deps.dirs].some((dir) => dir.includes('.tmp-'))).toBe(false);
   });
 
   it('makes the state folder and warns when git does not ignore it', async () => {
     const { deps } = existing({ state: 'absent', fixture: { ignored: { [ROOT]: ['factory.local.yaml', 'coordinator/CLAUDE.md', 'web/CLAUDE.md'] } } });
     const before = outsideState(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok, messageOf(result)).toBe(true);
     expect(warningsOf(result).join('\n')).toContain('git does not ignore .factory/');
     expect(deps.files.has(MARKER)).toBe(true);
     expect(outsideState(deps)).toBe(before);
   });
 
-  it('never renames onto a state folder that another program made during the run, also an empty one, and removes its own staging folder', async () => {
+  it('never replaces a state folder that another program fills during the run, and removes its own staging folder', async () => {
     const { handler } = gitHandler({ repos: { [ROOT]: {} }, tracked: { [ROOT]: TRACKED_SETUP } });
     const made = existing({ state: 'absent' }, {
       run: (call) => {
-        if (call.command === 'git' && call.args[2] === 'init') made.deps.seedDir(STATE);
+        if (call.command === 'git' && call.args[2] === 'init') made.deps.seed(`${STATE}/mine.txt`, 'my state\n');
         return handler(call);
       },
     });
-    const result = await runInit(made.deps, options({ yes: true }));
+    const result = await runInit(made.deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(messageOf(result)).toContain('made by another program');
+    expect(messageOf(result)).toContain(STATE);
     expect([...made.deps.dirs].some((dir) => dir.includes('.tmp-'))).toBe(false);
-    expect([...made.deps.files.keys()].some((path) => path.startsWith(`${STATE}/`))).toBe(false);
+    expect([...made.deps.files].filter(([path]) => path.startsWith(`${STATE}/`))).toEqual([[`${STATE}/mine.txt`, 'my state\n']]);
   });
 
   it.each([1, 2])('keeps the state after %i failed writes to the factory list', async (attempts) => {
     const { deps } = existing({ state: 'absent' });
     const local = deps.files.get(LOCAL);
     for (let i = 1; i <= attempts; i += 1) {
-      const result = await runInit(failingWrite(deps, '/homes.json'), options({ yes: true }));
+      const result = await runInit(failingWrite(deps, '/homes.json'), options());
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
       expect(messageOf(result)).toContain(`${ROOT}/.factory.kept-${i}/state`);
       expect(deps.files.has(`${ROOT}/.factory.kept-${i}/state/node.json`)).toBe(true);
       expect(deps.files.has(MARKER)).toBe(false);
       expect(deps.files.get(LOCAL)).toBe(local);
     }
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
   });
 
   it('warns and makes no commit when git has no identity', async () => {
     const { deps } = existing({ state: 'absent', fixture: { identity: false } });
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok && result.value.json['committed']).toBe(false);
     expect(warningsOf(result).join('\n')).toContain('No git identity');
   });
@@ -661,7 +561,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
   ])('keeps the folder and its files, writes only the %s marker in place', async (_name, state) => {
     const { deps, log } = existing({ state, origin: 'own' });
     const board = deps.files.get(`${STATE}/board.json`);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect(deps.files.get(`${STATE}/board.json`)).toBe(board);
     const marker = await inspectState(deps, ROOT);
@@ -684,7 +584,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       return exited(128, '', 'fatal: refused\n');
     } });
     const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('fatal: refused') } });
     expect(messageOf(result)).toContain('Check the folder with "git -C .factory status", then run "factory init" again.');
     expect(calls).toEqual(['rev-parse --git-dir']);
@@ -700,7 +600,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
         return handler(call);
       },
     });
-    expect((await runInit(made.deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(made.deps, options())).ok).toBe(true);
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain(ROOT);
     expect(seen[0]).toContain('"demo"');
@@ -708,7 +608,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
 
   it('stages only node.json for the commit', async () => {
     const { deps, log } = existing({ state: 'no-marker' });
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
     const save = log.saves(STATE);
     expect(save?.landedPaths).toEqual([['node.json']]);
     expect(save?.commits.get(save.head ?? '')?.get('node.json')).toBe(deps.files.get(MARKER));
@@ -720,7 +620,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
   ])('puts back %s and makes no commit when the factory list can not be written', async (_name, state, bytes) => {
     const { deps, log } = existing({ state });
     const before = snapshot(deps);
-    const result = await runInit(failingWrite(deps, '/homes.json'), options({ yes: true }));
+    const result = await runInit(failingWrite(deps, '/homes.json'), options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(deps.files.get(MARKER)).toBe(bytes);
     expect(snapshot(deps)).toBe(before);
@@ -728,7 +628,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
   });
 
   it('keeps a late edit of the marker before the planned write', async () => {
-    const { deps, log } = existing({ state: 'broken-marker' }, { ...terminal, prompt: person() });
+    const { deps, log } = existing({ state: 'broken-marker' }, terminal);
     const late = `${NODE_MARKER}\n`;
     const expected = new Map(deps.files).set(MARKER, late);
     const lock = `${STATE}/locks/${stateLock.name}${stateLock.lock.suffix}`;
@@ -759,7 +659,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
         checked && path === MARKER && fault === 'unreadable file'
           ? Promise.resolve(failure(`cannot read ${path}: EACCES`)) : deps.fs.readTextLimited(path, max, decode),
       },
-    }, options({ yes: true }));
+    }, options());
     expect(checked).toBe(true);
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain(fault === 'owner correction' ? '.factory/node.json changed during the run' : 'EACCES');
@@ -775,7 +675,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       deps.seed(MARKER, 'Later edit.');
       return true;
     });
-    const result = await runInit(failing, options({ yes: true }));
+    const result = await runInit(failing, options());
     expect(result.ok).toBe(false);
     expect(messageOf(result)).toContain('.factory/node.json (changed; your edit stays)');
     expect(messageOf(result)).toContain('Do not commit yet.');
@@ -785,7 +685,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
 
   it.each(['no-marker', 'broken-marker'] as const)('registers, writes the marker, makes no commit and warns when git has no identity: %s', async (state) => {
     const { deps, log } = existing({ state, fixture: { identity: false } });
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');
     expect(deps.files.get(MARKER)).not.toBe(NODE_MARKER);
@@ -796,12 +696,12 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
 
   it.each([true, false])('makes no commit or warning when the new marker matches HEAD (git identity: %s)', async (identity) => {
     const sample = existing({ state: 'no-marker' });
-    expect((await runInit(sample.deps, options({ yes: true }))).ok).toBe(true);
+    expect((await runInit(sample.deps, options())).ok).toBe(true);
     const marker = sample.deps.files.get(MARKER) ?? '';
     const { deps, log } = existing({ state: 'broken-marker', fixture: {
       identity, saves: { [STATE]: { files: { 'node.json': marker } } },
     } });
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');
     expect(deps.files.get(MARKER)).toBe(marker);
@@ -815,7 +715,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP },
       saves: { [STATE]: { files: { 'node.json': '{not json' } } } });
     let failed = false;
-    const { deps } = existing({ state: 'broken-marker' }, { ...terminal, prompt: person(), run: (call) => {
+    const { deps } = existing({ state: 'broken-marker' }, { ...terminal, run: (call) => {
       if (fault === 'locked index' && call.args[1] === STATE && call.args.includes('update-index') && call.stateRepo?.indexFile === undefined) {
         deps.seed(MARKER, 'Owner edit.');
         return exited(128, '', `fatal: Unable to create '${STATE}/.git/index.lock': File exists.`);
@@ -830,7 +730,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       return handler(call);
     } });
     const local = deps.files.get(LOCAL);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
     expect(result.ok).toBe(fault === 'moved HEAD');
     if (fault === 'unchanged HEAD') {
@@ -873,7 +773,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       const { deps, log } = existing({ state, entry: null });
       deps.seed(LOCK_FILE, '1\n');
       const before = snapshot(deps);
-      const result = await runInit(deps, options({ yes: true }));
+      const result = await runInit(deps, options());
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(LOCK_FILE) } });
       if (!result.ok) expect(exitCodeOf[result.error.kind]).toBe(1);
       expect(snapshot(deps)).toBe(before);
@@ -890,7 +790,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
         const saved = await deps.fs.writeTextAtomic(...args);
         if (saved.ok && args[0] === INDEX) deps.seed(LOCK_FILE, 'Other run');
         return saved;
-      } } }, options({ yes: true }));
+      } } }, options());
       expect(result.ok).toBe(false);
       expect(entryOf(deps)).toMatchObject({ id: 'demo' });
       expect(messageOf(result)).toContain(`The entry in the factory list ${INDEX} stays.`);
@@ -903,7 +803,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       const { deps } = existing({ state: 'no-marker', entry: null });
       deps.seedDir(`${STATE}/.git`);
       const before = snapshot(deps);
-      const result = await runInit(failingWrite(deps, '/homes.json'), options({ yes: true }));
+      const result = await runInit(failingWrite(deps, '/homes.json'), options());
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
       expect(snapshot(deps)).toBe(before);
       expect(deps.files.has(LOCK_FILE)).toBe(false);
@@ -918,7 +818,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
           return handler(call);
         },
       });
-      expect((await runInit(made.deps, options({ yes: true }))).ok).toBe(true);
+      expect((await runInit(made.deps, options())).ok).toBe(true);
       expect(held).toEqual([true]);
       expect(made.deps.files.has(LOCK_FILE)).toBe(false);
     });
@@ -927,7 +827,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
   it('refuses a state folder that is not the top of its own work tree: exit 4, and nothing is written', async () => {
     const { deps, log } = existing({ state: 'no-marker', stateRepo: false });
     const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
     expect(messageOf(result)).toContain(STATE);
     expect(snapshot(deps)).toBe(before);
@@ -940,7 +840,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       run: (call) => (call.args[1] === STATE && call.args.includes('status') ? exited(0, 'UU node.json\0') : handler(call)),
     });
     const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain('has an unfinished merge for these paths: node.json');
     expect(snapshot(deps)).toBe(before);
@@ -950,14 +850,14 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     const { deps } = existing({ state: 'no-marker' });
     deps.seedDir(MARKER);
     const before = snapshot(deps);
-    expect(await runInit(deps, options({ yes: true }))).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(await runInit(deps, options())).toMatchObject({ ok: false, error: { kind: 'safety' } });
     expect(snapshot(deps)).toBe(before);
   });
 
   it('exits 4 for a marker of a newer version, and writes nothing', async () => {
     const { deps } = existing({ state: 'newer' });
     const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
     expect(messageOf(result)).toContain('newer');
     expect(snapshot(deps)).toBe(before);
@@ -972,7 +872,7 @@ describe('init: a state path that is not a folder', () => {
   ])('exits 4, names the path to move away and writes nothing for %s', async (_name, made) => {
     const { deps } = existing({ ...made, state: 'file' }, terminal);
     const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
     expect(messageOf(result)).toContain(STATE);
     expect(messageOf(result)).toContain('Move');
@@ -983,7 +883,7 @@ describe('init: a state path that is not a folder', () => {
   it('keeps a state folder that is a link', async () => {
     const { deps } = existing({}, { links: { [STATE]: '/elsewhere' } });
     deps.seedDir('/elsewhere');
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result.ok, messageOf(result)).toBe(true);
     expect(await deps.fs.lstat(STATE)).toEqual({ ok: true, value: 'link' });
   });
@@ -1032,7 +932,7 @@ describe('init: the hook settings of a registered root', () => {
     const shared = deps.files.get(`${ROOT}/factory.yaml`) ?? '';
     deps.seed(`${ROOT}/factory.yaml`, shared.replace('idle_compaction: false', 'idle_compaction: "false"'));
     const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain('factory.yaml already exists');
     expect(messageOf(result)).toContain('Run "factory doctor"');
@@ -1053,12 +953,11 @@ describe('init: the hook settings of a registered root', () => {
   });
 
   it.each([
-    { name: 'with no terminal window and no yes flag', yes: false, extra: {} },
-    { name: 'with the yes flag', yes: true, extra: {} },
-    { name: 'on a terminal window', yes: false, extra: terminal },
-  ])('writes the own entries, shows the change and lists the file $name', async ({ yes, extra }) => {
+    { name: 'with no terminal window', extra: {} },
+    { name: 'on a terminal window', extra: terminal },
+  ])('writes the own entries, shows the change and lists the file $name', async ({ extra }) => {
     const { deps } = existing({ hookInPlace: false }, extra);
-    const result = await runInit(deps, options({ yes }));
+    const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect(settingsOf(deps)).toEqual(ownSettingsEntries);
     expect(deps.prompts).toEqual([]);
@@ -1081,7 +980,7 @@ describe('init: the hook settings of a registered root', () => {
     const { deps } = existing({ hookInPlace: false });
     deps.seed(HOOK_FILE, '[]');
     const before = snapshot(deps);
-    expect(await runInit(deps, options({ yes: true }))).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    expect(await runInit(deps, options())).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(snapshot(deps)).toBe(before);
   });
 
@@ -1125,7 +1024,7 @@ describe('init: a folder that holds both config files, the dispatch', () => {
   it('does not take a folder with only the local file for an existing root', async () => {
     const { deps } = existing();
     deps.files.delete(`${ROOT}/factory.yaml`);
-    const result = await runInit(deps, options({ yes: true }));
+    const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false });
     expect(messageOf(result)).toContain('already exists');
   });
@@ -1133,7 +1032,7 @@ describe('init: a folder that holds both config files, the dispatch', () => {
   it('finds a root that holds both config files at the top of the work tree of the current folder', async () => {
     const { deps } = existing({}, { cwd: `${ROOT}/web` });
     deps.seedDir(`${ROOT}/web`);
-    const result = await runInit(deps, options({ home: undefined, yes: true }));
+    const result = await runInit(deps, options({ home: undefined }));
     expect(result.ok && result.value.json['home']).toBe(ROOT);
   });
 });

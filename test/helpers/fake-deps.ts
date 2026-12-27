@@ -635,14 +635,19 @@ export const withFailingWrites = <T extends Deps>(
 ): T => {
   const attempts = new Map<string, number>();
   const failing =
-    (write: Fs['writeTextAtomic']): Fs['writeTextAtomic'] =>
-    async (path, text, mode) => {
+    <V, A extends readonly unknown[]>(write: (path: string, ...rest: A) => Promise<CliResult<V>>) =>
+    async (path: string, ...rest: A): Promise<CliResult<V>> => {
       const attempt = (attempts.get(path) ?? 0) + 1;
       attempts.set(path, attempt);
-      return fails(path, attempt) ? failure(`cannot write ${path}: ${message}`) : write(path, text, mode);
+      return fails(path, attempt) ? failure(`cannot write ${path}: ${message}`) : write(path, ...rest);
     };
   return {
     ...deps,
-    fs: { ...deps.fs, writeText: failing(deps.fs.writeText), writeTextAtomic: failing(deps.fs.writeTextAtomic) },
+    fs: {
+      ...deps.fs,
+      writeText: failing(deps.fs.writeText),
+      writeTextAtomic: failing(deps.fs.writeTextAtomic),
+      writeTextExclusive: failing(deps.fs.writeTextExclusive),
+    },
   };
 };

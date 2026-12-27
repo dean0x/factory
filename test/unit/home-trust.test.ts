@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AttachedEnd } from '../../src/core/deps.js';
 import { stripScript } from '../../src/launch/argv.js';
 import { runHomeTrust } from '../../src/launch/home-trust.js';
-import { STATE_GITIGNORE, ignoresLine } from '../../src/state/files.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { createFakeDeps, withFailingWrites } from '../helpers/fake-deps.js';
 
 const HOME = '/work/node path';
@@ -55,7 +55,7 @@ describe('the home trust step', () => {
     expect(deps.files.get(RECORD)).toBe('0\n');
     expect(deps.modes.get(RECORD)).toBe(0o600);
     expect(deps.warned).toEqual([]);
-    expect(ignoresLine(STATE_GITIGNORE, `${RUNTIME.slice(STATE.length + 1)}/`)).toBe(true);
+    expect(STATE_GITIGNORE.split('\n')).toContain('state/');
   });
 
   it.each([

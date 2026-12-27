@@ -114,22 +114,6 @@ describe('the private merge store', () => {
     expect(deps.modes.get(basePath)).toBe(0o600);
   });
 
-  it('refuses a role render when the state ignore file negates the merge folder', async () => {
-    const { deps, changes, before } = await make();
-    const rule = '!/merge/';
-    const negated = `${STATE_GITIGNORE}${rule}\n`;
-    deps.seed(layout.stateGitignoreFile, negated);
-    const snapshot = new Map(deps.files);
-    const result = await startWrites(deps, changes);
-    expect(result).toMatchObject({ ok: false, error: {
-      message: `.factory/.gitignore has a rule on line ${negated.split('\n').indexOf(rule) + 1} that includes the merge folder`,
-      hint: 'Remove that line. Commit the change in .factory, then run "factory start" again.',
-    } });
-    expect(deps.files.get(layout.claudeMd)).toBe(before);
-    expect(deps.files).toEqual(snapshot);
-    expect(deps.dirs.has(layout.mergeDir)).toBe(false);
-  });
-
   describe.each([layout.mergeDir, layout.mergeBasesDir])('read and prune in %s', (folder) => {
     it('refuses a file in the place of the folder and leaves all files intact', async () => {
       const { deps } = await make();

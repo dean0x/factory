@@ -9,7 +9,6 @@ import { requireStateRepoCommit } from '../../src/core/git.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
 import { ok } from '../../src/core/result.js';
 import { blockNames, commands, env, ignoredKeys, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
-import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { saveState } from '../../src/state/save.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
@@ -79,7 +78,7 @@ const packetNode = async ({ rename, controlInOwner, ownerExtra = '', beforeBlock
   const git = gitFixture();
   const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler, links: links ?? {},
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
-  valueOf(await runInit(deps, { home, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner',
+  valueOf(await runInit(deps, { home, name: 'demo', layer: '1', ownerName: 'Test Owner',
     ownerGithub: undefined, projects: [], recipe: undefined }));
   const original = valueOf(await loadConfig(deps, home));
   if (rename) seedConfig(deps, home, { ...original, core: { ...original.core, node: { ...original.core.node, layer: 2 } } });
@@ -1200,14 +1199,6 @@ describe('packet apply', () => {
     for (const path of [base, packetPath, draftPath, layout.claudeMd, layout.nodeJson]) {
       expect(deps.files.get(path)).toBe(files.get(path));
     }
-  });
-
-  it('refuses to write if Git does not ignore the store and names upgrade', async () => {
-    const { deps } = await packetNode();
-    deps.seed(layout.stateGitignoreFile, read(deps, layout.stateGitignoreFile).replace(MERGE_GITIGNORE_LINE, ''));
-    const files = new Map(deps.files);
-    expect(await apply(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('factory upgrade') });
-    expect(deps.files).toEqual(files);
   });
 
   it.each(['\n', '\r\n'])('takes the last line end of the draft file (%j) as the end of the file, not as a blank line', async (end) => {

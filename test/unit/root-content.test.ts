@@ -188,17 +188,6 @@ describe('root repo: the ignore rules', () => {
     expect(textOf(found, checkIds.rootRepo)).toContain('.gitignore');
   });
 
-  it('warns when git does not ignore a temp folder of a stopped init', async () => {
-    const deps = make({ ignored: ALL });
-    deps.seedDir(`${HOME}/.factory.tmp-4242`);
-    const ignoredWithoutTemp = await scan(deps);
-    expect(levelsOf(ignoredWithoutTemp, checkIds.rootRepo)).toEqual(['warn']);
-    expect(textOf(ignoredWithoutTemp, checkIds.rootRepo)).toContain('.factory.tmp-4242');
-    const covered = make({ ignored: [...ALL, '.factory.tmp-4242/node.json'] });
-    covered.seedDir(`${HOME}/.factory.tmp-4242`);
-    expect(await scan(covered)).toEqual([]);
-  });
-
   it('does not say that git fails to ignore a path that git tracks: the tracked path is the problem', async () => {
     const found = await scan(make({ tracked: ['factory.local.yaml'], ignored: withoutRule('factory.local.yaml') }));
     expect(of(found, checkIds.rootRepo)).toHaveLength(1);

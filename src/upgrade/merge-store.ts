@@ -5,8 +5,7 @@ import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps, PathInfo } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { commandLines, commands, commandText, dirs, files, maxFileBytes, mergeBlockNames, mergeLimits, packetFile, privateFile, type CommandText } from '../names.js';
-import { ignoresLine, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
+import { commandLines, commands, commandText, dirs, maxFileBytes, mergeBlockNames, mergeLimits, packetFile, privateFile, type CommandText } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import { applyMoves, moveToFreePath, type Moved, type NewFile } from './apply.js';
 import { applyPacketSchema, draftNameOf, maxPacketBytes, mergePacketSchema, type MergePacket } from './packet-data.js';
@@ -29,23 +28,6 @@ const isPacketApply = (command: CommandText): boolean => command.startsWith(`${c
 const runAgain = (command: CommandText): string => `then run "${commandText(command)}" again.`;
 const removeItem = (command: CommandText): string => `Remove this item, ${runAgain(command)}`;
 const checkAccess = (command: CommandText): string => `Check that you can read and write the merge store. Then run "${commandText(command)}" again.`;
-
-/** Use the ignore file on disk, not the planned text or its presence in the Git index. */
-export const canStoreMergeFiles = async (deps: Deps, layout: Layout, command: CommandText): Promise<CliResult<void>> => {
-  const path = layout.stateGitignoreFile;
-  const read = await deps.fs.openChecked(path, { maxBytes: maxFileBytes, decode: 'fatal' });
-  const label = join(dirs.state, files.gitignore);
-  const hint = command === commands.start || isPacketApply(command) ? mergeStoreRemedy
-    : `Make sure ${label} is plain text and ignores ${MERGE_GITIGNORE_LINE}, ${runAgain(command)}`;
-  if (!read.ok || read.value.state !== 'opened' || read.value.text === null) {
-    return storeRefusal(label, 'it is absent or cannot be read as plain text', hint);
-  }
-  const { text } = read.value;
-  if (negatedLineByName(text, MERGE_GITIGNORE_LINE) !== undefined || !ignoresLine(text, MERGE_GITIGNORE_LINE)) {
-    return storeRefusal(label, `it must ignore ${MERGE_GITIGNORE_LINE}`, hint);
-  }
-  return ok(undefined);
-};
 
 /** True when the folder is there. A path of another kind is a stop. */
 const hasFolder = async (deps: Deps, folder: string, command: CommandText): Promise<CliResult<boolean>> => {
@@ -212,7 +194,7 @@ const applyBaseWrites = async (
   repairedPaths?: string[],
 ): Promise<CliResult<readonly NewFile[]>> => {
   if (plans === null) return ok([]);
-  const allowed = await prepareStoreFolders(deps, layout, storeFolders(layout), command);
+  const allowed = await prepareStoreFolders(deps, storeFolders(layout), command);
   if (!allowed.ok) return allowed;
 
   const newFiles: NewFile[] = [];
@@ -239,10 +221,8 @@ export const baseFilesFor = async (
 };
 
 const prepareStoreFolders = async (
-  deps: Deps, layout: Layout, folders: readonly string[], command: CommandText,
+  deps: Deps, folders: readonly string[], command: CommandText,
 ): Promise<CliResult<void>> => {
-  const allowed = await canStoreMergeFiles(deps, layout, command);
-  if (!allowed.ok) return allowed;
   for (const folder of folders) {
     const prepared = await deps.fs.mkdir(folder, privateFile.folderMode);
     if (!prepared.ok) return storeRefusal(folder, 'it cannot be prepared', checkAccess(command));
@@ -325,7 +305,7 @@ const openPacketBaseHashes = async (deps: Deps, layout: Layout): Promise<CliResu
 export const preparePacketStore = (
   deps: Deps, layout: Layout, closes: boolean, command: CommandText = commands.upgrade,
 ): Promise<CliResult<void>> =>
-  prepareStoreFolders(deps, layout,
+  prepareStoreFolders(deps,
     [layout.mergeDir, layout.mergePacketsDir, ...(closes ? [layout.mergeClosingDir] : [])], command);
 
 export const packetFileOf = (layout: Layout, packet: MergePacket): NewFile => ({

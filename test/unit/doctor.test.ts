@@ -24,7 +24,6 @@ import {
   checkSetupText,
   checkState,
   checkStateRepo,
-  checkTempFolders,
   checkTools,
   checkTracker,
   type CheckResult,
@@ -99,7 +98,6 @@ const initialized = async (setup: Setup = {}): Promise<FakeDeps> => {
     ownerName: 'Test Owner',
     ownerGithub: undefined,
     projects: [],
-    yes: true,
     recipe: undefined,
     layer: undefined,
   });
@@ -1132,38 +1130,6 @@ describe('doctor: the root', () => {
   });
 });
 
-describe('doctor: the temp folders of a stopped init', () => {
-  it('is ok when the root holds no temp folder', async () => {
-    expect(await checkTempFolders(await initialized(), HOME)).toEqual({
-      id: 'temp-folder',
-      level: 'ok',
-      text: 'no temp folder of a stopped init in the factory folder',
-    });
-  });
-
-  it('warns with the words "temp folder" for each leftover, and removes nothing', async () => {
-    const deps = await initialized();
-    const first = `${HOME}/.factory.tmp-4242`;
-    const second = `${HOME}/.factory.tmp-77`;
-    deps.seedDir(first);
-    deps.seedDir(second);
-    const result = await checkTempFolders(deps, HOME);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain(`temp folder ${first}`);
-    expect(result.text).toContain(`temp folder ${second}`);
-    expect(oldWordsIn(result.text)).toEqual([]);
-    expect(deps.dirs.has(first)).toBe(true);
-    expect(deps.dirs.has(second)).toBe(true);
-  });
-
-  it('does not take the state folder or a folder with another name for a temp folder', async () => {
-    const deps = await initialized();
-    deps.seedDir(`${HOME}/.factory.tmp-x`);
-    deps.seedDir(`${HOME}/web`);
-    expect((await checkTempFolders(deps, HOME)).level).toBe('ok');
-  });
-});
-
 describe('doctor: the role of the layer', () => {
   const stateWithLayer = async (layer: number) => {
     const deps = await initialized();
@@ -2072,7 +2038,6 @@ describe('doctor: the command', () => {
       'config-version',
       'state',
       'root',
-      'temp-folder',
       'index',
       'node-id',
       'blocks',
@@ -2095,7 +2060,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('26 ok, 0 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('25 ok, 0 warnings, 0 failures');
   });
 
   it.each([
@@ -2149,7 +2114,7 @@ describe('doctor: the command', () => {
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
-    expect(checks).toHaveLength(27);
+    expect(checks).toHaveLength(26);
     const row = checks.find(({ id }) => id === 'doc-folders');
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
@@ -2184,7 +2149,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(26);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(25);
   });
 
   it('finds the node by walking up from the current folder', async () => {

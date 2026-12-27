@@ -67,10 +67,10 @@ describe('factory doctor (built binary)', () => {
     expect(document.checks.find((check) => check.id === 'config')?.level).toBe('ok');
     expect(document.checks.every((check) => check.level !== 'fail')).toBe(true);
     expect(document.checks.map((check) => check.id)).toEqual(
-      expect.arrayContaining(['root', 'temp-folder', 'tracker', 'children']),
+      expect.arrayContaining(['root', 'tracker', 'children']),
     );
     expect(document.checks.map((check) => check.id)).not.toContain('home');
-    for (const id of ['root', 'temp-folder', 'tracker', 'children', 'board-size', 'role-delivery']) {
+    for (const id of ['root', 'tracker', 'children', 'board-size', 'role-delivery']) {
       expect(document.checks.find((check) => check.id === id)?.level).toBe('ok');
     }
   });
@@ -153,16 +153,6 @@ describe('factory doctor (built binary)', () => {
     expect(result.code).toBe(1);
     expect(result.stdout).toContain('note');
     expect(result.stdout + result.stderr).not.toContain(secret);
-  });
-
-  it('warns, and exits 0, for a temp folder of a stopped init, and removes nothing', async () => {
-    await initNode();
-    const leftover = join(box.node, '.factory.tmp-4242');
-    await mkdir(leftover);
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain(`temp folder ${leftover}, left by a stopped init`);
-    expect((await stat(leftover)).isDirectory()).toBe(true);
   });
 
   it('warns, and exits 0, when the share list of .gitignore is not intact', async () => {

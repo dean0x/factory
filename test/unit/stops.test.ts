@@ -63,7 +63,6 @@ const makeNode = async (): Promise<FakeDeps> => {
       ownerName: 'Test Owner',
       ownerGithub: undefined,
       projects: [],
-      yes: true,
       recipe: undefined,
       layer: undefined,
     },
@@ -258,6 +257,7 @@ describe('the remedy line of every stop in the source', () => {
    */
   const FORWARDED: readonly string[] = [
     'migrate/inspect.ts: state.hint',
+    'upgrade/merge-store.ts: hint',
   ];
 
   it('names a command in the remedy line of each of the stops of src', () => {
@@ -364,7 +364,6 @@ describe('stops of init (exit 4)', () => {
     ownerName: 'Test Owner',
     ownerGithub: undefined,
     projects: [],
-    yes: true,
     recipe: undefined,
     layer: undefined,
     ...overrides,
@@ -418,15 +417,6 @@ describe('stops of init (exit 4)', () => {
     expect(error.message).toBe('.factory already exists in /w/fresh');
     expectRemedy(error, 1);
     expect(error.hint).toContain(`Then run "${program} ${commands.init}" again.`);
-  });
-
-  it('prints one remedy line that names a command for a home that is a file (exit 1)', async () => {
-    const deps = initDeps();
-    deps.seed('/w/fresh', 'x');
-    const error = errorOf(await runInit(deps, options({})));
-    expect(error.message).toBe('/w/fresh is not a folder');
-    expectRemedy(error, 1);
-    expect(error.hint).toBe(`Run "${program} ${commands.init}" again with --home DIR to choose a folder.`);
   });
 
   it('prints one remedy line that names a command for a folder name that makes no project id (exit 2)', async () => {

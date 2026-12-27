@@ -21,7 +21,6 @@ import {
   maxFileBytes,
   mergeBlockNames,
   overwriteCommand,
-  removeMergeRule,
   places,
   program,
   roles,
@@ -32,8 +31,8 @@ import {
   type CommandName,
 } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
-import { locateShareList, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
-import { rootGitignoreOf, shareDropWarning, stateGitignoreOf } from '../state/gitignore.js';
+import { locateShareList } from '../state/files.js';
+import { rootGitignoreOf, stateGitignoreOf } from '../state/gitignore.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
@@ -230,7 +229,6 @@ export interface GitignorePlan {
   readonly action: GitignoreAction;
   readonly filePath: string;
   readonly original: string | null;
-  readonly dropped: readonly string[];
   /** The text to write. It is null when the file holds the current share list. */
   readonly text: string | null;
 }
@@ -256,12 +254,12 @@ const gitignoreActionOf = (original: string | null, text: string): GitignoreActi
 export const planRoot = async (deps: Deps, layout: Layout): Promise<CliResult<RootPlan>> => {
   const current = await rootGitignoreOf(deps, layout, commands.upgrade);
   if (!current.ok) return current;
-  const { original, text, dropped } = current.value;
+  const { original, text } = current.value;
   const action = gitignoreActionOf(original, text);
   const entry = await deps.fs.lstat(join(layout.home, GIT_ENTRY));
   if (!entry.ok) return entry;
   return ok({
-    gitignore: { action, filePath: layout.gitignoreFile, original, dropped, text: action === 'current' ? null : text },
+    gitignore: { action, filePath: layout.gitignoreFile, original, text: action === 'current' ? null : text },
     repo: entry.value === null,
   });
 };
@@ -278,8 +276,6 @@ export interface StateGitignorePlan {
   readonly added: readonly string[];
   readonly original: string | null;
 }
-
-export const mergeIgnoreRuleLine = Symbol();
 
 const stateGitignoreActionOf = (original: string | null, text: string): StateGitignoreAction => {
   if (original === null) return 'create';
@@ -302,12 +298,6 @@ export const planStateGitignore = async (
   if (!current.ok) return err({ ...current.error, hint: remedy });
   const { original, text, added } = current.value;
   if (original?.includes('\0')) return failure(`${file} has a NUL byte`, remedy);
-  const line = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
-  if (line !== undefined) {
-    const hint = command === commands.upgrade ? removeMergeRule : `Remove that line. Commit the change in ${dirs.state}, ${again}`;
-    return err({ kind: 'safety', message: `${file} has a rule on line ${line} that includes the merge folder`,
-      hint, [mergeIgnoreRuleLine]: line });
-  }
   const action = stateGitignoreActionOf(original, text);
   return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added, original });
 };
@@ -446,19 +436,16 @@ export const refusalOf = (blocks: readonly BlockPlan[]): CliResult<void> => {
 };
 
 /** The lines for the root files. A current `.gitignore` and a root that holds a repo already give no line. */
-const rootLines = (root: RootPlan, showShareLines: boolean): OutLine[] => {
+const rootLines = (root: RootPlan): OutLine[] => {
   const ignore = files.gitignore;
   const gitignore: Readonly<Record<GitignoreAction, readonly string[]>> = {
     create: [`${ignore}: new file, with the share list`],
     add: [`${ignore}: add the share list at the top. Your lines stay below it.`],
-    render: [`${ignore}: render the share list again. Your lines stay as they are.`],
+    render: [`${ignore}: render the share list again. Your lines stay.`],
     current: [],
   };
-  const warning = shareDropWarning(root.gitignore.dropped, showShareLines);
   return [
-    ...(warning === null
-      ? gitignore[root.gitignore.action].map((text): OutLine => ({ level: 'text', text }))
-      : [{ level: 'warn' as const, text: warning }]),
+    ...gitignore[root.gitignore.action].map((text): OutLine => ({ level: 'text', text })),
     ...(root.repo ? [{ level: 'text' as const, text: `make the ${places.folder} a git repo, with a first commit of the shared files` }] : []),
   ];
 };
@@ -496,7 +483,6 @@ export const planLines = (
   root: RootPlan,
   blocks: readonly BlockPlan[],
   upgrade: UpgradeSpec,
-  showOwnerDetails: boolean,
   dryRun: boolean,
 ): OutLine[] => {
   const currentLine = (file: UpgradeFile, version: number): OutLine =>
@@ -610,7 +596,7 @@ export const planLines = (
     ...templateLines,
     ...stateGitignoreLines(stateGitignore),
     ...boardQueueKeyLines(boardKey),
-    ...rootLines(root, showOwnerDetails),
+    ...rootLines(root),
     ...blocks.map(blockLine),
   ];
 };

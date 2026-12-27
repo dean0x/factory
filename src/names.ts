@@ -464,12 +464,6 @@ export const configValueWarning = 'The value rewrite does not keep comments or k
 export const workerFileWarning = (): string =>
   `No session reads ${inState(dirs.roles, files.worker)}. Put your text in ${setupFileOf(blockNames.setupWorker)}.`;
 
-export const shareListWarning = {
-  maxLines: 5,
-  maxWidth: 80,
-  remedy: 'Put your lines after the end marker.',
-} as const;
-
 /** The settings files of Claude Code in a project: `<prefix>*<suffix>` inside the `.claude` folder. */
 export const claudeSettings = { prefix: 'settings', suffix: '.json' } as const;
 
@@ -1126,6 +1120,11 @@ export const rootRepo = {
   branch: 'main',
   commitMessage: 'chore: initialize the config repo',
   noIdentity: 'No git identity: the first commit of the config repo was not made. Set user.name and user.email, then commit there.',
+  /** The notices of a folder that is a git repo already. */
+  skipped: `The ${places.folder} is a git repo already, so ${commands.init} added and committed nothing there. ` +
+    `Commit ${files.gitignore}, ${files.config} and ${dirs.setup}/ when you want them in the repo.`,
+  hidden: `The ${shareListLabel} in ${files.gitignore} hides each other new file from "git status". ` +
+    'To show a file, add a line such as "!/NAME" after the end marker.',
 } as const;
 
 /** The wrapper of the canonical text of a request: the JSON of `{ tag, version, request }`, with the whole waiting entry in `request`. */
@@ -1869,14 +1868,6 @@ export const actionTreeStates = {
   unchanged: 'unchanged',
 } as const;
 
-const upgradeTreeFailure = `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`;
-export const removeMergeRule = `Remove that line, then run "${commandText(commands.upgrade)}" again.`;
-
-/** An upgrade may name the position of a rule, but not its text. */
-export const upgradeTreeFailureReason = (line?: number): typeof upgradeTreeFailure |
-  `Rule on line ${number} of ${typeof dirs.state}/${typeof files.gitignore} includes the ${typeof dirs.merge} folder. ${typeof removeMergeRule}` =>
-  line === undefined ? upgradeTreeFailure : `Rule on line ${line} of ${dirs.state}/${files.gitignore} includes the ${dirs.merge} folder. ${removeMergeRule}`;
-
 /** Reasons for a tree action. A reason has no text from a target. */
 export const treeReasons = {
   addressInvalid: childReasons.addressInvalid,
@@ -1888,7 +1879,7 @@ export const treeReasons = {
   otherId: childReasons.otherId,
   otherLayer: 'the child layer is not one less than the layer of the node that lists it',
   unexpectedFailure: 'the node check did not complete',
-  upgradeFailed: upgradeTreeFailureReason(),
+  upgradeFailed: `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`,
   upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',
   notReached: 'the walk could not reach the nodes below this node',
   overwriteUsage: `--${flags.overwrite} cannot be used with --${flags.tree}`,
@@ -2215,9 +2206,6 @@ export const machineNames = {
   maxCpus: 4_096,
 } as const;
 
-/** The question of `init` about a personal value of a received factory: it asks this many times, then it stops with a usage error. */
-export const ownerQuestion = { maxAttempts: 3, maxNameChars: 80 } as const;
-
 /** The scheme of the only address that a node link accepts. */
 export const address = { scheme: 'file://' } as const;
 
@@ -2280,7 +2268,6 @@ export const checkIds = {
   configVersion: 'config-version',
   state: 'state',
   root: 'root',
-  tempFolder: 'temp-folder',
   index: 'index',
   /** The node id against the other entries of the factory list: two nodes with one id give their sessions the same names. */
   nodeId: 'node-id',

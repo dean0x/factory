@@ -37,7 +37,7 @@ const node = async () => {
   });
   for (const tool of ['git', 'tmux', 'gh', 'claude']) deps.seed(`/bin/${tool}`, '');
   valueOf(await runInit(deps, {
-    home: HOME, name: 'demo', ownerName: 'Test Owner', ownerGithub: undefined, projects: [], yes: true, recipe: undefined, layer: undefined,
+    home: HOME, name: 'demo', ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined, layer: undefined,
   }));
   return deps;
 };

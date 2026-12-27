@@ -977,14 +977,14 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     await writeFile(path, old);
     const dry = await box.run(['upgrade', '--home', box.node, '--dry-run']);
     expect(dry.code, dry.stderr).toBe(0);
-    expect(dry.stderr).toContain('.gitignore: render the share list again and drop 1 line: "!/old-name.yaml".');
+    expect(dry.stdout).toContain('.gitignore: render the share list again. Your lines stay.');
     const again = await box.run(['upgrade', '--home', box.node, '--json']);
     expect(again.code, again.stderr).toBe(0);
     expect(again.stdout).not.toContain('old-name.yaml');
     const result = JSON.parse(again.stdout);
-    expect(result).toMatchObject({ droppedShareLines: 1, committed: false });
+    expect(result).toMatchObject({ committed: false });
     expect(await readFile(join(box.node, result.backup, '.gitignore'))).toEqual(old);
-    expect(await box.read(path)).toBe(`${part}\n${mine}# café\r\n!/notes.md`);
+    expect(await box.read(path)).toBe(`${part}!/old-name.yaml\n\n${mine}# café\r\n!/notes.md`);
     expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
   });
 
