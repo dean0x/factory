@@ -91,16 +91,3 @@ export const activeClaudeFolderOf = (deps: Deps): string | null => {
 /** The sentence that ends a remedy: the command that the person runs again. */
 export const rerunOf = (again: string): string => `Then run "${commandText(again)}" again.`;
 
-/**
- * True when `path` is `folder` or inside it. The two paths are compared as they are written, and again with their
- * links resolved. On macOS the comparison ignores the case of letters. A link that cannot be resolved is an error.
- */
-export const isSameOrInsideFolder = async (deps: Deps, folder: string, path: string): Promise<CliResult<boolean>> => {
-  const [realPath, realFolder] = [await realPathOf(deps, path), await realPathOf(deps, folder)];
-  if (!realPath.ok) return realPath;
-  if (!realFolder.ok) return realFolder;
-  return ok(
-    isSameOrInside(comparable(deps, folder), comparable(deps, path)) ||
-      isSameOrInside(comparable(deps, realFolder.value), comparable(deps, realPath.value)),
-  );
-};

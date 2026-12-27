@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex, parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
@@ -33,7 +32,7 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, files, ignoredKeys, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
+import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, files, ignoredKeys, lessonLimits, maxFileBytes, roleText, workerRecord } from '../../src/names.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { inspectState } from '../../src/state/load.js';
@@ -292,7 +291,7 @@ describe('doctor: blocks', () => {
     const result = checkBlocks(await inspectBlocks(deps, HOME, next));
 
     expect(result).toMatchObject({
-      id: 'blocks', level: 'warn', text: `coordinator (edited, in ${CLAUDE_MD}). Run "factory upgrade".`,
+      id: 'blocks', level: 'warn', text: expect.stringContaining(`coordinator (edited, in ${CLAUDE_MD}). Run "factory upgrade".`),
     });
   });
 
@@ -1971,7 +1970,6 @@ describe('doctor: the command', () => {
       'index',
       'node-id',
       'blocks',
-      'packets',
       'setup-text',
       'role-delivery',
       'roles',
@@ -1990,7 +1988,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('25 ok, 0 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('24 ok, 0 warnings, 0 failures');
   });
 
   it.each([
@@ -2044,7 +2042,7 @@ describe('doctor: the command', () => {
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
-    expect(checks).toHaveLength(26);
+    expect(checks).toHaveLength(25);
     const row = checks.find(({ id }) => id === 'doc-folders');
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
@@ -2079,7 +2077,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(25);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(24);
   });
 
   it('finds the node by walking up from the current folder', async () => {
@@ -2589,282 +2587,34 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
   });
 });
 
-describe('doctor: the packets of kept edits', () => {
-  const layout = layoutOf(HOME);
-  const NAME = blockNames.coordinator;
-  const PACKET = join(layout.mergePacketsDir, `${NAME}.json`);
-  const LABEL = `.factory/merge/packets/${NAME}.json`;
-  const OWNER_LINE = 'A note of this owner.';
-  const OLD_TEXT = 'Earlier package text.';
-  const APPLY = `Write the draft that the packet names, then run "factory packet apply ${NAME}".`;
-  const UPGRADE = 'Run "factory upgrade".';
-
-  const textOf = (deps: FakeDeps, path = CLAUDE_MD): string => {
-    const text = deps.files.get(path);
-    if (text === undefined) throw new Error(`Expected a file at ${path}`);
-    return text;
-  };
-  const blockOf = (deps: FakeDeps) => {
-    const blocks = parseBlocks(textOf(deps));
-    const block = blocks.ok ? blocks.value.find(({ name }) => name === NAME) : undefined;
+describe('doctor: an edited role block with a new package text', () => {
+  it('names the commands that merge or replace the edit, and the replace command works after upgrade kept the edit', async () => {
+    const deps = await initialized({ git: { repos: { [HOME]: {} }, saves: { [layoutOf(HOME).stateDir]: { files: {} } } } });
+    const text = deps.files.get(CLAUDE_MD) ?? '';
+    const parsed = parseBlocks(text);
+    const block = parsed.ok ? parsed.value.find(({ name }) => name === blockNames.coordinator) : undefined;
     if (block === undefined) throw new Error('Expected the coordinator block');
-    return block;
-  };
-  const writeBody = (deps: FakeDeps, body: string, sha?: string): void => {
-    const block = blockOf(deps);
-    const text = renderBlock({ ...block, body }, sha);
-    if (!text.ok) throw new Error(text.error.message);
-    deps.seed(CLAUDE_MD, replaceBlock(textOf(deps), block, text.value));
-  };
-  const configOf = async (deps: FakeDeps): Promise<FactoryConfig> => {
-    const config = await inspectConfig(deps, HOME);
-    if (config.kind !== 'valid') throw new Error('Expected a valid config');
-    return config.value;
-  };
-  const changeCore = async (deps: FakeDeps, change: (core: FactoryConfig['core']) => Partial<FactoryConfig['core']>): Promise<void> => {
-    const config = await configOf(deps);
-    seedConfig(deps, HOME, { ...config, core: { ...config.core, ...change(config.core) } });
-  };
-
-  /** Each real run needs its own time, because the time names its backup folder. */
-  const clock = { runs: 0 };
-  const upgradePackets = async (deps: FakeDeps, dryRun: boolean, overwrite: readonly string[] = []): Promise<readonly Record<string, unknown>[]> => {
-    clock.runs += 1;
-    const at = new Date(deps.now().getTime() + clock.runs * 1_000);
-    const result = await runUpgrade({ ...deps, now: () => at }, { home: HOME, dryRun, overwrite });
-    if (!result.ok) throw new Error(result.error.message);
-    return (result.value.json?.['packets'] ?? []) as readonly Record<string, unknown>[];
-  };
-
-  /** A node whose edited coordinator block has a packet that `upgrade` wrote. */
-  const packetNode = async () => {
-    const deps = await initialized({ git: { repos: { [HOME]: {} }, saves: { [layout.stateDir]: { files: {} } } } });
-    const packageBody = blockOf(deps).body;
-    writeBody(deps, `${packageBody}\n${OWNER_LINE}`, sha256Hex(OLD_TEXT));
-    const [packet] = await upgradePackets(deps, false);
-    expect(packet).toMatchObject({ block: NAME, action: 'write' });
-    return { deps, packageBody, id: String(packet?.['id']), newHash: packet?.['newHash'] };
-  };
-  const findingOf = async (deps: FakeDeps, id: string): Promise<CheckResult> => {
-    const finding = ((await doctor(deps)).json['checks'] as CheckResult[]).find((result) => result.id === id);
-    if (finding === undefined) throw new Error(`Expected the check ${id}`);
-    return finding;
-  };
-
-  it('has nothing to report on a node with no packet', async () => {
-    expect(await findingOf(await initialized(), checkIds.packets)).toEqual({ id: 'packets', level: 'ok', text: 'no block has a packet' });
-  });
-
-  it.each([
-    [1, '1 entry'], [2, '2 entries'],
-    [mergeLimits.maxPruneEntries, `at least ${mergeLimits.maxPruneEntries} entries`],
-    [mergeLimits.maxPruneEntries + 1, `at least ${mergeLimits.maxPruneEntries} entries`],
-  ])('reports %s entries in the folder for closed packets without names or text', async (count, label) => {
-    const deps = await initialized();
-    const entries = Array.from({ length: count }, (_, index) => join(layout.mergeClosingDir, `private-${index}.md`));
-    for (const path of entries) deps.seed(path, 'Private draft text.');
-    const calls: string[] = [];
-    const watched = withFsWatch(deps, (method, path) => { if (path === layout.mergeClosingDir) calls.push(method); });
-    expect(await findingOf(watched, checkIds.packets)).toEqual({ id: 'packets', level: 'warn', text:
-      `.factory/merge/closing/ has ${label}. Read the files, then move them away.`,
-    });
-    expect(calls.filter((method) => method.startsWith('list'))).toEqual(['listLimited']);
-    expect(entries.every((path) => deps.files.get(path) === 'Private draft text.')).toBe(true);
-  });
-
-  it('names the apply command for an open packet in the packet check and in the blocks check', async () => {
-    const { deps, id } = await packetNode();
-    expect(await findingOf(deps, checkIds.packets)).toEqual({
-      id: 'packets', level: 'warn', text: `block ${NAME} has an open packet, ${LABEL}. ${APPLY}`,
-      packets: [{ block: NAME, id, state: 'open' }],
-    });
-    expect(await findingOf(deps, checkIds.blocks)).toMatchObject({ level: 'warn', text: `${NAME} (edited, in ${CLAUDE_MD}). ${APPLY}` });
-    expect((await doctor(deps)).failed).toBe(false);
-  });
-
-  it('names upgrade in the blocks check when no packet is there', async () => {
-    const { deps } = await packetNode();
-    deps.files.delete(PACKET);
-    expect(await findingOf(deps, checkIds.blocks)).toMatchObject({ level: 'warn', text: `${NAME} (edited, in ${CLAUDE_MD}). ${UPGRADE}` });
-    expect(await findingOf(deps, checkIds.packets)).toMatchObject({ level: 'ok' });
-  });
-
-  interface Change {
-    readonly name: string;
-    readonly act?: (deps: FakeDeps, packageBody: string) => void | Promise<void>;
-    readonly action: 'open' | 'replace' | 'close';
-  }
-  const changes: readonly Change[] = [
-    { name: 'no change', action: 'open' },
-    { name: 'a config value alone', action: 'replace',
-      act: (deps) => changeCore(deps, ({ session }) => ({ session: { ...session, idle_compaction: !session.idle_compaction } })) },
-    { name: 'a store of an earlier version', action: 'open', act: (deps) => { deps.seed(`/state/factory/${files.guardRecords}`, 'not json'); } },
-    { name: 'the keys of an earlier version in the local file', action: 'open', act: (deps) => {
-      const local = `${HOME}/${files.localConfig}`;
-      const text = (deps.files.get(local) ?? '').replace(/^owner:\n/m, 'owner:\n  prefix: "Note for {owner}"\n');
-      deps.seed(local, `${text}\n${ignoredKeys.guards}: {install-rules: off}\napproval: {merge: delegated}\n`);
-    } },
-    { name: 'the owner text', action: 'replace', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(OWNER_LINE, 'Another note.')); } },
-    { name: 'the package text put back with its marker', action: 'close', act: (deps, body) => writeBody(deps, body) },
-    { name: 'owner text with the marker of the current package text', action: 'close', act: (deps, body) => writeBody(deps, `${body}\n${OWNER_LINE}`, sha256Hex(body)) },
-  ];
-
-  it.each(changes)('gives the same result as upgrade after $name', async ({ act, action }) => {
-    const { deps, packageBody, newHash } = await packetNode();
-    await act?.(deps, packageBody);
-    const state = action === 'open' ? 'open' : 'stale';
-
-    const packets = await findingOf(deps, checkIds.packets);
-    const blocks = await findingOf(deps, checkIds.blocks);
-
-    // The package text of the block stays the same, so only the inputs or the text of the owner can make the packet stale.
-    expect(await upgradePackets(deps, true)).toEqual([expect.objectContaining({ block: NAME, action, newHash })]);
-    expect(packets).toMatchObject({ level: 'warn', packets: [{ block: NAME, state }] });
-    if (state === 'stale') {
-      expect(packets.text).toBe(`block ${NAME} has a stale packet, ${LABEL}. Run "factory upgrade" to replace or close it.`);
-      expect(blocks.text).not.toContain('packet apply');
-    }
-    await upgradePackets(deps, false);
-    const after = await findingOf(deps, checkIds.packets);
-    if (action === 'close') expect(after).toMatchObject({ level: 'ok' });
-    else expect(after).toMatchObject({ packets: [{ block: NAME, state: 'open' }] });
-  });
-
-  it('gives a remedy that closes the packet of a block that the owner removed', async () => {
-    const { deps } = await packetNode();
-    deps.seed(CLAUDE_MD, replaceBlock(textOf(deps), blockOf(deps), ''));
-    expect(await findingOf(deps, checkIds.packets)).toMatchObject({
-      level: 'warn', packets: [{ block: NAME, state: 'stale' }],
-      text: `block ${NAME} has a stale packet, ${LABEL}. Run "factory upgrade --overwrite ${NAME}" to add the block again and close the packet, or move this file away.`,
-    });
-    expect(await upgradePackets(deps, true)).toEqual([]);
-    expect(await upgradePackets(deps, false, [NAME])).toEqual([expect.objectContaining({ block: NAME, action: 'close' })]);
-    expect(await findingOf(deps, checkIds.packets)).toMatchObject({ level: 'ok' });
-  });
-
-  it('names the file to move away for a packet whose block the layer does not have', async () => {
-    const { deps } = await packetNode();
-    await changeCore(deps, ({ node }) => ({ node: { ...node, layer: 2 } }));
-    await upgradePackets(deps, false);
-    const finding = await findingOf(deps, checkIds.packets);
-    expect(finding.packets).toEqual([
-      expect.objectContaining({ block: NAME, state: 'stale' }), expect.objectContaining({ block: blockNames.manager, state: 'open' }),
-    ]);
-    expect(finding.text).toContain(`block ${NAME} has a stale packet, ${LABEL}. This layer has no such block. Move this file away.`);
-    deps.files.delete(PACKET);
-    expect((await findingOf(deps, checkIds.packets)).packets).toEqual([expect.objectContaining({ block: blockNames.manager, state: 'open' })]);
-  });
-
-  describe('when the current inputs cannot be proved', () => {
-    const replaceByFile = async (deps: FakeDeps, folder: string): Promise<void> => {
-      await deps.fs.remove(folder);
-      deps.seed(folder, 'text\n');
+    const edited = renderBlock({ ...block, body: `${block.body}\nA note of this owner.` }, sha256Hex('Earlier package text.'));
+    if (!edited.ok) throw new Error(edited.error.message);
+    deps.seed(CLAUDE_MD, replaceBlock(text, block, edited.value));
+    const before = deps.files.get(CLAUDE_MD);
+    const blocksOf = async (): Promise<CheckResult | undefined> =>
+      ((await doctor(deps)).json['checks'] as CheckResult[]).find(({ id }) => id === checkIds.blocks);
+    const finding = {
+      level: 'warn',
+      text: `coordinator (edited, in ${CLAUDE_MD}). Run "factory upgrade". It combines the two texts, or it keeps your edit. ` +
+        'To replace your edit, run "factory upgrade --overwrite coordinator".',
     };
-    it.each<{ readonly name: string; readonly act: (deps: FakeDeps) => void }>([
-      { name: 'the config is not valid', act: (deps) => { deps.files.set(`${HOME}/factory.yaml`, 'schema: 2\n'); } },
-      { name: 'a marker line is broken', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(`<!-- factory:end ${NAME} -->`, '')); } },
-    ])('calls the packet unknown and never open where upgrade stops: $name', async ({ act }) => {
-      const { deps, id } = await packetNode();
-      expect((await findingOf(deps, checkIds.packets)).packets).toEqual([{ block: NAME, id, state: 'open' }]);
-      act(deps);
-      await expect(upgradePackets(deps, true)).rejects.toThrow();
-      const finding = await findingOf(deps, checkIds.packets);
-      expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
-      expect(finding.text).toContain(
-        `block ${NAME} has a packet in an unknown state, ${LABEL}. Repair the problems that doctor names, then run "factory upgrade".`,
-      );
-      expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
-    });
+    expect(await blocksOf()).toMatchObject(finding);
 
-    it('calls the packet unknown, and names the folder, when only the folder of the package texts fails its check', async () => {
-      const { deps, id } = await packetNode();
-      await replaceByFile(deps, layout.mergeBasesDir);
-      const finding = await findingOf(deps, checkIds.packets);
-      expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
-      expect(finding.text).toContain(`cannot use ${layout.mergeBasesDir}: it is not a folder.`);
-      expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
-    });
+    const kept = await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [] });
+    expect(kept.ok).toBe(true);
+    expect(deps.files.get(CLAUDE_MD)).toBe(before);
+    expect(await blocksOf()).toMatchObject(finding);
 
-    it('names the folder for closed packets when it fails its check, with a packet and with none, because upgrade stops there', async () => {
-      const fault = `cannot use ${layout.mergeClosingDir}: it is not a folder. ` +
-        'Move this item away, then run "factory upgrade" again.';
-      const { deps, id } = await packetNode();
-      deps.seed(layout.mergeClosingDir, 'text\n');
-      const finding = await findingOf(deps, checkIds.packets);
-      expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
-      expect(finding.text).toContain(fault);
-      expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
-
-      deps.files.delete(PACKET);
-      expect(await findingOf(deps, checkIds.packets)).toEqual({ id: 'packets', level: 'warn', text: fault });
-      const before = textOf(deps);
-      await expect(upgradePackets(deps, false)).rejects.toThrow(`cannot use ${layout.mergeClosingDir}`);
-      expect(textOf(deps)).toBe(before);
-      expect(deps.files.has(PACKET)).toBe(false);
-    });
-
-    it('names the folder that fails its check, with its remedy', async () => {
-      const { deps } = await packetNode();
-      await replaceByFile(deps, layout.mergeDir);
-      const finding = await findingOf(deps, checkIds.packets);
-      expect(finding).toMatchObject({ level: 'warn', packets: expect.arrayContaining([{ block: NAME, id: null, state: 'unknown' }]) });
-      expect(finding.text).toBe(`cannot use ${layout.mergeDir}: it is not a folder. ` +
-        'Move this item away, then run "factory upgrade" again.');
-      expect((await findingOf(deps, checkIds.blocks)).text).toContain(UPGRADE);
-    });
-  });
-
-  it.each<readonly [string, string, (deps: FakeDeps) => void]>([
-    ['is not JSON', 'the merge packet is not valid JSON', (deps) => { deps.seed(PACKET, 'not json'); }],
-    ['holds an unknown key', 'the merge packet is not valid',
-      (deps) => { deps.seed(PACKET, JSON.stringify({ ...JSON.parse(textOf(deps, PACKET)), extra: true })); }],
-    ['holds a changed body', 'the merge packet is not valid',
-      (deps) => { deps.seed(PACKET, JSON.stringify({ ...JSON.parse(textOf(deps, PACKET)), owner: 'Other text.' })); }],
-    ['is not UTF-8', 'the merge packet must be a plain UTF-8 file', (deps) => { deps.invalidUtf8.add(PACKET); }],
-  ])('names a packet file that %s, and still runs every other check', async (_name, reason, act) => {
-    const { deps } = await packetNode();
-    const ids = ((await doctor(deps)).json['checks'] as CheckResult[]).map(({ id }) => id);
-    act(deps);
-    const output = await doctor(deps);
-    const checks = output.json['checks'] as CheckResult[];
-    expect(checks.map(({ id }) => id)).toEqual(ids);
-    expect(output.failed).toBe(false);
-    expect(checks.find(({ id }) => id === checkIds.packets)).toEqual({
-      id: 'packets', level: 'warn', packets: [{ block: NAME, id: null, state: 'unknown' }],
-      text: `cannot use ${LABEL}: ${reason}. Move this item away, then run "factory upgrade" again.`,
-    });
-    expect(checks.find(({ id }) => id === checkIds.blocks)?.text).toContain(UPGRADE);
-    const files = new Map(deps.files);
-    await expect(upgradePackets(deps, false)).rejects.toThrow(reason);
-    expect(deps.files).toEqual(files);
-    deps.files.delete(PACKET);
-    deps.invalidUtf8.delete(PACKET);
-    await upgradePackets(deps, false);
-    expect(await findingOf(deps, checkIds.packets)).toMatchObject({ packets: [{ block: NAME, state: 'open' }] });
-  });
-
-  it('writes nothing, and shows no text of the owner, no input hash and no draft name', async () => {
-    const { deps, id } = await packetNode();
-    const { binding } = JSON.parse(textOf(deps, PACKET)) as { binding: Record<string, string> };
-    const before = new Map(deps.files);
-    deps.atomicWrites.length = 0;
-    const output = await doctor(deps);
-    expect(deps.files).toEqual(before);
-    expect(deps.atomicWrites).toEqual([]);
-    const text = JSON.stringify(output);
-    const { display } = (await configOf(deps)).core.owner;
-    for (const hidden of [display, OWNER_LINE, OLD_TEXT, 'inputHash', binding['inputHash'], binding['ownerHash'], `${NAME}-${id}.md`]) {
-      expect(text).not.toContain(hidden);
-    }
-  });
-
-  it('reads only the packets of the blocks that can have one', async () => {
-    const { deps } = await packetNode();
-    const others = ['safety', blockNames.setup, 'other'].map((name) => join(layout.mergePacketsDir, `${name}.json`));
-    for (const path of others) deps.seed(path, 'not json');
-    const seen = new Set<string>();
-    const finding = await findingOf(withFsWatch(deps, (_method, path) => { seen.add(path); }), checkIds.packets);
-    expect(finding.packets).toEqual([expect.objectContaining({ block: NAME, state: 'open' })]);
-    expect(others.filter((path) => seen.has(path))).toEqual([]);
+    const later = { ...deps, now: () => new Date(deps.now().getTime() + 1_000) };
+    const replaced = await runUpgrade(later, { home: HOME, dryRun: false, overwrite: [blockNames.coordinator] });
+    expect(replaced.ok).toBe(true);
+    expect(await blocksOf()).toMatchObject({ level: 'ok' });
   });
 });

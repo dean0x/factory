@@ -27,7 +27,6 @@ import {
   setupBlockNames,
   setupFileOf,
   workerFileWarning,
-  packetApplyOf,
   type CommandName,
 } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
@@ -36,7 +35,6 @@ import { rootGitignoreOf, stateGitignoreOf } from '../state/gitignore.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
-import type { MergePacket } from './packet-data.js';
 import type { BlockSet, UpgradeFile, UpgradeSpec } from './spec.js';
 import type { TemplateFilePlan } from './template-files.js';
 
@@ -77,9 +75,7 @@ export interface BlockPlan {
   readonly from: number | null;
   /** The merged body, when both the owner and the package changed the block. */
   readonly merged?: string;
-  /** Private packet data. The command reports only its binding summary. */
-  readonly packet?: MergePacket;
-  /** Why the block cannot be changed. */
+  /** Why the block cannot be changed, or why the edited text stays. */
   readonly reason?: string;
 }
 
@@ -366,7 +362,7 @@ export const planFiles = async (
  * True for a block, edited or not, whose version is above the version of its template. No package writes over a newer block. The
  * version of a block under its old name has its own numbers, so it says nothing about the new block.
  */
-export const isNewerBlock = (status: BlockStatus): boolean =>
+const isNewerBlock = (status: BlockStatus): boolean =>
   (status.kind === 'intact' || status.kind === 'edited') && status.block.version > status.template.version && renamedFromOf(status) === undefined;
 
 /**
@@ -483,7 +479,6 @@ export const planLines = (
   root: RootPlan,
   blocks: readonly BlockPlan[],
   upgrade: UpgradeSpec,
-  dryRun: boolean,
 ): OutLine[] => {
   const currentLine = (file: UpgradeFile, version: number): OutLine =>
     ({ level: 'ok', text: `${file.spec.file}: ${file.spec.key} ${version} is current` });
@@ -558,16 +553,6 @@ export const planLines = (
           text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
             plan.template.target === 'workerFile' ? workerFileWarning() : undefined,
             `Run "${overwriteCommand(old ?? name)}" to replace it.`].filter((part) => part !== undefined).join(' '),
-        };
-      case blockMergeActions.conflict:
-        return {
-          level: 'warn',
-          text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
-            dryRun
-              ? `A real run keeps a merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}.`
-              : `See the merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}. ` +
-                `Run "${commandText(packetApplyOf(name))}" to review the draft file.`]
-            .filter((part) => part !== undefined).join(' '),
         };
       case blockMergeActions.skipMerge:
         return {

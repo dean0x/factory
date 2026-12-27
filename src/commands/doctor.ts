@@ -86,8 +86,6 @@ import { inspectState, STATE_LABEL } from '../state/load.js';
 import { STATE_SCHEMA_VERSION, type NodeState } from '../state/schema.js';
 import { readSetupFile, readSetupTexts } from '../state/setup-text.js';
 import { blockInputOf, blockTemplatesFor, roleBlockRenames, workerFileTemplatesFor } from '../templates/index.js';
-import { inputHashOf } from '../upgrade/packet-data.js';
-import { openPacketRemedy, readPacketStatus, type CurrentInputs, type PacketReport } from '../upgrade/packet-status.js';
 import { planBlock } from '../upgrade/plan.js';
 import { keptSetupRemedy, planTextlessSetup, textlessPlace, type TextlessSetup } from '../upgrade/retired-blocks.js';
 import { resumeLine } from '../workers/launch.js';
@@ -105,8 +103,6 @@ export interface CheckResult {
   readonly level: CheckLevel;
   readonly text: string;
   readonly since?: Readonly<Record<string, string | null>>;
-  /** The stored packets of the node: the block, the id and the state of each one. */
-  readonly packets?: readonly PacketReport[];
 }
 
 export interface DoctorOptions {
@@ -388,21 +384,21 @@ interface BlockProblem {
 
 const UPGRADE_REMEDY = `Run "${commandText(commands.upgrade)}".`;
 
-/** Only an open packet can be applied. `upgrade` replaces or closes any other packet, and it makes one when there is none. */
-const packetRemedy = (name: string, openPackets: ReadonlySet<string>): string =>
-  openPackets.has(name) ? openPacketRemedy(name) : UPGRADE_REMEDY;
+/** `upgrade` merges an edited role block when it can. Else it keeps the edit, and only `--overwrite` takes the new text. */
+const mergeRemedy = (name: string): string =>
+  `${UPGRADE_REMEDY} It combines the two texts, or it keeps your edit. To replace your edit, run "${overwriteCommand(name)}".`;
 
 /**
  * The remedy for an edited block. The text of a setup block comes from its setup file, so `upgrade` puts the file text back by itself.
  */
-const editedRemedy = (name: string, openPackets: ReadonlySet<string>): string => {
+const editedRemedy = (name: string): string => {
   if (setupBlockNames.includes(name)) {
     return (
       `Move your edit to ${setupFileOf(name)}, then run "${commandText(commands.upgrade)}". ` +
       'It puts back the text of that file and keeps the old text in a backup file.'
     );
   }
-  if (mergeBlockNames.includes(name)) return packetRemedy(name, openPackets);
+  if (mergeBlockNames.includes(name)) return mergeRemedy(name);
   return `Move your edits to the setup folder, then run "${overwriteCommand(name)}" to replace the text.`;
 };
 
@@ -410,14 +406,14 @@ const editedRemedy = (name: string, openPackets: ReadonlySet<string>): string =>
  * A block that needs attention. A block under an old name does not match the current layer.
  * An edited merge target with no pending update needs no action.
  */
-const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string> | null, openPackets: ReadonlySet<string>): BlockProblem[] => {
+const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string> | null): BlockProblem[] => {
   if (status.kind === 'edited' && planBlock(status, false).action === 'owner-text') return [];
   const name = status.template.name;
   const where = `${status.kind}, in ${status.file}`;
   const old = renamedFromOf(status);
   if (old !== undefined) {
-    const replace = status.kind === 'edited' && !mergeBlockNames.includes(name);
-    const remedy = replace ? `Run "${overwriteCommand(old)}" to replace it.` : packetRemedy(name, openPackets);
+    const editRemedy = mergeBlockNames.includes(name) ? mergeRemedy(old) : `Run "${overwriteCommand(old)}" to replace it.`;
+    const remedy = status.kind === 'edited' ? editRemedy : UPGRADE_REMEDY;
     return [{ text: `${old} (${where}): the layer of this ${roles.node} needs the block ${name}`, remedy }];
   }
   switch (status.kind) {
@@ -426,7 +422,7 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
         ? []
         : [{ text: `${name} (out of date, in ${status.file})`, remedy: UPGRADE_REMEDY }];
     case 'edited':
-      return [{ text: `${name} (${where})`, remedy: editedRemedy(name, openPackets) }];
+      return [{ text: `${name} (${where})`, remedy: editedRemedy(name) }];
     case 'missing': {
       // `upgrade` adds a setup block, and a block that the state never recorded when its file is there. A block that the state
       // records was removed.
@@ -453,17 +449,15 @@ const textlessProblems = ({ removals, kept }: TextlessSetup): readonly BlockProb
 /**
  * A block problem is a warning. A block that can not be read is a failure, because `start` stops there. `recorded` holds the
  * names that the node state records. With null, every block counts as recorded.
- * `openPackets` holds the names of the blocks whose packet `packet apply` can use now. `textless` holds the setup blocks whose setup
- * file has no text.
+ * `textless` holds the setup blocks whose setup file has no text.
  */
 export const checkBlocks = (
   statuses: readonly BlockStatus[],
   recorded: ReadonlySet<string> | null = null,
-  openPackets: ReadonlySet<string> = new Set(),
   textless: TextlessSetup = { removals: [], kept: [] },
 ): CheckResult => {
   const problems = [
-    ...statuses.flatMap((status) => describeBlockProblem(status, recorded, openPackets)),
+    ...statuses.flatMap((status) => describeBlockProblem(status, recorded)),
     ...textlessProblems(textless),
   ];
   if (problems.length === 0) {
@@ -521,45 +515,12 @@ export const checkNodeBlocks = async (
   deps: Deps,
   home: string,
   state: DocState<FactoryConfig>,
-  openPackets?: ReadonlySet<string>,
 ): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.blocks, `${files.config} is not valid`);
   const blocks = await readNodeBlocks(deps, home, state.value);
   if (!blocks.ok) return failedFrom(checkIds.blocks, blocks.error);
-  return checkBlocks(blocks.value.statuses, blocks.value.recorded, openPackets, blocks.value.textless);
+  return checkBlocks(blocks.value.statuses, blocks.value.recorded, blocks.value.textless);
 };
-
-/**
- * The inputs that `upgrade` would use for a packet now. Null when one of them has no proof: `upgrade` stops at the same faults, so
- * no packet can count as open.
- */
-const currentInputsOf = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>,
-): Promise<CurrentInputs | null> => {
-  if (state.kind !== 'valid') return null;
-  const read = await readNodeBlocks(deps, home, state.value);
-  if (!read.ok) return null;
-  const { statuses, recorded } = read.value;
-  const hash = inputHashOf(state.value);
-  if (!hash.ok) return null;
-  const blocks = statuses.map((status) => planBlock(status, false, isBlockRecorded(recorded, status.template.name)));
-  return { blocks, hash: hash.value };
-};
-
-/**
- * The stored packets of the edited blocks, judged with the match of `upgrade` and of `packet apply`. Each packet is a warning, because
- * a person must act on it. The check writes nothing.
- */
-export const checkPackets = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>,
-): Promise<CheckResult> => {
-  const { packets, lines } = await readPacketStatus(deps, layoutOf(home), () => currentInputsOf(deps, home, state));
-  if (lines.length === 0) return check(checkIds.packets, 'ok', 'no block has a packet');
-  return { ...check(checkIds.packets, 'warn', lines.join(' ')), ...(packets.length === 0 ? {} : { packets }) };
-};
-
-const openPacketsOf = ({ packets = [] }: CheckResult): ReadonlySet<string> =>
-  new Set(packets.filter(({ state }) => state === 'open').map(({ block }) => block));
 
 /** A rendered file, the setup file that its text comes from, and the names of both for the output. */
 interface RenderedPair {
@@ -1072,7 +1033,6 @@ const runChecks = async (
   const machine = tree?.machine;
   const state = await inspectState(deps, home);
   const rootScan = await scanRoot(deps, home, config.kind === 'valid' ? config.value : null);
-  const packets = await checkPackets(deps, home, config);
   const [
     root,
     index,
@@ -1095,7 +1055,7 @@ const runChecks = async (
     checkRoot(deps, home),
     machine?.index() ?? checkIndex(deps),
     checkNodeId(deps, home, config, tree !== undefined),
-    checkNodeBlocks(deps, home, config, openPacketsOf(packets)),
+    checkNodeBlocks(deps, home, config),
     checkSetupText(deps, home),
     checkRoleDelivery(deps, home, config),
     checkIdleCompaction(deps, home, config),
@@ -1119,7 +1079,6 @@ const runChecks = async (
     index,
     nodeId,
     blocks,
-    packets,
     setupText,
     roleDelivery,
     checkRoles(config),

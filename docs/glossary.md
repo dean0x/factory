@@ -21,7 +21,6 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **session reset** (was: changeover): A session reset wipes or shortens the memory of a session between two phases. A saved handoff keeps the state.
 - **queue** (was: staging): A queue is the order of the finished work that waits for its next step, first item first.
 - **check** (was: inspect): A check looks at one piece of finished work. It says READY or NOT READY, with the reasons.
-- **packet**: A packet holds your edit of a block and the new text that `factory upgrade` cannot combine with it. `packet apply` reviews your draft.
 - **work item**: A work item is one unit of work on the board.
 - **track**: A track is a named stream of work with its own roadmap. A worker is not a track.
 - **stage**: A stage is where a work item is on the board. It is not a step of the work cycle.

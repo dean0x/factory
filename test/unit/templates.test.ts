@@ -3,8 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, verifyBlock } from '../../src/blocks/managed.js';
-import { runCli } from '../../src/cli/run.js';
-import { commandText, commands, dirs, mergeBlockNames, packetApplyOf, templateValues, values } from '../../src/names.js';
+import { dirs, templateValues, values } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import {
   blockInputOf,
@@ -15,12 +14,9 @@ import {
 } from '../../src/templates/index.js';
 import { coordinatorValuesFor, fillTemplate, workerValuesFor } from '../../src/templates/fill.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
-import { packetHowTo } from '../../src/upgrade/packet-data.js';
 import { allBlocks, blockInput, layer1Blocks, layer2Blocks, softwareRecipe } from '../helpers/blocks.js';
 import { denyMatches } from '../helpers/deny-list.js';
-import { createFakeDeps } from '../helpers/fake-deps.js';
 import { sampleConfig } from '../helpers/sample-config.js';
-import { captureSink } from '../helpers/sink.js';
 
 const texts: readonly (readonly [string, string])[] = [
   ...allBlocks.map((template) => [`block ${template.name}`, template.body] as const),
@@ -115,23 +111,9 @@ describe('the deny list: workflow triage words', () => {
   );
 });
 
-describe('the deny list: the texts about a packet', () => {
-  it('finds no denied word in the help of the command', async () => {
-    const sink = captureSink();
-    expect(await runCli([commands.packet, '--help'], createFakeDeps(), sink)).toBe(0);
-    const help = sink.out.join('');
-    expect(help).toContain(commandText(packetApplyOf('<block>')));
-    expect(denyMatches(help)).toEqual([]);
-  });
-
-  it.each(mergeBlockNames)('finds no denied word in the text that tells how to use the packet of %s', (name) => {
-    const howTo = packetHowTo(name, 'f'.repeat(64));
-    expect(howTo).toContain(commandText(packetApplyOf(name)));
-    expect(denyMatches(howTo)).toEqual([]);
-  });
-
+describe('the deny list: the texts about a merge', () => {
   /** A paragraph, a table row and a list item are each one line in these files. */
-  it.each(['docs/commands.md', 'docs/design.md', 'docs/glossary.md', 'docs/roadmap-v2.md', 'docs/intent-trace.md'])(
+  it.each(['docs/commands.md', 'docs/design.md', 'docs/roadmap-v2.md', 'docs/intent-trace.md'])(
     'finds no denied word in the parts of %s about a merge or a packet',
     (path) => {
       const lines = readFileSync(join(__dirname, '..', '..', path), 'utf8').split('\n');

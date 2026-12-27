@@ -1,5 +1,4 @@
 import { join, relative } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import {
   fileOfTarget,
   inspectBlocks,
@@ -12,9 +11,8 @@ import { asSentence, exitCodeFor, exitCodeOf, failure, usageError, withErrorFact
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
 import type { Deps } from '../core/deps.js';
-import { inspectConfig, loadConfig, parseConfigTexts, readNodeId } from '../config/load.js';
+import { inspectConfig, loadConfig, readNodeId } from '../config/load.js';
 import { ignoredKeysLine } from '../config/ignored.js';
-import type { FactoryConfig } from '../config/schema.js';
 import { GIT_ENTRY, requireStateRepoCommit, type StateRepoReady } from '../core/git.js';
 import { locateHomeFolder, locateTreeRoot } from '../core/home.js';
 import type { RecipeRegistry } from '../recipes/index.js';
@@ -35,7 +33,6 @@ import {
   flagText,
   keys,
   localFileModes,
-  maxFileBytes,
   places,
   program,
   roles,
@@ -46,7 +43,6 @@ import {
   treeReasons,
 } from '../names.js';
 import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
-import { readGitignore } from '../state/gitignore.js';
 import { pruneKeptTexts } from '../state/kept-texts.js';
 import type { KeptSettings } from '../state/session-settings.js';
 import { layoutOf, type Layout } from '../state/layout.js';
@@ -71,17 +67,11 @@ import {
   type MadeRootRepo,
   type NewFile,
 } from '../upgrade/apply.js';
-import {
-  closedPacketLine, dryPacketLines, packetSummaryOf, planMerge, planMerges, planPacketChanges, type PacketInputs,
-} from '../upgrade/merge-plan.js';
+import { planMerge, planMerges } from '../upgrade/merge-plan.js';
 import { removeOldHook } from '../upgrade/old-hook.js';
 import { fileOfRetired, keptSetupLine, planRetiredBlocks, planTextlessSetup, retiredBlockLines } from '../upgrade/retired-blocks.js';
 import { stoppedRunFiles } from '../upgrade/stopped-run.js';
-import {
-  baseFilesFor, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf,
-  packetCloseWarning, packetFileOf, packetInputsChanged, planBaseWrites, planPacketClose, preparePacketStore,
-  pruneBases, skipBaseCopies, type ClosedPacketFile, type PacketClose,
-} from '../upgrade/merge-store.js';
+import { baseFilesFor, checkBaseFolders, packetFilesOf, planBaseWrites, pruneBases, skipBaseCopies } from '../upgrade/merge-store.js';
 import {
   isChange,
   migratedFile,
@@ -181,8 +171,6 @@ interface Applied {
   readonly stateChanged: boolean;
   /** The root repo that this run made, or null. */
   readonly rootMade: MadeRootRepo | null;
-  /** One line for each packet that the run replaced or closed. */
-  readonly closedLines: readonly OutLine[];
   readonly pruneLines: readonly OutLine[];
   readonly indexed: readonly OutLine[];
 }
@@ -192,6 +180,17 @@ const rootRepoLine = (made: MadeRootRepo): OutLine =>
   made.committed
     ? { level: 'ok', text: `Made the ${places.folder} a git repo. Its first commit holds ${made.paths.join(', ')}.` }
     : { level: 'warn', text: rootRepo.noIdentity };
+
+/** The packet files of an older version. They can hold text of the owner, so the run names each one and leaves it. */
+const packetFileLines = (paths: CliResult<readonly string[]>): readonly OutLine[] => {
+  if (!paths.ok) return [{ level: 'warn', text: `Packet files of an older version can be there: ${asSentence(paths.error.message)}` }];
+  return paths.value.length === 0 ? [] : [{
+    level: 'warn',
+    fullWidth: true,
+    text: `These packet files of an older version stay: ${paths.value.map(printable).join(', ')}. No command reads them. ` +
+      'Move the text that you need into the block. Then you can delete the files.',
+  }];
+};
 
 const prunedLines = (problems: readonly string[]): readonly OutLine[] =>
   problems.length === 0 ? [] : [{ level: 'warn', text: `Old ${dirs.backups} could not be removed: ${problems.join('; ')}.` }];
@@ -261,37 +260,19 @@ const upgradeAt = async (
     sourceSchema: state.value.kind === 'current' ? state.value.version : state.value.from,
   });
   const fileChanges = templatePlans.filter((plan): plan is TemplateFileChange => 'original' in plan);
-  const blockPlansFor = async (): Promise<readonly BlockPlan[]> => settleSetupBlocks(
+  const blockPlans = settleSetupBlocks(
     (await inspectBlocks(deps, home, blockSet.value.templates, pending)).map((status) =>
       planBlock(status, named(status), isBlockRecorded(recorded, status.template.name)),
     ),
   );
-  const blockPlans = await blockPlansFor();
   const refused = refusalOf(blockPlans);
   if (!refused.ok) return refused;
   const configText = await configFileText(deps, layout.configFile, config.value, upgrade);
   if (!configText.ok) return configText;
   const localText = localFileText(config.value, local.value, upgrade);
   if (!localText.ok) return localText;
-  const packetInputsFor = (current: FactoryConfig): PacketInputs | null => {
-    const hash = inputHashOf(current);
-    return hash.ok ? { hash: hash.value, templates: blockSet.value.templates } : null;
-  };
-  // `packet apply` reads the files that this run leaves. When the run rewrites the config, a packet uses the new config.
-  const planPacketInputs = (): PacketInputs | null => {
-    if (tree || !blockPlans.some(({ action }) => action === 'skip-edited')) return null;
-    if (configText.value === null && localText.value === null) return packetInputsFor(parsed);
-    const shared = configText.value?.text ?? config.value.text;
-    const own = localText.value?.text ?? (local.value.kind === 'create' ? null : local.value.text);
-    if (shared === null || own === null) return null;
-    const next = parseConfigTexts(shared, own, registry);
-    return next.ok ? packetInputsFor(next.value) : null;
-  };
-  const packetInputs = planPacketInputs();
-  const blocks = await planMerges(deps, layout, blockPlans, packetInputs, tree);
-  const packets = tree ? ok([]) : await planPacketChanges(deps, layout, blocks);
-  if (!packets.ok) return packets;
-  const packetChanges = packets.value.filter(({ action }) => action !== 'open');
+  const blocks = await planMerges(deps, layout, blockPlans, tree);
+  const packetFiles = await packetFilesOf(deps, layout);
 
   // The board is read with no lock. A board with both keys, or one that can not be read, stops the run before any file changes.
   const boardKey = await planBoardQueueKey(deps, layout, blockSet.value.queueKey);
@@ -323,7 +304,7 @@ const upgradeAt = async (
     boardKey.value.action !== 'current' ||
     root.value.gitignore.action !== 'current' ||
     root.value.repo ||
-    changes.length > 0 || retired.length > 0 || stopped.value.length > 0 || fileChanges.length > 0 || packetChanges.length > 0;
+    changes.length > 0 || retired.length > 0 || stopped.value.length > 0 || fileChanges.length > 0;
   // The setting of the old Git hook is inside the git folder, so its removal needs no backup and no commit.
   const otherChanges = stateChanges || hooks.value.length > 0;
   const changed = otherChanges || oldHookDue;
@@ -349,11 +330,11 @@ const upgradeAt = async (
   const stoppedPaths = stopped.value.map(({ path }) => relative(home, path)).join(', ');
   const lines: OutLine[] = [
     ...planLines(config.value, local.value, state.value, files, templatePlans, stateGitignore.value, boardKey.value,
-      root.value, blocks, upgrade, options.dryRun),
+      root.value, blocks, upgrade),
     ...retiredBlockLines(retired),
     ...textless.kept.map((block): OutLine => ({ level: 'warn', text: keptSetupLine(block) })),
     ...(stoppedPaths === '' ? [] : [{ level: 'text' as const, text: `commit the files of an upgrade that stopped: ${stoppedPaths}` }]),
-    ...(options.dryRun ? dryPacketLines(packetChanges) : []),
+    ...packetFileLines(packetFiles),
     ...resumeLines(changes),
     ...(ignored === null ? [] : [{ level: 'text' as const, text: ignored }]),
     ...roleSizeWarnings.map((text): OutLine => ({ level: 'warn', text })),
@@ -377,7 +358,7 @@ const upgradeAt = async (
     boardQueueKey: boardKey.value.action,
     gitignore: root.value.gitignore.action,
     rootRepo: root.value.repo,
-    ...(packets.value.length === 0 ? {} : { packets: packets.value.map(packetSummaryOf) }),
+    ...(packetFiles.ok && packetFiles.value.length > 0 ? { packetFiles: packetFiles.value } : {}),
     blocks: [
       ...blocks.map((plan) => ({
         name: plan.template.name,
@@ -487,49 +468,15 @@ const upgradeAt = async (
     path: join(layout.stateDir, template.path), text, expected: original,
   }));
   const rootIgnore = root.value.gitignore;
-  // Private packet writes also need the lock, even when the state commit has no paths.
-  const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null ||
-    packetChanges.length > 0;
-  const verifyPackets = async (): Promise<CliResult<void>> => {
-    if (packets.value.length === 0) return ok(undefined);
-    for (const [path, expected] of [[layout.configFile, config.value.text],
-      [layout.localConfigFile, local.value.kind === 'create' ? null : local.value.text]] as const) {
-      const read = await deps.fs.openChecked(path, { maxBytes: maxFileBytes, decode: 'fatal' });
-      if (!read.ok || (read.value.state === 'absent' ? expected !== null
-        : read.value.state !== 'opened' || read.value.text !== expected)) return packetInputsChanged();
-    }
-    // Both config files still match. Read the blocks and packets again under the lock.
-    const freshPlans = await blockPlansFor();
-    const allowed = refusalOf(freshPlans);
-    if (!allowed.ok) return allowed;
-    const freshBlocks = await planMerges(deps, layout, freshPlans, packetInputs, false);
-    const freshPackets = await planPacketChanges(deps, layout, freshBlocks);
-    if (!freshPackets.ok) return freshPackets;
-    return isDeepStrictEqual(freshPackets.value, packets.value) ? ok(undefined) : packetInputsChanged();
-  };
+  const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null;
   const applyChanges = async (checkLock: CheckLock = noLock): Promise<CliResult<Applied | UpgradeOutput>> => {
     const ready = await checkStateRepo(onOpenEdit);
     if (!ready.ok) return ready;
 
-    if (rootIgnore.text !== null) {
-      const label = relative(home, rootIgnore.filePath);
-      const current = await readGitignore(deps, rootIgnore.filePath, label, commands.upgrade, 'fatal');
-      if (!current.ok) return current;
-      if (current.value !== rootIgnore.original) return failure(`${label} changed during the run. Run "${commandText(commands.upgrade)}" again`);
-    }
     // The board is read again here, inside the lock. A refusal of the board comes before the backup, so it changes no file.
     const boardText = await lockedBoardText(deps, layout, boardKey.value);
     if (!boardText.ok) return boardText;
     const ignore = stateGitignore.value;
-    if (ignore.text !== null || changes.length > 0 || packetChanges.length > 0) {
-      const current = await planStateGitignore(deps, layout);
-      if (!current.ok) return current;
-      if (current.value.original !== ignore.original) {
-        return failure(`${relative(home, ignore.filePath)} changed during the run. Run "${commandText(commands.upgrade)}" again`);
-      }
-    }
-    const verified = await verifyPackets();
-    if (!verified.ok) return verified;
     // Read move sources before the backup. Compare the same text at the destination before each write.
     const blockTexts = await blockFileTexts(deps, home, changes, files.moves, commands.upgrade, async (plan, block) => {
       const { status } = plan;
@@ -540,15 +487,6 @@ const upgradeAt = async (
     if (!blockTexts.ok) return blockTexts;
     const folders = await checkBaseFolders(deps, layout);
     if (!folders.ok) return folders;
-    const packetFolders = await checkPacketFolders(deps, layout);
-    if (!packetFolders.ok) return packetFolders;
-    const closes: PacketClose[] = [];
-    for (const change of packetChanges) {
-      if (!('old' in change)) continue;
-      const close = await planPacketClose(deps, layout, change.old);
-      if (!close.ok) return close;
-      closes.push(close.value);
-    }
     const baseWrites = await planBaseWrites(deps, layout, changes.map(({ template }) => template), commands.upgrade);
     if (!baseWrites.ok) return baseWrites;
     const newFiles: NewFile[] = [
@@ -605,8 +543,6 @@ const upgradeAt = async (
 
     let rootMade: MadeRootRepo | null = null;
     const gitPath = join(home, GIT_ENTRY);
-    const packetWrites = packetChanges.flatMap((change) => change.action === 'write' || change.action === 'replace'
-      ? [packetFileOf(layout, change.packet)] : []);
     let baseFiles: readonly NewFile[] = [];
     const repairedPaths: string[] = [];
     const holds = async (path: string, next: { readonly text: string | null } | null): Promise<boolean> => {
@@ -616,11 +552,10 @@ const upgradeAt = async (
     const abort = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<UpgradeOutput>> => {
       const back = await undoSave(deps, { home, plan, journal, cause, checkLock, ...(land === undefined ? {} : { land }),
         restoredText: 'The files covered by the undo are as they were.',
-        extraFiles: [...plannedFiles, ...packetWrites, ...baseFiles].flatMap((file) =>
+        extraFiles: [...plannedFiles, ...baseFiles].flatMap((file) =>
           file.expected === undefined ? [] : [{ ...file, expected: file.expected }]),
         extraMoves: [...files.moves.filter(({ fromPath }) => !stateMoves.some(({ from }) => join(layout.stateDir, from) === fromPath))
-          .map(({ fromPath, toPath }) => ({ from: fromPath, to: toPath })),
-          ...moved.filter(({ from }) => isSameOrInside(layout.mergeDir, from))],
+          .map(({ fromPath, toPath }) => ({ from: fromPath, to: toPath }))],
         backups: [{ path: backupPath, contents: 'the files from before the upgrade' },
           ...savedBlocks.value.map(({ path, block }) => ({ path, contents: `the old text of block ${block}` }))],
         local: rootMade === null ? [] : [{ restore: async (allowed) => {
@@ -654,16 +589,6 @@ const upgradeAt = async (
       const saved = await writeAll(deps, home, [{ path: ignore.filePath, text: ignore.text, expected: ignore.original }], written, commands.upgrade, checkHeld);
       if (!saved.ok) return abort(saved.error);
     }
-    const closedFiles: ClosedPacketFile[] = [];
-    if (packetChanges.length > 0) {
-      const ready = await preparePacketStore(deps, layout, closes.length > 0);
-      if (!ready.ok) return abort(ready.error);
-      for (const close of closes) {
-        const closed = await closePacket(deps, layout, close, moved, commands.upgrade, undefined, check);
-        if (!closed.ok) return abort(closed.error);
-        closedFiles.push(...closed.value);
-      }
-    }
     const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), commands.upgrade, repairedPaths);
     if (!bases.ok) return abort(bases.error);
 
@@ -671,7 +596,7 @@ const upgradeAt = async (
     const movedFiles = await applyMoves(deps, files.moves, moved, commands.upgrade, check);
     if (!movedFiles.ok) return abort(movedFiles.error);
 
-    const wrote = await writeAll(deps, home, [...packetWrites, ...baseFiles, ...plannedFiles.filter(({ path }) => path !== ignore.filePath)], written, commands.upgrade, checkHeld);
+    const wrote = await writeAll(deps, home, [...baseFiles, ...plannedFiles.filter(({ path }) => path !== ignore.filePath)], written, commands.upgrade, checkHeld);
     if (!wrote.ok) return abort(wrote.error);
 
     if (root.value.repo) {
@@ -689,8 +614,6 @@ const upgradeAt = async (
       `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}${registrationUnchanged} The backup is in ${backupPath}. ${stateSaveWords.waitForLock}`,
     ).error, [], stateChanged);
     if (!(await checkHeld()).ok) return finished();
-    const cleared = closedFiles.length > 0 ? await clearClosedPackets(deps, layout, closedFiles, commands.upgrade, checkHeld) : ok(undefined);
-    if (!(await checkHeld()).ok) return finished();
     const pruned = needsLock ? await pruneBases(deps, layout) : ok(undefined);
     if (!(await checkHeld()).ok) return finished();
     const indexed = await indexUpgraded(deps, home, registry, tree);
@@ -705,10 +628,8 @@ const upgradeAt = async (
       stateChanged,
       rootMade,
       indexed,
-      closedLines: closes.map((close) => closedPacketLine(layout, close, packetChanges, backupPath)),
       pruneLines: [
         ...(land?.warnings ?? []).map((text): OutLine => ({ level: 'warn', text })),
-        ...(cleared.ok ? [] : [{ level: 'warn' as const, text: packetCloseWarning(backupPath) }]),
         ...(pruned.ok ? [] : [{ level: 'warn' as const, text: `Old merge bases could not be removed: ${printable(pruned.error.message)}.` }]),
       ],
     });
@@ -716,13 +637,12 @@ const upgradeAt = async (
   const applied = needsLock ? await withStateLock(deps, layout, applyChanges) : await applyChanges();
   if (!applied.ok) return applied;
   if (!('backupDir' in applied.value)) return ok(applied.value);
-  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, closedLines, pruneLines, indexed } = applied.value;
+  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, pruneLines, indexed } = applied.value;
 
   const oldBackups = await pruneBackups(deps, home, backupDir);
   templateNotes = templateLines(backupPath);
   const keptLines: readonly OutLine[] = [
     ...savedBlocks.map((saved): OutLine => ({ level: 'ok', text: `Kept the old text of block ${saved.block} in ${saved.path}.` })),
-    ...closedLines,
     ...templateNotes,
   ];
   const hookLines = await oldHookLines();

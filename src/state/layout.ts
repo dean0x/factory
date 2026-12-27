@@ -19,7 +19,6 @@ export const stateRel = {
   merge: dirs.merge,
   mergeBases: join(dirs.merge, dirs.mergeBases),
   mergePackets: join(dirs.merge, dirs.mergePackets),
-  mergeClosing: join(dirs.merge, dirs.mergeClosing),
   workers: dirs.workers,
   resume: dirs.resume,
   inbox: dirs.inbox,
@@ -66,7 +65,6 @@ export interface Layout {
   readonly mergeDir: string;
   readonly mergeBasesDir: string;
   readonly mergePacketsDir: string;
-  readonly mergeClosingDir: string;
   /** The folder of the workers: one folder for each worker. Git ignores it. */
   readonly workersDir: string;
   /** The resume file and notes of the coordinator. */
@@ -119,7 +117,6 @@ export const layoutOf = (home: string): Layout => {
     mergeDir: join(stateDir, stateRel.merge),
     mergeBasesDir: join(stateDir, stateRel.mergeBases),
     mergePacketsDir: join(stateDir, stateRel.mergePackets),
-    mergeClosingDir: join(stateDir, stateRel.mergeClosing),
     workersDir: join(stateDir, stateRel.workers),
     resumeDir: join(stateDir, stateRel.resume),
     inboxDir: join(stateDir, stateRel.inbox),

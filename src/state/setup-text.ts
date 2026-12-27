@@ -14,7 +14,7 @@ export type SetupFault = keyof typeof setupFaults;
 export const setupFaultText = (shown: string, fault: SetupFault): string => `${shown} ${setupFaults[fault]}`;
 
 /** The text with LF line ends. */
-export const withLineFeeds = (text: string): string => text.replace(/\r\n?/g, '\n');
+const withLineFeeds = (text: string): string => text.replace(/\r\n?/g, '\n');
 
 /**
  * The text of one setup file with LF line ends, or null when the file is absent. The file can be a link. The

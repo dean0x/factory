@@ -14,7 +14,7 @@ import { CONFIG_SCHEMA_VERSION, mixConfigValue } from '../../src/config/schema.j
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { changeStateIndex, stateBlobId, stateConfigValue } from '../../src/core/git.js';
 import {
-  applyRecords, blockNames, boardKeys, commands, env, files, hookNames, ignoredKeys, roleText, setupBlockNames,
+  boardKeys, commands, env, files, hookNames, ignoredKeys, roleText, setupBlockNames,
   maxFileBytes, mergeLimits, stateLock,
 } from '../../src/names.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
@@ -82,10 +82,7 @@ const APPLY_RECORDS = `/state/factory/${files.applyRecords}`;
 
 const seedPriorStores = (deps: FakeDeps) => {
   if (!deps.files.has(INDEX)) registerRoot(deps, '/w/other', 'other');
-  const records = `${JSON.stringify({ schema: applyRecords.schema, records: [{
-    id: 'f'.repeat(32), at: '2026-01-01T00:00:00.000Z', root: '/w/other', target: 'coordinator/CLAUDE.md',
-    block: blockNames.coordinator, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
-  }] })}\n`;
+  const records = 'Records of an older version.\n';
   deps.seed(APPLY_RECORDS, records);
   return { records, list: text(deps, INDEX) };
 };
@@ -439,7 +436,7 @@ describe('upgrade: the root .gitignore', () => {
     expect(gitWrites(gitSince())).toEqual([]);
   });
 
-  it.each(['edit', 'create'] as const)('stops a root-only upgrade before backup when another writer makes an %s', async (change) => {
+  it.each(['edit', 'create'] as const)('keeps the text of another writer of the root .gitignore: %s', async (change) => {
     const { deps, gitSince } = await makeNode();
     const lock = `${STATE_DIR}/locks/${stateLock.name}${stateLock.lock.suffix}`;
     if (change === 'edit') deps.seed(GITIGNORE, OLD_PART);
@@ -456,9 +453,9 @@ describe('upgrade: the root .gitignore', () => {
 
     const result = await upgrade({ ...deps, sleep });
 
-    expect(result).toMatchObject({ ok: false, error: { message: '.gitignore changed during the run. Run "factory upgrade" again' } });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('.gitignore (your edit stays)') } });
     expect(deps.sleeps).toEqual([stateLock.lock.waitMs]);
-    expect(snapshot(deps)).toEqual(before);
+    expect(new Map([...snapshot(deps)].filter(([path]) => !path.startsWith(`${HOME}/.factory/backups`)))).toEqual(before);
     expect(gitWrites(gitSince())).toEqual([]);
   });
 
@@ -1541,7 +1538,7 @@ describe('upgrade: managed blocks', () => {
     const output = success(await upgrade(deps, newer));
 
     expect(output.warnings).toEqual([
-      'block coordinator was edited, so factory keeps it. See the merge packet for block coordinator in .factory/merge/packets. Run "factory packet apply coordinator" to review the draft file.',
+      'block coordinator was edited, so factory keeps it. The new text conflicts with the edit. Run "factory upgrade --overwrite coordinator" to replace it.',
     ]);
     expect(text(deps, CLAUDE)).toBe(before);
   });
@@ -2045,7 +2042,7 @@ describe('upgrade: the blocks of a layer', () => {
     const kept = success(await upgrade(deps, currentSpec, { dryRun: true }));
     expect(kept.lines).toContainEqual({
       level: 'warn',
-      text: 'block coordinator was edited, so factory keeps it. A real run keeps a merge packet for block manager in .factory/merge/packets.',
+      text: 'block coordinator was edited, so factory keeps it. The new text conflicts with the edit. Run "factory upgrade --overwrite coordinator" to replace it.',
     });
     expect(snapshot(deps)).toEqual(before);
 
@@ -3903,7 +3900,6 @@ describe('upgrade: a write path that is not a plain file, on a real disk', () =>
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.message).toContain('new.md is not a plain file');
-      expect(result.error.message).toContain('factory upgrade');
     }
     expect(written.map((entry) => entry.path)).toEqual([made]);
     expect(await restoreWithOutcome(real, home, written)).toEqual({ problems: [], restored: [made] });

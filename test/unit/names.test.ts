@@ -1164,7 +1164,6 @@ describe('the request points of a recipe', () => {
 describe('the writers of the per-user files', () => {
   const PRIVATE_FILE = join(SRC, 'core', 'private-file.ts');
   const HOME_INDEX = join(SRC, 'core', 'home-index.ts');
-  const APPLY_RECORD = join(SRC, 'core', 'apply-record.ts');
 
   const rel = (paths: readonly string[]): string[] => paths.map((path) => relative(SRC, path)).sort();
   const textOf = (path: string): string => stripComments(readFileSync(path, 'utf8'));
@@ -1223,9 +1222,9 @@ describe('the writers of the per-user files', () => {
     }
   });
 
-  it('has the private file writer in the two modules that own a store and the private file module, and in no other module', () => {
+  it('has the private file writer in the module that owns the factory list and the private file module, and in no other module', () => {
     expect(rel(withText(/\bchangePrivateFile\b/))).toEqual(
-      rel([APPLY_RECORD, HOME_INDEX, PRIVATE_FILE]),
+      rel([HOME_INDEX, PRIVATE_FILE]),
     );
   });
 
@@ -1243,8 +1242,8 @@ describe('the writers of the per-user files', () => {
     expect(rel(withText(/\bfiles\.setupAcceptances\b/))).toEqual(['core/claude-settings.ts']);
   });
 
-  it('limits the apply record store name to its writer and own file rules', () => {
-    expect(rel(withText(/\bfiles\.applyRecords\b/))).toEqual(['core/apply-record.ts', 'core/claude-settings.ts']);
+  it('names the apply record store of an older version for the old rules only', () => {
+    expect(rel(withText(/\bfiles\.applyRecords\b/))).toEqual(['core/claude-settings.ts']);
   });
 
 });
@@ -1387,9 +1386,9 @@ describe('the instruction files', () => {
     expect(withText(/\bhomedir\b|\buserInfo\b/)).toEqual([]);
   });
 
-  it('keeps the readers from resolving links on the user Claude folder: root-content.ts, private-file.ts and git.ts call neither realPathOf nor isSameOrInsideFolder', () => {
+  it('keeps the readers from resolving links on the user Claude folder: root-content.ts, private-file.ts and git.ts do not call realPathOf', () => {
     const readers = ['commands/root-content.ts', 'core/private-file.ts', 'core/git.ts'];
-    expect(withText(/\brealPathOf\b|\bisSameOrInsideFolder\b/).filter((path) => readers.includes(path))).toEqual([]);
+    expect(withText(/\brealPathOf\b/).filter((path) => readers.includes(path))).toEqual([]);
   });
 
   it('every use of the Claude folder name in src is on the allow list, and no template holds a user Claude path', () => {

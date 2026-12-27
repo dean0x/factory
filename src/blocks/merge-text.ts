@@ -7,7 +7,7 @@ export interface DiffLine {
 }
 
 type CapFault = { readonly kind: 'over-cap'; readonly cap: 'bytes' | 'lines' | 'line-width' };
-export type MergeFault = CapFault | { readonly kind: 'over-work'; readonly fullDiff: readonly DiffLine[] };
+export type MergeFault = CapFault | { readonly kind: 'over-work' };
 
 export interface ConflictHunk {
   /** The half-open range of lines in the base. */
@@ -32,13 +32,7 @@ const linesOf = (text: string): Result<readonly string[], CapFault> => {
   return ok(lines);
 };
 
-const overWork = (before: readonly string[], after: readonly string[]): MergeFault => ({
-  kind: 'over-work',
-  fullDiff: [
-    ...before.map((line): DiffLine => ({ kind: 'remove', line })),
-    ...after.map((line): DiffLine => ({ kind: 'insert', line })),
-  ],
-});
+const OVER_WORK: MergeFault = { kind: 'over-work' };
 
 const DIAGONAL_ZERO = mergeLimits.maxEdits + 1;
 const frontierOf = (): Int32Array => new Int32Array(2 * DIAGONAL_ZERO + 1).fill(-1);
@@ -110,7 +104,7 @@ export const diffText = (before: string, after: string): Result<readonly DiffLin
   const right = linesOf(after);
   if (!right.ok) return right;
   const diff = myers(left.value, right.value);
-  return diff === null ? err(overWork(left.value, right.value)) : ok(diff);
+  return diff === null ? err(OVER_WORK) : ok(diff);
 };
 
 type Side = typeof roles.owner | 'incoming';
@@ -247,7 +241,7 @@ const combine = (base: readonly string[], ownerEdits: readonly Change[], incomin
   return { kind: 'clean', text };
 };
 
-/** Merge LF bodies. An over-work fault gives a complete owner-to-package diff with no search. */
+/** Merge LF bodies. */
 export const mergeText = (base: string, owner: string, incoming: string): Result<TextMerge, MergeFault> => {
   const baseLines = linesOf(base);
   if (!baseLines.ok) return baseLines;
@@ -256,8 +250,8 @@ export const mergeText = (base: string, owner: string, incoming: string): Result
   const incomingLines = linesOf(incoming);
   if (!incomingLines.ok) return incomingLines;
   const ownerDiff = myers(baseLines.value, ownerLines.value);
-  if (ownerDiff === null) return err(overWork(ownerLines.value, incomingLines.value));
+  if (ownerDiff === null) return err(OVER_WORK);
   const incomingDiff = myers(baseLines.value, incomingLines.value);
-  if (incomingDiff === null) return err(overWork(ownerLines.value, incomingLines.value));
+  if (incomingDiff === null) return err(OVER_WORK);
   return ok(combine(baseLines.value, changesOf(ownerDiff, roles.owner), changesOf(incomingDiff, 'incoming')));
 };

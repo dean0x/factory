@@ -126,6 +126,64 @@ describe('factory upgrade (built binary)', () => {
     expect((await box.git(state, ['rev-list', '--all', '--count'])).stdout.trim()).toBe('3');
   });
 
+  it('copies each old text before the first write, keeps the text of the owner, and names what it keeps', async () => {
+    await initNode();
+    const state = join(box.node, '.factory');
+    const claude = join(box.node, ...COORDINATOR_FILE);
+    const ignore = join(state, '.gitignore');
+    const rootIgnore = join(box.node, '.gitignore');
+    const packets = join(state, 'merge', 'packets');
+    // Another package text wrote the coordinator block, and the owner changed it. The store has no base for that text.
+    const parsed = parseBlocks(await box.read(claude));
+    const block = parsed.ok ? parsed.value.find(({ name }) => name === 'coordinator') : undefined;
+    if (block === undefined) throw new Error('expected the coordinator block');
+    await writeFile(claude, `My text above.\n${(await box.read(claude))
+      .replace(`sha256=${block.sha}`, `sha256=${'0'.repeat(64)}`)
+      .replace('<!-- factory:end coordinator -->', 'Use the team notes.\n<!-- factory:end coordinator -->')}`);
+    await writeFile(join(box.node, 'setup', 'coordinator.md'), 'Our team rules.\n');
+    await writeFile(rootIgnore, `${(await box.read(rootIgnore)).replace('/*\n', '/*\n!/old-line\n')}my-line\n`);
+    await writeFile(ignore, (await box.read(ignore)).replace('merge/\n', ''));
+    expect((await box.git(state, ['add', '--', '.gitignore'])).code).toBe(0);
+    expect((await box.git(state, ['commit', '-q', '-m', 'Use the old ignore rules'])).code).toBe(0);
+    await mkdir(packets, { recursive: true });
+    await writeFile(join(packets, 'coordinator.json'), '{"version":1}\n');
+    await writeFile(join(packets, 'coordinator-0123abcd.md'), 'My draft.\n');
+    const files = [claude, ignore, rootIgnore];
+    const old = await Promise.all(files.map((path) => box.read(path)));
+
+    const result = await box.run(['upgrade', '--home', box.node, '--json']);
+    expect(result.code, result.stderr).toBe(0);
+    const json = JSON.parse(result.stdout) as { readonly backup: string };
+    expect(json).toMatchObject({ changed: true, packetFiles: [
+      '.factory/merge/packets/coordinator-0123abcd.md', '.factory/merge/packets/coordinator.json',
+    ] });
+    const copies = files.map((path) => join(box.node, json.backup, relative(box.node, path)));
+    expect(await Promise.all(copies.map((path) => box.read(path)))).toEqual(old);
+    const changedAt = async (path: string): Promise<bigint> => (await stat(path, { bigint: true })).ctimeNs;
+    const copiedAt = await Promise.all(copies.map(changedAt));
+    const writtenAt = await Promise.all(files.map(changedAt));
+    for (const copied of copiedAt) for (const written of writtenAt) expect(copied < written).toBe(true);
+
+    const text = await box.read(claude);
+    for (const kept of ['My text above.', 'Use the team notes.', 'Our team rules.']) expect(text).toContain(kept);
+    expect((await box.read(rootIgnore)).split('\n')).toContain('my-line');
+    const again = await box.run(['upgrade', '--home', box.node]);
+    expect(again.code, again.stderr).toBe(0);
+    expect(again.stdout).toContain('Nothing to upgrade.');
+    expect(again.stderr).toContain('Run "factory upgrade --overwrite coordinator" to replace it.');
+    expect(again.stderr).toContain('.factory/merge/packets/coordinator-0123abcd.md, .factory/merge/packets/coordinator.json.');
+    expect(await box.read(claude)).toBe(text);
+    expect(await box.read(join(packets, 'coordinator.json'))).toBe('{"version":1}\n');
+    expect(await box.read(join(packets, 'coordinator-0123abcd.md'))).toBe('My draft.\n');
+
+    const replaced = await box.run(['upgrade', '--home', box.node, '--overwrite', 'coordinator', '--json']);
+    expect(replaced.code, replaced.stderr).toBe(0);
+    const { blockBackups } = JSON.parse(replaced.stdout) as { readonly blockBackups: readonly string[] };
+    expect(await box.read(join(box.node, blockBackups[0] ?? '?'))).toContain('Use the team notes.');
+    expect(await box.read(claude)).toContain('My text above.');
+    expect((await readdir(packets)).sort()).toEqual(['coordinator-0123abcd.md', 'coordinator.json']);
+  });
+
   describe('the Git hook of an earlier version in the state repo', () => {
     const DONE = 'Removed the setting core.hooksPath of .factory.';
     const stateOf = (): string => join(box.node, '.factory');

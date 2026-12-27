@@ -17,7 +17,6 @@ import {
   files,
   maxFileBytes,
   privateFile,
-  program,
   rootRepo,
   setupBlockNames,
   stateKeys,
@@ -178,7 +177,7 @@ type FileVersions = readonly { readonly name: string; readonly version: number }
  * The migrated state and the versions of changed blocks and template files.
  * A block that gets a new name leaves its old name. The state does not keep the name of a retired block.
  */
-export const nextStateRaw = (
+const nextStateRaw = (
   migrated: unknown, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
 ): CliResult<unknown> => {
   if (changes.length === 0 && files.length === 0 && retired.length === 0) return ok(migrated);
@@ -405,7 +404,7 @@ export interface NewFile {
 
 /**
  * Write the files whose text changes. Each file is inside the node home `home`. Record only successful atomic writes.
- * Refuse a link or any other non-file before a write. The undo can remove a file this run made.
+ * The undo can remove a file this run made.
  * `command` is the command that the person runs again after the stop.
  */
 export const writeAll = async (
@@ -421,12 +420,6 @@ export const writeAll = async (
     if (held?.ok === false) return held;
     const entry = await deps.fs.stat(file.path);
     if (!entry.ok) return entry;
-    if (entry.value !== null && entry.value !== 'file') {
-      return failure(
-        `${relative(home, file.path)} is not a plain file, so ${program} does not write it. ` +
-          `Move it away, then run "${commandText(command)}" again`,
-      );
-    }
     if (file.expected === null && entry.value !== null) return changedDuringRun(relative(home, file.path), command);
     const previous = await readIfFile(deps, file.path);
     if (!previous.ok) return previous;
@@ -517,7 +510,7 @@ export const makeRootRepo = async (deps: Deps, home: string, check?: CheckLock):
 };
 
 /** Compose one block file from the same snapshot that the caller checked. */
-export const blockFileText = async (
+const blockFileText = async (
   original: string | null, changes: readonly BlockPlan[], path: string, label: string, command: CommandText, remerge?: Remerge,
 ): Promise<CliResult<NewFile>> => {
   const edited = await editBlockFile(original ?? '', changes, label, command, remerge);

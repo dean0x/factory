@@ -63,7 +63,7 @@ export const userFileLock: FolderLock = {
 };
 
 /** The lock file beside a per-user file. */
-export const userFileLockPath = (path: string): string => `${path}${userFileLock.suffix}`;
+const userFileLockPath = (path: string): string => `${path}${userFileLock.suffix}`;
 
 /**
  * Take the lock file beside the file. The lock file is new, so only one process holds it. A stale lock is taken over. The
