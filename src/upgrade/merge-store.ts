@@ -2,9 +2,7 @@ import { dirname, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseBlocks, sha256Hex, type BlockSpec } from '../blocks/managed.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { accessFaultOf } from '../core/access.js';
 import type { Deps, PathInfo } from '../core/deps.js';
-import { preparePrivateFolder } from '../core/private-file.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
@@ -36,7 +34,7 @@ const checkAccess = (command: CommandText): string => `Check that you can read a
 /** Use the ignore file on disk, not the planned text or its presence in the Git index. */
 export const canStoreMergeFiles = async (deps: Deps, layout: Layout, command: CommandText): Promise<CliResult<void>> => {
   const path = layout.stateGitignoreFile;
-  const read = await deps.fs.openChecked(path, { uid: null, maxBytes: maxFileBytes, access: 'content', decode: 'fatal' });
+  const read = await deps.fs.openChecked(path, { maxBytes: maxFileBytes, decode: 'fatal' });
   const label = join(dirs.state, files.gitignore);
   const hint = command === commands.start || isPacketApply(command) ? mergeStoreRemedy
     : `Make sure ${label} is plain text and ignores ${MERGE_GITIGNORE_LINE}, ${runAgain(command)}`;
@@ -50,18 +48,14 @@ export const canStoreMergeFiles = async (deps: Deps, layout: Layout, command: Co
   return ok(undefined);
 };
 
-/** Check the path itself before any use of the folder. */
-const checkedFolder = async (deps: Deps, folder: string, command: CommandText): Promise<CliResult<PathInfo | null>> => {
-  const found = await deps.fs.lstatInfo(folder);
+/** True when the folder is there. A path of another kind is a stop. */
+const hasFolder = async (deps: Deps, folder: string, command: CommandText): Promise<CliResult<boolean>> => {
+  const found = await deps.fs.stat(folder);
   if (!found.ok) return storeRefusal(folder, 'it cannot be checked', checkAccess(command));
-  const info = found.value;
-  if (info === null) return ok(null);
-  if (info.kind !== 'dir') return storeRefusal(folder, 'it is not a plain folder', `Move this item away, ${runAgain(command)}`);
-  if (accessFaultOf(deps, info) !== null) {
-    return storeRefusal(folder, 'it belongs to another user or other users can write it',
-      `Use a folder that you own and that only you can write, ${runAgain(command)}`);
+  if (found.value !== null && found.value !== 'dir') {
+    return storeRefusal(folder, 'it is not a folder', `Move this item away, ${runAgain(command)}`);
   }
-  return ok(info);
+  return ok(found.value === 'dir');
 };
 
 const storeFolders = (layout: Layout): readonly string[] => [layout.mergeDir, layout.mergeBasesDir];
@@ -71,9 +65,8 @@ export const checkBaseFolders = async (
   deps: Deps, layout: Layout, command: CommandText = commands.upgrade,
 ): Promise<CliResult<boolean>> => {
   for (const folder of storeFolders(layout)) {
-    const checked = await checkedFolder(deps, folder, command);
-    if (!checked.ok) return checked;
-    if (checked.value === null) return ok(false);
+    const checked = await hasFolder(deps, folder, command);
+    if (!checked.ok || !checked.value) return checked;
   }
   return ok(true);
 };
@@ -81,7 +74,7 @@ export const checkBaseFolders = async (
 const isBaseName = (name: string): boolean => name.length === 64 && /^[0-9a-f]{64}$/.test(name);
 
 const openBase = (deps: Deps, path: string) =>
-  deps.fs.openChecked(path, { uid: deps.uid, maxBytes: mergeLimits.maxBytes, decode: 'fatal' });
+  deps.fs.openChecked(path, { maxBytes: mergeLimits.maxBytes, decode: 'fatal' });
 
 /** A missing, unreadable or mismatched base is not a merge input. */
 export const readBase = async (deps: Deps, layout: Layout, hash: string): Promise<string | null> => {
@@ -100,7 +93,7 @@ export const pruneBases = async (deps: Deps, layout: Layout): Promise<CliResult<
   if (!folders.value) return ok(undefined);
   const current = new Set<string>();
   for (const path of [layout.claudeMd, layout.workerMd]) {
-    const read = await deps.fs.openChecked(path, { uid: null, maxBytes: maxFileBytes, access: 'content', decode: 'fatal' });
+    const read = await deps.fs.openChecked(path, { maxBytes: maxFileBytes, decode: 'fatal' });
     if (!read.ok) return read;
     if (read.value.state === 'absent') {
       if (path === layout.claudeMd) return ok(undefined);
@@ -129,7 +122,7 @@ export const pruneBases = async (deps: Deps, layout: Layout): Promise<CliResult<
   for (const name of names.value) {
     if (!isBaseName(name) || current.has(name)) continue;
     const path = join(layout.mergeBasesDir, name);
-    const kind = await deps.fs.lstat(path);
+    const kind = await deps.fs.stat(path);
     if (!kind.ok) return kind;
     if (kind.value !== 'file') continue;
     const removed = await deps.fs.removeFile(path);
@@ -140,17 +133,13 @@ export const pruneBases = async (deps: Deps, layout: Layout): Promise<CliResult<
 
 const baseInfo = async (deps: Deps, layout: Layout, path: string, command: CommandText): Promise<CliResult<PathInfo | null>> => {
   const label = relative(layout.home, path);
-  const read = await deps.fs.lstatInfo(path);
+  const read = await deps.fs.statInfo(path);
   if (!read.ok) return storeRefusal(label, 'it cannot be checked', checkAccess(command));
   const info = read.value;
-  if (info === null) return ok(null);
-  if (info.kind !== 'file' || accessFaultOf(deps, info) === 'otherOwner') {
-    return storeRefusal(label, 'it is not a plain file of this user', removeItem(command));
-  }
-  return ok(info);
+  return info === null || info.kind === 'file' ? ok(info) : storeRefusal(label, 'it is not a file', removeItem(command));
 };
 
-/** A repair replaces only an existing base. A later rollback must not put bad bytes or mode back. */
+/** A repair replaces only an existing base. A later rollback must not put bad bytes back. */
 const repairBase = async (deps: Deps, layout: Layout, file: NewFile, before: PathInfo, command: CommandText): Promise<CliResult<void>> => {
   const label = relative(layout.home, file.path);
   const folders = await checkBaseFolders(deps, layout, command);
@@ -158,11 +147,11 @@ const repairBase = async (deps: Deps, layout: Layout, file: NewFile, before: Pat
   const found = await baseInfo(deps, layout, file.path, command);
   if (!found.ok) return found;
   const info = found.value;
-  if (!folders.value || info === null || info.mode !== before.mode || info.uid !== before.uid ||
+  if (!folders.value || info === null ||
       info.size !== before.size || info.mtimeMs !== before.mtimeMs) {
     return failure(`${label} changed during the run. Check the file, ${runAgain(command)}`);
   }
-  const wrote = await deps.fs.writeTextAtomic(file.path, file.text, layout.home, privateFile.fileMode);
+  const wrote = await deps.fs.writeTextAtomic(file.path, file.text, privateFile.fileMode);
   return wrote.ok ? wrote : storeRefusal(label, 'it cannot be repaired', checkAccess(command));
 };
 
@@ -199,17 +188,10 @@ export const planBaseWrites = async (
       result.push({ file, repair: null });
       continue;
     }
-    // Start checks the mode, not the body. Upgrade checks the body before it uses a base.
-    if (command === commands.start) {
-      if (info.mode !== privateFile.fileMode) {
-        return storeRefusal(relative(layout.home, path), 'it does not have mode 600', mergeStoreRemedy);
-      }
-      continue;
-    }
-    if (info.mode === privateFile.fileMode) {
-      const old = await openBase(deps, path);
-      if (old.ok && old.value.state === 'opened' && old.value.info.mode === privateFile.fileMode && old.value.text === body) continue;
-    }
+    // Start does not check the body. Upgrade checks it before it uses a base.
+    if (command === commands.start) continue;
+    const old = await openBase(deps, path);
+    if (old.ok && old.value.state === 'opened' && old.value.text === body) continue;
     if (isPacketApply(command)) {
       return storeRefusal(relative(layout.home, path), 'the stored package text cannot be used', `Move this item away, ${runAgain(command)}`);
     }
@@ -262,14 +244,8 @@ const prepareStoreFolders = async (
 ): Promise<CliResult<void>> => {
   const allowed = await canStoreMergeFiles(deps, layout, command);
   if (!allowed.ok) return allowed;
-  const needsMode: string[] = [];
   for (const folder of folders) {
-    const checked = await checkedFolder(deps, folder, command);
-    if (!checked.ok) return checked;
-    if (checked.value?.mode !== privateFile.folderMode) needsMode.push(folder);
-  }
-  for (const folder of needsMode) {
-    const prepared = await preparePrivateFolder(deps, join(folder, dirs.mergeBases));
+    const prepared = await deps.fs.mkdir(folder, privateFile.folderMode);
     if (!prepared.ok) return storeRefusal(folder, 'it cannot be prepared', checkAccess(command));
   }
   return ok(undefined);
@@ -290,19 +266,14 @@ const packetFault = (layout: Layout, path: string, reason: string, command: Comm
   storeRefusal(relative(layout.home, path), reason, `Move this item away, ${runAgain(command)}`);
 
 const packetFolders = async (deps: Deps, layout: Layout, command: CommandText = commands.upgrade): Promise<CliResult<boolean>> => {
-  const root = await checkedFolder(deps, layout.mergeDir, command);
-  if (!root.ok) return root;
-  if (root.value === null) return ok(false);
-  const dir = await checkedFolder(deps, layout.mergePacketsDir, command);
-  return dir.ok ? ok(dir.value !== null) : dir;
+  const root = await hasFolder(deps, layout.mergeDir, command);
+  return !root.ok || !root.value ? root : hasFolder(deps, layout.mergePacketsDir, command);
 };
 
-/** Check both private packet folders. The value is true if the folder for closed packets exists. */
+/** Check both packet folders. The value is true if the folder for closed packets exists. */
 export const checkPacketFolders = async (deps: Deps, layout: Layout, command: CommandText = commands.upgrade): Promise<CliResult<boolean>> => {
   const checked = await packetFolders(deps, layout, command);
-  if (!checked.ok) return checked;
-  const closing = await checkedFolder(deps, layout.mergeClosingDir, command);
-  return closing.ok ? ok(closing.value !== null) : closing;
+  return checked.ok ? hasFolder(deps, layout.mergeClosingDir, command) : checked;
 };
 
 export const readPacket = async (
@@ -313,10 +284,10 @@ export const readPacket = async (
   if (!folders.ok) return folders;
   if (!folders.value) return ok(null);
   const path = packetPathOf(layout, block);
-  const read = await deps.fs.openChecked(path, { uid: deps.uid, maxBytes: maxPacketBytes, decode: 'fatal' });
+  const read = await deps.fs.openChecked(path, { maxBytes: maxPacketBytes, decode: 'fatal' });
   if (read.ok && read.value.state === 'absent') return ok(null);
-  if (!read.ok || read.value.state !== 'opened' || read.value.text === null || read.value.info.mode !== privateFile.fileMode) {
-    return packetFault(layout, path, 'the merge packet must be a private plain file');
+  if (!read.ok || read.value.state !== 'opened' || read.value.text === null) {
+    return packetFault(layout, path, 'the merge packet must be a plain UTF-8 file');
   }
   try {
     const raw: unknown = JSON.parse(read.value.text);
@@ -373,11 +344,11 @@ export const planPacketClose = async (
   deps: Deps, layout: Layout, stored: StoredPacket, command: CommandText = commands.upgrade,
 ): Promise<CliResult<PacketClose>> => {
   const draft = mergedPathOf(layout, stored.packet);
-  const candidate = await deps.fs.lstatInfo(draft);
+  const candidate = await deps.fs.statInfo(draft);
   if (!candidate.ok) return packetFault(layout, draft, 'the draft file could not be checked', command);
   const info = candidate.value;
-  if (info !== null && (info.kind !== 'file' || accessFaultOf(deps, info) !== null)) {
-    return packetFault(layout, draft, 'the draft must be a plain file of this user', command);
+  if (info !== null && info.kind !== 'file') {
+    return packetFault(layout, draft, 'the draft must be a file', command);
   }
   return ok({ stored, draftInfo: info });
 };
@@ -394,16 +365,16 @@ export const readPacketDraft = async (
   const folders = await packetFolders(deps, layout, command);
   if (!folders.ok) return folders;
   const path = mergedPathOf(layout, stored.packet);
-  const read = await deps.fs.openChecked(path, { uid: deps.uid, maxBytes: mergeLimits.maxBytes, decode: 'fatal' });
+  const read = await deps.fs.openChecked(path, { maxBytes: mergeLimits.maxBytes, decode: 'fatal' });
   if (!read.ok || read.value.state !== 'opened' || read.value.text === null) {
-    return storeRefusal(relative(layout.home, path), 'the draft file is absent or is not plain text that only you can write',
-      `Put the draft text in this file. Use a plain UTF-8 file of at most ${mergeLimits.maxBytes} bytes that only you can write. Then run "${commandText(command)}" again.`);
+    return storeRefusal(relative(layout.home, path), 'the draft file is absent or is not plain text',
+      `Put the draft text in this file. Use a plain UTF-8 file of at most ${mergeLimits.maxBytes} bytes. Then run "${commandText(command)}" again.`);
   }
   return ok({ path, text: read.value.text, info: read.value.info });
 };
 
 export const matchesPacketFile = async (deps: Deps, path: string, info: PathInfo | null): Promise<boolean> => {
-  const current = await deps.fs.lstatInfo(path);
+  const current = await deps.fs.statInfo(path);
   return current.ok && isDeepStrictEqual(current.value, info);
 };
 
@@ -448,9 +419,8 @@ export const closePacket = async (
   const { packet } = stored;
   const checked = await packetFolders(deps, layout, command);
   if (!checked.ok) return checked;
-  const closing = await checkedFolder(deps, layout.mergeClosingDir, command);
+  const closing = await hasFolder(deps, layout.mergeClosingDir, command);
   if (!closing.ok) return closing;
-  if (closing.value?.mode !== privateFile.folderMode) return packetFault(layout, layout.mergeClosingDir, 'the folder must have mode 700', command);
   const targets = [
     { fromPath: packetPathOf(layout, packet.binding.template), toPath: join(layout.mergeClosingDir, `${packet.id}${packetFile.suffix}`),
       info: stored.info, label: 'merge packet' },
@@ -505,7 +475,7 @@ export const clearClosedPackets = async (
   const safe = await checkPacketFolders(deps, layout, command);
   if (!safe.ok) return safe;
   for (const { path, info } of closed) {
-    const current = await deps.fs.lstatInfo(path);
+    const current = await deps.fs.statInfo(path);
     if (!current.ok || !isDeepStrictEqual(current.value, info)) return packetFault(layout, path, 'a closed file changed during the run', command);
     const held = await check?.();
     if (held?.ok === false) return held;

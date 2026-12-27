@@ -315,15 +315,7 @@ describe('pr merge', () => {
     expect(world.ghCalls.filter(({ args: call }) => call[1] === 'merge')).toHaveLength(1);
   });
 
-  it('names an outbox stop after the merged and recorded verdict', async () => {
-    const world = setup({ work: { writeEvent: async () => safetyRefusal('the outbox is a link', 'Remove the link.') } });
-    const result = await output(world.run);
-    expect(result.exitCode).toBe(4);
-    expect(result.text.split('\n').slice(0, 2)).toEqual(['MERGED AND RECORDED', 'Event file stop: the outbox is a link']);
-    expect(world.calls.map(([step]) => step)).toEqual(['project', 'find', 'facts', 'record', 'writeEvent']);
-  });
-
-  it('reports an ordinary event failure as a warning after the record', async () => {
+  it('reports an event failure as a warning after the record', async () => {
     const world = setup({ work: { writeEvent: async () => failure('no space left') } });
     expect(await output(world.run)).toMatchObject({ exitCode: 0, warnings: [expect.stringContaining('event file')] });
   });

@@ -219,7 +219,7 @@ export const runRestart = async (
   const again = `${commands.restart} ${id}`;
   const prepared = await prepareLaunch(deps, home, registry, commandText(again));
   if (!prepared.ok) return prepared;
-  const { config, notes } = prepared.value;
+  const { config } = prepared.value;
   const record = await requireRecord(deps, home, id, commandText(commands.restart));
   if (!record.ok) return record;
   const session = config.core.node.id;
@@ -251,7 +251,7 @@ export const runRestart = async (
   });
   if (!launched.ok) return err(notStarted(launched.error, id, stopped.value));
   const newNotes = resumeId === null ? [homeTrustWords.workerNew(launched.value.paneId, id)] : [];
-  return ok(restartOutput({ id, resumeId, stopped: stopped.value, launch: launched.value, notes: [...notes, ...newNotes] }));
+  return ok(restartOutput({ id, resumeId, stopped: stopped.value, launch: launched.value, notes: newNotes }));
 };
 
 /** The lines about the workers that start again: the ones that run, the ones with no usable id and the ones that failed. */
@@ -280,19 +280,18 @@ const failedExit = (workers: RecoveryReport | null, waitsOnTrust: readonly strin
 /** What the end of the session gives when no session runs: no worker stopped, and the mark stays as it is. */
 const NOTHING_ENDED: EndedSession = { stopped: [], mark: 'absent' };
 
-/** What a reboot knows after its checks: the folder, the session, the config, the notes of the local file and the proxy answers of the run. */
+/** What a reboot knows after its checks: the folder, the session, the config and the proxy answers of the run. */
 interface RebootRun {
   readonly home: string;
   readonly session: string;
   readonly config: FactoryConfig;
-  readonly notes: readonly string[];
   /** One set of answers for the run, so each proxy is asked once (the start path and the recovery use it). */
   readonly answers: ProxyAnswers;
 }
 
 /** The reboot from a pane of the session: the workers stop and start again, and the session with its coordinator pane stays. */
 const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[]): Promise<CliResult<CommandOutput>> => {
-  const { home, session, config, notes, answers } = run;
+  const { home, session, config, answers } = run;
   const stopped = await stopWorkers(deps, { home, session, panes });
   if (stopped.fault !== null) return err(rebootFault(stopped.fault, stopped.stopped, false));
   const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
@@ -306,7 +305,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
       ...recoveryLines(report),
     ],
     json: { schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped, started: false, workers: report },
-    warnings: [...notes, ...questions],
+    warnings: questions,
     failed: someFailed(report),
     ...failedExit(report, waitsOnTrust),
   });
@@ -321,7 +320,7 @@ const rebootOutside = async (
   run: RebootRun,
   panes: readonly PaneRow[] | null,
 ): Promise<CliResult<CommandOutput>> => {
-  const { home, session, config, notes, answers } = run;
+  const { home, session, config, answers } = run;
   const ended = panes === null ? ok(NOTHING_ENDED) : await endSession(deps, { home, session, panes, command: commands.reboot });
   if (!ended.ok) return ended;
   const started = await startAgain(deps, home, config, answers);
@@ -345,7 +344,7 @@ const rebootOutside = async (
       coordinatorResumed,
       workers,
     },
-    warnings: [...notes, ...warnings],
+    warnings,
     failed: someFailed(workers),
     ...failedExit(workers, waitsOnTrust),
   });
@@ -375,7 +374,7 @@ export const runReboot = async (
   const home = located.value;
   const prepared = await prepareRoot(deps, home, registry);
   if (!prepared.ok) return prepared;
-  const { config, notes } = prepared.value;
+  const { config } = prepared.value;
   const session = config.core.node.id;
   const panes = await readPanes(deps, session, home, commandText(commands.reboot));
   if (!panes.ok) return panes;
@@ -398,7 +397,7 @@ export const runReboot = async (
     const gitReady = await requireSessionGit(deps, home, commands.reboot);
     if (!gitReady.ok) return gitReady;
   }
-  const run: RebootRun = { home, session, config, notes, answers: newProxyAnswers() };
+  const run: RebootRun = { home, session, config, answers: newProxyAnswers() };
   if (running !== null) {
     // The launches come after the stop, so their proxies are asked first: a proxy with `on_fail: stop` that does not answer ends the reboot before any stop.
     const wishes = [

@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { hasTmux, LIFECYCLE_CASE_MS, useLab } from './lifecycle-lab.js';
@@ -93,7 +93,7 @@ describe('factory report: the report file (built binary)', () => {
     expect((await lab.box.git(stateOf(), ['status', '--porcelain'])).stdout).toBe('');
   });
 
-  it('is written by status too, and a link at the folder is exit 4 for both commands', async () => {
+  it('is written by status too, also through a link at the folder', async () => {
     await lab.init();
     expect((await lab.box.run(['status'], { cwd: lab.box.node })).code).toBe(0);
     expect((await stat(join(outboxOf(), 'report.json'))).mode & 0o777).toBe(0o600);
@@ -104,8 +104,9 @@ describe('factory report: the report file (built binary)', () => {
     await symlink(elsewhere, outboxOf());
     for (const command of ['report', 'status']) {
       const result = await lab.box.run([command], { cwd: lab.box.node });
-      expect(result.code, `${command}: ${result.stderr}`).toBe(4);
+      expect(result.code, `${command}: ${result.stderr}`).toBe(0);
     }
-    expect(await readdir(elsewhere)).toEqual([]);
+    expect(await readdir(elsewhere)).toEqual(['report.json']);
+    expect((await lstat(outboxOf())).isSymbolicLink()).toBe(true);
   });
 });

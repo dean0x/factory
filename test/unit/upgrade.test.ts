@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -2696,7 +2696,7 @@ describe('upgrade: template files', () => {
       const settings = `${HOME}/coordinator/.claude/settings.local.json`;
       if (fault === 'hook write') deps.seed(settings, jsonText({ hooks: ownSettingsEntries.hooks }));
       const broken = fault === 'hook write' ? { ...deps, fs: { ...deps.fs,
-        rename: async (from: string, to: string) => to === settings ? failure('disk full') : deps.fs.rename(from, to),
+        writeTextAtomic: async (path: string, text: string, mode: number) => path === settings ? failure('disk full') : deps.fs.writeTextAtomic(path, text, mode),
       } } : withFailingWrites(deps, (path, attempt) => fault === 'part undo' && path === file && attempt === 2);
       const error = refusal(await upgrade(broken, spec));
       expect(error.message).toContain(fault === 'hook write' ? 'disk full' : fault === 'lost lock' ? 'The state commit is saved.' : 'cannot advance the state commit');
@@ -3430,15 +3430,6 @@ describe('upgrade: a node of schema 1', () => {
       expect(error.message).toContain('XDG_STATE_HOME and HOME name no folder');
       expect(snapshot(deps)).toEqual(before);
     });
-
-    it('exits 4 and changes no file when the index would be inside the folder of Claude Code', async () => {
-      const { deps } = makeOldNode({ env: { XDG_STATE_HOME: '/users/me/.claude/state', HOME: '/users/me' } });
-      const before = snapshot(deps);
-      const error = refusal(await upgrade(deps));
-      expect(error.kind).toBe('safety');
-      expect(error.message).toContain('/users/me/.claude');
-      expect(snapshot(deps)).toEqual(before);
-    });
   });
 
   describe('the registration check', () => {
@@ -4049,14 +4040,14 @@ describe('upgrade: the backup on a real disk', () => {
     expect((await lstat(join(home, 'CLAUDE.md'))).isSymbolicLink()).toBe(true);
   });
 
-  it('leaves no part-copied folder when a link in the state folder stops the copy', async () => {
+  it('holds the content of a file behind a link in the state folder', async () => {
     const { home, shared } = await linkedHome();
     await symlink(shared, join(home, '.factory', 'inner-link'));
     const result = await backup(real, home);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toContain('ENOTSUP');
-    expect(await readdir(join(home, '.factory', 'backups'))).toEqual([OLDER]);
-    expect(await readFile(join(home, '.factory', 'backups', OLDER, 'factory.yaml'), 'utf8')).toBe('old backup');
+    expect(result.ok).toBe(true);
+    const copied = join(result.ok ? result.value : '', '.factory', 'inner-link');
+    expect((await lstat(copied)).isFile()).toBe(true);
+    expect(await readFile(copied, 'utf8')).toBe('shared claude text\n');
   });
 });
 
@@ -4258,61 +4249,6 @@ describe('upgrade: the two config files', () => {
       expect(error.hint).toBe('Move factory.local.yaml away, then run "factory upgrade" again.');
     }
     expect(snapshot(deps)).toEqual(before);
-  });
-
-  describe('the mode and the owner of the local file', () => {
-    it('sets a mode that others can read back to 600, with a notice, in a real run', async () => {
-      const { deps } = await makeNode();
-      deps.modes.set(LOCAL, 0o644);
-      const output = success(await upgrade(deps));
-      expect(deps.modes.get(LOCAL)).toBe(0o600);
-      expect(output.warnings.join('\n')).toContain('factory.local.yaml');
-      expect(output.warnings.join('\n')).toContain('644');
-    });
-
-    it('warns, names the chmod command and changes no mode in a dry run', async () => {
-      const { deps } = await makeNode();
-      deps.modes.set(LOCAL, 0o644);
-      const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-      expect(deps.modes.get(LOCAL)).toBe(0o644);
-      expect(output.warnings.join('\n')).toContain('chmod 600 factory.local.yaml');
-    });
-
-    it.each([
-      ['a group write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o660)],
-      ['an other write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o602)],
-      ['another owner', (deps: FakeDeps) => deps.owners.set(LOCAL, 0)],
-    ])('stops with exit 4 and one remedy line for a local file with %s, and changes nothing', async (_name, change) => {
-      const { deps, gitSince } = await makeNode();
-      change(deps);
-      const mode = deps.modes.get(LOCAL);
-      const before = snapshot(deps);
-      for (const dryRun of [false, true]) {
-        const error = refusal(await upgrade(deps, currentSpec, { dryRun }));
-        expect(error.kind).toBe('safety');
-        expect(error.hint).toContain('chmod 600 factory.local.yaml');
-      }
-      expect(deps.modes.get(LOCAL)).toBe(mode);
-      expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().filter(notAPlanRead)).toEqual([]);
-    });
-
-    it('stops with exit 4 and one remedy line for a local file that is a link, before the mode fix, and changes nothing', async () => {
-      const links: Record<string, string> = {};
-      const { deps, gitSince } = await makeNode({ links });
-      links[LOCAL] = '/outside/factory.local.yaml';
-      deps.modes.set(LOCAL, 0o644);
-      const before = snapshot(deps);
-      for (const dryRun of [false, true]) {
-        const error = refusal(await upgrade(deps, currentSpec, { dryRun }));
-        expect(error.kind).toBe('safety');
-        expect(error.message).toBe('factory.local.yaml is a link, so factory does not use it');
-        expect(error.hint).toBe('Move factory.local.yaml away, then run "factory init" to write a new one.');
-      }
-      expect(deps.modes.get(LOCAL)).toBe(0o644);
-      expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().filter(notAPlanRead)).toEqual([]);
-    });
   });
 });
 
@@ -5224,8 +5160,8 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const before = text(deps, recordFile);
     const old = settingsText({ ...FOUR_EVENTS, statusLine: ownerLine });
     deps.seed(USER_SETTINGS, old);
-    const fs = { ...deps.fs, rename: (from: string, to: string) => fault && to === recordFile
-      ? Promise.resolve(failure('disk full')) : deps.fs.rename(from, to) };
+    const fs = { ...deps.fs, writeTextAtomic: (path: string, text: string, mode: number) => fault && path === recordFile
+      ? Promise.resolve(failure('disk full')) : deps.fs.writeTextAtomic(path, text, mode) };
     const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
     expect(text(deps, firstBackup)).toBe(old);
     expect(output.json).toMatchObject({ hookSettings: fault ? ALL_FILES : [...ALL_FILES, USER_SETTINGS] });
@@ -5244,10 +5180,10 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   it('writes no settings of a folder whose record is gone when the write comes', async () => {
     const { deps: base } = await olderFactory();
     const deps = await putFolderWorker(base);
-    const fs = { ...deps.fs, writeTextExclusive: (...args: Parameters<typeof deps.fs.writeTextExclusive>) => {
+    const fs = { ...deps.fs, writeTextAtomic: (...args: Parameters<typeof deps.fs.writeTextAtomic>) => {
       // The record goes after the plan: the write of the coordinator settings comes before the folder.
-      if (args[0].startsWith(`${COORDINATOR_SETTINGS}.tmp-`)) deps.files.delete(recordFile);
-      return deps.fs.writeTextExclusive(...args);
+      if (args[0] === COORDINATOR_SETTINGS) deps.files.delete(recordFile);
+      return deps.fs.writeTextAtomic(...args);
     } };
     const output = success(await upgrade({ ...deps, fs }, currentSpec, { yes: true }));
     expect(text(deps, USER_SETTINGS)).toBe(OLD_TEXT);
@@ -5651,7 +5587,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
 
   const renameFailing = (deps: FakeDeps, target: string): FakeDeps => ({
     ...deps,
-    fs: { ...deps.fs, rename: async (from, to) => (to === target ? failure('disk full') : deps.fs.rename(from, to)) },
+    fs: { ...deps.fs, writeTextAtomic: async (path, text, mode) => (path === target ? failure('disk full') : deps.fs.writeTextAtomic(path, text, mode)) },
   });
 
   it('a write failure is exit 1 and names the files that changed', async () => {

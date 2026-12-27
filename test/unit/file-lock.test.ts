@@ -81,13 +81,6 @@ describe('lock file: freeing the lock', () => {
     expect(await freeLock(deps, LOCK_PATH, 'abc')).toEqual({ ok: true, value: undefined });
   });
 
-  it('leaves a lock path that is a link, and does not read the target', async () => {
-    const deps = fakeWithFolder({ links: { [LOCK_PATH]: '/outside/target' } });
-    deps.seed('/outside/target', 'abc\n');
-    expect(await freeLock(deps, LOCK_PATH, 'abc')).toEqual({ ok: true, value: undefined });
-    expect(deps.files.get('/outside/target')).toBe('abc\n');
-  });
-
   it('gives the reason when the file system can not remove the lock file of the caller', async () => {
     const deps = fakeWithFolder();
     const token = await taken(deps);
@@ -115,12 +108,6 @@ describe('lock file: the check that the caller holds the lock', () => {
 
   it('is false when the lock file is gone', async () => {
     const deps = fakeWithFolder();
-    expect(await holdsLock(deps, LOCK_PATH, 'abc')).toEqual({ ok: true, value: false });
-  });
-
-  it('is false for a lock path that is a link, and it does not read the target', async () => {
-    const deps = fakeWithFolder({ links: { [LOCK_PATH]: '/outside/target' } });
-    deps.seed('/outside/target', 'abc\n');
     expect(await holdsLock(deps, LOCK_PATH, 'abc')).toEqual({ ok: true, value: false });
   });
 

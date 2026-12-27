@@ -191,36 +191,16 @@ describe('factory doctor (built binary)', () => {
     expect(result.stdout).toContain('factory init');
   });
 
-  it('warns for a local file that others can read, names the chmod command, and changes no mode', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    await chmod(path, 0o644);
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain('chmod 600 factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o644);
-  });
-
-  it('fails for a local file that others can write', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    await chmod(path, 0o662);
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(4);
-    expect(result.stdout).toContain('chmod 600 factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o662);
-  });
-
-  it('exits 4 for a local file that is a link, and names the remedy', async () => {
+  it('reads a local file through a link, whatever its mode', async () => {
     await initNode();
     const path = join(box.node, 'factory.local.yaml');
     const elsewhere = join(box.root, 'elsewhere.yaml');
     await rename(path, elsewhere);
+    await chmod(elsewhere, 0o644);
     await symlink(elsewhere, path);
     const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(4);
-    expect(result.stdout).toContain('factory.local.yaml is a link, so factory does not use it');
-    expect(result.stdout).toContain('factory init');
+    expect(result.code, result.stdout).toBe(0);
+    expect((await stat(elsewhere)).mode & 0o777).toBe(0o644);
     expect((await lstat(path)).isSymbolicLink()).toBe(true);
   });
 

@@ -372,7 +372,6 @@ const targetsOf = (workerIds: readonly string[], readyIds: readonly string[], ro
 const markerTarget = (home: string): FolderTarget => {
   const layout = layoutOf(home);
   return {
-    parent: layout.stateDir,
     folder: layout.runtimeDir,
     name: files.watchRun,
     mode: privateFile.fileMode,

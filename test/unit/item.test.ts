@@ -1962,12 +1962,6 @@ describe('item: the links, the paths and the sizes of a change', () => {
     expectUntouched(repo, START);
   });
 
-  it('item add stops with exit 4 for a board file that is a link', async () => {
-    const repo = await boardNode({ board: START });
-    expect((await runOn(linkAt(repo.deps, BOARD_PATH), ['item', 'add', '--title', 'New', '--field', 'priority=P1'])).code).toBe(4);
-    expect(repo.commits).toEqual([]);
-  });
-
   it('item update stops with exit 1 when the new board text is over the size cap of a board file', async () => {
     const item = (pad: string) => boardText([itemRecord('B-1', { stage: 'ticket', notes: pad })], []);
     const board = item('x'.repeat(maxFileBytes - 8 - Buffer.byteLength(item(''), 'utf8')));

@@ -290,19 +290,14 @@ describe('packet apply', () => {
       expect(binding.inputHash).not.toBe(f.packet.binding.inputHash);
     });
 
-  it.each(['link', 'owner', 'group mode', 'other mode', 'size', 'UTF-8'])('refuses a draft with a bad %s', async (fault) => {
+  it.each(['size', 'UTF-8'])('refuses a draft with a bad %s', async (fault) => {
     const f = await packetNode();
     const { deps, draftPath } = f;
-    const source: Deps = fault === 'link' ? { ...deps, fs: { ...deps.fs, openChecked: async (path, request) =>
-      path === draftPath ? ok({ state: 'link' } as const) : deps.fs.openChecked(path, request) } } : deps;
-    if (fault === 'owner') deps.owners.set(draftPath, 99);
-    if (fault === 'group mode') deps.modes.set(draftPath, 0o620);
-    if (fault === 'other mode') deps.modes.set(draftPath, 0o602);
     if (fault === 'size') deps.seed(draftPath, 'a'.repeat(mergeLimits.maxBytes + 1));
     if (fault === 'UTF-8') deps.invalidUtf8.add(draftPath);
-    const result = await stopped(deps, source);
+    const result = await stopped(deps);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(basename(draftPath)) });
-    expect(result.err).toContain('the draft file is absent or is not plain text that only you can write');
+    expect(result.err).toContain('the draft file is absent or is not plain text');
     expect(result.err).toContain('factory packet apply coordinator');
     expect(deps.prompts).toEqual([]);
   });
@@ -310,16 +305,13 @@ describe('packet apply', () => {
   it.each([
     ['JSON', 'the merge packet is not valid JSON'],
     ['unknown key', 'the merge packet is not valid\n'],
-    ['link', 'the merge packet must be a private plain file'],
-    ['size', 'the merge packet must be a private plain file'],
+    ['size', 'the merge packet must be a plain UTF-8 file'],
   ])('refuses a packet with a bad %s', async (fault, reason) => {
     const { deps, packet, packetPath } = await packetNode();
-    const source: Deps = fault === 'link' ? { ...deps, fs: { ...deps.fs, openChecked: async (path, request) =>
-      path === packetPath ? ok({ state: 'link' } as const) : deps.fs.openChecked(path, request) } } : deps;
     if (fault === 'JSON') deps.seed(packetPath, '{');
     if (fault === 'unknown key') deps.seed(packetPath, JSON.stringify({ ...packet, extra: true }));
     if (fault === 'size') deps.seed(packetPath, JSON.stringify(packet).padEnd(maxPacketBytes + 1));
-    const result = await stopped(deps, source);
+    const result = await stopped(deps);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(basename(packetPath)) });
     expect(result.err).toContain(reason);
     expect(result.err).toContain('factory upgrade');
@@ -819,10 +811,11 @@ describe('packet apply', () => {
 
   it('refuses a fault in the base folder before it asks or writes', async () => {
     const { deps } = await packetNode();
-    deps.modes.set(layout.mergeBasesDir, 0o770);
+    await deps.fs.remove(layout.mergeBasesDir);
+    deps.seed(layout.mergeBasesDir, 'text\n');
     expect(await stopped(deps)).toMatchObject({ exit: 4, err: expect.stringContaining(
-      `cannot use ${layout.mergeBasesDir}: it belongs to another user or other users can write it\n` +
-      'Use a folder that you own and that only you can write, then run "factory packet apply coordinator" again.',
+      `cannot use ${layout.mergeBasesDir}: it is not a folder\n` +
+      'Move this item away, then run "factory packet apply coordinator" again.',
     ) });
     expect(deps.prompts).toEqual([]);
   });
@@ -1217,41 +1210,17 @@ describe('packet apply', () => {
     expect(deps.files).toEqual(files);
   });
 
-  it.each(['link', 'other owner', 'group write'] as const)('refuses the packets folder with %s', async (fault) => {
-    const links: Record<string, string> = {};
-    const { deps } = await packetNode({ links });
-    const folder = layout.mergePacketsDir;
-    if (fault === 'link') links[folder] = join(home, 'other-folder');
-    if (fault === 'other owner') deps.owners.set(folder, (deps.uid ?? 0) + 1);
-    if (fault === 'group write') deps.modes.set(folder, 0o720);
-    const result = await stopped(deps);
-    const reason = fault === 'link' ? 'it is not a plain folder' : 'it belongs to another user or other users can write it';
-    const remedy = fault === 'link' ? 'Move this item away' : 'Use a folder that you own and that only you can write';
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`cannot use ${folder}: ${reason}`) });
-    expect(result.err).toContain(`${remedy}, then run "factory packet apply coordinator" again.`);
-    expect(deps.prompts).toEqual([]);
-  });
-
-  it.each([
-    { path: layout.stateDir, store: false, late: false },
-    { path: layout.coordinatorDir, store: false, late: false },
-    { path: layout.mergeDir, store: true, late: false },
-    { path: layout.mergeClosingDir, store: true, late: true },
-    { path: layout.nodeJson, store: false, late: false },
-  ])('refuses a link at $path', async ({ path, store, late }) => {
+  it.each([layout.stateDir, layout.coordinatorDir, layout.nodeJson])('refuses a link at %s', async (path) => {
     const links: Record<string, string> = {};
     const f = await packetNode({ links });
     const { deps } = f;
-    const link = () => { links[path] = join(home, 'other-item'); };
-    if (!late) link();
-    const { watched, readPaths } = watchPrivateReads(f, late ? afterQuestion(deps, link) : deps);
+    links[path] = join(home, 'other-item');
+    const { watched, readPaths } = watchPrivateReads(f, deps);
     const result = await stopped(deps, watched);
     if (path === layout.stateDir) expect(readPaths).toEqual([]);
-    const reason = store ? `cannot use ${path}: it is not a plain folder` : `${relative(home, path)} is a link`;
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(reason) });
-    expect(result.err).toContain(store ? 'Move this item away, then run "factory packet apply coordinator" again.'
-      : 'Replace the link with a plain file inside the factory folder, then run "factory doctor".');
-    expect(deps.prompts).toHaveLength(late || path === layout.nodeJson ? 1 : 0);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`${relative(home, path)} is a link`) });
+    expect(result.err).toContain('Replace the link with a plain file inside the factory folder, then run "factory doctor".');
+    expect(deps.prompts).toHaveLength(path === layout.nodeJson ? 1 : 0);
   });
 
   it.each([false, true])('refuses a link at the backup folder and keeps the owner text in the node (link after the question: %s)', async (late) => {

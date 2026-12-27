@@ -22,7 +22,7 @@ import { probeChildren } from '../comms/children.js';
 import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
 import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
 import { ignoredKeysLine } from '../config/ignored.js';
-import { inspectConfig, localFileAccess, readNodeIdentity, wideModeNote } from '../config/load.js';
+import { inspectConfig, readNodeIdentity } from '../config/load.js';
 import { folderKey } from '../config/primitives.js';
 import { CONFIG_SCHEMA_VERSION, type FactoryConfig, type LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -186,30 +186,6 @@ export const checkConfigVersion = (state: DocState<FactoryConfig>): CheckResult 
   }
 };
 
-/**
- * The local file: mode 600, and the owner of the process owns it. A file of another account, or one that others can
- * write, fails. A file that others can read is a warning, and doctor changes no mode: it names the command.
- */
-export const checkLocalFile = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const access = await localFileAccess(deps, home);
-  if (!access.ok) {
-    const { message, hint } = access.error;
-    return check(checkIds.localFile, 'fail', `${message}.${hint === undefined ? '' : ` ${hint}`}`);
-  }
-  switch (access.value.kind) {
-    case 'absent':
-      return notChecked(checkIds.localFile, `${files.localConfig} not found`);
-    case 'wide':
-      return check(checkIds.localFile, 'warn', wideModeNote(access.value.mode, false));
-    case 'private':
-      return check(checkIds.localFile, 'ok', `${files.localConfig} has no group or other access`);
-    default: {
-      const unreachable: never = access.value;
-      return unreachable;
-    }
-  }
-};
-
 export const checkState = (state: DocState<NodeState>): CheckResult => {
   switch (state.kind) {
     case 'missing':
@@ -275,18 +251,17 @@ export const checkTempFolders = async (deps: Deps, home: string): Promise<CheckR
  * before it runs (the registration check of the lookup).
  */
 export const checkIndex = async (deps: Deps): Promise<CheckResult> => {
-  const path = await indexPathOf(deps);
-  if (!path.ok) return check(checkIds.index, 'warn', path.error.message);
-  if (path.value === null) {
+  const path = indexPathOf(deps);
+  if (path === null) {
     return check(checkIds.index, 'ok', `no ${places.list} is used: ${env.stateHome} and ${env.userHome} name no folder`);
   }
-  const entries = await readHomeIndex(deps, path.value);
-  if (!entries.ok) return check(checkIds.index, 'warn', `${path.value} cannot be read: ${entries.error}`);
+  const entries = await readHomeIndex(deps, path);
+  if (!entries.ok) return check(checkIds.index, 'warn', `${path} cannot be read: ${entries.error}`);
   const problems: string[] = [];
   const gone = await goneHomes(deps, entries.value);
   if (gone.length > 0) {
     problems.push(
-      `the ${places.list} lists ${gone.join(', ')}, with no ${files.config}. Remove the ${plural(gone.length, 'entry', 'entries')} from ${path.value}.`,
+      `the ${places.list} lists ${gone.join(', ')}, with no ${files.config}. Remove the ${plural(gone.length, 'entry', 'entries')} from ${path}.`,
     );
   }
   if (problems.length > 0) return check(checkIds.index, 'warn', problems.join(' '));
@@ -304,11 +279,10 @@ export const checkNodeId = async (
 ): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.nodeId, `${files.config} is not valid`);
   const id = state.value.core.node.id;
-  const path = await indexPathOf(deps);
-  if (!path.ok) return notChecked(checkIds.nodeId, path.error.message);
-  if (path.value === null) return check(checkIds.nodeId, 'ok', `no ${places.list} is used, so no other ${roles.node} id is known`);
-  const entries = await readHomeIndex(deps, path.value);
-  if (!entries.ok) return notChecked(checkIds.nodeId, `${path.value} cannot be read`);
+  const path = indexPathOf(deps);
+  if (path === null) return check(checkIds.nodeId, 'ok', `no ${places.list} is used, so no other ${roles.node} id is known`);
+  const entries = await readHomeIndex(deps, path);
+  if (!entries.ok) return notChecked(checkIds.nodeId, `${path} cannot be read`);
   const ownKey = checkedRealHome ? comparable(deps, home) : await folderKeyOf(deps, home);
   // Only a different entry with the same id can conflict. Do not repeat the machine scan for each node.
   const candidates = checkedRealHome
@@ -682,7 +656,6 @@ const placeOf = (record: WorkerRecord) => (record.folder === undefined ? 'work c
 const hookGapOf = (record: WorkerRecord, settings: HookSettingsRead): string | null => {
   const words = roleText.doctor;
   const resume = commandText(resumeLine(record.id));
-  if (settings.state === 'link') return `${words.linkGap(record.id, placeOf(record), settings.part)} ${words.remedies.link(record.id, resume, settings.part)}`;
   if (settings.state === 'not-parsed') return `${words.gap(record.id, placeOf(record), hookNames.events)} ${words.remedies.broken(record.id, resume)}`;
   if (settings.hooksOff) return `${roleText.hooksOff(record.id, settings.file)} ${words.remedies.hooksOn}`;
   return settings.missing.length === 0 ? null : `${words.gap(record.id, placeOf(record), settings.missing)} ${words.remedies.resume(resume)}`;
@@ -1149,7 +1122,6 @@ const runChecks = async (
 
     lessons,
     projects,
-    localFile,
   ] = await Promise.all([
     checkRoot(deps, home),
     checkTempFolders(deps, home),
@@ -1169,13 +1141,11 @@ const runChecks = async (
 
     checkLessons(deps, home),
     checkProjects(deps, home, config),
-    checkLocalFile(deps, home),
   ]);
   const results = [
     checkConfig(config),
     ...checkIgnoredKeys(config),
     checkConfigVersion(config),
-    localFile,
     checkState(state),
     root,
     tempFolder,

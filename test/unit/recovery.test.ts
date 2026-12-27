@@ -249,7 +249,7 @@ describe('the session that the coordinator resumes after a kill of the server', 
     const deps = await seeded();
     const failing: FakeDeps = {
       ...deps,
-      fs: { ...deps.fs, lstat: async (path) => (path === POINTER ? failure(`cannot read ${path}: EACCES`) : deps.fs.lstat(path)) },
+      fs: { ...deps.fs, stat: async (path) => (path === POINTER ? failure(`cannot read ${path}: EACCES`) : deps.fs.stat(path)) },
     };
     const choice = await coordinatorResumeOf(failing, HOME, NODE);
     expect(choice.resumeId).toBeNull();
@@ -373,7 +373,7 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
       ...made,
       deps: {
         ...made.deps,
-        fs: { ...made.deps.fs, lstat: async (path) => (path === pointer ? failure(`cannot read ${path}: EACCES`) : made.deps.fs.lstat(path)) },
+        fs: { ...made.deps.fs, stat: async (path) => (path === pointer ? failure(`cannot read ${path}: EACCES`) : made.deps.fs.stat(path)) },
       },
     };
     expect(await recovered(failing)).toEqual({ resumed: [], started: [], skipped: ['alpha'], failed: [] });
@@ -536,10 +536,11 @@ describe('the recovery of the workers: the proxy is asked once for each run', ()
 });
 
 describe('the recovery of the workers: a list that can not be read', () => {
-  it('fails with a security stop when the workers folder is a link, and starts no pane', async () => {
-    const made = await make({ links: { [layoutOf(HOME).workersDir]: '/elsewhere/workers' }, workers: [] });
+  it('fails when the workers folder is a file, and starts no pane', async () => {
+    const made = await make({ workers: [] });
+    made.deps.seed(layoutOf(HOME).workersDir, 'not a folder');
     const result = await recoverWorkers(made.deps, { home: HOME, config: configWith(), proxyAnswers: newProxyAnswers() });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(splits(made)).toBe(0);
   });
 });
@@ -578,9 +579,10 @@ describe('the workers of a session that runs already: the workers with no live p
     expect(await workersWithoutPane(made.deps, HOME, NODE)).toMatchObject({ ok: false });
   });
 
-  it('fails with a security stop when the workers folder is a link', async () => {
-    const made = await make({ links: { [layoutOf(HOME).workersDir]: '/elsewhere/workers' }, workers: [] });
-    expect(await workersWithoutPane(made.deps, HOME, NODE)).toMatchObject({ ok: false, error: { kind: 'safety' } });
+  it('fails when the workers folder is a file', async () => {
+    const made = await make({ workers: [] });
+    made.deps.seed(layoutOf(HOME).workersDir, 'not a folder');
+    expect(await workersWithoutPane(made.deps, HOME, NODE)).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });
 
   it('writes one warning with each worker, the command that starts it, and the command that starts every worker', () => {

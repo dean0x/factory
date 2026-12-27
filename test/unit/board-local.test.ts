@@ -1425,34 +1425,6 @@ describe('the local connector: a file that cannot be read', () => {
     expect(error.message).toContain(fileNames.waiting);
     expect(repo.commits).toEqual([]);
   });
-
-  const linkedConnector = (repo: BoardRepo, file: string): BoardConnector =>
-    createLocalBoard(linkAt(repo.deps, join(LAYOUT.stateDir, file)), LAYOUT, {
-      queueKey: QUEUE,
-      recipe: softwareBoard,
-      config: sampleBoard(),
-      command: commands.start,
-      tracker: values.trackerLocal,
-      node: NODE,
-    });
-
-  it('stops a write on a board file that is a link with exit 4, names the file, and writes nothing', async () => {
-    const repo = await repoWith(EMPTY_BOARD);
-    const error = errorOf(await linkedConnector(repo, fileNames.board).addItem({ title: 'New', fields: PRIORITY }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(fileNames.board);
-    expect(error.hint).toContain('Replace the link');
-    expect(repo.commits).toEqual([]);
-  });
-
-  it('stops a decision when the waiting file is a link with exit 4, names the file, and writes nothing', async () => {
-    const repo = await repoWith(EMPTY_BOARD);
-    const error = errorOf(await linkedConnector(repo, fileNames.waiting).askDecision(DECISION));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(fileNames.waiting);
-    expect(error.hint).toContain('Replace the link');
-    expect(repo.commits).toEqual([]);
-  });
 });
 
 describe('the local connector: the item ids of the last commit', () => {
@@ -1645,7 +1617,7 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expect(repo.commits).toEqual([]);
   });
 
-  const DIR_INFO: LinkInfo = { kind: 'dir', uid: 0, mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
+  const DIR_INFO: LinkInfo = { kind: 'dir', mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
 
   it.each<[string, CliResult<LinkInfo | null>, number]>([
     ['can not be read', failure('cannot look at the file'), 1],
@@ -2727,25 +2699,6 @@ describe('the local connector: record an answer', () => {
       expect(exitCodeOf[error.kind]).toBe(4);
       expect(repo.commits).toEqual([]);
       expect(repo.deps.files).toEqual(before);
-    });
-
-    it('exits 4 for a link that appears at the decisions folder after the read, and writes no record', async () => {
-      const repo = await decideRepo();
-      let seen = 0;
-      const racing: Deps = {
-        ...repo.deps,
-        fs: {
-          ...repo.deps.fs,
-          lstat: async (path) => {
-            if (path !== DECISIONS_DIR) return repo.deps.fs.lstat(path);
-            seen += 1;
-            return seen > 1 ? ok('link') : repo.deps.fs.lstat(path);
-          },
-        },
-      };
-        const error = errorOf(await localOf(racing).recordDecision(callOf()));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(repo.commits).toEqual([]);
     });
 
     it('exits 1 and writes no record when the profile folder is not there', async () => {

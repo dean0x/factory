@@ -2,7 +2,7 @@ import { dirname, join, parse } from 'node:path';
 import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { isWrittenInside, realPathOf, userClaudeFolderOf } from '../core/paths.js';
-import { absoluteEnv, userStatePlaceOf } from '../core/private-file.js';
+import { absoluteEnv, userStatePathOf } from '../core/private-file.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
 import { commandLines, commands, commandText, env, files, flags, flagText, keys, program } from '../names.js';
@@ -32,7 +32,7 @@ export const docFolderOf = async (deps: Deps, factory: string, name: string, pat
   if (!info.ok) return stop('cannot be checked');
   if (info.value !== null && info.value.kind !== 'dir') return stop('is not a plain folder');
   const home = absoluteEnv(deps.env, env.userHome);
-  const state = userStatePlaceOf(deps, files.homeIndex).path;
+  const state = userStatePathOf(deps, files.homeIndex);
   const claude = userClaudeFolderOf(deps);
   const movedClaude = absoluteEnv(deps.env, env.claudeConfigDir);
   const unknownClaude = movedClaude === undefined && (deps.env[env.claudeConfigDir] ?? '') !== '';

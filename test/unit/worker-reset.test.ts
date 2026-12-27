@@ -558,22 +558,6 @@ describe('the resume file (refusal 13)', () => {
     expect(textOf(error)).toContain(RESUME_FILE);
   });
 
-  it('a resume file that is a link is exit 4, and the remedy is to replace the link', async () => {
-    const world = await make({ links: { [RESUME_FILE]: '/elsewhere/notes.md' } });
-    world.deps.seed('/elsewhere/notes.md', 'notes');
-    const error = await refused(world, 'Replace the link');
-    expect(codeOf(error)).toBe(4);
-    expect(textOf(error)).toContain(RESUME_FILE);
-  });
-
-  it('an inbox folder that is a link is exit 4, and the remedy is to replace the link', async () => {
-    const world = await make({ links: { [INBOX]: '/elsewhere' } });
-    world.deps.seed('/elsewhere/resume.md', 'notes');
-    const error = await refused(world, 'Replace the link');
-    expect(codeOf(error)).toBe(4);
-    expect(textOf(error)).toContain(INBOX);
-  });
-
   it.each([
     ['empty', ''],
     ['only white space', '  \n\t\n'],

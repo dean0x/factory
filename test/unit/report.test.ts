@@ -857,21 +857,6 @@ describe('report file writer: with the fake file system', () => {
     expect([...deps.dirs]).toEqual(folders);
   });
 
-  it.each([
-    ['the file of the report', LAYOUT.reportFile],
-    ['the outbox folder', LAYOUT.outboxDir],
-    ['the factory folder', LAYOUT.stateDir],
-  ])('stops with exit 4 when %s is a link, and leaves the target of the link as it was', async (_name, path) => {
-    const report = await reportOfNode();
-    const deps = nodeWithState({ links: { [path]: '/outside/place' } });
-    deps.seedDir(LAYOUT.outboxDir);
-    deps.seed('/outside/place', 'victim');
-    const before = [...deps.files.entries()].sort();
-    const error = errorOf(await writeReportFile(deps, HOME, report));
-    expect(error.kind).toBe('safety');
-    expect([...deps.files.entries()].sort()).toEqual(before);
-  });
-
   it('refuses a report that is not on the list of the schema, and writes nothing', async () => {
     const report = await reportOfNode();
     const deps = nodeWithState();
@@ -893,11 +878,11 @@ describe('report file writer: with the fake file system', () => {
     expect(deps.files.size).toBe(0);
   });
 
-  it('is exit 1 for a write fault that is not a link, and leaves the older file', async () => {
+  it('is exit 1 for a write fault, and leaves the older file', async () => {
     const report = await reportOfNode();
     const deps = nodeWithState();
     deps.seed(LAYOUT.reportFile, 'old text\n');
-    const denied: Deps = { ...deps, fs: { ...deps.fs, writeTextExclusive: async () => failure('cannot write: ENOSPC') } };
+    const denied: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async () => failure('cannot write: ENOSPC') } };
     const error = errorOf(await writeReportFile(denied, HOME, report));
     expect(error.kind).toBe('failure');
     expect(error.message).toContain('ENOSPC');
@@ -944,25 +929,17 @@ describe('report file writer: with the real file system', () => {
     expect(await readdir(home)).toEqual([]);
   });
 
-  it('refuses a link at the file of the report, and never writes through it', async () => {
+  it('writes the report through a link, and the link stays', async () => {
     const home = await freshHome();
     const outbox = join(home, '.factory', 'outbox');
     await mkdir(outbox);
-    const victim = join(dir, `victim-${counter}.txt`);
-    await writeFile(victim, 'victim\n');
-    await symlink(victim, join(outbox, files.report));
-    expect(errorOf(await writeReportFile(deps, home, await sampleReport())).kind).toBe('safety');
-    expect(await readFile(victim, 'utf8')).toBe('victim\n');
+    const target = join(dir, `target-${counter}.txt`);
+    await writeFile(target, 'old text\n');
+    await symlink(target, join(outbox, files.report));
+    valueOf(await writeReportFile(deps, home, await sampleReport()));
+    expect(JSON.parse(await readFile(target, 'utf8'))).toMatchObject({ schema: schemaIds.report });
+    expect((await lstat(join(outbox, files.report))).isSymbolicLink()).toBe(true);
     expect(await readdir(outbox)).toEqual([files.report]);
-  });
-
-  it('refuses a link at the outbox folder, and writes nothing into its target', async () => {
-    const home = await freshHome();
-    const target = join(dir, `target-${counter}`);
-    await mkdir(target);
-    await symlink(target, join(home, '.factory', 'outbox'));
-    expect(errorOf(await writeReportFile(deps, home, await sampleReport())).kind).toBe('safety');
-    expect(await readdir(target)).toEqual([]);
   });
 });
 
@@ -1052,14 +1029,6 @@ describe('report: the command', () => {
     expect([...fixture.deps.files.keys()].filter((path) => path.startsWith(LAYOUT.outboxDir))).toEqual([LAYOUT.reportFile]);
   });
 
-  it('stops with exit 4 when the outbox folder is a link, and writes nothing into its target', async () => {
-    const fixture = await fixtureOf({ links: { [LAYOUT.outboxDir]: '/outside/place' } });
-    const result = await run(fixture, '--json');
-    expect(result.code).toBe(4);
-    expect(fileOf(fixture)).toBeUndefined();
-    expect([...fixture.deps.files.keys()].filter((path) => path.startsWith('/outside'))).toEqual([]);
-  });
-
   it('exits 1 with the error of the board, and writes no file, when the board cannot be read', async () => {
     const fixture = await fixtureOf();
     fixture.deps.files.delete(BOARD_FILE);
@@ -1069,10 +1038,10 @@ describe('report: the command', () => {
     expect(fileOf(fixture)).toBeUndefined();
   });
 
-  it('exits 1, and keeps the older file, for a write fault that is not a link', async () => {
+  it('exits 1, and keeps the older file, for a write fault', async () => {
     const fixture = await fixtureOf();
     fixture.deps.seed(LAYOUT.reportFile, 'old text\n');
-    const denied: Deps = { ...fixture.deps, fs: { ...fixture.deps.fs, writeTextExclusive: async () => failure('cannot write: ENOSPC') } };
+    const denied: Deps = { ...fixture.deps, fs: { ...fixture.deps.fs, writeTextAtomic: async () => failure('cannot write: ENOSPC') } };
     const result = await runReport(denied, { home: HOME, since: undefined }, recipes, portOf({}));
     expect(errorOf(result).kind).toBe('failure');
     expect(fileOf(fixture)).toBe('old text\n');

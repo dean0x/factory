@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { exitCodeFor, failure, type CliResult } from '../../src/cli/errors.js';
+import { exitCodeFor, type CliResult } from '../../src/cli/errors.js';
 import { files } from '../../src/names.js';
 import { writeEventFile, type EventFields } from '../../src/report/event-file.js';
 import { layoutOf } from '../../src/state/layout.js';
@@ -11,7 +11,6 @@ const LAYOUT = layoutOf(HOME);
 const EVENT = { name: 'work-42.json', fields: { kind: 'done', count: 42, kept: true, note: null } };
 const FILE = join(LAYOUT.outboxDir, EVENT.name);
 const OUTSIDE = '/outside';
-const WIDE_MODE = 0o755;
 
 const node = (options?: Parameters<typeof createFakeDeps>[0]) => {
   const deps = createFakeDeps(options);
@@ -35,24 +34,6 @@ describe('the event file writer', () => {
     expect(JSON.parse(deps.files.get(FILE) ?? '')).toEqual(EVENT.fields);
     expect(deps.modes.get(FILE)).toBe(0o600);
     expect(deps.modes.get(LAYOUT.outboxDir)).toBe(0o700);
-  });
-
-  it('tightens the mode of an outbox that exists', async () => {
-    const deps = node();
-    deps.seedDir(LAYOUT.outboxDir);
-    deps.modes.set(LAYOUT.outboxDir, WIDE_MODE);
-    expect(await writeEventFile(deps, HOME, EVENT)).toEqual({ ok: true, value: 'written' });
-    expect(deps.modes.get(LAYOUT.outboxDir)).toBe(0o700);
-  });
-
-  it('does not write a file when it cannot tighten the outbox mode', async () => {
-    const deps = node();
-    deps.seedDir(LAYOUT.outboxDir);
-    deps.modes.set(LAYOUT.outboxDir, WIDE_MODE);
-    const refused = failure('cannot change the folder mode');
-    const denied = { ...deps, fs: { ...deps.fs, chmod: async () => refused } };
-    expect(await writeEventFile(denied, HOME, EVENT)).toEqual(refused);
-    expect([...deps.files.keys()]).toEqual([]);
   });
 
   it('keeps the first file when two writes use the same name', async () => {
@@ -112,17 +93,14 @@ describe('the event file writer', () => {
   });
 
   it.each([
-    ['the state folder', LAYOUT.stateDir, OUTSIDE],
     ['the outbox folder', LAYOUT.outboxDir, OUTSIDE],
     ['the event file', FILE, join(OUTSIDE, EVENT.name)],
-  ])('stops with exit 4 at a link at %s and keeps the target', async (_label, path, target) => {
+  ])('finds an event behind a link at %s and keeps its text', async (_label, path, target) => {
     const deps = node({ links: { [path]: target } });
     const outsideFile = join(OUTSIDE, EVENT.name);
     deps.seed(outsideFile, 'keep this text\n');
-    if (path === FILE) deps.seedDir(LAYOUT.outboxDir);
-    expectRefusal(await writeEventFile(deps, HOME, EVENT), 4, 'is a link', 'Replace the link');
+    expect(await writeEventFile(deps, HOME, EVENT)).toEqual({ ok: true, value: 'exists' });
     expect([...deps.files]).toEqual([[outsideFile, 'keep this text\n']]);
-    expect(deps.modes.has(OUTSIDE)).toBe(false);
   });
 
   it('does not call a folder at the event file path an existing event', async () => {

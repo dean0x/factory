@@ -234,10 +234,10 @@ describe('writeLastSeen', () => {
     expect(storedLine(deps)).toEqual(line({ event: 'UserPromptSubmit', event_at: T1 }));
   });
 
-  it('writes with the safe write and never with the atomic write of the file system', async () => {
+  it('writes the line with one atomic write and leaves no other file', async () => {
     const deps = createFakeDeps();
     await writeLastSeen(deps, HOME, ID, event('Stop'));
-    expect(deps.atomicWrites).toEqual([]);
+    expect(deps.atomicWrites).toEqual([FILE]);
     expect([...deps.files.keys()]).toEqual([FILE]);
   });
 
@@ -254,43 +254,10 @@ describe('writeLastSeen', () => {
   it('fails, and writes nothing, when the stored line can not be read', async () => {
     const deps = createFakeDeps();
     seedLine(deps, { event: 'Stop', event_at: T0 });
-    const before = snapshot(deps);
-    const broken: Deps = { ...deps, fs: { ...deps.fs, lstat: async () => failure('cannot stat: EIO') } };
+    const before = new Map(deps.files);
+    const broken: Deps = { ...deps, fs: { ...deps.fs, statInfo: async (path) => (path === FILE ? failure('cannot stat: EIO') : deps.fs.statInfo(path)) } };
     expect(errorOf(await writeLastSeen(broken, HOME, ID, percent(5))).message).toContain('EIO');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  describe('a link', () => {
-    it('refuses a heartbeat folder that is a link, and keeps the folder behind it', async () => {
-      const deps = createFakeDeps({ links: { [FOLDER]: '/outside' } });
-      deps.seed(`/outside/${ID}`, 'victim');
-      deps.seedDir(FOLDER);
-      const before = snapshot(deps);
-      const error = errorOf(await writeLastSeen(deps, HOME, ID, event('Stop')));
-      expect(error.kind).toBe('safety');
-      expect(snapshot(deps)).toBe(before);
-      expect(deps.files.get(`/outside/${ID}`)).toBe('victim');
-    });
-
-    it('refuses a last-seen file that is a link, and keeps its target', async () => {
-      const deps = createFakeDeps({ links: { [FILE]: '/outside/target' } });
-      deps.seedDir(FOLDER);
-      deps.seed('/outside/target', 'victim');
-      const before = snapshot(deps);
-      const error = errorOf(await writeLastSeen(deps, HOME, ID, percent(30)));
-      expect(error.kind).toBe('safety');
-      expect(snapshot(deps)).toBe(before);
-      expect(deps.files.get('/outside/target')).toBe('victim');
-    });
-
-    it('refuses a run-time folder that is a link', async () => {
-      const state = layoutOf(HOME).runtimeDir;
-      const deps = createFakeDeps({ links: { [state]: '/outside' } });
-      deps.seedDir(state);
-      deps.seedDir('/outside');
-      expect(errorOf(await writeLastSeen(deps, HOME, ID, event('Stop'))).kind).toBe('safety');
-      expect(deps.files.size).toBe(0);
-    });
+    expect(deps.files).toEqual(before);
   });
 });
 
@@ -460,17 +427,6 @@ describe('writeLastSeen: two writers at once', () => {
     expect([...deps.files.entries()]).toEqual([[LOCK, '2\n']]);
   });
 
-  it('refuses a lock path that is a link, waits for nothing, and keeps the target of the link', async () => {
-    const deps = createFakeDeps({ links: { [LOCK]: '/outside/target' } });
-    deps.seed('/outside/target', 'victim');
-    const error = errorOf(await writeLastSeen(deps, HOME, ID, event('Stop')));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain(LOCK);
-    expect(deps.sleeps).toEqual([]);
-    expect(deps.files.get('/outside/target')).toBe('victim');
-    expect([...deps.files.keys()]).toEqual(['/outside/target']);
-  });
-
   it('creates the lock in the heartbeat folder with mode 0600', async () => {
     const deps = createFakeDeps();
     const created: [string, number][] = [];
@@ -491,8 +447,7 @@ describe('writeLastSeen: two writers at once', () => {
       ...deps,
       fs: {
         ...deps.fs,
-        writeTextExclusive: async (path, text, mode) =>
-          path === LOCK ? deps.fs.writeTextExclusive(path, text, mode) : failure(`cannot write ${path}: disk full`),
+        writeTextAtomic: async (path) => failure(`cannot write ${path}: disk full`),
       },
     };
     expect(errorOf(await writeLastSeen(failing, HOME, ID, event('Stop'))).message).toContain('disk full');
@@ -504,19 +459,11 @@ describe('writeLastSeen: two writers at once', () => {
     seedLine(deps, { event: 'Stop', event_at: T0 });
     const broken: Deps = {
       ...deps,
-      fs: { ...deps.fs, lstat: async (path) => (path === FILE ? failure('cannot stat: EIO') : deps.fs.lstat(path)) },
+      fs: { ...deps.fs, statInfo: async (path) => (path === FILE ? failure('cannot stat: EIO') : deps.fs.statInfo(path)) },
     };
     expect(errorOf(await writeLastSeen(broken, HOME, ID, percent(5))).message).toContain('EIO');
     expect([...deps.files.keys()]).toEqual([FILE]);
     expect(storedLine(deps)).toEqual(line({ event: 'Stop', event_at: T0 }));
-  });
-
-  it('removes its lock when the line is a link and the write is refused', async () => {
-    const deps = createFakeDeps({ links: { [FILE]: '/outside/target' } });
-    deps.seedDir(FOLDER);
-    deps.seed('/outside/target', 'victim');
-    expect(errorOf(await writeLastSeen(deps, HOME, ID, event('Stop'))).kind).toBe('safety');
-    expect([...deps.files.keys()]).toEqual(['/outside/target']);
   });
 
   it('takes no lock, and makes no folder, for a change that is refused', async () => {
@@ -629,21 +576,6 @@ describe('readLastSeen', () => {
     expect(reason).toContain(`larger than ${lastSeen.maxBytes} bytes`);
   });
 
-  it('gives invalid for a file that is a link, and does not read the target', async () => {
-    const deps = createFakeDeps({ links: { [FILE]: '/outside/target' } });
-    deps.seedDir(FOLDER);
-    deps.seed('/outside/target', JSON.stringify(line()));
-    const read = await readValue(deps);
-    expect(read).toEqual({ state: 'invalid', reason: expect.stringContaining('it is a link') });
-  });
-
-  it('gives invalid for a heartbeat folder that is a link', async () => {
-    const deps = createFakeDeps({ links: { [FOLDER]: '/outside' } });
-    deps.seedDir(FOLDER);
-    deps.seed(`/outside/${ID}`, JSON.stringify(line()));
-    expect(await readValue(deps)).toEqual({ state: 'invalid', reason: expect.stringContaining('the folder is a link') });
-  });
-
   it('gives invalid for a file that is a folder', async () => {
     const deps = createFakeDeps();
     deps.seedDir(FILE);
@@ -655,7 +587,7 @@ describe('readLastSeen', () => {
     const seen: string[] = [];
     const watched: Deps = {
       ...deps,
-      fs: { ...deps.fs, lstat: async (path) => (seen.push(path), deps.fs.lstat(path)) },
+      fs: { ...deps.fs, stat: async (path) => (seen.push(path), deps.fs.stat(path)) },
     };
     const read = await readValue(watched, '../escape');
     expect(read).toEqual({ state: 'invalid', reason: expect.stringContaining('not a UUID') });
@@ -664,7 +596,7 @@ describe('readLastSeen', () => {
 
   it('fails when the file system fails', async () => {
     const deps = createFakeDeps();
-    const broken: Deps = { ...deps, fs: { ...deps.fs, lstat: async () => failure('cannot stat: EIO') } };
+    const broken: Deps = { ...deps, fs: { ...deps.fs, stat: async () => failure('cannot stat: EIO') } };
     expect(errorOf(await readLastSeen(broken, HOME, ID)).message).toContain('EIO');
   });
 
@@ -702,22 +634,6 @@ describe('removeLastSeen (the free of a worker)', () => {
     expect(await removeLastSeen(deps, HOME, ID)).toEqual({ ok: true, value: undefined });
     deps.seedDir(FOLDER);
     expect(await removeLastSeen(deps, HOME, ID)).toEqual({ ok: true, value: undefined });
-  });
-
-  it('removes nothing when the file is a link', async () => {
-    const deps = createFakeDeps({ links: { [FILE]: '/elsewhere' } });
-    seedLine(deps);
-    const before = snapshot(deps);
-    expect(errorOf(await removeLastSeen(deps, HOME, ID)).kind).toBe('failure');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('removes nothing when the heartbeat folder is a link', async () => {
-    const deps = createFakeDeps({ links: { [FOLDER]: '/elsewhere' } });
-    seedLine(deps);
-    const before = snapshot(deps);
-    expect(errorOf(await removeLastSeen(deps, HOME, ID)).kind).toBe('failure');
-    expect(snapshot(deps)).toBe(before);
   });
 
   it('refuses a session id that is not a UUID, before any path is touched', async () => {
@@ -834,21 +750,6 @@ describe('the session pointer of a worker', () => {
       expect(snapshot(deps)).toBe(before);
     });
 
-    it('refuses a pointer that is a link, and keeps its target', async () => {
-      const deps = withWorker({ [POINTER]: '/outside/target' });
-      deps.seed('/outside/target', 'victim');
-      const before = snapshot(deps);
-      expect(errorOf(await writeWorkerSession(deps, HOME, WORKER, ID)).kind).toBe('safety');
-      expect(snapshot(deps)).toBe(before);
-      expect(deps.files.get('/outside/target')).toBe('victim');
-    });
-
-    it('refuses a folder of the worker that is a link', async () => {
-      const deps = withWorker({ [PATHS.dir]: '/outside' });
-      deps.seedDir('/outside');
-      expect(errorOf(await writeWorkerSession(deps, HOME, WORKER, ID)).kind).toBe('safety');
-      expect(deps.files.size).toBe(0);
-    });
   });
 
   describe('readWorkerLastSeen', () => {
@@ -918,41 +819,23 @@ describe('the session pointer of a worker', () => {
       expect(await invalidReason(deps)).toContain(`larger than ${lastSeen.pointerMaxBytes} bytes`);
     });
 
-    it('gives invalid for a pointer that is a link, and does not read the target', async () => {
-      const deps = withWorker({ [POINTER]: '/outside/target' });
-      deps.seed('/outside/target', `${ID}\n`);
-      seedSession(deps, ID, { event: 'Stop', event_at: T0 });
-      expect(await invalidReason(deps)).toContain('the pointer is a link');
-    });
-
     it('gives invalid for a pointer that is a folder', async () => {
       const deps = withWorker();
       deps.seedDir(POINTER);
       expect(await invalidReason(deps)).toContain('the pointer is not a file');
     });
 
-    it('gives invalid for a folder of the worker that is a link', async () => {
-      const deps = withWorker({ [PATHS.dir]: '/outside' });
-      deps.seed('/outside/last-session', `${ID}\n`);
-      expect(await invalidReason(deps)).toContain('is a link');
-    });
-
-    it('gives invalid for a workers folder that is a link', async () => {
-      const deps = withWorker({ [layoutOf(HOME).workersDir]: '/outside' });
-      expect(await invalidReason(deps)).toContain('is a link');
-    });
-
     it('gives invalid for a worker id that is not a slug, and touches no path', async () => {
       const deps = withWorker();
       const seen: string[] = [];
-      const watched: Deps = { ...deps, fs: { ...deps.fs, lstat: async (path) => (seen.push(path), deps.fs.lstat(path)) } };
+      const watched: Deps = { ...deps, fs: { ...deps.fs, stat: async (path) => (seen.push(path), deps.fs.stat(path)) } };
       expect(await invalidReason(watched, '../escape')).toContain('not a slug');
       expect(seen).toEqual([]);
     });
 
     it('fails when the file system fails', async () => {
       const deps = withWorker();
-      const broken: Deps = { ...deps, fs: { ...deps.fs, lstat: async () => failure('cannot stat: EIO') } };
+      const broken: Deps = { ...deps, fs: { ...deps.fs, stat: async () => failure('cannot stat: EIO') } };
       expect(errorOf(await readWorkerLastSeen(broken, HOME, WORKER)).message).toContain('EIO');
     });
   });
@@ -1066,7 +949,7 @@ describe('the session pointer of a worker', () => {
       seedSession(deps, ID, MARKED_BY_WORKER);
       const broken: Deps = {
         ...deps,
-        fs: { ...deps.fs, lstat: async (path) => (path === OTHER_POINTER ? failure('cannot stat: EIO') : deps.fs.lstat(path)) },
+        fs: { ...deps.fs, stat: async (path) => (path === OTHER_POINTER ? failure('cannot stat: EIO') : deps.fs.stat(path)) },
       };
       expect(errorOf(await readOwnLastSeen(broken, HOME, WORKER)).message).toContain('EIO');
     });
@@ -1120,12 +1003,6 @@ describe('the session pointer of the coordinator', () => {
       expect(snapshot(deps)).toBe(before);
     });
 
-    it('refuses a pointer that is a link, and keeps its target', async () => {
-      const deps = withRuntime({ [POINTER]: '/outside/target' });
-      deps.seed('/outside/target', 'victim');
-      expect(errorOf(await writeCoordinatorSession(deps, HOME, ID)).kind).toBe('safety');
-      expect(deps.files.get('/outside/target')).toBe('victim');
-    });
   });
 
   describe.each([
@@ -1178,19 +1055,6 @@ describe('the session pointer of the coordinator', () => {
       expect(await readOwn(deps)).toMatchObject({ state: 'invalid', reason: expect.stringContaining('session id') });
     });
 
-    it('gives invalid for a pointer that is a link, and does not read the target', async () => {
-      const deps = withRuntime({ [POINTER]: '/outside/target' });
-      deps.seed('/outside/target', `${ID}\n`);
-      seedSession(deps, ID, { session_marker: NODE_ID });
-      expect(await readOwn(deps)).toMatchObject({ state: 'invalid', reason: expect.stringContaining('the pointer is a link') });
-    });
-
-    it('gives invalid for a run-time folder that is a link', async () => {
-      const deps = withRuntime({ [layoutOf(HOME).runtimeDir]: '/outside' });
-      deps.seed('/outside/coordinator-last-session', `${ID}\n`);
-      expect(await readOwn(deps)).toMatchObject({ state: 'invalid', reason: expect.stringContaining('is a link') });
-    });
-
     it('gives invalid for a pointer that names a session that has no line', async () => {
       const deps = withRuntime();
       await writeCoordinatorSession(deps, HOME, ID);
@@ -1232,7 +1096,7 @@ describe('the session pointer of the coordinator', () => {
 
     it('fails when the file system fails', async () => {
       const deps = withRuntime();
-      const broken: Deps = { ...deps, fs: { ...deps.fs, lstat: async () => failure('cannot stat: EIO') } };
+      const broken: Deps = { ...deps, fs: { ...deps.fs, stat: async () => failure('cannot stat: EIO') } };
       expect(errorOf(await readCoordinator(broken, HOME, NODE_ID)).message).toContain('EIO');
     });
   });
@@ -1275,10 +1139,10 @@ describe('the session pointer of the coordinator', () => {
     it('does not infer ownership from an unreadable worker pointer', async () => {
       const deps = await withCoordinator();
       const pointer = workerPathsOf(HOME, 'alpha').lastSessionFile;
-      const linked: Deps = { ...deps, fs: { ...deps.fs, lstat: async (path) => path === pointer ? { ok: true, value: 'link' } : deps.fs.lstat(path) } };
-      expect(await readOwnCoordinatorResume(linked, HOME, NODE_ID)).toMatchObject({
+      const unusable: Deps = { ...deps, fs: { ...deps.fs, stat: async (path) => path === pointer ? { ok: true, value: 'dir' } : deps.fs.stat(path) } };
+      expect(await readOwnCoordinatorResume(unusable, HOME, NODE_ID)).toMatchObject({
         ok: false, error: {
-          message: expect.stringContaining('cannot check the session pointer: the pointer is a link'),
+          message: expect.stringContaining('cannot check the session pointer: the pointer is not a file'),
           hint: expect.stringContaining('"factory worker list"'),
         },
       });
@@ -1289,7 +1153,7 @@ describe('the session pointer of the coordinator', () => {
       const pointer = workerPathsOf(HOME, 'alpha').lastSessionFile;
       const broken: Deps = {
         ...deps,
-        fs: { ...deps.fs, lstat: async (path) => (path === pointer ? failure('cannot stat: EIO') : deps.fs.lstat(path)) },
+        fs: { ...deps.fs, stat: async (path) => (path === pointer ? failure('cannot stat: EIO') : deps.fs.stat(path)) },
       };
       expect(await readOwnCoordinatorResume(broken, HOME, NODE_ID)).toEqual(failure('cannot stat: EIO'));
     });

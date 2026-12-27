@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -69,118 +69,19 @@ describe('home index: the path', () => {
   };
 
   it('uses XDG_STATE_HOME when it is an absolute path', async () => {
-    expect(await pathFor({ XDG_STATE_HOME: '/state', HOME: '/home/me' })).toEqual({ ok: true, value: INDEX });
+    expect(await pathFor({ XDG_STATE_HOME: '/state', HOME: '/home/me' })).toBe(INDEX);
   });
 
   it('uses the folder .local/state of HOME when XDG_STATE_HOME is not set, empty or relative', async () => {
-    const expected = { ok: true, value: '/home/me/.local/state/factory/homes.json' };
+    const expected = '/home/me/.local/state/factory/homes.json';
     expect(await pathFor({ HOME: '/home/me' })).toEqual(expected);
     expect(await pathFor({ HOME: '/home/me', XDG_STATE_HOME: '' })).toEqual(expected);
     expect(await pathFor({ HOME: '/home/me', XDG_STATE_HOME: 'relative/state' })).toEqual(expected);
   });
 
   it('has no path when neither variable names an absolute folder', async () => {
-    expect(await pathFor({})).toEqual({ ok: true, value: null });
-    expect(await pathFor({ HOME: 'relative' })).toEqual({ ok: true, value: null });
-  });
-
-  it('refuses a path under the folder of Claude Code with a safety refusal', async () => {
-    for (const state of ['/home/me/.claude', '/home/me/.claude/state', '/home/me/.claude/a/../b']) {
-      const result = await pathFor({ HOME: '/home/me', XDG_STATE_HOME: state });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(!result.ok && result.error.hint).toBe(
-        'Claude Code owns that folder. Set XDG_STATE_HOME to another absolute folder, then run "factory doctor".',
-      );
-    }
-  });
-
-  it('accepts a sibling folder whose name starts with the same letters', async () => {
-    expect(await pathFor({ HOME: '/home/me', XDG_STATE_HOME: '/home/me/.claude-state' })).toMatchObject({ ok: true });
-  });
-
-  it('never gives a path under the folder of Claude Code for the default places', async () => {
-    for (const environment of [{ HOME: '/home/me' }, { HOME: '/home/me', XDG_STATE_HOME: '/state' }]) {
-      const result = await pathFor(environment);
-      expect(result.ok && result.value?.startsWith('/home/me/.claude/')).toBe(false);
-    }
-  });
-
-  describe('the folder of Claude Code is compared by written path', () => {
-    const environment = { HOME: '/home/me', XDG_STATE_HOME: '/state' };
-    const underClaude = (seen: readonly string[]): readonly string[] =>
-      seen.filter((path) => path === '/home/me/.claude' || path.startsWith('/home/me/.claude/'));
-
-    it('makes no call of the file system at or under the folder of Claude Code', async () => {
-      for (const state of ['/state', '/home/me/.claude/state', '/home/me/.claude', '/home/me/.claude-state']) {
-        const deps = createFakeDeps({ env: { HOME: '/home/me', XDG_STATE_HOME: state }, links: { '/state': '/home/me/.claude/state' } });
-        deps.seedDir('/state');
-        deps.seedDir('/home/me/.claude');
-        const seen: string[] = [];
-        await indexPathOf(withFsWatch(deps, (_method, path) => seen.push(path)));
-        expect(underClaude(seen)).toEqual([]);
-      }
-    });
-
-    it('does not follow a link: a state folder linked into the folder of Claude Code is not detected', async () => {
-      const linkedIn = await pathFor(environment, {
-        links: { '/state': '/home/me/.claude/state' },
-        folders: ['/state', '/home/me/.claude'],
-      });
-      expect(linkedIn).toEqual({ ok: true, value: INDEX });
-      const claudeLinkedOut = await pathFor(environment, {
-        links: { '/home/me/.claude': '/state' },
-        folders: ['/state', '/home/me/.claude'],
-      });
-      expect(claudeLinkedOut).toEqual({ ok: true, value: INDEX });
-    });
-
-    it('refuses a different letter case on macOS', async () => {
-      for (const state of ['/home/me/.CLAUDE/state', '/Home/Me/.Claude', '/HOME/ME/.claude/x']) {
-        const result = await pathFor({ HOME: '/home/me', XDG_STATE_HOME: state }, { os: 'darwin' });
-        expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      }
-    });
-
-    it('compares the letters exactly on the other platforms', async () => {
-      for (const os of ['linux', 'freebsd']) {
-        const result = await pathFor({ HOME: '/home/me', XDG_STATE_HOME: '/home/me/.CLAUDE/state' }, { os });
-        expect(result).toMatchObject({ ok: true });
-      }
-    });
-
-    it('accepts a normal path, also when links exist that lead elsewhere', async () => {
-      const result = await pathFor(environment, { links: { '/state': '/data/state' }, folders: ['/state', '/home/me/.claude'] });
-      expect(result).toEqual({ ok: true, value: INDEX });
-    });
-  });
-
-  describe('with a real file system', () => {
-    let folder = '';
-    beforeAll(async () => {
-      folder = await mkdtemp(join(tmpdir(), 'factory-home-index-'));
-      await mkdir(join(folder, 'home', '.claude'), { recursive: true });
-      await mkdir(join(folder, 'elsewhere'), { recursive: true });
-      await symlink(join(folder, 'home', '.claude'), join(folder, 'via-link'));
-    });
-    afterAll(async () => {
-      await rm(folder, { recursive: true, force: true });
-    });
-
-    const realDeps = (state: string): Deps => ({
-      ...createNodeDeps(),
-      env: { HOME: join(folder, 'home'), XDG_STATE_HOME: state },
-    });
-
-    it('does not follow a link into the fake folder of Claude Code, and refuses a written path inside it', async () => {
-      const linked = join(folder, 'via-link');
-      expect(await indexPathOf(realDeps(linked))).toEqual({ ok: true, value: join(linked, 'factory', 'homes.json') });
-      expect(await indexPathOf(realDeps(join(folder, 'home', '.claude', 'state')))).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    });
-
-    it('accepts a state folder that holds no link into it', async () => {
-      const state = join(folder, 'elsewhere');
-      expect(await indexPathOf(realDeps(state))).toEqual({ ok: true, value: join(state, 'factory', 'homes.json') });
-    });
+    expect(await pathFor({})).toBeNull();
+    expect(await pathFor({ HOME: 'relative' })).toBeNull();
   });
 });
 
@@ -279,7 +180,7 @@ describe('home index: reading the file', () => {
     expect((await readHomeIndex(deps, INDEX)).ok).toBe(false);
   });
 
-  describe('who may write the index', () => {
+  describe('the mode of the index', () => {
     const FOLDER = '/state/factory';
     const seeded = (): FakeDeps => {
       const deps = createFakeDeps({ env: {} });
@@ -287,55 +188,16 @@ describe('home index: reading the file', () => {
       return deps;
     };
 
-    it('reads a file and a folder that this user owns and nobody else writes', async () => {
+    it('reads a file and a folder of any mode', async () => {
       const deps = seeded();
-      deps.modes.set(FOLDER, 0o755);
-      deps.modes.set(INDEX, 0o644);
-      expect(await readHomeIndex(deps, INDEX)).toEqual({ ok: true, value: [entry(HOME_A, [])] });
-    });
-
-    it.each([
-      ['a folder that a group may write', FOLDER, 0o770],
-      ['a folder that other users may write', FOLDER, 0o707],
-      ['a file that a group may write', INDEX, 0o660],
-      ['a file that other users may write', INDEX, 0o606],
-    ])('refuses %s', async (_name, path, mode) => {
-      const deps = seeded();
-      deps.modes.set(path, mode);
-      const result = await readHomeIndex(deps, INDEX);
-      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('written') });
-      if (!result.ok) expect(result.error).toContain(path);
-    });
-
-    it.each([
-      ['folder', FOLDER],
-      ['file', INDEX],
-    ])('refuses a %s that another user owns', async (_name, path) => {
-      const deps = seeded();
-      deps.owners.set(path, 2000);
-      const result = await readHomeIndex(deps, INDEX);
-      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('another user') });
-      if (!result.ok) expect(result.error).toContain(path);
-    });
-
-    it('refuses a folder of another user also when the file does not exist yet', async () => {
-      const deps = createFakeDeps({ env: {} });
-      deps.seedDir(FOLDER);
-      deps.owners.set(FOLDER, 2000);
-      expect(await readHomeIndex(deps, INDEX)).toMatchObject({ ok: false, error: expect.stringContaining('another user') });
-    });
-
-    it('checks no owner and no mode on a platform that has no user ids', async () => {
-      const deps = createFakeDeps({ env: {}, uid: null });
-      deps.seed(INDEX, indexText([entry(HOME_A, [])]));
-      deps.owners.set(INDEX, 2000);
       deps.modes.set(FOLDER, 0o777);
+      deps.modes.set(INDEX, 0o666);
       expect(await readHomeIndex(deps, INDEX)).toEqual({ ok: true, value: [entry(HOME_A, [])] });
     });
 
     it('makes findHomeInIndex stop with a usage error that names the file', async () => {
       const deps = withIndex([entry(HOME_A, ['/w/web'])], { cwd: '/w/web' });
-      deps.modes.set(FOLDER, 0o777);
+      deps.files.set(INDEX, '{');
       const result = await findHomeInIndex(deps, commands.node);
       expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
       if (!result.ok) expect(result.error.message).toContain(INDEX);
@@ -362,37 +224,14 @@ describe('home index: recording a home', () => {
     expect(deps.modes.get('/state/factory')).toBe(0o700);
   });
 
-  it('sets mode 0700 on an existing index folder, and leaves the state home as it is', async () => {
+  it('leaves the mode of a folder that is there', async () => {
     const deps = fresh();
     deps.seedDir('/state/factory');
     deps.modes.set('/state', 0o755);
     deps.modes.set('/state/factory', 0o755);
     expect((await recordHome(deps, INDEX, entry(HOME_A, []))).ok).toBe(true);
-    expect(deps.modes.get('/state/factory')).toBe(0o700);
+    expect(deps.modes.get('/state/factory')).toBe(0o755);
     expect(deps.modes.get('/state')).toBe(0o755);
-  });
-
-  it.each([
-    ['a folder that a group may write', '/state/factory', 0o775],
-    ['a file that other users may write', INDEX, 0o646],
-  ])('refuses %s, and changes nothing', async (_name, path, mode) => {
-    const deps = fresh();
-    deps.seed(INDEX, indexText([entry(HOME_B, [], 'api')]));
-    deps.modes.set(path, mode);
-    const result = await recordHome(deps, INDEX, entry(HOME_A, []));
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('written') });
-    expect(deps.atomicWrites).toEqual([]);
-    expect(deps.modes.get(path)).toBe(mode);
-    expect(stored(deps)).toEqual({ schema: 1, homes: [entry(HOME_B, [], 'api')] });
-  });
-
-  it('refuses a folder that another user owns, and changes nothing', async () => {
-    const deps = fresh();
-    deps.seedDir('/state/factory');
-    deps.owners.set('/state/factory', 2000);
-    const result = await recordHome(deps, INDEX, entry(HOME_A, []));
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('another user') });
-    expect(deps.files.has(INDEX)).toBe(false);
   });
 
   it('replaces the entry of the same home and keeps the others', async () => {
@@ -514,16 +353,6 @@ describe('home index: recording a home', () => {
     const result = await recordHome(failing, INDEX, entry(HOME_A, []));
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('disk full') });
     expect(stored(deps)).toEqual({ schema: 1, homes: [entry(HOME_B, [], 'api')] });
-  });
-
-  it('refuses a link at the index path, and leaves the file and the lock as they were', async () => {
-    const deps = createFakeDeps({ env: {}, links: { [INDEX]: '/elsewhere/homes.json' } });
-    deps.seedDir('/elsewhere');
-    deps.seed(INDEX, indexText([entry(HOME_B, [], 'api')]));
-    const result = await recordHome(deps, INDEX, entry(HOME_A, []));
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('is a link') });
-    expect(stored(deps)).toEqual({ schema: 1, homes: [entry(HOME_B, [], 'api')] });
-    expect(deps.files.has(`${INDEX}.lock`)).toBe(false);
   });
 });
 
@@ -778,16 +607,6 @@ describe('home index: recording a home, with a real file system', () => {
     expect(await modeOf(index)).toBe(0o600);
   });
 
-  it('sets mode 0700 on an index folder that exists, and leaves the state home as it is', async () => {
-    const state = join(folder, 'old');
-    await mkdir(join(state, 'factory'), { recursive: true });
-    await chmod(state, 0o755);
-    await chmod(join(state, 'factory'), 0o755);
-    expect((await recordHome(createNodeDeps(), join(state, 'factory', 'homes.json'), entry(HOME_A, []))).ok).toBe(true);
-    expect(await modeOf(join(state, 'factory'))).toBe(0o700);
-    expect(await modeOf(state)).toBe(0o755);
-  });
-
   it('keeps every entry when five homes are recorded at the same time, and leaves no lock file', async () => {
     const index = join(folder, 'parallel', 'factory', 'homes.json');
     const homes = ['/h/a', '/h/b', '/h/c', '/h/d', '/h/e'];
@@ -796,18 +615,6 @@ describe('home index: recording a home, with a real file system', () => {
     const read = await readHomeIndex(createNodeDeps(), index);
     expect(read.ok && read.value.map((candidate) => candidate.home).sort()).toEqual(homes);
     expect(await readdir(join(folder, 'parallel', 'factory'))).toEqual(['homes.json']);
-  });
-
-  it('refuses an index folder that a group may write, and writes no file', async () => {
-    const state = join(folder, 'shared');
-    await mkdir(join(state, 'factory'), { recursive: true });
-    await chmod(join(state, 'factory'), 0o775);
-    const index = join(state, 'factory', 'homes.json');
-    expect(await recordHome(createNodeDeps(), index, entry(HOME_A, []))).toMatchObject({
-      ok: false,
-      error: expect.stringContaining('written'),
-    });
-    expect(await readdir(join(state, 'factory'))).toEqual([]);
   });
 });
 
@@ -982,8 +789,7 @@ describe('home index: recording a node', () => {
 
   it('throws nothing when the write is refused', async () => {
     const deps = fresh();
-    deps.seedDir('/state/factory');
-    deps.modes.set('/state/factory', 0o775);
+    deps.seed('/state/factory', 'text\n');
     await expect(recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: [] })).resolves.toMatchObject({
       ok: false,
     });
@@ -1138,11 +944,6 @@ describe('home index: finding the home of a folder', () => {
     const result = await findHomeInIndex(deps, commands.node);
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     if (!result.ok) expect(result.error.message).toContain(INDEX);
-  });
-
-  it('refuses with exit 4 an index path under the folder of Claude Code', async () => {
-    const deps = withIndex([], { cwd: '/w/web', env: { HOME: '/home/me', XDG_STATE_HOME: '/home/me/.claude/state' } });
-    expect(await findHomeInIndex(deps, commands.node)).toMatchObject({ ok: false, error: { kind: 'safety' } });
   });
 });
 

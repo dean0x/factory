@@ -16,7 +16,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { noSetupTexts } from '../helpers/blocks.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
-import { runReboot, runRestart, runStart, runUpgrade, runWorker } from '../helpers/package-registry.js';
+import { runReboot, runRestart, runStart, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { psPanes } from '../helpers/ps-fake.js';
@@ -389,32 +389,6 @@ describe('launch checks of the role files', () => {
     expect(must(await launch(counted.deps, 'start')).failed).toBe(false);
     expect(deps.files.get(layoutOf(HOME).claudeMd)).toContain(must(renderBlock(role)));
     expect(counted.count()).toBe(0);
-  });
-
-  it('start runs after upgrade repairs the base mode', async () => {
-    const { deps, config, tmux } = await make(sampleConfig(), false);
-    makeOutOfDate(deps, config, [blockNames.coordinator]);
-    const { mergeBasesDir } = layoutOf(HOME);
-    const role = templateOf(config, blockNames.coordinator);
-    const path = `${mergeBasesDir}/${sha256Hex(role.body)}`;
-    deps.seed(path, role.body);
-    deps.modes.set(path, 0o644);
-    const counted = countReadsOf(deps, path);
-
-    const first = await launch(counted.deps, 'start');
-    expect(first).toMatchObject({ ok: false, error: { kind: 'safety', hint: 'Run "factory upgrade" to check the merge store.' } });
-    expect(counted.count()).toBe(0);
-    expect(paneStarts(tmux)).toEqual([]);
-    const { stateDir } = layoutOf(HOME);
-    const git = gitHandler({ repos: { [HOME]: {}, [stateDir]: {} },
-      saves: { [stateDir]: {} } });
-    const repair = { ...deps, run: async (command: string, args: readonly string[], options: Parameters<typeof deps.run>[2]) =>
-      command === 'git' ? git.handler({ command, args, ...options, cwd: options?.cwd }) : deps.run(command, args, options) };
-    must(await runUpgrade(repair, { home: HOME, dryRun: false, overwrite: [], yes: true }));
-    expect(deps.modes.get(path)).toBe(0o600);
-    expect(deps.files.get(path)).toBe(role.body);
-    expect(must(await launch(deps, 'start')).failed).toBe(false);
-    expect(paneStarts(tmux)).not.toEqual([]);
   });
 
   for (const command of launches) {

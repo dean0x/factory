@@ -226,7 +226,8 @@ describe('the settings backup of a folder worker', () => {
     const { made, old, change } = await withFolder(false);
     const { deps } = made;
     const before = deps.files.get(recordFile);
-    const fs = { ...deps.fs, rename: (from: string, to: string) => to === recordFile ? Promise.resolve(failure('disk full')) : deps.fs.rename(from, to) };
+    const fs = { ...deps.fs, writeTextAtomic: (path: string, text: string, mode: number) =>
+      path === recordFile ? Promise.resolve(failure('disk full')) : deps.fs.writeTextAtomic(path, text, mode) };
     const error = await failed({ ...made, deps: { ...deps, fs } }, change);
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('disk full');
@@ -248,22 +249,17 @@ describe('the settings backup of a folder worker', () => {
     expect(deps.files.get(settings)).not.toBe(old);
   });
 
-  it.each(['changed', 'gone', 'changed before rename'])('leaves the settings as they were when the record is %s', async (state) => {
+  it.each(['changed', 'gone'])('leaves the settings as they were when the record is %s', async (state) => {
     const { made, old, change } = await withFolder(false);
     const { deps } = made;
     const replacement = (deps.files.get(recordFile) ?? '').replace('2030-01-02T03:04:05.678Z', '2031-01-01T00:00:00.000Z');
     if (state === 'changed') deps.seed(recordFile, replacement);
     else if (state === 'gone') deps.files.delete(recordFile);
-    const fs = { ...deps.fs, writeTextExclusive: async (...args: Parameters<typeof deps.fs.writeTextExclusive>) => {
-      const written = await deps.fs.writeTextExclusive(...args);
-      if (state === 'changed before rename' && args[0].startsWith(`${recordFile}.`)) deps.seed(recordFile, replacement);
-      return written;
-    } };
-    const error = await failed({ ...made, deps: { ...deps, fs } }, change);
+    const error = await failed(made, change);
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(recordFile);
-    expect(error.message.includes(backup)).toBe(state === 'changed before rename');
-    expect(deps.files.get(backup)).toBe(state === 'changed before rename' ? old : undefined);
+    expect(error.message).not.toContain(backup);
+    expect(deps.files.get(backup)).toBeUndefined();
     expect(deps.files.get(settings)).toBe(old);
     expect(deps.files.get(recordFile)).toBe(state === 'gone' ? undefined : replacement);
     expect(wordsOf(made.tmux)).toEqual([]);

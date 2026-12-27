@@ -13,7 +13,6 @@ import {
   checkIdleCompaction,
   checkLessons,
   checkNodeId,
-  checkLocalFile,
   checkNodeBlocks,
   checkProjects,
   checkProjectUrls,
@@ -1269,11 +1268,6 @@ describe('doctor: the home index', () => {
     expect(await checkIndex(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining(`${INDEX} cannot be read`) });
   });
 
-  it('warns when the place of the index is inside the folder of Claude Code', async () => {
-    const deps = makeDeps({ env: { HOME: '/users/example', XDG_STATE_HOME: '/users/example/.claude/state' } });
-    expect(await checkIndex(deps)).toMatchObject({ level: 'warn' });
-  });
-
   it('exits 4 in the command when the index does not list the home, and names the remedy', async () => {
     const deps = await initialized({ env });
     deps.files.delete(INDEX);
@@ -1527,25 +1521,6 @@ describe('doctor: idle compaction', () => {
     expect(finding?.text).not.toContain(HOME);
   });
 
-  it.each([coordinator, `${coordinator}/.claude`, settingsFileOf(coordinator), copy, `${copy}/.claude`, settingsFileOf(copy)])(
-    'lists a link as not read and never reads through it (case %#)',
-    async (path) => {
-      const source = await initialized();
-      await withWorker(source);
-      seedValue(source, copy, false);
-      const deps = makeDeps({ links: { [path]: '/elsewhere/private-file-text' } });
-      for (const [file, text] of source.files) deps.seed(file, text);
-      for (const dir of source.dirs) deps.seedDir(dir);
-      const reads: string[] = [];
-      const watched = withFsWatch(deps, (method, file) => { if (method === 'readTextLimited') reads.push(file); });
-      const finding = await findingOf(watched);
-      expect(finding).toMatchObject({ level: 'warn', text: expect.stringContaining('not read') });
-      expect(finding?.text).not.toContain('/elsewhere');
-      expect(finding?.text).not.toContain(HOME);
-      expect(reads).not.toContain(settingsFileOf(path.startsWith(copy) ? copy : coordinator));
-    },
-  );
-
   it('does not check an invalid config and reads no session settings file', async () => {
     const deps = await initialized();
     deps.files.set(`${HOME}/factory.yaml`, 'schema: 2\n');
@@ -1557,7 +1532,8 @@ describe('doctor: idle compaction', () => {
   });
 
   it('fails when the worker list cannot be read', async () => {
-    const deps = await initialized({ links: { [layoutOf(HOME).workersDir]: '/elsewhere/workers' } });
+    const deps = await initialized();
+    deps.seed(layoutOf(HOME).workersDir, 'not a folder');
     expect(await findingOf(deps)).toMatchObject({ level: 'fail' });
   });
 
@@ -2110,7 +2086,6 @@ describe('doctor: the command', () => {
     expect(ids).toEqual([
       'config',
       'config-version',
-      'local-file',
       'state',
       'root',
       'temp-folder',
@@ -2137,7 +2112,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('28 ok, 0 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('27 ok, 0 warnings, 0 failures');
   });
 
   it.each([
@@ -2192,7 +2167,7 @@ describe('doctor: the command', () => {
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
-    expect(checks).toHaveLength(29);
+    expect(checks).toHaveLength(28);
     const row = checks.find(({ id }) => id === 'doc-folders');
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
@@ -2227,7 +2202,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(28);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(27);
   });
 
   it('finds the node by walking up from the current folder', async () => {
@@ -2274,46 +2249,6 @@ describe('doctor: the command', () => {
 describe('doctor: the local file', () => {
   const LOCAL = `${HOME}/factory.local.yaml`;
 
-  it('is ok for a file with mode 600 that the account owns', async () => {
-    const deps = await initialized();
-    expect(await checkLocalFile(deps, HOME)).toEqual({
-      id: 'local-file',
-      level: 'ok',
-      text: 'factory.local.yaml has no group or other access',
-    });
-  });
-
-  it('warns for a file that others can read, names the chmod command and changes no mode', async () => {
-    const deps = await initialized({ git: { committed: [`${HOME}/.factory`] } });
-    deps.seedDir(`${HOME}/.factory/.git`);
-    deps.modes.set(LOCAL, 0o644);
-    const result = await checkLocalFile(deps, HOME);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('chmod 600 factory.local.yaml');
-    expect(deps.modes.get(LOCAL)).toBe(0o644);
-    const run = await doctor(deps);
-    expect(levelOf(run.json['checks'] as CheckResult[], 'local-file')).toBe('warn');
-    expect(run.failed).toBe(false);
-    expect(deps.modes.get(LOCAL)).toBe(0o644);
-  });
-
-  it.each([
-    ['a group write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o660)],
-    ['an other write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o602)],
-    ['another owner', (deps: FakeDeps) => deps.owners.set(LOCAL, 0)],
-  ])('fails for a file with %s, and names the chmod command', async (_name, change) => {
-    const deps = await initialized();
-    change(deps);
-    const result = await checkLocalFile(deps, HOME);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('factory.local.yaml');
-    expect(result.text).toContain('chmod 600 factory.local.yaml');
-    const run = await doctor(deps);
-    expect(levelOf(run.json['checks'] as CheckResult[], 'config')).toBe('fail');
-    expect(levelOf(run.json['checks'] as CheckResult[], 'local-file')).toBe('fail');
-    expect(run.failed).toBe(true);
-  });
-
   it('exits 2 when the shared file is there and the local file is not, and names init', async () => {
     const deps = await initialized();
     deps.files.delete(LOCAL);
@@ -2322,7 +2257,6 @@ describe('doctor: the local file', () => {
     expect(run.failed).toBe(true);
     const checks = run.json['checks'] as CheckResult[];
     expect(checks.find((result) => result.id === 'config')?.text).toContain('factory init');
-    expect(levelOf(checks, 'local-file')).toBe('warn');
   });
 
   it('sets no exit code for a config that is intact, or that fails for another reason', async () => {
@@ -2335,58 +2269,11 @@ describe('doctor: the local file', () => {
     expect(run.exitCode).toBeUndefined();
   });
 
-  it('never reads or prints the content of a local file that it refuses', async () => {
+  it('never prints a value of a local file that is not valid', async () => {
     const deps = await initialized();
     deps.files.set(LOCAL, `${deps.files.get(LOCAL) ?? ''}extra: ${FAKE_GITHUB_TOKEN}\n`);
-    deps.modes.set(LOCAL, 0o666);
     const run = await doctor(deps);
     expect(JSON.stringify(run)).not.toContain(FAKE_GITHUB_TOKEN);
-  });
-
-  describe('when the local file is a link', () => {
-    const linkedLocal = async (): Promise<FakeDeps> => {
-      const links: Record<string, string> = {};
-      const deps = await initialized({ links });
-      links[LOCAL] = '/outside/factory.local.yaml';
-      return deps;
-    };
-
-    it('exits 4, fails the config and local file checks, and names one remedy', async () => {
-      const deps = await linkedLocal();
-      const run = await doctor(deps);
-      expect(run.exitCode).toBe(4);
-      expect(run.failed).toBe(true);
-      const checks = run.json['checks'] as CheckResult[];
-      expect(levelOf(checks, 'config')).toBe('fail');
-      expect(levelOf(checks, 'local-file')).toBe('fail');
-      const text = checks.find((result) => result.id === 'local-file')?.text ?? '';
-      expect(text).toContain('factory.local.yaml is a link');
-      expect(text).toContain('factory init');
-    });
-
-    it('changes no mode: a link is checked before the mode', async () => {
-      const deps = await linkedLocal();
-      deps.modes.set(LOCAL, 0o644);
-      await doctor(deps);
-      expect(deps.modes.get(LOCAL)).toBe(0o644);
-    });
-  });
-
-  it.each([
-    ['a group write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o660)],
-    ['another owner', (deps: FakeDeps) => deps.owners.set(LOCAL, 0)],
-  ])('exits 4 for a local file with %s', async (_name, change) => {
-    const deps = await initialized();
-    change(deps);
-    expect((await doctor(deps)).exitCode).toBe(4);
-  });
-
-  it('sets no exit code for a local file with read bits only: it warns', async () => {
-    const deps = await initialized();
-    deps.modes.set(LOCAL, 0o644);
-    const run = await doctor(deps);
-    expect(run.exitCode).toBeUndefined();
-    expect(levelOf(run.json['checks'] as CheckResult[], 'local-file')).toBe('warn');
   });
 });
 
@@ -2709,35 +2596,16 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
     },
   );
 
-  it('warns for hook settings that are a link, reads nothing through the link, and names the link in its remedy', async () => {
+  it('reads hook settings through a link', async () => {
     const TARGET = '/elsewhere/settings.json';
     const plain = await initialized();
     await withWorker(plain, 'alpha');
     plain.seedDir(`${copyOf('alpha')}/.claude`);
     plain.seed(TARGET, OWN_SETTINGS_TEXT);
     const result = await check(withLinks(plain, { [settingsFileOf(copyOf('alpha'))]: TARGET }));
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('every hook event in 0 of 1 work copies');
-    expect(result.text).toContain('Replace the hook settings file of alpha with a plain file');
+    expect(result.level).toBe('ok');
+    expect(result.text).toContain('every hook event in 1 of 1 work copies');
   });
-
-  it.each([copyOf('alpha'), `${copyOf('alpha')}/.claude`])(
-    'warns for a linked folder at %s and names a plain folder in the remedy',
-    async (path) => {
-      const plain = await initialized();
-      seedOwnHooks(plain, await withWorker(plain, 'alpha'));
-      const linked = withLinks(plain, { [path]: '/elsewhere/settings' });
-      const reads: string[] = [];
-      const watched = withFsWatch(linked, (method, file) => { if (method === 'readTextLimited') reads.push(file); });
-      const result = await check(watched);
-      expect(result.level).toBe('warn');
-      expect(result.text).toContain('every hook event in 0 of 1 work copies');
-      expect(result.text).toContain('the hook settings folder of the work copy is a link');
-      expect(result.text).toContain('Replace the hook settings folder of alpha with a plain folder.');
-      expect(result.text).toContain('Then run "factory worker resume alpha".');
-      expect(reads).not.toContain(settingsFileOf(copyOf('alpha')));
-    },
-  );
 
   it('fails for a setup file with a fault, and the one remedy names the file and runs the check again', async () => {
     const deps = await initialized();
@@ -2785,7 +2653,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
       ...deps,
       fs: {
         ...deps.fs,
-        lstat: async (path) => (path.startsWith(`${workCopy}/.claude`) ? failure('the folder cannot be read') : deps.fs.lstat(path)),
+        stat: async (path) => (path.startsWith(`${workCopy}/.claude`) ? failure('the folder cannot be read') : deps.fs.stat(path)),
       },
     });
 
@@ -2832,9 +2700,9 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
   });
 
   it('fails when the list of the workers cannot be read', async () => {
-    const result = await check(withLinks(await initialized(), { [layoutOf(HOME).workersDir]: '/elsewhere/workers' }));
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('is a link');
+    const deps = await initialized();
+    deps.seed(layoutOf(HOME).workersDir, 'not a folder');
+    expect((await check(deps)).level).toBe('fail');
   });
 
   it('writes nothing', async () => {
@@ -3022,6 +2890,10 @@ describe('doctor: the packets of kept edits', () => {
   });
 
   describe('when the current inputs cannot be proved', () => {
+    const replaceByFile = async (deps: FakeDeps, folder: string): Promise<void> => {
+      await deps.fs.remove(folder);
+      deps.seed(folder, 'text\n');
+    };
     const withLinkAt = (deps: FakeDeps, link: string): FakeDeps => ({ ...deps, fs: { ...deps.fs,
       lstat: async (path) => path === link ? ok('link') : deps.fs.lstat(path) } });
     it.each<{ readonly name: string; readonly act: (deps: FakeDeps) => FakeDeps | void }>([
@@ -3043,19 +2915,18 @@ describe('doctor: the packets of kept edits', () => {
 
     it('calls the packet unknown, and names the folder, when only the folder of the package texts fails its check', async () => {
       const { deps, id } = await packetNode();
-      deps.modes.set(layout.mergeBasesDir, 0o702);
+      await replaceByFile(deps, layout.mergeBasesDir);
       const finding = await findingOf(deps, checkIds.packets);
       expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
-      expect(finding.text).toContain(`cannot use ${layout.mergeBasesDir}: it belongs to another user or other users can write it.`);
+      expect(finding.text).toContain(`cannot use ${layout.mergeBasesDir}: it is not a folder.`);
       expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
     });
 
     it('names the folder for closed packets when it fails its check, with a packet and with none, because upgrade stops there', async () => {
-      const fault = `cannot use ${layout.mergeClosingDir}: it belongs to another user or other users can write it. ` +
-        'Use a folder that you own and that only you can write, then run "factory upgrade" again.';
+      const fault = `cannot use ${layout.mergeClosingDir}: it is not a folder. ` +
+        'Move this item away, then run "factory upgrade" again.';
       const { deps, id } = await packetNode();
-      deps.dirs.add(layout.mergeClosingDir);
-      deps.modes.set(layout.mergeClosingDir, 0o702);
+      deps.seed(layout.mergeClosingDir, 'text\n');
       const finding = await findingOf(deps, checkIds.packets);
       expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
       expect(finding.text).toContain(fault);
@@ -3071,11 +2942,11 @@ describe('doctor: the packets of kept edits', () => {
 
     it('names the folder that fails its check, with its remedy', async () => {
       const { deps } = await packetNode();
-      deps.modes.set(layout.mergeDir, 0o702);
+      await replaceByFile(deps, layout.mergeDir);
       const finding = await findingOf(deps, checkIds.packets);
       expect(finding).toMatchObject({ level: 'warn', packets: expect.arrayContaining([{ block: NAME, id: null, state: 'unknown' }]) });
-      expect(finding.text).toBe(`cannot use ${layout.mergeDir}: it belongs to another user or other users can write it. ` +
-        'Use a folder that you own and that only you can write, then run "factory upgrade" again.');
+      expect(finding.text).toBe(`cannot use ${layout.mergeDir}: it is not a folder. ` +
+        'Move this item away, then run "factory upgrade" again.');
       expect((await findingOf(deps, checkIds.blocks)).text).toContain(UPGRADE);
     });
 
@@ -3094,7 +2965,7 @@ describe('doctor: the packets of kept edits', () => {
       (deps) => { deps.seed(PACKET, JSON.stringify({ ...JSON.parse(textOf(deps, PACKET)), extra: true })); }],
     ['holds a changed body', 'the merge packet is not valid',
       (deps) => { deps.seed(PACKET, JSON.stringify({ ...JSON.parse(textOf(deps, PACKET)), owner: 'Other text.' })); }],
-    ['can be read by others', 'the merge packet must be a private plain file', (deps) => { deps.modes.set(PACKET, 0o644); }],
+    ['is not UTF-8', 'the merge packet must be a plain UTF-8 file', (deps) => { deps.invalidUtf8.add(PACKET); }],
   ])('names a packet file that %s, and still runs every other check', async (_name, reason, act) => {
     const { deps } = await packetNode();
     const ids = ((await doctor(deps)).json['checks'] as CheckResult[]).map(({ id }) => id);
@@ -3112,6 +2983,7 @@ describe('doctor: the packets of kept edits', () => {
     await expect(upgradePackets(deps, false)).rejects.toThrow(reason);
     expect(deps.files).toEqual(files);
     deps.files.delete(PACKET);
+    deps.invalidUtf8.delete(PACKET);
     await upgradePackets(deps, false);
     expect(await findingOf(deps, checkIds.packets)).toMatchObject({ packets: [{ block: NAME, state: 'open' }] });
   });

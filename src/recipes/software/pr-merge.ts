@@ -22,9 +22,8 @@ interface ConfirmedMerge extends MergeTarget {
   readonly mergeCommit: string | null;
 }
 
-type EventOutcome =
-  | { readonly kind: 'done' | 'warning' }
-  | { readonly kind: 'stop'; readonly line: string; readonly remedy: string };
+/** Whether the event file of the merge is there. */
+type EventOutcome = 'done' | 'warning';
 type MergeOutcome =
   | { readonly kind: 'merged' | 'already-recorded'; readonly event: EventOutcome }
   | Exclude<MergeConfirmation, { kind: 'merged' }>
@@ -65,11 +64,7 @@ const eventOf = (target: ConfirmedMerge, item: string, at: string): EventFileInp
 
 const writeMergeEvent = async (deps: Deps, work: WorkHost, target: ConfirmedMerge, item: string): Promise<EventOutcome> => {
   const event = await work.writeEvent(eventOf(target, item, deps.now().toISOString()));
-  if (event.ok && event.value !== 'skipped') return { kind: 'done' };
-  if (!event.ok && event.error.kind === 'safety') {
-    return { kind: 'stop', line: `${prMergeWords.eventStop} ${displayLine(event.error.message, prMergeLimits.maxErrorChars)}`, remedy: event.error.hint };
-  }
-  return { kind: 'warning' };
+  return event.ok && event.value !== 'skipped' ? 'done' : 'warning';
 };
 
 const recordMerge = async (deps: Deps, work: WorkHost, target: ConfirmedMerge, item: string, project: string): Promise<MergeOutcome> => {
@@ -109,7 +104,6 @@ interface MergeReport {
   readonly callError: string | null;
 }
 
-/** Keep the post-write verdict first, even when the outbox stops the command. */
 const outputOf = ({ target, item, state, project, callError }: MergeReport, outcome: MergeOutcome): CommandOutput => {
   const verdict = prMergeWords[outcome.kind];
   // An item without a worker record needs an explicit project. A PR number alone can name another repo's PR.
@@ -120,10 +114,7 @@ const outputOf = ({ target, item, state, project, callError }: MergeReport, outc
     case 'merged':
     case 'already-recorded': {
       const { event } = outcome;
-      const stop = event.kind === 'stop' ? { stop: event.line, remedy: event.remedy } : null;
-      return mergeOutput(target, outcome.kind, stop === null ? 0 : exitCodeOf.safety,
-        [verdict, ...(stop === null ? [] : [stop.stop, stop.remedy])], { ...fields, event: event.kind, ...stop },
-        event.kind === 'warning' ? [prMergeWords.eventWarning] : []);
+      return mergeOutput(target, outcome.kind, 0, [verdict], { ...fields, event }, event === 'warning' ? [prMergeWords.eventWarning] : []);
     }
     case 'merged-not-recorded': {
       const { stop, line, remedy } = outcome;

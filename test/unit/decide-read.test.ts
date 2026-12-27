@@ -2,12 +2,10 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
-import { localBoardOf } from '../../src/commands/board-open.js';
-import { commands, relayWords } from '../../src/names.js';
+import { relayWords } from '../../src/names.js';
 import { boardNode, type BoardNodeOptions } from '../helpers/board-node.js';
-import { LOG_PATH } from '../helpers/board-repo.js';
 import { captureSink } from '../helpers/sink.js';
-import { HOME, make } from '../helpers/state-repo.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -157,13 +155,6 @@ describe('decide read', () => {
   it('stops with exit 1 for a number that is in both files, and for a broken log', async () => {
     expect((await run(await nodeOf([REQUEST], [ANSWERED]))).code).toBe(1);
     expect((await run(await nodeOf([], [], { decisionLog: '{' }))).code).toBe(1);
-  });
-
-  it('stops when the decision log is a link', async () => {
-    const { deps } = make({ links: { [LOG_PATH]: '/elsewhere/log.json' } });
-    deps.seed(LOG_PATH, JSON.stringify({ rows: [] }));
-    const board = localBoardOf(deps, HOME, sampleConfigWithBoard(), commands.decide);
-    expect(await board.decisionRead(ID)).toMatchObject({ ok: false, error: { kind: 'safety' } });
   });
 
   it.each([[[]], [['D-01']], [[ID, 'extra']], [[ID, '--note', 'text']], [[ID, '--made-by', 'Ada']], [[ID, '--since', AT]]])(

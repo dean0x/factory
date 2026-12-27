@@ -474,18 +474,6 @@ describe('factory hook statusline: the checks of the write', () => {
     expect(result.err).not.toContain('leaky-value-123');
   });
 
-  it('writes nothing for a heartbeat folder that is a link, prints the line of the owner and exits 0', async () => {
-    const deps = make({ statusline: OWNER_COMMAND, links: { [FOLDER]: '/elsewhere' }, run: () => exited(0, OWNER_OUTPUT) });
-    deps.seedDir('/elsewhere');
-    deps.seedDir(FOLDER);
-    const result = await statusline(deps);
-    expect(result.code).toBe(0);
-    expect(result.out).toBe(PREFIXED_OWNER_OUTPUT);
-    expect(result.err).toMatch(ONE_STDERR_LINE);
-    expect(result.err).toContain('is a link');
-    expect([...deps.files.keys()].filter((path) => path.startsWith('/elsewhere'))).toEqual([]);
-  });
-
   it('keeps the output and the exit code when the write fails, and says so in one line', async () => {
     const deps = make({ statusline: OWNER_COMMAND, run: () => exited(0, OWNER_OUTPUT) });
     const failingWrite: Deps = {

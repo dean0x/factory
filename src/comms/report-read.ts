@@ -90,12 +90,11 @@ export const readChildReport = async (deps: Deps, address: string, maxBytes: num
   if (fault !== null) return unknown(fault, source, null, 0);
   const real = await deps.fs.realpath(source);
   if (!real.ok) return unknown(childReasons.reportUnreadable, source, null, 0);
-  const opened = await deps.fs.openChecked(real.value, { uid: null, access: 'content', maxBytes: capOf(maxBytes), decode: 'fatal' });
+  const opened = await deps.fs.openChecked(real.value, { maxBytes: capOf(maxBytes), decode: 'fatal' });
   if (!opened.ok) return unknown(childReasons.reportUnreadable, source, null, 0);
 
   const read = opened.value;
   if (read.state === 'absent') return unknown(childReasons.noReport, source, null, 0);
-  if (read.state === 'link') return unknown(childReasons.reportUnreadable, source, null, 0);
   if (read.state === 'refused' && read.fault === 'wrong-kind') return unknown(childReasons.reportWrongKind, source, null, 0);
 
   const age = ageOf(deps, read.info);

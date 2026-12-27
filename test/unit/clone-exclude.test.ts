@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { exitCodeOf } from '../../src/cli/errors.js';
 import { cloneExclude } from '../../src/names.js';
 import { ensureCloneExclude } from '../../src/workers/exclude.js';
 import { createFakeDeps, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
@@ -80,14 +79,14 @@ describe('the exclude entry of a clone', () => {
     expect(deps.files.get(EXCLUDE)).toBe(`${text}${ENTRY}\n`);
   });
 
-  /** The permission bits that the call gives to the new exclude file: the mode of the temporary file that it renames. */
+  /** The permission bits that the call gives to the new exclude file: the mode of the atomic write. */
   const modeOfNewFile = async (deps: FakeDeps): Promise<number | undefined> => {
     let given: number | undefined;
     const fs = {
       ...deps.fs,
-      writeTextExclusive: async (path: string, text: string, mode: number) => {
-        if (path.startsWith(`${EXCLUDE}.tmp-`)) given = mode;
-        return deps.fs.writeTextExclusive(path, text, mode);
+      writeTextAtomic: async (path: string, text: string, mode: number) => {
+        if (path === EXCLUDE) given = mode;
+        return deps.fs.writeTextAtomic(path, text, mode);
       },
     };
     await added({ ...deps, fs });
@@ -123,35 +122,6 @@ describe('the exclude entry of a clone', () => {
     const changed = [...deps.files].filter(([path, text]) => before.get(path) !== text).map(([path]) => path);
     expect(changed).toEqual([EXCLUDE]);
     expect([...deps.files.keys()].filter((path) => path.includes('.lock') || path.includes('.tmp-'))).toEqual([]);
-  });
-
-  it('stops with exit code 4 for an exclude file that is a link, and writes nothing', async () => {
-    const deps = createFakeDeps({
-      run: gitHandler({ repos: { [CLONE]: {} } }).handler,
-      links: { [EXCLUDE]: '/elsewhere/exclude' },
-    });
-    deps.seedDir(COMMON);
-    deps.seed('/elsewhere/exclude', TEMPLATE);
-    const result = await ensureCloneExclude(deps, CLONE);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(exitCodeOf[result.error.kind]).toBe(4);
-      expect(result.error.hint).toContain('factory doctor');
-    }
-    expect(deps.files.get('/elsewhere/exclude')).toBe(TEMPLATE);
-  });
-
-  it('stops with exit code 4 for an info folder that is a link', async () => {
-    const deps = createFakeDeps({
-      run: gitHandler({ repos: { [CLONE]: {} } }).handler,
-      links: { '/w/web/.git/info': '/elsewhere' },
-    });
-    deps.seedDir(COMMON);
-    deps.seedDir('/elsewhere');
-    const result = await ensureCloneExclude(deps, CLONE);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(exitCodeOf[result.error.kind]).toBe(4);
-    expect([...deps.files.keys()].filter((path) => path.startsWith('/elsewhere'))).toEqual([]);
   });
 
   it('fails for an exclude path that is a folder', async () => {

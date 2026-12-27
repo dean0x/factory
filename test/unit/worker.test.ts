@@ -280,6 +280,8 @@ const make = (setup: Setup = {}): Made => {
             ...watched.fs,
             writeTextExclusive: async (path, text, mode) =>
               path === failing ? failure(`cannot write ${path}: disk full`) : watched.fs.writeTextExclusive(path, text, mode),
+            writeTextAtomic: async (path, text, mode) =>
+              path === failing ? failure(`cannot write ${path}: disk full`) : watched.fs.writeTextAtomic(path, text, mode),
           },
     warn: (message) => {
       events.push(`warn: ${message}`);
@@ -358,8 +360,8 @@ describe('worker new: the work, in order', () => {
     const order = [
       indexOf(made, 'git worktree-add'),
       indexOf(made, `writeTextExclusive ${RECORD}`),
-      indexOf(made, `writeTextExclusive ${EXCLUDE}.tmp-`),
-      indexOf(made, `writeTextExclusive ${SETTINGS_FILE}.tmp-`),
+      indexOf(made, `writeTextAtomic ${EXCLUDE}`),
+      indexOf(made, `writeTextAtomic ${SETTINGS_FILE}`),
       indexOf(made, 'tmux split-window'),
     ];
     expect(order.every((position) => position >= 0)).toBe(true);
@@ -506,8 +508,8 @@ describe('worker new --assignment: the source check and the copy', () => {
     expect(made.deps.files.get(ASSIGNMENT)).toBe(TASK);
     const order = [
       indexOf(made, `writeTextExclusive ${RECORD}`),
-      indexOf(made, `writeTextExclusive ${ASSIGNMENT}.tmp-`),
-      indexOf(made, `writeTextExclusive ${EXCLUDE}.tmp-`),
+      indexOf(made, `writeTextAtomic ${ASSIGNMENT}`),
+      indexOf(made, `writeTextAtomic ${EXCLUDE}`),
       indexOf(made, 'tmux split-window'),
     ];
     expect(order.every((position) => position >= 0)).toBe(true);
@@ -564,7 +566,7 @@ describe('worker new --assignment: the source check and the copy', () => {
   });
 
   it('a copy that fails is exit 1, keeps the worker, does not launch it, and names the copy by hand and then worker resume', async () => {
-    const made = make({ ...WITH_SOURCE, failWrite: `${ASSIGNMENT}.tmp-4242-0` });
+    const made = make({ ...WITH_SOURCE, failWrite: ASSIGNMENT });
     const error = await failed(made, { assignment: SOURCE });
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('disk full');
@@ -576,7 +578,7 @@ describe('worker new --assignment: the source check and the copy', () => {
     expect(made.deps.dirs.has(COPY)).toBe(true);
     expect(made.deps.files.has(ASSIGNMENT)).toBe(false);
     expect(indexOf(made, 'tmux split-window')).toBe(-1);
-    expect(indexOf(made, `writeTextExclusive ${EXCLUDE}.tmp-`)).toBe(-1);
+    expect(indexOf(made, `writeTextAtomic ${EXCLUDE}`)).toBe(-1);
   });
 });
 
@@ -1033,7 +1035,7 @@ describe('worker new: the hook settings', () => {
     const made = make({ checkout: OWN_SETTINGS });
     await succeeded(made);
     expect(made.deps.files.get(SETTINGS_FILE)).toBe(OWN_SETTINGS);
-    expect(made.events.filter((event) => event.includes(`${SETTINGS_FILE}.tmp-`))).toEqual([]);
+    expect(made.events.filter((event) => event === `writeTextAtomic ${SETTINGS_FILE}`)).toEqual([]);
   });
 });
 
@@ -1080,16 +1082,6 @@ describe('worker new: a tracked settings file that can not get the hooks stops t
     const output = await succeeded(made);
     expect(output.json).toMatchObject({ pane: FIRST_NEW_PANE });
     expect(made.deps.files.get(`${COPY}/.claude/settings.json`)).toBe(text);
-  });
-});
-
-describe('worker new: the link stop of the exclude file', () => {
-  it('stops with exit 4 for an exclude file that is a link', async () => {
-    const made = make({ links: { [EXCLUDE]: '/elsewhere/exclude' }, seed: { '/elsewhere/exclude': TEMPLATE } });
-    const sink = captureSink();
-    expect(await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes'], made.deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toContain(`cannot use ${EXCLUDE}: it is a link`);
-    expect(made.events).not.toContain('tmux split-window');
   });
 });
 
@@ -1224,13 +1216,13 @@ describe('worker new: the exclude entry of the clone', () => {
     const made = make();
     await succeeded(made);
     await succeeded(made, { words: ['new', 'beta'] });
-    expect(made.events.filter((event) => event.startsWith(`writeTextExclusive ${EXCLUDE}.tmp-`))).toHaveLength(1);
+    expect(made.events.filter((event) => event === `writeTextAtomic ${EXCLUDE}`)).toHaveLength(1);
   });
 
-  it('stops with exit 4 and keeps the copy and the record for an exclude file that is a link, and the remedy names factory dismiss', async () => {
-    const made = make({ links: { [EXCLUDE]: '/elsewhere/exclude' }, seed: { '/elsewhere/exclude': TEMPLATE } });
+  it('keeps the copy and the record when the write of the exclude file fails, and the remedy names factory dismiss', async () => {
+    const made = make({ failWrite: EXCLUDE });
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expectKeptCopyHint(error);
     expect(error.hint).toContain(`To start the worker, run ${RESUME}. That command does not make the exclude entry again.`);
     expect(made.deps.files.has(RECORD)).toBe(true);
@@ -1278,10 +1270,10 @@ describe('worker new: the machine warning', () => {
     await succeeded(made);
     const order = [
       indexOf(made, `writeTextExclusive ${RECORD}`),
-      indexOf(made, `writeTextExclusive ${EXCLUDE}.tmp-`),
+      indexOf(made, `writeTextAtomic ${EXCLUDE}`),
       indexOf(made, 'machine memory_pressure'),
       indexOf(made, 'warn: machine memory'),
-      indexOf(made, `writeTextExclusive ${SETTINGS_FILE}.tmp-`),
+      indexOf(made, `writeTextAtomic ${SETTINGS_FILE}`),
       indexOf(made, 'tmux split-window'),
     ];
     expect(order.every((position) => position >= 0)).toBe(true);
@@ -1480,10 +1472,10 @@ describe('worker new --in: a failure after the record exists', () => {
   const badModel = { ...config, core: { ...config.core, session: { ...config.core.session, model: 'not valid' } } };
 
   it.each([
-    { fault: 'inbox', setup: { seed: { [INBOX]: 'in the way\n' } }, message: `cannot write in ${INBOX}`, pane: false },
-    { fault: 'assignment', setup: { seed: { '/work/task.md': 'Do the task.' }, failWrite: `${INBOX}/assignment.md.tmp-4242-0` }, message: 'disk full', pane: false },
+    { fault: 'inbox', setup: { seed: { [INBOX]: 'in the way\n' } }, message: `cannot create ${INBOX}`, pane: false },
+    { fault: 'assignment', setup: { seed: { '/work/task.md': 'Do the task.' }, failWrite: `${INBOX}/assignment.md` }, message: 'disk full', pane: false },
     { fault: 'launch arguments', setup: { config: badModel }, message: 'a model name with a space', pane: false },
-    { fault: 'settings write', setup: { failWrite: `${FOLDER_SETTINGS}.tmp-4242-0` }, message: 'disk full', pane: false },
+    { fault: 'settings write', setup: { failWrite: FOLDER_SETTINGS }, message: 'disk full', pane: false },
     { fault: 'proxy', setup: { config: withSessionProxy(sampleConfig()), fetch: () => failure('no answer') }, message: 'does not answer', pane: false },
     { fault: 'split', setup: { tmux: { failing: 'split-window' } }, message: 'split-window failed', pane: true },
     { fault: 'mark', setup: { tmux: { failing: 'set-option' } }, message: `the pane ${FIRST_NEW_PANE} was closed`, pane: true },
@@ -1631,7 +1623,7 @@ describe('worker new: a failure after the work copy exists', () => {
     const made = make({ seed: { [INBOX]: 'in the way\n' } });
     const error = await failed(made);
     expect(error.kind).toBe('failure');
-    expect(error.message).toContain(`cannot write in ${INBOX}`);
+    expect(error.message).toContain(`cannot create ${INBOX}`);
     expectKeptCopyHint(error);
     expect(error.hint).not.toContain('has no record');
     expect(error.hint).not.toContain('does not make the exclude entry');
@@ -2058,7 +2050,7 @@ describe('worker resume: a conversation that is not on disk', () => {
 
   it('still resumes a conversation that can not be read, and names it', async () => {
     const made = await withWorkers(
-      { links: { [conversationFile(ALPHA_SESSION)]: '/elsewhere' }, seed: { [conversationFile(NEW_SESSION)]: '{}\n' } },
+      { seed: { [conversationFile(ALPHA_SESSION)]: null, [conversationFile(NEW_SESSION)]: '{}\n' } },
       { saved: false },
     );
     const output = await resumed(made);
@@ -2632,7 +2624,7 @@ describe('worker new --in: the dismiss of a worker of the folder', () => {
     return result.text;
   };
   /** The deps in which `act` runs once, to its end, before the first matching file call. */
-  const during = (made: Made, method: 'mkdir' | 'writeTextExclusive', match: (path: string) => boolean, act: () => Promise<void>): Made => {
+  const during = (made: Made, method: 'mkdir' | 'writeTextAtomic', match: (path: string) => boolean, act: () => Promise<void>): Made => {
     let done = false;
     const original = made.deps.fs[method] as (path: string, ...rest: readonly unknown[]) => Promise<unknown>;
     const fs = {
@@ -2713,7 +2705,7 @@ describe('worker new --in: the dismiss of a worker of the folder', () => {
     await succeeded(made, { words: ['new', 'keep'] });
     await ran(made);
     let second = { code: -1, error: '' };
-    const racing = during(made, 'writeTextExclusive', (path) => path.startsWith(`${FOLDER_SETTINGS}.tmp-`), async () => {
+    const racing = during(made, 'writeTextAtomic', (path) => path === FOLDER_SETTINGS, async () => {
       second = await runNewCli(made, NEW_BETA);
     });
     await dismissed(racing);
@@ -2839,7 +2831,7 @@ describe('worker new --in: the folder after the last dismiss of its workers', ()
   });
 
   it('leaves no folder .claude after a start that failed at the settings write', async () => {
-    const made = await folderWith(null, KEEP, { failWrite: `${FOLDER_SETTINGS}.tmp-4242-0` });
+    const made = await folderWith(null, KEEP, { failWrite: FOLDER_SETTINGS });
     const before = await snapshotOf(made);
     const failed = await runNewCli(made, argsOf('alpha'));
     expect(failed.error).toContain('disk full');

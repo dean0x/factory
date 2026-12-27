@@ -408,26 +408,6 @@ describe('dismiss ID: the dry run', () => {
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it('is a security stop when another user owns the inbox folder', async () => {
-      const made = await make({ workers: [{ id: 'alpha' }] });
-      made.deps.owners.set(inboxOf('alpha'), (made.deps.uid ?? 0) + 1);
-      const error = await errorOf(made, { words: ['alpha'] });
-      expect(exitCodeOf[error.kind]).toBe(4);
-      await expectNothingChanged(made, ['alpha']);
-    });
-
-    it('is a security stop when a group or other users can write the inbox folder', async () => {
-      const made = await make({ workers: [{ id: 'alpha' }] });
-      made.deps.seed(`${inboxOf('alpha')}/assignment.md`, 'x');
-      made.deps.modes.set(inboxOf('alpha'), 0o770);
-      const error = await errorOf(made, { words: ['alpha'] });
-      expect(error.kind).toBe('safety');
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.message).toContain('a group or other users can write it');
-      await expectNothingChanged(made, ['alpha']);
-      expect(made.deps.files.get(`${inboxOf('alpha')}/assignment.md`)).toBe('x');
-    });
-
     it('is a failure when a file stands in the place of the inbox folder', async () => {
       const made = await make({ workers: [{ id: 'alpha' }] });
       await made.deps.fs.remove(inboxOf('alpha'));
@@ -438,15 +418,6 @@ describe('dismiss ID: the dry run', () => {
       expect(error.message).toContain('it is not a folder');
       await expectNothingChanged(made, ['alpha']);
       expect(made.deps.files.get(inboxOf('alpha'))).toBe('not a folder');
-    });
-
-    it('is a security stop when the inbox is a link, so the files of another folder are never named', async () => {
-      const links: Record<string, string> = {};
-      const made = await make({ workers: [{ id: 'alpha' }], links });
-      links[inboxOf('alpha')] = '/elsewhere';
-      const error = await errorOf(made, { words: ['alpha'] });
-      expect(exitCodeOf[error.kind]).toBe(4);
-      await expectNothingChanged(made, ['alpha']);
     });
 
     it('is no fault when the worker has no inbox folder: there is nothing to delete', async () => {
@@ -2573,7 +2544,6 @@ describe('dismiss ID: a worker with a folder', () => {
     { name: 'the settings file is a link', setup: { settings: null, links: { [SETTINGS]: '/owner/other.json' } }, reason: 'is a link' },
     { name: 'the backup is gone', setup: { old: null }, reason: 'is gone' },
     { name: 'the backup is not JSON', setup: { old: 'not JSON\n' }, reason: 'is not a JSON object' },
-    { name: 'the backup is a link', setup: { links: { [BACKUP]: '/owner/old.json' } }, reason: 'is a link' },
     {
       name: 'the folder is now a settings folder of Claude Code',
       setup: { env: { HOME: '/owner', CLAUDE_CONFIG_DIR: `${FOLDER}/.claude` }, alpha: { pane: false } },
@@ -2676,10 +2646,12 @@ describe('dismiss ID: a worker with a folder', () => {
 
   /** The same node on a machine where `lstat` fails for `denied` and for each path below it, as for a folder with no permission. */
   const withUnreadable = (made: Made, denied: string): Made => {
-    const { lstat } = made.deps.fs;
+    const { lstat, stat } = made.deps.fs;
+    const isDenied = (path: string): boolean => path === denied || path.startsWith(`${denied}/`);
     const fs = {
       ...made.deps.fs,
-      lstat: async (path: string) => (path === denied || path.startsWith(`${denied}/`) ? failure(`cannot read ${path}: EACCES`) : lstat(path)),
+      lstat: async (path: string) => (isDenied(path) ? failure(`cannot read ${path}: EACCES`) : lstat(path)),
+      stat: async (path: string) => (isDenied(path) ? failure(`cannot read ${path}: EACCES`) : stat(path)),
     };
     return { ...made, deps: { ...made.deps, fs } };
   };
@@ -2796,9 +2768,10 @@ describe('dismiss ID: a worker with a folder', () => {
     });
 
     it('gives no copy of a backup that it cannot read, and still removes the worker', async () => {
-      const made = await folderNode({ ...TWO, links: { [BACKUP]: '/owner/old.json' } });
+      const made = await folderNode(TWO);
+      made.deps.invalidUtf8.add(BACKUP);
       const output = await dismissOf(made, 'alpha');
-      expect(textOf(output)).toContain('The worker gamma gets no copy of the backup: cannot read the backup');
+      expect(textOf(output)).toContain('The worker gamma gets no copy of the backup: cannot read ');
       expect(backupNameOf(made, 'gamma')).toBeUndefined();
       expect(await recordState(made, 'alpha')).toBe('absent');
     });
@@ -2825,7 +2798,7 @@ describe('dismiss ID: a worker with a folder', () => {
 
   describe('a step that fails', () => {
     /** The deps in which one file call runs `act` first, once. */
-    const atWrite = (made: Made, method: 'writeTextExclusive' | 'remove', match: (path: string) => boolean, act: () => CliResult<never> | undefined): Made => {
+    const atWrite = (made: Made, method: 'writeTextAtomic' | 'remove', match: (path: string) => boolean, act: () => CliResult<never> | undefined): Made => {
       let done = false;
       const original = made.deps.fs[method] as (path: string, ...rest: readonly unknown[]) => Promise<unknown>;
       const fs = {
@@ -2841,11 +2814,11 @@ describe('dismiss ID: a worker with a folder', () => {
       };
       return { ...made, deps: { ...made.deps, fs } };
     };
-    const isTemporarySettings = (path: string): boolean => path.startsWith(`${SETTINGS}.tmp-`);
+    const isSettings = (path: string): boolean => path === SETTINGS;
 
     it('keeps the record and the values when the settings write fails, and a second run finishes', async () => {
       const made = await folderNode();
-      const failing = atWrite(made, 'writeTextExclusive', isTemporarySettings, () => failure('disk full'));
+      const failing = atWrite(made, 'writeTextAtomic', isSettings, () => failure('disk full'));
       const error = await errorOf(failing, { words: ['alpha'], yes: true });
       expect(error.message).toContain('disk full');
       expect(error.message).toContain('Done before this fault: ended the pane');
@@ -2860,24 +2833,11 @@ describe('dismiss ID: a worker with a folder', () => {
 
     it('names the copy of the backup and the steps left in full sentences when the other record cannot change', async () => {
       const made = await folderNode({ others: [{ id: 'gamma', folder: FOLDER }] });
-      const failing = atWrite(made, 'writeTextExclusive', (path) => path.startsWith(`${recordFileOf('gamma')}.tmp-`), () => failure('disk full'));
+      const failing = atWrite(made, 'writeTextAtomic', (path) => path === recordFileOf('gamma'), () => failure('disk full'));
       const error = await errorOf(failing, { words: ['alpha'], yes: true });
       expect(error.message).toMatch(/^disk full\. A copy of the file is in \S+-claude-settings-worker-gamma\.json\. Done before this fault: /);
       expect(made.deps.files.get(SETTINGS)).toBe(launched());
       expect(backupNameOf(made, 'gamma')).toBeUndefined();
-      expect(await recordState(made, 'alpha')).toBe('valid');
-    });
-
-    it('does not write over a change that comes just before the write', async () => {
-      const made = await folderNode();
-      const later = launched({ model: 'sonnet' });
-      const racing = atWrite(made, 'writeTextExclusive', isTemporarySettings, () => {
-        made.deps.seed(SETTINGS, later);
-        return undefined;
-      });
-      const error = await errorOf(racing, { words: ['alpha'], yes: true });
-      expect(error.message).toContain('the file changed');
-      expect(made.deps.files.get(SETTINGS)).toBe(later);
       expect(await recordState(made, 'alpha')).toBe('valid');
     });
 

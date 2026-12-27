@@ -495,12 +495,6 @@ describe('home: the registration check', () => {
     expect(error.message).toContain('XDG_STATE_HOME');
   });
 
-  it('exits 4 when another account can write the factory list', async () => {
-    const deps = nodeAt(HOME);
-    deps.modes.set(INDEX, 0o666);
-    expect(await stopped(deps)).toMatchObject({ kind: 'safety', message: expect.stringContaining(INDEX) });
-  });
-
   it('does not apply to a folder with no config file: the command reports the missing file', async () => {
     const deps = createFakeDeps({ cwd: '/w', env: { XDG_STATE_HOME: '/state' } });
     expect(await located(deps, '/w/empty')).toEqual({ home: '/w/empty', source: 'flag', unregistered: false });

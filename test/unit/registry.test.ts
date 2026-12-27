@@ -247,22 +247,6 @@ describe('writeWorkerRecord', () => {
     expect(errorOf(result).message).not.toContain('secret-branch-value');
   });
 
-  it('stops with a security refusal when the workers folder is a link, and writes nothing', async () => {
-    const deps = make({ links: { [WORKERS]: '/elsewhere' } });
-    deps.seedDir(WORKERS);
-    const before = snapshot(deps);
-    expect(errorOf(await writeWorkerRecord(deps, HOME, worker())).kind).toBe('safety');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with a security refusal when the folder of the worker is a link, and writes nothing', async () => {
-    const deps = make({ links: { [`${WORKERS}/web-search`]: '/elsewhere' } });
-    deps.seedDir(WORKERS);
-    const before = snapshot(deps);
-    expect(errorOf(await writeWorkerRecord(deps, HOME, worker())).kind).toBe('safety');
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('fails when the workers folder is a file', async () => {
     const deps = make();
     deps.seed(WORKERS, 'x');
@@ -441,19 +425,6 @@ describe('readWorkerRecord', () => {
     });
   });
 
-  it('gives invalid for a file that is a link, a folder that is a link and a workers folder that is a link, and reads no file', async () => {
-    for (const link of [recordPath('web-search'), `${WORKERS}/web-search`, WORKERS]) {
-      const deps = make({ links: { [link]: '/elsewhere' } });
-      seedRecord(deps);
-      const reads: string[] = [];
-      const watched = withFsWatch(deps, (method, path) => {
-        if (method.startsWith('read')) reads.push(path);
-      });
-      expect(valueOf(await readWorkerRecord(watched, HOME, 'web-search'))).toMatchObject({ state: 'invalid' });
-      expect(reads).toEqual([]);
-    }
-  });
-
   it('gives invalid when the record path is a folder', async () => {
     const deps = make();
     deps.seedDir(recordPath('web-search'));
@@ -549,22 +520,6 @@ describe('removeWorkerRecord (the free of a worker)', () => {
     expect(valueOf(await removeWorkerRecord(deps, HOME, 'web-search'))).toBeUndefined();
   });
 
-  it('stops with exit 4 and removes nothing when the folder of the worker is a link', async () => {
-    const deps = make({ links: { [`${WORKERS}/web-search`]: '/elsewhere' } });
-    seedRecord(deps, 'web-search');
-    const before = snapshot(deps);
-    expect(errorOf(await removeWorkerRecord(deps, HOME, 'web-search')).kind).toBe('safety');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with exit 4 and removes nothing when the workers folder is a link', async () => {
-    const deps = make({ links: { [WORKERS]: '/elsewhere' } });
-    seedRecord(deps, 'web-search');
-    const before = snapshot(deps);
-    expect(errorOf(await removeWorkerRecord(deps, HOME, 'web-search')).kind).toBe('safety');
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('removes nothing for an id that is not a slug, and touches no path', async () => {
     const deps = make();
     seedRecord(deps, 'web-search');
@@ -576,7 +531,7 @@ describe('removeWorkerRecord (the free of a worker)', () => {
   });
 });
 
-describe('readCheckedFile: the cause of a file that is not valid', () => {
+describe('readCheckedFile: the reason of a file that is not valid', () => {
   const FOLDER = '/h/node/.factory/resume';
   const FILE = `${FOLDER}/demo.md`;
   const folders = [{ path: FOLDER, what: 'the resume folder' }];
@@ -585,13 +540,13 @@ describe('readCheckedFile: the cause of a file that is not valid', () => {
 
   const readOfDeps = async (deps: Deps) => valueOf(await readCheckedFile(deps, folders, file, MAX));
 
-  /** The deps with `lstat` of one path answered by the test: for a kind that the fake file system has no way to make. */
+  /** The deps with `stat` of one path answered by the test: for a kind that the fake file system has no way to make. */
   const withKind = (deps: FakeDeps, path: string, kind: 'other'): Deps => ({
     ...deps,
-    fs: { ...deps.fs, lstat: async (asked: string) => (asked === path ? ok(kind) : deps.fs.lstat(asked)) },
+    fs: { ...deps.fs, stat: async (asked: string) => (asked === path ? ok(kind) : deps.fs.stat(asked)) },
   });
 
-  it('gives the text of a regular file inside the limit, and no cause', async () => {
+  it('gives the text of a regular file inside the limit', async () => {
     const deps = make();
     deps.seed(FILE, 'resume');
     expect(await readOfDeps(deps)).toEqual({ state: 'text', text: 'resume' });
@@ -604,42 +559,29 @@ describe('readCheckedFile: the cause of a file that is not valid', () => {
     expect(await readOfDeps(make())).toEqual({ state: 'absent' });
   });
 
-  it('gives the cause link for a file that is a link', async () => {
-    const deps = make({ links: { [FILE]: '/elsewhere/demo.md' } });
-    deps.seedDir(FOLDER);
-    deps.seed('/elsewhere/demo.md', 'resume');
-    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', cause: 'link', reason: 'the resume file is a link' });
-  });
-
-  it('gives the cause link for a folder of the chain that is a link, and reads no file below it', async () => {
-    const deps = make({ links: { [FOLDER]: '/elsewhere' } });
-    deps.seed(FILE, 'resume');
-    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', cause: 'link', reason: 'the resume folder is a link' });
-  });
-
-  it('gives the cause wrong-kind for a file that is a folder', async () => {
+  it('gives the reason for a file that is a folder', async () => {
     const deps = make();
     deps.seedDir(FILE);
-    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', cause: 'wrong-kind', reason: 'the resume file is not a file' });
+    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', reason: 'the resume file is not a file' });
   });
 
-  it('gives the cause wrong-kind for a folder of the chain that is a file', async () => {
+  it('gives the reason for a folder of the chain that is a file', async () => {
     const deps = make();
     deps.seed(FOLDER, 'not a folder');
-    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', cause: 'wrong-kind', reason: 'the resume folder is not a folder' });
+    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', reason: 'the resume folder is not a folder' });
   });
 
-  it('gives the cause wrong-kind for a file that is neither a regular file nor a folder (a FIFO or a device)', async () => {
+  it('gives the reason for a file that is neither a regular file nor a folder (a FIFO or a device)', async () => {
     const deps = make();
     deps.seedDir(FOLDER);
-    expect(await readOfDeps(withKind(deps, FILE, 'other'))).toMatchObject({ state: 'invalid', cause: 'wrong-kind' });
+    expect(await readOfDeps(withKind(deps, FILE, 'other'))).toMatchObject({ state: 'invalid', reason: 'the resume file is not a file' });
   });
 
-  it('gives the cause size for a file above the limit, and reads none of its text', async () => {
+  it('gives the reason for a file above the limit, and reads none of its text', async () => {
     const deps = make();
     deps.seed(FILE, 'x'.repeat(MAX + 1));
     const read = await readOfDeps(deps);
-    expect(read).toMatchObject({ state: 'invalid', cause: 'size', reason: `larger than ${MAX} bytes` });
+    expect(read).toMatchObject({ state: 'invalid', reason: `larger than ${MAX} bytes` });
     expect(read).not.toHaveProperty('text');
   });
 
@@ -727,7 +669,7 @@ describe('listWorkerRecords', () => {
     expect(list.invalid).toEqual([{ name: 'half-made', reason: `the folder has no ${files.workerRecord}` }]);
   });
 
-  it('names an entry that is a file, an entry that is a link and an entry that is not a slug, and does not follow the link', async () => {
+  it('names an entry that is a file, a linked folder with no record and an entry that is not a slug', async () => {
     const deps = make({ links: { [`${WORKERS}/linked`]: '/elsewhere' } });
     seedRecord(deps, 'api-fix');
     deps.seed(`${WORKERS}/notes`, 'x');
@@ -757,13 +699,6 @@ describe('listWorkerRecords', () => {
     const list = valueOf(await listWorkerRecords(broken, HOME));
     expect(list.workers.map((entry) => entry.id)).toEqual(['docs']);
     expect(list.invalid.map((entry) => entry.name)).toEqual(['api-fix']);
-  });
-
-  it('stops with a security refusal when the workers folder is a link', async () => {
-    const deps = make({ links: { [WORKERS]: '/elsewhere' } });
-    deps.seedDir(WORKERS);
-    seedRecord(deps);
-    expect(errorOf(await listWorkerRecords(deps, HOME)).kind).toBe('safety');
   });
 
   it('fails when the workers folder is a file', async () => {

@@ -79,9 +79,8 @@ describe('tree target paths', () => {
     { name: 'shared file', path: layout.configFile },
     { name: 'local file', path: layout.localConfigFile },
     { name: 'state folder', path: layout.stateDir },
-  ])('accepts another owner and a group write bit at the $name', async ({ path }) => {
-    const deps = depsWithTarget({ uid: 1000 });
-    deps.owners.set(path, 1001);
+  ])('accepts a group write bit at the $name', async ({ path }) => {
+    const deps = depsWithTarget();
     deps.modes.set(path, 0o770);
 
     expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(ok(CHILD));
@@ -181,12 +180,11 @@ const expectRefusal = async (deps: FakeDeps, reason: string, id = 'branch') => {
 };
 
 describe('tree target checks', () => {
-  it('walks a child whose folders have another owner and can be written by a group', async () => {
+  it('walks a child whose folders can be written by a group', async () => {
     const deps = await setup();
     registerRoot(deps, ROOT, 'root');
     const paths = layoutOf(BRANCH);
     for (const path of [BRANCH, paths.configFile, paths.stateDir]) {
-      deps.owners.set(path, 1001);
       deps.modes.set(path, 0o770);
     }
     const { exit, doc } = await checkTree(deps);

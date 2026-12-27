@@ -78,12 +78,12 @@ describe('the home trust step', () => {
     expect(deps.warned).toEqual([REMEDY]);
   });
 
-  it('does not use a link to the folder that holds the record', async () => {
+  it('finds its record in a folder that a link leads to', async () => {
     const deps = createFakeDeps({ stdinIsTTY: true, stdoutIsTTY: true, links: { [RUNTIME]: '/elsewhere' } });
     deps.seedDir(STATE);
     deps.seed('/elsewhere/home-trust-done', '0\n');
     await runHomeTrust(deps, HOME, AGENT);
     expect(deps.attached).toEqual([]);
-    expect(deps.warned).toEqual([REMEDY]);
+    expect(deps.warned).toEqual([]);
   });
 });

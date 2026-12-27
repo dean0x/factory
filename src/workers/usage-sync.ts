@@ -85,13 +85,13 @@ export const syncUsage = async (
     const supported = await supportedUsageTarget(deps, target);
     if (supported === null) return ok({ kind: 'skipped', reason: 'unsupported' });
     const layout = layoutOf(home);
-    const state = await deps.fs.lstat(layout.stateDir);
+    const state = await deps.fs.stat(layout.stateDir);
     if (!state.ok || state.value !== 'dir') return failure('Cannot use the state folder. No source was sent.');
     const start = await processStartOf(deps, deps.pid);
     if (!start.ok) return failure('Cannot check the sync process. No source was sent.');
     if (signal?.aborted) return syncDeadline();
     return await withFolderLock<UsageSyncOutcome>(deps, {
-      parent: layout.stateDir, folder: layout.runtimeDir, name: 'usage-sync',
+      folder: layout.runtimeDir, name: 'usage-sync',
       mode: privateFile.fileMode, folderMode: privateFile.folderMode,
     }, syncLock, () => sendSource(deps, home, readSource, supported, signal), {
       liveness: { ownStartMs: start.value }, onHeld: () => ok({ kind: 'skipped', reason: 'busy' }),

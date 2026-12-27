@@ -1,7 +1,7 @@
 import { basename, dirname, join, resolve } from 'node:path';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { printable } from '../cli/output.js';
-import { localFileAccess } from '../config/load.js';
+import { hasLocalFile } from '../config/load.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { currentWorkTreeTop, listRepoChildren, MAX_SCAN_ENTRIES, type SkippedFolder } from '../core/git.js';
 import { listedRootAbove, readHomeIndex } from '../core/home-index.js';
@@ -34,13 +34,13 @@ const NOT_PROPOSED = { found: [], skipped: [], truncated: false } as const;
  */
 export type FolderKind = 'received' | 'both' | 'other';
 
-/** The kind of a folder. A local file counts as present when its path is any kind of entry, a dangling link included. */
+/** The kind of a folder. A local file counts as present when its path is any kind of entry. */
 export const folderKindOf = async (deps: Deps, folder: string): Promise<CliResult<FolderKind>> => {
   const layout = layoutOf(folder);
   const config = await deps.fs.stat(layout.configFile);
   if (!config.ok) return config;
   if (config.value !== 'file') return ok('other');
-  const local = await deps.fs.lstat(layout.localConfigFile);
+  const local = await deps.fs.stat(layout.localConfigFile);
   if (!local.ok) return local;
   return ok(local.value === null ? 'received' : 'both');
 };
@@ -96,10 +96,9 @@ export const checkHomeIsNew = async (deps: Deps, home: string): Promise<CliResul
   if (!configKind.ok) return configKind;
   if (configKind.value !== null) return nodeExists(home);
   // A local file with no shared file next to it is not ours to replace: it can hold values of a person.
-  // The command stops with exit 4 when another account owns it or others can write it, as every command does.
-  const localAccess = await localFileAccess(deps, home);
-  if (!localAccess.ok) return localAccess;
-  if (localAccess.value.kind !== 'absent') {
+  const local = await hasLocalFile(deps, home);
+  if (!local.ok) return local;
+  if (local.value) {
     return failure(
       `${files.localConfig} already exists in ${home}`,
       `Move it away, or use another folder. Then run "${commandText(commands.init)}" again.`,

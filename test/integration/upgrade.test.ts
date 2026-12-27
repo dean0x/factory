@@ -289,19 +289,6 @@ describe('factory upgrade (built binary)', () => {
     expect(existsSync(join(box.node, '.factory', 'backups'))).toBe(false);
   });
 
-  it('exits 4 for a local file that is a link, before the mode fix', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    const outside = join(box.root, 'outside.yaml');
-    await rename(path, outside);
-    await chmod(outside, 0o644);
-    await symlink(outside, path);
-    const result = await box.run(['upgrade', '--home', box.node]);
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('factory.local.yaml is a link, so factory does not use it');
-    expect((await stat(outside)).mode & 0o777).toBe(0o644);
-  });
-
   it('works for a node home under a linked parent folder, and stops only for a link below the home', async () => {
     const real = join(box.root, 'real-parent');
     const linked = join(box.root, 'linked-parent');
@@ -349,26 +336,6 @@ describe('factory upgrade (built binary)', () => {
     }
     expect(await box.read(join(box.node, 'factory.yaml'))).toBe(before);
     expect(existsSync(join(box.node, 'factory.local.yaml'))).toBe(false);
-  });
-
-  it('exits 4 for a local file that others can write, names the chmod command and changes no mode', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    await chmod(path, 0o660);
-    const result = await box.run(['upgrade', '--home', box.node]);
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('chmod 600 factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o660);
-  });
-
-  it('sets a local file that others can read back to mode 600 with a notice, and goes on', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    await chmod(path, 0o644);
-    const result = await box.run(['upgrade', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 
   it.each([

@@ -1,7 +1,7 @@
 import { relative } from 'node:path';
 import { inspectBlocks, malformedStep } from '../blocks/status.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { loadConfig, settleLocalMode } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
@@ -175,28 +175,24 @@ export const requireLaunchReady = async (
   return notes;
 };
 
-/** The config of a factory folder that passed the checks before a launch, and the notes of the local file. */
+/** The config of a factory folder that passed the checks before a launch. */
 export interface Prepared {
   readonly config: FactoryConfig;
   /** Notes for a launch that does not render the blocks. A render supplies its own notices. */
   readonly launchNotes: readonly string[];
-  readonly notes: readonly string[];
 }
 
 /**
- * The checks of a command that starts a pane, up to the tmux session, in this order: the config, the local mode, the root and the
- * tools. The config that it gives names a proxy only when the local file is the own file of the user (`withOwnProxies`). A command that
+ * The checks of a command that starts a pane, up to the tmux session, in this order: the config, the root and the tools. The config that it gives names a proxy only when the local file is the own file of the user (`withOwnProxies`). A command that
  * has no session to check yet (`reboot` with no session) uses this one, and `prepareLaunch` adds the session check.
  */
 export const prepareRoot = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<Prepared>> => {
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const config = loaded.value;
-  const notes = await settleLocalMode(deps, home, true);
-  if (!notes.ok) return notes;
   const ready = await requireLaunchReady(deps, home, config);
   if (!ready.ok) return ready;
-  return ok({ config: await withOwnProxies(deps, home, config), launchNotes: ready.value, notes: notes.value });
+  return ok({ config: await withOwnProxies(deps, home, config), launchNotes: ready.value });
 };
 
 /**

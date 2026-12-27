@@ -60,30 +60,29 @@ export interface LivenessInput {
 }
 
 /**
- * The end of a take: the lock is taken (with the token that the lock file holds and that `freeLock` needs), the lock stayed with
- * another process for all tries, or the lock path is a link.
+ * The end of a take: the lock is taken (with the token that the lock file holds and that `freeLock` needs), or the lock stayed with
+ * another process for all tries.
  */
 export type LockTake =
   | { readonly kind: 'taken'; readonly token: string }
-  | { readonly kind: 'held' }
-  | { readonly kind: 'link' };
+  | { readonly kind: 'held' };
 
 /** True when a lock or a claim file is older than the stale age: a process that ended left it. */
 const isStale = (deps: Deps, info: PathInfo, policy: LockPolicy): boolean => deps.now().getTime() - info.mtimeMs > policy.staleMs;
 
 /**
  * The text of the lock file, read through one path for the free step, the check of the holder and the check of the liveness: the
- * kind is read first and a link is never followed, then at most `MAX_LOCK_BYTES` bytes. The value is null when the lock path is gone or is
+ * kind is read first, then at most `MAX_LOCK_BYTES` bytes. The value is null when the lock path is gone or is
  * not a plain file. The error is the reason that the file system could not read the lock file.
  */
 const readLockText = async (deps: Deps, lockPath: string): Promise<Result<string | null, string>> => {
-  const kind = await deps.fs.lstat(lockPath);
+  const kind = await deps.fs.stat(lockPath);
   if (!kind.ok) return err(kind.error.message);
   if (kind.value !== 'file') return ok(null);
   const held = await deps.fs.readTextLimited(lockPath, MAX_LOCK_BYTES);
   if (held.ok) return ok(held.value);
   // The file can go between the two calls: a lock file that is gone has no text.
-  const left = await deps.fs.lstat(lockPath);
+  const left = await deps.fs.stat(lockPath);
   return left.ok && left.value === null ? ok(null) : err(held.error.message);
 };
 
@@ -247,9 +246,7 @@ const dropStaleLock = async (deps: Deps, lockPath: string, policy: LockPolicy, l
 /**
  * Take the lock file at the path. The call tries `policy.attempts` times and waits `policy.waitMs` between two tries, so
  * the wait has a fixed bound. A stale lock is taken over in the same try that removes it, and the new lock file holds the token of
- * this call. A lock path that
- * is a link ends the call at once with `link`, and the link is not followed. When the lock is taken, the caller must free it with
- * the token. The error is the reason that a call of the file system failed, or that there is no random text for the token: the
+ * this call. When the lock is taken, the caller must free it with the token. The error is the reason that a call of the file system failed, or that there is no random text for the token: the
  * call takes no lock without a token. The call removes only files: a folder at the lock path stays, and when it is stale, the
  * call ends with an error and takes no lock.
  *
@@ -273,9 +270,6 @@ export const takeLock = async (
     const created = await create();
     if (!created.ok) return err(created.error.message);
     if (created.value) return ok({ kind: 'taken', token });
-    const kind = await deps.fs.lstat(lockPath);
-    if (!kind.ok) return err(kind.error.message);
-    if (kind.value === 'link') return ok({ kind: 'link' });
     const dropped = await dropStaleLock(deps, lockPath, policy, lockEnded);
     if (!dropped.ok) return dropped;
     if (dropped.value) {
@@ -293,7 +287,7 @@ export const takeLock = async (
 /**
  * True when the lock file holds `token`, so the take that made the token still has the lock. A lock file with another text
  * belongs to another process now (this lock went stale and that process took it over). A lock file that is gone, and a lock
- * path that is not a plain file, are not held, and a link is not followed. The error is the reason that the file system could
+ * path that is not a file, are not held. The error is the reason that the file system could
  * not read the lock file. This is the one compare of the token: `freeLock` and a check before a write both call it.
  */
 export const holdsLock = async (deps: Deps, lockPath: string, token: string): Promise<Result<boolean, string>> => {

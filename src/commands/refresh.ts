@@ -180,12 +180,12 @@ const checkPlan = async (deps: Deps, home: string, registry: RecipeRegistry) => 
   const collecting: Deps = { ...deps, warn: (note) => warnings.push(note) };
   const prepared = await prepareRoot(collecting, home, registry);
   if (!prepared.ok) return prepared;
-  const { config, notes } = prepared.value;
+  const { config } = prepared.value;
   const target = { home, config };
   const plan = await checkSession(collecting, target);
   if (!plan.ok) return plan;
   const skips = plan.value?.rows.flatMap(({ skip }) => skip === undefined ? [] : [skipNotice(skip)]) ?? [];
-  return ok({ prepared: prepared.value, target, plan: plan.value, notices: [...warnings, ...notes, ...skips] });
+  return ok({ prepared: prepared.value, target, plan: plan.value, notices: [...warnings, ...skips] });
 };
 
 const dryOutput = (plan: RefreshPlan, warnings: readonly string[]): CommandOutput => {

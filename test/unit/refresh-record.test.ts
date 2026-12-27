@@ -147,16 +147,18 @@ describe('refresh run record', () => {
     expect(await readRefreshRun(deps, HOME)).toEqual(ok(runner));
   });
 
-  it('refuses a record link and never changes its target', async () => {
+  it('writes the record to the file that a link leads to', async () => {
     const { deps } = make();
-    const record = value(await schedule(deps));
+    const old = value(await schedule(deps));
     const target = '/w/other/record';
     const linked = make({ [PATH]: target }).deps;
-    const text = JSON.stringify(record);
-    linked.seed(target, text);
+    linked.seed(target, JSON.stringify(old));
     linked.seedDir(LAYOUT.runtimeDir);
-    expect(await schedule(linked)).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('is a link'), hint: expect.any(String) } });
-    expect(linked.files.get(target)).toBe(text);
+    linked.advance(CLAIM_MS);
+    const record = value(await schedule(linked));
+    expect(await readRefreshRun(linked, HOME)).toEqual(ok(record));
+    expect(JSON.parse(linked.files.get(target) ?? '')).toEqual(record);
+    expect([...linked.files.keys()]).toEqual([target]);
   });
 
   it.each([

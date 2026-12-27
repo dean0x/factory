@@ -161,7 +161,6 @@ describe('readRoleText: the text of the setup file', () => {
 
   it.each([
     ['a file that a group may write', (deps: FakeDeps) => deps.modes.set(FILE, 0o666)],
-    ['a file that another user owns', (deps: FakeDeps) => deps.owners.set(FILE, 2000)],
     ['a control character', (deps: FakeDeps) => deps.seed(FILE, 'Before\u0001after.\n')],
     ['a hidden character', (deps: FakeDeps) => deps.seed(FILE, 'Before\u200bafter.\n')],
   ])('gives the setup text for %s', async (_name, change) => {

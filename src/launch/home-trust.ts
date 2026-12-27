@@ -9,11 +9,9 @@ export const runHomeTrust = async (deps: Deps, home: string, agent: string): Pro
   const { stateDir, runtimeDir, homeTrustFile } = layoutOf(home);
   const label = printable(home);
   const warn = (): void => deps.warn(homeTrustWords.remedy(label, agent));
-  const state = await deps.fs.lstat(stateDir);
+  const state = await deps.fs.stat(stateDir);
   if (!state.ok || state.value !== 'dir') return warn();
-  const runtime = await deps.fs.lstat(runtimeDir);
-  if (!runtime.ok || (runtime.value !== 'dir' && runtime.value !== null)) return warn();
-  const record = await deps.fs.lstat(homeTrustFile);
+  const record = await deps.fs.stat(homeTrustFile);
   if (!record.ok) return warn();
   if (record.value === 'file') return;
   if (record.value !== null || !deps.stdinIsTTY || !deps.stdoutIsTTY) return warn();
@@ -25,10 +23,10 @@ export const runHomeTrust = async (deps: Deps, home: string, agent: string): Pro
   if (end.kind !== 'code' || end.code !== 0) return warn();
 
   // Check again after the attached run, because the owner can leave the question open.
-  const current = await deps.fs.lstat(stateDir);
+  const current = await deps.fs.stat(stateDir);
   if (!current.ok || current.value !== 'dir') return warn();
   const made = await deps.fs.mkdirOne(runtimeDir, privateFile.folderMode);
   if (!made.ok) return warn();
-  const saved = await deps.fs.writeTextAtomic(homeTrustFile, '0\n', stateDir, localFileModes.private);
+  const saved = await deps.fs.writeTextAtomic(homeTrustFile, '0\n', localFileModes.private);
   if (!saved.ok) warn();
 };

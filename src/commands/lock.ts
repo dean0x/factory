@@ -81,12 +81,11 @@ const ONE_TRY: LockPolicy = {
 const LOCK_RUN = commandText(commandLines.lockRun);
 const USAGE_REMEDY = `Run "${commandText(commands.lock)} ${flagText(flags.help)}".`;
 const WAIT_REMEDY = `Wait, then run "${LOCK_RUN}" again. Or tell the ${roles.coordinator}.`;
-const TELL_REMEDY = `Tell the ${roles.coordinator}. When the cause is gone, run "${LOCK_RUN}" again.`;
 const AGAIN_REMEDY = `Run "${LOCK_RUN}" again. If it fails again, tell the ${roles.coordinator}.`;
 
 /** The line of a run that did not start: the fixed word, the reason (it may start with a small letter) and the fact that nothing ran. */
 const stopLine = (word: string, reason: string): string => lockLine(word, `${capitalize(reason)}. The command did not start.`);
-const refused = (reason: string, remedy: string = TELL_REMEDY) => safetyRefusal(stopLine(lockWords.refused, reason), remedy);
+const refused = (reason: string, remedy: string) => safetyRefusal(stopLine(lockWords.refused, reason), remedy);
 const notStarted = (reason: string, remedy: string = AGAIN_REMEDY) => failure(stopLine(lockWords.notStarted, reason), remedy);
 
 /** The result of a child that ended with this exit code. Only the output of the child goes to stdout. */
@@ -159,23 +158,17 @@ interface Place {
   readonly priorityPath: string;
 }
 
-/** The two files in the per-user state folder, with the folder made ready (mode 0700, owned by this user, no group or other write). */
+/** The two files in the per-user state folder. The call makes the folder when it is not there. */
 const placeOf = async (deps: Deps): Promise<CliResult<Place>> => {
-  const lock = await userStatePathOf(deps, files.heavyLock);
-  if (!lock.ok) return refused(lock.error.message, lock.error.hint ?? TELL_REMEDY);
-  if (lock.value === null) {
+  const lockPath = userStatePathOf(deps, files.heavyLock);
+  if (lockPath === null) {
     return notStarted(
       'No state folder is known',
       `Set ${env.userHome} or ${env.stateHome} to an absolute folder, then run "${LOCK_RUN}" again.`,
     );
   }
-  const folder = await preparePrivateFolder(deps, lock.value);
-  if (!folder.ok) {
-    return folder.error.reason === 'io'
-      ? notStarted(folder.error.message)
-      : refused(folder.error.message);
-  }
-  return ok({ lockPath: lock.value, priorityPath: join(dirname(lock.value), files.heavyPriority) });
+  const folder = await preparePrivateFolder(deps, lockPath);
+  return folder.ok ? ok({ lockPath, priorityPath: join(dirname(lockPath), files.heavyPriority) }) : notStarted(folder.error.message);
 };
 
 /** The token of the lock that this run is inside, or null. A token in the environment counts only when the lock file holds it now. */
@@ -204,18 +197,10 @@ interface Held {
 /** A file as one try sees it: it is absent, it cannot be read, or this is its content. */
 type Seen = PrivateRead | 'absent' | 'unreadable';
 
-/**
- * Look at a file of the lock before a take or a read: a link is refused (it is never followed), and so is a folder or a file that another
- * user owns or that a group or another user can write. Any other fault of the file system leaves the file `unreadable`.
- */
-const inspectFile = async (deps: Deps, path: string): Promise<CliResult<Seen>> => {
-  const kind = await deps.fs.lstat(path);
-  if (!kind.ok) return ok('unreadable');
-  if (kind.value === 'link') return refused(`The file ${path} is a link`);
-  if (kind.value === null) return ok('absent');
+/** Read the priority file. A fault of the file system leaves the file `unreadable`. */
+const readPriority = async (deps: Deps, path: string): Promise<Seen> => {
   const read = await readPrivateFile(deps, path, heavyLock.maxPriorityBytes);
-  if (read.ok) return ok(read.value ?? 'absent');
-  return read.error.reason === 'io' ? ok('unreadable') : refused(read.error.message);
+  return read.ok ? read.value ?? 'absent' : 'unreadable';
 };
 
 /** The warning for a priority file that no live run owns. */
@@ -227,64 +212,48 @@ const ignoredNote = (path: string, state: 'ended' | 'invalid'): string =>
  * a run that ended is taken over, with one warning.
  */
 const takePriority = async (deps: Deps, run: Run, warnOnce: (detail: string) => void): Promise<CliResult<string>> => {
-  const seen = await inspectFile(deps, run.place.priorityPath);
-  if (!seen.ok) return seen;
-  if (seen.value !== 'absent' && seen.value !== 'unreadable') {
-    const state = await holderStateOf(deps, seen.value.text, LIVENESS, run.liveness);
+  const seen = await readPriority(deps, run.place.priorityPath);
+  if (seen !== 'absent' && seen !== 'unreadable') {
+    const state = await holderStateOf(deps, seen.text, LIVENESS, run.liveness);
     if (state === 'ended') warnOnce(ignoredNote(run.place.priorityPath, state));
   }
   const taken = await takeLock(deps, run.place.priorityPath, ONE_TRY, run.liveness);
   if (!taken.ok) return notStarted(taken.error);
-  switch (taken.value.kind) {
-    case 'taken':
-      return ok(taken.value.token);
-    case 'held':
-      return notReady(
-        stopLine(lockWords.priorityHeld, `Another run with ${flagText(flags.priority)} goes first now`),
-        WAIT_REMEDY,
-      );
-    case 'link':
-      return refused(`The file ${run.place.priorityPath} is a link`);
-  }
+  return taken.value.kind === 'taken'
+    ? ok(taken.value.token)
+    : notReady(stopLine(lockWords.priorityHeld, `Another run with ${flagText(flags.priority)} goes first now`), WAIT_REMEDY);
 };
 
 /**
  * Whether a live priority file of another run blocks this try. A priority file that does not parse, cannot be read, belongs to a process
  * that ended, or is older than the longest wait counts as no priority, with one warning for the run. No process is signalled.
  */
-const priorityBlocks = async (deps: Deps, run: Run, warnOnce: (detail: string) => void): Promise<CliResult<boolean>> => {
+const priorityBlocks = async (deps: Deps, run: Run, warnOnce: (detail: string) => void): Promise<boolean> => {
   const path = run.place.priorityPath;
-  const inspected = await inspectFile(deps, path);
-  if (!inspected.ok) return inspected;
-  const seen = inspected.value;
-  if (seen === 'absent') return ok(false);
+  const seen = await readPriority(deps, path);
+  if (seen === 'absent') return false;
   if (seen === 'unreadable') {
     warnOnce(`The priority file ${path} cannot be read. It is ignored.`);
-    return ok(false);
+    return false;
   }
   const state = await holderStateOf(deps, seen.text, LIVENESS, run.liveness);
   if (state !== 'live') {
     warnOnce(ignoredNote(path, state));
-    return ok(false);
+    return false;
   }
   if (deps.now().getTime() - seen.mtimeMs >= heavyLock.priorityMaxAgeMs) {
     warnOnce(`The priority file ${path} is older than the longest wait. It is ignored.`);
-    return ok(false);
+    return false;
   }
-  return ok(true);
+  return true;
 };
 
 /** One try to take the lock. The value is the token when the lock is taken, and null when it stays with another run or a priority run goes first. */
 const tryLock = async (deps: Deps, run: Run, warnOnce: (detail: string) => void): Promise<CliResult<string | null>> => {
-  const lockFile = await inspectFile(deps, run.place.lockPath);
-  if (!lockFile.ok) return lockFile;
   // A priority run does not wait for a priority file: the only live one is its own.
-  const blocked = run.priority ? ok(false) : await priorityBlocks(deps, run, warnOnce);
-  if (!blocked.ok) return blocked;
-  if (blocked.value) return ok(null);
+  if (!run.priority && (await priorityBlocks(deps, run, warnOnce))) return ok(null);
   const taken = await takeLock(deps, run.place.lockPath, ONE_TRY, run.liveness);
   if (!taken.ok) return notStarted(taken.error);
-  if (taken.value.kind === 'link') return refused(`The file ${run.place.lockPath} is a link`);
   return ok(taken.value.kind === 'taken' ? taken.value.token : null);
 };
 

@@ -129,45 +129,17 @@ describe('lock run: the files of the lock', () => {
     expect(seen).toEqual({ paths: [`${folder}/${files.heavyLock}`], lock: 0o600, folder: 0o700 });
   });
 
-  it.each([
-    ['the lock path', LOCK, ['run', '--', 'npm']],
-    ['the priority path of a waiter', PRIORITY, ['run', '--', 'npm']],
-    ['the priority path of a priority run', PRIORITY, ['run', '--priority', '--', 'npm']],
-  ])('exits 4 and follows no link at %s', async (_name, linked, argv) => {
-    const deps = fake({ links: { [linked]: '/outside/target' } });
-    deps.seed('/outside/target', 'untouched\n');
-    deps.seedDir(STATE);
-    expectOutcome(await lock(deps, argv), 4, lockWords.refused);
-    expect(deps.attached).toEqual([]);
-    expect(deps.files.get('/outside/target')).toBe('untouched\n');
-  });
-
-  interface Damage {
-    readonly path: string;
-    readonly other?: true;
-    readonly mode?: number;
-    readonly text?: string;
-  }
-
-  it.each<[string, Damage]>([
-    ['a folder of another user', { path: STATE, other: true }],
-    ['a folder that a group can write', { path: STATE, mode: 0o770 }],
-    ['a lock file of another user', { path: LOCK, other: true, text: LIVE_HOLDER }],
-    ['a lock file that others can write', { path: LOCK, mode: 0o666, text: LIVE_HOLDER }],
-    ['a priority file of another user', { path: PRIORITY, other: true, text: LIVE_HOLDER }],
-    ['a priority file that a group can write', { path: PRIORITY, mode: 0o620, text: LIVE_HOLDER }],
-  ])('exits 4 for %s and starts no child', async (_name, { path, other, mode, text }) => {
-    for (const argv of [['run', '--', 'npm'], ['run', '--priority', '--', 'npm']]) {
+  it.each([['folder', STATE, 0o770], ['lock file', LOCK, 0o666], ['priority file', PRIORITY, 0o620]])(
+    'uses a %s of any mode', async (_name, path, mode) => {
       const deps = fake();
       deps.seedDir(STATE);
-      if (text !== undefined) deps.seed(path, text);
-      if (other === true) deps.owners.set(path, 0);
-      if (mode !== undefined) deps.modes.set(path, mode);
-      expectOutcome(await lock(deps, argv), 4, lockWords.refused);
-      expect(deps.attached).toEqual([]);
-      if (text !== undefined) expect(deps.files.get(path)).toBe(text);
-    }
-  });
+      if (path !== STATE) deps.seed(path, '');
+      deps.modes.set(path, mode);
+      deps.mtimes.set(path, 0);
+      expect((await lock(deps)).code).toBe(0);
+      expect(deps.attached).toHaveLength(1);
+    },
+  );
 
   it('exits 1 with the NOT STARTED line and a remedy line when no folder is known', async () => {
     const deps = fake({ env: {} });
@@ -178,18 +150,11 @@ describe('lock run: the files of the lock', () => {
     expect(deps.attached).toEqual([]);
   });
 
-  it('chooses the exit code by the typed reason, not by the text', async () => {
+  it('exits 1 with the NOT STARTED line when the folder cannot be made', async () => {
     const base = fake();
-    const sameWords = (message: string) => async () => failure(message);
-    const cases: readonly [string, FakeDeps][] = [
-      ['mkdir', { ...base, fs: { ...base.fs, mkdir: sameWords('cannot create: the folder belongs to another user') } }],
-      ['chmod', { ...base, fs: { ...base.fs, chmod: sameWords('cannot change: can be written by a group or by other users') } }],
-    ];
-    base.seedDir(STATE);
-    for (const [, deps] of cases) {
-      expectOutcome(await lock(deps), 1, lockWords.notStarted);
-      expect(deps.attached).toEqual([]);
-    }
+    const deps = { ...base, fs: { ...base.fs, mkdir: async () => failure('cannot create: EACCES') } };
+    expectOutcome(await lock(deps), 1, lockWords.notStarted);
+    expect(deps.attached).toEqual([]);
   });
 });
 

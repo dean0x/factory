@@ -50,7 +50,7 @@ export const coordinatorSettingsOf = (home: string, command: string, idleCompact
 const keepSettings = (deps: Deps, home: string, workerId: string | null, text: string, command: string): Promise<CliResult<string>> =>
   keepText(deps, home, settingsSuffix(workerId), text, command);
 
-/** The text of the settings backup with this name, read with no link in its path. */
+/** The text of the settings backup with this name. */
 export const readSettingsBackup = async (deps: Deps, home: string, name: string): Promise<CliResult<string>> => {
   const { stateDir, backupsDir } = layoutOf(home);
   const path = join(backupsDir, name);

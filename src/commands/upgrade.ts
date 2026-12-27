@@ -12,7 +12,7 @@ import { asSentence, exitCodeFor, exitCodeOf, failure, usageError, withErrorFact
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
-import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity } from '../config/load.js';
 import { ignoredKeysLine } from '../config/ignored.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { GIT_ENTRY, requireStateRepoCommit, type StateRepoReady } from '../core/git.js';
@@ -151,11 +151,9 @@ const indexUpgraded = async (
   part = false,
 ): Promise<readonly OutLine[]> => {
   const warn = (texts: readonly string[]): readonly OutLine[] => texts.map((text) => ({ level: 'warn', text }));
-  const indexPath = await indexPathOf(deps);
-  if (!indexPath.ok) return warn([`The ${places.list} was not updated: ${indexPath.error.message}`]);
   const config = await loadConfig(deps, home, registry);
   if (!config.ok) return warn([`The ${places.list} was not updated: ${config.error.message}`]);
-  const recorded = await recordNode(deps, indexPath.value, {
+  const recorded = await recordNode(deps, indexPathOf(deps), {
     home,
     id: config.value.core.node.id,
     projects: config.value.recipe.projects.map((project) => project.path),
@@ -281,8 +279,6 @@ const upgradeAt = async (
   const blockSet = planBlockSet(config.value, local.value, upgrade, setupTexts.value);
   if (!blockSet.ok) return blockSet;
   const { config: parsed } = blockSet.value;
-  const modeNotes = await settleLocalMode(deps, home, !options.dryRun);
-  if (!modeNotes.ok) return modeNotes;
 
   const known = blockSet.value.templates.map((template) => template.name);
   // A block can hold an old name from an earlier run, so the old names of every step count, not those of this run only.
@@ -372,7 +368,7 @@ const upgradeAt = async (
     root.value.repo ||
     changes.length > 0 || retired.length > 0 || stopped.value.length > 0 || fileChanges.length > 0 || packetChanges.length > 0;
   // The setting of the old Git hook is inside the git folder, so its removal needs no backup and no commit.
-  const otherChanges = stateChanges || hooks.value.length > 0 || (tree && modeNotes.value.length > 0);
+  const otherChanges = stateChanges || hooks.value.length > 0;
   const changed = otherChanges || oldHookDue;
 
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
@@ -403,7 +399,6 @@ const upgradeAt = async (
     ...(options.dryRun ? dryPacketLines(packetChanges) : []),
     ...resumeLines(changes),
     ...(ignored === null ? [] : [{ level: 'text' as const, text: ignored }]),
-    ...modeNotes.value.map((text): OutLine => ({ level: 'warn', text })),
     ...roleSizeWarnings.map((text): OutLine => ({ level: 'warn', text })),
   ];
   const warnings = lines.filter((line) => line.level === 'warn').map((line) => line.text);
@@ -543,7 +538,7 @@ const upgradeAt = async (
     if (packets.value.length === 0) return ok(undefined);
     for (const [path, expected] of [[layout.configFile, config.value.text],
       [layout.localConfigFile, local.value.kind === 'create' ? null : local.value.text]] as const) {
-      const read = await deps.fs.openChecked(path, { uid: null, maxBytes: maxFileBytes, access: 'content', decode: 'fatal' });
+      const read = await deps.fs.openChecked(path, { maxBytes: maxFileBytes, decode: 'fatal' });
       if (!read.ok || (read.value.state === 'absent' ? expected !== null
         : read.value.state !== 'opened' || read.value.text !== expected)) return packetInputsChanged();
     }

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MANAGER_LAYER } from '../../src/config/schema.js';
@@ -142,16 +142,6 @@ describe('factory node (built binary)', () => {
     expect(result.stderr).toContain('factory init');
   });
 
-  it('exits 4 for a local file that others can write, and changes no mode', async () => {
-    await initNode(manager, 'mgr', 2);
-    const path = join(manager, 'factory.local.yaml');
-    await chmod(path, 0o666);
-    const result = await node('children');
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('chmod 600 factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o666);
-  });
-
   it('shows a child as unknown when its config is of an older schema', async () => {
     await initNode(shop, 'web', 1);
     await initNode(manager, 'mgr', 2);
@@ -211,15 +201,15 @@ describe('factory node send (built binary)', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ schema: 'factory.node-send/v1', id: 'web', session: 'web' });
   });
 
-  it('exits 1 for an inbox that is a link, and writes nothing through the link', async () => {
+  it('writes the message into an inbox that is a link, and the link stays', async () => {
     const task = await readyPair();
     const elsewhere = join(box.root, 'elsewhere');
     await mkdir(elsewhere);
     await symlink(elsewhere, join(shop, '.factory', 'inbox'));
     const result = await node('send', 'web', '--file', task);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain('must not be links');
-    expect(await readdir(elsewhere)).toEqual([]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(await readdir(elsewhere)).toHaveLength(1);
+    expect((await lstat(join(shop, '.factory', 'inbox'))).isSymbolicLink()).toBe(true);
   });
 
   it('sends a task file behind a link to a child behind a link whose .gitignore does not name the inbox', async () => {

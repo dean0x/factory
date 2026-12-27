@@ -38,7 +38,7 @@ afterAll(removeOpenSandboxes);
 
 it('proves the state lock until another command takes it', async () => {
   const lockPath = join(locksDir, stateLock.name + stateLock.lock.suffix);
-  await withStateLock(deps, { stateDir, locksDir }, async (check) => {
+  await withStateLock(deps, { locksDir }, async (check) => {
     expect(await check()).toEqual(ok(undefined));
     await writeFile(lockPath, 'another token\n');
     expect(await check()).toMatchObject({ ok: false, error: {
@@ -502,7 +502,7 @@ it.each(['head', 'lock', 'second write'] as const)('names the full plan after an
     return deps.run(cmd, args, options);
   } };
   let checks = 0;
-  const result = get(await withStateLock(deps, { stateDir, locksDir }, async (check) => {
+  const result = get(await withStateLock(deps, { locksDir }, async (check) => {
     const checkLock = async () => {
       if (fault === 'lock' && ++checks === 3) {
         await writeFile(join(locksDir, stateLock.name + stateLock.lock.suffix), 'another token\n');

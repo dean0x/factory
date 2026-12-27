@@ -424,8 +424,9 @@ describe('upgrade --tree', () => {
     oldSettings(deps, first);
     oldSettings(deps, last);
     stateOld(deps, LEAF);
-    const rename: FakeDeps['fs']['rename'] = async (from, to) => to === last ? failure('disk full') : deps.fs.rename(from, to);
-    const { exitCode, doc } = await documentOf({ ...deps, fs: { ...deps.fs, rename } }, '--yes');
+    const writeTextAtomic: FakeDeps['fs']['writeTextAtomic'] = async (path, text, mode) =>
+      path === last ? failure('disk full') : deps.fs.writeTextAtomic(path, text, mode);
+    const { exitCode, doc } = await documentOf({ ...deps, fs: { ...deps.fs, writeTextAtomic } }, '--yes');
     expect(exitCode).toBe(1);
     expect(doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({
       state: 'fail', reason: treeReasons.upgradeFailed, result: { hookSettings: [first], backup: expect.stringMatching(/^\.factory\/backups\//) },
@@ -442,8 +443,9 @@ describe('upgrade --tree', () => {
       const claude = deps.files.get(layout.claudeMd) ?? '';
       deps.seed(layout.claudeMd, claude.replace('Write your own text', 'Edited setup block'));
     }
-    const rename: FakeDeps['fs']['rename'] = async (from, to) => to === file ? failure('disk full') : deps.fs.rename(from, to);
-    const { exitCode, stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, rename } }, '--yes');
+    const writeTextAtomic: FakeDeps['fs']['writeTextAtomic'] = async (path, text, mode) =>
+      path === file ? failure('disk full') : deps.fs.writeTextAtomic(path, text, mode);
+    const { exitCode, stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, writeTextAtomic } }, '--yes');
     expect(exitCode).toBe(1);
     expect(stderr).toBe('');
     const leaf = stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));

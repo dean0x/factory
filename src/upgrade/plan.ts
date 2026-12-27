@@ -5,7 +5,7 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
-import { localFileAccess, requireInit } from '../config/load.js';
+import { hasLocalFile, requireInit } from '../config/load.js';
 import { mixConfigValue, SPLIT_SCHEMA_VERSION } from '../config/schema.js';
 import { GIT_ENTRY } from '../core/git.js';
 import { requireNoLinks } from '../core/root-paths.js';
@@ -120,8 +120,7 @@ export const planFile = async (deps: Deps, path: string, file: UpgradeFile): Pro
 export type LocalPlan = FilePlan | { readonly kind: 'create' };
 
 /**
- * Plan the local file. A local file that another account owns, or that others can write, stops the upgrade (exit 4).
- * A missing local file next to a current shared file stops it too (exit 2), and nothing is written.
+ * Plan the local file. A missing local file next to a current shared file stops the upgrade (exit 2), and nothing is written.
  */
 export const planLocal = async (
   deps: Deps,
@@ -129,17 +128,17 @@ export const planLocal = async (
   config: FilePlan,
   upgrade: UpgradeSpec,
 ): Promise<CliResult<LocalPlan>> => {
-  const access = await localFileAccess(deps, layout.home);
-  if (!access.ok) return access;
+  const present = await hasLocalFile(deps, layout.home);
+  if (!present.ok) return present;
   if (config.kind === 'migrate' && config.from < SPLIT_SCHEMA_VERSION) {
-    return access.value.kind === 'absent'
+    return !present.value
       ? ok({ kind: 'create' })
       : failure(
           `${upgrade.local.spec.file} exists already, but ${upgrade.config.spec.file} has ${upgrade.config.spec.key} ${config.from}`,
           `Move ${upgrade.local.spec.file} away, then run "${commandText(commands.upgrade)}" again.`,
         );
   }
-  return access.value.kind === 'absent' ? requireInit() : planFile(deps, layout.localConfigFile, upgrade.local);
+  return present.value ? planFile(deps, layout.localConfigFile, upgrade.local) : requireInit();
 };
 
 /** The value of a file as it is after the migrations. A failing migration stops the upgrade here. */

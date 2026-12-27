@@ -368,17 +368,6 @@ describe('worker mark: a hold file that is a link', () => {
     expect(removed).toEqual([hold]);
     expect(deps.files.get('/elsewhere/hold')).toBe('parked\n');
   });
-
-  it('never removes a hold file under a linked folder of the workers or of the worker', async () => {
-    for (const linked of [layoutOf(HOME).workersDir, workerPathsOf(HOME, 'alpha').dir]) {
-      const made = await linkedNode({ [linked]: '/elsewhere/folder' }, []);
-      made.deps.seed(workerPathsOf(HOME, 'alpha').holdFile, 'parked\n');
-      const result = await writeHold(made.deps, HOME, 'alpha', 'none');
-      const { removed } = made;
-      expect(result.ok ? 'removed' : result.error.kind, linked).toBe('safety');
-      expect(removed, linked).toEqual([]);
-    }
-  });
 });
 
 describe('worker list: the state from the last event', () => {
@@ -496,10 +485,10 @@ describe('worker list: the state from the last event', () => {
         { id: 'beta', line: { event: 'Stop', percent: 6 } },
       ],
     });
-    const lstat = made.deps.fs.lstat;
+    const { stat } = made.deps.fs;
     const broken: FakeDeps = {
       ...made.deps,
-      fs: { ...made.deps.fs, lstat: async (path) => (path.includes('alpha/last-session') ? failure('cannot stat: EIO') : lstat(path)) },
+      fs: { ...made.deps.fs, stat: async (path) => (path.includes('alpha/last-session') ? failure('cannot stat: EIO') : stat(path)) },
     };
     const result = await runWorker(broken, options());
     if (!result.ok) throw new Error(result.error.message);
@@ -917,12 +906,6 @@ describe('worker mark: the hold word of a worker', () => {
     expect(output.warnings[0]).not.toContain('more');
   });
 
-  it('gives null and a warning for a hold file that is a link, and does not follow it', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], links: { [holdFile('alpha')]: '/elsewhere/hold' } });
-    const output = await listed(made);
-    expect(jsonOf(output).workers[0]?.hold).toBeNull();
-    expect(output.warnings).toEqual(['cannot read the hold word of the worker alpha: the hold file is a link']);
-  });
   it('gives null and a warning for a hold file that is larger than the bound', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
     made.deps.seed(holdFile('alpha'), `parked\n${' '.repeat(64)}`);
@@ -931,15 +914,7 @@ describe('worker mark: the hold word of a worker', () => {
     expect(output.warnings).toEqual(['cannot read the hold word of the worker alpha: larger than 64 bytes']);
   });
 
-  it('stops with a security refusal for a new hold word when the hold file is a link', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], links: { [holdFile('alpha')]: '/elsewhere/hold' } });
-    const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', 'parked'] }));
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.kind).toBe('safety');
-    expect(made.deps.files.has('/elsewhere/hold')).toBe(false);
-  });
-
-  it('refuses a folder of the worker that is a link with exit 2, and writes nothing', async () => {
+  it('refuses a worker whose folder is a link to nothing with exit 2, and writes nothing', async () => {
     const dir = workerPathsOf(HOME, 'alpha').dir;
     for (const word of ['parked', 'none']) {
       const made = await make({ links: { [dir]: '/elsewhere' } });

@@ -66,15 +66,6 @@ describe('the private merge store', () => {
     expect(await readBase(deps, layout, hash)).toBeNull();
   });
 
-  it('does not use a base file that belongs to another user', async () => {
-    const { deps } = await make();
-    const hash = sha256Hex(entry.body);
-    deps.seed(basePath, entry.body);
-    expect(await readBase(deps, layout, hash)).toBe(entry.body);
-    deps.owners.set(basePath, (deps.uid ?? 0) + 1);
-    expect(await readBase(deps, layout, hash)).toBeNull();
-  });
-
   it('does not use a base file over the byte limit even if its hash matches', async () => {
     const { deps } = await make();
     const body = 'x'.repeat(mergeLimits.maxBytes);
@@ -100,15 +91,12 @@ describe('the private merge store', () => {
     expect(deps.modes.get(basePath)).toBe(0o600);
   });
 
-  it.each(['link', 'folder', 'other owner'])('names the item to remove when a base is a %s', async (fault) => {
-    const deps = makeDeps(fault === 'link' ? { [basePath]: '/elsewhere' } : {});
-    const { changes, before } = await make(deps);
-    if (fault === 'folder') deps.seedDir(basePath);
-    else deps.seed(basePath, entry.body);
-    if (fault === 'other owner') deps.owners.set(basePath, (deps.uid ?? 0) + 1);
+  it('names the item to remove when a base is a folder', async () => {
+    const { deps, changes, before } = await make();
+    deps.seedDir(basePath);
     expect(await writeBlockPlans(deps, HOME, changes, commands.init)).toEqual({ ok: false, error: {
       kind: 'safety',
-      message: `cannot use .factory/merge/bases/${sha256Hex(entry.body)}: it is not a plain file of this user`,
+      message: `cannot use .factory/merge/bases/${sha256Hex(entry.body)}: it is not a file`,
       hint: 'Remove this item, then run "factory init" again.',
     } });
     expect(deps.files.get(layout.claudeMd)).toBe(before);
@@ -117,8 +105,7 @@ describe('the private merge store', () => {
 
   it('keeps a repaired base if the next write fails', async () => {
     const { deps, changes, before } = await make();
-    deps.seed(basePath, entry.body);
-    deps.modes.set(basePath, 0o644);
+    deps.seed(basePath, 'Old base text.');
     const fs = { ...deps.fs, writeTextAtomic: async (...args: Parameters<typeof deps.fs.writeTextAtomic>) =>
       args[0] === layout.claudeMd ? { ok: false, error: { kind: 'failure', message: 'disk full' } } as const : deps.fs.writeTextAtomic(...args) };
     expect(await writeBlockPlans({ ...deps, fs }, HOME, changes, commands.init)).toEqual({ ok: false, error: { kind: 'failure', message: 'disk full' } });
@@ -143,35 +130,15 @@ describe('the private merge store', () => {
     expect(deps.dirs.has(layout.mergeDir)).toBe(false);
   });
 
-  it.each(['link', 'other owner', 'group write', 'other write'])('refuses a store folder with %s', async (fault) => {
-    const deps = makeDeps(fault === 'link' ? { [layout.mergeDir]: '/elsewhere' } : {});
-    const { changes, before } = await make(deps);
-    await deps.fs.mkdir(layout.mergeDir);
-    if (fault === 'other owner') deps.owners.set(layout.mergeDir, (deps.uid ?? 0) + 1);
-    if (fault === 'group write') deps.modes.set(layout.mergeDir, 0o720);
-    if (fault === 'other write') deps.modes.set(layout.mergeDir, 0o702);
-    expect(await startWrites(deps, changes)).toMatchObject({ ok: false, error: { message: expect.stringContaining(layout.mergeDir) } });
-    expect(deps.files.get(layout.claudeMd)).toBe(before);
-    expect(deps.files.has(basePath)).toBe(false);
-  });
-
   describe.each([layout.mergeDir, layout.mergeBasesDir])('read and prune in %s', (folder) => {
-    it.each(['link', 'other owner', 'group write', 'other write'])('refuses a folder with %s and leaves all files intact', async (fault) => {
-      const links: Record<string, string> = {};
-      const { deps } = await make(createFakeDeps({ links }));
-      const hash = sha256Hex(entry.body);
-      deps.seed(basePath, entry.body);
-      expect(await readBase(deps, layout, hash)).toBe(entry.body);
-      if (fault === 'link') links[folder] = '/elsewhere';
-      if (fault === 'other owner') deps.owners.set(folder, (deps.uid ?? 0) + 1);
-      if (fault === 'group write') deps.modes.set(folder, 0o720);
-      if (fault === 'other write') deps.modes.set(folder, 0o702);
+    it('refuses a file in the place of the folder and leaves all files intact', async () => {
+      const { deps } = await make();
+      deps.seed(folder, 'text\n');
       const before = new Map(deps.files);
-      const reason = fault === 'link' ? 'it is not a plain folder' : 'it belongs to another user or other users can write it';
-      const hint = fault === 'link' ? 'Move this item away, then run "factory upgrade" again.'
-        : 'Use a folder that you own and that only you can write, then run "factory upgrade" again.';
-      expect(await readBase(deps, layout, hash)).toBeNull();
-      expect(await pruneBases(deps, layout)).toEqual({ ok: false, error: { kind: 'safety', message: `cannot use ${folder}: ${reason}`, hint } });
+      expect(await readBase(deps, layout, sha256Hex(entry.body))).toBeNull();
+      expect(await pruneBases(deps, layout)).toEqual({ ok: false, error: {
+        kind: 'safety', message: `cannot use ${folder}: it is not a folder`, hint: 'Move this item away, then run "factory upgrade" again.',
+      } });
       expect(deps.files).toEqual(before);
     });
   });

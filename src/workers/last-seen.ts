@@ -12,7 +12,7 @@ import {
 } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
-import { listWorkerRecords, readCheckedFile, readWorkerFile, type WorkerFileRead } from './registry.js';
+import { listWorkerRecords, readCheckedFile, readWorkerFile, type CheckedFileRead } from './registry.js';
 
 /**
  * The last-seen line of a session (design 4.6). The hook of Claude Code writes the last event and its time. A Stop also
@@ -105,27 +105,21 @@ const lineOf = (text: string, sessionId: string): CliResult<LastSeenRead> => {
 };
 
 /**
- * Read the last-seen line of a session. The read caps the bytes, refuses a folder or a file that is a link, and never
- * follows a link. A session id that is not a UUID is invalid, and no path is touched. The failure is a fault of the file
- * system only.
+ * Read the last-seen line of a session. The read caps the bytes. A session id that is not a UUID is invalid, and no path is
+ * touched. The failure is a fault of the file system only.
  */
 export const readLastSeen = async (deps: Deps, home: string, sessionId: string): Promise<CliResult<LastSeenRead>> => {
   if (!isSessionId(sessionId)) return invalid('the session id is not a UUID');
   const folder = layoutOf(home).heartbeatDir;
   const file = join(folder, sessionId);
-  const folderKind = await deps.fs.lstat(folder);
+  const folderKind = await deps.fs.stat(folder);
   if (!folderKind.ok) return folderKind;
   if (folderKind.value === null) return ok({ state: 'absent' });
-  if (folderKind.value === 'link') return invalid('the folder is a link');
   if (folderKind.value !== 'dir') return invalid('the folder is not a folder');
-  const fileKind = await deps.fs.lstat(file);
-  if (!fileKind.ok) return fileKind;
-  if (fileKind.value === null) return ok({ state: 'absent' });
-  if (fileKind.value === 'link') return invalid('it is a link');
-  if (fileKind.value !== 'file') return invalid('it is not a file');
   const info = await deps.fs.statInfo(file);
   if (!info.ok) return info;
   if (info.value === null) return ok({ state: 'absent' });
+  if (info.value.kind !== 'file') return invalid('it is not a file');
   if (info.value.size > lastSeen.maxBytes) return invalid(`larger than ${lastSeen.maxBytes} bytes`);
   const text = await deps.fs.readTextLimited(file, lastSeen.maxBytes);
   return text.ok ? lineOf(text.value, sessionId) : text;
@@ -133,21 +127,18 @@ export const readLastSeen = async (deps: Deps, home: string, sessionId: string):
 
 /**
  * Remove the last-seen file of one session. A session id that is not a UUID is a failure, and no path is touched. A file or a folder
- * that is not there is removed already. A heartbeat folder or a file that is a link, or a file of another kind, is a failure, and
- * nothing is removed.
+ * that is not there is removed already. A path of another kind is a failure, and nothing is removed. A link at the file goes, and its
+ * target stays.
  */
 export const removeLastSeen = async (deps: Deps, home: string, sessionId: string): Promise<CliResult<void>> => {
   if (!isSessionId(sessionId)) return failure('cannot remove a last-seen line: the session id is not a UUID');
   const folder = layoutOf(home).heartbeatDir;
   const file = join(folder, sessionId);
   for (const [path, kind, article] of [[folder, 'dir', 'a folder'], [file, 'file', 'a file']] as const) {
-    const found = await deps.fs.lstat(path);
+    const found = await deps.fs.stat(path);
     if (!found.ok) return found;
     if (found.value === null) return ok(undefined);
-    if (found.value !== kind) {
-      const reason = found.value === 'link' ? 'is a link' : `is not ${article}`;
-      return failure(`cannot remove ${file}: ${path} ${reason}`);
-    }
+    if (found.value !== kind) return failure(`cannot remove ${file}: ${path} is not ${article}`);
   }
   return deps.fs.remove(file);
 };
@@ -232,8 +223,7 @@ const nextLine = (
  *
  * A lock file beside the line (`hookNames.heartbeatLock`) lets one writer at a time read, merge and write. The writer reads
  * the line again and takes the time inside the lock. If the writer does not get the lock within the wait bound, it writes
- * nothing and returns a failure (exit 1). A lock path that is a link gives a security stop (exit 4). On success, the value
- * is the line.
+ * nothing and returns a failure (exit 1). On success, the value is the line.
  *
  * `marker` is the id that the session marker of the writer holds (a slug). A new line records it. A stored line that records
  * another marker is never changed: the write is a failure, so a session of one node or worker can not rewrite the line of a
@@ -251,7 +241,6 @@ export const writeLastSeen = async (
   if (!allowed.ok) return allowed;
   const layout = layoutOf(home);
   const target = {
-    parent: layout.runtimeDir,
     folder: layout.heartbeatDir,
     name: sessionId,
     mode: privateFile.fileMode,
@@ -281,8 +270,7 @@ const writePointer = async (deps: Deps, who: string, target: FolderTarget, sessi
 /**
  * Record the newest session of a worker: the pointer in the folder of the worker holds the session id and a new line. The
  * file is replaced as a whole, so a reader sees the old id or the new id. The write is refused, and nothing changes, for a
- * worker id that is not a slug and a session id that is not a UUID. A folder or a file that is a link is a security stop
- * (exit 4) from the safe write. The caller has checked that the worker has a record.
+ * worker id that is not a slug and a session id that is not a UUID. The caller has checked that the worker has a record.
  */
 export const writeWorkerSession = async (
   deps: Deps,
@@ -295,7 +283,6 @@ export const writeWorkerSession = async (
     deps,
     roles.worker,
     {
-      parent: layoutOf(home).workersDir,
       folder: workerPathsOf(home, workerId).dir,
       name: files.workerLastSession,
       mode: privateFile.fileMode,
@@ -307,9 +294,8 @@ export const writeWorkerSession = async (
 
 /**
  * Record the newest session of the coordinator: the pointer in the run-time folder holds the session id and a new line. The
- * rules are those of `writeWorkerSession`: the file is replaced as a whole, a session id that is not a UUID is refused and
- * nothing changes, and a folder or a file that is a link is a security stop (exit 4). The caller has written the last-seen
- * line of the session first, under the session marker of the node.
+ * rules are those of `writeWorkerSession`: the file is replaced as a whole, and a session id that is not a UUID is refused and
+ * nothing changes. The caller has written the last-seen line of the session first, under the session marker of the node.
  */
 export const writeCoordinatorSession = async (deps: Deps, home: string, sessionId: string): Promise<CliResult<void>> => {
   const layout = layoutOf(home);
@@ -317,7 +303,6 @@ export const writeCoordinatorSession = async (deps: Deps, home: string, sessionI
     deps,
     roles.coordinator,
     {
-      parent: layout.stateDir,
       folder: layout.runtimeDir,
       name: files.coordinatorLastSession,
       mode: privateFile.fileMode,
@@ -357,8 +342,8 @@ const COORDINATOR_POINTER: PointerOwner = { kind: roles.coordinator };
 
 const POINTER_WHAT = 'the pointer';
 
-/** The pointer file of the owner, read with the link and size checks of `readCheckedFile`. */
-const readPointerFile = (deps: Deps, home: string, owner: PointerOwner): Promise<CliResult<WorkerFileRead>> => {
+/** The pointer file of the owner, read with the kind and size checks of `readCheckedFile`. */
+const readPointerFile = (deps: Deps, home: string, owner: PointerOwner): Promise<CliResult<CheckedFileRead>> => {
   if (owner.kind === roles.worker) {
     return readWorkerFile(deps, home, owner.id, { of: 'lastSessionFile', what: POINTER_WHAT, maxBytes: lastSeen.pointerMaxBytes });
   }

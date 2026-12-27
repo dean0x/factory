@@ -6,7 +6,7 @@ import type { DeliverResult } from '../comms/deliver.js';
 import type { ReportCounts } from '../comms/report-schema.js';
 import { fileTransport } from '../comms/transport.js';
 import { addChildText, removeChildText } from '../config/edit.js';
-import { loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import { loadConfig, parseConfigTexts, readNodeIdentity } from '../config/load.js';
 import { COORDINATOR_LAYER, type FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
@@ -59,7 +59,6 @@ interface OpenNode {
   readonly localText: string;
   readonly config: FactoryConfig;
   /** Notes about the files, for example a local file that others could read. */
-  readonly notes: readonly string[];
 }
 
 type Change = { readonly action: 'add' | 'remove'; readonly id: string };
@@ -85,11 +84,9 @@ const openNode = async (
   );
   if (!located.ok) return located;
   const home = located.value.home;
-  // The loader checks the owner and the mode of the local file, and a missing local file is a usage error.
+  // A missing local file is a usage error.
   const config = await loadConfig(deps, home, registry);
   if (!config.ok) return config;
-  const notes = await settleLocalMode(deps, home, true);
-  if (!notes.ok) return notes;
   const layout = layoutOf(home);
   const sharedText = await deps.fs.readTextLimited(layout.configFile, maxFileBytes);
   if (!sharedText.ok) return sharedText;
@@ -101,7 +98,6 @@ const openNode = async (
     localFile: layout.localConfigFile,
     localText: localText.value,
     config: config.value,
-    notes: notes.value,
   });
 };
 
@@ -130,7 +126,7 @@ const rowLines = (rows: readonly ChildRow[]): OutLine[] => {
 
 const childrenOutput = async (
   deps: Deps,
-  node: { readonly home: string; readonly config: FactoryConfig; readonly notes: readonly string[] },
+  node: { readonly home: string; readonly config: FactoryConfig },
   registry: RecipeRegistry,
   intro: readonly OutLine[],
   change?: Change,
@@ -145,7 +141,7 @@ const childrenOutput = async (
       ...(change === undefined ? {} : { change }),
       children: rows,
     },
-    warnings: node.notes,
+    warnings: [],
     failed: false,
   };
 };
@@ -208,7 +204,7 @@ const treeNode = (row: TreeRow): Record<string, unknown> => {
  * command does not fail for it.
  */
 export const treeOutput = (
-  node: { readonly home: string; readonly config: FactoryConfig; readonly notes: readonly string[] },
+  node: { readonly home: string; readonly config: FactoryConfig },
   walk: TreeWalk,
 ): CommandOutput => {
   const { id, layer } = node.config.core.node;
@@ -243,7 +239,7 @@ export const treeOutput = (
       [doc.omitted]: walk.omitted,
       [doc.nodes]: walk.rows.map(treeNode),
     },
-    warnings: node.notes,
+    warnings: [],
     failed: false,
   };
 };
@@ -261,7 +257,7 @@ const writeEdited = async (
   if (!edited.ok) return failure(edited.error);
   const checked = parseConfigTexts(node.sharedText, edited.value, registry);
   if (!checked.ok) return err({ ...checked.error, message: `${checked.error.message}. Nothing was changed.` });
-  const written = await deps.fs.writeTextAtomic(node.localFile, edited.value, node.home);
+  const written = await deps.fs.writeTextAtomic(node.localFile, edited.value);
   return written.ok ? ok(checked.value) : written;
 };
 
@@ -364,7 +360,7 @@ const runAddChild = async (
     const intro: OutLine[] = [
       { level: 'warn', text: `${answer.id} is a child of this ${roles.node} already. Nothing changed.` },
     ];
-    return ok(await childrenOutput(deps, { home, config, notes: node.value.notes }, registry, intro));
+    return ok(await childrenOutput(deps, { home, config }, registry, intro));
   }
   if (known !== undefined) {
     return failure(
@@ -378,7 +374,7 @@ const runAddChild = async (
   if (!written.ok) return written;
   const intro: OutLine[] = [{ level: 'text', text: `Added the child ${answer.id} (layer ${answer.layer}).` }];
   return ok(
-    await childrenOutput(deps, { home, config: written.value, notes: node.value.notes }, registry, intro, {
+    await childrenOutput(deps, { home, config: written.value }, registry, intro, {
       action: 'add',
       id: answer.id,
     }),
@@ -406,7 +402,7 @@ const runRemoveChild = async (
   return ok(
     await childrenOutput(
       deps,
-      { home: node.value.home, config: written.value, notes: node.value.notes },
+      { home: node.value.home, config: written.value },
       registry,
       intro,
       { action: 'remove', id },
@@ -467,7 +463,7 @@ const sentOutput = (node: OpenNode, id: string, session: string, file: string): 
       { level: 'text', text: sendStep },
     ],
     json: { schema: schemaIds.nodeSend, home: node.home, id, session, file, steps: [listCheck, sendStep] },
-    warnings: node.notes,
+    warnings: [],
     failed: false,
   };
 };

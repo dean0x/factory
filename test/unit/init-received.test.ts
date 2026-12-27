@@ -628,8 +628,8 @@ describe('init: the hook settings of a received factory', () => {
         ...deps,
         fs: {
           ...deps.fs,
-          writeTextExclusive: async (path, text, mode) =>
-            path.includes('settings.local.json') ? failure(`cannot write ${path}: disk full`) : deps.fs.writeTextExclusive(path, text, mode),
+          writeTextAtomic: async (path, text, mode) =>
+            path.includes('settings.local.json') ? failure(`cannot write ${path}: disk full`) : deps.fs.writeTextAtomic(path, text, mode),
         },
       };
       const { code, shown } = await runOnTerminal(full);

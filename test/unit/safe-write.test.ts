@@ -1,4 +1,4 @@
-import { mkdtemp, lstat, mkdir, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, lstat, mkdir, readFile, readdir, readlink, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,7 +13,7 @@ const PARENT = '/h/state';
 const FOLDER = '/h/state/last';
 const NAME = 'entry';
 const FILE = `${FOLDER}/${NAME}`;
-const TARGET: FolderTarget = { parent: PARENT, folder: FOLDER, name: NAME, mode: 0o600 };
+const TARGET: FolderTarget = { folder: FOLDER, name: NAME, mode: 0o600 };
 const LOCK: FolderLock = { suffix: '.lock', takeoverSuffix: '.takeover', mode: 0o600, attempts: 3, waitMs: 10, staleMs: 1_000 };
 
 const fakeWithParent = (options: Parameters<typeof createFakeDeps>[0] = {}): FakeDeps => {
@@ -21,9 +21,6 @@ const fakeWithParent = (options: Parameters<typeof createFakeDeps>[0] = {}): Fak
   deps.seedDir(PARENT);
   return deps;
 };
-
-/** The files of the fake as a sorted list, so a test can compare the state before and after a call. */
-const snapshot = (deps: FakeDeps): string => JSON.stringify([...deps.files.entries()].sort(), null, 1) + [...deps.dirs].sort().join(',');
 
 const errorOf = <T>(result: CliResult<T>): { kind: string; message: string; hint?: string } => {
   if (result.ok) throw new Error('the call should have failed');
@@ -48,135 +45,18 @@ describe('safe write: with the fake file system', () => {
     expect([...deps.files.keys()]).toEqual([FILE]);
   });
 
-  it('does not use the atomic write of the file system', async () => {
-    const deps = fakeWithParent();
-    await writeInFolder(deps, TARGET, 'text\n');
-    expect(deps.atomicWrites).toEqual([]);
-  });
-
-  it('refuses a folder that is a link, with a security stop, and changes nothing', async () => {
-    const deps = fakeWithParent({ links: { [FOLDER]: '/outside' } });
-    deps.seed(`/outside/${NAME}`, 'victim');
-    const before = snapshot(deps);
-    const error = errorOf(await writeInFolder(deps, TARGET, 'text\n'));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('it is a link');
-    expect(error.hint).toBe(
-      'Replace the link with a real folder or file. Then run "factory doctor" to check the factory folder.',
-    );
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('refuses a file that is a link, with a security stop, and keeps the target of the link', async () => {
-    const deps = fakeWithParent({ links: { [FILE]: '/outside/target' } });
-    deps.seedDir(FOLDER);
-    deps.seed('/outside/target', 'victim');
-    const before = snapshot(deps);
-    const error = errorOf(await writeInFolder(deps, TARGET, 'text\n'));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('it is a link');
-    expect(snapshot(deps)).toBe(before);
-    expect(deps.files.get('/outside/target')).toBe('victim');
-  });
-
-  it('refuses a folder whose real path is outside the expected parent', async () => {
-    const inner = `${FOLDER}/inner`;
-    const deps = fakeWithParent({ links: { [FOLDER]: '/outside' } });
-    deps.seedDir(inner);
-    deps.seedDir('/outside/inner');
-    const before = snapshot(deps);
-    const error = errorOf(await writeInFolder(deps, { ...TARGET, folder: inner }, 'text\n'));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('outside');
-    expect(error.hint).toBe('Use a real folder in the expected place. Then run "factory doctor" to check the factory folder.');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('refuses the expected parent itself as the folder', async () => {
-    const deps = fakeWithParent();
-    const error = errorOf(await writeInFolder(deps, { ...TARGET, folder: PARENT }, 'text\n'));
-    expect(error.kind).toBe('safety');
-    expect([...deps.files.keys()]).toEqual([]);
-  });
-
-  it('refuses a parent that is a link', async () => {
-    const deps = createFakeDeps({ links: { [PARENT]: '/outside' } });
-    deps.seedDir(PARENT);
-    deps.seedDir('/outside');
-    const error = errorOf(await writeInFolder(deps, TARGET, 'text\n'));
-    expect(error.kind).toBe('safety');
-    expect([...deps.files.keys()]).toEqual([]);
-  });
-
   it('fails, and writes nothing, when the target is a folder', async () => {
     const deps = fakeWithParent();
     deps.seedDir(FILE);
     const error = errorOf(await writeInFolder(deps, TARGET, 'text\n'));
     expect(error.kind).toBe('failure');
-    expect(error.message).toContain('not a file');
     expect([...deps.files.keys()]).toEqual([]);
   });
 
-  it.each(['', '.', '..', 'a/b', '../escape', '/abs'])('refuses the file name %j', async (name) => {
-    const deps = fakeWithParent();
-    const error = errorOf(await writeInFolder(deps, { ...TARGET, name }, 'text\n'));
-    expect(error.kind).toBe('failure');
-    expect([...deps.files.keys()]).toEqual([]);
-  });
-
-  it('takes the next temporary name when one is taken', async () => {
-    const deps = fakeWithParent();
-    let calls = 0;
-    const taken: Deps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        writeTextExclusive: async (path, text, mode) => {
-          calls += 1;
-          return calls === 1 ? { ok: true, value: false } : deps.fs.writeTextExclusive(path, text, mode);
-        },
-      },
-    };
-    expect(await writeInFolder(taken, TARGET, 'text\n')).toEqual({ ok: true, value: undefined });
-    expect(calls).toBe(2);
-    expect(deps.files.get(FILE)).toBe('text\n');
-  });
-
-  it('fails with a bound when every temporary name is taken', async () => {
+  it('fails when the write fails, and leaves the old text', async () => {
     const deps = fakeWithParent();
     deps.seed(FILE, 'old\n');
-    let calls = 0;
-    const taken: Deps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        writeTextExclusive: async () => {
-          calls += 1;
-          return { ok: true, value: false };
-        },
-      },
-    };
-    const error = errorOf(await writeInFolder(taken, TARGET, 'text\n'));
-    expect(error.kind).toBe('failure');
-    expect(calls).toBeGreaterThan(1);
-    expect(calls).toBeLessThanOrEqual(16);
-    expect(deps.files.get(FILE)).toBe('old\n');
-  });
-
-  it('keeps the old text and removes the temporary file when the rename fails', async () => {
-    const deps = fakeWithParent();
-    deps.seed(FILE, 'old\n');
-    const broken: Deps = { ...deps, fs: { ...deps.fs, rename: async () => failure('disk full') } };
-    const error = errorOf(await writeInFolder(broken, TARGET, 'new\n'));
-    expect(error.message).toContain('disk full');
-    expect(deps.files.get(FILE)).toBe('old\n');
-    expect([...deps.files.keys()]).toEqual([FILE]);
-  });
-
-  it('fails when the temporary file can not be written, and leaves the old text', async () => {
-    const deps = fakeWithParent();
-    deps.seed(FILE, 'old\n');
-    const broken: Deps = { ...deps, fs: { ...deps.fs, writeTextExclusive: async () => failure('disk full') } };
+    const broken: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async () => failure('disk full') } };
     expect(errorOf(await writeInFolder(broken, TARGET, 'new\n')).message).toContain('disk full');
     expect(deps.files.get(FILE)).toBe('old\n');
   });
@@ -214,19 +94,6 @@ describe('safe create: with the fake file system', () => {
     const deps = fakeWithParent({ links: { [FILE]: '/h/elsewhere/victim' } });
     deps.seedDir(FOLDER);
     expect(errorOf(await createInFolder(deps, TARGET, 'new\n')).kind).toBe('failure');
-    expect([...deps.files.keys()]).toEqual([]);
-  });
-
-  it('refuses a folder that is a link, with a security stop, and writes nothing', async () => {
-    const deps = fakeWithParent({ links: { [FOLDER]: '/h/elsewhere' } });
-    deps.seedDir(FOLDER);
-    expect(errorOf(await createInFolder(deps, TARGET, 'new\n')).kind).toBe('safety');
-    expect([...deps.files.keys()]).toEqual([]);
-  });
-
-  it('refuses a name that is not a plain name', async () => {
-    const deps = fakeWithParent();
-    expect(errorOf(await createInFolder(deps, { ...TARGET, name: '../escape' }, 'x')).kind).toBe('failure');
     expect([...deps.files.keys()]).toEqual([]);
   });
 
@@ -337,38 +204,16 @@ describe('safe lock: with the fake file system', () => {
     expect([...deps.files.entries()]).toEqual([[lockFile, '1\n']]);
   });
 
-  it('refuses a folder that is a link, with a security stop, and makes no lock file', async () => {
-    const deps = fakeWithParent({ links: { [FOLDER]: '/outside' } });
-    deps.seedDir(FOLDER);
-    deps.seedDir('/outside');
-    let ran = false;
-    const result = await withFolderLock(deps, TARGET, LOCK, async () => {
-      ran = true;
-      return done();
-    });
-    expect(errorOf(result).kind).toBe('safety');
-    expect(ran).toBe(false);
-    expect(deps.files.size).toBe(0);
-  });
-
-  it('refuses a lock path that is a link, with a security stop, and does not run the work', async () => {
+  it('does not run the work when a link that leads to nothing is at the lock path, and names the path', async () => {
     const deps = fakeWithParent({ links: { [lockFile]: '/outside/target' } });
-    deps.seed('/outside/target', 'victim');
     let ran = false;
     const result = await withFolderLock(deps, TARGET, LOCK, async () => {
       ran = true;
       return done();
     });
-    expect(errorOf(result)).toMatchObject({ kind: 'safety', message: expect.stringContaining(lockFile) });
+    expect(errorOf(result)).toMatchObject({ kind: 'failure', message: expect.stringContaining(lockFile) });
     expect(ran).toBe(false);
-    expect(deps.sleeps).toEqual([]);
-    expect(deps.files.get('/outside/target')).toBe('victim');
-  });
-
-  it.each(['', '.', '..', 'a/b', '../x'])('refuses the name %j, which is not a plain name, and makes no lock file', async (name) => {
-    const deps = fakeWithParent();
-    expect(errorOf(await withFolderLock(deps, { ...TARGET, name }, LOCK, done)).message).toContain('not a plain name');
-    expect(deps.files.size).toBe(0);
+    expect([...deps.files.keys()]).toEqual([]);
   });
 
   it('fails with the reason when the lock file can not be made', async () => {
@@ -387,7 +232,7 @@ describe('safe write: with the real file system', () => {
     const parent = join(dir, `case-${(counter += 1)}`);
     await mkdir(parent);
     const folder = join(parent, 'last');
-    return { parent, folder, target: { parent, folder, name: NAME, mode: 0o600, folderMode: 0o700 } };
+    return { parent, folder, target: { folder, name: NAME, mode: 0o600, folderMode: 0o700 } };
   };
 
   beforeAll(async () => {
@@ -440,59 +285,55 @@ describe('safe write: with the real file system', () => {
     await expect(lstat(parent)).rejects.toThrow();
   });
 
-  it('refuses a folder that is a link and leaves the folder behind the link as it was', async () => {
-    const { parent, folder, target } = await fresh();
-    const outside = join(parent, 'outside');
-    await mkdir(outside);
-    await writeFile(join(outside, NAME), 'victim', 'utf8');
-    await symlink(outside, folder);
-    const error = errorOf(await writeInFolder(deps, target, 'text\n'));
-    expect(error.kind).toBe('safety');
-    expect(await readFile(join(outside, NAME), 'utf8')).toBe('victim');
-    expect(await readdir(outside)).toEqual([NAME]);
-  });
-
-  it('refuses a file that is a link and leaves the target of the link as it was', async () => {
+  it('changes the linked file when the file is a link, and the link stays', async () => {
     const { parent, folder, target } = await fresh();
     await mkdir(folder);
-    const victim = join(parent, 'victim.txt');
-    await writeFile(victim, 'victim', 'utf8');
-    await symlink(victim, join(folder, NAME));
-    const error = errorOf(await writeInFolder(deps, target, 'text\n'));
-    expect(error.kind).toBe('safety');
-    expect(await readFile(victim, 'utf8')).toBe('victim');
+    const real = join(parent, 'real.txt');
+    await writeFile(real, 'old\n', 'utf8');
+    await symlink(real, join(folder, NAME));
+    expect(await writeInFolder(deps, target, 'new\n')).toEqual({ ok: true, value: undefined });
+    expect(await readFile(real, 'utf8')).toBe('new\n');
+    expect(await readlink(join(folder, NAME))).toBe(real);
     expect(await readdir(folder)).toEqual([NAME]);
+    expect((await readdir(parent)).sort()).toEqual(['last', 'real.txt']);
   });
 
-  it('refuses a file that is a link to a path that does not exist', async () => {
+  it('writes into the linked folder when the folder is a link, and the link stays', async () => {
+    const { parent, folder, target } = await fresh();
+    const real = join(parent, 'real');
+    await mkdir(real);
+    await symlink(real, folder);
+    expect(await writeInFolder(deps, target, 'text\n')).toEqual({ ok: true, value: undefined });
+    expect(await readFile(join(real, NAME), 'utf8')).toBe('text\n');
+    expect(await readlink(folder)).toBe(real);
+    expect(await readdir(real)).toEqual([NAME]);
+  });
+
+  it('puts the file in the place of a link that leads to nothing', async () => {
     const { parent, folder, target } = await fresh();
     await mkdir(folder);
-    const missing = join(parent, 'missing.txt');
-    await symlink(missing, join(folder, NAME));
-    expect(errorOf(await writeInFolder(deps, target, 'text\n')).kind).toBe('safety');
-    expect(await lstat(missing).catch(() => null)).toBeNull();
-  });
-
-  it('refuses a folder whose real path is outside the expected parent', async () => {
-    const { parent, folder, target } = await fresh();
-    const outside = `${parent}-outside`;
-    await mkdir(join(outside, 'inner'), { recursive: true });
-    await symlink(outside, folder);
-    const inner = join(folder, 'inner');
-    const error = errorOf(await writeInFolder(deps, { ...target, folder: inner }, 'text\n'));
-    expect(error.kind).toBe('safety');
-    expect(await readdir(join(outside, 'inner'))).toEqual([]);
-  });
-
-  it('accepts a parent that is reached through a link in a folder above it', async () => {
-    const { parent } = await fresh();
-    const real = join(parent, 'real');
-    await mkdir(join(real, 'state'), { recursive: true });
-    const via = join(parent, 'via');
-    await symlink(real, via);
-    const target: FolderTarget = { parent: join(via, 'state'), folder: join(via, 'state', 'last'), name: NAME, mode: 0o600 };
+    await symlink(join(parent, 'missing.txt'), join(folder, NAME));
     expect(await writeInFolder(deps, target, 'text\n')).toEqual({ ok: true, value: undefined });
-    expect(await readFile(join(real, 'state', 'last', NAME), 'utf8')).toBe('text\n');
+    expect((await lstat(join(folder, NAME))).isFile()).toBe(true);
+    expect(await readFile(join(folder, NAME), 'utf8')).toBe('text\n');
+    expect(await readdir(parent)).toEqual(['last']);
+  });
+
+  it('leaves the old file whole when the write fails in the middle', async () => {
+    const { parent, folder, target } = await fresh();
+    await mkdir(folder);
+    const real = join(parent, 'real');
+    await mkdir(real);
+    await writeFile(join(real, 'file'), 'old\n', 'utf8');
+    await symlink(join(real, 'file'), join(folder, NAME));
+    // The folder of the linked file takes no new entry, so the write stops before it can replace the file.
+    await chmod(real, 0o500);
+    const result = await writeInFolder(deps, target, 'new\n');
+    await chmod(real, 0o700);
+    expect(errorOf(result).kind).toBe('failure');
+    expect(await readFile(join(real, 'file'), 'utf8')).toBe('old\n');
+    expect(await readdir(real)).toEqual(['file']);
+    expect(await readlink(join(folder, NAME))).toBe(join(real, 'file'));
   });
 
   it('lets one writer at a time read and change the file, so five writers lose no step, and leaves no lock file', async () => {
@@ -510,7 +351,7 @@ describe('safe write: with the real file system', () => {
     expect(await readdir(folder)).toEqual([NAME]);
   });
 
-  it('refuses a lock path that is a link and leaves the target of the link as it was', async () => {
+  it('does not run the work when the lock path is a link to a new file, and leaves the target of the link as it was', async () => {
     const { parent, folder, target } = await fresh();
     await mkdir(folder);
     const victim = join(parent, 'victim.txt');
@@ -521,7 +362,7 @@ describe('safe write: with the real file system', () => {
       ran = true;
       return ok(undefined);
     });
-    expect(errorOf(result).kind).toBe('safety');
+    expect(errorOf(result).kind).toBe('failure');
     expect(ran).toBe(false);
     expect(await readFile(victim, 'utf8')).toBe('victim');
     expect(await readdir(folder)).toEqual([`${NAME}.lock`]);

@@ -1,4 +1,4 @@
-import { notReady, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { notReady, type CliResult } from '../cli/errors.js';
 import { holdsAnyOwnCommand, hookSettingsPlaceOf, missingHookEvents, turnsHooksOff } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { processStartSecondOf } from '../core/process-start.js';
@@ -77,7 +77,7 @@ export const requireLineAfterStart = (
 };
 
 export interface ResumeFileRequest {
-  /** The folders above the file, from the top down. Each one is checked: a link is exit 4. */
+  /** The folders above the file, from the top down. */
   readonly folders: readonly NamedPath[];
   readonly file: NamedPath;
   readonly again: string;
@@ -89,9 +89,9 @@ export interface ResumeFile {
 }
 
 /**
- * The resume notes file must be a plain file with text. It is read through `readCheckedFile`, so no link is followed and no more
- * than `maxFileBytes` are read. A file that is missing, empty (also only white space), above the limit or of the wrong kind is
- * exit 3, and the refusal names the file. A link, in the file or in a folder above it, is exit 4. The text is not repeated.
+ * The resume notes file must be a file with text. It is read through `readCheckedFile`, so no more than `maxFileBytes` are read. A
+ * file that is missing, empty (also only white space), above the limit or of the wrong kind is exit 3, and the refusal names the
+ * file. The text is not repeated.
  */
 export const requireResumeFile = async (deps: Deps, request: ResumeFileRequest): Promise<CliResult<ResumeFile>> => {
   const { folders, file, again } = request;
@@ -100,14 +100,7 @@ export const requireResumeFile = async (deps: Deps, request: ResumeFileRequest):
   if (!read.ok) return read;
   const found = read.value;
   if (found.state === 'absent') return notReady(`${file.what} is missing: ${file.path}`, write);
-  if (found.state === 'invalid') {
-    return found.cause === 'link'
-      ? safetyRefusal(
-          `cannot use ${file.path}: ${found.reason}`,
-          `Replace the link with a plain file that holds the notes. Then run "${commandText(again)}" again.`,
-        )
-      : notReady(`cannot use ${file.path}: ${found.reason}`, write);
-  }
+  if (found.state === 'invalid') return notReady(`cannot use ${file.path}: ${found.reason}`, write);
   if (found.text.trim() === '') return notReady(`${file.what} is empty: ${file.path}`, write);
   const info = await deps.fs.statInfo(file.path);
   if (!info.ok) return info;
@@ -137,7 +130,6 @@ const settingsPartsOf = (folder: string): { readonly folders: readonly NamedPath
  * The hook events that lack the own command, the idle value, and the key that turns every hook off, of a parsed settings file.
  * An absent file has no own hook.
  * A file that does not parse, exceeds the limit or has the wrong kind has its own state.
- * A link at the session folder, its `.claude` folder or the file stops the read. Parent folders are not checked.
  */
 export type HookSettingsRead =
   | {
@@ -148,20 +140,17 @@ export type HookSettingsRead =
       readonly hasOwnHook: boolean;
       readonly hooksOff: boolean;
     }
-  | { readonly state: 'not-parsed'; readonly file: string }
-  | { readonly state: 'link'; readonly file: string; readonly reason: string; readonly part: 'file' | 'folder' };
+  | { readonly state: 'not-parsed'; readonly file: string };
 
 /**
  * Read the hook settings file of the session folder and name the events that lack the own command, with the own matcher where an
- * event needs one (`missingHookEvents`). Refuse a link at the session folder, its `.claude` folder or the file.
- * Parent folders are not checked. The read changes nothing.
+ * event needs one (`missingHookEvents`). The read changes nothing.
  */
 export const readHookSettings = async (deps: Deps, folder: string): Promise<CliResult<HookSettingsRead>> => {
   const { folders, file } = settingsPartsOf(folder);
   const read = await readCheckedFile(deps, folders, file, maxFileBytes);
   if (!read.ok) return read;
   const found = read.value;
-  if (found.state === 'invalid' && found.cause === 'link') return ok({ state: 'link', file: file.path, reason: found.reason, part: found.part });
   if (found.state === 'invalid') return ok({ state: 'not-parsed', file: file.path });
   if (found.state === 'absent') {
     return ok({ state: 'plain', file: file.path, missing: hookNames.events, idleCompaction: null, hasOwnHook: false, hooksOff: false });
@@ -199,7 +188,7 @@ export const hooksOffReason = (file: string): string =>
 
 /**
  * The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system only. A
- * folder that is gone, a link, or not fit for a launch does not keep its session: a stop and a dismiss can still end it.
+ * folder that is gone, or not fit for a launch does not keep its session: a stop and a dismiss can still end it.
  */
 export const hooksOffFileOf = async (deps: Deps, worker: WorkerRecord): Promise<CliResult<string | null>> => {
   const read = await readHookSettings(deps, workerFolderOf(worker));
@@ -245,18 +234,12 @@ export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, s
 /**
  * The hook settings file of the session folder must hold the own command of every hook event of the fixed list, and must not turn
  * every hook off (`readHookSettings`). The caller sees what the session does through these events. A missing event, the key that
- * turns every hook off, a file that is not there and a file that does not parse are exit 3. A link is exit 4.
+ * turns every hook off, a file that is not there and a file that does not parse are exit 3.
  */
 export const requireOwnHooks = async (deps: Deps, request: SettingsRequest): Promise<CliResult<void>> => {
   const settings = await readHookSettings(deps, request.folder);
   if (!settings.ok) return settings;
   const found = settings.value;
-  if (found.state === 'link') {
-    return safetyRefusal(
-      `cannot use ${found.file}: ${found.reason}`,
-      `Replace the link with a plain ${found.part}. Run "${commandText(commands.upgrade)}", then "${commandText(request.then)}".`,
-    );
-  }
   if (found.state === 'plain' && found.hooksOff) {
     const start = request.worker === undefined
       ? `Then run "${commandText(commands.reboot)}" outside the tmux session.`

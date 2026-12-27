@@ -6,8 +6,6 @@ import { failure, safetyRefusal, usageError, type CliResult } from '../cli/error
 import type { Deps, TextDecode } from '../core/deps.js';
 import { comparable } from '../core/paths.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
-import { LINK_REMEDY, writeInFolder } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import { commandLines, commandText, files, program, roles, schemaIds, workerRecord } from '../names.js';
 import { isWorkerSettingsBackup } from '../state/kept-texts.js';
@@ -205,21 +203,11 @@ const readOfText = (text: string, id: string, home: string): CliResult<WorkerRea
   return ok({ state: 'valid', record });
 };
 
-/** Why `readCheckedFile` finds a file invalid: a part of the chain is a link, a part is of the wrong kind, or the file is above the limit. */
-export type FileFault = 'link' | 'wrong-kind' | 'size';
-
-/** What `readCheckedFile` finds: the text, a file that can not be used with the reason and the cause, or no file. */
+/** What `readCheckedFile` finds: the text, a file that can not be used and the reason, or no file. */
 export type CheckedFileRead =
   | { readonly state: 'text'; readonly text: string }
-  | { readonly state: 'invalid'; readonly reason: string; readonly cause: 'link'; readonly part: 'file' | 'folder' }
-  | { readonly state: 'invalid'; readonly reason: string; readonly cause: Exclude<FileFault, 'link'> }
+  | { readonly state: 'invalid'; readonly reason: string }
   | { readonly state: 'absent' };
-
-/**
- * What a read of one file in the folder of a worker finds: the text, a file that can not be read and the reason, or no file. A reader
- * that builds the invalid value from another check (an id that is not a slug) gives no cause.
- */
-export type WorkerFileRead = CheckedFileRead | { readonly state: 'invalid'; readonly reason: string };
 
 /** A path that `readCheckedFile` checks, and what it is, for the reason: for example `the pointer`. */
 export interface NamedPath {
@@ -228,11 +216,10 @@ export interface NamedPath {
 }
 
 /**
- * Read a file below a chain of folders. The folders are checked from the top down, then the file: a part that is a link or of
- * the wrong kind is invalid, and a part that is missing is absent. The read never follows a link and caps the bytes. The reason
- * never holds a part of the file. An invalid value has a cause (`link`, `kind` or `size`), so a caller can give a link another exit code
- * than a file of the wrong kind. The text is read with the lenient decode, unless the caller names `fatal`: then a byte sequence that
- * is not UTF-8 is a failure that names the file. The failure is a fault of the file system, or of the bytes of a `fatal` read.
+ * Read a file below a chain of folders. The folders are checked from the top down, then the file: a part of the wrong kind is
+ * invalid, and a part that is missing is absent. The read caps the bytes. The reason never holds a part of the file. The text is read
+ * with the lenient decode, unless the caller names `fatal`: then a byte sequence that is not UTF-8 is a failure that names the file.
+ * The failure is a fault of the file system, or of the bytes of a `fatal` read.
  */
 export const readCheckedFile = async (
   deps: Deps,
@@ -246,18 +233,15 @@ export const readCheckedFile = async (
     { ...file, kind: 'file' as const },
   ];
   for (const { path, kind, what } of parts) {
-    const found = await deps.fs.lstat(path);
+    const found = await deps.fs.stat(path);
     if (!found.ok) return found;
     if (found.value === null) return ok({ state: 'absent' });
-    if (found.value === 'link') return ok({ state: 'invalid', reason: `${what} is a link`, cause: 'link', part: kind === 'dir' ? 'folder' : 'file' });
-    if (found.value !== kind) {
-      return ok({ state: 'invalid', reason: `${what} is not a ${kind === 'dir' ? 'folder' : 'file'}`, cause: 'wrong-kind' });
-    }
+    if (found.value !== kind) return ok({ state: 'invalid', reason: `${what} is not a ${kind === 'dir' ? 'folder' : 'file'}` });
   }
   const info = await deps.fs.statInfo(file.path);
   if (!info.ok) return info;
   if (info.value === null) return ok({ state: 'absent' });
-  if (info.value.size > maxBytes) return ok({ state: 'invalid', reason: `larger than ${maxBytes} bytes`, cause: 'size' });
+  if (info.value.size > maxBytes) return ok({ state: 'invalid', reason: `larger than ${maxBytes} bytes` });
   const text = await deps.fs.readTextLimited(file.path, maxBytes, decode);
   return text.ok ? ok({ state: 'text', text: text.value }) : text;
 };
@@ -271,7 +255,7 @@ export const readWorkerFile = async (
   home: string,
   id: string,
   file: { readonly of: 'recordFile' | 'lastSessionFile' | 'holdFile'; readonly what: string; readonly maxBytes: number },
-): Promise<CliResult<WorkerFileRead>> => {
+): Promise<CliResult<CheckedFileRead>> => {
   if (!isSlug(id)) return ok({ state: 'invalid', reason: `the ${roles.worker} id is not a slug` });
   const paths = workerPathsOf(home, id);
   return readCheckedFile(
@@ -285,7 +269,7 @@ export const readWorkerFile = async (
   );
 };
 
-const readRecordFile = (deps: Deps, home: string, id: string): Promise<CliResult<WorkerFileRead>> =>
+const readRecordFile = (deps: Deps, home: string, id: string): Promise<CliResult<CheckedFileRead>> =>
   readWorkerFile(deps, home, id, { of: 'recordFile', what: 'the record', maxBytes: workerRecord.maxBytes });
 
 /** Read the record of a worker. The checks of the read are those of `readWorkerFile`, then those of `readOfText`. */
@@ -343,34 +327,11 @@ export const requireRecord = async (
   );
 };
 
-/** Whether the folder exists. A link is a security stop (exit 4) and is never followed. A path of another kind is a failure. */
-const folderExists = async (deps: Deps, path: string): Promise<CliResult<boolean>> => {
-  const found = await deps.fs.lstat(path);
-  if (!found.ok) return found;
-  if (found.value === 'link') return safetyRefusal(`cannot write in ${path}: it is a link`, LINK_REMEDY);
-  if (found.value !== null && found.value !== 'dir') return failure(`cannot write in ${path}: it is not a folder`);
-  return ok(found.value === 'dir');
-};
-
-/** Make the folder when it does not exist, with a check for a link before and after the make. */
-const ensureFolder = async (deps: Deps, path: string): Promise<CliResult<void>> => {
-  const exists = await folderExists(deps, path);
-  if (!exists.ok) return exists;
-  if (exists.value) return ok(undefined);
-  const made = await deps.fs.mkdir(path, workerRecord.folderMode);
-  if (!made.ok) return made;
-  // A link can take the place of the new folder before the next write.
-  const again = await folderExists(deps, path);
-  if (!again.ok) return again;
-  return again.value ? ok(undefined) : failure(`cannot write in ${path}: the folder is gone`);
-};
-
 /**
  * Write the record of a new worker, with the time of the clock, into a file of its own. The file is made with the exclusive
  * call, so a second write for the same id fails (exit 1) and the first record stays as it was, also when two commands race.
  * The fields are checked against the schema before any path is touched, and a failure never repeats a value. The folder of
- * the worker and its inbox folder are made too. A folder that is a link is a security stop (exit 4). A failure after the
- * record exists leaves the record. The value is the record.
+ * the worker and its inbox folder are made too. A failure after the record exists leaves the record. The value is the record.
  */
 export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWorker): Promise<CliResult<WorkerRecord>> => {
   const record: WorkerRecord = { ...worker, createdAt: deps.now().toISOString() };
@@ -379,67 +340,35 @@ export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWor
     : copyRecordSchema.safeParse(copyFileOf(record));
   if (!checked.success) return failure(`cannot record the ${roles.worker}: ${describeIssues(checked.error)}`);
   const paths = workerPathsOf(home, record.id);
-  for (const folder of [layoutOf(home).workersDir, paths.dir]) {
-    const ready = await ensureFolder(deps, folder);
-    if (!ready.ok) return ready;
-  }
+  const folder = await deps.fs.mkdir(paths.dir, workerRecord.folderMode);
+  if (!folder.ok) return folder;
   const created = await deps.fs.writeTextExclusive(paths.recordFile, `${JSON.stringify(checked.data)}\n`, workerRecord.fileMode);
   if (!created.ok) return created;
   if (!created.value) return failure(`cannot record the ${roles.worker} ${record.id}: it has a record already`);
-  const inbox = await ensureFolder(deps, paths.inboxDir);
+  const inbox = await deps.fs.mkdir(paths.inboxDir, workerRecord.folderMode);
   return inbox.ok ? ok(record) : inbox;
 };
 
-/** Set the settings facts of a folder record only if it still is the record that the caller read. */
+/** Set the settings facts of a folder record that the caller read. The caller holds the state lock. The file keeps its mode. */
 export const setWorkerSettings = async (
-  deps: Deps, home: string, expected: FolderWorkerRecord, settings: SettingsFacts,
+  deps: Deps, home: string, record: FolderWorkerRecord, settings: SettingsFacts,
 ): Promise<CliResult<void>> => {
-  const { id } = expected;
-  const next = folderRecordSchema.safeParse(folderFileOf({ ...expected, settings }));
+  const next = folderRecordSchema.safeParse(folderFileOf({ ...record, settings }));
   if (!next.success) return failure(`cannot set the settings facts of the ${roles.worker}: ${describeIssues(next.error)}`);
-  const { dir, recordFile } = workerPathsOf(home, id);
-  const plain = await requireNoLinks(deps, home, [recordFile]);
-  if (!plain.ok) return plain;
-  const old = await readRecordFile(deps, home, id);
-  if (!old.ok) return old;
-  const changed = () => failure(`cannot write ${recordFile}: the record changed or is gone`);
-  if (old.value.state !== 'text') return changed();
-  const { text } = old.value;
-  const read = readOfText(text, id, home);
-  if (!read.ok) return read;
-  if (read.value.state !== 'valid') return changed();
-  const { record } = read.value;
-  if (record.folder === undefined || JSON.stringify(folderFileOf(record)) !== JSON.stringify(folderFileOf(expected))) return changed();
-  const info = await deps.fs.lstatInfo(recordFile);
-  if (!info.ok) return info;
-  if (info.value?.kind !== 'file') return changed();
-  const { mode } = info.value;
-  return writeInFolder(deps, {
-    parent: layoutOf(home).workersDir, folder: dir, name: files.workerRecord, mode, existingFolder: true,
-  }, `${JSON.stringify(next.data)}\n`, async (temporary) => {
-    const exact = await deps.fs.chmod(temporary, mode);
-    if (!exact.ok) return exact;
-    const stillPlain = await requireNoLinks(deps, home, [recordFile]);
-    if (!stillPlain.ok) return stillPlain;
-    const current = await readRecordFile(deps, home, id);
-    if (!current.ok) return current;
-    return current.value.state === 'text' && current.value.text === text ? ok(undefined) : changed();
-  });
+  return deps.fs.writeTextAtomic(workerPathsOf(home, record.id).recordFile, `${JSON.stringify(next.data)}\n`);
 };
 
 /**
- * Remove the folder of a worker with everything in it: its record, its pointer and its inbox. A workers folder or a folder of the
- * worker that is a link is a security stop (exit 4), and nothing is removed. A folder that is not there is removed already. An id
- * that is not a slug is a failure, and no path is touched.
+ * Remove the folder of a worker with everything in it: its record, its pointer and its inbox. A folder that is not there is removed
+ * already. A path of another kind is a failure, and nothing is removed. An id that is not a slug is a failure, and no path is touched.
  */
 export const removeWorkerRecord = async (deps: Deps, home: string, id: string): Promise<CliResult<void>> => {
   if (!isSlug(id)) return failure(`cannot remove the ${roles.worker}: the id is not a slug`);
   const folder = workerPathsOf(home, id).dir;
   for (const path of [layoutOf(home).workersDir, folder]) {
-    const found = await deps.fs.lstat(path);
+    const found = await deps.fs.stat(path);
     if (!found.ok) return found;
     if (found.value === null) return ok(undefined);
-    if (found.value === 'link') return safetyRefusal(`cannot remove ${folder}: ${path} is a link`, LINK_REMEDY);
     if (found.value !== 'dir') return failure(`cannot remove ${folder}: ${path} is not a folder`);
   }
   return deps.fs.remove(folder);
@@ -451,15 +380,13 @@ const shownName = (name: string): string => (isSlug(name) ? name : JSON.stringif
 /**
  * Read the record of every worker. A folder with no valid record is named in `invalid` with the reason, and the valid
  * records are listed all the same. A fault of the file system on one record puts that record in `invalid`. A workers folder
- * that is a link is a security stop (exit 4), and one that is not a folder, or holds more entries than the bound, is a
- * failure. No record is read through a link.
+ * that is not a folder, or holds more entries than the bound, is a failure.
  */
 export const listWorkerRecords = async (deps: Deps, home: string): Promise<CliResult<WorkerList>> => {
   const folder = layoutOf(home).workersDir;
-  const found = await deps.fs.lstat(folder);
+  const found = await deps.fs.stat(folder);
   if (!found.ok) return found;
   if (found.value === null) return ok({ workers: [], invalid: [] });
-  if (found.value === 'link') return safetyRefusal(`cannot read ${folder}: it is a link`, LINK_REMEDY);
   if (found.value !== 'dir') return failure(`cannot read ${folder}: it is not a folder`);
   const names = await deps.fs.list(folder);
   if (!names.ok) return names;

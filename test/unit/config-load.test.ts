@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localFileAccess, parseYamlText, settleLocalMode } from '../../src/config/load.js';
+import { hasLocalFile, parseYamlText } from '../../src/config/load.js';
 import { renderConfig } from '../../src/config/render.js';
 import { sharedOf, type FactoryConfig } from '../../src/config/schema.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
@@ -25,8 +25,8 @@ const withCore = (core: Partial<FactoryConfig['core']>): FactoryConfig => {
 };
 
 /** A home with the texts of the two files. A null text leaves the file out. The default is the sample config. */
-const withFiles = (shared: string | null, local: string | null, options: { uid?: number | null } = {}): FakeDeps => {
-  const deps = createFakeDeps(options.uid === undefined ? {} : { uid: options.uid });
+const withFiles = (shared: string | null, local: string | null): FakeDeps => {
+  const deps = createFakeDeps();
   deps.seedDir(HOME);
   if (shared !== null) deps.seed(SHARED, shared);
   if (local !== null) deps.seed(LOCAL, local);
@@ -437,139 +437,35 @@ describe('a pulled change in the shared file', () => {
   });
 });
 
-describe('the mode and the owner of the local file', () => {
-  const wide = (mode: number): FakeDeps => {
-    const deps = withSample();
-    deps.modes.set(LOCAL, mode);
-    return deps;
-  };
-
-  it.each([0o644, 0o640, 0o604, 0o604 | 0o040])('loads a file with only group or other read bits (mode %o) and reports it as wide', async (mode) => {
-    const deps = wide(mode);
-    expect((await loadConfig(deps, HOME)).ok).toBe(true);
-    expect(await localFileAccess(deps, HOME)).toEqual({ ok: true, value: { kind: 'wide', mode } });
-  });
-
-  it('reports mode 600, mode 400 and a missing file as not wide', async () => {
-    expect(await localFileAccess(wide(0o600), HOME)).toEqual({ ok: true, value: { kind: 'private' } });
-    expect(await localFileAccess(wide(0o400), HOME)).toEqual({ ok: true, value: { kind: 'private' } });
-    expect(await localFileAccess(withFiles(sample().shared, null), HOME)).toEqual({ ok: true, value: { kind: 'absent' } });
-  });
-
-  it('sets a wide mode back to 600 with a notice that names the file and the old mode', async () => {
-    const deps = wide(0o644);
-    const notes = await settleLocalMode(deps, HOME, true);
-    expect(deps.modes.get(LOCAL)).toBe(0o600);
-    expect(notes.ok && notes.value).toHaveLength(1);
-    if (notes.ok) {
-      expect(notes.value[0]).toContain('factory.local.yaml');
-      expect(notes.value[0]).toContain('644');
-    }
-  });
-
-  it('changes no mode in a dry run, and names the chmod command', async () => {
-    const deps = wide(0o644);
-    const notes = await settleLocalMode(deps, HOME, false);
-    expect(deps.modes.get(LOCAL)).toBe(0o644);
-    expect(notes.ok && notes.value[0]).toContain('chmod 600 factory.local.yaml');
-  });
-
-  it('gives no notice and changes nothing for a private file', async () => {
-    const deps = wide(0o600);
-    expect(await settleLocalMode(deps, HOME, true)).toEqual({ ok: true, value: [] });
-    expect(deps.modes.get(LOCAL)).toBe(0o600);
-  });
-
-  it.each([
-    ['a group write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o660)],
-    ['an other write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o602)],
-    ['a group write bit with the read bits', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o666)],
-    ['another owner', (deps: FakeDeps) => deps.owners.set(LOCAL, 0)],
-  ])('refuses a local file with %s, with exit 4 and one remedy line, and changes no mode', async (_name, change) => {
-    const deps = withSample();
-    change(deps);
-    const before = deps.modes.get(LOCAL);
-    const loaded = await loadConfig(deps, HOME);
-    expect(loaded).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    if (!loaded.ok) {
-      expect(loaded.error.message).toContain('factory.local.yaml');
-      expect(loaded.error.hint).toContain('chmod 600 factory.local.yaml');
-    }
-    expect(deps.modes.get(LOCAL)).toBe(before);
-    expect(await settleLocalMode(deps, HOME, true)).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(deps.modes.get(LOCAL)).toBe(before);
-  });
-
-  describe('when the local file is a link', () => {
-    const linkedLocal = (extra: Record<string, string> = {}): FakeDeps => {
-      const deps = createFakeDeps({ links: { [LOCAL]: '/outside/local.yaml', ...extra } });
-      deps.seedDir(HOME);
-      deps.seed(SHARED, sample().shared);
-      deps.seed(LOCAL, sample().local);
-      return deps;
-    };
-
-    it('refuses the load with exit 4 and one remedy line that tells to move the file away', async () => {
-      const loaded = await loadConfig(linkedLocal(), HOME);
-      expect(loaded).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!loaded.ok && loaded.error.kind === 'safety') {
-        expect(loaded.error.message).toBe('factory.local.yaml is a link, so factory does not use it');
-        expect(loaded.error.hint).toBe('Move factory.local.yaml away, then run "factory init" to write a new one.');
-      }
-    });
-
-    it('refuses before the check of the owner and before the mode fix', async () => {
-      const deps = linkedLocal();
-      deps.owners.set(LOCAL, 0);
-      deps.modes.set(LOCAL, 0o644);
-      const access = await localFileAccess(deps, HOME);
-      expect(access).toMatchObject({ ok: false, error: { kind: 'safety', message: 'factory.local.yaml is a link, so factory does not use it' } });
-      expect(await settleLocalMode(deps, HOME, true)).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(deps.modes.get(LOCAL)).toBe(0o644);
-    });
-
-    it('refuses a link whose target does not exist', async () => {
-      const deps = createFakeDeps({ links: { [LOCAL]: '/outside/gone.yaml' } });
-      deps.seedDir(HOME);
-      deps.seed(SHARED, sample().shared);
-      expect(await localFileAccess(deps, HOME)).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    });
-
-    it('does not read the content, and gives the state unsafe', async () => {
-      const state = await inspectConfig(linkedLocal(), HOME);
-      expect(state).toMatchObject({ kind: 'unsafe', file: 'factory.local.yaml' });
-      expect(state).not.toHaveProperty('raw');
-    });
-
-    it('loads a local file that is a plain file when the folder above the factory folder is a link', async () => {
-      const deps = createFakeDeps({ links: { '/via': '/real' } });
-      deps.seedDir('/via/node');
-      deps.seed('/via/node/factory.yaml', sample().shared);
-      deps.seed('/via/node/factory.local.yaml', sample().local);
-      expect((await loadConfig(deps, '/via/node')).ok).toBe(true);
-    });
-  });
-
-  it('does not read the content of a file that it refuses', async () => {
+describe('the local config file', () => {
+  it('loads a local file of any mode and leaves the mode', async () => {
     const deps = withSample();
     deps.modes.set(LOCAL, 0o666);
-    const state = await inspectConfig(deps, HOME);
-    expect(state).toMatchObject({ kind: 'unsafe', file: 'factory.local.yaml' });
-    expect(state).not.toHaveProperty('raw');
+    expect((await loadConfig(deps, HOME)).ok).toBe(true);
+    expect(deps.modes.get(LOCAL)).toBe(0o666);
   });
 
-  it('skips the owner check on a platform with no user ids, and still refuses a write bit', async () => {
-    const deps = withFiles(sample().shared, sample().local, { uid: null });
-    deps.owners.set(LOCAL, 0);
-    expect((await loadConfig(deps, HOME)).ok).toBe(true);
-    deps.modes.set(LOCAL, 0o620);
-    expect(await loadConfig(deps, HOME)).toMatchObject({ ok: false, error: { kind: 'safety' } });
+  it('loads the file that a link leads to', async () => {
+    const deps = createFakeDeps({ links: { [LOCAL]: '/outside/local.yaml' } });
+    deps.seed(SHARED, sample().shared);
+    deps.seed('/outside/local.yaml', sample().local);
+    expect(await loadConfig(deps, HOME)).toMatchObject({ ok: true, value: sampleConfig() });
+  });
+
+  it('names a local file that is absent, also behind a link', async () => {
+    const deps = createFakeDeps({ links: { [LOCAL]: '/outside/gone.yaml' } });
+    deps.seed(SHARED, sample().shared);
+    expect(await hasLocalFile(deps, HOME)).toEqual({ ok: true, value: false });
+    expect(await loadConfig(deps, HOME)).toMatchObject({ ok: false, error: { kind: 'usage' } });
   });
 
   it('refuses a local file that is a folder', async () => {
     const deps = withFiles(sample().shared, null);
     deps.seedDir(LOCAL);
-    expect(await loadConfig(deps, HOME)).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(await loadConfig(deps, HOME)).toMatchObject({ ok: false, error: {
+      kind: 'safety', message: 'factory.local.yaml is not a file',
+      hint: 'Move factory.local.yaml away, then run "factory init" to write a new one.',
+    } });
   });
 });
 

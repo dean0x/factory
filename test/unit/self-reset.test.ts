@@ -205,16 +205,6 @@ describe('self reset types the compact line into its own pane', () => {
     expect(error.hint).toContain('factory self reset');
   });
 
-  it('a resume file that is a link is exit 4', async () => {
-    const world = await make({ links: { [RESUME_FILE]: '/elsewhere/notes.md' } });
-    expect(codeOf(await refused(world))).toBe(4);
-  });
-
-  it('a resume folder that is a link is exit 4', async () => {
-    const world = await make({ links: { [RESUME_DIR]: '/elsewhere' } });
-    expect(codeOf(await refused(world))).toBe(4);
-  });
-
   it.each([
     ['empty', ''],
     ['only white space', ' \n\t\n'],
@@ -271,11 +261,6 @@ describe('self reset refuses a session that waits and a coordinator without the 
 
   it('coordinator settings that are missing are exit 3', async () => {
     expect(codeOf(await refused(await make({ settings: null })))).toBe(3);
-  });
-
-  it('coordinator settings that are a link are exit 4', async () => {
-    const world = await make({ links: { [SETTINGS_FILE]: '/elsewhere/settings.json' } });
-    expect(codeOf(await refused(world))).toBe(4);
   });
 
   it('the output has the QUEUED verdict, and the JSON object is the self-reset object, version 1', async () => {

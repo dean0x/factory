@@ -80,7 +80,7 @@ const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<C
   const current = await readIfFile(deps, path, Math.max(maxFileBytes, Buffer.byteLength(text)));
   if (!current.ok) return current;
   if (current.value !== text) return ok('changed');
-  const restored = await (previous === null ? deps.fs.removeFile(path) : deps.fs.writeTextAtomic(path, previous, home));
+  const restored = await (previous === null ? deps.fs.removeFile(path) : deps.fs.writeTextAtomic(path, previous));
   return restored.ok ? ok('restored') : restored;
 };
 
@@ -220,7 +220,7 @@ const copyIntoBackup = async (deps: Deps, layout: Layout, target: string, skipBa
 };
 
 /**
- * Copy the files that upgrade can change, including both template files. Refuse links in the copied state tree.
+ * Copy the files that upgrade can change, including both template files.
  * If a copy fails, the folder that this run made is removed, so that no part-copied backup stays.
  */
 export const backup = async (deps: Deps, home: string, skipBases: readonly string[] = []): Promise<CliResult<string>> => {
@@ -456,7 +456,7 @@ export const writeAll = async (
       if (!current.ok) return current;
       if (current.value !== null) return changedDuringRun(relative(home, file.path), command);
     }
-    const result = await deps.fs.writeTextAtomic(file.path, file.text, home, file.mode);
+    const result = await deps.fs.writeTextAtomic(file.path, file.text, file.mode);
     if (!result.ok) return result;
     written.push({ path: file.path, text: file.text, previous: previous.value });
   }

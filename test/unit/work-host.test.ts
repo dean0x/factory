@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -78,7 +78,7 @@ const setup = async ({ runGh, realGit = false }: Setup = {}) => {
   await writeState(files.board, board);
   await writeWaiting();
   await writeLog();
-  const index = valueOf(await indexPathOf(deps));
+  const index = indexPathOf(deps);
   if (index === null) throw new Error('expected a factory list path');
   expect(await recordHome(deps, index, { home, id: node, projects: [] })).toMatchObject({ ok: true });
   const open = async () => {
@@ -296,17 +296,17 @@ describe('pr merge through the local work host', () => {
     await expect(stat(layoutOf(world.home).outboxDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('reports a stop at the outbox after the board commit', async () => {
+  it('warns about an event file that it cannot write, after the board commit', async () => {
     const world = await mergeFixture({ realGit: true });
     await world.commitBase();
-    const outside = join(folder, 'outside');
-    await mkdir(outside);
-    await symlink(outside, layoutOf(world.home).outboxDir);
+    const { outboxDir } = layoutOf(world.home);
+    await writeFile(outboxDir, 'text\n');
     const result = await world.run();
-    expect(result.code).toBe(4);
-    expect(result.out.split('\n').slice(0, 2)).toEqual(['MERGED AND RECORDED', expect.stringContaining('it is a link')]);
+    expect(result.code).toBe(0);
+    expect(result.out.split('\n')[0]).toBe('MERGED AND RECORDED');
+    expect(result.err).toContain('Could not write the event file.');
     expect(await world.git('rev-list', '--count', 'HEAD')).toBe('2');
-    expect(await readdir(outside)).toEqual([]);
+    expect(await readFile(outboxDir, 'utf8')).toBe('text\n');
   });
 
 });

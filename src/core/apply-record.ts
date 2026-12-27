@@ -43,17 +43,15 @@ const folderRemedy = (block: string): string =>
   `Set ${env.stateHome} to an absolute folder outside the ${places.folder}, then run "${commandText(packetApplyOf(block))}" again.`;
 
 const storePathOf = async (deps: Deps, home: string, block: string): Promise<CliResult<string>> => {
-  const found = await userStatePathOf(deps, files.applyRecords);
-  if (!found.ok) return found;
-  const path = found.value;
+  const path = userStatePathOf(deps, files.applyRecords);
   if (path === null) return failure(`${files.applyRecords} has no state folder`, folderRemedy(block));
   const inside = await isSameOrInsideFolder(deps, home, path);
   if (!inside.ok) return storeFault(path, inside.error.message, block);
   if (inside.value) return safetyRefusal(`${path} is inside the ${places.folder}`, folderRemedy(block));
   for (const [entry, kind] of [[dirname(path), 'dir'], [path, 'file'], [userFileLockPath(path), 'file']] as const) {
-    const found = await deps.fs.lstat(entry);
+    const found = await deps.fs.stat(entry);
     if (!found.ok) return storeFault(path, found.error.message, block);
-    if (found.value !== null && found.value !== kind) return storeFault(path, `${entry} must be a plain ${kind === 'dir' ? 'folder' : 'file'}`, block);
+    if (found.value !== null && found.value !== kind) return storeFault(path, `${entry} must be a ${kind === 'dir' ? 'folder' : 'file'}`, block);
   }
   return ok(path);
 };

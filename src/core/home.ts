@@ -139,21 +139,20 @@ export const rootRefusalOf = (home: string, problem: RootProblem): Err<CliError>
 
 /** The entry of the factory list for the folder, or the reason that none counts. */
 const listingOf = async (deps: Deps, home: string, checkedRealHome: boolean): Promise<CliResult<{ readonly entryId: string } | RootProblem>> => {
-  const path = await indexPathOf(deps);
-  if (!path.ok) return path;
-  if (path.value === null) {
+  const path = indexPathOf(deps);
+  if (path === null) {
     return ok({
       kind: 'list',
       reason: `${env.stateHome} and ${env.userHome} name no folder for the ${places.list}`,
       remedy: `Set ${env.stateHome} or ${env.userHome} to an absolute folder, then run "${INIT}" in the ${places.folder} ${home}.`,
     });
   }
-  const entries = await readHomeIndex(deps, path.value);
+  const entries = await readHomeIndex(deps, path);
   if (!entries.ok) {
     return ok({
       kind: 'list',
-      reason: `the ${places.list} ${path.value} cannot be used: ${entries.error}`,
-      remedy: `Fix or remove ${path.value}, then run "${INIT}" in the ${places.folder} ${home}.`,
+      reason: `the ${places.list} ${path} cannot be used: ${entries.error}`,
+      remedy: `Fix or remove ${path}, then run "${INIT}" in the ${places.folder} ${home}.`,
     });
   }
   const entry = await entryOfHome(deps, entries.value, home, checkedRealHome);
@@ -249,11 +248,10 @@ const sameFolder = async (deps: Deps, first: string, second: string): Promise<bo
 const envHome = async (deps: Deps, home: string, command: CommandText): Promise<CliResult<{ readonly home: string; readonly source: HomeSource }>> => {
   const source: HomeSource = home === resolve(deps.cwd) ? 'cwd' : 'env';
   if (isInUserClaudeFolder(deps, home) || isInUserClaudeFolder(deps, deps.cwd)) return ok({ home, source });
-  const indexPath = await indexPathOf(deps);
-  if (!indexPath.ok) return indexPath;
-  if (indexPath.value === null) return ok({ home, source });
-  const entries = await readHomeIndex(deps, indexPath.value);
-  if (!entries.ok) return failure(`${indexPath.value} cannot be read: ${entries.error}`);
+  const indexPath = indexPathOf(deps);
+  if (indexPath === null) return ok({ home, source });
+  const entries = await readHomeIndex(deps, indexPath);
+  if (!entries.ok) return failure(`${indexPath} cannot be read: ${entries.error}`);
   const holder = await deepestListedRootOf(deps, entries.value, deps.cwd);
   if (!holder.ok) return holder;
   if (holder.value === null || (await sameFolder(deps, home, holder.value))) return ok({ home, source });
@@ -345,9 +343,8 @@ export const workerFolderHome = async (deps: Deps, home: string, folder: string)
   if (!real.ok) return real;
   if (isWrittenInside(deps, folder, real.value)) return ok(home);
 
-  const index = await indexPathOf(deps);
-  if (!index.ok) return index;
-  const entries = index.value === null ? ok([]) : await readHomeIndex(deps, index.value);
+  const index = indexPathOf(deps);
+  const entries = index === null ? ok([]) : await readHomeIndex(deps, index);
   if (!entries.ok) return failure(`${places.list} cannot be read: ${entries.error}`);
   const inner = await listedRootIn(deps, entries.value, folder);
   if (inner !== null) return ok(inner);

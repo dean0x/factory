@@ -12,7 +12,6 @@ import { layoutOf } from '../../src/state/layout.js';
 
 const CHILD = '/srv/web-factory';
 const CONFIG = layoutOf(CHILD).configFile;
-const OTHER_USER = 2000;
 
 const withConfig = (
   text: string | null,
@@ -134,9 +133,8 @@ describe('file transport: ping', () => {
 });
 
 describe('file transport: ping, the config file', () => {
-  it('answers for a config that is a link, has another owner and can be written by others', async () => {
+  it('answers for a config that is a link and can be written by others', async () => {
     const { deps, transport } = withConfig(childConfig(), { links: { [CONFIG]: '/elsewhere/factory.yaml' } });
-    deps.owners.set(CONFIG, OTHER_USER);
     deps.modes.set(CONFIG, 0o666);
     expect((await transport.ping(`file://${CHILD}`)).kind).toBe('known');
   });

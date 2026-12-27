@@ -110,10 +110,9 @@ describe('deliver: a message file for a child', () => {
     ['factory.yaml', CONFIG],
     ['the state folder', STATE],
     ['the inbox', INBOX],
-  ])('writes when another user owns %s and a group can write it', async (_name, path) => {
+  ])('writes when a group can write %s', async (_name, path) => {
     const deps = readyChild();
     deps.seedDir(INBOX);
-    deps.owners.set(path, 0);
     deps.modes.set(path, 0o770);
     expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'written', path: FILE });
   });
@@ -194,7 +193,7 @@ describe('deliver: the id and the layer', () => {
     // The check sees the file. The folder comes after it, before the removal.
     const checked: Deps = {
       ...deps,
-      fs: { ...deps.fs, lstat: async (path) => (path === FILE ? { ok: true, value: 'file' } : deps.fs.lstat(path)) },
+      fs: { ...deps.fs, stat: async (path) => (path === FILE ? { ok: true, value: 'file' } : deps.fs.stat(path)) },
     };
     let calls = 0;
     const ping: Ping = async () => {
@@ -273,7 +272,7 @@ describe('deliver: the caps of the inbox', () => {
       fs: {
         ...deps.fs,
         listLimited: async (path, limit) => (limits.push(limit), deps.fs.listLimited(path, limit)),
-        lstat: async (path) => (checked.push(path), deps.fs.lstat(path)),
+        stat: async (path) => (checked.push(path), deps.fs.stat(path)),
       },
     };
     expect(await deliver(spied, watched(spied).ping)).toEqual({ kind: 'full' });

@@ -1,5 +1,5 @@
 import { join, relative } from 'node:path';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
   GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoReservedFilterNames, requireNoStateFilters,
@@ -7,7 +7,7 @@ import {
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { LINK_REMEDY, requireNoLinks, shownPath } from '../core/root-paths.js';
+import { requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { commandLines, commandText, dirs, keptTexts, maxFileBytes, stateRepair } from '../names.js';
 import { workerSettingsBackupsOf } from '../workers/registry.js';
@@ -197,10 +197,9 @@ const diskTextOf = async (deps: Deps, layout: Layout, name: string): Promise<Cli
   const path = join(layout.stateDir, name);
   const plain = await requireNoLinks(deps, layout.home, [path]);
   if (!plain.ok) return plain;
-  const read = await deps.fs.openChecked(path, { uid: deps.uid, maxBytes: maxFileBytes, access: 'content', decode: 'fatal' });
+  const read = await deps.fs.openChecked(path, { maxBytes: maxFileBytes, decode: 'fatal' });
   if (!read.ok) return read;
   const found = read.value;
-  if (found.state === 'link') return safetyRefusal(`${shownPath(name)} is a link`, LINK_REMEDY);
   if (found.state === 'opened' && found.text !== null) return ok(found.text);
   if (found.state === 'refused' && found.fault === 'size') return tooLarge(name);
   return badFile(name, 'the file changed or is not readable UTF-8');

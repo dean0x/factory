@@ -484,28 +484,6 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
   });
 
-  it('exits 4 for a local file that others can write, changes no mode and starts no session', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    await chmod(path, 0o664);
-    const result = await startFactory();
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('chmod 600 factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o664);
-    expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
-  });
-
-  it('sets a local file that others can read back to mode 600, prints a notice and starts the session', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    await chmod(path, 0o644);
-    const result = await startFactory();
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o600);
-    await waitForLaunch();
-  });
-
   it('passes a project folder that ends in a semicolon to claude as one value', async () => {
     const odd = await box.makeProject('odd;');
     const init = await box.run(

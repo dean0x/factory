@@ -24,7 +24,7 @@ import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { blobTextOf, headEntriesAt, isFileMode, LINK_MODE } from './git.js';
 import { comparable, isSameOrInside, isWrittenInside, realPathOf, requireOutsideSettings, userClaudeFolderOf } from './paths.js';
-import { userStatePlaceOf } from './private-file.js';
+import { userStatePathOf } from './private-file.js';
 import { err, ok } from './result.js';
 import { requireNoLinks } from './root-paths.js';
 import { writeInFolder } from './safe-write.js';
@@ -347,7 +347,7 @@ const NO_RULE_PATH = /[\x00-\x1f\x7f*?\[\]{}()\\]/u;
  * for its real path when that differs. A real path that can not be read gives no rule.
  */
 const oldEditRulesOf = async (deps: Deps, { home, folder }: HookSettingsTarget): Promise<ReadonlySet<string>> => {
-  const userFiles = OLD_RULE_USER_FILES.flatMap((name) => userStatePlaceOf(deps, name).path ?? []);
+  const userFiles = OLD_RULE_USER_FILES.flatMap((name) => userStatePathOf(deps, name) ?? []);
   const written = [resolve(home, files.config), resolve(home, files.localConfig), ...userFiles, hookSettingsPlaceOf(folder).file];
   const userFolder = userClaudeFolderOf(deps);
   const paths = new Set<string>();
@@ -554,10 +554,8 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
     }
     return writeInFolder(
       deps,
-      { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode },
+      { folder: target.claudeFolder, name: localSettingsFile, mode },
       next,
-      // The umask of the run takes bits from a new file, so the file of the user gets its own mode again.
-      request.folderWorker === true ? (temporary) => deps.fs.chmod(temporary, mode) : undefined,
     );
   };
   const written = await write();
@@ -736,43 +734,22 @@ export interface ReturnDone {
 }
 
 /**
- * Do the change of a return plan. The text of the file is read again and compared directly before the write and before the remove,
- * and a link stops the call. A write keeps the mode of the file. The folder `.claude` goes only with a call that fails for a folder
+ * Do the change of a return plan. A write keeps the mode of the file. The folder `.claude` goes only with a call that fails for a folder
  * with content, so nothing in it can go.
  */
 export const applySettingsReturn = async (deps: Deps, request: ReturnRequest, plan: ReturnPlan): Promise<CliResult<ReturnDone>> => {
-  const { folder, claudeFolder, file } = targetOf(request.folder);
-  const unchanged = async (): Promise<CliResult<void>> => {
-    const current = await readTarget(deps, request);
-    if (!current.ok) return current;
-    return (current.value.content?.text ?? null) === plan.present
-      ? ok(undefined)
-      : failure(`cannot write ${file}: the file changed`, `Check the file. ${again(request.command)}`);
-  };
+  const { claudeFolder, file } = targetOf(request.folder);
   if (plan.write !== null) {
     const info = await deps.fs.statInfo(file);
     if (!info.ok) return info;
-    const mode = info.value?.mode ?? localFileModes.private;
-    const written = await writeInFolder(
-      deps,
-      { parent: folder, folder: claudeFolder, name: localSettingsFile, mode, existingFolder: true },
-      plan.write,
-      async (temporary) => {
-        const exact = await deps.fs.chmod(temporary, mode);
-        return exact.ok ? unchanged() : exact;
-      },
-    );
+    const written = await deps.fs.writeTextAtomic(file, plan.write, info.value?.mode ?? localFileModes.private);
     if (!written.ok) return written;
   }
   if (plan.remove) {
-    const same = await unchanged();
-    const removed = same.ok ? await deps.fs.removeFile(file) : same;
+    const removed = await deps.fs.removeFile(file);
     if (!removed.ok) return removed;
   }
   if (!plan.removeFolder) return ok({ folderRemoved: false, folderStays: null });
-  // The check of the parts again: no link can stand in the path of the folder that goes.
-  const checked = await readTarget(deps, request);
-  if (!checked.ok) return checked;
   const emptied = await deps.fs.removeEmptyDir(claudeFolder);
   return ok(emptied.ok ? { folderRemoved: true, folderStays: null } : { folderRemoved: false, folderStays: emptied.error.message });
 };

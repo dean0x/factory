@@ -47,20 +47,6 @@ describe('the state lock: one writer', () => {
     expect(errorOf(result).message).toBe('the work failed');
     expect(deps.files.size).toBe(0);
   });
-
-  it('refuses a locks folder that is a link, with exit 4, and does not run the work', async () => {
-    const deps = fake({ links: { [LAYOUT.locksDir]: '/outside' } });
-    deps.seedDir(LAYOUT.locksDir);
-    deps.seedDir('/outside');
-    let ran = false;
-    const result = await withStateLock(deps, LAYOUT, async () => {
-      ran = true;
-      return ok('done');
-    });
-    expect(exitCodeOf[errorOf(result).kind]).toBe(4);
-    expect(ran).toBe(false);
-    expect(deps.files.size).toBe(0);
-  });
 });
 
 describe('the state lock: two writers at once', () => {

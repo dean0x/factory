@@ -2,7 +2,6 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { accessFaultOf } from '../core/access.js';
 import type { Deps } from '../core/deps.js';
 import {
   commonDirOf,
@@ -25,7 +24,6 @@ import {
 } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
-import { LINK_REMEDY } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
 import type { PaneRow } from '../launch/tmux.js';
 import { commands, commandText, dirs, dismissStopCases, dismissWords, roles, workCopyGit, workerListWords } from '../names.js';
@@ -412,28 +410,17 @@ const NO_INBOX_FILES: InboxList = { paths: [], reachedCap: false };
 /**
  * The files in the inbox of the worker: the free deletes them with the record of the worker, and no commit holds them. At most
  * `dismissWords.maxInboxShown` names are listed, and the list says when there are more (the read takes one name more than the cap).
- * A worker with no inbox folder has no file. The folder must be a real folder that this user owns and that no group or other users
- * can write: a link, or a folder of another user, is a security stop (exit 4). A read that fails is a failure. It changes nothing.
+ * A worker with no inbox folder has no file. A read that fails is a failure. It changes nothing.
  */
 export const inboxFilesIn = async (deps: Deps, home: string, id: string): Promise<CliResult<InboxList>> => {
   if (!isSlug(id)) return failure(`cannot read the inbox of the ${roles.worker}: the id is not a slug`);
   const { dir, inboxDir: folder } = workerPathsOf(home, id);
   const plain = await requireNoLinks(deps, home, [dir]);
   if (!plain.ok) return plain;
-  const found = await deps.fs.lstat(folder);
+  const found = await deps.fs.stat(folder);
   if (!found.ok) return found;
   if (found.value === null) return ok(NO_INBOX_FILES);
-  if (found.value === 'link') return safetyRefusal(`cannot read ${folder}: it is a link`, LINK_REMEDY);
   if (found.value !== 'dir') return failure(`cannot read ${folder}: it is not a folder`);
-  const info = await deps.fs.statInfo(folder);
-  if (!info.ok) return info;
-  const fault = info.value === null ? null : accessFaultOf(deps, info.value);
-  if (fault !== null) {
-    return safetyRefusal(
-      `cannot read ${folder}: ${fault === 'otherOwner' ? 'it belongs to another user' : 'a group or other users can write it'}`,
-      `Check who holds the folder and its mode. ${runAgain(dismissLine(id))}`,
-    );
-  }
   const names = await deps.fs.listLimited(folder, dismissWords.maxInboxShown + 1);
   if (!names.ok) return names;
   return ok({ paths: names.value.slice(0, dismissWords.maxInboxShown), reachedCap: names.value.length > dismissWords.maxInboxShown });

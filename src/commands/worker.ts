@@ -269,7 +269,7 @@ const copyAssignment = (deps: Deps, home: string, id: string, text: string): Pro
   const paths = workerPathsOf(home, id);
   return writeInFolder(
     deps,
-    { parent: paths.dir, folder: paths.inboxDir, name: files.assignment, mode: workerRecord.fileMode, folderMode: workerRecord.folderMode },
+    { folder: paths.inboxDir, name: files.assignment, mode: workerRecord.fileMode, folderMode: workerRecord.folderMode },
     text,
   );
 };
@@ -394,7 +394,7 @@ const runNew = async (
   const home = located.value;
   const prepared = await prepareLaunch(deps, home, registry, commandText(commandLines.workerNew));
   if (!prepared.ok) return prepared;
-  const { config, notes } = prepared.value;
+  const { config } = prepared.value;
   const valid = requireNewId(config, id, commandText(argsFor('ID')));
   if (!valid.ok) return valid;
   const planned = folder === undefined ? await planCopy(deps, home, config, id, project) : await planFolder(deps, home, { id, folder });
@@ -432,7 +432,7 @@ const runNew = async (
       ...(copy === null ? [] : [text(`Copied the assignment to ${relative(home, copy)}.`)]),
     ],
     json: { schema: schemaIds.workerNew, id, ...location, pane: paneId, proxy, assignment: copy, ...settings?.json },
-    warnings: [...notes, ...warnings],
+    warnings,
     failed: false,
   });
 };
@@ -574,7 +574,7 @@ const runResume = async (
   const home = located.value;
   const prepared = await prepareLaunch(deps, home, registry, commandText(resumeLine(id)));
   if (!prepared.ok) return prepared;
-  const { config, notes } = prepared.value;
+  const { config } = prepared.value;
 
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerResume));
   if (!record.ok) return record;
@@ -619,7 +619,6 @@ const runResume = async (
       proxy: launched.value.proxy,
     },
     warnings: [
-      ...notes,
       ...(warning === null ? [] : [warning]),
       ...launched.value.warnings,
       ...(sessionId === null && record.value.folder !== undefined ? [

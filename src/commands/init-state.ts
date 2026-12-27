@@ -1,4 +1,4 @@
-import { dirname, join, relative } from 'node:path';
+import { dirname, join } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { gitInit, hasStateIdentity, requireNoReservedFilterNames, requireNoStateFilters, requireWorkTreeTop, stateHeadOf } from '../core/git.js';
@@ -19,15 +19,8 @@ export interface ShareBackup {
 
 /** Save the full old root ignore file. The first state commit is already complete. */
 export const backupRootGitignore = async (deps: Deps, layout: Layout, text: string): Promise<CliResult<ShareBackup>> => {
-  const folder = await deps.fs.lstatInfo(layout.backupsDir);
-  if (!folder.ok) return folder;
-  if (folder.value !== null && (folder.value.kind !== 'dir' || folder.value.mode !== privateFile.folderMode ||
-      (deps.uid !== null && folder.value.uid !== deps.uid))) {
-    return failure(`cannot write in ${relative(layout.home, layout.backupsDir)}: it is not a private folder`);
-  }
   const stamp = deps.now().toISOString().replace(/[:.]/g, '-');
   const target = {
-    parent: layout.stateDir,
     folder: layout.backupsDir,
     name: `${stamp}-root${files.gitignore}`,
     mode: privateFile.fileMode,
@@ -54,7 +47,7 @@ export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Prom
     const made = await deps.fs.mkdirOne(folder, privateFile.folderMode);
     if (!made.ok) return stays(made.error.message);
     const text = '*\n';
-    const ignore = await createInFolder(deps, { parent: home, folder, name: files.gitignore, mode: privateFile.fileMode }, text);
+    const ignore = await createInFolder(deps, { folder, name: files.gitignore, mode: privateFile.fileMode }, text);
     if (ignore.ok) {
       const target = join(folder, keptStateFolder);
       const plain = await requireNoLinks(deps, home, [folder]);

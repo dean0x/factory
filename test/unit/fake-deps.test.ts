@@ -9,11 +9,11 @@ describe('fake deps: a read from the end', () => {
     expect(await deps.fs.readTail('/tail', 8)).toEqual({ ok: true, value: { text: 'abcédef', cut: false } });
   });
 
-  it('distinguishes a missing file from a link', async () => {
+  it('distinguishes a missing file from a linked file', async () => {
     const deps = createFakeDeps({ links: { '/link': '/tail' } });
     deps.seed('/tail', 'test');
     expect(await deps.fs.readTail('/missing', 8)).toEqual({ ok: true, value: null });
-    expect(await deps.fs.readTail('/link', 8)).toMatchObject({ ok: false });
+    expect(await deps.fs.readTail('/link', 8)).toEqual({ ok: true, value: { text: 'test', cut: false } });
     expect(await deps.fs.readTail('/tail', -1)).toMatchObject({ ok: false });
   });
 });
@@ -29,13 +29,13 @@ describe('fake deps: an append of one line', () => {
     expect(deps.modes.get(file)).toBe(0o600);
   });
 
-  it('does not follow a link or replace a folder', async () => {
+  it('follows a link and does not replace a folder', async () => {
     const deps = createFakeDeps({ links: { '/link': '/notes' } });
     deps.seed('/notes', 'First\n');
     deps.seedDir('/folder');
-    expect(await deps.fs.appendLine('/link', 'Second')).toMatchObject({ ok: false });
+    expect(await deps.fs.appendLine('/link', 'Second')).toEqual({ ok: true, value: undefined });
     expect(await deps.fs.appendLine('/folder', 'Second')).toMatchObject({ ok: false });
-    expect(deps.files.get('/notes')).toBe('First\n');
+    expect(deps.files.get('/notes')).toBe('First\nSecond\n');
   });
 });
 

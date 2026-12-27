@@ -14,7 +14,6 @@ import { tmuxHandler } from '../helpers/tmux-fake.js';
 
 const SRC = join(__dirname, '..', '..', 'src');
 const HOME = '/w/node';
-const LOCAL = `${HOME}/factory.local.yaml`;
 const CLAUDE = `${HOME}/coordinator/CLAUDE.md`;
 const INDEX = '/state/factory/homes.json';
 const MARKER = `${HOME}/.factory/node.json`;
@@ -99,12 +98,6 @@ const REGISTRATION_FAULTS: readonly (readonly [string, (deps: FakeDeps) => void]
   ['a factory list with no entry for the folder', (deps) => void deps.files.delete(INDEX)],
   ['an entry of the factory list with another node id', (deps) => registerRoot(deps, HOME, 'other')],
   ['no factory marker', (deps) => void deps.files.delete(MARKER)],
-];
-
-/** The faults of the local file. They stop every command above except `doctor`, which only warns. */
-const LOCAL_FILE_FAULTS: readonly (readonly [string, (deps: FakeDeps) => void])[] = [
-  ['a local file that the group can write', (deps) => void deps.modes.set(LOCAL, 0o660)],
-  ['a local file that another account owns', (deps) => void deps.owners.set(LOCAL, 0)],
 ];
 
 describe('the refusal helper', () => {
@@ -289,7 +282,10 @@ describe('the remedy line of every stop in the source', () => {
   it('names a command in the remedy line of each of the stops of src', () => {
     const sweep = sweepOf(sourcesOfSrc());
     expect(sweep.calls).toBeGreaterThanOrEqual(45);
-    expect(sweep.missing).toEqual([]);
+    // The caller of this stop gives the command as a parameter, so the sweep of one file can not see it.
+    expect(sweep.missing).toEqual([
+      'workers/registry.ts: `Check who changed the file, and restore it from a copy that you trust. Then run "${commandFor(id)}" again.`',
+    ]);
   });
 
   it('takes a remedy line from a variable or a property only in the places that this list names', () => {
@@ -370,10 +366,8 @@ describe('the remedy line of every stop in the source', () => {
   });
 });
 
-describe.each(COMMANDS)('stops of %s (exit 4)', (name, run) => {
-  const faults = name === 'doctor' ? REGISTRATION_FAULTS : [...REGISTRATION_FAULTS, ...LOCAL_FILE_FAULTS];
-
-  it.each(faults)('prints one remedy line that names a command for %s', async (_fault, change) => {
+describe.each(COMMANDS)('stops of %s (exit 4)', (_name, run) => {
+  it.each(REGISTRATION_FAULTS)('prints one remedy line that names a command for %s', async (_fault, change) => {
     const deps = await makeNode();
     change(deps);
     expectRemedy(errorOf(await run(runWith(deps))), 4);
@@ -404,16 +398,6 @@ describe.each(IN_USER_CLAUDE)('%s and a factory folder in the settings folder of
       expect(seen.filter((path) => path === USER_CLAUDE || path.startsWith(`${USER_CLAUDE}/`))).toEqual([]);
     },
   );
-});
-
-describe('doctor and a local file with a wrong mode', () => {
-  it('warns and names the chmod command, and does not stop', async () => {
-    const deps = await makeNode();
-    deps.modes.set(LOCAL, 0o640);
-    const result = await runDoctor(runWith(deps), { home: HOME });
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(JSON.stringify(result.value)).toContain('chmod 600 factory.local.yaml');
-  });
 });
 
 describe('stops of start (exit 4)', () => {

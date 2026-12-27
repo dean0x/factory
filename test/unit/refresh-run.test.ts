@@ -187,9 +187,9 @@ const found = (call: RunCall, command: string) => call.command === 'tmux' && cal
 
 const afterMarker = (lab: Lab, effect: () => Promise<void>) => {
   const { fs } = lab.deps;
-  return { ...lab.deps, fs: { ...fs, rename: async (from: string, to: string) => {
-    const result = await fs.rename(from, to);
-    if (to === join(HOME, refreshRunPath)) await effect();
+  return { ...lab.deps, fs: { ...fs, writeTextAtomic: async (path: string, text: string, mode: number) => {
+    const result = await fs.writeTextAtomic(path, text, mode);
+    if (path === join(HOME, refreshRunPath)) await effect();
     return result;
   } } };
 };

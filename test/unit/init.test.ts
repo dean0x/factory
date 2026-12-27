@@ -1450,7 +1450,7 @@ describe('init: rollback', () => {
     expect(message).not.toContain('ENOTEMPTY');
   });
 
-  it('writes CLAUDE.md, .gitignore, the local file, the shared file and then the factory list with the atomic write', async () => {
+  it('writes CLAUDE.md, .gitignore, the config files, the factory list and then the hook settings with the atomic write', async () => {
     const { deps } = setup();
     deps.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
     expect((await runInit(deps, options())).ok).toBe(true);
@@ -1460,6 +1460,7 @@ describe('init: rollback', () => {
       `${HOME}/factory.local.yaml`,
       `${HOME}/factory.yaml`,
       INDEX,
+      `${HOME}/coordinator/.claude/settings.local.json`,
     ]);
   });
 
@@ -2603,14 +2604,6 @@ describe('init: the factory list', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('refuses with exit 4 a list path under the folder of Claude Code, before it writes anything', async () => {
-    const { deps } = setup({ repos }, { env: { HOME: '/users/me', XDG_STATE_HOME: '/users/me/.claude/state' } });
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ projects: ['/w/web'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('puts no warning about the list in the JSON document when the write works', async () => {
     const { deps } = setup({}, { stdinIsTTY: true, stdoutIsTTY: true });
     const result = await runInit(deps, options());
@@ -3025,8 +3018,8 @@ describe('init: the root .gitignore and the setup text', () => {
     const { deps } = setup({ identity: false });
     const fs = {
       ...deps.fs,
-      writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) =>
-        args[0].includes('settings.local.json') ? failure('Cannot save hook settings.') : deps.fs.writeTextExclusive(...args),
+      writeTextAtomic: async (...args: Parameters<Deps['fs']['writeTextAtomic']>) =>
+        args[0].includes('settings.local.json') ? failure('Cannot save hook settings.') : deps.fs.writeTextAtomic(...args),
     };
     const result = await runInit({ ...deps, fs }, options());
     expect(result.ok).toBe(false);
@@ -3041,8 +3034,8 @@ describe('init: the root .gitignore and the setup text', () => {
     const cause = 'Cannot save hook settings.';
     const fs = {
       ...deps.fs,
-      writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) =>
-        args[0].startsWith(`${settings}.tmp-`) ? failure(cause) : deps.fs.writeTextExclusive(...args),
+      writeTextAtomic: async (...args: Parameters<Deps['fs']['writeTextAtomic']>) =>
+        args[0] === settings ? failure(cause) : deps.fs.writeTextAtomic(...args),
     };
 
     const result = await runInit({ ...deps, fs }, options({ json: true }));
@@ -3094,37 +3087,6 @@ describe('init: a local file that is there already', () => {
     expect(messageOf(result)).toContain('factory.local.yaml already exists');
     expect(snapshot(deps)).toBe(before);
     expect(deps.atomicWrites).toEqual([]);
-  });
-
-  it.each([
-    ['a group write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o660)],
-    ['an other write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o602)],
-    ['another owner', (deps: FakeDeps) => deps.owners.set(LOCAL, 0)],
-  ])('stops with exit 4 and one remedy line for a local file with %s, and changes no mode', async (_name, change) => {
-    const { deps } = setup();
-    deps.seed(LOCAL, 'schema: 1\n');
-    change(deps);
-    const mode = deps.modes.get(LOCAL);
-    const before = snapshot(deps);
-    const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('chmod 600 factory.local.yaml');
-    expect(deps.modes.get(LOCAL)).toBe(mode);
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with exit 4 and one remedy line for a local file that is a link, and changes nothing', async () => {
-    const links: Record<string, string> = { [LOCAL]: '/outside/factory.local.yaml' };
-    const { deps } = setup({}, { links });
-    deps.seed(LOCAL, 'schema: 1\n');
-    deps.modes.set(LOCAL, 0o644);
-    const before = snapshot(deps);
-    const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('factory.local.yaml is a link, so factory does not use it');
-    expect(messageOf(result)).toContain('Move factory.local.yaml away, then run "factory init" to write a new one.');
-    expect(deps.modes.get(LOCAL)).toBe(0o644);
-    expect(snapshot(deps)).toBe(before);
   });
 });
 

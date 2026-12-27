@@ -95,7 +95,7 @@ const nameOf = (deps: Deps, senderId: string): Step<string> => {
 
 /** Create the file. The inbox is made without its parent, so a state folder that is not there is never made: the fault is `io`. */
 const writeMessage = async (deps: Deps, layout: Layout, name: string, text: string): Promise<Step<string>> => {
-  const target = { parent: layout.stateDir, folder: layout.inboxDir, name, mode: privateFile.fileMode, folderMode: privateFile.folderMode };
+  const target = { folder: layout.inboxDir, name, mode: privateFile.fileMode, folderMode: privateFile.folderMode };
   const created = await createInFolder(deps, target, text);
   return created.ok ? ok(created.value) : err(IO);
 };
@@ -114,7 +114,7 @@ const answersAsTarget = (answer: PingResult, input: DeliverInput): boolean =>
  *  2. The first ping: no answer is `notAnswering`, and another id or layer than the target is `mismatch`. Nothing is written yet.
  *  3. The count and the bytes of the inbox. The count reads at most `nodeInbox.maxFiles` names (`full`).
  *  4. A new file with a name made here, mode 600, never replacing a file. The inbox is made with mode 700 if it is not there. The
- *     state folder is never made. `createInFolder` writes through no link at the state folder or at the inbox.
+ *     state folder is never made.
  *  5. The second ping. Unless it answers with the same id and layer, the file is removed and the value is `mismatch`; if the
  *     removal fails, `mismatch` holds the path of the file.
  * Every other fault is `io`. No result holds text of the child.

@@ -1399,7 +1399,7 @@ describe('the instruction files', () => {
     // dirs.claude is the only place of the folder name outside names.ts (see the test of the names above), so a path
     // below the user home and the Claude folder needs both words in one module. Another module with both is a new
     // reader of that folder, and this test makes a person look at it first.
-    const joinsUserHome = ['core/paths.ts', 'core/private-file.ts'];
+    const joinsUserHome = ['core/paths.ts'];
     // These modules join the name with a folder that the command gives them: a session folder or a root. They never take
     // the home of the user, so the settings writer can not reach the user folder by a join.
     const joinsGivenFolder = ['core/claude-settings.ts', 'core/root-paths.ts'];

@@ -1033,9 +1033,8 @@ The state of a line is one of these:
 
 ### Doctor
 
-`factory doctor` has 29 standard checks and one optional check, `doc-folders`. It exits with code 1 when a check fails, and with code 4 for the stops that this page names. It checks the config files, the state, the managed blocks, the proxy settings, the tools and the projects. Some of the checks are:
+`factory doctor` has 28 standard checks and one optional check, `doc-folders`. It exits with code 1 when a check fails, and with code 4 for the stops that this page names. It checks the config files, the state, the managed blocks, the proxy settings, the tools and the projects. Some of the checks are:
 
-- `local-file`: the mode, the owner and the type of `factory.local.yaml`.
 - `ignored-keys`: the config keys that have no effect (see "Config files"). The line shows only when a file holds one. This is a warning.
 - `root`: the factory folder is the top folder of its own git work tree and holds an intact share list. This is a warning.
 - `temp-folder`: a temp folder that a stopped `init` left. This is a warning.

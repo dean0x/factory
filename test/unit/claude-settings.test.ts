@@ -426,7 +426,7 @@ describe('hook settings: the old text before a write that replaces a value of th
   it('names the kept text when the write fails after it', async () => {
     const deps = makeDeps();
     deps.seed(FILE, OLD);
-    const broken: Deps = { ...deps, fs: { ...deps.fs, rename: async () => failure('disk full') } };
+    const broken: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async () => failure('disk full') } };
     const result = await ensureHookSettings(broken, request());
     expect(JSON.stringify(result)).toContain(`A copy of the file is in ${KEPT}.`);
     expect(errorOf(result).message).toContain('disk full');
@@ -888,7 +888,7 @@ describe('hook settings: the file that is there', () => {
   it('leaves the old text when the write fails', async () => {
     const deps = makeDeps();
     deps.seed(FILE, '{"model":"opus"}');
-    const broken: Deps = { ...deps, fs: { ...deps.fs, rename: async () => failure('disk full') } };
+    const broken: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async () => failure('disk full') } };
     expect(errorOf(await ensureHookSettings(broken, request())).message).toContain('disk full');
     expect(deps.files.get(FILE)).toBe('{"model":"opus"}');
     expect([...deps.files.keys()]).toEqual([FILE]);
@@ -1307,16 +1307,6 @@ describe('the return of a settings file of a folder of the user', () => {
     const { deps, plan } = await planFor('{}', noFile(false), launched('{}'));
     await applied(deps, plan);
     expect([plan.state, deps.files.has(FILE)]).toEqual(['removed', false]);
-  });
-
-  it.each([
-    ['a write', launched(OLD), textBefore],
-    ['a remove', launched('{}'), noFile(true)],
-  ])('stops before %s when the file changed after the plan', async (_name, present, before) => {
-    const { deps, plan } = await planFor(present, before);
-    deps.seed(FILE, '{"later":true}');
-    expect(errorOf(await applySettingsReturn(deps, request, plan)).message).toContain('the file changed');
-    expect(deps.files.get(FILE)).toBe('{"later":true}');
   });
 
   it.each([

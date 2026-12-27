@@ -62,10 +62,9 @@ describe('check', () => {
     expect(ghCalls().map(({ args }) => args.slice(0, 2))).toEqual([['pr', 'view'], ['api', '--hostname']]);
   });
 
-  it.each(['marker', 'local config'] as const)('keeps exit 4 for a refusal at the %s', async (fault) => {
-    const { run, seed, deps, ghCalls } = setup();
-    if (fault === 'marker') seed(files.nodeState, '{}');
-    else expect(await deps.fs.chmod(layout.localConfigFile, 0o666)).toMatchObject({ ok: true });
+  it('keeps exit 4 for a refusal at the marker', async () => {
+    const { run, seed, ghCalls } = setup();
+    seed(files.nodeState, '{}');
     expect(await run()).toEqual({
       code: 4, out: 'UNREADABLE\ncould not read the node or its project\nCheck the node and project with factory doctor. Run check again.\n', err: '',
     });

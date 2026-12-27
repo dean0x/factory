@@ -582,10 +582,9 @@ const checkOptions = async (
  * The place of the factory list. `init` writes the root into the list as its last step, so a command without that place
  * stops before it writes anything (exit 1).
  */
-const requireIndexPath = async (deps: Deps): Promise<CliResult<string>> => {
-  const indexPath = await indexPathOf(deps);
-  if (!indexPath.ok) return indexPath;
-  if (indexPath.value !== null) return ok(indexPath.value);
+const requireIndexPath = (deps: Deps): CliResult<string> => {
+  const indexPath = indexPathOf(deps);
+  if (indexPath !== null) return ok(indexPath);
   return failure(
     `the ${places.list} has no place: ${env.stateHome} and ${env.userHome} name no folder`,
     `Set ${env.stateHome} or ${env.userHome} to an absolute folder, then run "${commandText(commands.init)}" again.`,
@@ -598,7 +597,7 @@ export const planInit = async (
   options: InitOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<InitPlan>> => {
-  const indexPath = await requireIndexPath(deps);
+  const indexPath = requireIndexPath(deps);
   if (!indexPath.ok) return indexPath;
   const home = resolve(deps.cwd, options.home ?? '.');
   const checked = await checkOptions(deps, options, home, indexPath.value, registry);
@@ -855,7 +854,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   if (!plan.received) {
     const gitignoreUnchanged = await requireUnchanged(layout.gitignoreFile, plan.gitignoreOriginal, files.gitignore);
     if (!gitignoreUnchanged.ok) return rollback(gitignoreUnchanged.error);
-    const gitignore = await deps.fs.writeTextAtomic(layout.gitignoreFile, plan.gitignoreText, layout.home);
+    const gitignore = await deps.fs.writeTextAtomic(layout.gitignoreFile, plan.gitignoreText);
     if (!gitignore.ok) return rollback(gitignore.error);
     touched.gitignore = true;
   }
@@ -864,7 +863,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   // A local file or a shared file that is there already is never replaced, and the undo never removes it.
   const localAbsent = await requireAbsent(layout.localConfigFile, files.localConfig);
   if (!localAbsent.ok) return rollback(localAbsent.error);
-  const local = await deps.fs.writeTextAtomic(layout.localConfigFile, plan.localConfigText, layout.home, localFileModes.private);
+  const local = await deps.fs.writeTextAtomic(layout.localConfigFile, plan.localConfigText, localFileModes.private);
   if (!local.ok) return rollback(local.error);
   touched.local = true;
 
@@ -873,7 +872,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   if (!plan.received) {
     const configAbsent = await requireAbsent(layout.configFile, files.config);
     if (!configAbsent.ok) return rollback(configAbsent.error);
-    const config = await deps.fs.writeTextAtomic(layout.configFile, plan.configText, layout.home);
+    const config = await deps.fs.writeTextAtomic(layout.configFile, plan.configText);
     if (!config.ok) return rollback(config.error);
     touched.config = true;
 
@@ -941,7 +940,7 @@ export const runInit = async (
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
   // The place of the factory list is checked before init writes anything.
-  const indexPath = await requireIndexPath(deps);
+  const indexPath = requireIndexPath(deps);
   if (!indexPath.ok) return indexPath;
   const chosen = await chooseHome(deps, options);
   if (!chosen.ok) return chosen;

@@ -591,16 +591,13 @@ export const assignmentSource = {
 
 /**
  * The per-user files (design 4.3), for example the factory list. Each one is in the
- * state folder of the user, outside every factory folder. The folder has mode 0700 and a file has mode 0600. A reader
- * refuses a folder or a file that another user owns or that a group or other users can write.
+ * state folder of the user, outside every factory folder. A new folder has mode 0700 and a file has mode 0600.
  */
 export const privateFile = {
   /** The default place of the state folder, below the user home, when no variable names a state folder. */
   defaultStateHome: ['.local', 'state'],
   folderMode: 0o700,
   fileMode: 0o600,
-  /** The permission bits that let a group or another user write. */
-  groupOtherWrite: 0o022,
   /** The lock file beside a file: the name of the file and this suffix. */
   lockSuffix: '.lock',
   /** The claim file beside the lock file. Only the process that holds it removes a stale lock. */
@@ -1195,7 +1192,7 @@ export const typing = {
  * The permission bits of the local config file (design 4.4). The file has mode 600. A group or other read bit gets
  * fixed with a notice. A group or other write bit, or another owner, stops the command.
  */
-export const localFileModes = { private: 0o600, groupOtherRead: 0o044, groupOtherWrite: 0o022 } as const;
+export const localFileModes = { private: 0o600 } as const;
 
 /** The keys of the config files: the shared file and the local file. */
 export const keys = {
@@ -1434,7 +1431,6 @@ export const refreshWait = {
 export const refreshWords = {
   idle: 'idle',
   session: 'session',
-  folderOwnerOnly: 'is not writable by its owner alone',
 } as const;
 
 /** The discriminator of an outcome in the refresh run record. */
@@ -2284,7 +2280,6 @@ export const sendTools = { listAgents: 'ListAgents', sendMessage: 'SendMessage' 
 export const checkIds = {
   config: 'config',
   configVersion: 'config-version',
-  localFile: 'local-file',
   state: 'state',
   root: 'root',
   tempFolder: 'temp-folder',
@@ -2454,9 +2449,6 @@ export const roleText = {
     /** A worker whose hook settings lack the own hook of these events. `place` is its work copy or its folder. */
     gap: (id: string, place: WorkerPlace, events: readonly HookEvent[]): string =>
       `${id}: the hook settings of the ${place} lack the hook of these events: ${events.join(', ')}.`,
-    /** A worker with a link at the session folder, its `.claude` folder or the hook settings file. */
-    linkGap: (id: string, place: WorkerPlace, part: 'file' | 'folder'): string =>
-      `${id}: the hook settings ${part} of the ${place} is a link, and the check does not read it.`,
     /** A worker whose hook settings the check cannot read. `reason` is the read fault. */
     unreadGap: (id: string, place: WorkerPlace, reason: string): string => `${id}: the hook settings of the ${place} are not checked (${reason}).`,
     remedies: {
@@ -2465,8 +2457,6 @@ export const roleText = {
       hooksOn: `Remove that key. The next start of the ${roles.worker} brings the text.`,
       /** A file that a start can not add the hooks to. */
       broken: (id: string, resume: string): string => `Fix the hook settings file of ${id}, or move it away. Then run "${resume}".`,
-      link: (id: string, resume: string, part: 'file' | 'folder'): string =>
-        `Replace the hook settings ${part} of ${id} with a plain ${part}. Then run "${resume}".`,
       unread: (id: string): string => `Make the hook settings of ${id} readable, then run "${commandText(commands.doctor)}" again.`,
     },
   },

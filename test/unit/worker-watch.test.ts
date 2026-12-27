@@ -241,8 +241,8 @@ const make = async (setup: Setup = {}): Promise<World> => {
         if (markerReadsBroken && path === MARKER_FILE) return failure(`cannot read ${path}: EIO`);
         return deps.fs.readTextLimited(path, maxBytes);
       },
-      writeTextExclusive: async (path, text, mode) =>
-        setup.markerWriteFails === true && path.startsWith(MARKER_FILE) ? failure(`cannot write ${path}: ENOSPC`) : deps.fs.writeTextExclusive(path, text, mode),
+      writeTextAtomic: async (path, text, mode) =>
+        setup.markerWriteFails === true && path === MARKER_FILE ? failure(`cannot write ${path}: ENOSPC`) : deps.fs.writeTextAtomic(path, text, mode),
     },
   };
   const watchFrom = (

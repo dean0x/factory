@@ -74,17 +74,6 @@ describe('read-only tree commands (built binary)', () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  it('reports a local mode change in the preview and in one upgrade only', async () => {
-    const local = layoutOf(child).localConfigFile;
-    await chmod(local, 0o640);
-    for (const [args, state, mode] of [[['--dry-run'], 'changed', 0o640], [[], 'changed', 0o600], [[], 'unchanged', 0o600]] as const) {
-      const result = await box.run(['upgrade', '--tree', '--home', root, '--json', ...args]);
-      expect(result.code, result.stderr).toBe(0);
-      expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [{ id: 'parent' }, { id: 'child', state }] });
-      expect((await lstat(local)).mode & 0o777).toBe(mode);
-    }
-  });
-
   it('upgrades a child behind a link whose owner has another name', async () => {
     const alias = join(box.root, 'alias');
     await symlink(child, alias);

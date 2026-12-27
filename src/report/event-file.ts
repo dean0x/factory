@@ -5,7 +5,6 @@ import { ok } from '../core/result.js';
 import { createInFolder } from '../core/safe-write.js';
 import { commands, commandText, eventFile, files, privateFile } from '../names.js';
 import { layoutOf } from '../state/layout.js';
-import { tightenEventFolder } from './outbox.js';
 
 const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 export type EventFields = Readonly<Record<string, z.infer<typeof scalar>>>;
@@ -60,12 +59,10 @@ export const writeEventFile = async (deps: Deps, home: string, { name, fields }:
   const text = eventTextOf(fields);
   if (!text.ok) return text;
   const { stateDir, outboxDir } = layoutOf(home);
-  const state = await deps.fs.lstat(stateDir);
+  const state = await deps.fs.stat(stateDir);
   if (!state.ok) return state;
   if (state.value === null) return ok('skipped');
-  const tightened = await tightenEventFolder(deps, state.value, outboxDir);
-  if (!tightened.ok) return tightened;
-  const target = { parent: stateDir, folder: outboxDir, name, mode: privateFile.fileMode, folderMode: privateFile.folderMode };
+  const target = { folder: outboxDir, name, mode: privateFile.fileMode, folderMode: privateFile.folderMode };
   const created = await createInFolder(deps, target, text.value, 'accept-file');
   if (!created.ok) return created;
   return ok(created.value === null ? 'exists' : 'written');

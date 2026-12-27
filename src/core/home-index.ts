@@ -28,7 +28,7 @@ const indexSchema = z.strictObject({
 export type HomeEntry = z.infer<typeof entrySchema>;
 
 /** The index file, in the state folder of the user (see `userStatePathOf`). It is null when no variable names a folder. */
-export const indexPathOf = (deps: Deps): Promise<CliResult<string | null>> => userStatePathOf(deps, files.homeIndex);
+export const indexPathOf = (deps: Deps): string | null => userStatePathOf(deps, files.homeIndex);
 
 /** The entries of an index text. A file that does not exist holds no entry. The error is the reason. */
 const entriesOf = (text: string | null): Result<readonly HomeEntry[], string> => {
@@ -40,8 +40,7 @@ const entriesOf = (text: string | null): Result<readonly HomeEntry[], string> =>
 };
 
 /**
- * The entries of the index file. A file that does not exist holds no entry. A file or a folder that another user owns
- * or can write is refused. The error is the reason.
+ * The entries of the index file. A file that does not exist holds no entry. The error is the reason.
  */
 export const readHomeIndex = async (deps: Deps, path: string): Promise<Result<readonly HomeEntry[], string>> => {
   const text = await readPrivateText(deps, path, homeIndex.maxBytes);
@@ -303,11 +302,10 @@ const unusable = (path: string, reason: string, command: CommandText): CliResult
 
 /** The entries of the index file, or null when no variable names a folder for it. An index that cannot be read is an error. */
 const readEntries = async (deps: Deps, command: CommandText): Promise<CliResult<readonly HomeEntry[] | null>> => {
-  const path = await indexPathOf(deps);
-  if (!path.ok) return path;
-  if (path.value === null) return ok(null);
-  const entries = await readHomeIndex(deps, path.value);
-  return entries.ok ? ok(entries.value) : unusable(path.value, entries.error, command);
+  const path = indexPathOf(deps);
+  if (path === null) return ok(null);
+  const entries = await readHomeIndex(deps, path);
+  return entries.ok ? ok(entries.value) : unusable(path, entries.error, command);
 };
 
 /** Every project of every entry, with the home of its entry. */

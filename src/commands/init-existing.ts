@@ -1,6 +1,6 @@
 import { failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { inspectSharedConfig, loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import { inspectSharedConfig, loadConfig, readNodeIdentity } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { hasStateIdentity, requireGitAccepts, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
@@ -14,7 +14,6 @@ import {
   commands,
   commandText,
   dirs,
-  files,
   flags,
   flagText,
   places,
@@ -300,9 +299,6 @@ const applyWrites = async (
     if (!ready.ok) return ready;
   }
 
-  const modeNotes = await settleLocalMode(deps, layout.home, true);
-  if (!modeNotes.ok) return modeNotes;
-
   const undoMarker = async (cause: CliError): Promise<CliResult<never>> => {
     const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, checkLock });
     return err(back.error);
@@ -314,7 +310,7 @@ const applyWrites = async (
   }
 
   let committed = false;
-  const warnings: string[] = [...modeNotes.value];
+  const warnings: string[] = [];
   if (repair.kind === 'folder') {
     const staging = stagingDirOf(layout.home, deps.pid);
     undo.push(() => deps.fs.remove(staging));
@@ -358,7 +354,6 @@ const applyWrites = async (
       if (back.kind !== 'stays' || !back.headMoved || back.lockLost) {
         return err(withErrorFacts(back.error, [
           `The entry in the ${places.list} ${shownPath(indexPath)} stays.`,
-          ...(modeNotes.value.length > 0 ? [`${files.localConfig} stays.`] : []),
         ]));
       }
       warnings.push(`${back.error.message} ${back.error.hint ?? ''}`.trim());

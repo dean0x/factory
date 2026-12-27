@@ -475,35 +475,13 @@ describe('start:the reviews folder', () => {
     expect(deps.modes.get(REVIEWS)).toBe(0o700);
   });
 
-  it('keeps the files of a folder that is there, and sets its mode to 0700', async () => {
+  it('keeps the files and the mode of a folder that is there', async () => {
     const { deps } = make();
     deps.seed(`${REVIEWS}/item-1.md`, 'Looks fine.\n');
     deps.modes.set(REVIEWS, 0o755);
     await succeeded(deps);
     expect(deps.files.get(`${REVIEWS}/item-1.md`)).toBe('Looks fine.\n');
-    expect(deps.modes.get(REVIEWS)).toBe(0o700);
-  });
-
-  it.each([
-    ['a folder that another user owns', (deps: FakeDeps) => deps.owners.set(REVIEWS, (deps.uid ?? 0) + 1)],
-    ['a folder that a group can write', (deps: FakeDeps) => deps.modes.set(REVIEWS, 0o770)],
-  ])('is a security stop, and starts no session, for %s', async (_name, change) => {
-    const { deps, tmux } = make();
-    deps.seedDir(REVIEWS);
-    change(deps);
-    const result = await startFactory(deps);
-    expect(!result.ok && exitCodeOf[result.error.kind]).toBe(4);
-    expect(!result.ok && result.error.message).toContain(REVIEWS);
-    expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
-  });
-
-  it('is a security stop for a link, and starts no session', async () => {
-    const links: Record<string, string> = {};
-    const { deps, tmux } = make({ links });
-    links[REVIEWS] = '/elsewhere';
-    const result = await startFactory(deps);
-    expect(!result.ok && exitCodeOf[result.error.kind]).toBe(4);
-    expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
+    expect(deps.modes.get(REVIEWS)).toBe(0o755);
   });
 
   it('is a failure for a file in the place of the folder, and starts no session', async () => {
@@ -1585,11 +1563,12 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     });
 
     it('warns once, and exits 0, when the workers can not be listed', async () => {
-      const made = await seeded({ workers: [], links: { [layoutOf(HOME).workersDir]: '/elsewhere/workers' }, tmux: { sessions: RUNNING } });
+      const made = await seeded({ workers: [], tmux: { sessions: RUNNING } });
+      made.deps.seed(layoutOf(HOME).workersDir, 'not a folder');
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: true, value: { failed: false } });
       expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain('it is a link');
+      expect(made.deps.warned[0]).toContain(layoutOf(HOME).workersDir);
       if (result.ok) expect(result.value.json).not.toHaveProperty('workersWithoutPane');
     });
 
@@ -2001,69 +1980,6 @@ describe('start:the two config files', () => {
     expect(tmux.calls).toEqual([]);
     expect(deps.fetched).toEqual([]);
   });
-
-  it('sets a local file that others can read back to mode 600, prints a notice, and goes on', async () => {
-    const { deps } = make();
-    deps.modes.set(LOCAL, 0o644);
-    const output = await succeeded(deps);
-    expect(deps.modes.get(LOCAL)).toBe(0o600);
-    expect(output.warnings.join(' ')).toContain('factory.local.yaml');
-    expect(output.warnings.join(' ')).toContain('644');
-    expect(output.json['started']).toBe(true);
-  });
-
-  it('warns and names the chmod command, and changes no mode, in a dry run', async () => {
-    const { deps } = make();
-    deps.modes.set(LOCAL, 0o640);
-    const output = await succeeded(deps, { dryRun: true });
-    expect(deps.modes.get(LOCAL)).toBe(0o640);
-    expect(output.warnings.join(' ')).toContain('chmod 600 factory.local.yaml');
-  });
-
-  it.each([
-    ['a group write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o660)],
-    ['an other write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o602)],
-    ['another owner', (deps: FakeDeps) => deps.owners.set(LOCAL, 0)],
-  ])('exits 4 with one remedy line, changes no mode and starts nothing for %s', async (_name, change) => {
-    const { deps, tmux } = make({ fetch: answers });
-    change(deps);
-    const before = deps.modes.get(LOCAL);
-    const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    if (!result.ok) {
-      expect(result.error.message).toContain('factory.local.yaml');
-      expect(result.error.hint).toContain('chmod 600 factory.local.yaml');
-    }
-    expect(deps.modes.get(LOCAL)).toBe(before);
-    expect(tmux.calls).toEqual([]);
-    expect(deps.fetched).toEqual([]);
-  });
-
-  it('exits 4 also in a dry run for a local file that others can write', async () => {
-    const { deps } = make();
-    deps.modes.set(LOCAL, 0o666);
-    expect(await startFactory(deps, { dryRun: true })).toMatchObject({ ok: false, error: { kind: 'safety' } });
-  });
-
-  it.each([false, true])(
-    'exits 4 with one remedy line for a local file that is a link, before the owner check, and changes no mode (dry run: %s)',
-    async (dryRun) => {
-      const { deps, tmux } = make({ links: { [LOCAL]: '/outside/factory.local.yaml' }, fetch: answers });
-      deps.modes.set(LOCAL, 0o644);
-      deps.owners.set(LOCAL, 0);
-      const files = new Map(deps.files);
-      const result = await startFactory(deps, { dryRun });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!result.ok) {
-        expect(result.error.message).toBe('factory.local.yaml is a link, so factory does not use it');
-        expect(result.error.hint).toBe('Move factory.local.yaml away, then run "factory init" to write a new one.');
-      }
-      expect(deps.modes.get(LOCAL)).toBe(0o644);
-      expect(deps.files).toEqual(files);
-      expect(tmux.calls).toEqual([]);
-      expect(deps.fetched).toEqual([]);
-    },
-  );
 
   it('takes the proxy of the session from the local file only', async () => {
     const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers });

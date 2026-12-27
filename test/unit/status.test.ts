@@ -685,8 +685,8 @@ describe('status: the table', () => {
     const made = await make({ workers: threeWorkers, panes: threePanes });
     made.deps.seed(settingsFile('beta'), '{}');
     const { fs } = made.deps;
-    const lstat: typeof fs.lstat = async (path) => (path === settingsFile('beta') ? failure('EIO') : fs.lstat(path));
-    const output = await statusOf({ ...made, deps: { ...made.deps, fs: { ...fs, lstat } } }, portOf({ alpha: NONE, beta: NONE, gamma: NONE }).port);
+    const stat: typeof fs.stat = async (path) => (path === settingsFile('beta') ? failure('EIO') : fs.stat(path));
+    const output = await statusOf({ ...made, deps: { ...made.deps, fs: { ...fs, stat } } }, portOf({ alpha: NONE, beta: NONE, gamma: NONE }).port);
     expect(rowsOf(output).map(({ state }) => state)).toEqual(['at prompt', 'unknown', 'at prompt']);
     expect(output.warnings).toEqual([expect.stringContaining('cannot read the hook settings of the worker beta')]);
   });
@@ -1090,15 +1090,7 @@ describe('status: it changes only the report file', () => {
     expect(snapshot(made.deps)).toBe(before);
   });
 
-  it('stops with exit 4 when the outbox folder is a link, and writes nothing into its target', async () => {
-    const made = await make({ ...alpha, links: { [LAYOUT.outboxDir]: '/outside/place' } });
-    const sink = captureSink();
-    expect(await runCli(['status', '--home', HOME], made.deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toContain('link');
-    expect([...made.deps.files.keys()].filter((path) => path.startsWith('/outside') || path === LAYOUT.reportFile)).toEqual([]);
-  });
-
-  it('gives a warning line and the same exit code and output, when the file cannot be written for a reason that is not a link', async () => {
+  it('gives a warning line and the same exit code and output, when the file cannot be written', async () => {
     const made = await make(alpha);
     made.deps.seed(LAYOUT.outboxDir, 'a file where the folder should be');
     const sink = captureSink();

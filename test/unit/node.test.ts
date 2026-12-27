@@ -329,10 +329,9 @@ describe('node add-child', () => {
     }
   });
 
-  it('adds a child whose config is a link, has another owner and can be written by others', async () => {
+  it('adds a child whose config is a link and can be written by others', async () => {
     const path = '/w/web-factory/factory.yaml';
     const deps = make({ homes: webHome, links: { [path]: '/elsewhere/factory.yaml' } });
-    deps.owners.set(path, 2000);
     deps.modes.set(path, 0o666);
     await succeeded(deps, 'add-child', '/w/web-factory');
     expect(childrenInFile(deps)).toEqual([{ id: 'web', address: 'file:///w/web-factory' }]);
@@ -646,7 +645,7 @@ describe('node tree', () => {
       },
       ...parts,
     });
-    const nodeOf = { home: HOME, config: configOf('mgr', 2), notes: [] };
+    const nodeOf = { home: HOME, config: configOf('mgr', 2) };
 
     it('cleans each part of a line and cuts it to the display width', () => {
       const output = treeOutput(nodeOf, { rows: [rowOf(), rowOf({ state: 'unknown', reason: 'a\nb\u202E' })], omitted: 0 });
@@ -674,16 +673,15 @@ describe('node tree', () => {
       report: { source: null, id: 'web', address: `file://${WEB}`, layer: null, counts: null, age: null, reportedBy: null },
     };
     const walk: TreeWalk = { rows: [row], omitted: 7 };
-    const output = treeOutput({ home: HOME, config: configOf('mgr', 2), notes: [] }, walk);
+    const output = treeOutput({ home: HOME, config: configOf('mgr', 2) }, walk);
     expect(output.lines.at(-1)).toEqual({ level: 'warn', text: `more than ${treeLimits.maxLines} lines: 7 rows are not shown` });
     expect(output.json['omitted']).toBe(7);
   });
 
-  it('shows a child whose config has another owner and can be written by others, and the nodes below it', async () => {
+  it('shows a child whose config can be written by others, and the nodes below it', async () => {
     const deps = make({ layer: 3, children: [webEntry], homes: { [WEB]: configOf('web', 2) } });
     seedReport(deps, WEB, reportOf('web', 2, { children: [entryOf('deep', DEEP)] }));
     seedReport(deps, DEEP, reportOf('deep', 1));
-    deps.owners.set(`${WEB}/factory.yaml`, 2000);
     deps.modes.set(`${WEB}/factory.yaml`, 0o666);
 
     expect((await succeeded(deps, 'children')).json['children']).toMatchObject([{ id: 'web', status: 'ok' }]);
@@ -727,59 +725,6 @@ describe('node: the subcommand and the home', () => {
 });
 
 describe('node: the local file', () => {
-  it.each([
-    ['a group write bit', (deps: FakeDeps) => deps.modes.set(LOCAL_PATH, 0o660)],
-    ['an other write bit', (deps: FakeDeps) => deps.modes.set(LOCAL_PATH, 0o602)],
-    ['another owner', (deps: FakeDeps) => deps.owners.set(LOCAL_PATH, 0)],
-  ])('refuses each subcommand for a local file with %s, and changes nothing', async (_name, change) => {
-    const deps = make({
-      children: [{ id: 'web', address: 'file:///w/web-factory' }],
-      homes: { ...webHome, '/w/api-factory': configOf('api', 1) },
-    });
-    change(deps);
-    const before = deps.files.get(LOCAL_PATH);
-    const mode = deps.modes.get(LOCAL_PATH);
-    for (const words of [['children'], ['tree'], ['add-child', '/w/api-factory'], ['remove-child', 'web']]) {
-      const result = await node(deps, ...words);
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!result.ok) expect(result.error.hint).toContain('chmod 600 factory.local.yaml');
-    }
-    expect(deps.files.get(LOCAL_PATH)).toBe(before);
-    expect(deps.modes.get(LOCAL_PATH)).toBe(mode);
-    expect(deps.atomicWrites).toEqual([]);
-  });
-
-  it('refuses each subcommand for a local file that is a link with one remedy line, before the owner check, and changes nothing', async () => {
-    const deps = make({
-      children: [{ id: 'web', address: 'file:///w/web-factory' }],
-      homes: { ...webHome, '/w/api-factory': configOf('api', 1) },
-      links: { [LOCAL_PATH]: '/outside/factory.local.yaml' },
-    });
-    deps.modes.set(LOCAL_PATH, 0o644);
-    deps.owners.set(LOCAL_PATH, 0);
-    const files = new Map(deps.files);
-    for (const words of [['children'], ['tree'], ['add-child', '/w/api-factory'], ['remove-child', 'web']]) {
-      const result = await node(deps, ...words);
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!result.ok) {
-        expect(result.error.message).toBe('factory.local.yaml is a link, so factory does not use it');
-        expect(result.error.hint).toBe('Move factory.local.yaml away, then run "factory init" to write a new one.');
-      }
-    }
-    expect(deps.files).toEqual(files);
-    expect(deps.modes.get(LOCAL_PATH)).toBe(0o644);
-    expect(deps.atomicWrites).toEqual([]);
-  });
-
-  it('sets a mode that others can read back to 600, with a notice, and then does the work', async () => {
-    const deps = make({ homes: webHome });
-    deps.modes.set(LOCAL_PATH, 0o644);
-    const output = await succeeded(deps, 'add-child', '/w/web-factory');
-    expect(deps.modes.get(LOCAL_PATH)).toBe(0o600);
-    expect(JSON.stringify(output.warnings)).toContain('factory.local.yaml');
-    expect(childrenInFile(deps)).toEqual([{ id: 'web', address: 'file:///w/web-factory' }]);
-  });
-
   it('keeps the mode 600 of the local file after a change of the children', async () => {
     const deps = make({ homes: webHome });
     deps.modes.set(LOCAL_PATH, 0o600);

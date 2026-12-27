@@ -1,9 +1,9 @@
 import { join } from 'node:path';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { isPlainPath, requireStateRepoCommit, stateBlobId, type StateRepoReady } from '../core/git.js';
 import { err, ok } from '../core/result.js';
-import { LINK_REMEDY, shownPath } from '../core/root-paths.js';
+import { shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { dirs, maxFileBytes, type CommandText } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
@@ -59,8 +59,7 @@ const requirePlainPaths = (paths: readonly string[]): CliResult<readonly string[
 };
 
 /**
- * The text of one touched file as it is on disk, or null when the file is not there. A link is a security stop (exit 4). A folder, a
- * large file and a file that is not UTF-8 are failures. The decode is strict: the helper writes the text back, so a byte that a lenient
+ * The text of one touched file as it is on disk, or null when the file is not there. A folder, a large file and a file that is not UTF-8 are failures. The decode is strict: the helper writes the text back, so a byte that a lenient
  * decode would change must stop the call instead of changing the file.
  */
 const currentTextOf = async (deps: Deps, layout: Layout, path: string): Promise<CliResult<string | null>> => {
@@ -73,11 +72,7 @@ const currentTextOf = async (deps: Deps, layout: Layout, path: string): Promise<
   const read = await readCheckedFile(deps, folders, { path: join(layout.stateDir, path), what: path }, maxFileBytes, 'fatal');
   if (!read.ok) return read;
   if (read.value.state === 'absent') return ok(null);
-  if (read.value.state === 'invalid') {
-    return read.value.cause === 'link'
-      ? safetyRefusal(`cannot read ${path}: ${read.value.reason}`, LINK_REMEDY)
-      : failure(`cannot read ${path}: ${read.value.reason}`);
-  }
+  if (read.value.state === 'invalid') return failure(`cannot read ${path}: ${read.value.reason}`);
   return ok(read.value.text);
 };
 

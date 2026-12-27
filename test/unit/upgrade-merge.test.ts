@@ -638,15 +638,16 @@ describe('upgrade merge', () => {
     expect(deps.files).toEqual(before);
   });
 
-  it('refuses an unsafe merge folder before backup for an upgrade of only the share list', async () => {
+  it('refuses a file at the merge folder before backup for an upgrade of only the share list', async () => {
     const deps = await makeNode();
     deps.seed(layout.gitignoreFile, '/*\n!/factory.yaml\n');
-    deps.modes.set(layout.mergeDir, 0o777);
+    await deps.fs.remove(layout.mergeDir);
+    deps.seed(layout.mergeDir, 'text\n');
     const before = new Map(deps.files);
     const result = await upgrade(deps, currentSpec);
     expect(result).toEqual({ ok: false, error: { kind: 'safety',
-      message: `cannot use ${layout.mergeDir}: it belongs to another user or other users can write it`,
-      hint: 'Use a folder that you own and that only you can write, then run "factory upgrade" again.',
+      message: `cannot use ${layout.mergeDir}: it is not a folder`,
+      hint: 'Move this item away, then run "factory upgrade" again.',
     } });
     expect(deps.dirs.has(layout.backupsDir)).toBe(false);
     expect(deps.files).toEqual(before);
@@ -770,24 +771,6 @@ describe('upgrade merge', () => {
     valueOf(await upgrade(watched));
     expect(order).toEqual(['ignore', 'check', 'base', 'block']);
     expect(read(deps, layout.stateGitignoreFile)).toContain(MERGE_GITIGNORE_LINE);
-  });
-
-  it('repairs a base even when its old mode prevents a backup copy', async () => {
-    const deps = await editedNode();
-    const path = basePath(incoming);
-    deps.seed(path, incoming);
-    deps.modes.set(path, 0o000);
-    const fs = { ...deps.fs, copyTree: async (...args: Parameters<Deps['fs']['copyTree']>) => {
-      const [source, , skip] = args;
-      if (source === layout.stateDir && !skip.includes(path) && deps.modes.get(path) === 0o000) {
-        return failure('cannot copy the old base');
-      }
-      return deps.fs.copyTree(...args);
-    } };
-    valueOf(await upgrade({ ...deps, fs }));
-    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
-    expect(read(deps, path)).toBe(incoming);
-    expect(deps.modes.get(path)).toBe(0o600);
   });
 
   it('restores the ignore file if its read-back fails before a merge', async () => {

@@ -15,7 +15,6 @@ const ADDRESS = `file://${HOME}`;
 const LAYOUT = layoutOf(HOME);
 const NOW = new Date('2026-11-13T12:00:00.000Z');
 const AGE_SECONDS = 90;
-const OTHER_USER = 2000;
 const PATHS = [
   ['the factory folder', LAYOUT.stateDir],
   ['the outbox folder', LAYOUT.outboxDir],
@@ -119,13 +118,6 @@ describe('child report reader: no file', () => {
 });
 
 describe('child report reader: the paths of the report', () => {
-  it.each(PATHS)('reads the report when %s has another owner and others can write it', async (_name, path) => {
-    const deps = childWith();
-    deps.owners.set(path, OTHER_USER);
-    deps.modes.set(path, 0o777);
-    expect(await readChildReport(deps, ADDRESS, BIG)).toMatchObject({ state: 'read', report: REPORT, age: AGE_SECONDS });
-  });
-
   it.each(PATHS)('follows a link at %s, and names the path of the child as the source', async (_name, path) => {
     const real = LAYOUT.reportFile.replace(path, '/elsewhere');
     const deps = childWith(REPORT_TEXT, { links: { [path]: '/elsewhere' } });
@@ -241,7 +233,7 @@ describe('child report reader: one open of the report file', () => {
       fs: { ...watched.fs, openChecked: async (path, request) => (requests.push([path, request]), base.fs.openChecked(path, request)) },
     };
     expect((await readChildReport(deps, ADDRESS, BIG)).state).toBe('read');
-    expect(requests).toEqual([[LAYOUT.reportFile, { uid: null, access: 'content', maxBytes: reportLimits.maxBytes, decode: 'fatal' }]]);
+    expect(requests).toEqual([[LAYOUT.reportFile, { maxBytes: reportLimits.maxBytes, decode: 'fatal' }]]);
     expect(reads).toEqual([]);
   });
 });

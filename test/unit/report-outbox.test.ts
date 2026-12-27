@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { failure, type CliError, type CliResult } from '../../src/cli/errors.js';
+import type { CliError, CliResult } from '../../src/cli/errors.js';
 import type { NodeReport } from '../../src/comms/report-schema.js';
-import type { Deps } from '../../src/core/deps.js';
-import { layers, privateFile, reportLimits, schemaIds } from '../../src/names.js';
+import { layers, reportLimits, schemaIds } from '../../src/names.js';
 import { reportTextOf } from '../../src/report/build.js';
 import { writeReportFile } from '../../src/report/outbox.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
 
 const HOME = '/w/node';
 const LAYOUT = layoutOf(HOME);
@@ -26,8 +25,6 @@ const REPORT: NodeReport = {
   children: [],
 };
 
-const WIDE_MODE = 0o755;
-
 const nodeWithOutbox = (options: Parameters<typeof createFakeDeps>[0] = {}): FakeDeps => {
   const deps = createFakeDeps(options);
   deps.seedDir(HOME);
@@ -41,48 +38,28 @@ const errorOf = <T>(result: CliResult<T>): CliError => {
   return result.error;
 };
 
-describe('report file writer: the mode of an outbox folder that exists', () => {
-  it('gives the folder mode 700 before it writes the file', async () => {
-    const deps = nodeWithOutbox();
-    deps.modes.set(LAYOUT.outboxDir, WIDE_MODE);
-    const result = await writeReportFile(deps, HOME, REPORT);
-    expect(result).toEqual({ ok: true, value: 'written' });
-    expect(deps.modes.get(LAYOUT.outboxDir)).toBe(privateFile.folderMode);
-    expect(deps.files.get(LAYOUT.reportFile)).toBe(reportTextOf(REPORT));
+describe('report file writer', () => {
+  it('gives a new folder mode 700 and the file mode 600', async () => {
+    const deps = createFakeDeps();
+    deps.seedDir(LAYOUT.stateDir);
+    expect(await writeReportFile(deps, HOME, REPORT)).toEqual({ ok: true, value: 'written' });
+    expect(deps.modes.get(LAYOUT.outboxDir)).toBe(0o700);
+    expect(deps.modes.get(LAYOUT.reportFile)).toBe(0o600);
   });
 
-  it('refuses the write with a failure, and leaves the older file, when the mode cannot be set', async () => {
+  it('writes the report to the file that a link leads to', async () => {
+    const deps = nodeWithOutbox({ links: { [LAYOUT.reportFile]: '/outside/report' } });
+    deps.seed('/outside/report', 'old text\n');
+    expect(await writeReportFile(deps, HOME, REPORT)).toEqual({ ok: true, value: 'written' });
+    expect(deps.files.get('/outside/report')).toBe(reportTextOf(REPORT));
+    expect([...deps.files.keys()]).toEqual(['/outside/report']);
+  });
+
+  it('gives a failure, and leaves the older file, when the write fails', async () => {
     const deps = nodeWithOutbox();
-    deps.modes.set(LAYOUT.outboxDir, WIDE_MODE);
     deps.seed(LAYOUT.reportFile, 'old text\n');
-    const denied: Deps = { ...deps, fs: { ...deps.fs, chmod: async (path) => failure(`cannot change the mode of ${path}: EPERM`) } };
-    const error = errorOf(await writeReportFile(denied, HOME, REPORT));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain('EPERM');
+    const error = errorOf(await writeReportFile(withFailingWrites(deps, () => true), HOME, REPORT));
+    expect(error).toMatchObject({ kind: 'failure', message: expect.stringContaining('disk full') });
     expect(deps.files.get(LAYOUT.reportFile)).toBe('old text\n');
-    expect([...deps.files.keys()]).toEqual([LAYOUT.reportFile]);
-    expect(deps.modes.get(LAYOUT.outboxDir)).toBe(WIDE_MODE);
-  });
-
-  it.each([
-    ['the outbox folder', LAYOUT.outboxDir],
-    ['the factory folder', LAYOUT.stateDir],
-  ])('stops with exit 4, and changes no mode, when %s is a link', async (_name, path) => {
-    const deps = nodeWithOutbox({ links: { [path]: '/outside/place' } });
-    deps.modes.set(LAYOUT.outboxDir, WIDE_MODE);
-    const changed: string[] = [];
-    const watched: Deps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        chmod: async (target, mode) => {
-          changed.push(target);
-          return deps.fs.chmod(target, mode);
-        },
-      },
-    };
-    expect(errorOf(await writeReportFile(watched, HOME, REPORT)).kind).toBe('safety');
-    expect(changed).toEqual([]);
-    expect(deps.modes.get(LAYOUT.outboxDir)).toBe(WIDE_MODE);
   });
 });

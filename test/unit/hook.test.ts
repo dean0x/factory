@@ -324,14 +324,6 @@ describe('factory hook: the factory folder and the session', () => {
     await refuses(deps);
   });
 
-  it('writes nothing for a heartbeat folder that is a link, and the target stays as it is', async () => {
-    const deps = make({ stdin: payload('Stop'), links: { [FOLDER]: '/elsewhere' } });
-    deps.seedDir('/elsewhere');
-    deps.seedDir(FOLDER);
-    await refuses(deps);
-    expect([...deps.files.keys()].filter((path) => path.startsWith('/elsewhere'))).toEqual([]);
-  });
-
   it('goes on to write the line for the id of the node', async () => {
     const deps = make({ stdin: payload('Stop') });
     expect((await runHook(deps, ['Stop'])).ok).toBe(true);
@@ -342,7 +334,6 @@ describe('factory hook: the factory folder and the session', () => {
 describe('factory hook: the id of a worker in the registry as the session', () => {
   const WORKER_ID = 'fix-login';
   const paths = workerPathsOf(HOME, WORKER_ID);
-  const OTHER = '/elsewhere/worker-record';
 
   /** A node with the record of a worker in its registry, and the environment of a hook of that worker. */
   const makeWorker = async (options: MakeOptions = {}): Promise<FakeDeps> => {
@@ -441,30 +432,6 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     await refuses(deps);
   });
 
-  it('writes nothing for a record that is a link, and the target stays as it is', async () => {
-    const links: Record<string, string> = {};
-    const deps = await makeWorker({ links });
-    deps.seed(OTHER, deps.files.get(paths.recordFile) ?? '');
-    links[paths.recordFile] = OTHER;
-    const target = deps.files.get(OTHER);
-    await refuses(deps);
-    expect(deps.files.get(OTHER)).toBe(target);
-  });
-
-  it('writes nothing for a worker folder that is a link', async () => {
-    const links: Record<string, string> = {};
-    const deps = await makeWorker({ links });
-    links[paths.dir] = '/elsewhere/worker-dir';
-    await refuses(deps);
-  });
-
-  it('writes nothing for a workers folder that is a link', async () => {
-    const links: Record<string, string> = {};
-    const deps = await makeWorker({ links });
-    links[layoutOf(HOME).workersDir] = '/elsewhere/workers';
-    await refuses(deps);
-  });
-
   it('writes nothing for a worker of a factory folder that the factory list does not hold', async () => {
     await refuses(await makeWorker({ registered: false }));
   });
@@ -529,7 +496,7 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     it('writes no pointer when the line is not written', async () => {
       const deps = await makeWorker();
       deps.seedDir(FILE);
-      expect(errorOf(await runHook(deps, ['Stop']))).toContain('not a file');
+      expect(errorOf(await runHook(deps, ['Stop']))).toContain(FILE);
       expect(deps.files.has(paths.lastSessionFile)).toBe(false);
     });
 
@@ -543,16 +510,6 @@ describe('factory hook: the id of a worker in the registry as the session', () =
       expect(errorOf(await runHook(deps, ['Stop']))).toContain(other);
       expect(deps.files.get(FILE)).toBe(before);
       expect(deps.files.has(paths.lastSessionFile)).toBe(false);
-    });
-
-    it('keeps the line and names the pointer when the pointer is a link', async () => {
-      const links: Record<string, string> = {};
-      const deps = await makeWorker({ links });
-      links[paths.lastSessionFile] = OTHER;
-      deps.seed(OTHER, 'victim');
-      expect(errorOf(await runHook(deps, ['Stop']))).toContain('last-session');
-      expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
-      expect(deps.files.get(OTHER)).toBe('victim');
     });
 
     it('exits 0 and records the pointer through runCli', async () => {
@@ -606,7 +563,7 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     it('writes no pointer when the line is not written', async () => {
       const deps = await asNode();
       deps.seedDir(FILE);
-      expect(errorOf(await runHook(deps, ['Stop']))).toContain('not a file');
+      expect(errorOf(await runHook(deps, ['Stop']))).toContain(FILE);
       expect(deps.files.has(POINTER)).toBe(false);
     });
 
@@ -632,16 +589,6 @@ describe('factory hook: the id of a worker in the registry as the session', () =
       expect(await ownRead(deps)).toMatchObject({ state: 'not-owned' });
     });
 
-    it('keeps the line and names the pointer when the pointer is a link', async () => {
-      const links: Record<string, string> = {};
-      const deps = await asNode({ links });
-      links[POINTER] = OTHER;
-      deps.seed(OTHER, 'victim');
-      expect(errorOf(await runHook(deps, ['Stop']))).toContain('coordinator-last-session');
-      expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
-      expect(deps.files.get(OTHER)).toBe('victim');
-    });
-
     it('exits 0 and records the pointer through runCli', async () => {
       const deps = await asNode();
       expect(await runLine(['hook', 'Stop'], deps)).toEqual({ code: 0, out: '', err: '' });
@@ -657,16 +604,6 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     expect(result.out).toBe('');
     expect(result.err).toMatch(/^factory hook: [^\n]+\n$/);
     expect(snapshot(deps)).toBe(before);
-  });
-
-  it('exits 0 with an empty stdout for a record that is a link, through runCli', async () => {
-    const links: Record<string, string> = {};
-    const deps = await makeWorker({ links });
-    links[paths.recordFile] = OTHER;
-    const result = await runLine(['hook', 'Stop'], deps);
-    expect(result.code).toBe(0);
-    expect(result.out).toBe('');
-    expect(deps.files.has(FILE)).toBe(false);
   });
 });
 
@@ -842,17 +779,6 @@ describe('factory hook: the role text of a worker session', () => {
     expect(setupCalls()).toEqual([]);
   });
 
-  it('prints nothing to stdout for a record that is a link', async () => {
-    const links: Record<string, string> = {};
-    const deps = await makeStart({ links });
-    links[paths.recordFile] = '/elsewhere/worker-record';
-    const { watched, setupCalls } = touchedBy(deps);
-    const ran = await ranFor(watched);
-    expect(ran.code).toBe(0);
-    expect(ran.out).toEqual([]);
-    expect(setupCalls()).toEqual([]);
-  });
-
   describe('an input that the hook cannot use', () => {
     const BAD_INPUTS = [
       ['a session id that is not a UUID', payload('SessionStart', { session_id: 'leaky-value-123' })],
@@ -984,20 +910,20 @@ describe('factory hook: the role text of a worker session', () => {
     });
 
     it('prints the role text and one line for the problem when the write of the last-seen line fails', async () => {
-      const deps = await makeStart({ links: { [FOLDER]: '/elsewhere' } });
-      deps.seedDir(FOLDER);
+      const deps = await makeStart();
+      deps.seed(FOLDER, 'text\n');
       const ran = await ranFor(deps);
       expect(ran.code).toBe(0);
       expect(ran.out).toEqual([outputOf(textOf(SETUP))]);
       expect(ran.err).toHaveLength(1);
       expect(ran.err[0]).toMatch(/^factory hook: [^\n]+\n$/);
-      expect(ran.err[0]).toContain('is a link');
+      expect(ran.err[0]).toContain(FOLDER);
       expect(deps.files.has(FILE)).toBe(false);
     });
 
     it('prints the package worker rules and one line for each of two problems when the setup file and the write both fail', async () => {
-      const deps = await makeStart({ text: MARKER, links: { [FOLDER]: '/elsewhere' } });
-      deps.seedDir(FOLDER);
+      const deps = await makeStart({ text: MARKER });
+      deps.seed(FOLDER, 'text\n');
       const ran = await ranFor(deps);
       expect(ran.out).toEqual([faultOutput(MARKER_REASON)]);
       expect(ran.err).toHaveLength(2);
@@ -1005,16 +931,16 @@ describe('factory hook: the role text of a worker session', () => {
     });
 
     it('stops at a failed write of the last-seen line for another event of a worker', async () => {
-      const deps = await makeStart({ stdin: payload('Stop'), links: { [FOLDER]: '/elsewhere' } });
-      deps.seedDir(FOLDER);
-      expect(errorOf(await runHook(deps, ['Stop']))).toContain('is a link');
+      const deps = await makeStart({ stdin: payload('Stop') });
+      deps.seed(FOLDER, 'text\n');
+      expect(errorOf(await runHook(deps, ['Stop']))).toContain(FOLDER);
       expect((await ranFor(deps, 'Stop')).out).toEqual([]);
     });
 
     it('stops at a failed write of the last-seen line for the SessionStart of the coordinator', async () => {
-      const deps = make({ stdin: payload('SessionStart'), links: { [FOLDER]: '/elsewhere' } });
-      deps.seedDir(FOLDER);
-      expect(errorOf(await runHook(deps, ['SessionStart']))).toContain('is a link');
+      const deps = make({ stdin: payload('SessionStart') });
+      deps.seed(FOLDER, 'text\n');
+      expect(errorOf(await runHook(deps, ['SessionStart']))).toContain(FOLDER);
       expect((await ranFor(deps)).out).toEqual([]);
     });
   });
@@ -1091,17 +1017,6 @@ describe('factory hook through runCli: exit 0 and an empty stdout on every path'
     const result = await runLine(['hook', 'Stop'], make({ stdin: 'oops' }));
     expect(result.err).toMatch(/^factory hook: [^\n]+\n$/);
     expect(result.err).toContain('not valid JSON');
-  });
-
-  it('prints one line on stderr for a security stop of the write, and writes nothing', async () => {
-    const deps = make({ stdin: stopInput, links: { [FOLDER]: '/elsewhere' } });
-    deps.seedDir(FOLDER);
-    const before = snapshot(deps);
-    const result = await runLine(['hook', 'Stop'], deps);
-    expect(result.code).toBe(0);
-    expect(result.err).toMatch(/^factory hook: [^\n]+\n$/);
-    expect(result.err).toContain('is a link');
-    expect(snapshot(deps)).toBe(before);
   });
 
   it('catches a throw inside the hook: one stderr line, empty stdout, exit 0', async () => {

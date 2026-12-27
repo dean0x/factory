@@ -262,9 +262,9 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     ...base,
     fs: {
       ...base.fs,
-      writeTextAtomic: (path, text, within, mode) => {
+      writeTextAtomic: (path, text, mode) => {
         events.push(`write ${path}`);
-        return base.fs.writeTextAtomic(path, text, within, mode);
+        return base.fs.writeTextAtomic(path, text, mode);
       },
       rename: (from, to) => {
         events.push(`write ${to}`);

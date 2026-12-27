@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmod, lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { env, files, lockWords } from '../../src/names.js';
@@ -128,19 +128,6 @@ describe('lock run with real processes', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(run.code).toBe(code);
     expect(run.stdout).toBe('');
     expect(run.stderr.split('\n')[0]).toMatch(new RegExp(`^error: factory lock run: ${word}\\. `));
-  });
-
-  it('refuses a link at the lock path, follows it nowhere and starts no child', async () => {
-    await mkdir(stateDir(), { recursive: true, mode: 0o700 });
-    await chmod(stateDir(), 0o700);
-    await writeFile(path('target'), 'keep');
-    await symlink(path('target'), lockFile());
-    const out = path('never.json');
-    const run = await factory(lockRun(REPORT, out, lockFile(), '0')).done;
-    expect(run.code).toBe(4);
-    expect(run.stderr.split('\n')[0]).toMatch(/^error: factory lock run: REFUSED\. /);
-    expect(await textOf(path('target'))).toBe('keep');
-    expect(await exists(out)).toBe(false);
   });
 
   it('starts the second child only after the first child has ended', async () => {

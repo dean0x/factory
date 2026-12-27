@@ -337,12 +337,12 @@ describe('board', () => {
     expect(result.json).toHaveProperty('faults.length', 2);
   });
 
-  it.each(['requests', 'workers'] as const)('keeps other sections when the %s source is a link', async (section) => {
+  it.each(['requests', 'workers'] as const)('keeps other sections when the %s source cannot be read', async (section) => {
     const deps = await boardFixture();
     const layout = layoutOf(BOARD_HOME);
     const path = section === 'requests' ? join(layout.stateDir, files.waiting) : layout.workersDir;
-    const original = deps.fs.lstat;
-    deps.fs.lstat = (candidate) => candidate === path ? Promise.resolve({ ok: true, value: 'link' }) : original(candidate);
+    const { stat } = deps.fs;
+    deps.fs.stat = (candidate) => candidate === path ? Promise.resolve(failure(`cannot read ${candidate}: EIO`)) : stat(candidate);
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result.code).toBe(0);
     expect(result.json).toMatchObject({

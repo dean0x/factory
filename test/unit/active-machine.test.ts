@@ -146,13 +146,6 @@ describe('the id of a machine', () => {
     expect(made).toMatchObject({ ok: false, error: { message: expect.stringContaining(files.machineId) } });
     expect(deps.files.get(LAYOUT.machineIdFile)).toBe('not an id\n');
   });
-
-  it('fails for a file that is a link, and writes nothing', async () => {
-    const deps = make({ links: { [LAYOUT.machineIdFile]: '/elsewhere/id' } });
-    const made = await machineIdOf(deps, HOME);
-    expect(made).toMatchObject({ ok: false, error: { message: expect.stringContaining('is a link') } });
-    expect(deps.randomTexts).toHaveLength(0);
-  });
 });
 
 describe('the mark of the active machine: the read', () => {
@@ -178,11 +171,6 @@ describe('the mark of the active machine: the read', () => {
     const deps = make();
     deps.seed(LAYOUT.activeMachineFile, text);
     expect(await readActiveMark(deps, HOME)).toMatchObject({ ok: true, value: { state: 'invalid', text } });
-  });
-
-  it('calls a file that is a link invalid, with no text', async () => {
-    const deps = make({ links: { [LAYOUT.activeMachineFile]: '/elsewhere/mark' } });
-    expect(await readActiveMark(deps, HOME)).toMatchObject({ ok: true, value: { state: 'invalid', text: null } });
   });
 });
 
@@ -242,16 +230,6 @@ describe('the mark of the active machine: the claim', () => {
     expect((await claim(deps)).claimed).toBe(false);
     expect(deps.warned.join(' ')).toContain('not valid UTF-8');
     expect(deps.files.get(LAYOUT.activeMachineFile)).toBe('\uFFFD');
-    expect(writesOf(deps)).toEqual([]);
-  });
-
-  it('warns, and writes and commits nothing, when the file of the mark is a link', async () => {
-    const deps = make({ links: { [LAYOUT.activeMachineFile]: '/elsewhere/mark' } });
-    const outcome = await claim(deps);
-    expect(outcome.claimed).toBe(false);
-    expect(deps.warned).toHaveLength(1);
-    expect(deps.warned[0]).toContain('is a link');
-    expect(deps.files.has(LAYOUT.activeMachineFile)).toBe(false);
     expect(writesOf(deps)).toEqual([]);
   });
 

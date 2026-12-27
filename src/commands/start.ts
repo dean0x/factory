@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { ignoredKeysLine } from '../config/ignored.js';
-import { loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { HookSettingsOutcome } from '../core/claude-settings.js';
 import type { AttachedEnd, Deps } from '../core/deps.js';
@@ -33,6 +33,7 @@ import {
   flagText,
   launchConfirm,
   places,
+  privateFile,
   program,
   roles,
   schemaIds,
@@ -42,7 +43,6 @@ import {
   type CommandName,
 } from '../names.js';
 import { layoutOf } from '../state/layout.js';
-import { ensureReviewsFolder } from '../state/reviews-folder.js';
 import { coordinatorSettingsOf, settleSessionSettings } from '../state/session-settings.js';
 import { claimActiveMachine, markNamesThisMachine } from '../state/active-machine.js';
 import { readSetupTexts } from '../state/setup-text.js';
@@ -529,9 +529,6 @@ export const runStart = async (
   if (!loaded.ok) return loaded;
   const id = loaded.value.core.node.id;
   const { dryRun } = options;
-  // A real run sets a wide mode of the local file back to 600 before it uses the file. A dry run only names the command.
-  const notes = await settleLocalMode(deps, home, !dryRun);
-  if (!notes.ok) return notes;
   const ignored = ignoredKeysLine(loaded.value.ignored);
   if (ignored !== null) deps.warn(ignored);
 
@@ -573,9 +570,10 @@ export const runStart = async (
   const hook = await settleHook(deps, home, loaded.value, commands.start, dryRun);
   if (!hook.ok) return hook;
 
-  // The folder of the review results stays when a worker is freed. A real run makes it before the session lookup and any launch.
+  // The folder of the review results stays when a worker is freed. A real run makes it before the session lookup and any launch. The
+  // state folder is there already.
   if (!dryRun) {
-    const reviews = await ensureReviewsFolder(deps, home);
+    const reviews = await deps.fs.mkdirOne(layoutOf(home).reviewsDir, privateFile.folderMode);
     if (!reviews.ok) return reviews;
   }
 
@@ -593,7 +591,7 @@ export const runStart = async (
   const how = reachOf(deps);
 
   if (dryRun) {
-    return ok(dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, notes: [...notes.value, ...blocks.value, ...setupNotes.value] }));
+    return ok(dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, notes: [...blocks.value, ...setupNotes.value] }));
   }
 
   if (planned !== null) {
@@ -637,7 +635,7 @@ export const runStart = async (
       ...(withoutPane.value.length === 0 ? {} : { workersWithoutPane: withoutPane.value }),
       ...(ended ? { coordinatorEnded: true } : {}),
     },
-    warnings: [...notes.value, ...(planned?.warnings ?? []), ...(planned?.proxy.warning === undefined ? [] : [planned.proxy.warning]), ...questions],
+    warnings: [...(planned?.warnings ?? []), ...(planned?.proxy.warning === undefined ? [] : [planned.proxy.warning]), ...questions],
     failed: false,
   });
 };

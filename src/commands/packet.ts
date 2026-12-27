@@ -77,7 +77,7 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
   const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }));
   const template = templates.find((entry) => entry.name === name && entry.target === 'claudeFile');
   if (template === undefined) return stale();
-  const read = await deps.fs.openChecked(claudeMd, { uid: null, access: 'content', maxBytes: maxFileBytes, decode: 'fatal' });
+  const read = await deps.fs.openChecked(claudeMd, { maxBytes: maxFileBytes, decode: 'fatal' });
   const label = relative(home, claudeMd);
   if (!read.ok || read.value.state !== 'opened' || read.value.text === null) {
     return safetyRefusal(`cannot read ${label} as plain text`, `Check the file. ${retry(command)}`);

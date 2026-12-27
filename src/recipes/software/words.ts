@@ -102,7 +102,6 @@ export const prMergeWords = {
   checkState: 'Check the PR state before any new merge call.',
   recordError: 'The board did not record the merge:',
   eventWarning: 'Could not write the event file.',
-  eventStop: 'Event file stop:',
 } as const;
 
 /** The id of the JSON document that `pr watch` prints. */
