@@ -75,7 +75,7 @@ export interface ItemAddInput {
   readonly title: string;
   readonly text?: string;
   readonly track?: string;
-  /** One line of at most `boardTextLimits.maxEpicChars` characters. A view groups items by it. */
+  /** Text that is not empty. A view groups items by it. */
   readonly epic?: string;
   readonly issues?: readonly string[];
   readonly fields?: FieldValues;
