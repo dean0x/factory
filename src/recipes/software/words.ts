@@ -90,7 +90,7 @@ export const prMergeWords = {
   'not-merged': 'NOT MERGED',
   'head-moved': 'HEAD MOVED',
   unknown: 'UNKNOWN',
-  'merged-not-recorded': 'MERGED NOT RECORDED',
+  'merged-not-recorded': 'MERGED NOT RECORDED. The merge is done. Only the record on the board is missing.',
   checkState: 'Check the PR state before any new merge call.',
   recordError: 'The board did not record the merge:',
   noItem: 'No item changed:',

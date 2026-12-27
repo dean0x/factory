@@ -49,7 +49,7 @@ const parseMerge = (words: readonly string[], given: Given): CliResult<MergeArgs
   });
 };
 
-/** Record a merge that is done. The merge stays done when the board does not take the record, so each outcome is a merge. */
+/** Record a merge that is done. The outcome tells a missing record from a merge that has no item to record. */
 const recordMerge = async (work: WorkHost, target: MergeTarget, item: MergeItem, project: string): Promise<MergeOutcome> => {
   if (item.kind === 'none') return { kind: 'merged-no-item', reason: item.reason };
   const recorded = await work.record({ item: item.id, ref: String(target.number), head: target.head, project });
@@ -88,8 +88,10 @@ interface MergeReport {
 const outputOf = ({ target, item, state, project, callError }: MergeReport, outcome: MergeOutcome): CommandOutput => {
   const verdict = prMergeWords[outcome.kind];
   // An item without a worker record needs an explicit project. A PR number alone can name another repo's PR.
+  const projectWords = `${flagText(flags.project)} ${project}`;
+  const again = `"${prMergeCommand} ${target.number} ${projectWords}"`;
   const recordLine = (when: string): readonly string[] => item.kind === 'none' ? [] : [
-    `${when}, run "${commandText(commandLines.itemRecord)} ${item.id} ${flagText(flags.ref)} ${target.number} ${flagText(flags.project)} ${project}".`,
+    `${when} run "${commandText(commandLines.itemRecord)} ${item.id} ${flagText(flags.ref)} ${target.number} ${projectWords}".`,
   ];
   const failedCall = callError === null ? [] : [callError];
   const fields = { item: item.kind === 'none' ? null : item.id, state, ...(callError === null ? {} : { error: callError }) };
@@ -101,7 +103,7 @@ const outputOf = ({ target, item, state, project, callError }: MergeReport, outc
       return mergeOutput(target, outcome.kind, 0, [verdict, `${prMergeWords.noItem} ${outcome.reason}.`], { ...fields, noItem: outcome.reason }, true);
     case 'merged-not-recorded': {
       const { line, remedy } = outcome;
-      return mergeOutput(target, outcome.kind, 0, [verdict, line, ...(remedy === null ? [] : [remedy]), ...recordLine('To record the merge')],
+      return mergeOutput(target, outcome.kind, exitCodeOf.failure, [verdict, line, ...(remedy === null ? [] : [remedy]), ...recordLine(`To record the merge, run ${again} again, or`)],
         { ...fields, recordError: line, ...(remedy === null ? {} : { remedy }) }, true);
     }
     case 'head-moved':
@@ -109,7 +111,7 @@ const outputOf = ({ target, item, state, project, callError }: MergeReport, outc
         { ...fields, currentHead: outcome.head });
     case 'not-merged':
       return mergeOutput(target, outcome.kind, exitCodeOf.failure,
-        [verdict, ...(callError === null ? recordLine('If GitHub merges the PR') : [callError, prMergeWords.checkState])], fields);
+        [verdict, ...(callError === null ? recordLine('If GitHub merges the PR,') : [callError, prMergeWords.checkState])], fields);
     case 'unknown':
       return mergeOutput(target, outcome.kind, exitCodeOf.failure, [verdict, ...failedCall, prMergeWords.checkState], fields);
     default: return outcome satisfies never;

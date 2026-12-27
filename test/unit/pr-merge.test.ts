@@ -102,6 +102,8 @@ const beforeMerge = ['open', 'project', 'view', 'find', 'facts'];
 const stateLine = (checks: string) => `PR ${ref} at ${head}: ${checks}.`;
 const cleanLine = stateLine('1 check passed');
 const recordCommand = `"factory item record ${item} --ref ${ref} --project web"`;
+const notRecorded = 'MERGED NOT RECORDED. The merge is done. Only the record on the board is missing.';
+const bothWays = `To record the merge, run "factory pr merge ${pr} --project web" again, or run ${recordCommand}.`;
 
 describe('pr merge', () => {
   it.each([head.slice(0, 7), head.toUpperCase(), ''])('refuses the head pin %j before any work', async (pin) => {
@@ -281,11 +283,11 @@ describe('pr merge', () => {
       fields: { recordError: recordLine, remedy: 'Wait. Try again.' } },
     { view: openPr, record: safetyRefusal('The state is locked\u001b\nMERGED', 'Wait.'), cause: [recordLine, 'Wait.'],
       fields: { recordError: recordLine, remedy: 'Wait.' } },
-  ])('exits 0 and gives the cause after the verdict when the board does not take the record of a PR in the state $view.state', async ({ view, record, cause, fields }) => {
+  ])('exits 1 and gives the cause after the verdict when the board does not take the record of a PR in the state $view.state', async ({ view, record, cause, fields }) => {
     const world = setup({ view, work: { record: async () => record } });
     const result = await output(world.run);
-    expect(result).toMatchObject({ exitCode: 0, failed: false });
-    expect(result.lines.map(({ text }) => text)).toEqual(['MERGED NOT RECORDED', ...cause, `To record the merge, run ${recordCommand}.`]);
+    expect(result).toMatchObject({ exitCode: 1, failed: true });
+    expect(result.lines.map(({ text }) => text)).toEqual([notRecorded, ...cause, bothWays]);
     expect(result.json).toEqual({ schema: 'factory.pr-merge/v1', result: 'merged-not-recorded', pr, head, item, state: expect.any(Array), ...fields });
     expect(world.calls.map(([step]) => step)).toEqual(['project', 'find', 'facts', 'record']);
   });
@@ -313,8 +315,8 @@ describe('pr merge', () => {
       read: () => exited(0, JSON.stringify(merged ? mergedPr : openPr)),
       work: { record: async () => ++records === 1 ? failure('the record refused') : ok(recordedWork) },
     });
-    expect(await output(world.run)).toMatchObject({ exitCode: 0, text: expect.stringMatching(/^MERGED NOT RECORDED\n/) });
-    expect(await output(world.run)).toMatchObject({ exitCode: 0, text: expect.stringMatching(/^MERGED AND RECORDED\n/) });
+    expect(await output(world.run)).toMatchObject({ exitCode: 1, text: expect.stringMatching(/^MERGED NOT RECORDED\. The merge is done\. /) });
+    expect(await output(world.run)).toMatchObject({ exitCode: 0, text: 'MERGED AND RECORDED\n' });
     expect(records).toBe(2);
     expect(world.ghCalls.filter(({ args: call }) => call[1] === 'merge')).toHaveLength(1);
   });
@@ -443,10 +445,10 @@ describe('pr merge on the board of a factory', () => {
 
   it('records nothing if the final read no longer matches the pin', async () => {
     const world = await nodeWorld({ recordHead: 'c'.repeat(40) });
-    expect(await world.run()).toEqual({ code: 0, err: '', out: [
-      cleanLine, 'MERGED NOT RECORDED', 'The board did not record the merge: the head of the record does not match the confirmed head',
+    expect(await world.run()).toEqual({ code: 1, err: '', out: [
+      cleanLine, notRecorded, 'The board did not record the merge: the head of the record does not match the confirmed head',
       'Check the reference and its current head. Run "factory item record --help" to see the options.',
-      `To record the merge, run ${recordCommand}.\n`,
+      `${bothWays}\n`,
     ].join('\n') });
     expect(world.merges()).toHaveLength(1);
     expect(world.commits).toHaveLength(0);
