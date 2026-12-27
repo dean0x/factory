@@ -404,14 +404,15 @@ describe('dismiss ID: the dry run', () => {
   });
 
   it.each<[string, HookEvent | null, string]>([
-    ['works', 'UserPromptSubmit', 'Its session does not wait at its prompt now: busy.'],
-    ['shows a dialog', 'Notification', 'Its session does not wait at its prompt now: waits.'],
-    ['has no event', null, 'The state of its session is not known.'],
+    ['works', 'UserPromptSubmit', 'Its session does not wait at its prompt now: busy. The dismiss ends it.'],
+    ['shows a dialog', 'Notification', 'Its session does not wait at its prompt now: waits. The dismiss ends it.'],
+    ['has no event', null, 'The state of its session is not known. The dismiss ends it.'],
   ])('says so when the session %s', async (_name, event, line) => {
     const made = await make({ workers: [{ id: 'alpha', event }] });
     const output = await outputOf(made, { words: ['alpha'] });
     expect(output.failed).toBe(false);
-    expect(textOf(output)).toContain(line);
+    expect(output.lines).toContainEqual({ level: 'text', text: line });
+    expect(textOf(output)).toContain('Nothing changed. Run "factory dismiss alpha --yes" to do it.');
     await expectNothingChanged(made, ['alpha']);
   });
 
@@ -528,6 +529,21 @@ describe('dismiss ID: the work that the removal would lose', () => {
       expect(output.json).toMatchObject({ freed: false, workers: [{ id: 'alpha', stuck: [expect.any(String)] }] });
     }
     await expectKept(made);
+  });
+
+  it.each<[string, HookEvent | null]>([
+    ['works', 'UserPromptSubmit'],
+    ['has a state that is not known', null],
+  ])('sends no signal to a session that %s when a file is not saved or a commit is on no branch', async (_name, event) => {
+    for (const git of [{ status: { [ALPHA]: '?? new.md\0' } }, { headBranches: { [ALPHA]: null } }]) {
+      const made = await make({ workers: [{ id: 'alpha', event }], git });
+      const output = await outputOf(made, { words: ['alpha'], yes: true });
+      expect(output.exitCode).toBe(1);
+      expect(textOf(output)).toContain('STUCK:');
+      expect(made.deps.terminated).toEqual([]);
+      await expectNothingChanged(made, ['alpha']);
+      expect(hasPane(made, 'alpha')).toBe(true);
+    }
   });
 
   it('frees a worker whose commits are on its branch and on no remote, reads no remote, and asks nothing', async () => {
@@ -894,28 +910,27 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
 });
 
 describe('dismiss ID --yes: the session', () => {
-  it.each<[string, Seed, string]>([
-    ['works', { id: 'alpha', event: 'UserPromptSubmit' }, 'is busy: its session works now'],
-    ['shows a dialog', { id: 'alpha', event: 'Notification' }, 'is busy: its session works now'],
-    ['has a state that is not known', { id: 'alpha', event: null }, 'does not show if it waits at its prompt or works'],
-  ])('sends nothing to a session that %s, and names two commands that work', async (_name, seed, reason) => {
-    const made = await make({ workers: [seed] });
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(reason);
-    expect(error.message).toContain('Nothing was done.');
-    expect(error.hint).toBe(
-      'Wait until it waits at its prompt, or run "factory worker stop alpha". Then run "factory dismiss alpha --yes" again.',
-    );
-    await expectNothingChanged(made, ['alpha']);
-    expect(hasPane(made, 'alpha')).toBe(true);
+  it.each<[string, HookEvent | null]>([
+    ['works', 'UserPromptSubmit'],
+    ['shows a dialog', 'Notification'],
+    ['has a state that is not known', null],
+  ])('ends a session that %s, and frees the worker', async (_name, event) => {
+    const made = await make({ workers: [{ id: 'alpha', event }] });
+    const pane = paneOf(made, 'alpha');
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(textOf(output)).toContain(`Ended the pane ${pane.id}`);
+    expect(made.deps.terminated).toEqual([pane.pid]);
+    expect(hasPane(made, 'alpha')).toBe(false);
+    expect(removals(made)).toEqual([removalOf(ALPHA)]);
+    expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
-  it('sends nothing to a session that begins to work after the look', async () => {
+  it('ends a session that begins to work after the look', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], atLook: (turned) => turned.turnBusy('alpha') });
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(error.message).toContain('is busy: its session works now');
-    await expectKept(made);
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
   it('frees a stopped worker whose last event is busy: it has no process to end', async () => {
@@ -1285,10 +1300,16 @@ describe('dismiss --idle', () => {
     const error = await errorOf(made, { idle: true }, portOf(items));
     expect(error.message).toContain('the worker beta is busy');
     expect(error.message).toContain('Freed before this fault: alpha.');
+    expect(error.hint).toBe(
+      'Wait until it waits at its prompt, and run "factory dismiss --idle" again. Or run "factory dismiss beta --yes": it ends the session in each state.',
+    );
     expect(hasPane(made, 'beta')).toBe(true);
     expect(made.deps.terminated).toHaveLength(1);
     expect(await recordState(made, 'beta')).toBe('valid');
     expect(await recordState(made, 'alpha')).toBe('absent');
+
+    expect((await outputOf(made, { words: ['beta'], yes: true })).failed).toBe(false);
+    expect(await recordState(made, 'beta')).toBe('absent');
   });
 
   it.each<[string, string, Seed]>([
@@ -1986,15 +2007,16 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
-  it('ends nothing and changes nothing for a session that works', async () => {
-    const made = await folderNode({ alpha: { event: 'UserPromptSubmit' } });
-    const before = [...made.deps.files];
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(error.message).toContain('the worker alpha is busy');
-    expect(error.hint).toContain('run "factory worker stop alpha"');
-    expect([...made.deps.files]).toEqual(before);
-    expect(made.events).toEqual([]);
-    expect(hasPane(made, 'alpha')).toBe(true);
+  it.each<[string, HookEvent | null]>([
+    ['works', 'UserPromptSubmit'],
+    ['has a state that is not known', null],
+  ])('ends a session that %s, gives the settings back and deletes the record', async (_name, event) => {
+    const made = await folderNode({ alpha: { event } });
+    await free(made);
+    expect(made.deps.terminated).toHaveLength(1);
+    expect(hasPane(made, 'alpha')).toBe(false);
+    expect(made.deps.files.get(SETTINGS)).toBe(OLD);
+    expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
   describe('the inbox and the notes', () => {

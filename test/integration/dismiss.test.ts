@@ -219,16 +219,25 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
   }, LIFECYCLE_CASE_MS);
 });
 
-describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and runs in a session (built binary, separate tmux server)', () => {
-  it('refuses a worker whose session works with exit 1 and a remedy, and ends nothing', async () => {
+describe.skipIf(!hasTmux)('factory dismiss ends a busy worker, and runs in a session (built binary, separate tmux server)', () => {
+  it('ends a worker whose session works, and says so in the dry run', async () => {
     await lab.node();
     expect((await lab.event('alpha', 'UserPromptSubmit')).code).toBe(0);
 
-    const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stderr).toBe(1);
-    expect(result.stderr).toContain('the worker alpha is busy');
-    expect(result.stderr).toContain('worker stop alpha');
+    const pane = await lab.livePaneOf('alpha');
+    expect(pane).toBeDefined();
+
+    const dry = await lab.factory('dismiss', ['alpha']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain('now: busy. The dismiss ends it.');
     await expectIntact('alpha');
+
+    const result = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(await waitUntilEnded(pane?.pid ?? 0), loadNote()).toBe(true);
+    expect(existsSync(copyOf('alpha'))).toBe(false);
+    expect(existsSync(recordDirOf('alpha'))).toBe(false);
+    await expectIntact('beta');
   }, LIFECYCLE_CASE_MS);
 
   it('lists no idle worker while the work item port knows no work item, and changes nothing', async () => {

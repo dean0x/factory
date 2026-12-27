@@ -23,7 +23,7 @@ import {
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import type { PaneRow } from '../launch/tmux.js';
-import { commandLines, commands, commandText, dirs, dismissStopCases, dismissWords, flags, flagText, lastSeen, roles, workCopyGit } from '../names.js';
+import { commands, commandText, dirs, dismissWords, flags, flagText, lastSeen, roles, workCopyGit, type StopCase } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { readOwnLastSeen, removeLastSeen } from './last-seen.js';
@@ -438,16 +438,18 @@ export interface FreeRequest {
   readonly workerId: string;
   /** The list of the panes of the session that the command read once, or null when no session runs. */
   readonly panes: readonly PaneRow[] | null;
+  /** The cases of the session in which the free may end it, as in `StopRequest`. No list: the free ends the session in each state. */
+  readonly allowed?: readonly StopCase[];
 }
 
 /**
  * End the pane of a worker, and then run the steps under the state lock, so that no board write and no launch comes between them.
- * `left` names the steps. The stop sends TERM and never KILL, and it sends nothing to a session that does not wait at its prompt:
- * `stopWorker` reads that state right before the signal. A fault names what was done and what is left, also when another process
- * holds the lock. The same command does the steps that are left.
+ * `left` names the steps. The stop sends TERM and never KILL. When the request has a list of allowed cases, `stopWorker` reads the
+ * state right before the signal, and it sends nothing to a session in another case. A fault names what was done and what is left, also
+ * when another process holds the lock. `dismiss ID` with the yes flag does the steps that are left.
  */
 export const endAndFree = async <T>(
-  deps: Deps, { home, session, workerId: id, panes }: FreeRequest, left: readonly string[],
+  deps: Deps, { home, session, workerId: id, panes, allowed }: FreeRequest, left: readonly string[],
   steps: (progress: Progress) => Promise<CliResult<T>>,
 ): Promise<CliResult<{ readonly stopped: StopOutcome; readonly value: T }>> => {
   const other = requireOtherPane(deps, panes ?? [], [id], dismissYesLine(id));
@@ -456,10 +458,12 @@ export const endAndFree = async <T>(
   const stopped: CliResult<StopOutcome> =
     panes === null
       ? ok({ kind: 'no-pane' })
-      : await stopWorker(deps, { home, session, workerId: id, panes, allowed: dismissStopCases, again: dismissYesLine(id) });
+      : await stopWorker(deps, { home, session, workerId: id, panes, ...(allowed === undefined ? {} : { allowed }), again: dismissYesLine(id) });
   if (!stopped.ok) {
     const { error } = stopped;
-    const hint = `Wait until it waits at its prompt, or run "${commandText(`${commandLines.workerStop} ${id}`)}". Then run "${commandText(dismissYesLine(id))}" again.`;
+    const hint =
+      `Wait until it waits at its prompt, and run "${commandText(commands.dismiss)} ${flagText(flags.idle)}" again. ` +
+      `Or run "${commandText(dismissYesLine(id))}": it ends the session in each state.`;
     return err(withStepsLeft(hasCode(error, stopCaseRefused) ? { ...error, hint } : error, id, progress));
   }
   progress.done.push(...stoppedStep(stopped.value));

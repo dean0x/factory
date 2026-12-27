@@ -9,7 +9,7 @@ import { locateHomeFolder } from '../core/home.js';
 import { err, ok } from '../core/result.js';
 import type { PaneRow } from '../launch/tmux.js';
 import {
-  capitalize, commandLines, commands, commandText, dismissWords, files, flags, flagText, program, roles, schemaIds, statusWords, workerListWords,
+  capitalize, commandLines, commands, commandText, dismissStopCases, dismissWords, files, flags, flagText, program, roles, schemaIds, statusWords, workerListWords,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf } from '../state/layout.js';
@@ -119,12 +119,12 @@ const keptBranchLine = ({ head, branch }: WorkCopyLook): OutLine => {
   return text(branch === null ? `The commit ${head} stays on another branch.` : `The branch ${branch} stays at the commit ${head}.`);
 };
 
-/** What a dry run says about a session that does not wait at its prompt: the free sends nothing to a session that works. */
+/** What a dry run says about a session that does not wait at its prompt: it is a fact and not a stop, because the free ends it. */
 const sessionLines = (state: WorkerState): readonly OutLine[] => {
   const { prompt, unknown } = workerListWords.states;
   if (state === prompt) return [];
   const fact = state === unknown ? 'The state of its session is not known.' : `Its session does not wait at its prompt now: ${state}.`;
-  return [warn(`${fact} The ${flagText(flags.yes)} run ends it only at its prompt.`)];
+  return [text(`${fact} The dismiss ends it.`)];
 };
 
 /** What a dry run says about the pane of the worker: a live pane ends, and a pane that ended is closed. */
@@ -439,7 +439,10 @@ interface PicksDone {
   readonly stuck: readonly string[];
 }
 
-/** The picked workers: a worker with a stop gets STUCK lines, and the others are freed. A fault names the workers that were freed. */
+/**
+ * The picked workers: a worker with a stop gets STUCK lines, and the others are freed. The user picked idle workers, so a worker that
+ * began to work after the list gets no signal, and that is a fault. A fault names the workers that were freed.
+ */
 const freePicks = async (deps: Deps, { home, session, panes }: Facts, picks: readonly Seen[]): Promise<CliResult<PicksDone>> => {
   const lines: OutLine[] = [];
   const freed: string[] = [];
@@ -452,7 +455,7 @@ const freePicks = async (deps: Deps, { home, session, panes }: Facts, picks: rea
       stuck.push(id);
       continue;
     }
-    const done = await freeWorker(deps, { home, session, workerId: id, panes }, pick.look);
+    const done = await freeWorker(deps, { home, session, workerId: id, panes, allowed: dismissStopCases }, pick.look);
     if (!done.ok) {
       const before = freed.length === 0 ? '' : ` Freed before this fault: ${freed.join(', ')}.`;
       return err({ ...done.error, message: `${asSentence(done.error.message)}${before}` });
