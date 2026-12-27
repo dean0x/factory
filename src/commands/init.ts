@@ -12,7 +12,7 @@ import {
   parseConfig,
   type FactoryConfig,
 } from '../config/schema.js';
-import { checkLocalSource, type OriginClass } from '../core/clone-url.js';
+import type { OriginClass } from '../core/clone-url.js';
 import type { Deps } from '../core/deps.js';
 import {
   currentConfigValue,
@@ -91,7 +91,7 @@ import { runExisting } from './init-existing.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import { CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
 import { backupRootGitignore, keepNewState, makeStateFolder, type ShareBackup } from './init-state.js';
-import { oldFolderWarning, originCredentialsWarning, unsharedWarning } from './project-url.js';
+import { oldFolderWarning, unsharedWarning } from './project-url.js';
 
 export interface InitOptions {
   readonly home: string | undefined;
@@ -214,21 +214,16 @@ interface DescribedProjects extends ProjectSettings {
 }
 
 /**
- * The url of a project comes from the origin of its repo, without any secret. A repo with no origin, or with an origin
- * that the config can not hold (a file URL, a path, a scheme that is not allowed), gets no url: its local source goes
- * into the local file, and a warning says that the factory can not be shared with it.
+ * The url of a project comes from the origin of its repo, with no user part. A repo with no origin, or with a file URL or a path as
+ * its origin, gets no url: its local source goes into the local file, and a warning says that the factory can not be shared with it.
  */
 const urlFieldsOf = (
   origin: OriginClass,
   id: string,
   folder: string,
 ): { readonly url: string | null; readonly source: string | null; readonly warnings: readonly string[] } => {
-  if (origin.kind === 'shareable') {
-    return { url: origin.url, source: null, warnings: origin.credentialsRemoved ? [originCredentialsWarning(id)] : [] };
-  }
-  const source = origin.kind === 'file' ? origin.url : folder;
-  // A source that the rules of the local file refuse is not written. The project works in its folder all the same.
-  return { url: null, source: checkLocalSource(source).ok ? source : null, warnings: [unsharedWarning(id, 'no-url')] };
+  if (origin.kind === 'shareable') return { url: origin.url, source: null, warnings: [] };
+  return { url: null, source: origin.kind === 'file' ? origin.url : folder, warnings: [unsharedWarning(id, 'no-url')] };
 };
 
 /**
@@ -999,7 +994,7 @@ export const runInit = async (
     lines: [
       { level: 'text', text: `Created the ${roles.node} "${plan.value.config.core.node.id}" in ${plan.value.home}.` },
       ...written.map((name) => ({ level: 'text' as const, text: `  ${name}` })),
-      ...made.map((target) => ({ level: 'text' as const, text: `Cloned into ${target}.` })),
+      ...made.map(({ target }) => ({ level: 'text' as const, text: `Cloned into ${target}.` })),
       ...skipped.map((folder) => ({ level: 'text' as const, text: `Skipped ${folder.path}: ${folder.reason}.` })),
       {
         level: 'text',
@@ -1011,7 +1006,7 @@ export const runInit = async (
       home: plan.value.home,
       nodeId: plan.value.config.core.node.id,
       files: written,
-      cloned: made,
+      cloned: made.map(({ target }) => target),
       skipped,
       committed: applied.value.committed,
       rootCommitted: applied.value.rootCommitted,

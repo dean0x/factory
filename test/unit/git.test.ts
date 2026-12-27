@@ -43,7 +43,6 @@ import {
   stateStatusOf,
   statusOf,
   trackedFilesOf,
-  withoutUserinfo,
   workTreeRootOf,
 } from '../../src/core/git.js';
 import { commands, commandText, trackedFiles } from '../../src/names.js';
@@ -178,6 +177,13 @@ describe('git: clone', () => {
     expect(args).toHaveLength(4);
   });
 
+  it('gives git a URL that starts with a dash after the double hyphen, so git reads it as a URL', async () => {
+    const { handler, log } = gitHandler({});
+    const url = '--upload-pack=x@host:acme/api.git';
+    expect((await gitClone(createFakeDeps({ cwd: WS, run: handler }), url, '/w/api')).ok).toBe(true);
+    expect(log.clones()).toEqual([['clone', '--', url, '/w/api']]);
+  });
+
   it('runs git with no shell: the program is git and the URL is one argument', async () => {
     const { deps } = await clone();
     expect(deps.calls.map((call) => call.command)).toEqual(['git']);
@@ -193,25 +199,9 @@ describe('git: clone', () => {
     }
   });
 
-  it('shows no userinfo of the URL in its error, also when git repeats the URL', async () => {
-    const url = 'https://user:tok3n@host/acme/api.git';
-    const { handler } = gitHandler({
-      cloneExit: 128,
-      cloneStderr: "fatal: unable to access 'https://user:tok3n@host/acme/api.git/': The requested URL returned error: 403\n",
-    });
-    const result = await gitClone(createFakeDeps({ cwd: WS, run: handler }), url, '/w/api');
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.message).not.toContain('tok3n');
-      expect(result.error.message).not.toContain('user:');
-      expect(result.error.message).toContain('cannot clone https://host/acme/api.git: git exited with 128');
-      expect(result.error.message).toContain("unable to access 'https://host/acme/api.git/'");
-    }
-  });
-
   it('says that the clone took longer than the limit, and what to do, when the time limit stops git', async () => {
     const deps = createFakeDeps({ cwd: WS, run: () => failure('cannot run git: SIGTERM') });
-    const result = await gitClone(deps, 'https://user:tok3n@host/acme/api.git', '/w/api');
+    const result = await gitClone(deps, 'https://host/acme/api.git', '/w/api');
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.message).toContain('cannot clone https://host/acme/api.git');
@@ -220,7 +210,6 @@ describe('git: clone', () => {
       expect(result.error.hint).toContain('gh auth login');
       expect(result.error.hint).toContain('then run "factory init" again.');
       expect(JSON.stringify(result.error)).not.toContain('SIGTERM');
-      expect(JSON.stringify(result.error)).not.toContain('tok3n');
     }
   });
 
@@ -1463,29 +1452,5 @@ describe('git: the checks before a work copy is freed', () => {
     it('is a failure when git fails', async () => {
       expect(await ignoredFilesOf(asked(exited(128)).deps, COPY, 2)).toMatchObject({ ok: false, error: { kind: 'failure' } });
     });
-  });
-});
-
-describe('git: the userinfo of a URL', () => {
-  it.each([
-    ['a token as the user', 'https://tok3n@host/acme/api.git', 'https://host/acme/api.git'],
-    ['a user and a password', 'https://user:tok3n@host:8443/acme/api.git', 'https://host:8443/acme/api.git'],
-    ['an @ inside the userinfo', 'https://us@er:tok3n@host/acme/api.git', 'https://host/acme/api.git'],
-    ['an ssh:// user', 'ssh://git@host/acme/api.git', 'ssh://host/acme/api.git'],
-    ['a URL with no userinfo', 'https://host/acme/api.git', 'https://host/acme/api.git'],
-    ['an @ in the path', 'https://host/acme/a@b.git', 'https://host/acme/a@b.git'],
-    ['the user@host:path form, which holds no secret', 'git@host:acme/api.git', 'git@host:acme/api.git'],
-    [
-      'a URL inside a message',
-      "fatal: unable to access 'https://user:tok3n@host/acme/api.git/': 403",
-      "fatal: unable to access 'https://host/acme/api.git/': 403",
-    ],
-    [
-      'two URLs in one text',
-      'https://a@h1/x and ssh://b:c@h2/y',
-      'https://h1/x and ssh://h2/y',
-    ],
-  ])('removes it from %s', (_name, text, expected) => {
-    expect(withoutUserinfo(text)).toBe(expected);
   });
 });

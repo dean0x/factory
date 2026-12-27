@@ -1,5 +1,5 @@
 import type { RecipeProject } from '../recipes/index.js';
-import { checkProjectUrl } from '../core/clone-url.js';
+import { parseCloneUrl } from '../core/clone-url.js';
 import { commands, commandText, files, keys, program } from '../names.js';
 
 /** The reason a project can not be shared, as the warning says it. */
@@ -17,9 +17,14 @@ const reasonText: Readonly<Record<UnsharedReason, string>> = {
  */
 export const unsharedReasonOf = (project: RecipeProject): UnsharedReason | null => {
   if (project.url === undefined) return 'no-url';
-  const checked = checkProjectUrl(project.url);
-  if (!checked.ok || checked.value.kind === 'remote') return null;
-  return checked.value.kind === 'file' ? 'file-url' : 'local-path';
+  switch (parseCloneUrl(project.url).kind) {
+    case 'remote':
+      return null;
+    case 'file':
+      return 'file-url';
+    case 'local':
+      return 'local-path';
+  }
 };
 
 /**
@@ -40,8 +45,3 @@ export const oldFolderWarning = (folder: string, fromOrigin: boolean): string =>
   (fromOrigin
     ? 'The clone holds only what the origin holds.'
     : 'The clone holds only the commits of the old folder, and the work that is not committed stays there.');
-
-/** The warning for an origin that held credentials. It names neither the user nor the token. */
-export const originCredentialsWarning = (id: string): string =>
-  `The origin of the project ${id} holds credentials. ${program} wrote its URL without them. ` +
-  'Git keeps them in the file .git/config of the repo. Use "gh auth login" or an SSH key instead.';

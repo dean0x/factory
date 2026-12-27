@@ -444,9 +444,11 @@ const agentFiles = { claudeLocal: 'CLAUDE.local.md', agents: 'AGENTS.md', gemini
  * any letter case.
  */
 export const reservedRootNames = [
+  dirs.state,
   dirs.coordinator,
   dirs.workCopies,
   dirs.setup,
+  files.gitignore,
   files.config,
   files.localConfig,
   files.claudeMd,
@@ -2297,7 +2299,6 @@ export const checkIds = {
   /** The tracked text files of the root: `file` URLs and user folder paths. */
   rootFiles: 'root-files',
   /** The folder of each project: it resolves inside the root and not into a folder that the root keeps. */
-  projectPaths: 'project-paths',
   /** The config keys that have no effect. */
   ignoredKeys: 'ignored-keys',
   proxyEnv: 'proxy-env',

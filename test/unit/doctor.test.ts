@@ -498,7 +498,7 @@ describe('doctor: the blocks of a layer', () => {
 });
 
 describe('doctor: root checks', () => {
-  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths'];
+  const ROOT_CHECKS = ['root-repo', 'root-files'];
 
   const checksOf = async (deps: FakeDeps): Promise<readonly CheckResult[]> => (await doctor(deps)).json['checks'] as CheckResult[];
 
@@ -2004,7 +2004,7 @@ describe('doctor: projects that the factory can not share', () => {
     expect(output.exitCode).toBeUndefined();
   });
 
-  it('fails the config check for a URL with a token, and prints no part of the token', async () => {
+  it('is ok for a URL with a token, and prints no part of the token', async () => {
     const deps = makeDeps();
     writeConfig(deps, sampleConfig());
     const path = `${HOME}/factory.yaml`;
@@ -2013,9 +2013,7 @@ describe('doctor: projects that the factory can not share', () => {
     deps.files.set(path, text.replace('https://github.com/', `https://${FAKE_GITHUB_TOKEN}@github.com/`));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
-    expect(levelOf(checks, 'config')).toBe('fail');
-    expect(checks.find((check) => check.id === 'config')?.text).toContain('recipe.projects.0.url');
-    expect(output.failed).toBe(true);
+    expect(levelOf(checks, 'config')).toBe('ok');
     expect(JSON.stringify(output)).not.toContain(FAKE_GITHUB_TOKEN);
   });
 });
@@ -2087,7 +2085,6 @@ describe('doctor: the command', () => {
       'children',
       'root-repo',
       'root-files',
-      'project-paths',
       'proxy-env',
       'proxy',
       'tools',
@@ -2098,7 +2095,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('27 ok, 0 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('26 ok, 0 warnings, 0 failures');
   });
 
   it.each([
@@ -2152,7 +2149,7 @@ describe('doctor: the command', () => {
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
-    expect(checks).toHaveLength(28);
+    expect(checks).toHaveLength(27);
     const row = checks.find(({ id }) => id === 'doc-folders');
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
@@ -2187,7 +2184,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(27);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(26);
   });
 
   it('finds the node by walking up from the current folder', async () => {

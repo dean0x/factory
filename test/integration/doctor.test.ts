@@ -258,9 +258,9 @@ describe('the agent version check of factory doctor (built binary)', () => {
 });
 
 describe('the root checks of factory doctor and factory start (built binary)', () => {
-  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths'];
+  const ROOT_CHECKS = ['root-repo', 'root-files'];
 
-  it('has the three root checks, all ok, on a fresh node with a real git repo', async () => {
+  it('has the root checks, all ok, on a fresh node with a real git repo', async () => {
     await initNode();
     const result = await box.run(['doctor', '--home', box.node, '--json']);
     const document = JSON.parse(result.stdout) as { checks: { id: string; level: string; text: string }[] };
@@ -293,13 +293,12 @@ describe('the root checks of factory doctor and factory start (built binary)', (
     expect(doctor.stdout).toMatch(/root-repo\s+the git repo of the factory folder tracks tools\/deep\/\.claude\/settings\.json/);
   });
 
-  it('fails doctor for a project folder that is a link to a folder outside the root', async () => {
+  it('is ok for a project folder that is a link to a folder outside the root', async () => {
     await initNode();
     const outside = join(box.root, 'outside-web');
     await rename(join(box.node, 'web'), outside);
     await symlink(outside, join(box.node, 'web'));
     const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(1);
-    expect(doctor.stdout).toMatch(/project-paths\s+project web \(web\) resolves outside the factory folder/);
+    expect(doctor.code).toBe(0);
   });
 });

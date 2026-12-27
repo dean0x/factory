@@ -1,10 +1,8 @@
-import { basename, join, relative, sep } from 'node:path';
-import { safetyRefusal, type CliResult } from '../cli/errors.js';
+import { basename, join } from 'node:path';
+import type { CliResult } from '../cli/errors.js';
 import type { SharedConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ignoredPathsOf, workTreeRootOf, trackedFilesOf, type TrackedList } from '../core/git.js';
-import { comparable, isSameOrInside } from '../core/paths.js';
-import { describeProjectPathIssue, projectFolderKey, projectPathIssue } from '../core/project-path.js';
 import { ok } from '../core/result.js';
 import {
   describeTrackedProblems,
@@ -28,15 +26,13 @@ import {
   keys,
   places,
   program,
-  reservedRootNames,
   trackedFiles,
 } from '../names.js';
 import { leftoverTempFolders } from './init-home.js';
 
 /**
  * The checks of the root repo (design 4.4). `doctor` shows the findings as check results. `init` shows them as warnings. `start` and
- * each launch print them and go on, with one exception: a project folder that is not inside the root is a stop (exit 4). A finding
- * has the id of its check, its level, the text, and a remedy line.
+ * each launch print them and go on. A finding has the id of its check, its level, the text, and a remedy line.
  */
 
 export type FindingLevel = 'warn' | 'fail';
@@ -73,8 +69,6 @@ const NUL = '\u0000';
 const USER_FOLDER_PATH = /(?:^|[^A-Za-z0-9_.-])(?:\/Users\/[^\s/\\]+|\/home\/[^\s/\\]+|[A-Za-z]:\\Users\\[^\s\\]+)/;
 
 const doctorAgain = `run "${commandText(commands.doctor)}"`;
-
-const NOT_VALID = `${files.config} is not valid`;
 
 /** The remedy for a check that git could not finish: git must work in the factory folder again. */
 const GIT_REMEDY = `Check that git works in the ${places.folder}, then ${doctorAgain}.`;
@@ -291,72 +285,23 @@ export const scanTrackedTexts = async (
   ];
 };
 
-// ---- The project folders ----
-
-const RESERVED_KEYS: ReadonlySet<string> = new Set([...reservedRootNames, dirs.state].map(projectFolderKey));
-
-const projectRemedy = `Use a project folder inside the ${places.folder} that ${program} does not keep for itself, then ${doctorAgain} again.`;
-
-/** A project folder resolves inside the root, and not to the root itself or into a folder that the root keeps. */
-const scanProjects = async (deps: Deps, home: string, config: RootConfig | null): Promise<readonly RootFinding[]> => {
-  const id = checkIds.projectPaths;
-  if (config === null) return [notChecked(id, NOT_VALID)];
-  const projects = config.recipe.projects;
-  if (projects.length === 0) return [];
-  const root = await deps.fs.realpath(home);
-  if (!root.ok) return [notChecked(id, root.error.message)];
-  const findings: RootFinding[] = [];
-  for (const project of projects) {
-    const label = `project ${project.id} (${shownPath(project.path)})`;
-    const issue = projectPathIssue(project.path);
-    if (issue !== null) {
-      findings.push(finding(id, 'fail', `${label} ${describeProjectPathIssue(issue)}`, projectRemedy));
-      continue;
-    }
-    const folder = join(home, project.path);
-    const kind = await deps.fs.stat(folder);
-    if (!kind.ok) {
-      findings.push(notChecked(id, kind.error.message));
-      continue;
-    }
-    if (kind.value === null) continue;
-    const real = await deps.fs.realpath(folder);
-    if (!real.ok) {
-      findings.push(notChecked(id, real.error.message));
-      continue;
-    }
-    const [base, target] = [comparable(deps, root.value), comparable(deps, real.value)];
-    const first = relative(base, target).split(sep)[0] ?? '';
-    if (target === base) {
-      findings.push(finding(id, 'fail', `${label} resolves to the ${places.folder} itself`, projectRemedy));
-    } else if (!isSameOrInside(base, target)) {
-      findings.push(finding(id, 'fail', `${label} resolves outside the ${places.folder}: ${shownPath(real.value)}`, projectRemedy));
-    } else if (RESERVED_KEYS.has(projectFolderKey(first))) {
-      findings.push(finding(id, 'fail', `${label} resolves into ${shownPath(first)}, a folder that ${program} keeps for itself`, projectRemedy));
-    }
-  }
-  return findings;
-};
-
 // ---- The scan, and what doctor and start do with it ----
 
 /** Run every root check. The scan only reads. A config that is not valid gives no project folders, and the checks that need them say so. */
 export const scanRoot = async (deps: Deps, home: string, config: RootConfig | null): Promise<readonly RootFinding[]> => {
   const projectPaths =
-    config === null ? [] : config.recipe.projects.map((project) => project.path).filter((path) => projectPathIssue(path) === null);
+    config === null ? [] : config.recipe.projects.map((project) => project.path);
   const repo = await scanRepo(deps, home, projectPaths);
   const texts = repo.tracked !== null && !repo.capped ? await scanTrackedTexts(deps, home, repo.tracked) : [];
-  const projects = await scanProjects(deps, home, config);
-  return [...repo.findings, ...texts, ...projects];
+  return [...repo.findings, ...texts];
 };
 
 const OK_TEXT: Readonly<Record<string, string>> = {
   [checkIds.rootRepo]: `the git repo of the ${places.folder} tracks no path that must stay on this machine, and git ignores ${files.localConfig} and ${dirs.state}/`,
   [checkIds.rootFiles]: 'no tracked text file holds a file URL or a user folder path',
-  [checkIds.projectPaths]: `every project folder is inside the ${places.folder}`,
 };
 
-const RESULT_ORDER = [checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths];
+const RESULT_ORDER = [checkIds.rootRepo, checkIds.rootFiles];
 
 const resultOf = (findings: readonly RootFinding[], id: string): RootCheckResult => {
   const own = findings.filter((entry) => entry.id === id);
@@ -377,16 +322,7 @@ export const rootWarnings = (findings: readonly RootFinding[]): readonly string[
       : sentence(entry),
   );
 
-const isProjectFailure = (entry: RootFinding): boolean => entry.id === checkIds.projectPaths && entry.level === 'fail';
-
-/**
- * Print each finding with its remedy and go on. A project folder that is not inside the root is the one stop (exit 4), because the
- * session gets that folder.
- */
-export const reportRoot = (deps: Deps, findings: readonly RootFinding[]): CliResult<void> => {
-  for (const entry of findings) if (!isProjectFailure(entry)) deps.warn(sentence(entry));
-  const outside = findings.filter(isProjectFailure);
-  return outside.length === 0
-    ? ok(undefined)
-    : safetyRefusal(namedItems(outside.map((entry) => entry.text)), projectRemedy);
+/** Print each finding with its remedy and go on. */
+export const reportRoot = (deps: Deps, findings: readonly RootFinding[]): void => {
+  for (const entry of findings) deps.warn(sentence(entry));
 };

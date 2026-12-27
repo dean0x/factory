@@ -489,7 +489,7 @@ describe('config schema 2', () => {
       raw['recipe'].projects[0].path = path;
     };
 
-    it.each(['web', 'web-app', 'web_app', 'web.app', 'Web2', 'a', 'node'])('accepts the folder name %s', (path) => {
+    it.each(['web', 'web-app', 'web_app', 'web.app', 'Web2', 'a', 'node', '.github', '.dotfiles', '_name'])('accepts the folder name %s', (path) => {
       expect(check(withPath(path))).toBeNull();
     });
 
@@ -505,22 +505,20 @@ describe('config schema 2', () => {
       ['a Windows path', 'sub\\web'],
       ['a Windows path above the root', '..\\web'],
       ['the empty name', ''],
+      ['the folder itself', '.'],
+      ['the folder above', '..'],
       ['a name with a control character', 'we\u001bb'],
       ['a name with a line break', 'we\nb'],
     ])('refuses %s as a path that is not one folder name', (_name, path) => {
       const message = check(withPath(path));
       expect(message).toContain('recipe.projects.0.path:');
-      if (path !== '') expect(message).toMatch(/one folder name|must not start with a dot|at least 1/);
+      if (path !== '') expect(message).toMatch(/one folder name|at least 1/);
     });
 
-    it.each(['.', '..', '.git', '.factory', '.gitignore', '.claude', '.factory.tmp-4242', '.web'])(
-      'refuses the name %s, which starts with a dot',
-      (path) => {
-        expect(check(withPath(path))).toContain('recipe.projects.0.path: must not start with a dot');
-      },
-    );
-
     it.each([
+      '.git',
+      '.factory',
+      '.gitignore',
       'coordinator',
       'work-copies',
       'setup',
@@ -566,7 +564,6 @@ describe('config schema 2', () => {
   });
 
   describe('clone URLs', () => {
-    const SECRET = 'ghp_S3cretT0kenValue';
     const withUrl = (url: unknown): Mutate => (raw) => {
       raw['recipe'].projects[0].url = url;
     };
@@ -595,58 +592,20 @@ describe('config schema 2', () => {
       'git@github.com:acme/web.git',
       'ssh://git@github.com/acme/web.git',
       'ssh://github.com/acme/web',
+      'http://git.host.example/acme/web.git',
+      'https://acme@dev.azure.com/acme/project/_git/web',
       'file:///srv/acme/web.git',
       '/srv/acme/web',
     ])('accepts the url %s', (url) => {
       expect(check(withUrl(url))).toBeNull();
     });
 
-    it.each([
-      ['an https URL with a user name', `https://${SECRET}@github.com/acme/web.git`],
-      ['an https URL with a user and a password', `https://user:${SECRET}@github.com/acme/web.git`],
-      ['an ssh URL with a password', `ssh://git:${SECRET}@github.com/acme/web.git`],
-      ['the scp form with a password', `git:${SECRET}@github.com:acme/web.git`],
-      ['a scheme that is not https, ssh or file', `http://github.com/acme/${SECRET}`],
-      ['a git transport helper', `ext::sh -c ${SECRET}`],
-      ['a leading hyphen', `-oProxyCommand=${SECRET}`],
-      ['a relative path', `../${SECRET}`],
-      ['a value that is not a string', 5],
-      ['a value over the length bound', `https://host/${'a'.repeat(2100)}`],
-    ])('refuses %s, names the key and does not repeat the value', (_name, url) => {
-      const message = check(withUrl(url));
-      expect(message).toContain('recipe.projects.0.url:');
-      expect(message).not.toContain(SECRET);
-      expect(message).not.toContain('aaaaaaaaaa');
+    it.each([['a value that is not a string', 5], ['an empty value', '']])('refuses %s and names the key', (_name, url) => {
+      expect(check(withUrl(url))).toContain('recipe.projects.0.url:');
     });
 
-    it('tells the person how to fix a URL with credentials or a scheme that is not allowed', () => {
-      expect(check(withUrl(`https://${SECRET}@github.com/acme/web.git`))).toContain('https URL with no user name, or an ssh URL');
-      expect(check(withUrl('http://github.com/acme/web.git'))).toContain('https URL with no user name, or an ssh URL');
-    });
-
-    it('accepts two projects with two repos', () => {
-      expect(check(twoProjects('git@host:acme/web.git', 'git@host:acme/api.git'))).toBeNull();
-      expect(check(twoProjects('https://host/acme/web.git', 'https://host:8443/acme/web.git'))).toBeNull();
-    });
-
-    it.each([
-      ['the scp form and the https form of one repo', 'git@github.com:acme/web.git', 'https://github.com/acme/web'],
-      ['a different case of the host', 'https://GitHub.com/acme/web.git', 'https://github.com/acme/web/'],
-      ['ssh with a user and ssh with none', 'ssh://git@github.com/acme/web', 'ssh://github.com/acme/web.git'],
-    ])('refuses two entries with one clone URL in normal form: %s', (_name, first, second) => {
-      const message = check(twoProjects(first, second));
-      expect(message).toContain('recipe.projects.1.url:');
-      expect(message).toContain('web');
-      expect(message).not.toContain('github.com');
-    });
-
-    it('refuses two entries with one path, also when the letter case differs', () => {
-      expect(check(twoProjects('git@host:acme/web.git', 'git@host:acme/api.git', ['web', 'web']))).toContain(
-        'recipe.projects.1.path: names the same folder as the project web',
-      );
-      expect(check(twoProjects('git@host:acme/web.git', 'git@host:acme/api.git', ['web', 'WEB']))).toContain(
-        'recipe.projects.1.path: names the same folder as the project web',
-      );
+    it('accepts two projects with one repo and one folder', () => {
+      expect(check(twoProjects('git@host:acme/web.git', 'git@host:acme/web.git', ['web', 'web']))).toBeNull();
     });
 
     it('lets two entries with no url stand, because a project with no url is no refusal', () => {
@@ -1193,9 +1152,9 @@ describe('the shared file and the local file (design 4.4)', () => {
     expect(sampleFiles().shared['schema']).toBe(2);
   });
 
-  it('refuses a status line over one line, and a source with a line break', () => {
+  it('refuses a status line over one line, and an empty source', () => {
     expect(messageOf(localOf((raw) => (raw['session'].statusline = 'a\nb')))).toContain('session.statusline:');
-    expect(messageOf(localOf((raw) => (raw['sources'] = { api: '/a\n/b' })))).toContain('sources.api:');
+    expect(messageOf(localOf((raw) => (raw['sources'] = { api: '' })))).toContain('sources.api:');
   });
 
   it('refuses the keys of the older layout with the remake message, and names init', () => {
@@ -1219,7 +1178,6 @@ describe('the shared file and the local file (design 4.4)', () => {
   });
 
   describe('sources: the local source of a project with no URL', () => {
-    const TOKEN = 'ghp_S3cretT0kenValue';
     /** The sample project sits at `web`, so a key of `sources` can name it. */
     const parsedWith = (sources: unknown, change: Mutate = () => undefined) => {
       const raw = sampleObject();
@@ -1236,6 +1194,7 @@ describe('the shared file and the local file (design 4.4)', () => {
     it.each([
       ['an absolute path', '/srv/code/web'],
       ['a path with a space', '/srv/my code/web'],
+      ['a relative path', 'code/web'],
       ['a file URL', 'file:///srv/code/web.git'],
     ])('accepts %s for a listed project', (_name, source) => {
       const parsed = parsedWith({ web: source });
@@ -1246,29 +1205,10 @@ describe('the shared file and the local file (design 4.4)', () => {
       expect(parsedWith({ './web/': '/srv/code/web' }).success).toBe(true);
     });
 
-    it.each([
-      ['a leading hyphen', '-oProxyCommand=x'],
-      ['user information in an https URL', `https://user:${TOKEN}@host/acme/web`],
-      ['a user name in an https URL', `https://${TOKEN}@host/acme/web`],
-      ['a password in an ssh URL', `ssh://git:${TOKEN}@host/acme/web`],
-      ['a relative path', 'code/web'],
-      ['a path that starts with a tilde', '~/code/web'],
-      ['a .. segment', '/srv/code/../web'],
-      ['a URL of a host', 'https://host/acme/web'],
-      ['the scp form', 'git@host:acme/web'],
-      ['a scheme that is not allowed', 'http://host/acme/web'],
-      ['a value over the length bound', `/${'a'.repeat(4100)}`],
-    ])('refuses %s, names the key and does not repeat the value', (_name, source) => {
-      const message = messageWith({ web: source });
-      expect(message).toContain('sources.web:');
-      expect(message).not.toContain(TOKEN);
-      expect(message).not.toContain('aaaaaaaaaa');
-    });
-
     it('puts the problem of a value in the local file', () => {
       const raw = sampleObject();
       raw['recipe'].projects[0].path = 'web';
-      raw['sources'] = { web: 'code/web' };
+      raw['sources'] = { web: '' };
       const parsed = parseMixed(raw);
       expect(!parsed.success && parsed.file).toBe(files.localConfig);
     });

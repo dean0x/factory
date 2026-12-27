@@ -179,18 +179,27 @@ describe('factory init (built binary)', () => {
     expect(existsSync(join(api, '.git'))).toBe(true);
   });
 
-  it('writes the origin url of a project without its credentials, and warns', async () => {
-    const web = await box.makeProject('web', 'https://deploy:SECRET-TOKEN@github.com/acme/web.git');
-    const result = await box.run(initArgs(['--project', web]));
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('holds credentials');
-    const cloneConfig = await box.read(join(box.node, 'web', '.git', 'config'));
-    for (const text of [result.stdout, result.stderr, await box.read(join(box.node, 'factory.yaml')), cloneConfig]) {
+  it.each([
+    ['a project whose origin holds a token', true],
+    ['a URL with a token, whose clone is in the factory folder already', false],
+  ])('keeps the token out of factory.yaml and the first commit for %s', async (_name, byFolder) => {
+    const url = 'https://deploy:SECRET-TOKEN@github.com/acme/web.git';
+    const web = await box.makeProject('web', url);
+    await mkdir(box.node, { recursive: true });
+    if (!byFolder) await rename(web, join(box.node, 'web'));
+    const result = await box.run(initArgs(['--project', byFolder ? web : url]));
+    expect(result.code, result.stderr).toBe(0);
+    expect(await box.read(join(box.node, 'factory.yaml'))).toContain('url: "https://github.com/acme/web.git"');
+    expect((await box.git(box.node, ['show', 'HEAD'])).stdout).toContain('github.com/acme/web.git');
+    for (const text of [
+      await box.read(join(box.node, 'factory.yaml')),
+      await box.read(join(box.node, 'factory.local.yaml')),
+      (await box.git(box.node, ['log', '-p', '--all'])).stdout,
+    ]) {
       expect(text).not.toContain('SECRET-TOKEN');
       expect(text).not.toContain('deploy');
     }
-    expect(await box.read(join(box.node, 'factory.yaml'))).toContain('url: "https://github.com/acme/web.git"');
-    expect(await box.read(join(box.node, 'factory.local.yaml'))).not.toContain('SECRET-TOKEN');
+    expect(await box.read(join(box.node, 'web', '.git', 'config'))).toContain(url);
   });
 
   it('warns for a project with no origin, writes no url, and keeps its local source in the local file', async () => {
@@ -210,15 +219,18 @@ describe('factory init (built binary)', () => {
     expect(doctor.stdout).toContain('cannot be shared with the repo of the project web');
   });
 
-  it('exits 2 for a project flag that holds credentials, clones nothing, and never repeats the value', async () => {
-    const result = await box.run(initArgs(['--project', 'https://deploy:SECRET-TOKEN@github.com/acme/web.git']));
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('--project');
-    expect(result.stderr).toContain('Use an https URL with no user name, or an ssh URL.');
-    expect(result.stderr).not.toContain('SECRET-TOKEN');
-    expect(result.stdout).not.toContain('SECRET-TOKEN');
-    expect(existsSync(box.node)).toBe(false);
-    expect(existsSync(join(box.root, 'web'))).toBe(false);
+  it('removes its own clone, and keeps each folder that was there, when git refuses the target of a later clone', async () => {
+    const [web, api] = [await box.makeProject('web'), await box.makeProject('api')];
+    await mkdir(join(box.node, 'web'), { recursive: true });
+    await mkdir(join(box.node, 'api'), { recursive: true });
+    await writeFile(join(box.node, 'api', 'mine.txt'), 'mine');
+    const result = await box.run(initArgs(['--project', web, '--project', api]));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('already exists and is not an empty directory');
+    expect(await readdir(join(box.node, 'web'))).toEqual([]);
+    expect(await readdir(join(box.node, 'api'))).toEqual(['mine.txt']);
+    expect(await box.read(join(box.node, 'api', 'mine.txt'))).toBe('mine');
+    expect((await readdir(box.node)).sort()).toEqual(['api', 'web']);
   });
 
   it('writes factory.local.yaml with mode 600 and keeps the personal keys out of factory.yaml', async () => {

@@ -157,8 +157,7 @@ const RENDERED_BY_START =
 export const requireLaunchReady = async (
   deps: Deps, home: string, config: FactoryConfig,
 ): Promise<CliResult<readonly string[]>> => {
-  const root = reportRoot(deps, await scanRoot(deps, home, config));
-  if (!root.ok) return root;
+  reportRoot(deps, await scanRoot(deps, home, config));
   const notes = await renderRoleBlocks(deps, home, config, true, RENDERED_BY_START);
   if (!notes.ok) return notes;
   const problems = await toolProblems(deps, true);

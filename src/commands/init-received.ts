@@ -302,7 +302,7 @@ export const runReceived = async (
       { level: 'text', text: `Registered the received ${roles.node} "${id}" in ${home}.` },
       ...listing.map((line): OutLine => ({ level: 'text', text: line })),
       ...written.map((name): OutLine => ({ level: 'text', text: `  ${name}` })),
-      ...cloned.value.map((target): OutLine => ({ level: 'text', text: `Cloned into ${target}.` })),
+      ...cloned.value.map(({ target }): OutLine => ({ level: 'text', text: `Cloned into ${target}.` })),
       { level: 'text', text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${home}".` },
     ],
     json: {
@@ -311,7 +311,7 @@ export const runReceived = async (
       nodeId: id,
       received: true,
       files: written,
-      cloned: cloned.value,
+      cloned: cloned.value.map(({ target }) => target),
       skipped: [],
       committed: applied.value.committed,
       rootCommitted: false,

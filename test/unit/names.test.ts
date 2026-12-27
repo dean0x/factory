@@ -1368,9 +1368,8 @@ describe('the instruction files', () => {
     }
   });
 
-  it('refuses the first part of each name of the list as the path of a project', () => {
-    for (const name of instructionFiles) {
-      const first = name.split('/')[0] ?? '';
+  it('refuses each name of the list with no folder as the path of a project', () => {
+    for (const first of instructionFiles.filter((name) => !name.includes('/'))) {
       expect({ first, issue: projectPathIssue(first) }).not.toEqual({ first, issue: null });
     }
   });
@@ -1424,10 +1423,9 @@ describe('the root checks', () => {
       .sort();
 
   it('has one check id for each root check, and no two ids are equal', () => {
-    expect([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths]).toEqual([
+    expect([checkIds.rootRepo, checkIds.rootFiles]).toEqual([
       'root-repo',
       'root-files',
-      'project-paths',
     ]);
     expect(new Set(Object.values(checkIds)).size).toBe(Object.values(checkIds).length);
   });

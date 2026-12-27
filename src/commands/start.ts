@@ -531,8 +531,7 @@ export const runStart = async (
   // The root checks come before the tool check, the proxy health request and any launch, also in a dry run. The repair of the ignore
   // file comes first, so a finding names only what the repair did not fix. A finding is a warning, and the command goes on.
   for (const note of await repairRootIgnore(deps, home, commands.start, dryRun)) deps.warn(note);
-  const root = reportRoot(deps, await scanRoot(deps, home, loaded.value));
-  if (!root.ok) return root;
+  reportRoot(deps, await scanRoot(deps, home, loaded.value));
   // The managed blocks come after the root checks and before any tool check, proxy request or launch, also in a dry run.
   const folder = await requireCoordinatorFolder(deps, home);
   if (!folder.ok) return folder;

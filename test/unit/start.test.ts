@@ -1987,13 +1987,12 @@ describe('start: the root checks', () => {
     expect(deps.prompts).toEqual([]);
   });
 
-  it('stops for a project folder that is a link to a folder outside the root', async () => {
-    const { deps, tmux } = make({ links: { [`${HOME}/web`]: '/elsewhere/web' } });
+  it('starts with a project folder that is a link to a folder outside the root', async () => {
+    const { deps } = make({ links: { [`${HOME}/web`]: '/elsewhere/web' } });
     deps.seedDir('/elsewhere/web');
-    const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('project web') } });
-    if (!result.ok) expect(result.error.message).toContain('outside');
-    expect(tmux.calls).toEqual([]);
+    const output = await succeeded(deps);
+    expect(output.json).toMatchObject({ started: true });
+    expect(deps.warned).toEqual([]);
   });
 
   it('goes on, with a warning, for a file URL in a tracked file', async () => {

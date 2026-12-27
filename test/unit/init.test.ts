@@ -920,16 +920,6 @@ describe('init: projects', () => {
     expect(config.ok && config.value.recipe.projects.map((project) => project.path)).toEqual(['proj']);
   });
 
-  it('refuses two projects that take one folder, whatever the letter case, and clones nothing', async () => {
-    const { deps, log } = setup({ repos: { '/w/web': {}, '/w/other/Web': {} } });
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ projects: ['/w/web', '/w/other/Web'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain('two projects take the folder Web');
-    expect(log.clones()).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
-  });
-
   describe('a work tree that is in the root already', () => {
     it('is the project: no clone runs and no warning names an old folder', async () => {
       const { deps, log } = setup({ repos: { '/w/node/web': { origin: 'git@github.com:acme/web.git' } } });
@@ -942,17 +932,13 @@ describe('init: projects', () => {
       expect(config.ok && config.value.recipe.projects.map((project) => project.path)).toEqual(['web']);
     });
 
-    it('is refused with exit 4 when it is a link to a folder outside the root', async () => {
+    it('is the project when it is a link to a folder outside the root', async () => {
       const origin = 'git@github.com:acme/web.git';
       const { deps, log } = setup({ repos: { '/w/node/web': { origin }, '/out/web': { origin } } }, { links: { '/w/node/web': '/out/web' } });
       deps.seedDir('/w/node/web');
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ projects: [origin] }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('is outside the factory folder');
-      expect(messageOf(result)).toContain('/out/web');
+      expect((await runInit(deps, options({ projects: [origin] }))).ok).toBe(true);
       expect(log.clones()).toEqual([]);
-      expect(snapshot(deps)).toBe(before);
+      expect(await deps.fs.lstat('/w/node/web')).toEqual(ok('link'));
     });
   });
 });
@@ -973,9 +959,9 @@ describe('init: the project path rule', () => {
     ['COORDINATOR', 'keeps for itself'],
     ['Claude.MD', 'keeps for itself'],
     ['agents.MD', 'keeps for itself'],
-    ['.hidden', 'must not start with a dot'],
-    ['.factory', 'must not start with a dot'],
-    ['.git', 'must not start with a dot'],
+    ['.factory', 'keeps for itself'],
+    ['.git', 'keeps for itself'],
+    ['.gitignore', 'keeps for itself'],
   ])('refuses a work tree whose folder is named %s with exit 4, and clones nothing', async (name, reason) => {
     const { deps, log } = setup({ repos: { [`/w/${name}`]: {} } });
     deps.seedDir(`/w/${name}`);
@@ -993,7 +979,10 @@ describe('init: the project path rule', () => {
     ['https://host/acme/setup.git', 'setup'],
     ['git@host:acme/Work-Copies.git', 'Work-Copies'],
     ['ssh://git@host/acme/AGENTS.md.git', 'AGENTS.md'],
-  ])('refuses the URL %s, because its repo name is reserved, with exit 4 and no clone', async (url, name) => {
+    ['https://host/acme/.factory.git', '.factory'],
+    ['https://host/acme/..', '..'],
+    ['https://host/acme/.git', ''],
+  ])('refuses the URL %s, because its repo name is no name for a project folder, with exit 4 and no clone', async (url, name) => {
     const { deps, log } = setup({});
     const before = snapshot(deps);
     const result = await runInit(deps, options({ projects: [url] }));
@@ -1077,10 +1066,10 @@ describe('init: a project with no URL to share', () => {
     expect(sharedWarnings(result)).toEqual([]);
   });
 
-  it('refuses a project flag with a control character, and clones nothing', async () => {
+  it('refuses a folder name with a control character, and clones nothing', async () => {
     const { deps, log } = setup({ repos: { '/w/we\u001b[2Jb': {} } });
     const result = await runInit(deps, options({ projects: ['/w/we\u001b[2Jb'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
     expect(log.clones()).toEqual([]);
   });
 
@@ -1109,11 +1098,16 @@ describe('init: a project with no URL to share', () => {
     expect(sharedWarnings(result)).toHaveLength(1);
   });
 
-  it.each([
-    ['a local path', '/srv/acme/api.git'],
-    ['an http URL', 'http://host/acme/api.git'],
-    ['a git transport helper', 'ext::sh -c x'],
-  ])('treats %s as the origin like no origin, and keeps the folder as the local source', async (_name, origin) => {
+  it('writes the url of an origin with another scheme than https', async () => {
+    const origin = 'http://host/acme/api.git';
+    const { config, result, log } = await initWith({ '/w/api': { origin } }, ['/w/api']);
+    expect(log.clones()).toEqual([['clone', '--', origin, '/w/node/api']]);
+    expect(config.ok && config.value.recipe.projects.map((project) => project.url)).toEqual([origin]);
+    expect(sharedWarnings(result)).toEqual([]);
+  });
+
+  it('treats a local path as the origin like no origin, and keeps the folder as the local source', async () => {
+    const origin = '/srv/acme/api.git';
     const { deps, config, result, log } = await initWith({ '/w/api': { origin } }, ['/w/api']);
     expect(log.clones()).toEqual([['clone', '--', '/w/api', '/w/node/api']]);
     expect(config.ok && config.value.recipe.projects.map((project) => project.url)).toEqual([undefined]);
@@ -1147,15 +1141,6 @@ describe('init: a project with no URL to share', () => {
     expect(deps.modes.get(LOCAL)).toBe(0o600);
   });
 
-  it('refuses two projects with one repo, whatever the form of the URL: both take one folder', async () => {
-    const { result, log } = await initWith(
-      { '/w/web': { origin: 'git@host:acme/web.git' }, '/w/web2': { origin: 'https://host/acme/web' } },
-      ['/w/web', '/w/web2'],
-    );
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain('two projects take the folder web');
-    expect(log.clones()).toEqual([]);
-  });
 });
 
 describe('init: the state repository', () => {
@@ -1640,12 +1625,11 @@ describe('init: a workspace folder that holds several repos', () => {
     expect(deps.prompts[0]).not.toContain('\u001b');
   });
 
-  it('refuses a folder whose name holds a control character with exit 2, repeats no control character, and writes nothing', async () => {
+  it('refuses a folder whose name holds a control character with exit 4, and writes nothing', async () => {
     const deps = inWorkspace({ ...terminal, prompt: () => ok('y') }, { repos: { '/ws/we\u001b[2Jb': {} } });
     const before = snapshot(deps);
     const result = await runInit(deps, withHome());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).not.toContain('\u001b');
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
     expect(deps.calls.filter((call) => call.args[0] === 'clone')).toEqual([]);
     expect(snapshot(deps)).toBe(before);
   });
@@ -1839,6 +1823,10 @@ describe('init: a project URL', () => {
     ['https://host:8443/acme/api.git', 'api'],
     ['ssh://git@host/acme/api.git', 'api'],
     ['git@host.example:acme/api.git', 'api'],
+    ['http://host/acme/api.git', 'api'],
+    ['https://acme@dev.azure.com/acme/project/_git/api', 'api'],
+    ['https://host/acme/.github.git', '.github'],
+    ['https://host/acme/_api', '_api'],
   ])('accepts the form %s', async (url, name) => {
     const { log, done } = run({ repos: { [`/w/node/${name}`]: { origin: url } } }, [url]);
     expect((await done).ok).toBe(true);
@@ -1860,54 +1848,22 @@ describe('init: a project URL', () => {
     expect(result.ok && result.value.json['cloned']).toEqual([]);
   });
 
-  it('exits 1 and names the path when the target is a clone of another URL, and changes nothing', async () => {
-    const { deps, log } = setup({ repos: { '/w/node/api': { origin: 'https://host/other/api.git' } } });
+  it('reuses a target whose origin has another user part than the URL', async () => {
+    const { deps, log } = setup({ repos: { '/w/node/api': { origin: 'https://user:tok3n@host/acme/api.git' } } });
     deps.seedDir('/w/node/api');
+    expect((await runInit(deps, options({ projects: [URL_API] }))).ok).toBe(true);
+    expect(log.clones()).toEqual([]);
+  });
+
+  it('exits 1 and changes nothing when git refuses the target, because it is a clone of another URL', async () => {
+    const cloneStderr = "fatal: destination path '/w/node/api' already exists and is not an empty directory.\n";
+    const { deps } = setup({ cloneExit: 128, cloneStderr, repos: { '/w/node/api': { origin: 'https://host/other/api.git' } } });
+    deps.seed('/w/node/api/README.md', 'mine');
     const before = snapshot(deps);
     const result = await runInit(deps, options({ projects: [URL_API] }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(messageOf(result)).toContain('/w/node/api');
-    expect(messageOf(result)).toContain('Move the folder, or choose another repo.');
-    expect(log.clones()).toEqual([]);
+    expect(messageOf(result)).toContain("destination path '/w/node/api' already exists");
     expect(snapshot(deps)).toBe(before);
-  });
-
-  it('exits 1 for a target that is a folder with no repo, and for a target that is a file', async () => {
-    const folder = setup({});
-    folder.deps.seedDir('/w/node/api');
-    expect(await runInit(folder.deps, options({ projects: [URL_API] }))).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(folder.log.clones()).toEqual([]);
-
-    const file = setup({});
-    file.deps.seed('/w/node/api', 'x');
-    expect(await runInit(file.deps, options({ projects: [URL_API] }))).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(file.log.clones()).toEqual([]);
-  });
-
-  it.each([
-    ['a name with ..', 'https://host/acme/..'],
-    ['a name with .. inside', 'https://host/acme/a..b.git'],
-    ['a name that starts with a hyphen', 'https://host/acme/-x.git'],
-    ['a name that is only .git', 'https://host/acme/.git'],
-    ['a name that is too long', `https://host/acme/${'a'.repeat(101)}.git`],
-    ['an http URL', 'http://host/acme/api.git'],
-    ['a file URL with a host', 'file://host/srv/acme/api.git'],
-    ['a transport helper', 'ext::sh -c touch% /tmp/x'],
-    ['a host that starts with a hyphen', 'ssh://-oProxyCommand=x/acme/api.git'],
-    ['a user that starts with a hyphen', '-oProxyCommand=x@host:acme/api.git'],
-  ])('exits 2 and clones nothing for %s', async (_name, url) => {
-    const { deps, log, done } = run({}, [url]);
-    const before = snapshot(deps);
-    const result = await done;
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(log.clones()).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('exits 2 for two URLs that name the same folder', async () => {
-    const { log, done } = run({}, [URL_API, 'git@host:other/api.git']);
-    expect(await done).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(log.clones()).toEqual([]);
   });
 
   it('fails with exit 1 when the clone fails, and writes no node file', async () => {
@@ -1956,6 +1912,16 @@ describe('init: a project URL', () => {
       expect(messageOf(result)).toContain('Removed the clone that this run made: /w/node/api.');
       expect(messageOf(result)).not.toContain('/w/node/docs');
       expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(false);
+    });
+
+    it('empties a folder that was there with nothing in it, and keeps the folder', async () => {
+      const deps = cloneSetup({});
+      deps.seedDir('/w/node/api');
+
+      const result = await runInit(failingWrite(deps, '/factory.yaml'), options({ projects: [URL_API] }));
+
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+      expect(await deps.fs.list('/w/node/api')).toEqual(ok([]));
     });
 
     it('removes the clone that an earlier URL made when a later clone fails', async () => {
@@ -2066,153 +2032,28 @@ describe('init: a project URL', () => {
     });
   });
 
-  describe('a URL with credentials', () => {
+  describe('a URL with a user part', () => {
     const TOKEN = 'ghp_S3cretT0kenValue';
-    const URL_TOKEN = `https://${TOKEN}@github.com/acme/api.git`;
-    const URL_SHOWN = 'https://github.com/acme/api.git';
-    const echoed ={ cloneExit: 128, cloneStderr: `fatal: unable to access '${URL_TOKEN}/': The requested URL returned error: 403\n` };
-
-    /** Every text that the command shows or keeps: its result, and each file and folder of the file system. */
-    const everythingOf = (deps: FakeDeps, result: unknown): string =>
-      JSON.stringify([result, [...deps.files.entries()], [...deps.dirs]]);
-
-    /** A folder whose origin holds a token. The token reaches init through the origin, never through the project flag. */
-    const WITH_TOKEN = { repos: { '/w/api': { origin: URL_TOKEN } } };
-
-    const initCli = async (fixture: GitFixture, json: boolean, project: string = URL_TOKEN) => {
-      const { deps } = setup(fixture);
-      const sink = captureSink();
-      const argv = ['init', '--yes', '--home', HOME, '--owner-name', 'Test Owner', '--project', project, ...(json ? ['--json'] : [])];
-      const code = await runCli(argv, deps, sink);
-      return { deps, code, out: sink.out.join(''), err: sink.errors.join('') };
-    };
-
-    it('refuses a project flag with a token, exits 2, clones nothing, and changes nothing', async () => {
-      const { deps, log, done } = run({}, [URL_TOKEN]);
-      const before = snapshot(deps);
-      const result = await done;
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      expect(log.clones()).toEqual([]);
-      expect(snapshot(deps)).toBe(before);
-      expect(messageOf(result)).toContain('--project');
-      expect(messageOf(result)).toContain('holds a user name, a password or a token');
-      expect(everythingOf(deps, result)).not.toContain(TOKEN);
-    });
-
-    it('names the remedy of a refused project flag', async () => {
-      const { done } = run({}, [URL_TOKEN]);
-      const result = await done;
-      expect(!result.ok && result.error.hint).toContain('https URL with no user name, or an ssh URL');
-      expect(!result.ok && result.error.hint).toContain('Then run "factory init" again.');
-    });
 
     it.each([
-      ['an https URL with a user and a password', `https://user:${TOKEN}@github.com/acme/api.git`],
-      ['an https URL with a user name only', 'https://someone@github.com/acme/api.git'],
-      ['an ssh URL with a password', `ssh://git:${TOKEN}@github.com/acme/api.git`],
-      ['the scp form with a password', `git:${TOKEN}@github.com:acme/api.git`],
-    ])('refuses %s before any clone, with exit 2 and without the secret', async (_name, url) => {
-      const { deps, log, done } = run({}, [url]);
-      const result = await done;
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      expect(log.clones()).toEqual([]);
-      expect(everythingOf(deps, result)).not.toContain(TOKEN);
-    });
-
-    it('refuses a project flag with a token before a good URL clones, so no clone runs for the pair', async () => {
-      const { log, done } = run({}, [URL_API, URL_TOKEN]);
-      expect(await done).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      expect(log.clones()).toEqual([]);
-    });
-
-    it('writes the url of an origin with a token without the token, and warns without naming it', async () => {
-      const { deps, log, done } = run(WITH_TOKEN, ['/w/api']);
-      const result = await done;
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(deps.files.get(`${HOME}/factory.yaml`)).toContain('acme/api');
-      expect(deps.files.get(`${HOME}/factory.yaml`)).toContain(`url: "${URL_SHOWN}"`);
-      expect(deps.files.has(INDEX)).toBe(true);
-      expect(everythingOf(deps, result)).not.toContain(TOKEN);
-      expect(JSON.stringify(log.calls)).not.toContain(TOKEN);
-      expect(log.clones()).toEqual([['clone', '--', URL_SHOWN, '/w/node/api']]);
-      const warnings = result.value.warnings.filter((warning) => warning.includes('.git/config'));
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain('api');
-      expect(warnings[0]).toContain('gh auth login');
-      expect(warnings[0]).not.toContain(TOKEN);
-    });
-
-    it('cuts only the secret part of an ssh origin and keeps the user name that ssh needs', async () => {
-      const origin = `ssh://git:${TOKEN}@github.com/acme/api.git`;
-      const { deps, log, done } = run({ repos: { '/w/api': { origin } } }, ['/w/api']);
-      const result = await done;
-      expect(result.ok && result.value.warnings.filter((warning) => warning.includes('.git/config'))).toHaveLength(1);
-      expect(deps.files.get(`${HOME}/factory.yaml`)).toContain('url: "ssh://git@github.com/acme/api.git"');
-      expect(log.clones()).toEqual([['clone', '--', 'ssh://git@github.com/acme/api.git', '/w/node/api']]);
-      expect(everythingOf(deps, result)).not.toContain(TOKEN);
-    });
-
-    it.each(['ssh://git@github.com/acme/api.git', 'git@github.com:acme/api.git', URL_SHOWN])(
-      'does not warn about credentials for %s, which holds none',
-      async (url) => {
-        const { done } = run({ repos: { '/w/api': { origin: url } } }, ['/w/api']);
+      ['an https URL with a token', `https://${TOKEN}@github.com/acme/api.git`, 'https://github.com/acme/api.git'],
+      ['an https URL with a user and a password', `https://user:${TOKEN}@host/acme/api.git`, 'https://host/acme/api.git'],
+      ['an http URL with a password', `http://user:${TOKEN}@host/acme/api.git`, 'http://host/acme/api.git'],
+      ['an ssh URL with a password', `ssh://git:${TOKEN}@github.com/acme/api.git`, 'ssh://git@github.com/acme/api.git'],
+      ['the scp form with a password', `git:${TOKEN}@github.com:acme/api.git`, 'git@github.com:acme/api.git'],
+    ])('clones with the full URL and writes %s with no secret', async (_name, url, shared) => {
+      for (const { fixture, project } of [
+        { fixture: {}, project: url },
+        { fixture: { repos: { '/w/api': { origin: url } } }, project: '/w/api' },
+      ]) {
+        const { deps, log, done } = run(fixture, [project]);
         const result = await done;
-        expect(result.ok && result.value.warnings.filter((warning) => warning.includes('.git/config'))).toEqual([]);
-      },
-    );
-
-    it('prints the token on neither stdout nor stderr, and prints the warning on stderr', async () => {
-      const { code, out, err } = await initCli(WITH_TOKEN, false, '/w/api');
-      expect(code).toBe(0);
-      expect(`${out}${err}`).not.toContain(TOKEN);
-      expect(err).toContain('warning: ');
-      expect(err).toContain('gh auth login');
-    });
-
-    it('puts the warning in the JSON document, with no token', async () => {
-      const { code, out, err } = await initCli(WITH_TOKEN, true, '/w/api');
-      expect(code).toBe(0);
-      expect(`${out}${err}`).not.toContain(TOKEN);
-      expect(out).toContain('gh auth login');
-    });
-
-    it('exits 2 for a project flag with a token, and prints the reason and the remedy but not the token', async () => {
-      for (const json of [false, true]) {
-        const { deps, code, out, err } = await initCli(echoed, json);
-        expect(code).toBe(2);
-        expect(`${out}${err}`).not.toContain(TOKEN);
-        expect(`${out}${err}`).toContain('holds a user name, a password or a token');
-        expect(`${out}${err}`).toContain('https URL with no user name, or an ssh URL');
-        expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(false);
+        expect(result.ok, messageOf(result)).toBe(true);
+        expect(log.clones()).toEqual([['clone', '--', url, '/w/node/api']]);
+        const config = await loadConfig(deps, HOME);
+        expect(config.ok && config.value.recipe.projects.map((each) => each.url)).toEqual([shared]);
+        expect(JSON.stringify([...deps.files.entries()])).not.toContain(TOKEN);
       }
-    });
-
-    it('refuses the user:password form and does not repeat it', async () => {
-      const { done } = run({}, ['https://user:tok3n@host/acme/api.git']);
-      const result = await done;
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      expect(JSON.stringify(result)).not.toContain('tok3n');
-    });
-
-    it.each(['user:s3cr3t@host:acme/api.git', 'user:@host:acme/api.git', 'a:b@host'])(
-      'refuses the form %s with a usage error that does not repeat it, and runs no clone',
-      async (value) => {
-        const { deps, log, done } = run({}, [value]);
-        const result = await done;
-        expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-        expect(messageOf(result)).toContain('holds a user name, a password or a token');
-        expect(everythingOf(deps, result)).not.toContain(value);
-        expect(log.clones()).toEqual([]);
-      },
-    );
-
-    it('prints no part of a user:secret@host:path value on stdout or stderr', async () => {
-      const { deps } = setup({});
-      const sink = captureSink();
-      const argv = ['init', '--home', HOME, '--owner-name', 'Test Owner', '--project', 'user:s3cr3t@host:acme/api.git'];
-      expect(await runCli(argv, deps, sink)).toBe(2);
-      expect(`${sink.out.join('')}${sink.errors.join('')}`).not.toContain('s3cr3t');
     });
 
     it('keeps a path that holds a colon and an @ as a path', async () => {

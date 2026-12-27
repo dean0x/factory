@@ -20,7 +20,6 @@ import {
   schema2,
   values,
 } from '../names.js';
-import { checkLocalSource, describeCloneIssue } from '../core/clone-url.js';
 import { splitIgnored, type IgnoredValue, type IgnoredValues } from './ignored.js';
 import {
   findRecipe,
@@ -133,17 +132,14 @@ const limitsSchema = z
   });
 
 /**
- * The local source of a project with no shareable URL, by project path: a file URL or an absolute path. The value
- * follows the clone URL rules, so a value can never act as an option of git. The path never goes into the shared file.
+ * The local source of a project with no shareable URL, by project path: a file URL or a path. The source never goes into
+ * the shared file.
  * The keys are checked against the project list when the two files are combined.
  */
 const sourcesSchema = z
   .record(
     z.string().min(1).max(MAX_SOURCE_KEY_CHARS),
-    z.string().superRefine((value, ctx) => {
-      const checked = checkLocalSource(value);
-      if (!checked.ok) ctx.addIssue({ code: 'custom', message: describeCloneIssue(checked.error) });
-    }),
+    z.string().min(1),
   )
   .refine((sources) => Object.keys(sources).length <= MAX_SOURCES, { error: 'has too many entries' })
   .default({});

@@ -3,8 +3,7 @@ import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, notReady, safetyRefusal, usageError, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { renderError } from '../../src/cli/output.js';
-import { MAX_PROJECTS, nameOfOrigin, parseProjectUrl } from '../../src/commands/init-clone.js';
-import { MAX_CLONE_URL_CHARS } from '../../src/core/clone-url.js';
+import { MAX_PROJECTS } from '../../src/commands/init-clone.js';
 import { commands, program } from '../../src/names.js';
 import { createFakeDeps, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
@@ -387,32 +386,10 @@ describe('stops of init (exit 4)', () => {
     },
   );
 
-  it('prints one remedy line for a repo name in a URL that is not a plain name (exit 2)', async () => {
-    const result = await runInit(initDeps(), options({ projects: ['https://example.com/acme/.hidden.git'] }));
-    expectRemedy(errorOf(result), 2);
-  });
-
-  it('prints one remedy line that names a command for a project folder that exists and is not a clone of the repo (exit 1)', async () => {
-    const deps = initDeps();
-    deps.seedDir('/w/fresh/web');
-    const result = await runInit(deps, options({ projects: ['https://example.com/acme/web.git'] }));
-    const error = errorOf(result);
-    expectRemedy(error, 1);
-    expect(error.message).toContain('/w/fresh/web');
-  });
-
   it('prints one remedy line that names a command for a project path that is not the top folder of a work tree (exit 2)', async () => {
     const result = await runInit(initDeps(), options({ projects: ['/w/not-a-tree'] }));
     const error = errorOf(result);
     expect(error.message).toBe('/w/not-a-tree is not the top folder of a git work tree');
-    expectRemedy(error, 2);
-    expect(error.hint).toContain(`Then run "${program} ${commands.init}" again.`);
-  });
-
-  it('prints one remedy line that names a command for two projects that take one folder (exit 2)', async () => {
-    const projects = ['https://example.com/acme/web.git', 'https://example.com/other/web.git'];
-    const error = errorOf(await runInit(initDeps(), options({ projects })));
-    expect(error.message).toBe('two projects take the folder web');
     expectRemedy(error, 2);
     expect(error.hint).toContain(`Then run "${program} ${commands.init}" again.`);
   });
@@ -452,13 +429,6 @@ describe('stops of init (exit 4)', () => {
     expect(error.hint).toBe(`Run "${program} ${commands.init}" again with --home DIR to choose a folder.`);
   });
 
-  it('prints one remedy line that names a command for the origin of a repo that is not a URL (exit 1)', () => {
-    const error = errorOf(nameOfOrigin({ kind: 'shareable', url: '/w/web', credentialsRemoved: false }, commands.init));
-    expect(error.message).toBe('the origin of a repo is not a URL');
-    expectRemedy(error, 1);
-    expect(error.hint).toBe(`Set the origin of the repo to a repo URL. Then run "${program} ${commands.init}" again.`);
-  });
-
   it('prints one remedy line that names a command for a folder name that makes no project id (exit 2)', async () => {
     const { handler } = gitHandler({ gh: 'some-login', repos: { '/w/_': {} } });
     const deps = createFakeDeps({ cwd: '/w', env: { XDG_STATE_HOME: '/state', HOME: '/users/me' }, run: handler });
@@ -484,27 +454,5 @@ describe('the home that a command locates (exit 1)', () => {
       expectRemedy(error, 1);
       expect(error.hint).toBe(`Run "${program} ${command}" again with --home DIR to choose a folder.`);
     }
-  });
-});
-
-describe('the errors of the URL rules (exit 2)', () => {
-  it.each([
-    ['too long', `https://example.com/${'a'.repeat(MAX_CLONE_URL_CHARS)}`],
-    ['a hyphen at the start', '-x'],
-    ['a user name and a password', 'https://user:secret@example.com/acme/web.git'],
-    ['a token in the user name', 'https://ghp_0123456789abcdef@example.com/acme/web.git'],
-    ['a scheme that is not allowed', 'ftp://example.com/acme/web.git'],
-    ['no path', 'https://example.com'],
-  ])('prints one remedy line for a URL that is %s, and does not repeat the value', (_name, url) => {
-    const error = errorOf(parseProjectUrl(url, commands.init));
-    expectRemedy(error, 2);
-    expect(`${error.message} ${error.hint ?? ''}`).not.toContain('secret');
-    expect(`${error.message} ${error.hint ?? ''}`).not.toContain('ghp_');
-  });
-
-  it('names the command that ran in the remedy line', () => {
-    const url = 'https://user:secret@example.com/acme/web.git';
-    expect(errorOf(parseProjectUrl(url, commands.init)).hint).toContain(`Then run "${program} ${commands.init}" again.`);
-    expect(errorOf(parseProjectUrl(url, commands.upgrade)).hint).toContain(`Then run "${program} ${commands.upgrade}" again.`);
   });
 });

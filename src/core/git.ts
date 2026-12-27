@@ -18,16 +18,6 @@ const MAX_STDERR_CHARS = 200;
 const GITHUB_URL =
   /^(?:https?:\/\/(?:[^@/\s]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_][A-Za-z0-9._-]{0,99}?)(?:\.git)?\/?$/;
 
-/** The start of a URL with a scheme, up to and including the `@` that ends its userinfo. */
-const URL_USERINFO = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/]*@/g;
-
-/**
- * The text with the userinfo of every `scheme://` URL in it removed: the scheme, the host and the path stay.
- * Every text that holds a URL of a person goes through this function before it is shown or written.
- * The form `user@host:path` has no scheme and holds no secret, so it stays as it is.
- */
-export const withoutUserinfo = (text: string): string => text.replace(URL_USERINFO, '$1');
-
 /** `owner/name` of a GitHub remote URL, or null. Only the owner and the name are kept. */
 export const parseGithubRepo = (url: string): string | null => {
   const match = GITHUB_URL.exec(url.trim());
@@ -214,9 +204,9 @@ export const defaultBranchOf = async (deps: Deps, dir: string): Promise<string |
   return isBranchName(current) ? current : null;
 };
 
-/** `cannot <what>: git exited with <code>` and the last line that git printed, with no userinfo and cut short. */
+/** `cannot <what>: git exited with <code>` and the last line that git printed, cut short. */
 const exitFailure = (what: string, exitCode: number, stderr: string): CliResult<never> => {
-  const detail = withoutUserinfo(stderr.trim().split('\n').at(-1) ?? '').slice(0, MAX_STDERR_CHARS);
+  const detail = (stderr.trim().split('\n').at(-1) ?? '').slice(0, MAX_STDERR_CHARS);
   return failure(`cannot ${what}: git exited with ${exitCode}${detail === '' ? '' : ` (${detail})`}`);
 };
 
@@ -236,15 +226,14 @@ const TIME_LIMIT_SIGNAL = 'SIGTERM';
 /** Clone the repo at `url` into the folder `target`. The `--` keeps a URL from acting as an option. */
 export const gitClone = async (deps: Deps, url: string, target: string): Promise<CliResult<void>> => {
   const result = await deps.run('git', ['clone', '--', url, target], { timeoutMs: CLONE_TIMEOUT_MS, stateRepo: {} });
-  const shown = withoutUserinfo(url);
   if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
     return failure(
-      `cannot clone ${shown}: the clone took longer than ${CLONE_TIMEOUT_MS / 1000} seconds`,
+      `cannot clone ${url}: the clone took longer than ${CLONE_TIMEOUT_MS / 1000} seconds`,
       `An ssh clone can wait for a prompt that nobody sees. Load the key into an ssh agent, or sign in with "gh auth login", then run "${commandText(commands.init)}" again.`,
     );
   }
-  if (!result.ok) return failure(`cannot clone ${shown}: ${withoutUserinfo(result.error.message)}`);
-  return result.value.exitCode === 0 ? ok(undefined) : exitFailure(`clone ${shown}`, result.value.exitCode, result.value.stderr);
+  if (!result.ok) return failure(`cannot clone ${url}: ${result.error.message}`);
+  return result.value.exitCode === 0 ? ok(undefined) : exitFailure(`clone ${url}`, result.value.exitCode, result.value.stderr);
 };
 
 /**
@@ -323,7 +312,7 @@ const askGitDir = async (
   if (result.ok && result.value.exitCode === 0) return ok(result.value.stdout.replace(/\n$/, ''));
   const fatal = result.ok ? result.value.stderr.split('\n').find((line) => line.startsWith('fatal:')) : undefined;
   const detail = result.ok ? fatal ?? `git exited with ${result.value.exitCode}` : result.error.message;
-  return failure(`cannot read the git folder of ${dir}: ${withoutUserinfo(detail).slice(0, MAX_STDERR_CHARS)}`);
+  return failure(`cannot read the git folder of ${dir}: ${detail.slice(0, MAX_STDERR_CHARS)}`);
 };
 
 /**
@@ -1262,7 +1251,7 @@ export const fetchBranches = async (
   if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
     return failure(`cannot ${what}: git took longer than ${FETCH_TIMEOUT_MS / 1000} seconds`);
   }
-  if (!result.ok) return failure(`cannot ${what}: ${withoutUserinfo(result.error.message)}`);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   return result.value.exitCode === 0 ? ok(undefined) : exitFailure(what, result.value.exitCode, result.value.stderr);
 };
 

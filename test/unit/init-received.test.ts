@@ -698,13 +698,12 @@ describe('init: the projects of a received factory', () => {
     expect(projectWarnings(result)).toEqual([]);
   });
 
-  it('stops with exit 1 before any write when a folder exists and is not a clone of the repo', async () => {
-    const { deps, log } = received({ config: withProjects('https://github.com/acme/api.git') }, terminal);
-    deps.seedDir(`${ROOT}/p0`);
+  it('stops with exit 1 before any write when git refuses to clone into a folder that is there', async () => {
+    const { deps } = received({ config: withProjects('https://github.com/acme/api.git'), fixture: { cloneExit: 128 } }, terminal);
+    deps.seed(`${ROOT}/p0/README.md`, 'mine');
     const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(log.clones()).toEqual([]);
     expect(snapshot(deps)).toBe(before);
   });
 

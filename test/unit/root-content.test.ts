@@ -84,8 +84,6 @@ const recorded = (deps: FakeDeps): { readonly watched: FakeDeps; readonly calls:
   return { watched: { ...deps, fs }, calls };
 };
 
-const withConfig = (change: (config: FactoryConfig) => FactoryConfig): FactoryConfig => change(sampleConfig());
-
 describe('a clean root', () => {
   it('has no finding on a root that tracks nothing', async () => {
     expect(await scan(make())).toEqual([]);
@@ -439,90 +437,6 @@ describe('root files: file URLs and user folder paths', () => {
   });
 });
 
-describe('project paths', () => {
-  const REAL = '/elsewhere/web';
-
-  it('is ok for a project folder inside the root, and for a folder that does not exist', async () => {
-    expect(await scan(make())).toEqual([]);
-    const missing = make();
-    missing.dirs.delete(`${HOME}/web`);
-    expect(await scan(missing)).toEqual([]);
-  });
-
-  it('fails for a project folder that is a link to a folder outside the root', async () => {
-    const deps = make({ links: { [`${HOME}/web`]: REAL } });
-    deps.seedDir(REAL);
-    const found = await scan(deps);
-    expect(levelsOf(found, checkIds.projectPaths)).toEqual(['fail']);
-    expect(textOf(found, checkIds.projectPaths)).toContain('web');
-    expect(textOf(found, checkIds.projectPaths)).toContain('outside');
-  });
-
-  it('fails for a project folder that is a link to the root itself', async () => {
-    const found = await scan(make({ links: { [`${HOME}/web`]: HOME } }));
-    expect(levelsOf(found, checkIds.projectPaths)).toEqual(['fail']);
-    expect(textOf(found, checkIds.projectPaths)).toContain('the factory folder itself');
-  });
-
-  it.each(['coordinator', 'work-copies', 'setup', '.factory'])('fails for a project folder that is a link into %s', async (reserved) => {
-    const deps = make({ links: { [`${HOME}/web`]: `${HOME}/${reserved}/inner` } });
-    deps.seedDir(`${HOME}/${reserved}/inner`);
-    const found = await scan(deps);
-    expect(levelsOf(found, checkIds.projectPaths)).toEqual(['fail']);
-    expect(textOf(found, checkIds.projectPaths)).toContain(reserved);
-  });
-
-  it('fails for a link into a reserved folder in other letter case', async () => {
-    const deps = make({ links: { [`${HOME}/web`]: `${HOME}/Coordinator/inner` } });
-    deps.seedDir(`${HOME}/Coordinator/inner`);
-    expect(levelsOf(await scan(deps), checkIds.projectPaths)).toEqual(['fail']);
-  });
-
-  it('is ok for a project folder that is a link to another folder inside the root', async () => {
-    const deps = make({ links: { [`${HOME}/web`]: `${HOME}/repos/web` } });
-    deps.seedDir(`${HOME}/repos/web`);
-    expect(of(await scan(deps), checkIds.projectPaths)).toEqual([]);
-  });
-
-  it('compares the letters of the root in the way of the platform', async () => {
-    const deps = make({ os: 'darwin', links: { [`${HOME}/web`]: '/W/Node/repos/web' } });
-    deps.seedDir('/W/Node/repos/web');
-    expect(of(await scan(deps), checkIds.projectPaths)).toEqual([]);
-    const linux = make({ os: 'linux', links: { [`${HOME}/web`]: '/W/Node/repos/web' } });
-    linux.seedDir('/W/Node/repos/web');
-    expect(levelsOf(await scan(linux), checkIds.projectPaths)).toEqual(['fail']);
-  });
-
-  it('fails for a project path that is not one folder name, with the reason', async () => {
-    const config = withConfig((base) => ({
-      ...base,
-      recipe: { ...base.recipe, projects: [{ ...(base.recipe.projects[0] ?? ({} as never)), path: '../escape' }] },
-    }));
-    const found = await scan(make({ config }), config);
-    expect(levelsOf(found, checkIds.projectPaths)).toEqual(['fail']);
-    expect(textOf(found, checkIds.projectPaths)).toContain('one folder name');
-  });
-
-  it('names the project and its path', async () => {
-    const deps = make({ links: { [`${HOME}/web`]: HOME } });
-    expect(textOf(await scan(deps), checkIds.projectPaths)).toContain('project web');
-  });
-
-  it('warns that it did not check when the real path of the root can not be read', async () => {
-    const deps = make();
-    const denied = { ...deps, fs: { ...deps.fs, realpath: async () => ({ ok: false as const, error: { kind: 'failure' as const, message: 'cannot resolve: EACCES' } }) } };
-    const found = await scanRoot(denied, HOME, sampleConfig());
-    expect(levelsOf(found, checkIds.projectPaths)).toEqual(['warn']);
-    expect(textOf(found, checkIds.projectPaths)).toContain('EACCES');
-  });
-
-  it('is not checked when the config is not valid', async () => {
-    const found = await scan(make({ config: null }), null);
-    expect(levelsOf(found, checkIds.projectPaths)).toEqual(['warn']);
-    expect(textOf(found, checkIds.projectPaths)).toContain('not checked');
-  });
-});
-
 describe('root files: the user folder of Claude Code is never read', () => {
   it('makes no call for a file that git tracks in the user folder, that is the user home folder', async () => {
       const tracked = ['README.md', '.claude/settings.json', '.claude/notes.txt', '.claude/rules/a.md'];
@@ -557,8 +471,8 @@ it('reads no settings file of a session folder', async () => {
 describe('the results for doctor', () => {
   it('has one result for each check, in a fixed order, all ok for a clean root', async () => {
     const results = rootCheckResults(await scan(make()));
-    expect(results.map((result) => result.id)).toEqual([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths]);
-    expect(results.map((result) => result.level)).toEqual(['ok', 'ok', 'ok']);
+    expect(results.map((result) => result.id)).toEqual([checkIds.rootRepo, checkIds.rootFiles]);
+    expect(results.map((result) => result.level)).toEqual(['ok', 'ok']);
   });
 
   it('gives the worst level of the findings of one check, and joins their texts with their remedies', async () => {
@@ -571,15 +485,13 @@ describe('the results for doctor', () => {
 });
 
 describe('the warnings of init', () => {
-  it('gives each finding with its remedy, also a project folder outside the root', async () => {
-    const deps = make({ tracked: ['factory.local.yaml', 'AGENTS.md'], links: { [`${HOME}/web`]: '/elsewhere/web' } });
-    deps.seedDir('/elsewhere/web');
+  it('gives each finding with its remedy', async () => {
+    const deps = make({ tracked: ['factory.local.yaml', 'AGENTS.md'] });
     const warnings = rootWarnings(await scan(deps));
     expect(warnings).toEqual([
       expect.stringMatching(/factory\.local\.yaml.*git rm --cached/),
       expect.stringMatching(/AGENTS\.md.*git rm --cached/),
       expect.stringMatching(/holds a file URL.*Use an address that a host serves/),
-      expect.stringMatching(/resolves outside.*Use a project folder inside the factory folder/),
     ]);
   });
 
@@ -601,7 +513,7 @@ describe('the report of start and of each launch', () => {
     const deps = make({ tracked: ['factory.local.yaml', 'AGENTS.md'] });
     const found = await scan(deps);
     expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail', 'warn']);
-    expect(reportRoot(deps, found).ok).toBe(true);
+    reportRoot(deps, found);
     expect(deps.warned).toHaveLength(found.length);
     expect(deps.warned[0]).toContain('factory.local.yaml');
     expect(deps.warned[0]).toContain('git rm --cached');
@@ -610,21 +522,14 @@ describe('the report of start and of each launch', () => {
 
   it('prints nothing for a clean root', async () => {
     const deps = make();
-    expect(reportRoot(deps, await scan(deps)).ok).toBe(true);
+    reportRoot(deps, await scan(deps));
     expect(deps.warned).toEqual([]);
   });
 
-  it('stops with exit 4 for a project folder outside the root, and still prints the other findings', async () => {
-    const deps = make({ tracked: ['factory.local.yaml'], links: { [`${HOME}/web`]: '/elsewhere/web' } });
+  it('prints nothing for a project folder that is a link to a folder outside the root', async () => {
+    const deps = make({ links: { [`${HOME}/web`]: '/elsewhere/web' } });
     deps.seedDir('/elsewhere/web');
-    const stop = reportRoot(deps, await scan(deps));
-    if (stop.ok) throw new Error('expected a stop');
-    expect(stop.error.kind).toBe('safety');
-    expect(stop.error.message).toContain('resolves outside');
-    expect(stop.error.message).not.toContain('factory.local.yaml');
-    expect(stop.error.hint).toContain('Use a project folder inside the factory folder');
-    expect(stop.error.hint).toContain('run "factory doctor"');
-    expect(deps.warned.join(' ')).not.toContain('resolves outside');
-    expect(deps.warned[0]).toContain('factory.local.yaml');
+    reportRoot(deps, await scan(deps));
+    expect(deps.warned).toEqual([]);
   });
 });
