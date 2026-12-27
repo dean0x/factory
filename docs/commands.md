@@ -1033,11 +1033,10 @@ The state of a line is one of these:
 
 ### Doctor
 
-`factory doctor` has 28 standard checks and one optional check, `doc-folders`. It exits with code 1 when a check fails, and with code 4 for the stops that this page names. It checks the config files, the state, the managed blocks, the proxy settings, the tools and the projects. Some of the checks are:
+`factory doctor` has 26 standard checks and one optional check, `doc-folders`. It exits with code 1 when a check fails, and with code 4 for the stops that this page names. It checks the config files, the state, the managed blocks, the proxy settings, the tools and the projects. Some of the checks are:
 
 - `ignored-keys`: the config keys that have no effect (see "Config files"). The line shows only when a file holds one. This is a warning.
 - `root`: the factory folder is the top folder of its own git work tree and holds an intact share list. This is a warning.
-- `temp-folder`: a temp folder that a stopped `init` left. This is a warning.
 - `index`: each folder of the factory list exists. This is a warning.
 - `node-id`: no other factory in the factory list has the node id. Two nodes with one id give their sessions the same names. This is a warning.
 - `setup-text`: text outside the managed blocks that the setup files do not hold. This is a warning.
@@ -1047,7 +1046,6 @@ The state of a line is one of these:
 - `children`: the child nodes. It fails when a child is on the wrong layer, answers with another id than the config lists (`mismatch`), or has the id of a worker.
 - `root-repo`: what the config repo tracks, and what git ignores. It fails when git tracks a file that must stay on this machine, or does not ignore `factory.local.yaml` and `.factory/`.
 - `root-files`: the tracked text files hold no `file` URL and no path of a user folder. This is a warning.
-- `project-paths`: each project folder is inside the factory folder and is not a reserved name.
 - `project-urls`: a project with no URL that you can share is a warning.
 - `agent-version`: the version of the agent program (`claude --version`, 5 seconds). A version below 2.1.224, or a version that `doctor` cannot read, is a warning, because the messages between sessions need 2.1.224 or newer. It is not checked when the config is not valid.
 - `doc-folders`: the local doc folders and their real paths. For a missing or refused folder, text output shows the configured path and any different real path it finds. This check applies if you declare a folder or the board refers to an unset folder. It warns about missing folders or unset names. It fails for a refused folder, a refused doc path or a name with two possible sources.
