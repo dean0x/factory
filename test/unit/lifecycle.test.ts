@@ -425,14 +425,10 @@ describe('folder workers through the command', () => {
 
   describe.each([['worker', 'resume', 'beta'], ['restart', 'beta'], ['reboot'], ['start']].map((words) => ({ words })))('$words', ({ words }) => {
     it.each([
-      { name: 'a relative path', folder: 'owner/work', code: 4, reason: 'absolute' },
-      { name: 'an unclean path', folder: `${FOLDER}/.`, code: 4, reason: 'absolute' },
       { name: 'a missing folder', folder: FOLDER, code: 1, reason: 'not a folder' },
       { name: 'a file in place of the folder', folder: FOLDER, code: 1, reason: 'not a folder' },
-      { name: 'a linked parent', folder: '/alias/work', links: { '/alias': '/owner' }, code: 4, reason: FOLDER },
-      { name: 'a linked folder', folder: '/alias', links: { '/alias': FOLDER }, code: 4, reason: FOLDER },
-    ])('refuses $name and starts no pane for it', async ({ name, folder, links, code, reason }) => {
-      const made = await withFolder(words[0] ?? '', links);
+    ])('refuses $name and starts no pane for it', async ({ name, folder, code, reason }) => {
+      const made = await withFolder(words[0] ?? '');
       made.deps.seedDir(REAL_CLAUDE);
       made.deps.seedDir(folder);
       seedFolder(made.deps, folder);

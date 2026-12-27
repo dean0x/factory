@@ -98,7 +98,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
   const { home, config, proxyAnswers } = request;
   const { id } = record;
   if (record.folder !== undefined) {
-    const checked = await requireWorkerFolder(deps, home, record);
+    const checked = await requireWorkerFolder(deps, record);
     if (!checked.ok) {
       deps.warn(failedWarning(id, checked.error));
       return 'failed';

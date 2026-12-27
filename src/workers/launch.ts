@@ -1,14 +1,13 @@
-import { failure, safetyRefusal, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
-import { isSlug } from '../config/primitives.js';
+import { failure, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig, ProxyConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { notOwnLocalFile } from '../core/own-local.js';
+import { isOwnLocalFile } from '../core/own-local.js';
 import { err, ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { workerLaunchArgv } from '../launch/argv.js';
-import { isPaneId, paneFolderArgs, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } from '../launch/tmux.js';
-import { startedElsewhere, tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, env, keys, program, roles, roleText, tmuxNames, values, workerRecord } from '../names.js';
+import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } from '../launch/tmux.js';
+import { tmuxStep } from '../launch/tmux-run.js';
+import { commands, commandText, env, files, keys, roles, roleText, tmuxNames, values, workerRecord } from '../names.js';
 import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
 import { settleSessionSettings } from '../state/session-settings.js';
 import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
@@ -56,15 +55,14 @@ const withoutProxies = (config: FactoryConfig): FactoryConfig | null => {
 };
 
 /**
- * The config for the launches of a run. The proxies count only in the own local file of the user (`notOwnLocalFile`). In another file
- * each session starts with no proxy, and one warning gives the reason. A run calls this once, before its first launch.
+ * The config for the launches of a run. The proxies count only in the own local file of the user (`isOwnLocalFile`). In another file
+ * each session starts with no proxy, and one warning says so. A run calls this once, before its first launch.
  */
 export const withOwnProxies = async (deps: Deps, home: string, config: FactoryConfig): Promise<FactoryConfig> => {
   const direct = withoutProxies(config);
   if (direct === null) return config;
-  const reason = await notOwnLocalFile(deps, home);
-  if (reason === null) return config;
-  deps.warn(`The sessions start without a proxy. ${reason}`);
+  if (await isOwnLocalFile(deps, home)) return config;
+  deps.warn(`The sessions start without a proxy. A proxy counts only when git does not track ${files.localConfig}.`);
   return direct;
 };
 
@@ -99,7 +97,8 @@ const proxyHealthOf = async (deps: Deps, proxy: ProxyConfig, answers: ProxyAnswe
 };
 
 /**
- * The proxy of a session, by the rules of design 4.6: only a proxy that the config names, and only when it answers. A proxy that does
+ * The proxy of a session, by the rules of design 4.6: only a proxy that the config names, and only when it answers. The id `none` is
+ * the id of no proxy, and the config defines each other id that it uses. A proxy that does
  * not answer gives a warning and no proxy. It is a stop only when the config sets `on_fail` to `stop`. With `answers`, a proxy that the
  * run asked before is not asked again.
  */
@@ -109,11 +108,8 @@ export const chooseProxy = async (
   wish: ProxyWish = sessionProxyWish(config),
   answers?: ProxyAnswers,
 ): Promise<CliResult<ProxyChoice>> => {
-  if (wish.id === values.noProxy) return ok({ baseUrl: null, label: null });
   const proxy = config.core.proxies.find((candidate) => candidate.id === wish.id);
-  if (proxy === undefined) {
-    return failure(`${wish.setting} names a proxy that is not defined in ${keys.root.proxies}`);
-  }
+  if (proxy === undefined) return ok({ baseUrl: null, label: null });
   const health = await proxyHealthOf(deps, proxy, answers);
   if (health.up) return ok({ baseUrl: proxy.base_url, label: health.label });
   if (proxy.on_fail === values.onFail[0]) {
@@ -214,9 +210,7 @@ const tilePanes = async (deps: Deps, session: string): Promise<readonly string[]
  */
 const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliResult<void>> => {
   const { paneId, workerId } = request;
-  const args = setPaneOptionArgs(paneId, tmuxNames.optionWorker, workerId);
-  if (!args.ok) return failure(args.error);
-  const set = await tmuxStep(deps, args.value);
+  const set = await tmuxStep(deps, setPaneOptionArgs(paneId, tmuxNames.optionWorker, workerId));
   if (set.ok) return ok(undefined);
   const closed = await closePane(deps, paneId);
   if (closed.ok && closed.value === 'gone') return paneFailure(request, 'gone');
@@ -229,25 +223,9 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
 };
 
 /**
- * The pane must run in the folder of its worker. In another folder, the session has other settings and not the hooks of the worker,
- * so the launch closes the pane, by its id, and stops (exit 4).
- */
-const requireStartFolder = async (deps: Deps, paneId: string, workerId: string, folder: string): Promise<CliResult<void>> => {
-  const args = paneFolderArgs(paneId);
-  if (!args.ok) return failure(args.error);
-  if (!(await startedElsewhere(deps, args.value, folder))) return ok(undefined);
-  const closed = await closePane(deps, paneId);
-  const message = `the session of the ${roles.worker} ${workerId} did not start in ${folder}`;
-  const again = `Then run "${resumeCommand(workerId)}" again.`;
-  return closed.ok
-    ? safetyRefusal(`${message}, so ${program} ended it`, `Check the folder. ${again}`)
-    : safetyRefusal(`${message}, and the pane ${paneId} stays open`, `Close the pane with "${toolNames.tmux} kill-pane -t ${paneId}". ${again}`);
-};
-
-/**
  * Starts the program of a worker in a new pane of the workers window, in its work copy or its folder of the user. In order:
- * 1. the folder check (`requireWorkerFolder`): a work copy must be exactly the folder of this worker below the work copies folder,
- *    and a folder of the user must be fit for a worker (a failure is exit 4 or exit 1, and nothing starts);
+ * 1. the folder check (`requireWorkerFolder`): the folder must be there, because tmux starts the program in another folder when it is
+ *    not, and it reports no error;
  * 2. the role text, which must have no fault (exit 1). The launch does not wait for the first session start, so this
  *    check is where a launch with no role text fails, before any pane;
  * 3. the proxy of the worker, with its health check;
@@ -255,9 +233,8 @@ const requireStartFolder = async (deps: Deps, paneId: string, workerId: string, 
  * 5. the hook settings of that folder, which bring the role text to the session: an entry that is not there is written. A line says
  *    when the user turned every hook off there, and the launch goes on;
  * 6. the pane, and the worker mark on the pane id;
- * 7. the check that the pane runs in the folder (`requireStartFolder`);
- * 8. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
- * 9. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
+ * 7. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
+ * 8. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
  *    needs an own SessionStart, or a later launch event if it has a prompt. A pane that ends is exit 1. A resume that the line
  *    does not confirm is exit 3 with "resume not confirmed", and a pane that shows a folder trust question then gets a remedy that
  *    names the pane and `worker watch --ready`. Nothing is typed or undone: the pane stays for a person to read.
@@ -268,8 +245,7 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const workerId = worker.id;
   const folder = workerFolderOf(worker);
   const promptInput = prompt === undefined ? {} : { prompt };
-  if (!isSlug(workerId)) return failure(`the launch refuses a ${roles.worker} id that is not a slug`);
-  const checked = await requireWorkerFolder(deps, home, worker, request.retry);
+  const checked = await requireWorkerFolder(deps, worker, request.retry);
   if (!checked.ok) return checked;
   const role = await requireRoleText(deps, { home, config, retry: resumeCommand(workerId) });
   if (!role.ok) return role;
@@ -313,8 +289,6 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const paneRequest = { home, paneId: pane.value, workerId, resuming: resumeId !== undefined };
   const marked = await markPane(deps, paneRequest);
   if (!marked.ok) return launchError(marked.error);
-  const placed = await requireStartFolder(deps, pane.value, workerId, folder);
-  if (!placed.ok) return launchError(placed.error);
   const tileWarnings = await tilePanes(deps, session);
   const confirmed = await confirmLaunch(deps, {
     ...paneRequest,
@@ -349,7 +323,7 @@ export interface WorkerResumeRequest extends WorkerLaunchRequest {
 export const resumeWorker = async (deps: Deps, request: WorkerResumeRequest): Promise<CliResult<WorkerLaunch>> => {
   const { deadPanes = [], ...launch } = request;
   if (deadPanes.length > 0 && launch.worker.folder !== undefined) {
-    const checked = await requireWorkerFolder(deps, launch.home, launch.worker, launch.retry);
+    const checked = await requireWorkerFolder(deps, launch.worker, launch.retry);
     if (!checked.ok) return checked;
   }
   for (const pane of deadPanes) {

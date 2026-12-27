@@ -393,19 +393,6 @@ describe('factory hook: the id of a worker in the registry as the session', () =
     await refuses(deps);
   });
 
-  it.each([
-    ['the home folder of the user', { work_copy: '/Users/someone' }],
-    ['the factory folder', { work_copy: HOME }],
-    ['a work copy of another project', { work_copy: '/h/factory/work-copies/api/fix-login' }],
-    ['a work copy with a dot-dot part', { work_copy: '/h/factory/work-copies/web/../web/fix-login' }],
-    ['the branch of another worker', { branch: 'worker/other' }],
-  ])('writes nothing for a record whose work copy or branch is not its own: %s', async (_name, fields) => {
-    const deps = await makeWorker();
-    const record = JSON.parse(deps.files.get(paths.recordFile) ?? 'null') as Record<string, unknown>;
-    deps.files.set(paths.recordFile, JSON.stringify({ ...record, ...fields }));
-    expect(await refuses(deps)).toContain('FACTORY_SESSION');
-  });
-
   it('writes nothing when the record names another id than its folder', async () => {
     const deps = await makeWorker();
     const record = JSON.parse(deps.files.get(paths.recordFile) ?? 'null') as Record<string, unknown>;

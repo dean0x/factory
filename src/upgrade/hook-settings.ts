@@ -46,7 +46,7 @@ const targetsOf = async (deps: Deps, home: string, idleCompaction: boolean): Pro
 const checkFolder = (deps: Deps, target: SessionSettings): Promise<CliResult<void>> =>
   target.folderRecord === undefined
     ? Promise.resolve(ok(undefined))
-    : requireWorkerFolder(deps, target.home, target.folderRecord, target.command);
+    : requireWorkerFolder(deps, target.folderRecord, target.command);
 
 const warnFolder = (deps: Deps, target: SessionSettings, error: CliError): void => {
   const skipped = asSentence(`Skipped the hook settings of the ${roles.worker} ${target.workerId}: ${error.message}`);

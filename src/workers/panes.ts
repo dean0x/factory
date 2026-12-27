@@ -13,7 +13,7 @@ import {
   paneReadArgs,
   parseCoordinatorPane,
   parsePaneBind,
-  parsePaneListSoft,
+  parsePaneList,
   type CoordinatorPane,
   type LiveCoordinatorPane,
   type PaneRow,
@@ -30,8 +30,7 @@ import { startsCoordinator, startsWorker } from './binding.js';
 export const listPanes = async (deps: Deps, id: string): Promise<CliResult<readonly PaneRow[]>> => {
   const listed = await tmuxStep(deps, paneListArgs(id));
   if (!listed.ok) return listed;
-  const rows = parsePaneListSoft(listed.value);
-  return rows.ok ? ok(rows.value) : failure(`cannot read the list of panes: ${rows.error}`);
+  return ok(parsePaneList(listed.value));
 };
 
 /**
@@ -85,9 +84,7 @@ export const requireBoundPane = async (
   deps: Deps, request: BindRequest,
 ): Promise<CliResult<BoundPane & { readonly startCommand: string }>> => {
   const { home, paneId, workerId, again } = request;
-  const args = paneBindArgs(paneId, workerId);
-  if (!args.ok) return failure(args.error);
-  const read = await tmuxStep(deps, args.value);
+  const read = await tmuxStep(deps, paneBindArgs(paneId, workerId));
   const readRemedy = `The pane may have ended. Run "${commandText(again)}" again.`;
   if (!read.ok) return failure(`cannot read the pane ${paneId}: ${read.error.message}`, readRemedy);
   if (paneAbsent(read.value)) return codedFailure(paneNotFound, `cannot read the pane ${paneId}: tmux has no such pane`, readRemedy);
@@ -125,9 +122,7 @@ export type PaneLife = 'running' | 'ended' | 'gone' | 'other';
  */
 export const readPaneLife = async (deps: Deps, request: Omit<BindRequest, 'again'>): Promise<CliResult<PaneLife>> => {
   const { home, paneId, workerId } = request;
-  const args = paneBindArgs(paneId, workerId);
-  if (!args.ok) return failure(args.error);
-  const read = await tmuxCall(deps, args.value);
+  const read = await tmuxCall(deps, paneBindArgs(paneId, workerId));
   if (!read.ok) return failure(`cannot read the pane ${paneId}: ${read.error.message}`);
   if (read.value.exitCode !== 0 || paneAbsent(read.value.stdout)) return ok('gone');
   const bind = parsePaneBind(read.value.stdout);
@@ -205,16 +200,13 @@ export const isCoordinatorCaller = async (deps: Deps, home: string, config: Fact
  */
 export const closePane = async (deps: Deps, pane: string): Promise<CliResult<'closed' | 'gone'>> => {
   const kill = killPaneArgs(pane);
-  if (!kill.ok) return failure(kill.error);
-  const closed = await tmuxCall(deps, kill.value);
+  const closed = await tmuxCall(deps, kill);
   if (!closed.ok) return closed;
   if (closed.value.exitCode === 0) return ok('closed');
   // The call failed. When tmux has no such pane any more, it is gone, and that is the result that the caller wants. tmux exits 0
   // for the read of a pane id that does not exist, so the answer must hold a pane id. Any other failure stays a failure.
-  const read = paneReadArgs(pane);
-  if (!read.ok) return failure(read.error);
-  const still = await tmuxCall(deps, read.value);
+  const still = await tmuxCall(deps, paneReadArgs(pane));
   if (!still.ok) return still;
   if (still.value.exitCode !== 0 || paneAbsent(still.value.stdout)) return ok('gone');
-  return failure(`${toolNames.tmux} ${kill.value[0]} failed for the pane ${pane} (exit code ${closed.value.exitCode})`);
+  return failure(`${toolNames.tmux} ${kill[0]} failed for the pane ${pane} (exit code ${closed.value.exitCode})`);
 };

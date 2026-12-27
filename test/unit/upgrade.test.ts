@@ -4924,8 +4924,8 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   });
 
   describe.each([true, false])('a fault of a folder worker (dry run: %s)', (dryRun) => {
-    it.each(['linked folder', 'gone folder', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
-      const node = await olderFactory(fault === 'linked folder' ? { links: { [USER_FOLDER]: '/owner/elsewhere' } } : {});
+    it.each(['gone folder', 'bad JSON'])('warns once and updates the copy workers for %s', async (fault) => {
+      const node = await olderFactory();
       const folder = USER_FOLDER;
       const deps = await putFolderWorker(node.deps, folder);
       const file = `${folder}/.claude/settings.local.json`;

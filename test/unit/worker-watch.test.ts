@@ -41,8 +41,6 @@ interface Setup {
   readonly commands?: Readonly<Record<string, readonly string[]>>;
   /** The panes that are ended at the start. */
   readonly dead?: readonly string[];
-  /** A record with a work copy that the program did not write. */
-  readonly foreignRecords?: readonly string[];
   /** The list of the panes fails. */
   readonly listFails?: boolean;
   /**
@@ -104,7 +102,6 @@ const coordinatorWords = (): readonly string[] => {
     path: '/bin',
     agent: 'claude',
     home: HOME,
-    coordinatorDir: `${HOME}/coordinator`,
     stateDir: layoutOf(HOME).stateDir,
     sessionId: NODE,
     projects: [],
@@ -220,8 +217,7 @@ const make = async (setup: Setup = {}): Promise<World> => {
   const deps = createFakeDeps({ cwd: '/w', os: 'darwin', env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...callerEnv }, run });
   const paneStartMs = deps.now().getTime() + (setup.paneStartsAfterLineMs ?? -DAY);
   for (const id of ids) {
-    const workCopy = (setup.foreignRecords ?? []).includes(id) ? `${HOME}/elsewhere/${id}` : workCopyOf(HOME, 'web', id);
-    const written = await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy, branch: branchOf(id) });
+    const written = await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: workCopyOf(HOME, 'web', id), branch: branchOf(id) });
     if (!written.ok) throw new Error(written.error.message);
     const event = setup.events === undefined || !(id in setup.events) ? 'Stop' : setup.events[id];
     if (event !== null && event !== undefined) await writesEvent(deps, id, event);
@@ -886,7 +882,6 @@ describe('one watch runs for each node', () => {
   it.each<[string, Setup, readonly string[], number]>([
     ['a worker with no record', {}, ['ghost'], 2],
     ['an id that is not a slug', {}, ['../alpha'], 2],
-    ['a record that the program did not write', { foreignRecords: [ALPHA] }, [ALPHA], 4],
     ['no tmux session', { sessionHome: null }, [], 3],
   ])('%s ends the watch before the marker is written', async (_name, setup, ids, code) => {
     const world = await make({ ...setup, caller: 'coordinator' });
@@ -1085,13 +1080,6 @@ describe('the exits of the watch', () => {
     const error = errorOf(await world.watch([ALPHA, id]));
     expect(codeOf(error)).toBe(2);
     expect(textOf(error)).toContain('factory worker list');
-    expect(world.deps.sleeps).toEqual([]);
-  });
-
-  it('a record that the program did not write is exit 4', async () => {
-    const world = await make({ foreignRecords: [ALPHA] });
-    const error = errorOf(await world.watch([ALPHA]));
-    expect(codeOf(error)).toBe(4);
     expect(world.deps.sleeps).toEqual([]);
   });
 

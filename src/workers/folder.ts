@@ -1,27 +1,16 @@
-import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
-import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { rerunOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { tmuxFolderWord } from '../launch/tmux.js';
-import { commandLines, commands, commandText, dirs, places, roles } from '../names.js';
-import { workCopyOf, type WorkerLocation } from './registry.js';
+import { commandLines, commands, commandText, roles } from '../names.js';
+import type { WorkerLocation } from './registry.js';
 
 export const resumeLine = (workerId: string): string => `${commandLines.workerResume} ${workerId}`;
 
 export const resumeCommand = (workerId: string): string => commandText(resumeLine(workerId));
 
-/** The work copy must be the exact folder of its worker. */
-const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workCopy: string): Promise<CliResult<void>> => {
-  if (!isAbsolute(workCopy)) return failure(`the work copy of the ${roles.worker} ${workerId} is not an absolute path`);
-  const project = basename(dirname(workCopy));
-  if (!isSlug(project) || workCopy !== workCopyOf(home, project, workerId)) {
-    return safetyRefusal(
-      `the work copy of the ${roles.worker} ${workerId} is not the folder ${dirs.workCopies}/<project>/${workerId} of this ${places.folder}, so the launch starts no session there`,
-      `Check the record of the ${roles.worker}. Then run "${resumeCommand(workerId)}" again.`,
-    );
-  }
+const requireWorkCopy = async (deps: Deps, workerId: string, workCopy: string): Promise<CliResult<void>> => {
   const kind = await deps.fs.stat(workCopy);
   if (!kind.ok) return kind;
   if (kind.value === 'dir') return ok(undefined);
@@ -46,29 +35,21 @@ export const folderSettingsFault = (id: string, folder: string, again: string, e
   return { ...error, message: `cannot use ${subjectOf(id, folder)}: ${error.message}`, hint: `${remedy} ${retryOf(id, again)}` };
 };
 
-/** Check the folder before a launch or a step that uses its settings. A refusal changes nothing. */
+/** The folder of a worker must be there before a launch or a step that uses its settings. */
 export const requireWorkerFolder = async (
-  deps: Deps, home: string, worker: WorkerLocation, again: string = resumeLine(worker.id),
+  deps: Deps, worker: WorkerLocation, again: string = resumeLine(worker.id),
 ): Promise<CliResult<void>> => {
   const { id, folder } = worker;
-  if (folder === undefined) return requireWorkCopy(deps, home, id, worker.workCopy);
+  if (folder === undefined) return requireWorkCopy(deps, id, worker.workCopy);
   const subject = subjectOf(id, folder);
   const retry = retryOf(id, again);
-  const refuse = (reason: string, remedy: string) => safetyRefusal(`cannot use ${subject}: ${reason}`, `${remedy} ${retry}`);
-  if (!isAbsolute(folder) || folder.includes('\0') || resolve(folder) !== folder) {
-    return refuse('it must be an absolute path with no extra parts', 'Use the full path of the folder.');
+  if (!tmuxFolderWord(folder).ok) {
+    return safetyRefusal(
+      `cannot use ${subject}: the session would start in another folder`,
+      `Use a folder with no "##[" in its path. ${retry}`,
+    );
   }
-  if (!tmuxFolderWord(folder).ok) return refuse('the session would start in another folder', 'Use a folder with no "##[" in its path.');
-
-  const kind = await deps.fs.lstat(folder);
+  const kind = await deps.fs.stat(folder);
   if (!kind.ok) return failure(`cannot check ${subject}: ${kind.error.message}`, `Check the folder. ${retry}`);
-  if (kind.value !== 'dir' && kind.value !== 'link') {
-    return failure(`${subject} is not a folder`, `Restore the folder. ${retry}`);
-  }
-  const real = await deps.fs.realpath(folder);
-  if (!real.ok) return refuse('its real path cannot be found', 'Use a folder with no link in its path.');
-  if (kind.value === 'link' || real.value !== folder) {
-    return refuse('a link leads to it', `Use the real path ${real.value}.`);
-  }
-  return ok(undefined);
+  return kind.value === 'dir' ? ok(undefined) : failure(`${subject} is not a folder`, `Restore the folder. ${retry}`);
 };

@@ -183,22 +183,24 @@ describe('factory hook statusline: a local file that is not the own file of the 
   };
   const shells = (deps: FakeDeps) => deps.calls.filter(({ command }) => command !== 'git');
 
-  it('runs no command from a file that git tracks, shows the normal line and gives the way back in one line', async () => {
+  it('runs no command from a file that git tracks, shows the normal line and says so in one line', async () => {
     const { deps, result } = await lineWith(() => exited(0, 'factory.local.yaml\0'));
     expect(result.code).toBe(0);
     expect(result.out).toContain(`${PREFIX}context 8%`);
     expect(result.err).toMatch(ONE_STDERR_LINE);
-    expect(result.err).toContain(`git -C ${HOME} rm --cached -- factory.local.yaml`);
-    expect(result.err).toContain('First check the values in factory.local.yaml');
+    expect(result.err).toContain('the command in session.statusline counts only when git does not track factory.local.yaml');
     expect(shells(deps)).toEqual([]);
     expect(deps.calls).toHaveLength(1);
     expect(lineOf(deps)).toMatchObject({ context_pct: 8 });
   });
 
-  it('runs no command when git is missing, and says why', async () => {
-    const { deps, result } = await lineWith(() => failure('cannot run git: ENOENT'));
+  it.each<[string, RunHandler]>([
+    ['is missing', () => failure('cannot run git: ENOENT')],
+    ['gives an error', () => exited(128, '', 'fatal: detected dubious ownership')],
+  ])('runs no command when git %s', async (_case, git) => {
+    const { deps, result } = await lineWith(git);
     expect(result.out).toContain(`${PREFIX}context 8%`);
-    expect(result.err).toContain('cannot run git: ENOENT');
+    expect(result.err).toContain('counts only when git does not track factory.local.yaml');
     expect(shells(deps)).toEqual([]);
   });
 

@@ -203,7 +203,7 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     await expectIntact('alpha');
   }, LIFECYCLE_CASE_MS);
 
-  it('stops with exit 4 for a record whose work copy is outside work-copies/, and touches neither that folder nor the clone', async () => {
+  it('removes the work copy of the worker, and not the folder that a changed record names', async () => {
     await lab.node();
     await push('alpha');
     const outside = join(lab.box.root, 'elsewhere');
@@ -216,11 +216,11 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     await writeFile(file, changed);
 
     const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(0);
     expect(await readFile(join(outside, 'keep.txt'), 'utf8')).toBe('mine\n');
     expect(existsSync(join(cloneOf(), '.git'))).toBe(true);
-    expect(existsSync(copyOf('alpha'))).toBe(true);
-    expect(await lab.livePaneOf('alpha')).toBeDefined();
+    expect(existsSync(copyOf('alpha'))).toBe(false);
+    expect(await lab.livePaneOf('alpha')).toBeUndefined();
   }, LIFECYCLE_CASE_MS);
 
   it('stops with exit 4 and runs no program of the work copy when its .git file names another git folder, in the dry run and with --yes', async () => {
@@ -400,21 +400,21 @@ describe.skipIf(!hasTmux)('factory dismiss of a worker with a folder leaves the 
     expect(await snapshotOf(folder)).toEqual(before);
   }, LIFECYCLE_CASE_MS);
 
-  it('ends the worker of a folder with no git repository that became a link, and writes nothing there', async () => {
+  it('ends the worker of a folder with no git repository that became a link, and gives its settings back', async () => {
     await lab.node();
     const root = await realpath(lab.box.root);
     const folder = join(root, 'plain');
     const moved = join(root, 'plain-moved');
     await userSettings(folder);
-    await folderWorker(folder);
     await writeFile(join(folder, 'notes.txt'), 'notes\n');
+    const before = await snapshotOf(folder);
+    await folderWorker(folder);
     await rename(folder, moved);
     await symlink(moved, folder);
-    const before = await snapshotOf(moved);
 
     const result = await lab.factory('dismiss', ['gamma', '--yes']);
     expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain('No value is given back, and factory writes nothing in');
+    expect(result.stdout).toContain('is back as it was');
     expect(await snapshotOf(moved)).toEqual(before);
     expect((await lstat(folder)).isSymbolicLink()).toBe(true);
     expect(await lab.livePaneOf('gamma')).toBeUndefined();

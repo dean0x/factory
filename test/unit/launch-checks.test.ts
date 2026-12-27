@@ -471,14 +471,15 @@ describe('launch checks of the role files', () => {
     expect(fileSnapshot(deps)).toEqual(before);
     expect(deps.warned).toContain('The block coordinator stays. Run "factory upgrade" to update it.');
   });
-  it('worker resume refuses a record whose work copy is not the folder of its worker', async () => {
+  it('worker resume starts in the work copy of the project and the id, whatever path the record holds', async () => {
     const { deps, tmux } = await make();
     const other = `${HOME}/work-copies/web/gamma`;
     deps.seed(`${other}/.claude/settings.local.json`, JSON.stringify(ownSettingsEntries));
     deps.files.delete(workerPathsOf(HOME, 'alpha').recordFile);
     must(await writeWorkerRecord(deps, HOME, { id: 'alpha', project: 'web', workCopy: other, branch: 'worker/alpha' }));
-    expectRefusal(await launch(deps, 'worker resume'), 'is not the record that factory wrote');
-    expect(paneStarts(tmux)).toEqual([]);
+    must(await launch(deps, 'worker resume'));
+    expect(paneStarts(tmux)).toHaveLength(1);
+    expect(tmux.panes().at(-1)).toMatchObject({ cwd: COPY });
   });
   it.each([undefined, JSON.stringify({ hooks: {} })])('worker resume writes the hooks into a work copy that has the settings %s', async (text) => {
     const { deps, tmux } = await make();

@@ -174,9 +174,9 @@ export const readHookSettings = async (deps: Deps, folder: string): Promise<CliR
 };
 
 /** Read the hook settings of a recorded worker. Check a folder of the user before access. */
-export const readWorkerHookSettings = async (deps: Deps, home: string, worker: WorkerRecord): Promise<CliResult<HookSettingsRead>> => {
+export const readWorkerHookSettings = async (deps: Deps, worker: WorkerRecord): Promise<CliResult<HookSettingsRead>> => {
   if (worker.folder !== undefined) {
-    const checked = await requireWorkerFolder(deps, home, worker);
+    const checked = await requireWorkerFolder(deps, worker);
     if (!checked.ok) return checked;
   }
   return readHookSettings(deps, workerFolderOf(worker));

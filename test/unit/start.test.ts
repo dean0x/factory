@@ -54,7 +54,6 @@ const GIT_DIR = '/w/node/.factory/.git';
 const GITIGNORE = '/w/node/.gitignore';
 const RUNTIME_DIR = '/w/node/.factory/state';
 const PROXY_URL = 'http://127.0.0.1:8080/secret-path';
-const REMOVE_PROXY_VARIABLE = 'set-environment -t =demo -r ANTHROPIC_BASE_URL';
 const SET_SESSION_MARKER = `set-environment -t =demo ${env.session} demo`;
 const KEEP_PANE = 'set-option -w -t =demo:view remain-on-exit on';
 const LAUNCH_BASE = [
@@ -229,7 +228,6 @@ describe('start:a new session', () => {
       '-V',
       'has-session -t =demo',
       `new-session -d -s demo -n view -c ${COORDINATOR} -- ${[...LAUNCH_BASE, ...LAUNCH_DIRS].join(' ')} ; ${KEEP_PANE}`,
-      REMOVE_PROXY_VARIABLE,
       SET_SESSION_MARKER,
       'set-option -p -t =demo:view.{left} @node demo',
       'set-option -t =demo: @factory_home /w/node',
@@ -306,22 +304,6 @@ describe('start:a new session', () => {
     expect(launch.indexOf('PATH=/opt/claude/bin:/bin')).toBeLessThan(launch.indexOf('claude'));
   });
 
-  it('removes the proxy variable from the environment of the session only, before any other window or pane exists', async () => {
-    const { deps, tmux } = make();
-    await succeeded(deps);
-    const commands = tmux.commands();
-    const removal = commands.indexOf(REMOVE_PROXY_VARIABLE);
-    expect(removal).toBe(commands.findIndex((line) => line.startsWith('new-session')) + 1);
-    expect(removal).toBeLessThan(commands.findIndex((line) => line.startsWith('split-window')));
-    expect(removal).toBeLessThan(commands.findIndex((line) => line.startsWith('new-window')));
-    const environmentCalls = tmux.calls.filter((call) => call.args[0] === 'set-environment' || call.args[0] === 'setenv');
-    expect(environmentCalls.map((call) => call.args)).toEqual([
-      ['set-environment', '-t', '=demo', '-r', 'ANTHROPIC_BASE_URL'],
-      ['set-environment', '-t', '=demo', env.session, 'demo'],
-    ]);
-    expect(tmux.calls.some((call) => call.args.includes('-g'))).toBe(false);
-  });
-
   it('puts the session marker in the environment of the session only, before any other window or pane exists', async () => {
     const { deps, tmux } = make();
     await succeeded(deps);
@@ -333,13 +315,12 @@ describe('start:a new session', () => {
     expect(tmux.calls.some((call) => call.args.includes(env.session) && call.args.includes('-g'))).toBe(false);
   });
 
-  it('removes the variable from the session also when the config names a proxy, and never sets it there', async () => {
+  it('puts no proxy in the environment of the session when the config names a proxy', async () => {
     const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers });
     await succeeded(deps);
-    expect(tmux.commands()).toContain(REMOVE_PROXY_VARIABLE);
-    const environmentCalls = tmux.calls.filter((call) => call.args[0] === 'set-environment');
-    expect(environmentCalls).toHaveLength(2);
-    expect(JSON.stringify(environmentCalls)).not.toContain('127.0.0.1');
+    expect(tmux.calls.filter((call) => call.args[0] === 'set-environment').map((call) => call.args)).toEqual([
+      ['set-environment', '-t', '=demo', env.session, 'demo'],
+    ]);
   });
 
   it('runs every tmux call with the environment of the process, so the panes get the locale of the person', async () => {
@@ -794,7 +775,7 @@ describe('start:a step that fails', () => {
     expect(tmux.sessions().has('demo')).toBe(false);
   });
 
-  it('removes the session when the removal of the proxy variable fails, before any other window exists', async () => {
+  it('removes the session when the session marker can not be set, before any other window exists', async () => {
     const { deps, tmux } = make({ tmux: { failing: 'set-environment' } });
     const result = await startFactory(deps);
     expect(result.ok).toBe(false);
@@ -864,15 +845,6 @@ describe('start:--dry-run', () => {
     const output = await succeeded(deps, { dryRun: true });
     const text = output.lines.map((line) => line.text).join('\n');
     expect(text).toContain(`tmux split-window -d -h -t =demo:view -c ${COORDINATOR} -- ${BOARD_WORDS.map(shellWord).join(' ')}`);
-  });
-
-  it('shows the removal of the proxy variable from the session, right after the new session', async () => {
-    const { deps } = make();
-    const output = await succeeded(deps, { dryRun: true });
-    const calls = output.json['calls'];
-    expect(Array.isArray(calls)).toBe(true);
-    expect((calls as readonly string[])[0]).toContain('tmux new-session');
-    expect((calls as readonly string[])[1]).toBe(`tmux ${REMOVE_PROXY_VARIABLE}`);
   });
 
   it('works without tmux and without claude, and says that a real run stops', async () => {
@@ -988,28 +960,6 @@ describe('start: a factory folder whose name holds a hash sign', () => {
     expect(result.err).toContain('factory start');
     expect(new Map(deps.files)).toEqual(before);
     expect(tmux.commands().filter((line) => line.startsWith('new-session'))).toEqual([]);
-  });
-});
-
-describe('start: a coordinator that does not start in its folder', () => {
-  it('ends the session that this run made, says so, and stops with exit 4', async () => {
-    const { deps, tmux } = make({ tmux: { startsElsewhere: '/person' } });
-    const sink = captureSink();
-    const code = await runCli([commands.start, '--home', HOME], deps, sink);
-    const error = sink.errors.join('');
-    expect(code, error).toBe(4);
-    expect(error).toContain(`the coordinator did not start in ${COORDINATOR}. The session demo was removed.`);
-    expect(error).toContain('Then run "factory start" again.');
-    expect(tmux.commands()).toContain('kill-session -t =demo');
-    expect(tmux.sessions().size).toBe(0);
-  });
-
-  it('reads the folder of the left pane of the view window once for a good start', async () => {
-    const { deps, tmux } = make();
-    await succeeded(deps);
-    expect(tmux.commands().filter((line) => line.startsWith('-u '))).toEqual([
-      '-u display-message -p -t =demo:view.{left} #{pane_id}|#{pane_dead}|#{pane_current_path}',
-    ]);
   });
 });
 

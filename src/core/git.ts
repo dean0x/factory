@@ -234,19 +234,6 @@ export const gitClone = async (deps: Deps, url: string, target: string): Promise
 };
 
 /**
- * True when the repo of `dir` has a local branch of this name. Git answers with exit code 1 for a branch that is not there.
- * Any other answer is a failure, because the repo may not be one.
- */
-export const branchExists = async (deps: Deps, dir: string, branch: string): Promise<CliResult<boolean>> => {
-  if (!isBranchName(branch)) return failure('cannot look for a branch: the name is not a branch name');
-  const result = await gitAt(deps, dir)(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
-  if (!result.ok) return failure(`cannot look for the branch ${branch}: ${result.error.message}`);
-  if (result.value.exitCode === 0) return ok(true);
-  if (result.value.exitCode === 1) return ok(false);
-  return failure(`cannot look for the branch ${branch}: git exited with ${result.value.exitCode}`);
-};
-
-/**
  * Make the work copy of a worker: a new work tree of the repo of `clone` in `folder`, on the new branch `branch`. The branch
  * starts at the head of the clone. Git makes the folders above `folder`, and it fails when the branch or the folder exists.
  * The time limit is longer than for the other calls, because git writes every file of the project.
@@ -380,20 +367,18 @@ export const trackedFilesOf = async (
   return ok({ paths: paths.slice(0, maxCount), reachedCap: paths.length > maxCount });
 };
 
-/** The most time that git gets to look for one tracked name. The status line waits for the answer. */
+/** The most time that git gets to look for one name. The status line waits for the answer. */
 const TRACKED_NAME_TIMEOUT_MS = 1_000;
 
 /**
- * The tracked paths that are `path` when the letter case does not count, as git writes them. `path` starts at `dir`, the top folder
- * of the repo. The words of `path` are plain text for git, with no pattern.
+ * True when git says that it tracks no file with the name `path`, in any letter case. When git can not answer, the value is false.
+ * `path` starts at `dir`, the top folder of the repo. The words of `path` are plain text for git, with no pattern.
  */
-export const trackedNamesOf = async (deps: Deps, dir: string, path: string): Promise<CliResult<readonly string[]>> => {
+export const isUntracked = async (deps: Deps, dir: string, path: string): Promise<boolean> => {
   const result = await gitAt(deps, dir, { timeoutMs: TRACKED_NAME_TIMEOUT_MS })(
     ['--no-literal-pathspecs', 'ls-files', '-z', '--', `:(top,icase,literal)${path}`],
   );
-  if (!result.ok) return result;
-  if (result.value.exitCode !== 0) return failure(`git exited with ${result.value.exitCode}`);
-  return ok([...new Set(result.value.stdout.split('\0').filter((name) => name !== ''))]);
+  return result.ok && result.value.exitCode === 0 && result.value.stdout === '';
 };
 
 /** The git mode of a link. */

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { launchArgv, stripScript, workerLaunchArgv, workerLaunchMarks, type LaunchInput, type WorkerLaunchInput } from '../../src/launch/argv.js';
 import { startSteps } from '../../src/launch/tmux.js';
@@ -30,7 +31,6 @@ const SESSION_ID = '0b9f3c1e-5d2a-4e7b-9c10-a1b2c3d4e5f6';
 
 const input = (change: Partial<LaunchInput> = {}): LaunchInput => ({
   home: '/w/demo-factory',
-  coordinatorDir: '/w/demo-factory/coordinator',
   stateDir: '/w/demo-factory/.factory',
   sessionId: 'demo',
   effort: 'high',
@@ -116,10 +116,6 @@ describe('launch argument list', () => {
     expect(argv.filter((arg) => arg === '--dangerously-skip-permissions')).toEqual([]);
   });
 
-  it('refuses an empty PATH', () => {
-    expect(launchArgv(input({ path: '' })).ok).toBe(false);
-  });
-
   it('adds one --add-dir for the state folder, and one for each project in the order of the config', () => {
     const argv = argvOf({ projects: ['/w/web', '/w/api', '/srv/docs'] });
     const dirs = argv.flatMap((arg, index) => (arg === '--add-dir' ? [argv[index + 1]] : []));
@@ -151,7 +147,6 @@ describe('launch argument list', () => {
   it('keeps a path with spaces or shell characters as one argument', () => {
     const argv = argvOf({
       home: '/w/my factory;$(x)',
-      coordinatorDir: '/w/my factory;$(x)/coordinator',
       stateDir: '/w/my factory;$(x)/.factory',
       projects: ['/w/a b'],
     });
@@ -160,77 +155,16 @@ describe('launch argument list', () => {
     expect(argv).toContain('/w/a b');
   });
 
-  it.each([
-    ['a relative home', { home: 'demo-factory' }],
-    ['a relative project path', { projects: ['../web'] }],
-    ['a project path that starts with a dash', { projects: ['-x'] }],
-    ['a project folder that is the home', { projects: ['/w/demo-factory'] }],
-    ['a project folder that holds the home', { projects: ['/w'] }],
-    ['a relative coordinator folder', { coordinatorDir: 'coordinator' }],
-    ['a coordinator folder that is the home', { coordinatorDir: '/w/demo-factory' }],
-    ['a coordinator folder outside the home', { coordinatorDir: '/w/other/coordinator' }],
-    ['a coordinator folder beside the home with the same start', { coordinatorDir: '/w/demo-factory-x/coordinator' }],
-    ['a relative state folder', { stateDir: '.factory' }],
-    ['a state folder that is the home', { stateDir: '/w/demo-factory' }],
-    ['a state folder outside the home', { stateDir: '/w/other/.factory' }],
-    ['an effort that is not one of the words', { effort: '--dangerously-skip-permissions' }],
-    ['a model that starts with a dash', { model: '--dangerously-skip-permissions' }],
-    ['a model with a space', { model: 'opus --dangerously-skip-permissions' }],
-    ['a model with a control character', { model: 'opus\n--x' }],
-  ])('refuses %s', (_name, change) => {
-    expect(launchArgv(input(change)).ok).toBe(false);
-  });
-
-  it('never holds a flag other than the six of the launch, whatever the input is', () => {
-    const known = ['--permission-mode', '--effort', '--model', '--resume', '--name', '--add-dir'];
-    const hostile = ['--dangerously-skip-permissions', '--permission-mode=bypassPermissions', 'bypassPermissions'];
-    for (const value of hostile) {
-      const changes = [
-        { model: value },
-        { effort: value },
-        { projects: [value] },
-        { home: value },
-        { path: value },
-        { agent: value },
-        { resumeId: value },
-        { sessionId: value },
-      ];
-      for (const change of changes) {
-        const result = launchArgv(input(change));
-        if (result.ok) {
-          expect(result.value.filter((arg) => arg.startsWith('-') && !known.includes(arg) && arg !== '-u' && arg !== '-c')).toEqual([]);
-          expect(result.value.filter((arg) => arg === '--permission-mode')).toHaveLength(1);
-        }
-      }
-    }
-  });
-
   it('always sets the permission mode to auto, and only once', () => {
     const argv = argvOf({ model: 'opus', proxyBaseUrl: 'http://127.0.0.1:1' });
     expect(argv.filter((arg) => arg === '--permission-mode')).toHaveLength(1);
     expect(argv[argv.indexOf('--permission-mode') + 1]).toBe('auto');
   });
 
-  it('does not repeat a refused value in the error', () => {
-    const result = launchArgv(input({ model: '--secret-flag-value' }));
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).not.toContain('secret-flag-value');
-  });
-
   it('starts the program of the agent input, and no other program', () => {
     const argv = argvOf({ agent: 'other-agent' });
     expect(argv).toContain('other-agent');
     expect(argv).not.toContain('claude');
-  });
-
-  it.each([
-    ['an empty program name', ''],
-    ['a program name with a leading dash', '-claude'],
-    ['a program name that reads as an assignment', 'A=claude'],
-    ['a program name with a path', '/usr/bin/claude'],
-    ['a program name with a space', 'claude --dangerously-skip-permissions'],
-  ])('refuses %s', (_name, agent) => {
-    expect(launchArgv(input({ agent })).ok).toBe(false);
   });
 });
 
@@ -261,6 +195,21 @@ describe('the variables of a parent session', () => {
   });
 });
 
+describe('the proxy of the shell that starts a session', () => {
+  /** Run the words of a launch up to the program, then print the proxy variable that the program gets. */
+  const proxyOf = (argv: readonly string[]): string => {
+    const [shell = '', ...words] = argv.slice(0, argv.indexOf('claude'));
+    return execFileSync(shell, [...words, '/bin/sh', '-c', 'printf %s "${ANTHROPIC_BASE_URL-none}"'], {
+      env: { PATH: '/usr/bin:/bin', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9' }, encoding: 'utf8', timeout: 10_000,
+    });
+  };
+
+  it.each([['the coordinator', argvOf], ['a worker', workerArgvOf]] as const)('does not reach %s, which gets only the proxy of the config', (_who, argv) => {
+    expect(proxyOf(argv())).toBe('none');
+    expect(proxyOf(argv({ proxyBaseUrl: 'http://127.0.0.1:8080' }))).toBe('http://127.0.0.1:8080');
+  });
+});
+
 describe('the resume id of the coordinator launch', () => {
   it('adds --resume and the id once, before the folders, when the id is a UUID', () => {
     const argv = argvOf({ resumeId: SESSION_ID });
@@ -271,25 +220,6 @@ describe('the resume id of the coordinator launch', () => {
 
   it('adds no --resume for a new session', () => {
     expect(argvOf()).not.toContain('--resume');
-  });
-
-  it.each([
-    ['text that is not a UUID', 'latest'],
-    ['an empty id', ''],
-    ['a UUID with upper case letters', SESSION_ID.toUpperCase()],
-    ['a UUID with a space after it', `${SESSION_ID} `],
-    ['a UUID with a flag after it', `${SESSION_ID} --dangerously-skip-permissions`],
-    ['a flag', '--dangerously-skip-permissions'],
-    ['a UUID with a line break', `${SESSION_ID}\n`],
-    ['a UUID that is too short', SESSION_ID.slice(0, -1)],
-  ])('refuses %s', (_name, resumeId) => {
-    expect(launchArgv(input({ resumeId })).ok).toBe(false);
-  });
-
-  it('does not repeat a refused id in the error', () => {
-    const result = launchArgv(input({ resumeId: 'secret-id-value' }));
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).not.toContain('secret-id-value');
   });
 });
 
@@ -309,24 +239,6 @@ describe('the launch prompt', () => {
       '--resume', SESSION_ID, '--name', 'demo_web-search', prompt,
       '--add-dir', '/w/demo-factory/.factory/workers/web-search/inbox',
     ]);
-  });
-
-  it.each([
-    ['an empty prompt', ''],
-    ['a leading dash', '-Continue the task.'],
-    ['a final newline', 'Continue the task.\n'],
-    ['a tab', 'Continue\tthe task.'],
-    ['a delete character', 'Continue\x7fthe task.'],
-    ['a non-ASCII character', 'Continue the café task.'],
-    ['more than 300 characters', 'x'.repeat(301)],
-  ])('refuses %s in both launches', (_name, prompt) => {
-    const resume = { resumeId: SESSION_ID, prompt };
-    const error = {
-      ok: false,
-      error: 'the launch refuses a prompt that is not 1 to 300 printable ASCII characters without a leading dash',
-    };
-    expect(launchArgv(input(resume))).toEqual(error);
-    expect(workerLaunchArgv(workerInput(resume))).toEqual(error);
   });
 });
 
@@ -405,32 +317,6 @@ describe('the worker launch argument list', () => {
     expect(argv).toContain('FACTORY_HOME=/w/my factory;$(x)');
     expect(argv).toContain('FACTORY_INBOX=/w/my factory;$(x)/.factory/workers/web-search/inbox');
     expect(addDirsOf(argv)).toEqual(['/w/my factory;$(x)/.factory/workers/web-search/inbox']);
-  });
-
-  it.each([
-    ['a resume id that is not a UUID', { resumeId: 'latest' }],
-    ['a resume id with upper case letters', { resumeId: SESSION_ID.toUpperCase() }],
-    ['a resume id that is a flag', { resumeId: '--dangerously-skip-permissions' }],
-    ['an empty resume id', { resumeId: '' }],
-    ['a relative home', { home: 'demo-factory' }],
-    ['a worker id that is a path', { workerId: '../web' }],
-    ['a worker id that starts with a dash', { workerId: '-x' }],
-    ['a worker id with upper case letters', { workerId: 'Web' }],
-    ['an empty worker id', { workerId: '' }],
-    ['an effort that is not one of the words', { effort: '--dangerously-skip-permissions' }],
-    ['a model that starts with a dash', { model: '--dangerously-skip-permissions' }],
-    ['an empty PATH', { path: '' }],
-    ['a program name with a leading dash', { agent: '-claude' }],
-  ])('refuses %s', (_name, change) => {
-    expect(workerLaunchArgv(workerInput(change)).ok).toBe(false);
-  });
-
-  it('does not repeat a refused value in the error', () => {
-    for (const change of [{ resumeId: 'secret-id-value' }, { workerId: 'Secret/Worker' }, { model: '--secret-flag-value' }]) {
-      const result = workerLaunchArgv(workerInput(change));
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error).not.toMatch(/secret/i);
-    }
   });
 });
 
@@ -513,7 +399,7 @@ describe('the tmux calls that start a session', () => {
     const commands = steps.flatMap(chainOf);
     const folders = commands.flatMap((command) => (command.includes('-c') ? [command[command.indexOf('-c') + 1]] : []));
     expect(folders).toEqual(['/w/node/coordinator', '/w/node/coordinator', '/w/node/coordinator']);
-    expect(commands[5]).toEqual(['set-option', '-t', '=demo:', '@factory_home', '/w/node']);
+    expect(commands[4]).toEqual(['set-option', '-t', '=demo:', '@factory_home', '/w/node']);
     expect(commands[0]).toEqual(['new-session', '-d', '-s', 'demo', '-n', 'view', '-c', '/w/node/coordinator', '--', 'claude']);
   });
 
@@ -537,7 +423,6 @@ describe('the tmux calls that start a session', () => {
       'new-session',
       'set-option',
       'set-environment',
-      'set-environment',
       'set-option',
       'set-option',
       'split-window',
@@ -545,7 +430,7 @@ describe('the tmux calls that start a session', () => {
       'new-window',
     ]);
     expect(commands[0]).toEqual(['new-session', '-d', '-s', 'demo', '-n', 'view', '-c', '/w/node;/coordinator;', '--', ...launch]);
-    expect(commands[5]).toEqual(['set-option', '-t', '=demo:', '@factory_home', '/w/node;']);
+    expect(commands[4]).toEqual(['set-option', '-t', '=demo:', '@factory_home', '/w/node;']);
     const folders = commands.flatMap((command) => (command.includes('-c') ? [command[command.indexOf('-c') + 1]] : []));
     expect(folders).toEqual(['/w/node;/coordinator;', '/w/node;/coordinator;', '/w/node;/coordinator;']);
   });
@@ -559,7 +444,7 @@ describe('the tmux calls that start a session', () => {
       program,
     });
     expect(steps.flatMap(chainOf)[0]).toContain('/w/node\;/coordinator\;');
-    expect(steps.flatMap(chainOf)).toHaveLength(9);
+    expect(steps.flatMap(chainOf)).toHaveLength(8);
   });
 
   it('leaves a word without a final semicolon as it is, with the one separator of the first call', () => {

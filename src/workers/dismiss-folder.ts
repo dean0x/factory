@@ -93,7 +93,7 @@ const settingsReturnOf = async (deps: Deps, home: string, record: FolderWorkerRe
     return { kind: 'none', reason: `${program} recorded no write of the settings file for the ${roles.worker} ${record.id}` };
   }
   const untouched = (error: CliError): SettingsReturn => ({ kind: 'untouched', reason: error.message });
-  const checked = await requireWorkerFolder(deps, home, record, dismissLine(record.id));
+  const checked = await requireWorkerFolder(deps, record, dismissLine(record.id));
   if (!checked.ok) return untouched(checked.error);
   const before = await beforeFactoryOf(deps, home, facts);
   if (!before.ok) return untouched(before.error);

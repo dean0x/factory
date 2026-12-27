@@ -1,15 +1,16 @@
 import { join, relative, resolve } from 'node:path';
 import { isUtcTime } from '../board/decision-record.js';
 import { boardWorkItems } from '../board/work-items.js';
-import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import { loadConfig } from '../config/load.js';
 import { durationMinutes, isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { hookSettingsPlaceOf, requireCheckoutSettings, requireHookTarget } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
-import { addWorkTree, branchExists, isWorkTreeRoot } from '../core/git.js';
+import { addWorkTree } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
+import { realPathOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { writeInFolder } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
@@ -17,7 +18,6 @@ import {
   commandLines,
   commands,
   commandText,
-  dirs,
   files,
   flags,
   flagText,
@@ -33,7 +33,7 @@ import {
   workerRecord,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { layoutOf, workerPathsOf } from '../state/layout.js';
+import { workerPathsOf } from '../state/layout.js';
 import { dismissLine } from '../workers/dismiss.js';
 import { readAssignment } from '../workers/assignment.js';
 import { ensureCloneExclude } from '../workers/exclude.js';
@@ -43,7 +43,7 @@ import { launchWorker, requireWorkerFolder, resumeLine, resumeWorker, type Worke
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
-import { branchOf, readWorkerRecord, requireRecord, workCopyOf, writeWorkerRecord } from '../workers/registry.js';
+import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
 import { checkRelayIds, relayOutput, relayWorker } from '../workers/relay.js';
 import { parseReset, resetOutput, resetWorker } from '../workers/reset.js';
 import { requireRoleText } from '../workers/role-text.js';
@@ -62,7 +62,7 @@ export interface WorkerOptions extends UsageTargetOptions {
   readonly home: string | undefined;
   /** The id of the project of a new worker. */
   readonly project: string | undefined;
-  /** The full path of an existing folder for a new worker. */
+  /** The path of an existing folder for a new worker. */
   readonly folder?: string | undefined;
   /** The text of the time flag of a summon, `<n>m` or `<n>h`. Undefined: the default time. */
   readonly duration: string | undefined;
@@ -115,14 +115,7 @@ interface NewFolderPlan {
 
 type NewWorkerPlan = NewCopyPlan | NewFolderPlan;
 
-/** A folder of the work copies that exists must be a folder. */
-const requireFolder = async (deps: Deps, path: string, shown: string, again: string): Promise<CliResult<void>> => {
-  const kind = await deps.fs.stat(path);
-  if (!kind.ok) return kind;
-  if (kind.value === null || kind.value === 'dir') return ok(undefined);
-  return safetyRefusal(`${shown} is not a folder, so ${program} does not use it`, `Move it away, then run "${again}" again.`);
-};
-
+/** The id must work as a path, a branch and a pane mark, and the hook of a session takes the id of the node for the coordinator. */
 const requireNewId = (config: FactoryConfig, id: string, again: string): CliResult<void> => {
   if (!isSlug(id)) {
     return usageError(
@@ -130,41 +123,20 @@ const requireNewId = (config: FactoryConfig, id: string, again: string): CliResu
       `Use a-z, 0-9 and hyphen, at most 40 characters, with no hyphen at the start. Then run "${again}" again.`,
     );
   }
-  const hint = `Choose another id. Then run "${again}" again.`;
-  if (id === config.core.node.id) return usageError(`the id ${id} is the id of this ${roles.node}`, hint);
-  if (config.core.children.some((child) => child.id === id)) {
-    return usageError(`the id ${id} is the id of a child of this ${roles.node}`, hint);
-  }
-  return ok(undefined);
+  return id === config.core.node.id
+    ? usageError(`the id ${id} is the id of this ${roles.node}`, `Choose another id. Then run "${again}" again.`)
+    : ok(undefined);
 };
 
-const requireUnusedRecord = async (deps: Deps, home: string, id: string, hint: string): Promise<CliResult<void>> => {
-  const record = await readWorkerRecord(deps, home, id);
-  if (!record.ok) return record;
-  if (record.value.state === 'valid') return usageError(`the ${roles.worker} id ${id} has a record already`, hint);
-  if (record.value.state === 'invalid') {
-    return usageError(`the ${roles.worker} id ${id} has a record that is not valid: ${record.value.reason}`, hint);
-  }
-  return ok(undefined);
+/** The record holds the real path of the folder, so that two workers of one folder are found by a compare of their paths. */
+const planFolder = async (deps: Deps, id: string, given: string): Promise<CliResult<NewFolderPlan>> => {
+  const real = await realPathOf(deps, given);
+  const folder = real.ok ? real.value : given;
+  const checked = await requireWorkerFolder(deps, { id, folder }, newFolderArgs(id, folder));
+  return checked.ok ? ok({ id, folder }) : checked;
 };
 
-const planFolder = async (deps: Deps, home: string, plan: NewFolderPlan): Promise<CliResult<NewFolderPlan>> => {
-  const { id, folder } = plan;
-  const checked = await requireWorkerFolder(deps, home, plan, newFolderArgs(id, folder));
-  if (!checked.ok) return checked;
-  const hint = `Choose another id. Then run "${commandText(newFolderArgs('ID', folder))}" again.`;
-  const unused = await requireUnusedRecord(deps, home, id, hint);
-  return unused.ok ? ok(plan) : unused;
-};
-
-/** Check the project, the paths of the copy and its record, and the branch before the first write. */
-const planCopy = async (
-  deps: Deps,
-  home: string,
-  config: FactoryConfig,
-  id: string,
-  projectId: string,
-): Promise<CliResult<NewCopyPlan>> => {
+const planCopy = (home: string, config: FactoryConfig, id: string, projectId: string): CliResult<NewCopyPlan> => {
   const project = config.recipe.projects.find((candidate) => candidate.id === projectId);
   if (project === undefined) {
     const listed = config.recipe.projects.map((candidate) => candidate.id);
@@ -174,38 +146,13 @@ const planCopy = async (
     );
   }
 
-  const layout = layoutOf(home);
-  const clone = resolve(home, project.path);
-  const projectCopies = join(layout.workCopiesDir, project.id);
-  const workCopy = workCopyOf(home, project.id, id);
-  const again = newLine(id, project.id);
-  for (const [path, shown] of [
-    [layout.workCopiesDir, dirs.workCopies],
-    [projectCopies, join(dirs.workCopies, project.id)],
-  ] as const) {
-    const folder = await requireFolder(deps, path, shown, again);
-    if (!folder.ok) return folder;
-  }
-
-  const another = `Choose another id. Then run "${newLine('ID', project.id)}" again.`;
-  const unused = await requireUnusedRecord(deps, home, id, another);
-  if (!unused.ok) return unused;
-  const taken = await deps.fs.lstat(workCopy);
-  if (!taken.ok) return taken;
-  const shownCopy = relative(home, workCopy);
-  if (taken.value !== null) return usageError(`the work copy ${shownCopy} exists already`, another);
-
-  if (!(await isWorkTreeRoot(deps, clone))) {
-    return failure(
-      `the clone of the project ${project.id} (${relative(home, clone)}) is not a git work tree`,
-      `Clone the repo of the project into that folder. Then run "${again}" again.`,
-    );
-  }
-  const branch = branchOf(id);
-  const exists = await branchExists(deps, clone, branch);
-  if (!exists.ok) return exists;
-  if (exists.value) return usageError(`the branch ${branch} exists already in the project ${project.id}`, another);
-  return ok({ id, project: project.id, clone, workCopy, branch });
+  return ok({
+    id,
+    project: project.id,
+    clone: resolve(home, project.path),
+    workCopy: workCopyOf(home, project.id, id),
+    branch: branchOf(id),
+  });
 };
 
 /** The error with its remedy line and these sentences, in order. */
@@ -265,34 +212,42 @@ const keptFolder = (error: CliError, { id, folder }: NewFolderPlan): CliError =>
     `To remove the ${roles.worker}, run "${commandText(dismissLine(id))}" to see the steps.`,
   ]);
 
-/** The error of a failed record write: the work copy and the branch exist and have no record, so the remedy is the git commands. */
-const keptBareCopy = (error: CliError, plan: NewCopyPlan): CliError =>
+/**
+ * The error of a failed record write. The work copy and the branch of this run have no record, so the remedy is the git commands. When
+ * the id has a record already, the next run needs another id.
+ */
+const keptBareCopy = (error: CliError, plan: NewCopyPlan, idIsFree: boolean): CliError =>
   withHintParts(error, [
-    `The work copy ${plan.workCopy} and the branch ${plan.branch} stay, and the ${roles.worker} has no record.`,
+    `The work copy ${plan.workCopy} and the branch ${plan.branch} stay with no record.`,
     `To remove them, run ${removeCopyAndBranch(plan)}.`,
-    `Then run "${newLine(plan.id, plan.project)}" again.`,
+    idIsFree
+      ? `Then run "${newLine(plan.id, plan.project)}" again.`
+      : `Choose another id. Then run "${newLine('ID', plan.project)}" again.`,
   ]);
 
 /**
- * The error of a failed record write. The record exists when only its inbox folder failed: the worker is then kept as a whole.
- * With no record, the work copy and the branch are all that stay.
+ * The error of a failed record write. The record of this worker exists when only its inbox folder failed: the worker is then kept as a
+ * whole. A record of another worker with the same id has another folder.
  */
 const recordWriteError = async (deps: Deps, home: string, error: CliError, plan: NewWorkerPlan): Promise<CliError> => {
   const written = await readWorkerRecord(deps, home, plan.id);
+  const idIsFree = written.ok && written.value.state === 'absent';
+  const recorded = written.ok && written.value.state === 'valid' ? workerFolderOf(written.value.record) : null;
   if (plan.folder !== undefined) {
-    if (written.ok && written.value.state === 'valid') return keptFolder(error, plan);
-    return withHintParts(error, [`Check the error. Then run "${commandText(newFolderArgs(plan.id, plan.folder))}" again.`]);
+    if (recorded === plan.folder) return keptFolder(error, plan);
+    return withHintParts(error, [idIsFree
+      ? `Check the error. Then run "${commandText(newFolderArgs(plan.id, plan.folder))}" again.`
+      : `Choose another id. Then run "${commandText(newFolderArgs('ID', plan.folder))}" again.`]);
   }
-  return written.ok && written.value.state === 'absent' ? keptBareCopy(error, plan) : keptCopy(error, plan, home, false);
+  return !written.ok || recorded === plan.workCopy ? keptCopy(error, plan, home, false) : keptBareCopy(error, plan, idIsFree);
 };
 
 /** The error of a failed `git worktree add`: git can keep the branch, and after a failed hook it keeps the work copy too. */
 const gitKeptHint = (error: CliError, plan: NewCopyPlan): CliError =>
   withHintParts(error, [
-    'Fix the cause that git reports.',
+    'Fix the cause that git reports, or choose another id.',
     `Git can keep the branch ${plan.branch} and the folder ${plan.workCopy} after a failure.`,
-    `To remove what it kept, run ${removeCopyAndBranch(plan)}. Run the first command only if the folder is there.`,
-    `Then run "${newLine(plan.id, plan.project)}" again.`,
+    `Then run "${newLine('ID', plan.project)}" again.`,
   ]);
 
 /** Make the record and assignment before the launch. Only a copy worker gets a work tree and an exclude entry. */
@@ -333,11 +288,9 @@ const makeWorker = async (
 
 type NewTarget = { readonly folder: string; readonly project?: never } | { readonly project: string; readonly folder?: never };
 
-/** A shell adds a slash to the folder name that it completes. The slashes at the end go. `/` and `//` stay as they are. */
-const withoutEndSlashes = (folder: string): string => folder.replace(/(?<=[^/])\/+$/, '');
-
-const newTargetOf = ({ folder, project }: WorkerOptions): CliResult<NewTarget> => {
-  if (folder !== undefined && project === undefined) return ok({ folder: withoutEndSlashes(folder) });
+/** An empty folder is no folder: a path from the current folder would make it the current folder. */
+const newTargetOf = (deps: Deps, { folder, project }: WorkerOptions): CliResult<NewTarget> => {
+  if (folder !== undefined && folder !== '' && project === undefined) return ok({ folder: resolve(deps.cwd, folder) });
   if (project !== undefined && folder === undefined) return ok({ project });
   return needsUsage(`${workerCommands.new} takes exactly one of ${flagText(flags.project)} and ${flagText(flags.in)}`);
 };
@@ -368,7 +321,7 @@ const runNew = async (
   if (args.length !== 1 || id === undefined) {
     return needsUsage(`${workerCommands.new} takes one argument: the id of the ${roles.worker}`);
   }
-  const place = newTargetOf(options);
+  const place = newTargetOf(deps, options);
   if (!place.ok) return place;
   const { project, folder } = place.value;
   const argsFor = (workerId: string): string => folder === undefined ? newCopyArgs(workerId, project) : newFolderArgs(workerId, folder);
@@ -381,7 +334,7 @@ const runNew = async (
   const { config } = prepared.value;
   const valid = requireNewId(config, id, commandText(argsFor('ID')));
   if (!valid.ok) return valid;
-  const planned = folder === undefined ? await planCopy(deps, home, config, id, project) : await planFolder(deps, home, { id, folder });
+  const planned = folder === undefined ? planCopy(home, config, id, project) : await planFolder(deps, id, folder);
   if (!planned.ok) return planned;
   const plan = planned.value;
   const again = `${argsFor(id)} ${flagText(flags.assignment)} FILE`;
@@ -563,7 +516,7 @@ const runResume = async (
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerResume));
   if (!record.ok) return record;
   if (record.value.folder !== undefined) {
-    const checked = await requireWorkerFolder(deps, home, record.value);
+    const checked = await requireWorkerFolder(deps, record.value);
     if (!checked.ok) return checked;
   }
   const panes = await readWorkerPanes(deps, {

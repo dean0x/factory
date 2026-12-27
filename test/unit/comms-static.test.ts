@@ -323,9 +323,8 @@ describe('the input commands in the source', () => {
 
   it('keeps the shell text of the summon timer legal: it holds no input command', () => {
     const timer = summonTimerArgs({ seconds: 900, board: '%5', pane: '%3', token: 'ab'.repeat(16) });
-    if (!timer.ok) throw new Error(timer.error);
-    expect(timer.value.slice(0, 2)).toEqual(['run-shell', '-b']);
-    const text = timer.value[2] ?? '';
+    expect(timer.slice(0, 2)).toEqual(['run-shell', '-b']);
+    const text = timer[2] ?? '';
     expect(text).toContain('if-shell');
     expect(inputWordsIn(text)).toEqual([]);
   });

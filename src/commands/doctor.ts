@@ -28,7 +28,7 @@ import type { Deps } from '../core/deps.js';
 import { hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
 import { locateHomeFolder, locateTreeRoot } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
-import { notOwnLocalFile } from '../core/own-local.js';
+import { isOwnLocalFile } from '../core/own-local.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import {
@@ -317,7 +317,7 @@ export const checkIdleCompaction = async (deps: Deps, home: string, state: DocSt
   const gaps: string[] = [];
   for (const session of sessions) {
     const read = 'record' in session
-      ? await readWorkerHookSettings(deps, home, session.record) : await readHookSettings(deps, session.folder);
+      ? await readWorkerHookSettings(deps, session.record) : await readHookSettings(deps, session.folder);
     const found = read.ok && read.value.state === 'plain' ? read.value : null;
     if (found !== null && (!found.hasOwnHook || found.idleCompaction === wanted)) continue;
     const reason = found === null ? 'not read' : `idle value does not match ${idleCompactionKeyPath}`;
@@ -640,7 +640,7 @@ export const checkRoleDelivery = async (
   const records = listed.value.workers;
   const gaps: string[] = [];
   for (const record of records) {
-    const settings = await readWorkerHookSettings(deps, home, record);
+    const settings = await readWorkerHookSettings(deps, record);
     const gap = settings.ok ? hookGapOf(record, settings.value) : unreadGapOf(record, settings.error.message);
     if (gap !== null) gaps.push(gap);
   }
@@ -679,8 +679,9 @@ export const checkProxies = async (
   inUse.delete(values.noProxy);
   const used = core.proxies.filter((proxy) => inUse.has(proxy.id));
   if (used.length === 0) return [check(checkIds.proxy, 'ok', 'no proxy is in use')];
-  const reason = await notOwnLocalFile(deps, home);
-  if (reason !== null) return [check(checkIds.proxy, 'warn', `sessions start without a proxy. ${reason}`)];
+  if (!(await isOwnLocalFile(deps, home))) {
+    return [check(checkIds.proxy, 'warn', `sessions start without a proxy. A proxy counts only when git does not track ${files.localConfig}`)];
+  }
 
   return Promise.all(
     used.map(async (proxy): Promise<CheckResult> => {

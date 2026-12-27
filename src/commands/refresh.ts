@@ -101,15 +101,13 @@ const checkWorker = async (
     return ok({ ...row, state: 'unknown', resume: 'missing', skip: { warning: `The ${roles.worker} ${id} has no record.`, remedy: SKIP_REMEDY } });
   }
   if (record.value.state === 'invalid') {
-    const message = `the record of the ${roles.worker} ${id} is not valid: ${record.value.reason}`;
-    const remedy = `Check the ${roles.worker} record. ${RETRY}`;
-    return record.value.mismatch === true ? safetyRefusal(message, remedy) : usageError(message, remedy);
+    return usageError(`the record of the ${roles.worker} ${id} is not valid: ${record.value.reason}`, `Check the ${roles.worker} record. ${RETRY}`);
   }
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
     if (record.value.record.folder !== undefined) {
-      const folder = await requireWorkerFolder(deps, home, record.value.record, commands.refresh);
+      const folder = await requireWorkerFolder(deps, record.value.record, commands.refresh);
       if (!folder.ok) return folder;
     }
     const current = await readLiveSession(deps, { home, workerId: id, pid: live.value.pid }, seen.value);
@@ -241,8 +239,8 @@ const startRunner = async (deps: Deps, { home, config }: RefreshTarget, run: Ref
   if (!args.ok) return failure('cannot build the refresh runner window command', SHOW_RESULT);
   const window = await tmuxStep(deps, args.value);
   if (!window.ok) return failure('cannot start the refresh runner window', SHOW_RESULT);
-  const exit = runnerWindowExitArgs(window.value.trim());
-  if (!exit.ok || !(await tmuxStep(deps, exit.value)).ok) return failure('cannot set the exit option of the refresh runner window', SHOW_RESULT);
+  const exit = await tmuxStep(deps, runnerWindowExitArgs(window.value.trim()));
+  if (!exit.ok) return failure('cannot set the exit option of the refresh runner window', SHOW_RESULT);
   const acknowledged = () => ok(output(
     [text(`SCHEDULED: ${run.runId}. ${SHOW_RESULT}`)], { runId: run.runId, state: 'scheduled', warnings: [END_WARNING] },
   ));

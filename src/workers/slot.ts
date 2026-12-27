@@ -255,26 +255,21 @@ export const summonWorker = async (deps: Deps, request: SummonRequest): Promise<
 
   const token = deps.randomHex(summonLimits.tokenBytes);
   if (!token.ok) return token;
-  const mark = summonMarkText(target.paneId, token.value);
   const swap = swapPaneArgs(target.paneId, holder.value.paneId);
-  const set = mark.ok ? setPaneOptionArgs(board.paneId, tmuxNames.optionSummon, mark.value) : mark;
   const seconds = minutes * SECONDS_PER_MINUTE;
-  const timer = summonTimerArgs({ seconds, board: board.paneId, pane: target.paneId, token: token.value });
-  if (!swap.ok) return failure(swap.error);
-  if (!set.ok) return failure(set.error);
-  if (!timer.ok) return failure(timer.error);
 
   const swapped = holder.value.paneId !== target.paneId;
   if (swapped) {
-    const done = await tmuxStep(deps, swap.value);
+    const done = await tmuxStep(deps, swap);
     if (!done.ok) return done;
   }
-  const marked = await tmuxStep(deps, set.value);
+  const mark = summonMarkText(target.paneId, token.value);
+  const marked = await tmuxStep(deps, setPaneOptionArgs(board.paneId, tmuxNames.optionSummon, mark));
   if (!marked.ok) {
-    if (swapped) await tmuxCall(deps, swap.value);
+    if (swapped) await tmuxCall(deps, swap);
     return marked;
   }
-  const started = await tmuxStep(deps, timer.value);
+  const started = await tmuxStep(deps, summonTimerArgs({ seconds, board: board.paneId, pane: target.paneId, token: token.value }));
   if (!started.ok) {
     return failure(
       `the timer of the summon did not start: ${started.error.message}`,
@@ -315,18 +310,15 @@ export const restoreSlot = async (deps: Deps, state: SlotState): Promise<CliResu
   const { board, summon, rows } = state;
   if (board === null || summon === null) return ok({ kind: 'none' });
   const unset = unsetPaneOptionArgs(board.paneId, tmuxNames.optionSummon);
-  if (!unset.ok) return failure(unset.error);
   const held = rows.find((row) => row.paneId === summon.pane);
   if (held === undefined || !inView(held) || inView(board)) {
-    const cleared = await tmuxStep(deps, unset.value);
+    const cleared = await tmuxStep(deps, unset);
     if (!cleared.ok) return cleared;
     return ok({ kind: 'cleared', board: board.paneId, pane: summon.pane, reason: notRestoredBecause(held, board) });
   }
-  const swap = swapPaneArgs(held.paneId, board.paneId);
-  if (!swap.ok) return failure(swap.error);
-  const swapped = await tmuxStep(deps, swap.value);
+  const swapped = await tmuxStep(deps, swapPaneArgs(held.paneId, board.paneId));
   if (!swapped.ok) return swapped;
-  const cleared = await tmuxStep(deps, unset.value);
+  const cleared = await tmuxStep(deps, unset);
   if (!cleared.ok) return cleared;
   return ok({ kind: 'restored', board: board.paneId, pane: held.paneId });
 };
@@ -341,9 +333,7 @@ export const boardJoinHint = (state: SlotState, outcome: RestoreOutcome): string
   const { board, rows } = state;
   const beside = rows.find(inView);
   if (board === null || beside === undefined || outcome.kind === 'restored' || inView(board)) return null;
-  const join = joinPaneArgs(board.paneId, beside.paneId);
-  if (!join.ok) return null;
-  const command = [toolNames.tmux, ...join.value].map(shellWord).join(' ');
+  const command = [toolNames.tmux, ...joinPaneArgs(board.paneId, beside.paneId)].map(shellWord).join(' ');
   return `The board pane ${board.paneId} is not in the window ${tmuxNames.windowView}, so the slot holds no board. Run "${command}" to bring it back.`;
 };
 

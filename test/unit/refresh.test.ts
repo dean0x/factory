@@ -47,7 +47,6 @@ interface Setup {
   readonly workerEvent?: HookEvent;
   /** A worker beta with this folder of the user, and a live pane. The home folder of the user is `/owner`. */
   readonly betaFolder?: string;
-  readonly links?: Record<string, string>;
 }
 
 const make = async (setup: Setup = {}) => {
@@ -68,7 +67,6 @@ const make = async (setup: Setup = {}) => {
       ...STATE_ENV, PATH: '/bin:/path with spaces', TMUX_PANE: setup.inside === true ? coordinator?.id : OTHER_PANE.id,
       ...(setup.betaFolder === undefined ? {} : { HOME: '/owner' }),
     },
-    ...(setup.links === undefined ? {} : { links: setup.links }),
   });
   const deps: FakeDeps = {
     ...base,
@@ -439,23 +437,15 @@ describe('refresh', () => {
     expectNoAct(lab);
   });
 
-  it.each([
-    ['became a link', 4, 'the folder /owner/work of the worker beta: a link leads to it'],
-    ['is gone', 1, 'the folder /owner/work of the worker beta is not a folder'],
-  ] as const)('refuses a refresh when the folder of a worker %s, beside a copy worker', async (state, code, reason) => {
+  it('refuses a refresh when the folder of a worker is gone, beside a copy worker', async () => {
     const folder = '/owner/work';
-    const links: Record<string, string> = {};
-    const lab = await make({ betaFolder: folder, links });
+    const lab = await make({ betaFolder: folder });
     const fine = await lab.run('--dry-run');
     expect(fine.code, fine.err).toBe(0);
     expect(fine.out).toContain('worker beta: pane %11; idle');
-    if (state === 'became a link') {
-      lab.deps.seedDir('/owner/elsewhere');
-      links[folder] = '/owner/elsewhere';
-    }
-    if (state === 'is gone') value(await lab.deps.fs.remove(folder));
+    value(await lab.deps.fs.remove(folder));
     // The remedy names the command that the person ran, so the worker with its live pane needs no other command.
-    await refuse(lab, code, reason, 'refresh');
+    await refuse(lab, 1, 'the folder /owner/work of the worker beta is not a folder', 'refresh');
   });
 
   it('starts the runner without a terminal when the settings need a write', async () => {

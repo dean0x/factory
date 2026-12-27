@@ -23,7 +23,6 @@ const launchWords = (more: { home?: string; sessionId?: string; stateDir?: strin
   const argv = launchArgv({
     ...session,
     home,
-    coordinatorDir: `${home}/coordinator`,
     stateDir: more.stateDir ?? layoutOf(home).stateDir,
     sessionId: more.sessionId ?? NODE,
     projects: [],

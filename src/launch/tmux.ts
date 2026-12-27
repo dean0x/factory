@@ -70,11 +70,6 @@ const PANE_ID_PATTERN = /^%[0-9]+$/;
 
 export const isPaneId = (text: string): boolean => PANE_ID_PATTERN.test(text);
 
-/** The name of a pane option that factory sets: an at sign, then lower case letters, digits and underscores. */
-const PANE_OPTION_PATTERN = /^@[a-z][a-z0-9_]{0,31}$/;
-
-const MAX_SHELL_TEXT_CHARS = 1024;
-
 const refuse = (what: string): Result<never, string> => err(`the tmux call refuses ${what}`);
 
 /** Two or more hash signs before `[`: tmux 3.0 and 3.1 give half of them, and a newer tmux leaves each one. */
@@ -90,10 +85,6 @@ const EXPANDED_HASH = /#(?!\[)/g;
  */
 export const tmuxFolderWord = (folder: string): Result<string, string> =>
   folder.includes(UNSAFE_FOLDER) ? refuse('a folder with two hash signs before [') : ok(folder.replace(EXPANDED_HASH, '##'));
-
-/** A pane is a target only by its id. A name, an index or a position can match another pane. */
-const paneTarget = (pane: string): Result<string, string> =>
-  isPaneId(pane) ? ok(pane) : refuse('a pane id that is not a percent sign and digits');
 
 const PANE_ID_FORMAT = '#{pane_id}';
 
@@ -116,65 +107,24 @@ export const agentPaneListArgs = (): TmuxArgs =>
 export const paneListArgs = (id: string): TmuxArgs =>
   call('list-panes', '-s', '-t', windowTarget(id, ''), '-F', PANE_LIST_FORMAT);
 
-/**
- * Prints the line of one pane, in the format of the pane list, for the pane id only. A caller that must act on one pane reads
- * it again with this call right before the act, because the list can hold a forged line: the worker option of a pane is text
- * that a program in the pane can set, also text with a new line. `parsePaneList` reads the output.
- */
-export const paneReadArgs = (pane: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  return target.ok ? ok(call('display-message', '-p', '-t', target.value, PANE_LIST_FORMAT)) : target;
-};
+/** Prints the line of one pane, in the format of the pane list. `parsePaneList` reads the output. */
+export const paneReadArgs = (pane: string): TmuxArgs => call('display-message', '-p', '-t', pane, PANE_LIST_FORMAT);
 
 /**
  * Prints the text on the screen of one pane, for the pane id only: the visible lines, with no escape sequences and no scroll-back.
  * The call fails for a pane that does not exist. The caller reads the bottom lines of the output.
  */
-export const capturePaneArgs = (pane: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  return target.ok ? ok(call('capture-pane', '-p', '-t', target.value)) : target;
-};
+export const capturePaneArgs = (pane: string): TmuxArgs => call('capture-pane', '-p', '-t', pane);
 
 /**
  * Prints the mode flag of one pane, for the pane id only: `1` for a pane that shows a mode of tmux (the copy mode, for example) and `0`
  * for any other pane. A pane in a mode takes the keys itself, so they never reach the program of the pane. The read of a pane id that
  * does not exist exits 0 and prints nothing (the target of the read may fail). `parsePaneMode` reads the output.
  */
-export const paneModeArgs = (pane: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  return target.ok ? ok(call('display-message', '-p', '-t', target.value, '#{pane_in_mode}')) : target;
-};
+export const paneModeArgs = (pane: string): TmuxArgs => call('display-message', '-p', '-t', pane, '#{pane_in_mode}');
 
 /** Read the effective input synchronization flag of this pane, including an inherited window setting. */
-export const paneSyncArgs = (pane: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  return target.ok ? ok(call('display-message', '-p', '-t', target.value, '#{pane_synchronized}')) : target;
-};
-
-/** The id, the end flag and the folder of the program of a pane. The folder is last, because its name can hold the separator. */
-const PANE_FOLDER_FORMAT = [PANE_ID_FORMAT, '#{pane_dead}', '#{pane_current_path}'].join(FIELD_SEPARATOR);
-
-/** `-u` makes tmux print the folder as it is. Without it, a client with no UTF-8 locale gets each non-ASCII character changed. */
-const folderReadArgs = (target: string): TmuxArgs => call('-u', 'display-message', '-p', '-t', target, PANE_FOLDER_FORMAT);
-
-/** Prints the end flag and the folder of one pane, for the pane id only. `parsePaneFolder` reads the output. */
-export const paneFolderArgs = (pane: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  return target.ok ? ok(folderReadArgs(target.value)) : target;
-};
-
-/** The same read for the coordinator pane, the left pane of the window `view`. */
-export const coordinatorFolderArgs = (id: string): TmuxArgs => folderReadArgs(coordinatorPane(id));
-
-/**
- * Reads the output of a folder read. Null is a pane that tmux does not have, or a pane whose program ended: no folder to check. Else
- * the value is the folder of the program, the rest of the line, or an empty text for an answer that shows none.
- */
-export const parsePaneFolder = (text: string): string | null => {
-  if (paneAbsent(text)) return null;
-  const [, ended, ...folder] = text.replace(/\n$/, '').split(FIELD_SEPARATOR);
-  return ended === '1' ? null : folder.join(FIELD_SEPARATOR);
-};
+export const paneSyncArgs = (pane: string): TmuxArgs => call('display-message', '-p', '-t', pane, '#{pane_synchronized}');
 
 /** What the answer of the mode read says: no mode, a mode, an answer that tmux never gives, or no answer at all (no such pane). */
 export type PaneMode = 'none' | 'active' | 'unknown' | 'absent';
@@ -211,10 +161,7 @@ const optionIs = (option: string, value: string): string => `#{==:#{${option}},$
  * start command is the one fact that no program in a pane can set, so it is the one that binds the pane to a launch. `parsePaneBind`
  * reads the output.
  */
-export const paneBindArgs = (pane: string, workerId: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  if (!target.ok) return target;
-  if (!WORKER_PATTERN.test(workerId)) return refuse('an id that is not a name of letters, digits and the signs . _ -');
+export const paneBindArgs = (pane: string, workerId: string): TmuxArgs => {
   const format = [
     PANE_ID_FORMAT,
     '#{pane_pid}',
@@ -225,7 +172,7 @@ export const paneBindArgs = (pane: string, workerId: string): Result<TmuxArgs, s
     `#{==:#{window_name},${tmuxNames.windowView}}`,
     '#{pane_start_command}',
   ].join(FIELD_SEPARATOR);
-  return ok(call('display-message', '-p', '-t', target.value, format));
+  return call('display-message', '-p', '-t', pane, format);
 };
 
 /** What the read of `paneBindArgs` finds. */
@@ -348,54 +295,27 @@ export type PaneRow = PaneRowInfo & (
   | { readonly dead: true; readonly pid: number | null }
 );
 
-const PANE_FIELDS = 4;
 /** A process id is a number from 1, with no leading zero and at most 10 digits. A pid of 0 would name a process group. */
 const PID_PATTERN = /^[1-9][0-9]{0,9}$/;
 /** A worker id: letters, digits, dots, underscores and dashes, with a letter or a digit first. */
 const WORKER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
-/** What a reader of the list does with a worker mark that is not a worker id: refuse the list, or read the pane as no worker. */
-type BadMark = 'refuse' | 'ignore';
-
-const parsePaneLine = (line: string, badMark: BadMark): PaneRow | null => {
-  const fields = line.split(FIELD_SEPARATOR);
-  if (fields.length < PANE_FIELDS || (badMark === 'refuse' && fields.length > PANE_FIELDS)) return null;
-  const [paneId = '', pid = '', dead = ''] = fields;
-  if (!isPaneId(paneId) || (dead !== '0' && dead !== '1')) return null;
-  // The mark is the last field, and a program can set it to any text, also text with the separator. A reader that ignores
-  // a bad mark takes the rest of the line as the mark, so that a bad mark never moves the id, the pid or the dead flag.
-  const worker = fields.slice(PANE_FIELDS - 1).join(FIELD_SEPARATOR);
-  const valid = worker === '' || WORKER_PATTERN.test(worker);
-  if (!valid && badMark === 'refuse') return null;
-  const info = { paneId, worker: valid && worker !== '' ? worker : null };
-  if (dead === '1' && pid === '') return { ...info, dead: true, pid: null };
-  if (!PID_PATTERN.test(pid)) return null;
-  return { ...info, dead: dead === '1', pid: Number(pid) };
-};
-
-const parsePaneLines = (text: string, badMark: BadMark): Result<readonly PaneRow[], string> => {
-  if (text === '') return ok([]);
-  const lines = (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
-  const rows: PaneRow[] = [];
-  for (const [index, line] of lines.entries()) {
-    const row = parsePaneLine(line, badMark);
-    if (row === null) return err(`line ${index + 1} of the pane list is malformed`);
-    rows.push(row);
-  }
-  return ok(rows);
+const parsePaneLine = (line: string): readonly PaneRow[] => {
+  const [paneId = '', pid = '', dead = '', ...mark] = line.split(FIELD_SEPARATOR);
+  if (mark.length === 0 || !isPaneId(paneId) || (dead !== '0' && dead !== '1')) return [];
+  // The mark is the last field, and a program can set it to any text, also text with the separator. The rest of the line is the
+  // mark, so that no mark moves the id, the pid or the dead flag.
+  const worker = mark.join(FIELD_SEPARATOR);
+  const info = { paneId, worker: WORKER_PATTERN.test(worker) ? worker : null };
+  if (dead === '1' && pid === '') return [{ ...info, dead: true, pid: null }];
+  return PID_PATTERN.test(pid) ? [{ ...info, dead: dead === '1', pid: Number(pid) }] : [];
 };
 
 /**
- * Reads the output of the call from `paneListArgs`. One malformed line refuses the whole list, so that a caller never
- * acts on a part of it. The error names the number of the line and never its text.
+ * Reads the output of the call from `paneListArgs` or `allPaneListArgs`. It skips each line that is not the line of a pane. A pane
+ * with a worker mark that is not a worker id is a pane with no worker.
  */
-export const parsePaneList = (text: string): Result<readonly PaneRow[], string> => parsePaneLines(text, 'refuse');
-
-/**
- * Reads the same list as `parsePaneList`, with one change: an invalid worker mark counts as no worker.
- * The same rules apply to the pane id, pid and dead flag.
- */
-export const parsePaneListSoft = (text: string): Result<readonly PaneRow[], string> => parsePaneLines(text, 'ignore');
+export const parsePaneList = (text: string): readonly PaneRow[] => text.split('\n').flatMap(parsePaneLine);
 
 /** A live pane that `start` or a worker launch marked. The marks are text that a program can set, so they are only good to show. */
 export interface AgentPane {
@@ -415,28 +335,20 @@ export const parseAgentPanes = (text: string): readonly AgentPane[] => text.spli
   return coordinator === '1' && worker === '' ? [{ paneId, pid: Number(pid), node, worker: null }] : [];
 });
 
-export const killPaneArgs = (pane: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  return target.ok ? ok(call('kill-pane', '-t', target.value)) : target;
-};
+export const killPaneArgs = (pane: string): TmuxArgs => call('kill-pane', '-t', pane);
 
-/** tmux passes a single command word to a shell. Two or more words go directly to the program. */
-const directCommand = (words: readonly string[]): boolean => words.length >= 2 && words[0] !== '';
-
-/** Restarts a dead pane in place. If the pane is still active, tmux refuses the call. */
+/**
+ * Restarts a dead pane in place. If the pane is still active, tmux refuses the call. tmux passes a single command word to a shell, and
+ * two or more words go directly to the program.
+ */
 export const respawnPaneArgs = (paneId: string, cwd: string, words: readonly string[]): Result<TmuxArgs, string> => {
-  const target = paneTarget(paneId);
-  if (!target.ok) return target;
-  if (!directCommand(words)) return refuse('a respawn without a program and at least one argument');
   const folder = tmuxFolderWord(cwd);
-  if (!folder.ok) return folder;
-  return ok(call('respawn-pane', '-t', target.value, '-c', folder.value, '--', ...words));
+  return folder.ok ? ok(call('respawn-pane', '-t', paneId, '-c', folder.value, '--', ...words)) : folder;
 };
 
 /**
  * Makes a pane in the workers window of the session, in the folder, with the command as an argument list and no shell.
- * The pane does not become the active pane. The call prints the id of the new pane. A command that is empty makes tmux
- * start a shell, so the call refuses it.
+ * The pane does not become the active pane. The call prints the id of the new pane.
  */
 export const splitWorkerPaneArgs = (input: {
   readonly id: string;
@@ -444,40 +356,25 @@ export const splitWorkerPaneArgs = (input: {
   readonly command: readonly string[];
 }): Result<TmuxArgs, string> => {
   const { id, cwd, command } = input;
-  if (command.length === 0) return refuse('a pane with no command');
   const folder = tmuxFolderWord(cwd);
   if (!folder.ok) return folder;
   const window = windowTarget(id, tmuxNames.windowWorkers);
   return ok(call('split-window', '-d', '-P', '-F', PANE_ID_FORMAT, '-t', window, '-c', folder.value, '--', ...command));
 };
 
-/** Sets a pane option on the pane, by its id. Only the options that factory sets are allowed: the name starts with an at sign. */
-export const setPaneOptionArgs = (pane: string, option: string, value: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  if (!target.ok) return target;
-  if (!PANE_OPTION_PATTERN.test(option)) return refuse('a pane option that is not a name with an at sign');
-  return ok(call('set-option', '-p', '-t', target.value, option, value));
-};
+/** Sets a pane option on the pane, by its id. */
+export const setPaneOptionArgs = (pane: string, option: string, value: string): TmuxArgs =>
+  call('set-option', '-p', '-t', pane, option, value);
 
-/** Unsets a pane option on the pane, by its id. The name rule of `setPaneOptionArgs` holds. */
-export const unsetPaneOptionArgs = (pane: string, option: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(pane);
-  if (!target.ok) return target;
-  if (!PANE_OPTION_PATTERN.test(option)) return refuse('a pane option that is not a name with an at sign');
-  return ok(call('set-option', '-p', '-u', '-t', target.value, option));
-};
+/** Unsets a pane option on the pane, by its id. */
+export const unsetPaneOptionArgs = (pane: string, option: string): TmuxArgs => call('set-option', '-p', '-u', '-t', pane, option);
 
 /**
  * Swaps two panes, by their ids. A pane keeps its id and its options. The flag `-d` keeps the focus where it is: without it, tmux
  * gives the focus in each window to the pane that came into it. A swap runs when a timer ends or when a command runs, at a time
  * that the person does not choose, so it must never take the keys away from the pane that the person types in.
  */
-export const swapPaneArgs = (source: string, target: string): Result<TmuxArgs, string> => {
-  const from = paneTarget(source);
-  if (!from.ok) return from;
-  const to = paneTarget(target);
-  return to.ok ? ok(call('swap-pane', '-d', '-s', from.value, '-t', to.value)) : to;
-};
+export const swapPaneArgs = (source: string, target: string): TmuxArgs => call('swap-pane', '-d', '-s', source, '-t', target);
 
 /**
  * Moves a pane next to another pane, by their ids: the pane goes to the right of the other pane and into its window, as `start`
@@ -485,12 +382,7 @@ export const swapPaneArgs = (source: string, target: string): Result<TmuxArgs, s
  * word that a shell expands. The call is for a person to type: it is the tmux command that brings a board pane back into the
  * window `view` when no factory command can.
  */
-export const joinPaneArgs = (pane: string, beside: string): Result<TmuxArgs, string> => {
-  const source = paneTarget(pane);
-  if (!source.ok) return source;
-  const target = paneTarget(beside);
-  return target.ok ? ok(call('join-pane', '-d', '-h', '-s', source.value, '-t', target.value)) : target;
-};
+export const joinPaneArgs = (pane: string, beside: string): TmuxArgs => call('join-pane', '-d', '-h', '-s', pane, '-t', beside);
 
 const TILED_LAYOUT = 'tiled';
 
@@ -539,8 +431,7 @@ export const parseSlotList = (text: string): Result<readonly SlotRow[], string> 
   return ok(rows);
 };
 
-/** The token of a summon is lower case hex text. */
-const SUMMON_TOKEN_PATTERN = new RegExp(`^[0-9a-f]{${summonLimits.tokenBytes * 2}}$`);
+/** A pane id, a colon and the token of a summon, which is lower case hex text. */
 const SUMMON_MARK_PATTERN = new RegExp(`^(%[0-9]+):([0-9a-f]{${summonLimits.tokenBytes * 2}})$`);
 const MARK_SEPARATOR = ':';
 
@@ -551,11 +442,7 @@ export interface SummonMark {
 }
 
 /** The text of the summon mark: the pane id, a colon and the token. */
-export const summonMarkText = (pane: string, token: string): Result<string, string> => {
-  const target = paneTarget(pane);
-  if (!target.ok) return target;
-  return SUMMON_TOKEN_PATTERN.test(token) ? ok(`${target.value}${MARK_SEPARATOR}${token}`) : refuse('a summon token that is not lower case hex text');
-};
+export const summonMarkText = (pane: string, token: string): string => `${pane}${MARK_SEPARATOR}${token}`;
 
 /** Reads the text of the summon mark of the board pane: no mark (null) for an empty text, an error for a text that factory did not write. */
 export const parseSummonMark = (text: string): Result<SummonMark | null, string> => {
@@ -563,12 +450,6 @@ export const parseSummonMark = (text: string): Result<SummonMark | null, string>
   const match = SUMMON_MARK_PATTERN.exec(text);
   return match === null ? err('the summon mark is not a pane id, a colon and a token') : ok({ pane: match[1] ?? '', token: match[2] ?? '' });
 };
-
-const SECONDS_PER_MINUTE = 60;
-const MAX_SUMMON_SECONDS = summonLimits.maxMinutes * SECONDS_PER_MINUTE;
-
-/** The characters of the shell text of a summon: letters, digits, and the marks of the fixed words. No other character gets to the shell. */
-const SUMMON_TEXT_PATTERN = /^[A-Za-z0-9 %#{}=:,@;'_-]+$/;
 
 /**
  * A format for the text of `run-shell`. tmux expands the formats of that text when the call starts, before the shell gets it.
@@ -586,40 +467,19 @@ const keptForShell = (format: string): string => format.replaceAll('#', '##');
  * make the shell exit with 1, and `run-shell` then shows that code as an error screen in the current pane, which can be a pane
  * that the person uses. With `; true` the shell exits with 0, and the failed call changes nothing: the summon mark stays, and
  * `layout` clears it.
- * The text holds the digits of the wait, the token, pane ids and fixed words. Every variable part is checked, and the whole text
- * is checked once more against the set of characters that these parts and words use.
+ * The text holds only the digits of the wait, the token, pane ids and fixed words, so no part of it needs a quote for the shell.
  */
 export const summonTimerArgs = (input: {
   readonly seconds: number;
   readonly board: string;
   readonly pane: string;
   readonly token: string;
-}): Result<TmuxArgs, string> => {
+}): TmuxArgs => {
   const { seconds, board, pane, token } = input;
-  if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_SUMMON_SECONDS) {
-    return refuse('a wait that is not a whole number of seconds within the limits of a summon');
-  }
-  const mark = summonMarkText(pane, token);
-  if (!mark.ok) return mark;
-  const swap = swapPaneArgs(pane, board);
-  if (!swap.ok) return swap;
-  const unset = unsetPaneOptionArgs(board, tmuxNames.optionSummon);
-  if (!unset.ok) return unset;
-  const restore = [...swap.value, NEXT_COMMAND, ...unset.value].join(' ');
-  const condition = keptForShell(`#{==:#{${tmuxNames.optionSummon}},${mark.value}}`);
+  const restore = [...swapPaneArgs(pane, board), NEXT_COMMAND, ...unsetPaneOptionArgs(board, tmuxNames.optionSummon)].join(' ');
+  const condition = keptForShell(`#{==:#{${tmuxNames.optionSummon}},${summonMarkText(pane, token)}}`);
   const text = `sleep ${seconds}; ${toolNames.tmux} if-shell -F -t ${board} '${condition}' '${restore}'; true`;
-  return SUMMON_TEXT_PATTERN.test(text) ? runShellBackgroundArgs(text) : refuse('a shell text with a character that a summon does not use');
-};
-
-/**
- * Runs a shell text in the background of the tmux server. The text goes to a shell, so the caller builds it from values that
- * it made: digits, a token and pane ids. The call refuses an empty text, a control character, and a text that is too long.
- */
-export const runShellBackgroundArgs = (text: string): Result<TmuxArgs, string> => {
-  if (text === '' || text.length > MAX_SHELL_TEXT_CHARS || /\p{Cc}/u.test(text)) {
-    return refuse('a shell text that is empty, too long, or has a control character');
-  }
-  return ok(call('run-shell', '-b', text));
+  return call('run-shell', '-b', text);
 };
 
 /** Makes a window in the background, in the folder. The empty window in the target makes it a window of the session. */
@@ -636,7 +496,6 @@ export const runnerWindowArgs = (input: {
   readonly command: readonly string[];
 }): Result<TmuxArgs, string> => {
   const { id, cwd, path, command } = input;
-  if (!directCommand(command)) return refuse('a runner window without a program and at least one argument');
   if (/\p{Cc}/u.test(path)) return refuse('a runner PATH with a control character');
   const folder = tmuxFolderWord(cwd);
   if (!folder.ok) return folder;
@@ -647,10 +506,7 @@ export const runnerWindowArgs = (input: {
 };
 
 /** Use the pane id from `runnerWindowArgs`. The window name is not unique and the active window does not change. */
-export const runnerWindowExitArgs = (paneId: string): Result<TmuxArgs, string> => {
-  const target = paneTarget(paneId);
-  return target.ok ? ok(call('set-option', '-w', '-t', target.value, 'remain-on-exit', 'off')) : target;
-};
+export const runnerWindowExitArgs = (paneId: string): TmuxArgs => call('set-option', '-w', '-t', paneId, 'remain-on-exit', 'off');
 
 /**
  * The tmux calls that start the session of a node, in order. Each call is an argument list for a program that runs with no shell.
@@ -660,9 +516,8 @@ export const runnerWindowExitArgs = (paneId: string): Result<TmuxArgs, string> =
  * program that ends at once, and tmux would remove the session with it. The server runs both commands of one call before
  * it handles the end of a program.
  * The first pane runs the launch with no shell, and the launch clears the proxy variable. The call after the first one
- * removes the proxy variable from the environment of the session, so the shell of every later pane and window gets none.
- * The call after that puts the session marker in the environment of the session, before the second pane and before
- * every other window, so the shell of every later pane and window carries the marker.
+ * puts the session marker in the environment of the session, before the second pane and before every other window, so the
+ * shell of every later pane and window carries the marker.
  * Each call names the session and never the server: other sessions keep their environment.
  * Every word goes through `call`, so a path or a value that ends in a semicolon stays one word.
  * Every window starts in the coordinator folder. The session option holds the home, the root of the config repo.
@@ -696,7 +551,6 @@ export const startSteps = (input: {
       ['new-session', '-d', '-s', id, '-n', tmuxNames.windowView, '-c', folder.value, '--', ...launch],
       ['set-option', '-w', '-t', view, 'remain-on-exit', 'on'],
     ]),
-    call('set-environment', '-t', sessionTarget(id), '-r', env.proxyBaseUrl),
     call('set-environment', '-t', sessionTarget(id), env.session, id),
     call('set-option', '-p', '-t', coordinatorPane(id), tmuxNames.optionNode, id),
     call('set-option', '-t', windowTarget(id, ''), tmuxNames.optionHome, home),

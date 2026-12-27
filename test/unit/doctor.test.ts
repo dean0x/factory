@@ -615,7 +615,7 @@ describe('doctor: proxies', () => {
     const state = await stateOf(deps, withProxies('stop'));
     deps.seedDir(`${HOME}/.git`);
     const results = await checkProxies({ ...deps, run: async () => exited(0, 'factory.local.yaml\0') }, HOME, state);
-    expect(results).toEqual([{ id: 'proxy', level: 'warn', text: expect.stringMatching(/^sessions start without a proxy\. Git tracks factory\.local\.yaml\./) }]);
+    expect(results).toEqual([{ id: 'proxy', level: 'warn', text: 'sessions start without a proxy. A proxy counts only when git does not track factory.local.yaml' }]);
     expect(deps.fetched).toEqual([]);
   });
 

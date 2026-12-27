@@ -48,7 +48,7 @@ const valueOf = <T>(result: CliResult<T>): T => {
 };
 
 const coordinatorWords = () => {
-  const argv = launchArgv({ home: HOME, coordinatorDir: LAYOUT.coordinatorDir, stateDir: LAYOUT.stateDir,
+  const argv = launchArgv({ home: HOME, stateDir: LAYOUT.stateDir,
     sessionId: NODE, projects: [], effort: 'high', model: 'default', proxyBaseUrl: null, path: '/bin', agent: 'claude' });
   if (!argv.ok) throw new Error(argv.error);
   return argv.value;
@@ -60,8 +60,6 @@ const writesLine = (event: HookEvent, sessionId = SESSION): Program => async ({ 
 };
 
 interface Setup {
-  /** The links of the fake file system. A test can add one after the setup. */
-  readonly links?: Record<string, string>;
   readonly folder?: string;
   readonly pane?: Partial<PaneFixture>;
   readonly tmux?: TmuxFixture;
@@ -75,10 +73,9 @@ const validRelay = async (setup: Setup = {}) => {
   const git = gitHandler();
   const order: string[] = [];
   const bind = paneBindArgs(PANE, WORKER);
-  if (!bind.ok) throw new Error(bind.error);
   let binds = 0;
   const deps = withFsWatch(createFakeDeps({ cwd: '/w', os: 'darwin', now: new Date(IDLE_AT),
-    env: { PATH: '/bin', HOME: '/owner', [env.stateHome]: '/state', [env.tmuxPane]: '%2', [env.session]: 'beta' }, links: setup.links ?? {},
+    env: { PATH: '/bin', HOME: '/owner', [env.stateHome]: '/state', [env.tmuxPane]: '%2', [env.session]: 'beta' },
     run: (call) => {
       if (call.command === 'ps') return exited(0, '10:00\n');
       if (call.command === 'git') return git.handler(call);
@@ -87,7 +84,7 @@ const validRelay = async (setup: Setup = {}) => {
       if (call.args[0] === 'capture-pane') order.push('screen');
       if (call.args.includes('#{pane_synchronized}')) order.push('single input');
       const result = server.handler(call);
-      if (call.args.join(' ') !== bind.value.join(' ')) return result;
+      if (call.args.join(' ') !== bind.join(' ')) return result;
       order.push('bind');
       binds += 1;
       const change = setup.rebind;
@@ -270,14 +267,6 @@ it('relays to a worker with only a folder', async () => {
   expect(await confirms(world)).toMatchObject({ ok: true, value: { workerId: WORKER, paneId: PANE } });
   expect(world.tmux.typed()).toContainEqual({ pane: PANE, literal: true, text: EXPECTED_LINE });
   expect(world.deps.terminated).toEqual([]);
-});
-
-it('refuses a relay to a folder that became a link, and types nothing', async () => {
-  const links: Record<string, string> = {};
-  const world = await validRelay({ folder: '/owner/work', links });
-  links['/owner/work'] = '/owner/moved';
-  await refuses(world, 4, 'a link leads to it', 'factory worker resume alpha');
-  expect(world.tmux.typed()).toEqual([]);
 });
 
 it('matches the measured size and stays within the budget for a relay', async () => {

@@ -852,7 +852,7 @@ export const createNodeDeps = (): Deps => ({
   randomHex: randomHexText,
   fetch: async (url, timeoutMs) => {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
       await response.body?.cancel();
       return ok({ status: response.status });
     } catch {

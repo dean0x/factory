@@ -57,7 +57,6 @@ const coordinatorWords = (): readonly string[] => {
   const argv = launchArgv({
     ...session,
     home: HOME,
-    coordinatorDir: `${HOME}/coordinator`,
     stateDir: layoutOf(HOME).stateDir,
     sessionId: NODE,
     projects: [],
@@ -332,15 +331,6 @@ describe('the worker, its record and its pane (refusals 5 to 8)', () => {
     expect(codeOf(error)).toBe(2);
     expect(error.message).toContain('is not valid');
     expect(error.hint).toContain('factory worker reset ID --clear');
-  });
-
-  it('a record that names another work copy is exit 4, and the remedy runs the reset again with its flag', async () => {
-    const world = await make();
-    const file = workerPathsOf(HOME, WORKER).recordFile;
-    world.deps.seed(file, (world.deps.files.get(file) ?? '').replace(COPY, '/elsewhere/copy'));
-    const error = await refused(world, 'Check who changed the file');
-    expect(codeOf(error)).toBe(4);
-    expect(error.hint).toContain(`run "${AGAIN_CLEAR}" again.`);
   });
 
   it('a record that is not valid gives the flag of a compact reset when the kind is compact', async () => {

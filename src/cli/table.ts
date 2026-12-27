@@ -490,7 +490,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.in]: {
         type: 'string',
         placeholder: 'FOLDER',
-        description: `With ${workerCommands.new}: start in an existing folder. Use an absolute path with no links.`,
+        description: `With ${workerCommands.new}: start in an existing folder.`,
       },
       [flags.assignment]: {
         type: 'string',

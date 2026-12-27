@@ -989,14 +989,17 @@ describe('dismiss ID: a worker that must not end', () => {
 });
 
 describe('dismiss ID: the path of the work copy', () => {
-  it('is a security stop for a record whose work copy is outside work-copies/', async () => {
+  it('removes the work copy of the project and the id, and not the path that the record holds', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
     const file = workerPathsOf(HOME, 'alpha').recordFile;
     made.deps.seed(file, (made.deps.files.get(file) ?? '').replace(copyOf('alpha'), '/elsewhere/alpha'));
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(error.kind).toBe('safety');
-    expect(made.git.commands()).toEqual([]);
-    await expectNothingChanged(made, []);
+    made.deps.seed('/elsewhere/alpha/keep.txt', 'keep');
+    const result = await runDismiss(made.deps, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+    const removals = made.git.rawCommands().filter((line) => line.startsWith('worktree remove'));
+    expect(removals).toHaveLength(1);
+    expect(removals[0]).toContain(copyOf('alpha'));
+    expect(made.deps.files.get('/elsewhere/alpha/keep.txt')).toBe('keep');
   });
 
   it('is a security stop when the real path of the work copy leaves work-copies/', async () => {
@@ -2232,16 +2235,6 @@ describe('the checks of dismiss', () => {
       expect(result.err).toContain('unable to read the index');
       await expectNothingChanged(made, ['alpha']);
     });
-
-    it('dismiss ID --yes stops with exit 4 for a record whose work copy is outside the work copies folder, and nothing changes', async () => {
-      const made = await listedMake();
-      const file = workerPathsOf(HOME, 'alpha').recordFile;
-      made.deps.seed(file, (made.deps.files.get(file) ?? '').replace(alpha, '/elsewhere/alpha'));
-      const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.out).toBe(4);
-      expect(made.git.commands()).toEqual([]);
-      await expectNothingChanged(made, []);
-    });
   });
 
   /** The board of alpha: its one item is closed, so the idle list holds alpha. */
@@ -2523,15 +2516,23 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(hasPane(made, 'alpha')).toBe(false);
   });
 
-  it.each([
-    { name: 'is gone', links: undefined, target: {} },
-    { name: 'became a link', links: { [FOLDER]: '/owner/moved' }, target: { '/owner/moved/keep.txt': 'keep\n', '/owner/moved/.claude/settings.local.json': launched() } },
-  ])('ends an idle pane and removes the record when the folder $name, and writes nothing there', async ({ links, target }) => {
-    const made = await folderNode({ settings: null, userFiles: target, ...(links === undefined ? {} : { links }) });
+  it('ends an idle pane and removes the record when the folder is gone, and writes nothing there', async () => {
+    const made = await folderNode({ settings: null, userFiles: {} });
     const before = filesUnder(made, '/owner');
     const output = await free(made);
     expect(textOf(output)).toContain(`No value is given back, and factory writes nothing in ${SETTINGS}:`);
     expect(filesUnder(made, '/owner')).toEqual(before);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+    expect(hasPane(made, 'alpha')).toBe(false);
+  });
+
+  it('gives the settings back in a folder that became a link', async () => {
+    const moved = '/owner/moved';
+    const made = await folderNode({
+      settings: null, userFiles: { [`${moved}/keep.txt`]: 'keep\n', [`${moved}/.claude/settings.local.json`]: launched() }, links: { [FOLDER]: moved },
+    });
+    await free(made);
+    expect(filesUnder(made, moved)).toEqual(new Map([[`${moved}/keep.txt`, 'keep\n'], [`${moved}/.claude/settings.local.json`, OLD]]));
     expect(await recordState(made, 'alpha')).toBe('absent');
     expect(hasPane(made, 'alpha')).toBe(false);
   });

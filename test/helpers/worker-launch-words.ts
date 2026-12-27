@@ -33,7 +33,6 @@ export const coordinatorWordsOf = (home: string, nodeId: string): readonly strin
     path: '/bin',
     agent: 'claude',
     home,
-    coordinatorDir: layoutOf(home).coordinatorDir,
     stateDir: layoutOf(home).stateDir,
     sessionId: nodeId,
     projects: [],

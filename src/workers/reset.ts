@@ -151,7 +151,6 @@ export const requireOutOfView = (pane: BoundPane, { workerId }: WorkerTarget, ag
 /** The checks of the process of the pane and of the settings of its folder. The value is the start of the pane process. */
 export const requireFreshSession = async (
   deps: Deps,
-  home: string,
   record: WorkerRecord,
   pane: BoundPane,
   again: string,
@@ -159,7 +158,7 @@ export const requireFreshSession = async (
   const start = await paneProcessStart(deps, pane.pid, again);
   if (!start.ok) return start;
   if (record.folder !== undefined) {
-    const checked = await requireWorkerFolder(deps, home, record);
+    const checked = await requireWorkerFolder(deps, record);
     if (!checked.ok) return checked;
   }
   const hooks = await requireOwnHooks(deps, { folder: workerFolderOf(record), then: lineFor(commands.restart, record.id), worker: record.id });
@@ -300,7 +299,7 @@ const checkWorker = async (deps: Deps, request: ResetRequest, again: string, rec
   if (!live.ok) return live;
   const placed = requireOutOfView(live.value, request, again);
   if (!placed.ok) return placed;
-  const start = await requireFreshSession(deps, request.home, record, live.value, again);
+  const start = await requireFreshSession(deps, record, live.value, again);
   if (!start.ok) return start;
   const roleTextChecked = await requireRoleText(deps, { home, config, retry: commandText(again) });
   if (!roleTextChecked.ok) return roleTextChecked;

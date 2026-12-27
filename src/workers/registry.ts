@@ -2,12 +2,12 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { absolutePath, branchName, isSlug, pathText, slug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps, TextDecode } from '../core/deps.js';
 import { comparable } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
-import { commandLines, commandText, files, program, roles, schemaIds, workerRecord } from '../names.js';
+import { commandLines, commandText, files, roles, schemaIds, workerRecord } from '../names.js';
 import { isWorkerSettingsBackup } from '../state/kept-texts.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
@@ -88,7 +88,7 @@ export const workerFolderOf = (record: WorkerLocation): string => record.folder 
 
 export const workerProjectOf = (record: WorkerRecord): string | null => record.project ?? null;
 
-/** The workers of the list that use this folder of the user. A record holds the real path, so the written paths are compared. */
+/** The workers of the list that use this folder of the user. `worker new` records the real path, so the written paths are compared. */
 export const workersInFolder = (deps: Deps, workers: readonly WorkerRecord[], folder: string): readonly FolderWorkerRecord[] =>
   workers.filter((record): record is FolderWorkerRecord =>
     record.folder !== undefined && comparable(deps, record.folder) === comparable(deps, folder));
@@ -96,23 +96,16 @@ export const workersInFolder = (deps: Deps, workers: readonly WorkerRecord[], fo
 /** What a caller gives to make a record. The write sets the schema id and the time. */
 export type NewWorker = Omit<CopyWorkerRecord, 'createdAt'> | Omit<FolderWorkerRecord, 'createdAt'>;
 
-/**
- * What a read finds: a valid record, a file that is not valid and the reason, or no record. A file that is well formed but names
- * a work copy or a branch that is not the one of its worker is invalid with `mismatch` set: a command that starts or ends a session
- * stops with a security refusal for it, and every other reader treats it as any invalid file.
- */
+/** What a read finds: a valid record, a file that is not valid and the reason, or no record. */
 export type WorkerRead =
   | { readonly state: 'valid'; readonly record: WorkerRecord }
-  | { readonly state: 'invalid'; readonly reason: string; readonly mismatch?: true }
+  | { readonly state: 'invalid'; readonly reason: string }
   | { readonly state: 'absent' };
 
 /** The branch of a worker. It starts at the head of the clone of the project. */
 export const branchOf = (id: string): string => `${roles.worker}/${id}`;
 
-/**
- * The work copy of a worker: `work-copies/<project>/<id>` of the factory folder. The path is fully derived from the project and the
- * id, so a reader compares the written path with this one and trusts no other.
- */
+/** The work copy of a worker: `work-copies/<project>/<id>` of the factory folder. */
 export const workCopyOf = (home: string, project: string, id: string): string => join(layoutOf(home).workCopiesDir, project, id);
 
 /** A folder of the workers folder that holds no valid record: its name as text for a person, and the reason. */
@@ -172,11 +165,9 @@ const folderRecordOf = (file: z.infer<typeof folderRecordSchema>): FolderWorkerR
 
 const invalid = (reason: string): CliResult<WorkerRead> => ok({ state: 'invalid', reason });
 
-const mismatch = (reason: string): CliResult<WorkerRead> => ok({ state: 'invalid', reason, mismatch: true });
-
 /**
- * Read one of the two strict forms. A copy record must name the work copy and branch that Factory gives the worker.
- * For a mismatch, the reason names the expected value and never the written one.
+ * Read one of the two strict forms. The work copy and the branch come from the project and the id, and not from the written values: the
+ * factory folder can move.
  */
 const readOfText = (text: string, id: string, home: string): CliResult<WorkerRead> => {
   const json = parseJsonText(text);
@@ -190,17 +181,11 @@ const readOfText = (text: string, id: string, home: string): CliResult<WorkerRea
   const parsed = copyRecordSchema.safeParse(json.value);
   if (!parsed.success) return invalid(describeIssues(parsed.error));
   if (parsed.data[keys.id] !== id) return invalid('the id differs from the folder name');
-  const record: CopyWorkerRecord = {
-    id: parsed.data[keys.id],
-    project: parsed.data[keys.project],
-    workCopy: parsed.data[keys.workCopy],
-    branch: parsed.data[keys.branch],
-    createdAt: parsed.data[keys.createdAt],
-  };
-  const expectedCopy = workCopyOf(home, record.project, record.id);
-  if (record.workCopy !== expectedCopy) return mismatch(`the work copy of the record is not ${expectedCopy}`);
-  if (record.branch !== branchOf(record.id)) return mismatch(`the branch of the record is not ${branchOf(record.id)}`);
-  return ok({ state: 'valid', record });
+  const project = parsed.data[keys.project];
+  return ok({
+    state: 'valid',
+    record: { id, project, workCopy: workCopyOf(home, project, id), branch: branchOf(id), createdAt: parsed.data[keys.createdAt] },
+  });
 };
 
 /** What `readCheckedFile` finds: the text, a file that can not be used and the reason, or no file. */
@@ -296,10 +281,9 @@ export const workerHasId = async (
 };
 
 /**
- * The record of the worker. A worker with no record, or with a record that is not valid, is a wrong id (exit 2). A record that names
- * a work copy or a branch that is not the one of its worker is a security stop (exit 4): a command that starts or ends a session
- * must not act on it. The message names the record file and what differs. The remedy runs `again` with the id; `tail` is the words that
- * a command needs after the id (for example a flag), and a remedy without it would give a usage error.
+ * The record of the worker. A worker with no record, or with a record that is not valid, is a wrong id (exit 2). The remedy runs `again`
+ * with an id; `tail` is the words that a command needs after the id (for example a flag), and a remedy without it would give a usage
+ * error.
  */
 export const requireRecord = async (
   deps: Deps,
@@ -311,14 +295,8 @@ export const requireRecord = async (
   const read = await readWorkerRecord(deps, home, id);
   if (!read.ok) return read;
   if (read.value.state === 'valid') return ok(read.value.record);
-  const commandFor = (word: string): string => (tail === undefined ? `${again} ${word}` : `${again} ${word} ${tail}`);
-  if (read.value.state === 'invalid' && read.value.mismatch === true) {
-    return safetyRefusal(
-      `the record ${workerPathsOf(home, id).recordFile} of the ${roles.worker} ${id} is not the record that ${program} wrote: ${read.value.reason}`,
-      `Check who changed the file, and restore it from a copy that you trust. Then run "${commandFor(id)}" again.`,
-    );
-  }
-  const listed = `Run "${commandText(commandLines.workerList)}" to see the ${roles.worker}s. Then run "${commandFor('ID')}" with the id of one of them.`;
+  const command = tail === undefined ? `${again} ID` : `${again} ID ${tail}`;
+  const listed = `Run "${commandText(commandLines.workerList)}" to see the ${roles.worker}s. Then run "${command}" with the id of one of them.`;
   return usageError(
     read.value.state === 'invalid'
       ? `the record of the ${roles.worker} ${id} is not valid: ${read.value.reason}`

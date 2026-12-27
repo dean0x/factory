@@ -125,9 +125,7 @@ type StartScreen = 'trust-question' | 'prompt' | 'other';
 
 /** Read the pane once. A capture that fails counts as `other`, so the caller keeps its own verdict. */
 const readStartScreen = async (deps: Deps, paneId: string): Promise<StartScreen> => {
-  const args = capturePaneArgs(paneId);
-  if (!args.ok) return 'other';
-  const screen = await tmuxStep(deps, args.value);
+  const screen = await tmuxStep(deps, capturePaneArgs(paneId));
   if (!screen.ok) return 'other';
   const state = readScreenState(screen.value);
   if (state.kind === 'prompt') return 'prompt';

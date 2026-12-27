@@ -6,7 +6,6 @@ import {
   absoluteGitDirOf,
   addWorkTree,
   blobTextOf,
-  branchExists,
   commonDirOf,
   defaultBranchOf,
   fetchBranches,
@@ -269,36 +268,6 @@ describe('git: the work copy of a worker', () => {
     expect(result.ok).toBe(false);
     expect(deps.calls).toEqual([]);
   });
-
-  describe('the branch of the repo', () => {
-    const asked = async (run: RunHandler) => {
-      const deps = createFakeDeps({ cwd: WS, run });
-      return { result: await branchExists(deps, CLONE, 'worker/alpha'), deps };
-    };
-
-    it('asks git for the exact branch reference, and reads exit code 0 as a branch that exists', async () => {
-      const { result, deps } = await asked(() => exited(0, 'abc123\n'));
-      expect(result).toEqual({ ok: true, value: true });
-      expect(deps.calls.map((call) => [call.command, ...call.args])).toEqual([
-        ['git', '-C', CLONE, 'rev-parse', '--verify', '--quiet', 'refs/heads/worker/alpha'],
-      ]);
-    });
-
-    it('reads exit code 1 as a branch that does not exist', async () => {
-      expect((await asked(() => exited(1))).result).toEqual({ ok: true, value: false });
-    });
-
-    it('fails for any other exit code, and when git does not run', async () => {
-      expect((await asked(() => exited(128, '', 'fatal: not a git repository'))).result).toMatchObject({ ok: false });
-      expect((await asked(() => failure('cannot run git: ENOENT'))).result).toMatchObject({ ok: false });
-    });
-
-    it('refuses a branch that is not a branch name before it runs git', async () => {
-      const deps = createFakeDeps({ cwd: WS, run: () => exited(0) });
-      expect(await branchExists(deps, CLONE, '--all')).toMatchObject({ ok: false });
-      expect(deps.calls).toEqual([]);
-    });
-  });
 });
 
 describe('git: the default branch of a clone', () => {
@@ -516,7 +485,6 @@ describe('git: the repository of a named folder', () => {
   const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<unknown>])[] = [
     ['initRootRepo', (deps) => initRootRepo(deps, dir, { paths: ['setup'], message: 'first', branch: 'main' })],
     ['gitClone', (deps) => gitClone(deps, copy, dir)],
-    ['branchExists', (deps) => branchExists(deps, dir, 'main')],
     ['addWorkTree', (deps) => addWorkTree(deps, dir, 'work', copy)],
     ['removeWorkTree', (deps) => removeWorkTree(deps, dir, copy)],
     ['fetchBranches', (deps) => fetchBranches(deps, dir, 'origin', 'work')],

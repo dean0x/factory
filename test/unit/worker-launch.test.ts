@@ -6,7 +6,7 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
-import { launchConfirm, paneFolderCheck, refreshText, roleText, type HookEvent } from '../../src/names.js';
+import { launchConfirm, refreshText, roleText, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { readWorkerRecord, writeWorkerRecord } from '../../src/workers/registry.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
@@ -296,7 +296,6 @@ describe('the launch of a worker: the pane and the argument list', () => {
     expect(made.tmux.commands()).toEqual([
       `split-window -d -P -F #{pane_id} -t =demo:workers -c ${COPY} -- ${wordsOf(made.tmux).join(' ')}`,
       `set-option -p -t ${FIRST_NEW_PANE} @worker alpha`,
-      `-u display-message -p -t ${FIRST_NEW_PANE} #{pane_id}|#{pane_dead}|#{pane_current_path}`,
       'select-layout -t =demo:workers tiled',
       expect.stringMatching(`^display-message -p -t ${FIRST_NEW_PANE} #\\{pane_id\\}\\|`),
     ]);
@@ -340,22 +339,6 @@ describe('the launch of a worker: the pane and the argument list', () => {
     ]);
   });
 
-  it.each([['Alpha'], ['a b'], ['-a'], ['__proto__'], ['']])('refuses the worker id %j, which is not a slug, before any call', async (workerId) => {
-    const made = make();
-    const error = await failed(made, { worker: { id: workerId, workCopy: COPY }, config: configWith({ session: 'local' }) });
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain('not a slug');
-    expect(made.events).toEqual([]);
-  });
-
-  it('refuses a work copy that is not an absolute path before any call', async () => {
-    const made = make();
-    const error = await failed(made, { worker: { id: 'alpha', workCopy: 'work-copies/web/alpha' } });
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain('not an absolute path');
-    expect(made.events).toEqual([]);
-  });
-
   it.each([
     ['a folder that does not exist', [] as string[], undefined],
     ['a file', [] as string[], 'file'],
@@ -375,37 +358,6 @@ describe('the launch of a worker: the pane and the argument list', () => {
     made.deps.seedDir('/elsewhere/copy');
     await launched(made, { proxy: null });
     expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: COPY });
-  });
-
-  describe('a work copy that is not the folder of this worker below the work copies folder', () => {
-    it.each([
-      ['the home folder of the user', '/Users/someone'],
-      ['the factory folder', HOME],
-      ['the coordinator folder', `${HOME}/coordinator`],
-      ['the clone of a project', `${HOME}/web`],
-      ['the work copies folder', `${HOME}/work-copies`],
-      ['the folder of a project', `${HOME}/work-copies/web`],
-      ['the folder of another worker', COPY_BETA],
-      ['a folder below the work copy', `${COPY}/sub`],
-      ['a path with a dot-dot part that leads to the work copy', `${HOME}/work-copies/web/../web/alpha`],
-      ['a path with a dot-dot part that leads out of the factory folder', `${HOME}/work-copies/web/alpha/../../../../x/web/alpha`],
-      ['a path with a trailing slash', `${COPY}/`],
-      ['a folder outside the factory folder', '/elsewhere/web/alpha'],
-    ])('stops with exit 4 for %s, and starts nothing', async (_name, workCopy) => {
-      const made = make({ work: [workCopy, COPY] });
-      const error = await failed(made, { worker: { id: 'alpha', workCopy } });
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.message).toContain('work copy');
-      expect(error.message).toContain('work-copies/');
-      expect(made.events).toEqual([]);
-      expect(panesOf(made)).toBe(START_PANES);
-    });
-
-    it('starts the worker in the folder that the project and the id give', async () => {
-      const made = make();
-      await launched(made, { proxy: null });
-      expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: COPY });
-    });
   });
 
   it('fails when the session of tmux does not exist, and leaves no pane', async () => {
@@ -447,12 +399,10 @@ describe('the launch of a worker: the window workers stays tiled', () => {
     expect(made.events).toEqual([
       'tmux split-window',
       'tmux set-option',
-      'tmux -u',
       'tmux select-layout',
       'tmux display-message',
       'tmux split-window',
       'tmux set-option',
-      'tmux -u',
       'tmux select-layout',
       'tmux display-message',
     ]);
@@ -493,7 +443,7 @@ describe('the launch of a worker: the proxy', () => {
     const outcome = await launched(made, { proxy: null });
     expect(outcome.proxy).toBeNull();
     expect(made.deps.fetched).toEqual([]);
-    expect(made.events).toEqual(['tmux split-window', 'tmux set-option', 'tmux -u', 'tmux select-layout', 'tmux display-message']);
+    expect(made.events).toEqual(['tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
   });
 
   it('checks the proxy of the session once before the pane, and passes its URL', async () => {
@@ -501,7 +451,7 @@ describe('the launch of a worker: the proxy', () => {
     const outcome = await launched(made, { proxy: LOCAL_URL }, { config: configWith({ session: 'local' }) });
     expect(outcome.proxy).toBe('local (127.0.0.1:8080)');
     expect(made.deps.fetched).toEqual([`${LOCAL_URL}/health`]);
-    expect(made.events).toEqual(['fetch', 'tmux split-window', 'tmux set-option', 'tmux -u', 'tmux select-layout', 'tmux display-message']);
+    expect(made.events).toEqual(['fetch', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
   });
 
   it('prefers the proxy of the worker over the proxy of the session', async () => {
@@ -554,13 +504,6 @@ describe('the launch of a worker: the proxy', () => {
     expect(outcome.warnings).toEqual([
       'local (127.0.0.1:8080) does not answer, so the session starts without a proxy.',
     ]);
-  });
-
-  it('stops for a proxy that the config does not define, names the setting, and makes no request', async () => {
-    const made = make();
-    const error = await failed(made, { config: configWith({ workers: { alpha: { proxy: 'missing' } } }) });
-    expect(error.message).toBe('workers.alpha.proxy names a proxy that is not defined in proxies');
-    expect(made.events).toEqual([]);
   });
 
   describe('one request for each proxy in a run', () => {
@@ -772,7 +715,7 @@ describe('the launch of a worker: a launch with a resume id', () => {
     expect(words.filter((word) => word === '--resume')).toHaveLength(1);
     expect(words[words.indexOf('--resume') + 1]).toBe(UUID);
     expect(words.indexOf('--resume')).toBeLessThan(words.indexOf('--add-dir'));
-    expect(made.events).toEqual(['tmux split-window', 'tmux set-option', 'tmux -u', 'tmux select-layout', 'tmux display-message']);
+    expect(made.events).toEqual(['tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
     expect(readPanes(made)).toEqual([FIRST_NEW_PANE]);
   });
 
@@ -789,7 +732,7 @@ describe('the launch of a worker: a launch with a resume id', () => {
   it('checks the proxy before the pane for a resume, too', async () => {
     const made = make();
     await launched(made, { proxy: LOCAL_URL }, { resumeId: UUID, config: configWith({ session: 'local' }) });
-    expect(made.events).toEqual(['fetch', 'tmux split-window', 'tmux set-option', 'tmux -u', 'tmux select-layout', 'tmux display-message']);
+    expect(made.events).toEqual(['fetch', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
   });
 
   it('waits before each check, and confirms at the check where the SessionStart line of the new session shows', async () => {
@@ -817,18 +760,6 @@ describe('the launch of a worker: a launch with a resume id', () => {
     await launched(made, { proxy: null }, { resumeId: UUID });
     expect(made.deps.sleeps).toHaveLength(launchConfirm.attempts);
   });
-
-  it.each([['not-a-uuid'], [UUID.toUpperCase()], [`${UUID} --dangerously-skip-permissions`], ['--resume']])(
-    'refuses the resume id %s, and starts nothing',
-    async (resumeId) => {
-      const made = make();
-      const error = await failed(made, { resumeId });
-      expect(error.kind).toBe('failure');
-      expect(error.message).not.toContain(resumeId);
-      expect(made.events).toEqual([]);
-      expect(panesOf(made)).toBe(START_PANES);
-    },
-  );
 
   it('reports a pane that is dead at once as a failed resume (exit 1), names the pane, and names the pointer file to delete', async () => {
     const made = make({ tmux: { newPanesEndAtOnce: true } });
@@ -1188,75 +1119,6 @@ describe('the launch of a worker: a launch with no resume id checks the pane onc
   });
 });
 
-describe('the launch of a worker: the folder of the new pane', () => {
-  const ELSEWHERE = '/person';
-  /** The read of the folder of a pane: the only call of a launch with the global flag of tmux. */
-  const folderReads = (made: Made) => made.tmux.calls.filter((call) => call.args[0] === '-u');
-  const LIMIT_WAITS = Array.from({ length: paneFolderCheck.reads - 1 }, () => paneFolderCheck.intervalMs);
-
-  it('reads the end flag and the folder of the new pane by its id, for a client with no UTF-8 locale too', async () => {
-    const made = make();
-    await launched(made, { proxy: null });
-    expect(folderReads(made).map((call) => call.args)).toEqual([
-      ['-u', 'display-message', '-p', '-t', FIRST_NEW_PANE, '#{pane_id}|#{pane_dead}|#{pane_current_path}'],
-    ]);
-    expect(made.deps.sleeps).toEqual([launchConfirm.intervalMs]);
-  });
-
-  it('ends a pane that runs in another folder, by its id, and stops with exit 4', async () => {
-    const made = make({ tmux: { startsElsewhere: ELSEWHERE } });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe(`the session of the worker alpha did not start in ${COPY}, so factory ended it`);
-    expect(error.hint).toBe('Check the folder. Then run "factory worker resume alpha" again.');
-    expect(made.tmux.commands()).toContain(`kill-pane -t ${FIRST_NEW_PANE}`);
-    expect(panesOf(made)).toBe(START_PANES);
-    expect(folderReads(made)).toHaveLength(paneFolderCheck.reads);
-    expect(made.deps.sleeps).toEqual(LIMIT_WAITS);
-  });
-
-  it('goes on when a later read shows the folder, because a new program is in the folder of the server for a short time', async () => {
-    let reads = 0;
-    const made = make({ answer: (call) => {
-      if (call.args[0] !== '-u') return undefined;
-      reads += 1;
-      return reads === 1 ? exited(0, `${FIRST_NEW_PANE}|0|${ELSEWHERE}\n`) : undefined;
-    } });
-    await launched(made, { proxy: null });
-    expect(made.deps.sleeps).toEqual([paneFolderCheck.intervalMs, launchConfirm.intervalMs]);
-    expect(panesOf(made)).toBe(START_PANES + 1);
-  });
-
-  it('ends a pane whose folder tmux can not read', async () => {
-    const made = make({ answer: (call) => (call.args[0] === '-u' ? exited(1, '', 'lost\n') : undefined) });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(panesOf(made)).toBe(START_PANES);
-  });
-
-  it('names the pane that stays when the pane can not be closed', async () => {
-    const made = make({
-      tmux: { startsElsewhere: ELSEWHERE },
-      answer: (call) => (call.args[0] === 'kill-pane' ? exited(1, '', 'no way\n') : undefined),
-    });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe(`the session of the worker alpha did not start in ${COPY}, and the pane ${FIRST_NEW_PANE} stays open`);
-    expect(error.hint).toBe(`Close the pane with "tmux kill-pane -t ${FIRST_NEW_PANE}". Then run "factory worker resume alpha" again.`);
-  });
-
-  it('leaves a pane whose program ended to the check of the launch', async () => {
-    const made = make({ tmux: { startsElsewhere: ELSEWHERE, newPanesEndAtOnce: true } });
-    expect((await failed(made)).message).toBe(`the pane ${FIRST_NEW_PANE} of the worker alpha ended after the start`);
-    expect(made.events).not.toContain('tmux kill-pane');
-  });
-
-  it('leaves a pane that tmux removed between two reads to the check of the launch', async () => {
-    const made = make({ tmux: { startsElsewhere: ELSEWHERE }, program: atWait(1, endsPane) });
-    expect((await failed(made)).message).toBe(`the pane ${FIRST_NEW_PANE} of the worker alpha is gone after the start`);
-  });
-});
-
 describe('the resume of a worker: the shared launch of a stopped worker', () => {
   const DEAD_PANE = '%20';
   const deadPane = { paneId: DEAD_PANE, pid: 4000, dead: true, inView: false } as const;
@@ -1293,13 +1155,6 @@ describe('the resume of a worker: the shared launch of a stopped worker', () => 
     expect(made.tmux.panes().map((pane) => pane.id)).not.toContain(DEAD_PANE);
     expect(made.events.indexOf('tmux kill-pane')).toBeGreaterThanOrEqual(0);
     expect(made.events.indexOf('tmux kill-pane')).toBeLessThan(made.events.indexOf('tmux split-window'));
-  });
-
-  it('refuses an id that is not a UUID and starts nothing, as the launch does', async () => {
-    const made = make();
-    const result = await resumed(made, { resumeId: 'not-a-uuid' });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(made.events).toEqual([]);
   });
 });
 

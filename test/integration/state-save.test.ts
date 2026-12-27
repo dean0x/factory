@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
-import { notOwnLocalFile } from '../../src/core/own-local.js';
+import { isOwnLocalFile } from '../../src/core/own-local.js';
 import type { Deps } from '../../src/core/deps.js';
 import { hasStateIdentity, requireStateRepoReady } from '../../src/core/git.js';
 import { commitBoardChange } from '../../src/state/board-commit.js';
@@ -144,9 +144,9 @@ it('refuses a text over the size cap before it changes the repo', async () => {
 it.each([undefined, '1'])('finds a tracked local config under another letter case (GIT_LITERAL_PATHSPECS: %s)', async (literal) => {
   vi.stubEnv('GIT_LITERAL_PATHSPECS', literal);
   await init([file('Factory.local.yaml')]);
-  expect(await notOwnLocalFile(deps, stateDir)).toContain('Git tracks factory.local.yaml.');
+  expect(await isOwnLocalFile(deps, stateDir)).toBe(false);
   await git('rm', '-q', '--cached', '--', 'Factory.local.yaml');
-  expect(await notOwnLocalFile(deps, stateDir)).toBeNull();
+  expect(await isOwnLocalFile(deps, stateDir)).toBe(true);
 });
 
 it('refuses a commit with an extra changed path', async () => {

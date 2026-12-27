@@ -37,7 +37,6 @@ const coordinatorWords = (): readonly string[] => {
   const argv = launchArgv({
     ...session,
     home: HOME,
-    coordinatorDir: layoutOf(HOME).coordinatorDir,
     stateDir: layoutOf(HOME).stateDir,
     sessionId: NODE,
     projects: [],

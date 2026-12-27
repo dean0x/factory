@@ -5,7 +5,6 @@ import {
   paneReadArgs,
   parsePaneList,
   parseSlotList,
-  runShellBackgroundArgs,
   setPaneOptionArgs,
   slotListArgs,
   splitWorkerPaneArgs,
@@ -32,11 +31,7 @@ const fakeTmux = (fixture?: TmuxFixture) => {
     if (!result.ok) throw new Error(result.error.message);
     return result.value;
   };
-  const rowsOf = (id: string): readonly PaneRow[] => {
-    const listed = parsePaneList(run(paneListArgs(id)).stdout);
-    if (!listed.ok) throw new Error(listed.error);
-    return listed.value;
-  };
+  const rowsOf = (id: string): readonly PaneRow[] => parsePaneList(run(paneListArgs(id)).stdout);
   const startSession = (id: string): void => {
     const program = ['/opt/bin/node', '/opt/lib/factory.js'] as const;
     const steps = startSteps({ id, home: '/w/node', coordinatorDir: '/w/node/coordinator', launch: ['claude'], program });
@@ -86,7 +81,7 @@ describe('the tmux fake: windows and panes', () => {
       sessions: { demo: '/w/node' },
       panes: [{ id: '%9', session: 'demo', options: { '@worker': 'alpha' }, pid: 5001 }],
     });
-    expect(run(must(paneReadArgs('%9'))).stdout).toBe('%9|5001|0|alpha\n');
+    expect(run(paneReadArgs('%9')).stdout).toBe('%9|5001|0|alpha\n');
   });
 
   it('prints the extra lines of a worker option that holds a new line, as tmux does', () => {
@@ -94,19 +89,19 @@ describe('the tmux fake: windows and panes', () => {
       sessions: { demo: '/w/node' },
       panes: [{ id: '%9', session: 'demo', options: { '@worker': 'x\n%2|1234|0|alpha' }, pid: 5001 }],
     });
-    expect(run(must(paneReadArgs('%9'))).stdout).toBe('%9|5001|0|x\n%2|1234|0|alpha\n');
+    expect(run(paneReadArgs('%9')).stdout).toBe('%9|5001|0|x\n%2|1234|0|alpha\n');
   });
 
   it('answers the read of a pane that does not exist with exit 0 and empty fields, as tmux does', () => {
     const { run } = fakeTmux({ sessions: { demo: '/w/node' } });
-    const result = run(must(paneReadArgs('%99')));
+    const result = run(paneReadArgs('%99'));
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe('|||\n');
   });
 
   it('fails the kill of a pane that does not exist, and names the pane', () => {
     const { run } = fakeTmux({ sessions: { demo: '/w/node' } });
-    const result = run(must(killPaneArgs('%99')));
+    const result = run(killPaneArgs('%99'));
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('%99');
   });
@@ -122,7 +117,7 @@ describe('the tmux fake: windows and panes', () => {
     startSession('demo');
     const made = run(must(splitWorkerPaneArgs({ id: 'demo', cwd: '/w/node/work-copies/a', command: ['env', 'claude'] })));
     expect(made.stdout).toBe('%3\n');
-    expect(run(must(setPaneOptionArgs('%3', '@worker', 'alpha'))).exitCode).toBe(0);
+    expect(run(setPaneOptionArgs('%3', '@worker', 'alpha')).exitCode).toBe(0);
     expect(rowsOf('demo').at(-1)).toEqual({ paneId: '%3', pid: 4003, dead: false, worker: 'alpha' });
     expect(log.panes().at(-1)).toMatchObject({
       window: 'workers',
@@ -145,13 +140,13 @@ describe('the tmux fake: windows and panes', () => {
 
   it('ends a pane by its id, and ends the window and then the session with its last pane', () => {
     const { log, run } = fakeTmux({ sessions: { demo: '/w/node' } });
-    expect(run(must(killPaneArgs('%2'))).exitCode).toBe(0);
+    expect(run(killPaneArgs('%2')).exitCode).toBe(0);
     expect(where(log)).toEqual(['%0@view', '%1@view']);
     expect(run(['new-window', '-d', '-t', '=demo:', '-n', 'workers']).exitCode).toBe(0);
     expect(where(log)).toEqual(['%0@view', '%1@view', '%3@workers']);
-    run(must(killPaneArgs('%0')));
-    run(must(killPaneArgs('%1')));
-    run(must(killPaneArgs('%3')));
+    run(killPaneArgs('%0'));
+    run(killPaneArgs('%1'));
+    run(killPaneArgs('%3'));
     expect(log.panes()).toEqual([]);
     expect(log.sessions().has('demo')).toBe(false);
   });
@@ -159,9 +154,9 @@ describe('the tmux fake: windows and panes', () => {
   it('swaps two panes: each pane keeps its id and options, and takes the place of the other', () => {
     const { log, run, rowsOf } = fakeTmux({ sessions: { demo: null } });
     run(must(splitWorkerPaneArgs({ id: 'demo', cwd: '/w', command: ['claude'] })));
-    run(must(setPaneOptionArgs('%3', '@worker', 'alpha')));
-    run(must(setPaneOptionArgs('%1', '@slot', 'board')));
-    expect(run(must(swapPaneArgs('%3', '%1'))).exitCode).toBe(0);
+    run(setPaneOptionArgs('%3', '@worker', 'alpha'));
+    run(setPaneOptionArgs('%1', '@slot', 'board'));
+    expect(run(swapPaneArgs('%3', '%1')).exitCode).toBe(0);
     expect(log.panes().find((pane) => pane.id === '%3')).toMatchObject({ window: 'view', options: { '@worker': 'alpha' } });
     expect(log.panes().find((pane) => pane.id === '%1')).toMatchObject({ window: 'workers', options: { '@slot': 'board' } });
     expect(rowsOf('demo').map((row) => row.paneId)).toEqual(['%0', '%3', '%2', '%1']);
@@ -169,22 +164,22 @@ describe('the tmux fake: windows and panes', () => {
 
   it('records a background shell call and does nothing else', () => {
     const { log, run } = fakeTmux({ sessions: { demo: null } });
-    expect(run(must(runShellBackgroundArgs('sleep 900'))).exitCode).toBe(0);
+    expect(run(['run-shell', '-b', 'sleep 900']).exitCode).toBe(0);
     expect(log.commands().at(-1)).toBe('run-shell -b sleep 900');
     expect(log.panes()).toHaveLength(3);
   });
 
   it('unsets a pane option, and leaves the other options of the pane', () => {
     const { log, run } = fakeTmux({ sessions: { demo: null } });
-    run(must(setPaneOptionArgs('%1', '@slot_summon', '%2:abc')));
+    run(setPaneOptionArgs('%1', '@slot_summon', '%2:abc'));
     expect(log.panes()[1]?.options).toEqual({ '@slot': 'board', '@slot_summon': '%2:abc' });
-    expect(run(must(unsetPaneOptionArgs('%1', '@slot_summon'))).exitCode).toBe(0);
+    expect(run(unsetPaneOptionArgs('%1', '@slot_summon')).exitCode).toBe(0);
     expect(log.panes()[1]?.options).toEqual({ '@slot': 'board' });
   });
 
   it('lists the slot marks: the board pane and the summon mark of the board pane', () => {
     const { run } = fakeTmux({ sessions: { demo: null } });
-    run(must(setPaneOptionArgs('%1', '@slot_summon', `%2:${'a'.repeat(32)}`)));
+    run(setPaneOptionArgs('%1', '@slot_summon', `%2:${'a'.repeat(32)}`));
     const rows = parseSlotList(run(slotListArgs('demo')).stdout);
     expect(rows).toEqual({
       ok: true,
@@ -347,7 +342,7 @@ describe('the tmux fake: the shell text of a summon', () => {
   const TOKEN = '0123456789abcdef0123456789abcdef';
 
   it('gives the tmux call of the shell text, with no wait, and the quoted words as one word each', () => {
-    const text = must(summonTimerArgs({ seconds: 900, board: '%5', pane: '%3', token: TOKEN })).at(-1) ?? '';
+    const text = summonTimerArgs({ seconds: 900, board: '%5', pane: '%3', token: TOKEN }).at(-1) ?? '';
     expect(tmuxCallOfShellText(text)).toEqual([
       'if-shell',
       '-F',
@@ -371,7 +366,7 @@ describe('the tmux fake: the shell text of a summon', () => {
   });
 
   it('leaves the `; true` after the call out of the call', () => {
-    const text = must(summonTimerArgs({ seconds: 900, board: '%5', pane: '%3', token: TOKEN })).at(-1) ?? '';
+    const text = summonTimerArgs({ seconds: 900, board: '%5', pane: '%3', token: TOKEN }).at(-1) ?? '';
     expect(text.endsWith("'; true")).toBe(true);
     expect(tmuxCallOfShellText(text).at(-1)).toBe('swap-pane -d -s %3 -t %5 ; set-option -p -u -t %5 @slot_summon');
   });
@@ -499,10 +494,10 @@ describe('the tmux fake: calls that fail', () => {
   it('fails a pane call for a pane that does not exist, and names the pane', () => {
     const { run } = fakeTmux({ sessions: { demo: null } });
     for (const args of [
-      must(killPaneArgs('%99')),
-      must(setPaneOptionArgs('%99', '@worker', 'a')),
-      must(swapPaneArgs('%99', '%1')),
-      must(swapPaneArgs('%1', '%99')),
+      killPaneArgs('%99'),
+      setPaneOptionArgs('%99', '@worker', 'a'),
+      swapPaneArgs('%99', '%1'),
+      swapPaneArgs('%1', '%99'),
     ]) {
       const result = run(args);
       expect(result.exitCode).toBe(1);

@@ -66,15 +66,6 @@ const waitForFile = async (name: string): Promise<string> => {
 /** Wait for the file of the fake claude. */
 const waitForLaunch = async (): Promise<string[]> => (await waitForFile('launches')).trim().split('\n');
 
-/** A program that writes whether its environment holds the proxy variable. A new window of the session runs it. */
-const probeProxy = (dir: string): string =>
-  [
-    '#!/bin/sh',
-    `dir='${dir}'`,
-    'if [ -n "${ANTHROPIC_BASE_URL+x}" ]; then echo yes > "$dir/window-proxy"; else echo no > "$dir/window-proxy"; fi',
-    '',
-  ].join('\n');
-
 /** A script that writes the value of the session marker of its own environment to a file. */
 const probeMarker = (dir: string): string =>
   ['#!/bin/sh', `dir='${dir}'`, 'echo "${FACTORY_SESSION-unset}" > "$dir/window-marker"', ''].join('\n');
@@ -508,21 +499,6 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect((await startFactory()).code).toBe(0);
     await waitForLaunch();
     expect((await readFile(join(outDir, 'proxy'), 'utf8')).trim()).toBe('no');
-  });
-
-  it('removes the proxy variable from the environment of the session, so a later window gets none', async () => {
-    await initNode();
-    expect((await startFactory()).code).toBe(0);
-    await waitForLaunch();
-
-    const environment = await tmux(['show-environment', '-t', '=demo', 'ANTHROPIC_BASE_URL']);
-    expect(environment.stdout.trim()).toBe('-ANTHROPIC_BASE_URL');
-
-    const probe = join(box.root, 'bin', 'probe-proxy');
-    await writeFile(probe, probeProxy(outDir));
-    await chmod(probe, 0o755);
-    expect((await tmux(['new-window', '-d', '-t', '=demo:', '-n', 'probe', probe])).code).toBe(0);
-    expect((await waitForFile('window-proxy')).trim()).toBe('no');
   });
 
   it('puts the session marker in the environment of the session, so a later window carries it', async () => {

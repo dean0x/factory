@@ -64,10 +64,8 @@ const readPaneList = async (deps: Deps, args: TmuxArgs): Promise<CliResult<strin
 const readPaneIds = async (deps: Deps): Promise<CliResult<ReadonlyMap<number, string | null>>> => {
   const list = await readPaneList(deps, allPaneListArgs());
   if (!list.ok) return list;
-  const rows = parsePaneList(list.value);
-  if (!rows.ok) return failure(`cannot read the list of panes: ${rows.error}`);
   const panes = new Map<number, string | null>();
-  for (const row of rows.value) addPane(panes, row);
+  for (const row of parsePaneList(list.value)) addPane(panes, row);
   return ok(panes);
 };
 

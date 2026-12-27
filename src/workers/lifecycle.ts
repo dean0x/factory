@@ -66,7 +66,7 @@ const requireLaunchable = async (
 ): Promise<CliResult<void>> => {
   const { home, config, again } = request;
   const folder = workerFolderOf(record);
-  const checked = await requireWorkerFolder(deps, home, record, again);
+  const checked = await requireWorkerFolder(deps, record, again);
   if (!checked.ok) return checked;
   const { idle_compaction: idleCompaction } = config.core.session;
   const settings = await requireHookTarget(deps, {

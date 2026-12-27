@@ -2,10 +2,10 @@ import { z } from 'zod';
 import { failure, type CliResult } from '../cli/errors.js';
 import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
-import { notOwnLocalFile } from '../core/own-local.js';
+import { isOwnLocalFile } from '../core/own-local.js';
 import { ok } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
-import { hookNames, statuslineKeyPath, statuslinePrefixOf, statuslineTextOf } from '../names.js';
+import { files, hookNames, statuslineKeyPath, statuslinePrefixOf, statuslineTextOf } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { parseJsonText } from '../state/load.js';
 import { parsePercent, writeLastSeen } from '../workers/last-seen.js';
@@ -15,7 +15,7 @@ import { hasFactoryHome, sessionIdentityOf, type SessionIdentity } from './hook.
  * The status line wrapper (design 4.6): Claude Code runs `<program> hook statusline` and passes the status line input as
  * JSON on stdin. The wrapper records the context percent in the last-seen line of the session, then shows the status line:
  * the output of the command in `session.statusline` or the short line `context N%`. The command runs only from the own local file
- * of the user (`notOwnLocalFile`). A checked config supplies the node id and layer at the start of the first line. The wrapper
+ * of the user (`isOwnLocalFile`). A checked config supplies the node id and layer at the start of the first line. The wrapper
  * reads only the session id, model id and context window fields from stdin. The schema drops the transcript path without opening
  * the file. The caller turns every result into exit 0.
  */
@@ -108,11 +108,11 @@ const sessionConfigOf = async (deps: Deps, home: string, registry: RecipeRegistr
   return ok({ command: session.statusline, id: node.id, layer: node.layer });
 };
 
-/** The command of the owner, or null when the config names none. The error says why the local file does not count. */
-const ownCommandOf = async (deps: Deps, home: string, command: string | null): Promise<CliResult<string | null>> => {
-  const reason = command === null ? null : await notOwnLocalFile(deps, home);
-  return reason === null ? ok(command) : failure(`the command in ${statuslineKeyPath} is not used. ${reason}`);
-};
+/** The command of the owner, or null when the config names none. A command that does not count is a failure. */
+const ownCommandOf = async (deps: Deps, home: string, command: string | null): Promise<CliResult<string | null>> =>
+  command === null || (await isOwnLocalFile(deps, home))
+    ? ok(command)
+    : failure(`the command in ${statuslineKeyPath} counts only when git does not track ${files.localConfig}`);
 
 /**
  * The stdout of the command of the owner. The command gets the input text as it came and the environment of this process.

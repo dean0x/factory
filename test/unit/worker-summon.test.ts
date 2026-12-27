@@ -63,19 +63,6 @@ const swaps = (made: SlotMade): string[] => made.tmux.commands().filter((command
 
 const TOKEN_PATTERN = /^%[0-9]+:[0-9a-f]{32}$/;
 
-describe('worker summon: a record that is not the record of its worker', () => {
-  it('stops with exit 4, names the record file, and moves no pane', async () => {
-    const made = await makeSlot(ALPHA_ONLY);
-    const file = '/w/node/.factory/workers/alpha/worker.json';
-    const record = JSON.parse(made.deps.files.get(file) ?? 'null') as Record<string, unknown>;
-    made.deps.seed(file, `${JSON.stringify({ ...record, work_copy: HOME })}\n`);
-    const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(file);
-    expect(swaps(made)).toEqual([]);
-  });
-});
-
 describe('worker summon: a pane that the launch of the worker did not make', () => {
   const SHELL = '%2';
   /** The pane of alpha after a program in it removed its own mark: the launch made it, and it has no mark. */

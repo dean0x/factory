@@ -143,9 +143,7 @@ export const readScreenState = (screen: string): ScreenState => {
  * is exit 3.
  */
 const requireNoMode = async (readTmux: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
-  const read = paneModeArgs(pane);
-  if (!read.ok) return failure(read.error);
-  const answer = await readTmux(read.value);
+  const answer = await readTmux(paneModeArgs(pane));
   if (!answer.ok) return answer;
   const mode = parsePaneMode(answer.value);
   switch (mode) {
@@ -170,9 +168,7 @@ type PromptCheck = 'require-normal' | 'allow-missing';
 
 /** Check the prompt and dialog state with one capture. */
 const requireTypedScreen = async (readTmux: ReadTmux, pane: string, thenAgain: string, prompt: PromptCheck): Promise<CliResult<void>> => {
-  const capture = capturePaneArgs(pane);
-  if (!capture.ok) return failure(capture.error);
-  const screen = await readTmux(capture.value);
+  const screen = await readTmux(capturePaneArgs(pane));
   if (!screen.ok) return screen;
   const clearBox = `Look at pane ${pane} and clear its input box. ${thenAgain}`;
   const { kind } = readScreenState(screen.value);
@@ -205,9 +201,7 @@ const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string,
 
 /** An absent or unreadable flag gives no assurance that only one pane gets the keys. */
 const requireSingleInput = async (read: ReadTmux, pane: string): Promise<CliResult<void>> => {
-  const args = paneSyncArgs(pane);
-  if (!args.ok) return failure(args.error);
-  const synced = await read(args.value);
+  const synced = await read(paneSyncArgs(pane));
   return synced.ok && synced.value.trim() === '0' ? ok(undefined) : failure(`cannot confirm single-pane input for pane ${pane}`);
 };
 

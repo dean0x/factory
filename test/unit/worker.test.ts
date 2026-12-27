@@ -41,7 +41,6 @@ import { atWait, endsPane, startsSession, withProgram, type Program } from '../h
 
 const HOME = '/w/node';
 const CLONE = '/w/node/web';
-const COPIES = '/w/node/work-copies';
 const PROJECT_COPIES = '/w/node/work-copies/web';
 const COPY = '/w/node/work-copies/web/alpha';
 const SETTINGS_FILE = '/w/node/work-copies/web/alpha/.claude/settings.local.json';
@@ -125,8 +124,6 @@ interface Setup {
   readonly machine?: Partial<Record<FactName, string | null>>;
   /** The path whose exclusive write fails. */
   readonly failWrite?: string;
-  /** True: git says that the project folder is not the top of a work tree. */
-  readonly notRepo?: boolean;
   /** After a TERM, a process still runs for this many checks, and then it ends. Default: 0. */
   readonly termEndsAfterChecks?: number;
   /** What the program of a new pane does while the launch waits. Default: nothing, the pane stays alive and writes nothing. */
@@ -163,6 +160,9 @@ const gitAnswer = (setup: Setup, made: () => FakeDeps) => (call: RunCall) => {
   if (call.args[2] === 'worktree') {
     if ((setup.worktreeExit ?? 0) !== 0) return exited(setup.worktreeExit ?? 0, '', 'fatal: cannot make the work copy\n');
     const folder = call.args[call.args.length - 1] ?? '';
+    const branch = call.args[5] ?? '';
+    if ((setup.branches ?? []).includes(branch)) return exited(255, '', `fatal: a branch named '${branch}' already exists\n`);
+    if (made().dirs.has(folder)) return exited(128, '', `fatal: '${folder}' already exists\n`);
     made().seedDir(folder);
     for (const entry of headOf(setup)) {
       if (entry.text !== undefined && entry.mode !== LINK_MODE) made().seed(`${folder}/${entry.path}`, entry.text);
@@ -178,16 +178,11 @@ const gitAnswer = (setup: Setup, made: () => FakeDeps) => (call: RunCall) => {
     const entry = entries.find((candidate) => hex(entries.indexOf(candidate) + 1) === call.args[4]);
     return entry?.text === undefined ? exited(128, '', 'fatal: Not a valid object name\n') : exited(0, entry.text);
   }
-  if (command.startsWith('rev-parse --verify --quiet refs/heads/')) {
-    return (setup.branches ?? []).includes(command.slice('rev-parse --verify --quiet refs/heads/'.length)) ? exited(0, 'abc123\n') : exited(1);
-  }
   if (command === 'rev-parse --show-toplevel') {
     return setup.tree === undefined ? exited(128, '', 'fatal: not a git repository\n') : exited(0, `${setup.tree}\n`);
   }
   if (command === 'rev-parse --git-common-dir') return exited(0, '.git\n');
-  if (command === 'rev-parse --is-inside-work-tree --show-prefix') {
-    return setup.notRepo === true && call.args[1] === CLONE ? exited(128, '', 'fatal: not a git repository\n') : exited(0, 'true\n\n');
-  }
+  if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
   if (command === 'ls-files -z') return exited(0, (setup.tracked ?? []).map((path) => `${path}\0`).join(''));
   if (call.args[2] === 'check-ignore') {
     const asked = call.args.slice(call.args.indexOf('--') + 1);
@@ -752,36 +747,46 @@ describe('worker new --in', () => {
   });
 
   it.each([
-    { path: 'relative-folder', reason: 'absolute path' },
-    { path: '/work/folder-link', reason: 'a link leads to it' },
-    { path: '/work/missing-folder', reason: 'is not a folder' },
-  ])('refuses $path before any write', async ({ path, reason }) => {
-    const made = inFolder({ links: { '/work/folder-link': FOLDER }, seed: { '/work/folder-link': null } });
-    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
-    expect(result.code, result.error).toBe(path === '/work/missing-folder' ? 1 : 4);
-    expect(result.error).toContain(reason);
-    expectNothingChanged(made);
-  });
-
-  it.each([`${FOLDER}/`, `${FOLDER}//`])('records the folder with no slash at the end for %s', async (typed) => {
-    const made = inFolder();
-    const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? typed : word));
+    { typed: '.', cwd: FOLDER },
+    { typed: 'folder with spaces', cwd: '/work' },
+    { typed: './folder with spaces/', cwd: '/work' },
+    { typed: `${FOLDER}/`, cwd: '/w' },
+    { typed: `${FOLDER}//`, cwd: '/w' },
+    { typed: `${FOLDER}/./`, cwd: '/w' },
+    { typed: '/work/folder-link', cwd: '/w' },
+    { typed: '/work/folder-link/', cwd: '/w' },
+  ])('records the real path of the folder for $typed in $cwd', async ({ typed, cwd }) => {
+    const made = inFolder({ links: { '/work/folder-link': FOLDER } });
+    const result = await runNewCli({ ...made, deps: { ...made.deps, cwd } }, FOLDER_ARGS.map((word) => word === FOLDER ? typed : word));
     expect(result.code, result.error).toBe(0);
     expect(recordOf(made)['folder']).toBe(FOLDER);
     expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: FOLDER, options: { '@worker': 'alpha' } });
   });
 
   it.each([
-    { path: '/work/folder-link/', code: 4, reason: 'a link leads to it' },
-    { path: '//', code: 4, reason: 'absolute path' },
-    { path: `${FOLDER}/./`, code: 4, reason: 'absolute path' },
-    { path: 'relative-folder/', code: 4, reason: 'absolute path' },
-  ])('still refuses $path with a slash at the end', async ({ path, code, reason }) => {
-    const made = inFolder({ links: { '/work/folder-link': FOLDER }, seed: { '/work/folder-link': null } });
+    { path: '/work/missing-folder', code: 1, reason: 'is not a folder' },
+    { path: `${FOLDER}/keep.txt`, code: 1, reason: 'is not a folder' },
+    { path: '', code: 2, reason: 'exactly one of --project and --in' },
+  ])('refuses the path "$path" before any write', async ({ path, code, reason }) => {
+    const made = inFolder();
     const result = await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? path : word));
     expect(result.code, result.error).toBe(code);
     expect(result.error).toContain(reason);
     expectNothingChanged(made);
+  });
+
+  it('keeps the record of another worker with the same id, starts no pane, and asks for another id', async () => {
+    const made = inFolder({ seed: { '/work/other': null } });
+    expect((await runNewCli(made, FOLDER_ARGS.map((word) => word === FOLDER ? '/work/other' : word))).code).toBe(0);
+    const [record, panes] = [made.deps.files.get(RECORD), made.tmux.panes().length];
+    const result = await runNewCli(made);
+    expect(result.code, result.error).toBe(1);
+    expect(result.error).toContain('the worker alpha: it has a record already');
+    expect(result.error).toContain(`Choose another id. Then run "factory worker new ID --in '${FOLDER}'" again.`);
+    expect(result.error).not.toContain('dismiss');
+    expect(made.deps.files.get(RECORD)).toBe(record);
+    expect(made.deps.files.has(FOLDER_SETTINGS)).toBe(false);
+    expect(made.tmux.panes()).toHaveLength(panes);
   });
 
   it('refuses a settings file that is not JSON before any write', async () => {
@@ -829,13 +834,6 @@ describe('worker new --in', () => {
     expect(result.error).toContain('--in belongs to new only');
     expectNothingChanged(made);
   });
-
-  it('shows that --in needs an absolute path without links', async () => {
-    const result = await runNewCli(inFolder(), ['worker', '--help']);
-    expect(result.code, result.error).toBe(0);
-    expect(result.text).toContain('--in FOLDER');
-    expect(result.text).toContain('Use an absolute path with no links.');
-  });
 });
 
 describe('worker new: the checks before any write', () => {
@@ -865,7 +863,7 @@ describe('worker new: the checks before any write', () => {
     expectNothingChanged(made);
   });
 
-  it('exits 2 for the id of a child, names a remedy, and changes nothing', async () => {
+  it('takes the id of a child', async () => {
     const config = sampleConfig();
     const made = make({
       config: {
@@ -877,72 +875,53 @@ describe('worker new: the checks before any write', () => {
         },
       },
     });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toBe('the id alpha is the id of a child of this node');
-    expect(error.hint).toContain('factory worker new');
-    expectNothingChanged(made);
+    await succeeded(made);
+    expect(made.deps.files.has(RECORD)).toBe(true);
   });
+});
 
-  it('exits 2 for an id that has a record, and changes nothing more', async () => {
+describe('worker new: an id that is in use', () => {
+  it('changes nothing for the id of a worker of the same project, and names no command that removes that worker', async () => {
     const made = make();
     await succeeded(made);
-    const before = { files: new Map(made.deps.files), dirs: new Set(made.deps.dirs), splits: made.events.filter((e) => e === 'tmux split-window').length };
+    const before = { files: new Map(made.deps.files), dirs: new Set(made.deps.dirs), panes: made.tmux.panes().length };
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('has a record already');
-    expect(error.hint).toContain('factory worker new');
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain('already exists');
+    expect(error.hint).toContain('choose another id');
+    expect(error.hint).toContain('"factory worker new ID --project web" again');
+    expect(error.hint).not.toMatch(/worktree remove|branch -D|dismiss/);
     expect(new Map(made.deps.files)).toEqual(before.files);
     expect(new Set(made.deps.dirs)).toEqual(before.dirs);
-    expect(made.events.filter((e) => e === 'git worktree-add')).toHaveLength(1);
-    expect(made.events.filter((e) => e === 'tmux split-window')).toHaveLength(before.splits);
-  });
-
-  it('exits 2 for an id whose work copy folder exists', async () => {
-    const made = make({ seed: { [COPY]: null } });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('work-copies/web/alpha exists already');
-    expectNothingChanged(made);
-  });
-
-  it('exits 2 for an id whose branch exists in the clone', async () => {
-    const made = make({ branches: [BRANCH] });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(`the branch ${BRANCH} exists already in the project web`);
-    expectNothingChanged(made);
-  });
-
-  it('exits 2 for an id whose record is not valid, and does not write over it', async () => {
-    const made = make({ seed: { [RECORD]: '{"broken"' } });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('record that is not valid');
-    expect(made.deps.files.get(RECORD)).toBe('{"broken"');
-    expectNothingChanged(made);
+    expect(made.tmux.panes()).toHaveLength(before.panes);
   });
 
   it.each([
-    ['work-copies is a file', { seed: { [COPIES]: 'text' } }, 'work-copies is not a folder'],
-    ['work-copies/web is a file', { seed: { [PROJECT_COPIES]: 'text' } }, 'work-copies/web is not a folder'],
-  ] as const)('exits 4 when %s, and changes nothing', async (_name, setup, message) => {
+    ['the branch exists in the clone', { branches: [BRANCH] }],
+    ['the work copy folder exists', { seed: { [COPY]: null } }],
+  ] satisfies readonly (readonly [string, Setup])[])('stops when %s, and writes nothing', async (_name, setup) => {
     const made = make(setup);
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(message);
-    expect(error.hint).toContain('factory');
-    expectNothingChanged(made);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain('already exists');
+    expect(error.hint).toContain('choose another id');
+    expectNothingChanged({ ...made, events: made.events.filter((event) => event !== 'git worktree-add') });
   });
 
-  it('fails for a project folder that is not the top of a git work tree, before any change', async () => {
-    const made = make({ notRepo: true });
+  it.each([
+    ['a worker with a folder', `${JSON.stringify({ schema: 'factory.worker/v1', id: 'alpha', folder: '/work/other', created_at: '2030-01-01T00:00:00.000Z' })}\n`],
+    ['a file that is not valid', '{"broken"'],
+  ])('keeps the record of %s, and names only the steps that remove the new work copy', async (_name, text) => {
+    const made = make({ seed: { [RECORD]: text } });
     const error = await failed(made);
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain('the clone of the project web');
-    expect(error.message).toContain('is not a git work tree');
-    expect(error.hint).toContain('factory worker new');
-    expectNothingChanged(made);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain('it has a record already');
+    expect(error.hint).toContain(`The work copy ${COPY} and the branch ${BRANCH} stay with no record.`);
+    expect(error.hint).toContain(`"${REMOVE_COPY}"`);
+    expect(error.hint).toContain('Choose another id. Then run "factory worker new ID --project web" again.');
+    expect(error.hint).not.toContain('dismiss');
+    expect(made.deps.files.get(RECORD)).toBe(text);
+    expect(made.events).not.toContain('tmux split-window');
   });
 });
 
@@ -1275,7 +1254,7 @@ describe('worker new: the machine limits', () => {
 });
 
 describe('worker new: the plan checks of a new worker', () => {
-  it('refuses the id of the node and an id that has a record with exit 2', async () => {
+  it('refuses the id of the node with exit 2, and an id in use with exit 1', async () => {
     const made = make();
     const runNew = async (id: string): Promise<readonly [number, string]> => {
       const sink = captureSink();
@@ -1284,8 +1263,7 @@ describe('worker new: the plan checks of a new worker', () => {
     };
     expect(await runNew('demo')).toEqual([2, expect.stringContaining('the id of this node')]);
     expect((await runNew('alpha'))[0]).toBe(0);
-    expect(await runNew('alpha')).toEqual([2, expect.stringContaining('has a record already')]);
-    expect(made.events.filter((event) => event === 'git worktree-add')).toHaveLength(1);
+    expect(await runNew('alpha')).toEqual([1, expect.stringContaining('already exists')]);
   });
 });
 
@@ -1394,13 +1372,9 @@ describe('worker new --in: a folder name that holds a hash sign', () => {
 });
 
 describe('worker new --in: a failure after the record exists', () => {
-  const config = sampleConfig();
-  const badModel = { ...config, core: { ...config.core, session: { ...config.core.session, model: 'not valid' } } };
-
   it.each([
     { fault: 'inbox', setup: { seed: { [INBOX]: 'in the way\n' } }, message: `cannot create ${INBOX}`, pane: false },
     { fault: 'assignment', setup: { seed: { '/work/task.md': 'Do the task.' }, failWrite: `${INBOX}/assignment.md` }, message: 'disk full', pane: false },
-    { fault: 'launch arguments', setup: { config: badModel }, message: 'a model name with a space', pane: false },
     { fault: 'settings write', setup: { failWrite: FOLDER_SETTINGS }, message: 'disk full', pane: false },
     { fault: 'proxy', setup: { config: withSessionProxy(sampleConfig()), fetch: () => failure('no answer') }, message: 'does not answer', pane: false },
     { fault: 'split', setup: { tmux: { failing: 'split-window' } }, message: 'split-window failed', pane: true },
@@ -1520,15 +1494,14 @@ describe('worker new: a failure after the work copy exists', () => {
     expect(error.hint).toContain("git -C '/w/node/we{b,c}' worktree remove");
   });
 
-  it('fails before it writes anything when git can not make the work copy, and says what git can keep and how to remove it', async () => {
+  it('fails before it writes anything when git can not make the work copy, and says what git can keep', async () => {
     const made = make({ worktreeExit: 128 });
     const error = await failed(made);
     expect(error.kind).toBe('failure');
     expect(error.message).toContain('cannot make the work copy');
     expect(error.hint).toContain(`Git can keep the branch ${BRANCH} and the folder ${COPY} after a failure.`);
-    expect(error.hint).toContain(`"${REMOVE_COPY}"`);
-    expect(error.hint).toContain(`"${DELETE_BRANCH}"`);
-    expect(error.hint).toContain('"factory worker new alpha --project web" again');
+    expect(error.hint).not.toMatch(/worktree remove|branch -D/);
+    expect(error.hint).toContain('"factory worker new ID --project web" again');
     expectNothingChanged({ ...made, events: made.events.filter((event) => event !== 'git worktree-add') });
   });
 
@@ -1536,7 +1509,7 @@ describe('worker new: a failure after the work copy exists', () => {
     const made = make({ failWrite: RECORD });
     const error = await failed(made);
     expect(error.kind).toBe('failure');
-    expect(error.hint).toContain(`The work copy ${COPY} and the branch ${BRANCH} stay, and the worker has no record.`);
+    expect(error.hint).toContain(`The work copy ${COPY} and the branch ${BRANCH} stay with no record.`);
     expect(error.hint).toContain(`"${REMOVE_COPY}"`);
     expect(error.hint).toContain(`"${DELETE_BRANCH}"`);
     expect(error.hint).toContain('"factory worker new alpha --project web" again');
@@ -1551,7 +1524,7 @@ describe('worker new: a failure after the work copy exists', () => {
     expect(error.kind).toBe('failure');
     expect(error.message).toContain(`cannot create ${INBOX}`);
     expectKeptCopyHint(error);
-    expect(error.hint).not.toContain('has no record');
+    expect(error.hint).not.toContain('with no record');
     expect(error.hint).not.toContain('does not make the exclude entry');
     expect(made.deps.files.has(RECORD)).toBe(true);
     expect(made.events).not.toContain('tmux split-window');
@@ -2396,50 +2369,6 @@ describe('worker resume: a pane that the launch of the worker did not make', () 
     await resumed(made);
     expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);
     expect(made.tmux.panes().at(-1)).toMatchObject({ id: NEW_PANE });
-  });
-});
-
-describe('worker stop and resume: a record that is not the record of its worker is exit 4', () => {
-  /** The record of alpha as the file holds it, with the fields of the change. A program with write access to the state folder can do this. */
-  const forge = (made: Made, fields: Record<string, unknown>): void => {
-    const record = JSON.parse(made.deps.files.get(RECORD) ?? 'null') as Record<string, unknown>;
-    made.deps.seed(RECORD, `${JSON.stringify({ ...record, ...fields })}\n`);
-  };
-
-  const FORGED: readonly (readonly [string, Record<string, unknown>])[] = [
-    ['the home folder of the user', { work_copy: '/Users/someone' }],
-    ['the factory folder', { work_copy: HOME }],
-    ['the coordinator folder', { work_copy: `${HOME}/coordinator` }],
-    ['a folder of another project', { work_copy: `${COPIES}/api/alpha` }],
-    ['a path with a dot-dot part', { work_copy: `${PROJECT_COPIES}/../web/alpha` }],
-    ['a branch of another worker', { branch: 'worker/beta' }],
-  ];
-
-  it.each(FORGED)('refuses to resume a worker whose record has %s, names the file, and starts nothing', async (_name, fields) => {
-    const made = await withWorkers();
-    forge(made, fields);
-    const error = await resumeFailed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(RECORD);
-    expect(error.message).toMatch(/work copy|branch/);
-    expect(made.events).not.toContain('tmux split-window');
-    expect(made.tmux.panes()).toHaveLength(3);
-  });
-
-  it.each(FORGED)('refuses to stop a worker whose record has %s, and sends nothing', async (_name, fields) => {
-    const made = await withWorkers({ tmux: { panes: [alphaPane()] } });
-    forge(made, fields);
-    const error = await stopFailed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(RECORD);
-    expect(made.deps.terminated).toEqual([]);
-    expect(killed(made)).toEqual([]);
-  });
-
-  it('resumes the worker whose record has the work copy and the branch that its project and id give', async () => {
-    const made = await withWorkers();
-    expect(await resumed(made)).toMatchObject({ failed: false });
-    expect(made.tmux.panes().at(-1)).toMatchObject({ cwd: COPY });
   });
 });
 

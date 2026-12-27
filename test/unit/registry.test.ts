@@ -348,83 +348,25 @@ describe('readWorkerRecord', () => {
     expect(JSON.stringify(read)).not.toContain('secret');
   });
 
-  describe('a record whose work copy or branch is not the one that the project and the id give', () => {
+  describe('the work copy and the branch of a record', () => {
     const EXPECTED_COPY = `${HOME}/work-copies/web/web-search`;
 
     it.each([
-      ['the home folder of the user', '/Users/someone'],
-      ['the factory folder', HOME],
-      ['the coordinator folder', `${HOME}/coordinator`],
-      ['the clone of the project', `${HOME}/web`],
-      ['a folder of another project', `${HOME}/work-copies/api/web-search`],
-      ['the folder of another worker', `${HOME}/work-copies/web/other`],
-      ['the folder of the project, with no id', `${HOME}/work-copies/web`],
-      ['a folder below the work copy', `${EXPECTED_COPY}/sub`],
-      ['a path with a dot-dot part that leads to the work copy', `${HOME}/work-copies/web/../web/web-search`],
-      ['a path with a dot part', `${HOME}/work-copies/web/./web-search`],
-      ['a path with a double slash', `${HOME}/work-copies//web/web-search`],
-      ['a path with a trailing slash', `${EXPECTED_COPY}/`],
-      ['the work copy of the same name in another factory folder', '/other/node/work-copies/web/web-search'],
-    ])('gives invalid, marked as a mismatch, for a work copy that is %s', async (_name, workCopy) => {
+      ['the factory folder', { work_copy: HOME }],
+      ['a folder of another project', { work_copy: `${HOME}/work-copies/api/web-search` }],
+      ['the same place in another factory folder', { work_copy: '/other/node/work-copies/web/web-search' }],
+      ['another branch', { branch: 'main' }],
+    ])('come from the project and the id, also when the file holds %s', async (_name, change) => {
       const deps = make();
-      seedRecord(deps, 'web-search', { work_copy: workCopy });
-      const read = await readOf(deps);
-      expect(read).toMatchObject({ state: 'invalid', mismatch: true });
-      expect(JSON.stringify(read)).toContain('work copy');
-      expect(JSON.stringify(read)).toContain(EXPECTED_COPY);
-    });
-
-    it.each([
-      ['the branch of another worker', 'worker/other'],
-      ['a branch of the project', 'main'],
-      ['a branch with another prefix', 'factory/web-search'],
-      ['the branch with a part below it', 'worker/web-search/x'],
-    ])('gives invalid, marked as a mismatch, for a branch that is %s', async (_name, branch) => {
-      const deps = make();
-      seedRecord(deps, 'web-search', { branch });
-      const read = await readOf(deps);
-      expect(read).toMatchObject({ state: 'invalid', mismatch: true });
-      expect(JSON.stringify(read)).toContain('branch');
-      expect(JSON.stringify(read)).toContain('worker/web-search');
-    });
-
-    it('gives valid for the work copy and the branch that the project and the id give', async () => {
-      const deps = make();
-      seedRecord(deps);
+      seedRecord(deps, 'web-search', change);
       expect(await readOf(deps)).toMatchObject({ state: 'valid', record: { workCopy: EXPECTED_COPY, branch: 'worker/web-search' } });
     });
 
-    it('checks the work copy against the factory folder that the caller names', async () => {
+    it('follow the factory folder that the caller names', async () => {
       const deps = make();
-      seedRecord(deps);
-      expect(valueOf(await readWorkerRecord(deps, '/h/other', 'web-search'))).toMatchObject({ state: 'absent' });
-      deps.seed(`/h/other/.factory/workers/web-search/worker.json`, `${JSON.stringify(fileOf())}\n`);
-      expect(valueOf(await readWorkerRecord(deps, '/h/other', 'web-search'))).toMatchObject({ state: 'invalid', mismatch: true });
-    });
-
-    it('marks no other invalid record as a mismatch', async () => {
-      const deps = make();
-      seedRecord(deps, 'web-search', { branch: '-x' });
-      expect(await readOf(deps)).not.toHaveProperty('mismatch');
-    });
-
-    it('does not repeat the written value in the reason', async () => {
-      const deps = make();
-      seedRecord(deps, 'web-search', { work_copy: '/secret-folder-value', branch: 'secret-branch-value' });
-      expect(JSON.stringify(await readOf(deps))).not.toContain('secret');
-      seedRecord(deps, 'web-search', { branch: 'secret-branch-value' });
-      expect(JSON.stringify(await readOf(deps))).not.toContain('secret');
-    });
-
-    it('names the worker in the list of invalid records, and lists the valid records all the same', async () => {
-      const deps = make();
-      seedRecord(deps, 'api-fix', { project: 'api' });
-      seedRecord(deps, 'web-search', { work_copy: HOME });
-      const list = await listOf(deps);
-      expect(list.workers.map((entry) => entry.id)).toEqual(['api-fix']);
-      expect(list.invalid).toHaveLength(1);
-      expect(list.invalid[0]).toMatchObject({ name: 'web-search' });
-      expect(list.invalid[0]?.reason).toContain('work copy');
+      deps.seed('/h/other/.factory/workers/web-search/worker.json', `${JSON.stringify(fileOf())}\n`);
+      expect(valueOf(await readWorkerRecord(deps, '/h/other', 'web-search')))
+        .toMatchObject({ state: 'valid', record: { workCopy: '/h/other/work-copies/web/web-search' } });
     });
   });
 
@@ -489,17 +431,7 @@ describe('requireRecord: the command in the remedy', () => {
     expect(hint).toContain('Then run "factory worker reset ID --clear" with the id of one of them.');
   });
 
-  it('puts the tail after the id in the remedy of a record of another work copy', async () => {
-    const deps = make();
-    seedRecord(deps, 'web-search', { work_copy: '/elsewhere/copy' });
-    const hint = hintOf(await requireRecord(deps, HOME, 'web-search', AGAIN, '--clear'));
-    expect(hint).toContain('Then run "factory worker reset web-search --clear" again.');
-  });
-
   it('keeps the remedy with the id only when it has no tail', async () => {
-    const deps = make();
-    seedRecord(deps, 'web-search', { work_copy: '/elsewhere/copy' });
-    expect(hintOf(await requireRecord(deps, HOME, 'web-search', AGAIN))).toContain('Then run "factory worker reset web-search" again.');
     expect(hintOf(await requireRecord(make(), HOME, 'web-search', AGAIN))).toContain('Then run "factory worker reset ID" with the id of one of them.');
   });
 });
@@ -523,14 +455,15 @@ describe('removeWorkerRecord (the free of a worker)', () => {
     expect(valueOf(await removeWorkerRecord(deps, HOME, 'web-search'))).toBeUndefined();
   });
 
-  it('removes nothing for an id that is not a slug, and touches no path', async () => {
+  it.each(['../node', '..', '.', '', 'web-search/inbox', '/w'])('removes nothing for the id %j, which is not a slug, and touches no path', async (id) => {
     const deps = make();
     seedRecord(deps, 'web-search');
+    const files = new Map(deps.files);
     const seen: string[] = [];
-    const result = await removeWorkerRecord(withFsWatch(deps, (_method, path) => seen.push(path)), HOME, '../node');
+    const result = await removeWorkerRecord(withFsWatch(deps, (_method, path) => seen.push(path)), HOME, id);
     expect(errorOf(result).kind).toBe('failure');
     expect(seen).toEqual([]);
-    expect(deps.files.has(recordPath('web-search'))).toBe(true);
+    expect(new Map(deps.files)).toEqual(files);
   });
 });
 
