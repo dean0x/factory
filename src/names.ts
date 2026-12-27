@@ -521,6 +521,9 @@ export const env = {
   /** The folder of the per-user state. The home index lives below it. */
   stateHome: 'XDG_STATE_HOME',
   userHome: 'HOME',
+  /** The login name of the user. A system sets one of the two or both. */
+  loginName: 'LOGNAME',
+  userName: 'USER',
   /** The folder of the settings and of the login of Claude Code, when the user moved it. */
   claudeConfigDir: 'CLAUDE_CONFIG_DIR',
   /** The token of the heavy lock. `lock run` sets it for its child only. A run whose value equals the lock file runs inside that lock. */

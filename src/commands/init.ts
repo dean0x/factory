@@ -15,7 +15,6 @@ import {
 import type { OriginClass } from '../core/clone-url.js';
 import type { Deps } from '../core/deps.js';
 import {
-  currentConfigValue,
   defaultBranchOf,
   GIT_ENTRY,
   initRootRepo,
@@ -83,7 +82,7 @@ import {
 import { alreadyThere, checkHomeIsNew, chooseHome, readFactoryList } from './init-home.js';
 import { runExisting } from './init-existing.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
-import { CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
+import { CHECK_FLAGS_REMEDY, ownerNameOf, runReceived, type OwnerName } from './init-received.js';
 import { backupRootGitignore, keepNewState, makeStateFolder } from './init-state.js';
 import { oldFolderWarning, unsharedWarning } from './project-url.js';
 
@@ -370,7 +369,7 @@ export const blockTexts = async (
 interface CheckedValues {
   readonly layer: number;
   readonly recipe: RecipeEntry;
-  readonly ownerName: string;
+  readonly owner: OwnerName;
   /** The id of the node. */
   readonly id: string;
 }
@@ -493,7 +492,7 @@ const settingsOf = (
       [keys.recipe.projects]: projects,
     },
   },
-  local: localSettingsOf(checked, github, sources),
+  local: localSettingsOf({ ownerName: checked.owner.name }, github, sources),
 });
 
 const parseSettings = (
@@ -526,8 +525,7 @@ const checkOptions = async (
   if (!recipe.ok) return recipe;
   const list = await readFactoryList(deps, indexPath);
   if (!list.ok) return list;
-  const ownerName = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
-  if (ownerName === '') return usageError(`no ${roles.owner} name`, OWNER_NAME_REMEDY);
+  const owner = await ownerNameOf(deps, options);
   const id = options.name ?? slugify(basename(home));
   if (id === null) {
     return usageError(
@@ -535,7 +533,7 @@ const checkOptions = async (
       `Run "${commandText(commands.init)}" again with ${flagText(flags.name)} ID.`,
     );
   }
-  const base = { layer: layer.value, recipe: recipe.value, ownerName, id };
+  const base = { layer: layer.value, recipe: recipe.value, owner, id };
   const settings = parseSettings(settingsOf(base, options.ownerGithub, { projects: [], sources: {} }), registry);
   if (!settings.ok) return settings;
   const root = await rootTextsOf(deps, layoutOf(home));
@@ -618,6 +616,7 @@ const planChecked = async (
     setupWorkerText: root.setupWorkerText,
     stateFiles: stateFiles.value,
     warnings: [
+      ...(checked.owner.note === null ? [] : [checked.owner.note]),
       ...(checked.recipe.roles.nameForLayer(layer) === null
         ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the context block.`]
         : []),

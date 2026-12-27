@@ -179,13 +179,23 @@ describe('init: a received factory', () => {
     expect(deps.prompts).toEqual([]);
   });
 
-  it('exits 2 and writes nothing when no flag and no git identity gives the name of the owner', async () => {
+  it('takes the login name when git has no name, and says how to change it', async () => {
     const { deps } = received({ fixture: { identity: false } }, terminal);
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ ownerName: undefined }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain('--owner-name');
+    const result = await runInit({ ...deps, env: { ...deps.env, LOGNAME: 'dana' } }, options({ ownerName: undefined }));
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(deps.files.get(`${ROOT}/factory.local.yaml`)).toContain('display: "dana"');
+    expect(result.ok && result.value.warnings).toContain(
+      'The owner name is the login name "dana". To change it, edit owner.display in factory.local.yaml.',
+    );
     expect(deps.prompts).toEqual([]);
+  });
+
+  it('exits 2 and writes nothing for a blank --owner-name', async () => {
+    const { deps } = received({}, terminal);
+    const before = snapshot(deps);
+    const result = await runInit(deps, options({ ownerName: ' ' }));
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
+    expect(messageOf(result)).toContain('invalid settings');
     expect(snapshot(deps)).toBe(before);
   });
 

@@ -495,11 +495,12 @@ describe('factory init (built binary)', () => {
     expect((await box.run(['init', '--home'])).code).toBe(2);
   });
 
-  it('exits 2 and names the flag when there is no owner name', async () => {
+  it('takes the login name when git has no user name', async () => {
     await box.git(box.root, ['config', '--file', join(box.env['HOME'] ?? '', '.gitconfig'), '--unset', 'user.name']);
-    const result = await box.run(['init', '--home', box.node, '--name', 'demo']);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('--owner-name');
+    const result = await box.run(['init', '--home', box.node, '--name', 'demo'], { env: { LOGNAME: 'dana' } });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('The owner name is the login name "dana". To change it, edit owner.display in factory.local.yaml.');
+    expect(await readFile(join(box.node, 'factory.local.yaml'), 'utf8')).toContain('display: "dana"');
   });
 
   it('writes files with none of the denied words', async () => {

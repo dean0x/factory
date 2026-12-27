@@ -208,7 +208,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.ownerName]: {
         type: 'string',
         placeholder: 'NAME',
-        description: `The display name of the ${roles.owner}. Default: git config user.name.`,
+        description: `The display name of the ${roles.owner}. Default: git config user.name, then the login name.`,
       },
       [flags.ownerGithub]: {
         type: 'string',

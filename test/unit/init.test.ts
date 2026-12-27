@@ -735,13 +735,26 @@ describe('init: defaults from the system', () => {
     expect(config.ok && config.value.core.owner.display).toBe('From Git');
   });
 
-  it('fails and names the flag when there is no owner name', async () => {
+  it.each([
+    [{ LOGNAME: 'dana', USER: 'other' }, 'dana', 'The owner name is the login name "dana".'],
+    [{ LOGNAME: ' ', USER: 'dana' }, 'dana', 'The owner name is the login name "dana".'],
+    [{}, 'owner', 'The owner has no name yet, so the name is "owner".'],
+  ])('takes the login name when git has no name, and says how to change it: %j', async (login, name, text) => {
     const { deps } = setup({ identity: false });
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ ownerName: undefined }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain('--owner-name');
-    expect(snapshot(deps)).toBe(before);
+    const result = await runInit({ ...deps, env: { ...deps.env, ...login } }, options({ ownerName: undefined }));
+    expect(result.ok, messageOf(result)).toBe(true);
+    const config = await loadConfig(deps, HOME);
+    expect(config.ok && config.value.core.owner.display).toBe(name);
+    const lines = result.ok ? result.value.warnings.filter((line) => line.includes(name) && line.includes('owner.display')) : [];
+    expect(lines).toEqual([`${text} To change it, edit owner.display in factory.local.yaml.`]);
+  });
+
+  it.each([[{}, 'Test Owner'], [{ ownerName: undefined }, 'Git User']])('says nothing about the name that a person gave: %j', async (extra, name) => {
+    const { deps } = setup();
+    const result = await runInit({ ...deps, env: { ...deps.env, LOGNAME: 'dana' } }, options(extra));
+    expect(result.ok && result.value.warnings.filter((line) => line.includes('owner.display'))).toEqual([]);
+    const config = await loadConfig(deps, HOME);
+    expect(config.ok && config.value.core.owner.display).toBe(name);
   });
 
   it('takes the GitHub login from gh, and ignores a login that is not valid', async () => {
@@ -1992,14 +2005,6 @@ describe('init: the checks before a clone', () => {
     expect(changed).toBe(false);
   });
 
-  it('gives the error for a missing owner name and runs no clone', async () => {
-    const { result, log, changed } = await initWithUrl({ ownerName: undefined }, { identity: false });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain('--owner-name');
-    expect(log.clones()).toEqual([]);
-    expect(changed).toBe(false);
-  });
-
   it('gives the error for a home name that makes no node id and runs no clone', async () => {
     const { result, log, changed } = await initWithUrl({ home: '/w/___' });
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
@@ -2013,6 +2018,7 @@ describe('init: the checks before a clone', () => {
     ['--name', { name: 'Not A Slug' }],
     ['--owner-github', { ownerGithub: '-no-login' }],
     ['--owner-name', { ownerName: 'x'.repeat(81) }],
+    ['--owner-name', { ownerName: ' ' }],
   ])('gives the error for a bad value of %s and runs no clone', async (_flag, extra) => {
     const { result, log, changed } = await initWithUrl(extra);
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
@@ -2039,8 +2045,8 @@ describe('init: the checks before a clone', () => {
     expect(changed).toBe(false);
   });
 
-  it('gives "already exists" before the error for a missing owner name', async () => {
-    const { result, log } = await initWithUrl({ ownerName: undefined }, { identity: false }, (deps) => {
+  it('gives "already exists" before the error for a blank owner name', async () => {
+    const { result, log } = await initWithUrl({ ownerName: ' ' }, {}, (deps) => {
       deps.seed(`${HOME}/factory.yaml`, 'schema: 2\n');
       deps.seed(`${HOME}/factory.local.yaml`, 'schema: 1\n');
     });

@@ -122,7 +122,7 @@ More flags of `init`:
 - A repo with no origin, or with a `file` URL, gets no `url`. `init` and `doctor` warn that the factory cannot be shared with that repo. Its local folder stays in the key `sources` of `factory.local.yaml`, never in `factory.yaml`.
 - `--layer N` sets the layer of the node, from 1 to 16. The default is 1. Layer 1 has the coordinator role. Layer 2 has the manager role. For a layer above 2, `init` warns that there is no role template. `coordinator/CLAUDE.md` still has the context block. Every node can hold workers and has the worker file `.factory/roles/worker.md`.
 - `--recipe ID` sets the recipe. The only recipe is `software`.
-- `--name ID`, `--owner-name NAME` and `--owner-github LOGIN` set the id of the node and the owner. The default owner name is `user.name` of Git, and the default login is the login of `gh`.
+- `--name ID`, `--owner-name NAME` and `--owner-github LOGIN` set the id of the node and the owner. The default owner name is `user.name` of Git. With no such name, `init` takes the login name of the computer and prints a line that tells how to change it. The default login is the login of `gh`.
 
 ### Find the factory folder
 

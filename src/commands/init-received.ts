@@ -15,9 +15,11 @@ import {
   commands,
   commandText,
   dirs,
+  env,
   files,
   flags,
   flagText,
+  keys,
   places,
   program,
   roles,
@@ -101,18 +103,31 @@ interface OwnerFields {
   readonly github: string | undefined;
 }
 
-/** The remedy line of a missing owner name. */
-export const OWNER_NAME_REMEDY = `Set git config user.name, or run "${commandText(commands.init)}" again with ${flagText(flags.ownerName)} NAME.`;
+/** The name of the owner, and the line that tells where a name comes from that no person gave. */
+export interface OwnerName {
+  readonly name: string;
+  readonly note: string | null;
+}
+
+/** The name of the flag, then the one of git, then the login name. A flag with a blank value stays blank, and the settings check refuses it. */
+export const ownerNameOf = async (deps: Deps, options: InitOptions): Promise<OwnerName> => {
+  if (options.ownerName !== undefined) return { name: options.ownerName.trim(), note: null };
+  const gitName = await currentConfigValue(deps, 'user.name');
+  if (gitName !== null && gitName !== '') return { name: gitName, note: null };
+  const login = [deps.env[env.loginName], deps.env[env.userName]].map((name) => name?.trim()).find((name) => name);
+  const name = login ?? roles.owner;
+  const source = login === undefined ? `The ${roles.owner} has no name yet, so the name is` : `The ${roles.owner} name is the login name`;
+  return { name, note: `${source} "${name}". To change it, edit ${keys.root.owner}.${keys.owner.display} in ${files.localConfig}.` };
+};
 
 /** The remedy line of settings that are not valid because of the values of the flags. */
 export const CHECK_FLAGS_REMEDY = `Check the flags. Then run "${commandText(commands.init)}" again.`;
 
 /** The personal values: the flags win, then the git identity and the GitHub login. */
-const ownerFieldsOf = async (deps: Deps, options: InitOptions): Promise<CliResult<OwnerFields>> => {
-  const name = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
-  if (name === '') return usageError(`no ${roles.owner} name`, OWNER_NAME_REMEDY);
-  return ok({ name, github: options.ownerGithub ?? (await detectGithubLogin(deps)) });
-};
+const ownerFieldsOf = async (deps: Deps, options: InitOptions): Promise<OwnerFields & OwnerName> => ({
+  ...(await ownerNameOf(deps, options)),
+  github: options.ownerGithub ?? (await detectGithubLogin(deps)),
+});
 
 /** The flags that name values of a new root, as typed. A factory that is there already has its values in its files. */
 export const valueFlagsOf = (options: InitOptions): readonly string[] => [
@@ -196,7 +211,6 @@ export const runReceived = async (
 
   const listing = listingOf(home, shared);
   const owner = await ownerFieldsOf(deps, options);
-  if (!owner.ok) return owner;
   // The hook settings come after the last write. The check of their target comes before the first write.
   const idleCompaction = shared.core.session.idle_compaction;
   const target = await checkHookTarget(deps, home, idleCompaction);
@@ -206,10 +220,11 @@ export const runReceived = async (
     home,
     indexPath,
     root: root.value,
-    owner: owner.value,
+    owner,
     setup: setup.value,
     warnings: [
       ...root.value.warnings,
+      ...(owner.note === null ? [] : [owner.note]),
       ...(await sameIdWarnings(deps, indexPath, home, id)),
       ...projects.value.warnings,
     ],
