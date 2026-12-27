@@ -365,16 +365,11 @@ const ageText = (ms: number): string => {
 export const resetOutput = (outcome: ResetOutcome): CommandOutput => {
   const { workerId, kind, paneId, name, resumeAgeMs } = outcome;
   const text = (line: string): OutLine => ({ level: 'text', text: line });
-  const send = `send the next task with SendMessage to ${name}.`;
-  const next =
-    resetKinds[kind].newSession
-      ? `Run ListAgents and look for the session ${name}. If it is not in the list, run "${commandText(lineFor(commands.restart, workerId))}". Then ${send}`
-      : `Now ${send}`;
   return {
     lines: [
       { level: 'ok', text: `${capitalize(resetKinds[kind].done)} the session of the ${roles.worker} ${workerId} in the pane ${paneId}, and its session confirmed it.` },
       text(`The resume notes changed ${ageText(resumeAgeMs)} ago.`),
-      text(next),
+      text(`The session has the name ${name}. "${commandText(`${commands.send} ${workerId} TEXT`)}" gives it the next task.`),
     ],
     json: {
       schema: schemaIds.workerReset,

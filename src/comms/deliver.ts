@@ -1,18 +1,17 @@
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import type { Deps, PathKind } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
 import { createInFolder } from '../core/safe-write.js';
-import { address as addressNames, messageFile, messageHeaderLines, nodeInbox, privateFile } from '../names.js';
+import { address as addressNames, messageFile, messageHeaderLines, privateFile } from '../names.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { checkFileAddress } from './address.js';
 import type { PingResult } from './transport.js';
 
-/** What the sender gives to `deliver`. The sender sets `targetLayer` to its own layer minus 1. */
+/** What the sender gives to `deliver`. */
 export interface DeliverInput {
   readonly senderId: string;
   readonly senderAddress: string;
   readonly targetId: string;
-  readonly targetLayer: number;
   readonly body: string;
 }
 
@@ -24,7 +23,6 @@ export type DeliverResult =
   | { readonly kind: 'written'; readonly path: string }
   | { readonly kind: 'notAnswering' }
   | { readonly kind: 'mismatch'; readonly stranded: string | null }
-  | { readonly kind: 'full' }
   | { readonly kind: 'io' };
 
 type Refusal = Exclude<DeliverResult, { readonly kind: 'written' }>;
@@ -32,7 +30,6 @@ type Step<T> = Result<T, Refusal>;
 type Ping = (address: string) => Promise<PingResult>;
 
 const NOT_ANSWERING: Refusal = { kind: 'notAnswering' };
-const FULL: Refusal = { kind: 'full' };
 const IO: Refusal = { kind: 'io' };
 
 /** The kind of a path of the child, or null when nothing is there. A link is followed. The text of a fault is dropped. */
@@ -51,34 +48,6 @@ const locateHome = async (deps: Deps, path: string): Promise<Step<string>> => {
   const config = await kindOf(deps, layoutOf(real.value).configFile);
   if (!config.ok) return config;
   return config.value === 'file' ? ok(real.value) : err(NOT_ANSWERING);
-};
-
-/** The bytes of one name in the inbox. Only a file adds bytes, also a file that a link leads to. */
-const bytesOf = async (deps: Deps, path: string): Promise<Step<number>> => {
-  const info = await deps.fs.statInfo(path);
-  if (!info.ok) return err(IO);
-  return ok(info.value?.kind === 'file' ? info.value.size : 0);
-};
-
-/**
- * Check the count and the bytes of the inbox. The read stops at the cap of files, so the cost is bounded by the cap. With the new
- * file, the inbox must hold at most `maxFiles` files and `maxBytes` bytes. No inbox yet holds nothing.
- */
-const requireRoom = async (deps: Deps, layout: Layout, incomingBytes: number): Promise<Step<void>> => {
-  const inbox = await kindOf(deps, layout.inboxDir);
-  if (!inbox.ok) return inbox;
-  let bytes = incomingBytes;
-  if (inbox.value !== null) {
-    const names = await deps.fs.listLimited(layout.inboxDir, nodeInbox.maxFiles);
-    if (!names.ok) return err(IO);
-    if (names.value.length >= nodeInbox.maxFiles) return err(FULL);
-    for (const name of names.value) {
-      const used = await bytesOf(deps, join(layout.inboxDir, name));
-      if (!used.ok) return used;
-      bytes += used.value;
-    }
-  }
-  return bytes > nodeInbox.maxBytes ? err(FULL) : ok(undefined);
 };
 
 /** The name of a new message file: the time, the id of the sender and random hex. */
@@ -100,18 +69,17 @@ const writeMessage = async (deps: Deps, layout: Layout, name: string, text: stri
 const removeMade = async (deps: Deps, path: string): Promise<boolean> => (await deps.fs.removeFile(path)).ok;
 
 const answersAsTarget = (answer: PingResult, input: DeliverInput): boolean =>
-  answer.kind === 'known' && answer.id === input.targetId && answer.layer === input.targetLayer;
+  answer.kind === 'known' && answer.id === input.targetId;
 
 /**
  * Deliver a message file to the `.factory/inbox/` folder of the node at a `file://` address. `ping` is the ping of the
  * transport. The steps, in this order:
  *  1. The real path of the home, found once: a folder with a config file (else `notAnswering`). Both pings and the write use that
  *     real path.
- *  2. The first ping: no answer is `notAnswering`, and another id or layer than the target is `mismatch`. Nothing is written yet.
- *  3. The count and the bytes of the inbox. The count reads at most `nodeInbox.maxFiles` names (`full`).
- *  4. A new file with a name made here, mode 600, never replacing a file. The inbox is made with mode 700 if it is not there. The
+ *  2. The first ping: no answer is `notAnswering`, and another id than the target is `mismatch`. Nothing is written yet.
+ *  3. A new file with a name made here, mode 600, never replacing a file. The inbox is made with mode 700 if it is not there. The
  *     state folder is never made.
- *  5. The second ping. Unless it answers with the same id and layer, the file is removed and the value is `mismatch`; if the
+ *  4. The second ping. Unless it answers with the same id, the file is removed and the value is `mismatch`; if the
  *     removal fails, `mismatch` holds the path of the file.
  * Every other fault is `io`. No result holds text of the child.
  */
@@ -127,8 +95,6 @@ export const deliverToHome = async (deps: Deps, ping: Ping, address: string, inp
 
   const layout = layoutOf(home.value);
   const text = [...messageHeaderLines(input), '', input.body].join('\n');
-  const room = await requireRoom(deps, layout, Buffer.byteLength(text, 'utf8'));
-  if (!room.ok) return room.error;
   const name = nameOf(deps, input.senderId);
   if (!name.ok) return name.error;
   const written = await writeMessage(deps, layout, name.value, text);

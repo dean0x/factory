@@ -1,4 +1,4 @@
-import { isAbsolute, posix } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 
 const MAX_PATH_CHARS = 4096;
@@ -30,9 +30,6 @@ export const durationMinutes = (text: string, min: number, max: number): number 
   const minutes = Number(match[1]) * (match[2] === 'h' ? MINUTES_PER_HOUR : 1);
   return minutes >= min && minutes <= max ? minutes : null;
 };
-
-/** A folder path without its `.` segments and its slashes at the end, so two ways to write one path give one key. */
-export const folderKey = (path: string): string => posix.normalize(path).replace(/\/+$/, '');
 
 /** Make a slug from free text, or null when nothing is left. */
 export const slugify = (text: string): string | null => {

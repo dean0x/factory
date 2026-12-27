@@ -205,7 +205,7 @@ const urlFieldsOf = (
   folder: string,
 ): { readonly url: string | null; readonly source: string | null; readonly warnings: readonly string[] } => {
   if (origin.kind === 'shareable') return { url: origin.url, source: null, warnings: [] };
-  return { url: null, source: origin.kind === 'file' ? origin.url : folder, warnings: [unsharedWarning(id, 'no-url')] };
+  return { url: null, source: origin.kind === 'file' ? origin.url : folder, warnings: [unsharedWarning(id)] };
 };
 
 /**

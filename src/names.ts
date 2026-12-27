@@ -1399,13 +1399,6 @@ export const coordinatorResumeFile = (nodeId: string): string => `${nodeId}.md`;
 export const coordinatorNotesFile = (nodeId: string): string => `${nodeId}.${files.sessionNotes}`;
 
 /**
- * The limits of the lessons file of the coordinator. The file holds at most `maxEntries` entries and at most `maxBytes` bytes (about
- * 800 bytes for each of 40 short entries). An entry is a line that starts with `entryMark`, and a Why line and a How line follow it.
- * The role text gives these limits and this form, and `doctor` checks the file against them.
- */
-export const lessonLimits = { maxEntries: 40, maxBytes: 32_768, entryMark: 'Rule:' } as const;
-
-/**
  * The start time of the process of a pane. The macOS `ps` has no `etimes`, and tmux has no format for the start time of a pane, so
  * the check asks `ps` for the elapsed time of the pane process. `timeoutMs` bounds the call. `etime` is the one form of the answer
  * that the check accepts: spaces at the ends and one new line at the end, then optional days and a dash (days need hours), optional
@@ -1724,7 +1717,6 @@ export const treeReasons = {
   targetUnreadable: 'a path of the node could not be checked',
   configInvalid: childReasons.configInvalid,
   otherId: childReasons.otherId,
-  otherLayer: 'the child layer is not one less than the layer of the node that lists it',
   unexpectedFailure: 'the node check did not complete',
   upgradeFailed: `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`,
   upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',
@@ -2037,12 +2029,6 @@ export const messageHeaderLines = (parts: {
 ];
 
 /**
- * The bounds of the inbox of a child (`.factory/inbox/`): the most files, and the most bytes in all. `node send` stops
- * with a full inbox when a write would go past one of them.
- */
-export const nodeInbox = { maxFiles: 100, maxBytes: 8 * 1_048_576 } as const;
-
-/**
  * The parts of the name of a message file. `node send` makes the name from the time, the id of the sender and `randomBytes`
  * random bytes as hex, with `separator` between the parts and `suffix` at the end.
  */
@@ -2055,32 +2041,22 @@ export const messageFile = { separator: '-', suffix: '.md', randomBytes: 4 } as 
 export const nodeSendReasons = {
   notChild: `the id is not a child of this ${roles.node}`,
   notAnswering: 'the child does not answer',
-  mismatch: 'the child shows another id or another layer than the config lists',
-  full: 'the inbox of the child is full',
+  mismatch: 'the child shows another id than the config lists',
   io: 'the file could not be written',
   removeFailed: 'the file could not be removed',
 } as const;
-
-/**
- * The tools of the agent program that the output of `node send` names. The command writes the file only. The sender checks the
- * session of the child with `listAgents`, and sends a message that names the file with `sendMessage`.
- */
-export const sendTools = { listAgents: 'ListAgents', sendMessage: 'SendMessage' } as const;
 
 /** The ids of the checks that the doctor command runs. */
 export const checkIds = {
   config: 'config',
   configVersion: 'config-version',
   state: 'state',
-  root: 'root',
   index: 'index',
   /** The node id against the other entries of the factory list: two nodes with one id give their sessions the same names. */
   nodeId: 'node-id',
   blocks: 'blocks',
-  setupText: 'setup-text',
   roles: 'roles',
   tracker: 'tracker',
-  idleCompaction: 'idle-compaction',
   children: 'children',
   /** What the root repo tracks and what git ignores. */
   rootRepo: 'root-repo',
@@ -2090,7 +2066,6 @@ export const checkIds = {
   rootFiles: 'root-files',
   /** The config keys that have no effect. */
   ignoredKeys: 'ignored-keys',
-  proxyEnv: 'proxy-env',
   proxy: 'proxy',
   tools: 'tools',
   /** The version of the agent program: the messages between sessions need 2.1.224 or newer. */
@@ -2098,17 +2073,12 @@ export const checkIds = {
   stateRepo: 'state-repo',
   /** The size of the board, the waiting file and the decision log against the read cap: a warning from `boardWarnPercent` on. */
   boardSize: 'board-size',
-  docFolders: 'doc-folders',
-
-  /** The lessons file of the coordinator against its limits: a plain file, at most `lessonLimits.maxBytes` bytes and `lessonLimits.maxEntries` entries. */
-  lessons: 'lessons',
   projects: 'projects',
-  projectUrls: 'project-urls',
 } as const;
 
 /** Machine check ids. Proxy check ids can also have a proxy id after a colon. */
 export const doctorMachineCheckIds: ReadonlySet<string> = new Set([
-  checkIds.index, checkIds.proxyEnv, checkIds.proxy, checkIds.tools, checkIds.agentVersion,
+  checkIds.index, checkIds.proxy, checkIds.tools, checkIds.agentVersion,
 ]);
 
 export const blockNames = {

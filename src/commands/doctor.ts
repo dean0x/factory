@@ -1,9 +1,4 @@
 import { join, resolve } from 'node:path';
-import { docEntryOf } from '../board/doc-entry.js';
-import { docFolderOf, factoryDocExists } from '../board/doc-folders.js';
-import { readBoard, type BoardDoc } from '../board/files.js';
-
-import { linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
 import {
   blockRecordsOf,
   inspectBlocks,
@@ -16,13 +11,12 @@ import {
   type BlockStatus,
 } from '../blocks/status.js';
 import { exitCodeOf, type CliError, type CliResult } from '../cli/errors.js';
-import { visibleLine, type CommandOutput, type OutLine } from '../cli/output.js';
+import { type CommandOutput, type OutLine } from '../cli/output.js';
 import { probeChildren } from '../comms/children.js';
 import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
 import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
 import { ignoredKeysLine } from '../config/ignored.js';
 import { inspectConfig } from '../config/load.js';
-import { folderKey } from '../config/primitives.js';
 import { CONFIG_SCHEMA_VERSION, type FactoryConfig, type LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
@@ -47,8 +41,6 @@ import {
   boardWarnPercent,
   actionTreeStates,
   checkIds,
-  boardKeys,
-
   doctorMachineCheckIds,
   commandText,
   commands,
@@ -59,9 +51,7 @@ import {
   flagText,
   hookNames,
   homeIndex,
-  idleCompactionKeyPath,
   keys,
-  lessonLimits,
   maxFileBytes,
   mergeBlockNames,
   overwriteCommand,
@@ -72,25 +62,22 @@ import {
   schemaIds,
   setupBlockNames,
   setupFileOf,
-  shareListLabel,
   treeReasons,
   values,
 } from '../names.js';
-import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
-import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
-import { locateShareList } from '../state/files.js';
+import type { RecipeRegistry } from '../recipes/index.js';
+import { checkProxyHealth, healthUrl, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import { layoutOf } from '../state/layout.js';
 import { inspectState, STATE_LABEL } from '../state/load.js';
 import { STATE_SCHEMA_VERSION, type NodeState } from '../state/schema.js';
-import { readSetupFile, readSetupTexts } from '../state/setup-text.js';
+import { readSetupTexts } from '../state/setup-text.js';
 import { blockInputOf, blockTemplatesFor, roleBlockRenames, workerFileTemplatesFor } from '../templates/index.js';
 import { planBlock } from '../upgrade/plan.js';
 import { keptSetupRemedy, planTextlessSetup, textlessPlace, type TextlessSetup } from '../upgrade/retired-blocks.js';
 import { resumeLine } from '../workers/launch.js';
-import { listWorkerRecords, workerHasId, type WorkerRecord } from '../workers/registry.js';
+import { listWorkerRecords, type WorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultError, type RoleRead } from '../workers/role-text.js';
-import { readHookSettings, readWorkerHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
-import { unsharedReasonOf, unsharedWarning } from './project-url.js';
+import { readWorkerHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
 import { rootCheckResults, scanRoot } from './root-content.js';
 import { runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
@@ -200,35 +187,6 @@ export const checkState = (state: DocState<NodeState>): CheckResult => {
 };
 
 /**
- * The root is the top folder of a git work tree of its own, and its `.gitignore` holds the share list. A root that
- * breaks this rule is a warning: it is a layout problem and no security stop. The checks of tracked paths come later.
- */
-export const checkRoot = async (deps: Deps, home: string): Promise<CheckResult> => {
-  if (!(await onPath(deps, toolNames.git))) return notChecked(checkIds.root, `${toolNames.git} is missing`);
-  const problems: string[] = [];
-  if (!(await isWorkTreeRoot(deps, home))) {
-    problems.push(`the ${places.folder} ${home} is not the top folder of a git work tree of its own. Run "git init" in it.`);
-  }
-  const { gitignoreFile } = layoutOf(home);
-  const kind = await deps.fs.stat(gitignoreFile);
-  if (!kind.ok) return notChecked(checkIds.root, kind.error.message);
-  const text = kind.value === 'file' ? await deps.fs.readTextLimited(gitignoreFile, maxFileBytes) : null;
-  if (text !== null && !text.ok) return notChecked(checkIds.root, text.error.message);
-  const at = locateShareList(text === null ? '' : text.value);
-  if (at.kind !== 'found' || !at.current) {
-    problems.push(
-      `${files.gitignore} has no intact ${shareListLabel}, the lines between the two marker lines. ` +
-        (at.kind === 'broken'
-          ? `Copy the part from the ${files.gitignore} of a new ${places.folder} that "${commandText(commands.init)}" made.`
-          : `Put your own lines after the end marker, then run "${commandText(commands.upgrade)}".`),
-    );
-  }
-  return problems.length === 0
-    ? check(checkIds.root, 'ok', `the ${places.folder} is the top folder of its own git work tree and holds the ${shareListLabel}`)
-    : check(checkIds.root, 'warn', problems.join(' '));
-};
-
-/**
  * The home index lets a command find a home from a project folder. An entry whose home is gone, and a file that
  * cannot be read, are warnings.
  */
@@ -297,81 +255,30 @@ export const checkTracker = (state: DocState<FactoryConfig>): CheckResult => {
     : check(checkIds.tracker, 'warn', `${name} is ${kind}: its connector comes in a later version of ${program}`);
 };
 
-/**
- * Compare the idle value in each own session file with the config. The reader uses the writer's own-hook rule.
- * The worker list has at most `workerRecord.maxEntries` records, so the loop has that bound plus the coordinator.
- * A failed read never counts as a skipped file. The warning repeats no path, file value or read error.
- */
-export const checkIdleCompaction = async (deps: Deps, home: string, state: DocState<FactoryConfig>): Promise<CheckResult> => {
-  const id = checkIds.idleCompaction;
-  if (state.kind !== 'valid') return notChecked(id, `${files.config} is not valid`);
-  const listed = await listWorkerRecords(deps, home);
-  if (!listed.ok) return failedFrom(id, listed.error);
-  const wanted = state.value.core.session.idle_compaction;
-  const sessions = [
-    { folder: layoutOf(home).coordinatorDir, name: `the ${roles.coordinator}`, restart: commands.reboot },
-    ...listed.value.workers.map((record) => ({
-      record, name: `${roles.worker} ${record.id}`, restart: `${commands.restart} ${record.id}`,
-    })),
-  ];
-  const gaps: string[] = [];
-  for (const session of sessions) {
-    const read = 'record' in session
-      ? await readWorkerHookSettings(deps, session.record) : await readHookSettings(deps, session.folder);
-    const found = read.ok && read.value.state === 'plain' ? read.value : null;
-    if (found !== null && (!found.hasOwnHook || found.idleCompaction === wanted)) continue;
-    const reason = found === null ? 'not read' : `idle value does not match ${idleCompactionKeyPath}`;
-    gaps.push(`${session.name}: ${reason}. Run "${commandText(commands.upgrade)}", then "${commandText(session.restart)}".`);
-  }
-  return gaps.length === 0
-    ? check(id, 'ok', `${idleCompactionKeyPath} is ${wanted}`)
-    : check(id, 'warn', gaps.join(' '));
-};
-
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
 
 /**
- * Ping each child once. A child that does not answer is a warning, because a node can be off. A child on a layer other
- * than the one below this node is a failure, because the config is wrong. A child that shows another id than the config
- * lists is a failure too. So is a child with the id of a worker: workers and children share one id space.
+ * Ping each child once. A child that does not answer is a warning, because a node can be off. A child that shows another id than
+ * the config lists is a failure, because no message reaches it.
  */
-export const checkChildren = (deps: Deps, home: string, state: DocState<FactoryConfig>, registry: RecipeRegistry): Promise<CheckResult> =>
-  checkChildLinks(deps, home, state, fileTransport(deps, registry).ping);
+export const checkChildren = (deps: Deps, state: DocState<FactoryConfig>, registry: RecipeRegistry): Promise<CheckResult> =>
+  checkChildLinks(state, fileTransport(deps, registry).ping);
 
 const checkChildLinks = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>, ping: Transport['ping'],
+  state: DocState<FactoryConfig>, ping: Transport['ping'],
 ): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.children, `${files.config} is not valid`);
-  const { children, node } = state.value.core;
+  const { children } = state.value.core;
   if (children.length === 0) return check(checkIds.children, 'ok', 'no child is configured');
 
-  const needed = node.layer - 1;
   const rows = await probeChildren({ ping }, children);
-  const wrong = rows.flatMap((row) =>
-    row.status === 'ok' && row.layer !== needed
-      ? [`wrong layer: ${row.id} is on layer ${row.layer}, but layer ${needed} is needed`]
-      : [],
-  );
-  const sharedIds = await Promise.all(
-    children.map(async (child) => ({ id: child.id, taken: await workerHasId(deps, home, state.value, child.id) })),
-  );
-  const overlap = sharedIds.flatMap(({ id, taken }) =>
-    taken.ok && taken.value ? [`id overlap: ${id} is the id of a child and of a ${roles.worker}`] : [],
-  );
-  const unchecked = sharedIds.flatMap(({ id, taken }) =>
-    taken.ok ? [] : [`cannot compare ${id} with the ${roles.worker} ids: ${taken.error.message}`],
-  );
   const mismatch = rows.flatMap((row) => (row.status === 'mismatch' ? [`mismatch: ${row.id} (${row.reason})`] : []));
   const unknown = rows.flatMap((row) => (row.status === 'unknown' ? [`unknown: ${row.id} (${row.reason})`] : []));
-  const problems = [...wrong, ...mismatch, ...overlap, ...unchecked, ...unknown];
+  const problems = [...mismatch, ...unknown];
   if (problems.length === 0) {
-    return check(
-      checkIds.children,
-      'ok',
-      `${rows.length} ${plural(rows.length, 'child answers', 'children answer')}, all on layer ${needed}`,
-    );
+    return check(checkIds.children, 'ok', `${rows.length} ${plural(rows.length, 'child answers', 'children answer')}`);
   }
-  return check(checkIds.children, wrong.length + mismatch.length + overlap.length > 0 ? 'fail' : 'warn', problems.join('; '));
+  return check(checkIds.children, mismatch.length > 0 ? 'fail' : 'warn', problems.join('; '));
 };
 
 /** A block that is not as the layer needs it, and the command that fixes it. */
@@ -520,74 +427,6 @@ export const checkNodeBlocks = async (
   return checkBlocks(blocks.value.statuses, blocks.value.recorded, blocks.value.textless);
 };
 
-/** A rendered file, the setup file that its text comes from, and the names of both for the output. */
-interface RenderedPair {
-  readonly rendered: string;
-  readonly renderedName: string;
-  readonly setup: string;
-  readonly setupName: string;
-}
-
-const renderedPairs = (home: string): readonly RenderedPair[] => {
-  const layout = layoutOf(home);
-  return [
-    {
-      rendered: layout.claudeMd,
-      renderedName: join(dirs.coordinator, files.claudeMd),
-      setup: layout.setupCoordinatorFile,
-      setupName: join(dirs.setup, files.setupCoordinator),
-    },
-    {
-      rendered: layout.workerMd,
-      renderedName: join(dirs.state, dirs.roles, files.worker),
-      setup: layout.setupWorkerFile,
-      setupName: join(dirs.setup, dirs.roles, files.worker),
-    },
-  ];
-};
-
-/** The lines of a rendered file that no block holds and that its setup file does not hold. Null when there is no file. */
-const strayLinesOf = async (deps: Deps, home: string, pair: RenderedPair): Promise<CliResult<number | null>> => {
-  const kind = await deps.fs.stat(pair.rendered);
-  if (!kind.ok) return kind;
-  if (kind.value !== 'file') return ok(null);
-  const rendered = await deps.fs.readTextLimited(pair.rendered, maxFileBytes, 'fatal');
-  if (!rendered.ok) return rendered;
-  const blocks = parseBlocks(rendered.value);
-  // A file with broken markers is the business of the blocks check.
-  if (!blocks.ok) return ok(null);
-  const setup = await readSetupFile(deps, layoutOf(home), pair.setup, commands.doctor);
-  if (!setup.ok) return setup;
-  const known = new Set((setup.value ?? '').split('\n').map((line) => line.trim()));
-  return ok(linesOutsideBlocks(rendered.value, blocks.value).filter((line) => !known.has(line)).length);
-};
-
-/**
- * Only the setup folder travels. A line that a person wrote in `coordinator/CLAUDE.md` or in the worker file, outside the
- * managed blocks, stays on this machine, unless the setup file holds it too. This is a warning. It names the count and
- * the file, never the text. A setup file that can not be used is a failure.
- */
-export const checkSetupText = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const texts = await readSetupTexts(deps, layoutOf(home), commands.doctor);
-  if (!texts.ok) return failedFrom(checkIds.setupText, texts.error);
-  const problems: string[] = [];
-  const targets: string[] = [];
-  for (const pair of renderedPairs(home)) {
-    const stray = await strayLinesOf(deps, home, pair);
-    if (!stray.ok) return notChecked(checkIds.setupText, stray.error.message);
-    if (stray.value === null || stray.value === 0) continue;
-    problems.push(`${pair.renderedName} holds ${stray.value} ${plural(stray.value, 'line', 'lines')} outside its blocks that ${pair.setupName} does not hold`);
-    targets.push(pair.setupName);
-  }
-  return problems.length === 0
-    ? check(checkIds.setupText, 'ok', 'no text outside the managed blocks stays on this machine')
-    : check(
-        checkIds.setupText,
-        'warn',
-        `${problems.join('; ')}. Only the setup folder travels. Move the text to ${targets.join(' or to ')}, then run "${commandText(commands.upgrade)}".`,
-      );
-};
-
 const placeOf = (record: WorkerRecord) => (record.folder === undefined ? 'work copy' : 'folder');
 
 /**
@@ -651,21 +490,9 @@ export const checkRoleDelivery = async (
   return check(id, level, text.join(' '));
 };
 
-export const checkProxyEnv = (deps: Deps): CheckResult => {
-  const value = deps.env[env.proxyBaseUrl];
-  return value === undefined || value === ''
-    ? check(checkIds.proxyEnv, 'ok', `${env.proxyBaseUrl} is not set in the shell`)
-    : check(checkIds.proxyEnv, 'warn', `${env.proxyBaseUrl} is set in the shell. ${program} clears it at launch.`);
-};
-
-/** The note for a proxy host that is not loopback. It names no part of the URL: the label holds the host. */
-const REMOTE_PROXY_HOST = 'The host is not 127.0.0.1, ::1 or localhost. This host receives the API traffic of the sessions.';
-const REMOTE_PROXY_FIX = `Use only a proxy that you control, or set ${keys.session.proxy} to ${values.noProxy} for the session.`;
-
 /**
- * One health request for each proxy in use. A proxy in use whose host is not loopback is a
- * warning at least: a proxy that answers is never ok then, and a proxy that is down keeps its level. The proxies of a local file
- * that is not the own file of the user get no request, because no session uses them.
+ * One health request for each proxy in use. The proxies of a local file that git tracks get no request, because no session uses
+ * them.
  */
 export const checkProxies = async (
   deps: Deps,
@@ -687,19 +514,12 @@ export const checkProxies = async (
     used.map(async (proxy): Promise<CheckResult> => {
       const id = `${checkIds.proxy}:${proxy.id}`;
       const health = await healthOf(deps, proxy);
-      const remote = !isLoopbackProxy(proxy.base_url);
-      if (health.up) {
-        return remote
-          ? check(id, 'warn', `${health.label} answers. ${REMOTE_PROXY_HOST} ${REMOTE_PROXY_FIX}`)
-          : check(id, 'ok', `${health.label} answers`);
-      }
-      const hostNote = remote ? ` ${REMOTE_PROXY_HOST}` : '';
+      if (health.up) return check(id, 'ok', `${health.label} answers`);
       if (proxy.on_fail === values.onFail[0]) {
-        // The fix of a proxy that is down already names proxy none, so the host note adds no second fix.
         const fix = `Start the proxy, or set ${keys.session.proxy} to ${values.noProxy} for the session.`;
-        return check(id, 'fail', `${health.label} does not answer. ${fix}${hostNote}`);
+        return check(id, 'fail', `${health.label} does not answer. ${fix}`);
       }
-      return check(id, 'warn', `${health.label} does not answer, so sessions start without it.${remote ? `${hostNote} ${REMOTE_PROXY_FIX}` : ''}`);
+      return check(id, 'warn', `${health.label} does not answer, so sessions start without it.`);
     }),
   );
 };
@@ -794,113 +614,6 @@ export const checkBoardSize = async (deps: Deps, home: string): Promise<CheckRes
     : check(checkIds.boardSize, 'warn', `${near.join('; ')}. A file above ${maxFileBytes} bytes cannot be read.`);
 };
 
-interface DocFolderReport {
-  readonly result: CheckResult;
-  readonly paths: readonly string[];
-}
-
-const storedDocTexts = (board: BoardDoc): ReadonlySet<string> => {
-  const texts = new Set<string>();
-  for (const { record } of board.items) {
-    const stored = record[boardKeys.docs];
-    if (!Array.isArray(stored)) continue;
-    for (const text of stored) if (typeof text === 'string') texts.add(text);
-  }
-  return texts;
-};
-
-/** Check names and links, not file contents. Keep the paths and the stored text out of the report in JSON. */
-const storedDocFaults = async (
-  deps: Deps, home: string, board: BoardDoc, roots: ReadonlyMap<string, string | null>,
-): Promise<ReadonlyMap<string, CheckResult>> => {
-  const faults = new Map<string, CheckResult>();
-  const id = checkIds.docFolders;
-  for (const text of storedDocTexts(board)) {
-    const entry = docEntryOf(text);
-    if (entry.kind !== 'folder' || faults.has(entry.name)) continue;
-    const { name } = entry;
-    const root = roots.get(name);
-    if (root === null) continue;
-    const legacy = await factoryDocExists(deps, home, text);
-    if (root === undefined) {
-      if (!legacy.ok || !legacy.value) faults.set(name, check(id, 'warn', `folder ${name} is not set here`));
-    } else if (!legacy.ok) faults.set(name, check(id, 'fail', `the file name for folder ${name} cannot be checked`));
-    else if (legacy.value) faults.set(name, check(id, 'fail', `a doc entry for folder ${name} is not clear`));
-  }
-  return faults;
-};
-
-/** Check declared folders and names used by the board. Do not open any doc. */
-export const checkDocFolders = async (deps: Deps, home: string, config: DocState<FactoryConfig>): Promise<DocFolderReport | null> => {
-  if (config.kind !== 'valid') return null;
-  const id = checkIds.docFolders;
-  const paths: string[] = [];
-  const notes: CheckResult[] = [];
-  const roots = new Map<string, string | null>();
-  for (const [name, path] of Object.entries(config.value.core.doc_folders ?? {})) {
-    const checked = await docFolderOf(deps, name, path);
-    roots.set(name, null);
-    if (!checked.ok) {
-      notes.push(check(id, 'fail', checked.error.message));
-      // This lookup is for display only. The refused path does not enter the map of usable roots.
-      const real = await deps.fs.realpath(path);
-      const detail = real.ok && real.value !== path ? ` (real path: ${visibleLine(real.value)})` : '';
-      paths.push(`${name}: ${visibleLine(path)}${detail}`);
-    } else if (checked.value.kind === 'missing') {
-      notes.push(check(id, 'warn', `folder ${name} is missing`));
-      paths.push(`${name}: ${visibleLine(path)}`);
-    } else {
-      const { real } = checked.value;
-      roots.set(name, real);
-      paths.push(`${name}: ${visibleLine(real)}`);
-    }
-  }
-  const board = await readBoard(deps, layoutOf(home), queueKeyOf(config.value.entry));
-  if (board.ok) {
-    const faults = await storedDocFaults(deps, home, board.value, roots);
-    for (const [name, root] of roots) {
-      if (root !== null && !faults.has(name)) notes.push(check(id, 'ok', `folder ${name} is ready`));
-    }
-    for (const fault of faults.values()) notes.push(fault);
-  } else if (roots.size > 0) notes.push(check(id, 'warn', 'cannot check the doc entries of the board'));
-  if (notes.length === 0) return null;
-  const worst = notes.find((note) => note.level === 'fail') ?? notes.find((note) => note.level === 'warn');
-  return { result: check(id, worst?.level ?? 'ok', notes.map((note) => note.text).join('; ')), paths };
-};
-
-/** The entries of a lessons text: the lines that start with the mark of an entry. */
-const lessonEntries = (text: string): number => text.split('\n').filter((line) => line.startsWith(lessonLimits.entryMark)).length;
-
-/**
- * The lessons file of the coordinator against its limits. A missing file is no fault: there are no lessons yet. Any other file that
- * the check cannot show to be good is a failure with a short remedy: a path that is not a file, a file above
- * `lessonLimits.maxBytes` bytes, more than `lessonLimits.maxEntries` entries, and a file that the check cannot look at or read.
- * Only the coordinator writes the file, and the check never changes it. No code enforces that single writer: the role text states it.
- */
-export const checkLessons = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const name = `${dirs.state}/${files.lessons}`;
-  const path = join(layoutOf(home).stateDir, files.lessons);
-  const failed = (text: string): CheckResult => check(checkIds.lessons, 'fail', text);
-  const info = await deps.fs.statInfo(path);
-  if (!info.ok) return failed(`${name} cannot be checked: ${info.error.message}. Check the file.`);
-  if (info.value === null) return check(checkIds.lessons, 'ok', 'there is no lessons file yet');
-  if (info.value.kind !== 'file') return failed(`${name} is not a plain file. Replace it with a plain file.`);
-  if (info.value.size > lessonLimits.maxBytes) {
-    return failed(`${name} is ${info.value.size} bytes, more than ${lessonLimits.maxBytes} bytes. Remove old entries.`);
-  }
-  const text = await deps.fs.readTextLimited(path, lessonLimits.maxBytes);
-  if (!text.ok) return failed(`${name} cannot be read: ${text.error.message}`);
-  const entries = lessonEntries(text.value);
-  if (entries > lessonLimits.maxEntries) {
-    return failed(`${name} holds ${entries} entries, more than ${lessonLimits.maxEntries}. Remove old entries.`);
-  }
-  return check(
-    checkIds.lessons,
-    'ok',
-    `${name} holds ${entries} entries (at most ${lessonLimits.maxEntries}) and ${info.value.size} bytes (at most ${lessonLimits.maxBytes})`,
-  );
-};
-
 export const checkProjects = async (
   deps: Deps,
   home: string,
@@ -918,28 +631,6 @@ export const checkProjects = async (
     : check(checkIds.projects, 'fail', `not a git work tree: ${bad.join(', ')}`);
 };
 
-/**
- * A project with no URL that a host serves works on this machine, but the factory can not be shared with its repo.
- * This is a warning for each such project, never an error. The fix names the local source when the local file has one.
- */
-export const checkProjectUrls = (state: DocState<FactoryConfig>): readonly CheckResult[] => {
-  if (state.kind !== 'valid') return [notChecked(checkIds.projectUrls, `${files.config} is not valid`)];
-  const { projects } = state.value.recipe;
-  const sources = new Map(Object.entries(state.value.core.sources).map(([path, source]) => [folderKey(path), source]));
-  const warnings = projects.flatMap((project) => {
-    const reason = unsharedReasonOf(project);
-    const text = reason === null ? null : unsharedWarning(project.id, reason, sources.get(folderKey(project.path)));
-    return text === null ? [] : [check(`${checkIds.projectUrls}:${project.id}`, 'warn', text)];
-  });
-  if (warnings.length > 0) return warnings;
-  const count = projects.length;
-  const text =
-    count === 0
-      ? 'no project is configured'
-      : `${count} ${plural(count, 'project has a URL', 'projects have a URL')} that can be shared`;
-  return [check(checkIds.projectUrls, 'ok', text)];
-};
-
 /** The line about the config keys that have no effect, when a file holds one. It is no failure. */
 const checkIgnoredKeys = (state: DocState<FactoryConfig>): readonly CheckResult[] => {
   const line = state.kind === 'valid' ? ignoredKeysLine(state.value.ignored) : null;
@@ -948,11 +639,7 @@ const checkIgnoredKeys = (state: DocState<FactoryConfig>): readonly CheckResult[
 
 interface CheckRun {
   readonly results: readonly CheckResult[];
-  readonly docFolderPaths: readonly string[];
-
   readonly localMissing: boolean;
-  /** True when the path of the local file holds something that is not a file: a stop. */
-  readonly localUnsafe: boolean;
 }
 
 type ProxyTarget = Parameters<typeof checkProxyHealth>[1];
@@ -968,7 +655,6 @@ const machineChecks = (deps: Deps) => {
   let tools: Promise<CheckResult> | undefined;
   const indexOf = () => (index ??= checkIndex(deps));
   const toolsOf = () => (tools ??= checkTools(deps));
-  const proxyEnv = checkProxyEnv(deps);
   const agents = new Map<string, Promise<CheckResult>>();
   const health = new Map<string, ReturnType<typeof checkProxyHealth>>();
   const proxies = new Map<string, CheckResult>();
@@ -976,7 +662,6 @@ const machineChecks = (deps: Deps) => {
   return {
     index: indexOf,
     tools: toolsOf,
-    proxyEnv,
     agent: (config: DocState<FactoryConfig>) => {
       if (config.kind !== 'valid') return checkAgentVersion(deps, config);
       const name = config.value.core.session.agent;
@@ -1014,7 +699,7 @@ const machineChecks = (deps: Deps) => {
     report: async (): Promise<readonly CheckResult[]> => {
       const [indexCheck, toolsCheck, agentChecks] = await Promise.all([indexOf(), toolsOf(), Promise.all(agents.values())]);
       const proxyChecks = proxies.size === 0 && noProxy !== undefined ? [noProxy] : proxies.values();
-      return [indexCheck, proxyEnv, ...proxyChecks, toolsCheck, ...agentChecks];
+      return [indexCheck, ...proxyChecks, toolsCheck, ...agentChecks];
     },
   };
 };
@@ -1029,40 +714,28 @@ const runChecks = async (
   const state = await inspectState(deps, home);
   const rootScan = await scanRoot(deps, home, config.kind === 'valid' ? config.value : null);
   const [
-    root,
     index,
     nodeId,
     blocks,
-    setupText,
     roleDelivery,
-    idleCompaction,
     children,
     proxies,
     tools,
     agentVersion,
     stateRepo,
     boardSize,
-    docFolders,
-
-    lessons,
     projects,
   ] = await Promise.all([
-    checkRoot(deps, home),
     machine?.index() ?? checkIndex(deps),
     checkNodeId(deps, home, config, tree !== undefined),
     checkNodeBlocks(deps, home, config),
-    checkSetupText(deps, home),
     checkRoleDelivery(deps, home, config),
-    checkIdleCompaction(deps, home, config),
-    checkChildLinks(deps, home, config, tree?.ping ?? fileTransport(deps, registry).ping),
+    checkChildLinks(config, tree?.ping ?? fileTransport(deps, registry).ping),
     checkProxies(deps, home, config, machine?.health),
     machine?.tools() ?? checkTools(deps),
     machine?.agent(config) ?? checkAgentVersion(deps, config),
     checkStateRepo(deps, home),
     checkBoardSize(deps, home),
-    checkDocFolders(deps, home, config),
-
-    checkLessons(deps, home),
     checkProjects(deps, home, config),
   ]);
   const results = [
@@ -1070,34 +743,24 @@ const runChecks = async (
     ...checkIgnoredKeys(config),
     checkConfigVersion(config),
     checkState(state),
-    root,
     index,
     nodeId,
     blocks,
-    setupText,
     roleDelivery,
     checkRoles(config),
     checkTracker(config),
-    idleCompaction,
     children,
     ...rootCheckResults(rootScan),
-    machine?.proxyEnv ?? checkProxyEnv(deps),
     ...proxies,
     tools,
     agentVersion,
     stateRepo,
     boardSize,
-    ...(docFolders === null ? [] : [docFolders.result]),
-    lessons,
     projects,
-    ...checkProjectUrls(config),
   ];
   return {
     results,
-    docFolderPaths: docFolders?.paths ?? [],
-
     localMissing: isLocalFileMissing(config),
-    localUnsafe: config.kind === 'unsafe' && config.file === files.localConfig,
   };
 };
 
@@ -1188,10 +851,8 @@ const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegis
       }
       if (config === null) return err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure });
       if (config.kind !== 'valid') return err(treeConfigFault(config));
-      if (lister !== null) {
-        const agreement = agreeWithLister(config.value.core, lister);
-        if (!agreement.ok) return agreement;
-      }
+      const agreement = agreeWithLister(config.value.core.node.id, lister);
+      if (!agreement.ok) return agreement;
       return ok(await doctorNode(deps, target, registry, machine, config, pingFor(config.value.core.children)));
     },
   }));
@@ -1210,15 +871,13 @@ export const runDoctor = async (
   if (tree) return runTreeDoctor(deps, home, registry);
 
   const config = await inspectConfig(deps, home, registry);
-  const { results, docFolderPaths, localMissing, localUnsafe } = await runChecks(deps, home, registry, config);
+  const { results, localMissing } = await runChecks(deps, home, registry, config);
   const json = doctorJson(home, results);
   const { summary } = json;
   const width = Math.max(...results.map((result) => result.id.length));
   const lines: OutLine[] = [
     { level: 'text', text: `Config: ${layoutOf(home).configFile}` },
     ...results.map((result) => ({ level: result.level, text: `${result.id.padEnd(width)}  ${result.text}` })),
-    ...docFolderPaths.map((text) => ({ level: 'text' as const, text })),
-
     {
       level: 'text',
       text: `${summary.ok} ok, ${summary.warn} warnings, ${summary.fail} failures`,
@@ -1231,7 +890,5 @@ export const runDoctor = async (
     failed: summary.fail > 0,
     // The check names `init`: the person has to run it, so this is a usage problem and not a failed check of a good setup.
     ...(localMissing ? { exitCode: exitCodeOf.usage } : {}),
-    // A local config path that is not a file is a stop.
-    ...(localUnsafe && !localMissing ? { exitCode: exitCodeOf.safety } : {}),
   });
 };

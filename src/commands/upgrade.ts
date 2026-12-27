@@ -719,7 +719,7 @@ const upgradeRow = (
   ],
 });
 
-/** Check current children before the upgrade. For older children, check the id first, then full agreement after migration. */
+/** Upgrade one node of the tree. A child must have the id that its parent lists before anything changes. */
 const upgradeNode = async (
   deps: Deps,
   target: TreeTarget,
@@ -730,15 +730,10 @@ const upgradeNode = async (
   const { home, lister } = target;
   const id = await readNodeId(deps, home, registry);
   if (!id.ok) return err({ reason: treeReasons.configInvalid, exitCode: exitCodeOf.failure });
-  if (lister !== null && id.value !== lister.listedId) {
-    return err({ reason: treeReasons.otherId, exitCode: exitCodeOf.safety });
-  }
+  const agreement = agreeWithLister(id.value, lister);
+  if (!agreement.ok) return agreement;
   const before = await inspectConfig(deps, home, registry);
   if (before.kind !== 'valid' && before.kind !== 'older') return err(treeConfigFault(before));
-  if (lister !== null && before.kind === 'valid') {
-    const agreement = agreeWithLister(before.value.core, lister);
-    if (!agreement.ok) return agreement;
-  }
 
   const notices: OutLine[] = [];
   const nodeDeps = withoutTreePrompt(deps, (text) => {
@@ -760,10 +755,6 @@ const upgradeNode = async (
   const after = await loadConfig(deps, home, registry);
   if (!after.ok) return stopped(treeFaultOf(after.error, treeReasons.configInvalid));
   const { core } = after.value;
-  if (before.kind === 'older' && lister !== null) {
-    const agreement = agreeWithLister(core, lister);
-    if (!agreement.ok) return stopped(agreement.error);
-  }
   return ok({ ...action, node: core.node, children: core.children });
 };
 

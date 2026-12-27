@@ -2,9 +2,9 @@ import { join } from 'node:path';
 import { usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { commandLines, commands, commandText, files, flags, flagText, keys, program } from '../names.js';
+import { commandLines, commandText, files, flags, flagText, keys, program } from '../names.js';
 
-export const DOC_FOLDER_REMEDY = `Check ${keys.root.docFolders} in ${files.localConfig}. Run "${commandText(commands.doctor)}" to check the folder.`;
+export const DOC_FOLDER_REMEDY = `Check ${keys.root.docFolders} in ${files.localConfig}.`;
 
 /** The commands that link a doc. A refusal names the command that the person ran. */
 export type DocCommand = typeof commandLines.itemDoc | typeof commandLines.requestDoc | typeof commandLines.requestAdd;

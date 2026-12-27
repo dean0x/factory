@@ -275,8 +275,11 @@ describe('the remedy line of every stop in the source', () => {
     expect(sweep.calls).toBeGreaterThanOrEqual(180);
     expect(sweep.checked).toBeGreaterThanOrEqual(60);
     expect(sweep.missing).toEqual([]);
-    // These two name the flag to correct. More than one command takes the flag, so they name no command.
+    // These name the key or the flag to correct. More than one command takes it, so they name no command.
     expect([...sweep.forwarded].sort()).toEqual([
+      'board/doc-folders.ts: DOC_FOLDER_REMEDY',
+      'board/doc-folders.ts: DOC_FOLDER_REMEDY',
+      'board/local.ts: DOC_FOLDER_REMEDY',
       'workers/usage-target.ts: usageOptionHints.dataDir',
       'workers/usage-target.ts: usageOptionHints.program',
     ]);

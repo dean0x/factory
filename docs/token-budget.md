@@ -19,7 +19,7 @@ Rules:
 | 4 | Worker creation | `factory worker new` | FAC-M4 | 1 call, 1–2k | 2000 | 79 |
 | 5 | Board and owner-item updates | `factory item …`, `factory request …`, `factory track …` | FAC-M5 | 1–2 calls, 1–3k | 3000 | - |
 | 6 | Read a recorded answer | `factory decide read <D-n>` | This version (`local`); planned: `artifact` (FAC-M11), `github` (FAC-M3) | 1 call, <1k | 1000 | - |
-| 7 | Worker session reset, then a new assignment | `factory worker reset` | FAC-M4 | 1 call, 1k | 1000 | 74 |
+| 7 | Worker session reset, then a new assignment | `factory worker reset` | FAC-M4 | 1 call, 1k | 1000 | 55 |
 | 8 | Release pre-check and post-check | `factory release check`, `factory release verify` | FAC-M5b | 1 call each, 2–3k | 3000 | - |
 | 9 | Issue audit and labels | `factory issues audit` | FAC-M5 | 1 call plus the new issues only (no figure) | 1000 | - |
 | 10 | Decision record and profile update | `factory decide <D-n> <option>` | FAC-M5 | 1 call, 1–2k | 2000 | - |

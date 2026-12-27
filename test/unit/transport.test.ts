@@ -200,7 +200,7 @@ describe('file transport: report', () => {
 });
 
 describe('file transport: deliver', () => {
-  const input = { senderId: 'root', senderAddress: 'file:///srv/root', targetId: 'web', targetLayer: 1, body: 'Do the task.\n' };
+  const input = { senderId: 'root', senderAddress: 'file:///srv/root', targetId: 'web', body: 'Do the task.\n' };
 
   it('writes the message file into the inbox of a child that answers with the target id and layer', async () => {
     const { deps, transport } = withConfig(

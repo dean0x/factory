@@ -1,17 +1,13 @@
 import { resolve } from 'node:path';
-import type { CoreConfig, LinkConfig } from '../config/schema.js';
+import type { LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { comparable, isSameOrInside } from '../core/paths.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
-import { actionTreeKeys, keys, treeReasons } from '../names.js';
+import { actionTreeKeys, treeReasons } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { checkFileAddress } from './address.js';
 
 type TreeRefusal = { readonly reason: (typeof treeReasons)[keyof typeof treeReasons]; readonly exitCode: 4 };
-interface TreeLister {
-  readonly layer: number;
-  readonly listedId: string;
-}
 
 const refused = (reason: TreeRefusal[typeof actionTreeKeys.node.reason]): Err<TreeRefusal> => err({ reason, exitCode: 4 });
 
@@ -51,8 +47,6 @@ export const locateTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: 
   return state.ok ? ok(real.value) : state;
 };
 
-/** Check the identity of a child from its parsed config before it can give the walk more targets. */
-export const agreeWithLister = (child: Pick<CoreConfig, typeof keys.root.node>, lister: TreeLister): Result<void, TreeRefusal> => {
-  if (child.node.id !== lister.listedId) return refused(treeReasons.otherId);
-  return child.node.layer === lister.layer - 1 ? ok(undefined) : refused(treeReasons.otherLayer);
-};
+/** Check that a child has the id that its parent lists, before it can give the walk more targets. The start folder has no lister. */
+export const agreeWithLister = (id: string, lister: { readonly listedId: string } | null): Result<void, TreeRefusal> =>
+  lister === null || id === lister.listedId ? ok(undefined) : refused(treeReasons.otherId);

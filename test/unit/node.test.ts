@@ -8,7 +8,7 @@ import { fileTransport, parseConfigTexts, runNode } from '../helpers/package-reg
 import { renderConfig } from '../../src/config/render.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
-import { childReasons, env, nodeInbox, nodeSendReasons, reportLimits, schemaIds, treeLimits } from '../../src/names.js';
+import { childReasons, env, nodeSendReasons, reportLimits, schemaIds, treeLimits } from '../../src/names.js';
 import { reportTextOf } from '../../src/report/build.js';
 import type { TreeRow, TreeWalk } from '../../src/report/tree.js';
 import { FACTORY_VERSION } from '../../src/version.js';
@@ -17,7 +17,7 @@ import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
-import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
+import { layoutOf } from '../../src/state/layout.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 const HOME = '/w/mgr';
 const CONFIG_PATH = `${HOME}/factory.yaml`;
@@ -198,41 +198,11 @@ describe('node add-child', () => {
     expect(deps.files.get(CONFIG_PATH)).toBe(shared);
   });
 
-  it('refuses on layer 1 with a usage error, because the children of a coordinator are workers', async () => {
-    const deps = make({ layer: 1, homes: webHome });
-    const before = deps.files.get(LOCAL_PATH);
-    const result = await node(deps, 'add-child', '/w/web-factory');
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    if (!result.ok) {
-      expect(result.error.message).toContain('its children are workers');
-      expect(result.error.hint).toContain('Run "factory node children" to see the children.');
-    }
-    expect(deps.files.get(LOCAL_PATH)).toBe(before);
-  });
-
-  it('fails for a child on a layer that is not the layer below, names both layers and a remedy', async () => {
-    for (const layer of [2, 3]) {
-      const deps = make({ homes: { '/w/other': configOf('other', layer) } });
-      const before = deps.files.get(LOCAL_PATH);
-      const result = await node(deps, 'add-child', '/w/other');
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      if (!result.ok) {
-        expect(result.error.message).toBe(`the child is on layer ${layer}, but a node on layer 2 takes children on layer 1`);
-        expect(result.error.hint).toContain('layer 1');
-      }
-      expect(deps.files.get(LOCAL_PATH)).toBe(before);
-    }
-  });
-
-  it('fails for a child that is more than one layer below, and changes nothing', async () => {
-    const deps = make({ layer: 3, homes: { '/w/low': configOf('low', 1) } });
-    const before = deps.files.get(LOCAL_PATH);
-    const result = await node(deps, 'add-child', '/w/low');
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    if (!result.ok) {
-      expect(result.error.message).toBe('the child is on layer 1, but a node on layer 3 takes children on layer 2');
-    }
-    expect(deps.files.get(LOCAL_PATH)).toBe(before);
+  it.each([[1, 1], [1, 2], [2, 2], [2, 3], [3, 1], [2, 16]])('adds to a node on layer %i a child on layer %i', async (own, layer) => {
+    const deps = make({ layer: own, homes: { '/w/web-factory': configOf('web', layer) } });
+    const output = await succeeded(deps, 'add-child', '/w/web-factory');
+    expect(output.lines[0]).toEqual({ level: 'text', text: `Added the child web (layer ${layer}).` });
+    expect(childrenInFile(deps)).toEqual([{ id: 'web', address: 'file:///w/web-factory' }]);
   });
 
   it('fails for a child with the id of this node, tells how to fix it, and changes nothing', async () => {
@@ -247,52 +217,12 @@ describe('node add-child', () => {
     expect(deps.files.get(LOCAL_PATH)).toBe(before);
   });
 
-  describe('one id space for workers and children', () => {
-    const workerOf = (id: string) => ({
-      id,
-      project: 'web',
-      workCopy: `${HOME}/work-copies/web/${id}`,
-      branch: `worker/${id}`,
-    });
-
-    const expectRefused = async (deps: FakeDeps): Promise<void> => {
-      const before = deps.files.get(LOCAL_PATH);
-      const result = await node(deps, 'add-child', '/w/web-factory');
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      if (!result.ok) {
-        expect(result.error.message).toBe('the child has the id web, which is the id of a worker of this node');
-        expect(result.error.hint).toContain('Then run "factory node add-child" again.');
-      }
-      expect(deps.files.get(LOCAL_PATH)).toBe(before);
-    };
-
-    it('fails for a child whose id is the id of a worker with a record, and changes nothing', async () => {
-      const deps = make({ homes: webHome });
-      const written = await writeWorkerRecord(deps, HOME, workerOf('web'));
-      expect(written.ok).toBe(true);
-      await expectRefused(deps);
-    });
-
-    it('fails for a child whose id is a key of the workers in the config', async () => {
-      const deps = make({ homes: webHome });
-      const config = configOf('mgr', 2);
-      seedConfig(deps, HOME, { ...config, core: { ...config.core, workers: { web: { proxy: 'none' } } } });
-      await expectRefused(deps);
-    });
-
-    it('fails for a child whose id is the name of a worker folder with a record that is not valid', async () => {
-      const deps = make({ homes: webHome });
-      deps.seed(workerPathsOf(HOME, 'web').recordFile, 'not json');
-      await expectRefused(deps);
-    });
-
-    it('adds a child when only another id is the id of a worker', async () => {
-      const deps = make({ homes: webHome });
-      const written = await writeWorkerRecord(deps, HOME, workerOf('alpha'));
-      expect(written.ok).toBe(true);
-      const output = await succeeded(deps, 'add-child', '/w/web-factory');
-      expect(output.lines[0]).toEqual({ level: 'text', text: 'Added the child web (layer 1).' });
-    });
+  it('adds a child with the id of a worker', async () => {
+    const deps = make({ homes: webHome });
+    const written = await writeWorkerRecord(deps, HOME, { id: 'web', project: 'web', workCopy: `${HOME}/work-copies/web/web`, branch: 'worker/web' });
+    expect(written.ok).toBe(true);
+    await succeeded(deps, 'add-child', '/w/web-factory');
+    expect(childrenInFile(deps)).toEqual([{ id: 'web', address: 'file:///w/web-factory' }]);
   });
 
   it('fails for a child whose folder does not exist, says why and tells to start the child', async () => {
@@ -355,28 +285,23 @@ describe('node add-child', () => {
     if (!result.ok) expect(result.error.hint).toBe('Run "factory node remove-child web", then add the child again.');
   });
 
-  it.each([
-    ['this home', '/w/mgr', 'is this factory folder, or inside it'],
-    ['a folder inside this home', '/w/mgr/sub', 'is this factory folder, or inside it'],
-    ['a folder above this home', '/w', 'holds this factory folder'],
-    ['the root folder', '/', 'holds this factory folder'],
-  ])('fails for %s, and names a remedy', async (_name, path, message) => {
-    const deps = make({ homes: { [path]: null } });
-    const result = await node(deps, 'add-child', path);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    if (!result.ok) {
-      expect(result.error.message).toContain(message);
-      expect(result.error.hint).toContain('Then run "factory node add-child" again.');
-    }
+  it.each(['/w/mgr/sub', '/w'])('adds a child at %s, inside or above this folder', async (path) => {
+    const deps = make({ homes: { [path]: configOf('web', 1) } });
+    await succeeded(deps, 'add-child', path);
+    expect(childrenInFile(deps)).toEqual([{ id: 'web', address: `file://${path}` }]);
   });
 
-  it('compares real paths, so a link to this home is refused', async () => {
+  it('refuses this folder, also through a link, because the child has the id of this node', async () => {
     const deps = createFakeDeps({ cwd: '/w', links: { '/w/link': HOME }, env: { XDG_STATE_HOME: '/state' } });
     seedConfig(deps, HOME, configOf('mgr', 2));
     registerRoot(deps, HOME, 'mgr');
     deps.seedDir('/w/link');
-    const result = await node(deps, 'add-child', '/w/link');
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    const before = deps.files.get(LOCAL_PATH);
+    for (const path of ['/w/link', HOME]) {
+      const result = await node(deps, 'add-child', path);
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: 'the child has the id mgr, which is the id of this node' } });
+    }
+    expect(deps.files.get(LOCAL_PATH)).toBe(before);
   });
 
   it.each([
@@ -837,14 +762,6 @@ describe('node send', () => {
       expect(deps.files.get('/real/web/.factory/.gitignore')).toBe('state/\nlocks/\n');
     });
 
-    it('refuses a full inbox with exit 3, because the inbox stays within its count', async () => {
-      const deps = listedSendable();
-      for (let index = 0; index < nodeInbox.maxFiles; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
-      const result = await sendLine(deps);
-      expect(result.code, result.err).toBe(3);
-      expect(inboxFiles(deps)).toHaveLength(nodeInbox.maxFiles);
-    });
-
     it('fails with exit 1 for a child with no state folder, and makes no folder', async () => {
       const deps = listedSendable({ stateFolder: false });
       const result = await sendLine(deps);
@@ -870,17 +787,13 @@ describe('node send', () => {
     expect(output.failed).toBe(false);
   });
 
-  it('prints the file, the name of the session, the ListAgents check line and the SendMessage line', async () => {
+  it('prints the file and the name of the session, and no other step', async () => {
     const output = await sent(sendable());
     const text = plainText(output);
     expectShortOutput(text);
     expect(output.lines[0]).toEqual({ level: 'ok', text: 'Wrote the task for web as a new file in its inbox.' });
-    expect(text).toContain(`File: ${SENT}`);
-    expect(text).toContain('Session: web');
-    expect(text).toMatch(/Check with ListAgents that exactly one session has the name web\./);
-    expect(text).toMatch(/Then send one SendMessage to web that names the file\./);
-    expect(output.json).toMatchObject({ schema: 'factory.node-send/v1', home: HOME, id: 'web', session: 'web', file: SENT });
-    expect(output.json['steps']).toEqual([expect.stringContaining('ListAgents'), expect.stringContaining('SendMessage')]);
+    expect(output.lines.slice(1)).toEqual([{ level: 'text', text: `File: ${SENT}` }, { level: 'text', text: 'Session: web' }]);
+    expect(output.json).toEqual({ schema: 'factory.node-send/v1', home: HOME, id: 'web', session: 'web', file: SENT });
   });
 
   it.each([
@@ -912,15 +825,6 @@ describe('node send', () => {
     expect(deps.files.get(SENT)).toBe(`${HEADER.join('\n')}\n\none\n\ttwo\n`);
   });
 
-  it('exits 3 when the inbox of the child holds the most files', async () => {
-    const deps = sendable();
-    for (let index = 0; index < nodeInbox.maxFiles; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
-    const error = await refused(deps);
-    expect(exitCodeOf[error.kind]).toBe(3);
-    expect(error.message).toContain(nodeSendReasons.full);
-    expect(inboxFiles(deps)).toHaveLength(nodeInbox.maxFiles);
-  });
-
   it('exits 3 with a fixed reason for a child whose config does not parse, and shows no text of the parse', async () => {
     const deps = sendable({ homes: { [CHILD]: 'key: [unclosed\n' } });
     const ping = await fileTransport(deps).ping(`file://${CHILD}`);
@@ -940,12 +844,10 @@ describe('node send', () => {
     expect(`${error.message}${error.hint}`).not.toContain('schema 1');
   });
 
-  it('exits 1 for a child that shows another layer than the layer below, and writes nothing', async () => {
-    const deps = sendable({ homes: { [CHILD]: configOf('web', 2) } });
-    const error = await refused(deps);
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(nodeSendReasons.mismatch);
-    expect(deps.dirs.has(INBOX)).toBe(false);
+  it.each([1, 2, 3])('sends to a child on layer %i', async (layer) => {
+    const deps = sendable({ homes: { [CHILD]: configOf('web', layer) } });
+    await sent(deps);
+    expect(deps.files.get(SENT)).toBe(`${HEADER.join('\n')}\n\nBuild the page.\n`);
   });
 
   it('removes the file and exits 1 when the child shows another id after the write', async () => {
@@ -998,11 +900,6 @@ describe('node send', () => {
     ['an id that is not a child', 2, nodeSendReasons.notChild, () => ({ deps: sendable(), words: ['send', 'nobody'] })],
     ['a task file that does not exist', 2, null, () => ({ deps: sendable(), file: `${HOME}/.factory/orders/none.md` })],
     ['a child that does not answer', 3, nodeSendReasons.notAnswering, () => ({ deps: sendable({ homes: { [CHILD]: null } }) })],
-    ['a full inbox', 3, nodeSendReasons.full, () => {
-      const deps = sendable();
-      for (let index = 0; index < nodeInbox.maxFiles; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
-      return { deps };
-    }],
     ['a child with no state folder', 1, nodeSendReasons.io, () => ({ deps: sendable({ stateFolder: false }) })],
     ['another id in the child', 1, nodeSendReasons.mismatch, () => ({ deps: sendable({ homes: { [CHILD]: configOf('other', 1) } }) })],
     ['a file as the inbox', 1, nodeSendReasons.io, () => {

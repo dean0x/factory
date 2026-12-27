@@ -902,16 +902,13 @@ describe('the output of a reset', () => {
     expect(text).toContain('Cleared the session of the worker alpha');
     expect(text).toContain(PANE);
     expect(text).toContain('5 minutes');
-    expect(text).toContain('SendMessage');
-    expect(text).toContain('ListAgents');
-    expect(text).toContain('factory restart alpha');
+    expect(text).toContain('The session has the name demo_alpha. "factory send alpha TEXT" gives it the next task.');
   });
 
-  it('a compact says compacted, and it does not tell the person to look for the name of the session', () => {
+  it('a compact says compacted, and gives the same next step', () => {
     const text = resetOutput({ ...outcome, kind: 'compact' }).lines.map((line) => line.text).join('\n');
     expect(text).toContain('Compacted the session of the worker alpha');
-    expect(text).toContain('SendMessage');
-    expect(text).not.toContain('factory restart');
+    expect(text).toContain('"factory send alpha TEXT" gives it the next task.');
   });
 
   it.each([

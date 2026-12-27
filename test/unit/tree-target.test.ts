@@ -13,8 +13,7 @@ const CHILD = '/nodes/child';
 const layout = layoutOf(CHILD);
 const linkTo = (id: string, path: string) => ({ id, address: `${address.scheme}${path}` });
 const entry = linkTo('child', CHILD);
-const child = { node: { id: entry.id, layer: 1 } };
-const lister = { layer: 2, listedId: entry.id };
+const lister = { listedId: entry.id };
 const refused = (reason: string) => err({ reason, exitCode: 4 });
 
 const depsWithTarget = (options?: FakeOptions) => {
@@ -132,15 +131,13 @@ describe('tree target paths', () => {
 });
 
 describe('tree lister agreement', () => {
-  it('accepts the listed id on the layer below', () => {
-    expect(agreeWithLister(child, lister)).toEqual(ok(undefined));
+  it('accepts the listed id, and the start folder, which no node lists', () => {
+    expect(agreeWithLister('child', lister)).toEqual(ok(undefined));
+    expect(agreeWithLister('child', null)).toEqual(ok(undefined));
   });
 
-  it.each([
-    { name: 'listed id', node: { ...child.node, id: 'other' }, reason: treeReasons.otherId },
-    { name: 'layer', node: { ...child.node, layer: lister.layer }, reason: treeReasons.otherLayer },
-  ])('refuses a mismatch of the $name', ({ node, reason }) => {
-    expect(agreeWithLister({ node }, lister)).toEqual(refused(reason));
+  it('refuses another id than the listed id', () => {
+    expect(agreeWithLister('other', lister)).toEqual(refused(treeReasons.otherId));
   });
 });
 
@@ -198,16 +195,15 @@ describe('tree target checks', () => {
     await expectRefusal(deps, treeReasons.otherId, 'wrong');
   });
 
-  it('checks the layer, and accepts another owner name and any parent', async () => {
+  it('accepts each layer, another owner name and any parent', async () => {
     const deps = await setup();
     registerRoot(deps, ROOT, 'root');
     const valid = await patchNode(deps, BRANCH, (core) => ({ ...core, parent: null }));
     const { node, owner } = valid.core;
-    for (const change of [{}, { owner: { ...owner, display: 'Other' } }, { parent: link('root', SIBLING) }]) {
+    for (const change of [{}, { owner: { ...owner, display: 'Other' } }, { parent: link('root', SIBLING) },
+      { node: { ...node, layer: 1 } }, { node: { ...node, layer: 3 } }]) {
       seedConfig(deps, BRANCH, { ...valid, core: { ...valid.core, ...change } });
       expect((await checkTree(deps)).exit).toBe(0);
     }
-    seedConfig(deps, BRANCH, { ...valid, core: { ...valid.core, node: { ...node, layer: 3 } } });
-    await expectRefusal(deps, treeReasons.otherLayer);
   });
 });

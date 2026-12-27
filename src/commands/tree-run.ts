@@ -26,7 +26,7 @@ export interface TreeRoot {
 
 export interface TreeTarget {
   readonly home: string;
-  readonly lister: { readonly home: string; readonly layer: number; readonly listedId: string } | null;
+  readonly lister: { readonly listedId: string } | null;
 }
 
 export interface TreeNodeResult<T> {
@@ -146,7 +146,7 @@ const walkNodes = async <T>(deps: Deps, action: TreeAction<T>, onRow: (row: RowO
   const faultRow = (node: TreeVisit<Entry>, fault: TreeFault, home: string | null = null, subtree = true): RowOutput<T> => {
     const { reason, exitCode, lines = [] } = fault;
     const id = node.entry.kind === 'root' ? root.node?.id ?? null : node.entry.id;
-    const layer = node.entry.kind === 'root' ? root.node?.layer ?? null : node.entry.lister.layer - 1;
+    const layer = node.entry.kind === 'root' ? root.node?.layer ?? null : null;
     let state: TreeState = states.notReached;
     if (subtree) state = exitCode === exitCodeOf.safety ? states.refused : states.fail;
     return { row: { id, layer, home, depth: node.depth, state, reason, exitCode, result: null }, counts: '', lines, subtree };
@@ -170,20 +170,12 @@ const walkNodes = async <T>(deps: Deps, action: TreeAction<T>, onRow: (row: RowO
           return null;
         }
         const { node: identity, state, result, counts, lines, children, reason, exitCode } = outcome.value;
-        const layer = identity.layer;
-        if (layer === null && children !== null && children.length > 0) {
-          emit(faultRow(node, unexpected, target.home));
-          return null;
-        }
         emit({
           row: { ...identity, home: target.home, depth: node.depth, state, exitCode, reason: reason ?? null, result },
           counts, lines, subtree: children === null,
         });
         // A stopped subtree still has a confirmed node id. Reserve it for the rest of the walk.
-        if (children === null || layer === null) return [];
-        return children.map((link) => ({
-          kind: 'child', id: link.id, link, lister: { home: target.home, layer, listedId: link.id },
-        }));
+        return (children ?? []).map((link) => ({ kind: 'child', id: link.id, link, lister: { listedId: link.id } }));
       } catch {
         emit(faultRow(node, unexpected, target.home));
         return null;

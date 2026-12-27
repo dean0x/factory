@@ -25,7 +25,6 @@ import {
   itemCommands,
   itemWords,
   keys,
-  lessonLimits,
   lockLine,
   lockWords,
   machineNames,
@@ -37,7 +36,6 @@ import {
   messageHeader,
   messageHeaderLines,
   nodeCommands,
-  nodeInbox,
   nodeSendReasons,
   powerKeys,
   powerSources,
@@ -1639,10 +1637,6 @@ describe('the names of node send', () => {
     expect(messageHeader.targetId).toContain(roles.node);
   });
 
-  it('caps the inbox of a child at 100 files and 8 MiB', () => {
-    expect(nodeInbox).toEqual({ maxFiles: 100, maxBytes: 8 * 1_048_576 });
-  });
-
   it('names the parts of a message file: a separator, a suffix and a count of random bytes', () => {
     expect(messageFile.separator).toMatch(/^[a-z0-9-]$/);
     expect(messageFile.suffix).toMatch(/^\.[a-z]+$/);
@@ -1652,7 +1646,7 @@ describe('the names of node send', () => {
   it('has a fixed reason for each failure, with no placeholder and no line break', () => {
     const reasons = Object.values(nodeSendReasons);
     expect(Object.keys(nodeSendReasons).sort()).toEqual(
-      ['full', 'io', 'mismatch', 'notAnswering', 'notChild', 'removeFailed'],
+      ['io', 'mismatch', 'notAnswering', 'notChild', 'removeFailed'],
     );
     for (const reason of reasons) {
       expect(reason.trim()).toBe(reason);
@@ -1757,14 +1751,6 @@ describe('the lessons file of the coordinator', () => {
 
   it('gives the file a name that no other file of the state folder has', () => {
     expect(Object.values(files).filter((name) => name === files.lessons)).toHaveLength(1);
-  });
-
-  it('holds at most 40 entries', () => {
-    expect(lessonLimits.maxEntries).toBe(40);
-  });
-
-  it('holds at most 32768 bytes', () => {
-    expect(lessonLimits.maxBytes).toBe(32_768);
   });
 });
 

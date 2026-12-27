@@ -1007,7 +1007,7 @@ The state of a line is one of these:
 
 ### Doctor
 
-`factory doctor` has 25 standard checks and one optional check, `doc-folders`. It exits with code 1 when a check fails, and with code 4 for the stops that this page names. It checks the config files, the state, the managed blocks, the proxy settings, the tools and the projects. Some of the checks are:
+`factory doctor` has 19 checks. It exits with code 1 when a check fails, and with code 4 for the stops that this page names. It checks the config files, the state, the managed blocks, the proxy settings, the tools and the projects. Some of the checks are:
 
 - `ignored-keys`: the config keys that have no effect (see "Config files"). The line shows only when a file holds one. This is a warning.
 - `root`: the factory folder is the top folder of its own git work tree and holds an intact share list. This is a warning.
@@ -1016,7 +1016,6 @@ The state of a line is one of these:
 - `setup-text`: text outside the managed blocks that the setup files do not hold. This is a warning.
 - `roles`: the layer has a role template.
 - `tracker`: the kind of the board. A kind other than `local` warns, because its connector comes later.
-- `idle-compaction`: the value of `session.idle_compaction`. A session file with a hook of factory warns for another or absent value. A file that the check cannot read also warns. The check skips a file with no hook of factory. Run `factory upgrade`, then `factory reboot` for the coordinator or `factory restart ID` for a worker. The check writes nothing.
 - `children`: the child nodes. It fails when a child is on the wrong layer, answers with another id than the config lists (`mismatch`), or has the id of a worker.
 - `root-repo`: what the config repo tracks, and what git ignores. It fails when git tracks a file that must stay on this machine, or does not ignore `factory.local.yaml` and `.factory/`.
 - `root-files`: the tracked text files hold no `file` URL and no path of a user folder. This is a warning.

@@ -52,7 +52,7 @@ const documentOf = async (deps: Parameters<typeof cli>[0]) => {
   return { ...output, doc: JSON.parse(output.stdout) as { readonly nodes: readonly NodeRow[]; readonly machine: readonly DoctorCheck[] } };
 };
 
-const machineId = (id: string): boolean => /^(index|tools|agent-version|proxy-env|proxy)(:|$)/.test(id);
+const machineId = (id: string): boolean => /^(index|tools|agent-version|proxy)(:|$)/.test(id);
 const withProxy = (core: CoreConfig): CoreConfig => ({
   ...core,
   session: { ...core.session, proxy: 'local' },
@@ -77,7 +77,7 @@ describe('doctor --tree', () => {
     const { doc, exitCode } = await documentOf(deps);
     expect(exitCode).toBe(0);
     expect(doc).toMatchObject({ ok: true, summary: { fail: 0, notReached: 0 } });
-    expect(doc.machine.map(({ id }) => id)).toEqual(['index', 'proxy-env', 'proxy', 'tools', 'agent-version']);
+    expect(doc.machine.map(({ id }) => id)).toEqual(['index', 'proxy', 'tools', 'agent-version']);
     for (const row of doc.nodes) {
       const single = await runDoctor(deps, { home: row.home });
       if (!single.ok) throw new Error(single.error.message);
@@ -151,7 +151,7 @@ describe('doctor --tree', () => {
     const { doc, exitCode } = await documentOf({ ...deps, fs: { ...deps.fs, realpath } });
     const root = doc.nodes.find(({ id }) => id === 'root');
     expect(root?.result?.checks.find(({ id }) => id === checkIds.children)).toMatchObject({
-      level: 'ok', text: '2 children answer, all on layer 2',
+      level: 'ok', text: '2 children answer',
     });
     expect.soft(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ home: BRANCH, exitCode: 0 });
     expect(resolveAlias).toHaveBeenCalledTimes(1);
@@ -169,7 +169,7 @@ describe('doctor --tree', () => {
     const { doc, exitCode } = await documentOf(deps);
     expect(fetch.mock.calls).toEqual([['http://127.0.0.1:8787/v1/health']]);
     expect(doc.machine.filter((check) => check.id === 'proxy:local')).toMatchObject([{ level: 'fail' }]);
-    for (const id of ['index', 'tools', 'agent-version', 'proxy-env']) {
+    for (const id of ['index', 'tools', 'agent-version']) {
       expect(doc.machine.filter((check) => check.id === id)).toHaveLength(1);
     }
     expect(doc.nodes.find((row) => row.id === 'branch')?.state).toBe('warn');
@@ -245,6 +245,14 @@ describe('doctor --tree', () => {
     expect(doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({ exitCode: 2, reason: treeReasons.configInvalid });
   });
 
+  it.each([1, 3, 16])('walks a child on layer %i and the node below it', async (layer) => {
+    const deps = await setup();
+    await patchNode(deps, BRANCH, (core) => ({ ...core, node: { ...core.node, layer } }));
+    const { doc, exitCode } = await documentOf(deps);
+    expect(doc.nodes).toMatchObject([{ id: 'root' }, { id: 'branch', layer, reason: null }, { id: 'leaf', depth: 2 }, { id: 'sibling' }]);
+    expect(exitCode).toBe(0);
+  });
+
   it('checks a child with another owner name and a state folder that a group can write, and the node below it', async () => {
     const deps = await setup();
     deps.modes.set(layoutOf(BRANCH).stateDir, 0o770);
@@ -286,12 +294,12 @@ describe('doctor --tree', () => {
 
   it('cleans a child check to one line within the width cap, including the status symbol', async () => {
     const deps = await setup();
-    const lessons = `${BRANCH}/.factory/lessons.md`;
-    const statInfo = async (path: string) => path === lessons ? failure(`first\nsecond ${'Z'.repeat(maxDisplayWidth)}`) : deps.fs.statInfo(path);
+    const board = `${BRANCH}/.factory/board.json`;
+    const statInfo = async (path: string) => path === board ? failure(`first\nsecond ${'Z'.repeat(maxDisplayWidth)}`) : deps.fs.statInfo(path);
     const { stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, statInfo } });
     expect(stderr).toBe('');
     const lines = stdout.split('\n');
-    expect(lines.some((line) => line.includes('lessons') && line.includes('first second'))).toBe(true);
+    expect(lines.some((line) => line.includes('board-size') && line.includes('first second'))).toBe(true);
     expect(lines.every((line) => [...line].length <= maxDisplayWidth)).toBe(true);
   });
 
@@ -299,7 +307,7 @@ describe('doctor --tree', () => {
     const deps = await setup();
     const message = `fault\n${'Z'.repeat(maxDisplayWidth * 2)}`;
     const noisy = withFsWatch(deps, (method, path) => {
-      if (method === 'statInfo' && path === `${BRANCH}/.factory/lessons.md`) throw new Error(message);
+      if (method === 'statInfo' && path === `${BRANCH}/.factory/board.json`) throw new Error(message);
     });
     const { doc, exitCode, stdout } = await documentOf(noisy);
     expect(doc.nodes.find((row) => row.id === 'branch')?.state).toBe('fail');

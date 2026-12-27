@@ -1,40 +1,9 @@
-import type { RecipeProject } from '../recipes/index.js';
-import { parseCloneUrl } from '../core/clone-url.js';
-import { commands, commandText, files, keys, program } from '../names.js';
+import { files, keys, program } from '../names.js';
 
-/** The reason a project can not be shared, as the warning says it. */
-export type UnsharedReason = 'no-url' | 'file-url' | 'local-path';
-
-const reasonText: Readonly<Record<UnsharedReason, string>> = {
-  'no-url': 'the project has no URL to share',
-  'file-url': `its ${keys.project.url} is a file URL, which works on one machine only`,
-  'local-path': `its ${keys.project.url} is a path of one machine`,
-};
-
-/**
- * Why the project can not be shared, or null when its URL is one that a host serves. A project with no URL is no
- * error: it works on this machine only.
- */
-export const unsharedReasonOf = (project: RecipeProject): UnsharedReason | null => {
-  if (project.url === undefined) return 'no-url';
-  switch (parseCloneUrl(project.url).kind) {
-    case 'remote':
-      return null;
-    case 'file':
-      return 'file-url';
-    case 'local':
-      return 'local-path';
-  }
-};
-
-/**
- * The warning for a project that the factory can not share. It names the project and the fix. `source` is the local
- * folder of the repo, when the local file names one.
- */
-export const unsharedWarning = (id: string, reason: UnsharedReason, source?: string): string =>
-  `The ${program} cannot be shared with the repo of the project ${id}, because ${reasonText[reason]}. ` +
-  `Add an origin to the repo${source === undefined ? '' : ` (${source})`} and set ${keys.project.url} ` +
-  `for the project in ${files.config}, then run "${commandText(commands.doctor)}".`;
+/** The warning for a project with no URL: the factory works on this machine only. It names the project and the fix. */
+export const unsharedWarning = (id: string): string =>
+  `The ${program} cannot be shared with the repo of the project ${id}, because the project has no URL to share. ` +
+  `Add an origin to the repo and set ${keys.project.url} for the project in ${files.config}.`;
 
 /**
  * The warning for a work tree that init cloned into the root. The old folder stays as it is, and it keeps the work that

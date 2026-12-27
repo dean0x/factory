@@ -9,18 +9,12 @@ import {
   checkConfig,
   checkConfigVersion,
   checkIndex,
-  checkIdleCompaction,
-  checkLessons,
   checkNodeId,
   checkNodeBlocks,
   checkProjects,
-  checkProjectUrls,
   checkProxies,
-  checkProxyEnv,
   checkRoleDelivery,
   checkRoles,
-  checkRoot,
-  checkSetupText,
   checkState,
   checkStateRepo,
   checkTools,
@@ -32,16 +26,15 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, files, ignoredKeys, lessonLimits, maxFileBytes, roleText, workerRecord } from '../../src/names.js';
+import { blockNames, boardWarnPercent, checkIds, childReasons, files, ignoredKeys, maxFileBytes, roleText } from '../../src/names.js';
 import { countReadsOf } from '../helpers/read-count.js';
-import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
+import { layoutOf } from '../../src/state/layout.js';
 import { inspectState } from '../../src/state/load.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { requireOwnHooks } from '../../src/workers/session-checks.js';
 import { layer1Blocks, layer2Blocks } from '../helpers/blocks.js';
-import { createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
-import { oldWordsIn } from '../helpers/old-words.js';
 import { FAULTY_SETUP_MESSAGE, OWN_SETTINGS_TEXT, seedFaultySetup, seedOwnHooks, seedSetupText, settingsFileOf } from '../helpers/role-delivery.js';
 import { checkChildren, inspectConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { tmuxHandler, type TmuxFixture } from '../helpers/tmux-fake.js';
@@ -559,22 +552,6 @@ describe('doctor: root checks', () => {
   });
 });
 
-describe('doctor: proxy variable in the shell', () => {
-  it('warns when the variable is set, and names only the variable', () => {
-    const value = 'http://user:topsecret@proxy.example.com:9';
-    const result = checkProxyEnv(makeDeps({ env: { ANTHROPIC_BASE_URL: value } }));
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('ANTHROPIC_BASE_URL');
-    expect(result.text).not.toContain('topsecret');
-    expect(result.text).not.toContain('proxy.example.com');
-  });
-
-  it('is ok when the variable is not set or is empty', () => {
-    expect(checkProxyEnv(makeDeps()).level).toBe('ok');
-    expect(checkProxyEnv(makeDeps({ env: { ANTHROPIC_BASE_URL: '' } })).level).toBe('ok');
-  });
-});
-
 describe('doctor: proxies', () => {
   const withProxies = (onFail: 'stop' | 'direct', workers: FactoryConfig['core']['workers'] = {}): FactoryConfig => {
     const sample = sampleConfig();
@@ -675,89 +652,16 @@ describe('doctor: proxies', () => {
     expect(results.map((result) => result.id)).toEqual(['proxy:spare']);
   });
 
-  describe('the host of the proxy', () => {
-    const withBaseUrl = (baseUrl: string, onFail: 'stop' | 'direct' = 'stop'): FactoryConfig => {
-      const config = withProxies(onFail);
-      return {
-        ...config,
-        core: {
-          ...config.core,
-          proxies: config.core.proxies.map((proxy) => (proxy.id === 'local' ? { ...proxy, base_url: baseUrl } : proxy)),
-        },
-      };
+  it('says only that a proxy on another machine answers', async () => {
+    const config = withProxies('stop');
+    const remote = {
+      ...config,
+      core: { ...config.core, proxies: config.core.proxies.map((proxy) => (proxy.id === 'local' ? { ...proxy, base_url: 'https://proxy.example.com/v1' } : proxy)) },
     };
-
-    it('warns with the fix when the host of a proxy in use is not loopback', async () => {
-      const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
-      const results = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl('https://proxy.example.com/secret-path')));
-      expect(results).toHaveLength(1);
-      const [result] = results;
-      expect(result?.id).toBe('proxy:local');
-      expect(result?.level).toBe('warn');
-      expect(result?.text).toContain('local (proxy.example.com:443) answers');
-      expect(result?.text).toContain('is not 127.0.0.1, ::1 or localhost');
-      expect(result?.text).toContain('set proxy to none for the session');
-      expect(result?.text).not.toContain('secret-path');
-      expect(result?.text).not.toContain('https://');
-    });
-
-    it.each([
-      'http://127.0.0.1:8787/v1',
-      'http://[::1]:8787',
-      'http://localhost:8787',
-      'http://LOCALHOST:8787',
-      'http://127.1:8787',
-      'http://[0:0:0:0:0:0:0:1]:8787',
-    ])(
-      'gives no host warning for the loopback proxy %s',
-      async (baseUrl) => {
-        const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
-        const [result] = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl(baseUrl)));
-        expect(result?.level).toBe('ok');
-        expect(result?.text).not.toContain('is not 127.0.0.1');
-      },
-    );
-
-    it.each(['http://localhost.example.com:8787', 'http://127.0.0.1.nip.io:8787', 'http://localhost.:8787'])(
-      'warns for the host of %s, which only looks local',
-      async (baseUrl) => {
-        const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
-        const [result] = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl(baseUrl)));
-        expect(result?.level).toBe('warn');
-        expect(result?.text).toContain('is not 127.0.0.1, ::1 or localhost');
-      },
-    );
-
-    it('still fails a proxy that is down with on_fail stop, and adds the host warning', async () => {
-      const deps = makeDeps();
-      const [result] = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl('http://10.0.0.5:8787')));
-      expect(result?.level).toBe('fail');
-      expect(result?.text).toContain('local (10.0.0.5:8787) does not answer');
-      expect(result?.text).toContain('is not 127.0.0.1, ::1 or localhost');
-      expect(result?.text.match(/set proxy to none/g)).toHaveLength(1);
-    });
-
-    it('keeps the warning of a proxy that is down with on_fail direct, and adds the host warning', async () => {
-      const deps = makeDeps();
-      const [result] = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl('http://10.0.0.5:8787', 'direct')));
-      expect(result?.level).toBe('warn');
-      expect(result?.text).toContain('sessions start without it. The host is not 127.0.0.1');
-      expect(result?.text).toContain('is not 127.0.0.1, ::1 or localhost');
-    });
-
-    it('gives no host warning for a proxy that nothing uses', async () => {
-      const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
-      const config = withProxies('stop');
-      const remoteSpare = {
-        ...config,
-        core: {
-          ...config.core,
-          proxies: config.core.proxies.map((proxy) => (proxy.id === 'spare' ? { ...proxy, base_url: 'https://proxy.example.com' } : proxy)),
-        },
-      };
-      const results = await checkProxies(deps, HOME, await stateOf(deps, remoteSpare));
-      expect(results).toEqual([{ id: 'proxy:local', level: 'ok', text: 'local (127.0.0.1:8787) answers' }]);
-    });
+    const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
+    expect(await checkProxies(deps, HOME, await stateOf(deps, remote))).toEqual([
+      { id: 'proxy:local', level: 'ok', text: 'local (proxy.example.com:443) answers' },
+    ]);
   });
 
   it('warns that it did not check when the config is not valid', async () => {
@@ -867,12 +771,11 @@ describe('doctor: proxies', () => {
       it.each([
         ['the current folder', HOME, undefined],
         ['--home', '/elsewhere', HOME],
-      ])('sends the request for a home inside a git work tree that comes from %s, and the root check warns', async (_name, cwd, home) => {
+      ])('sends the request for a home inside a git work tree that comes from %s', async (_name, cwd, home) => {
         const deps = await inWorkTree(cwd);
         const output = await run(deps, home);
         expect(deps.fetched).toEqual([PROXY_URL]);
         const checks = output.json['checks'] as CheckResult[];
-        expect(levelOf(checks, 'root')).toBe('warn');
         expect(levelOf(checks, 'proxy:local')).toBe('ok');
         expect(output.failed).toBe(false);
       });
@@ -1000,61 +903,6 @@ describe('doctor: the version of the agent', () => {
     const { deps, result } = await agentCheck({ tools: ['git', 'tmux', 'gh'] });
     expect(result).toEqual({ id: 'agent-version', level: 'warn', text: 'not checked: claude is missing' });
     expect(deps.calls.filter((call) => call.command === 'claude')).toEqual([]);
-  });
-});
-
-describe('doctor: the root', () => {
-  const GITIGNORE = `${HOME}/.gitignore`;
-
-  /** A root that init made, in a fake git that finds a work tree at the top of the root. */
-  const rooted = (setup: Setup = {}): Promise<FakeDeps> => initialized({ ...setup, git: { repos: { [HOME]: {} } } });
-
-  it('is ok for the top folder of its own work tree that holds the share list', async () => {
-    expect(await checkRoot(await rooted(), HOME)).toEqual({
-      id: 'root',
-      level: 'ok',
-      text: 'the factory folder is the top folder of its own git work tree and holds the share list',
-    });
-  });
-
-  it('stays ok when a person adds lines after the share list', async () => {
-    const deps = await rooted();
-    deps.files.set(GITIGNORE, `${deps.files.get(GITIGNORE) ?? ''}\n!/notes.md\n`);
-    expect((await checkRoot(deps, HOME)).level).toBe('ok');
-  });
-
-  it('warns, and does not fail, when the root is a folder inside another work tree', async () => {
-    const deps = await initialized({ git: { repos: { [HOME]: { topLevel: false } } } });
-    const result = await checkRoot(deps, HOME);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain(`${HOME} is not the top folder of a git work tree of its own`);
-  });
-
-  it('warns when the root is in no work tree', async () => {
-    const result = await checkRoot(await initialized({ git: { noWorkTree: [HOME] } }), HOME);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('is not the top folder of a git work tree of its own');
-  });
-
-  it.each([
-    ['is missing', undefined, 'run "factory upgrade".'],
-    ['holds no share list', '!/notes.md\n', 'run "factory upgrade".'],
-    ['holds a share list that was changed', '# factory:begin share list\n/old\n# factory:end share list\n', 'run "factory upgrade".'],
-    ['holds a marker line with no pair', '# factory:begin share list\n/*\n', 'Copy the part from the .gitignore'],
-  ])('warns when .gitignore %s, and names the step that repairs it', async (_name, text, remedy) => {
-    const deps = await rooted();
-    if (text === undefined) deps.files.delete(GITIGNORE);
-    else deps.files.set(GITIGNORE, text);
-    const result = await checkRoot(deps, HOME);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('.gitignore has no intact share list');
-    expect(result.text).toContain(remedy);
-    expect(oldWordsIn(result.text)).toEqual([]);
-  });
-
-  it('does not check the root when git is missing', async () => {
-    const deps = await rooted({ tools: ['tmux', 'gh', 'claude'] });
-    expect(await checkRoot(deps, HOME)).toEqual({ id: 'root', level: 'warn', text: 'not checked: git is missing' });
   });
 });
 
@@ -1273,182 +1121,6 @@ describe('doctor: the tracker', () => {
   });
 });
 
-describe('doctor: idle compaction', () => {
-  const coordinator = layoutOf(HOME).coordinatorDir;
-  const copy = `${HOME}/work-copies/web/alpha`;
-  const findingOf = async (deps: FakeDeps): Promise<CheckResult | undefined> =>
-    ((await doctor(deps)).json['checks'] as CheckResult[]).find((result) => result.id === 'idle-compaction');
-  const withWorker = async (deps: FakeDeps): Promise<void> => {
-    expect((await writeWorkerRecord(deps, HOME, { id: 'alpha', project: 'web', workCopy: copy, branch: 'worker/alpha' })).ok).toBe(true);
-  };
-  const seedValue = (deps: FakeDeps, folder: string, idleCompaction: unknown): void =>
-    deps.seed(settingsFileOf(folder), JSON.stringify({ ...ownSettingsEntries, idleCompaction }));
-
-  it('checks the idle value and the hooks of a folder worker beside a copy worker', async () => {
-    const deps = await initialized({ env: { HOME: '/owner' } });
-    const folder = '/owner/work';
-    deps.seedDir('/owner/.claude');
-    await withWorker(deps);
-    seedValue(deps, copy, false);
-    expect((await writeWorkerRecord(deps, HOME, { id: 'beta', folder })).ok).toBe(true);
-    seedValue(deps, folder, true);
-    expect(await findingOf(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('worker beta') });
-    const role = await checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME));
-    expect(role).toMatchObject({ level: 'ok', text: expect.stringContaining('every hook event in 2 of 2 worker folders') });
-  });
-
-  it('names the folder, not a work copy, when the hook settings of a folder worker are not fit', async () => {
-    const deps = await initialized({ env: { HOME: '/owner' } });
-    const folder = '/owner/work';
-    deps.seedDir('/owner/.claude');
-    deps.seedDir(folder);
-    expect((await writeWorkerRecord(deps, HOME, { id: 'beta', folder })).ok).toBe(true);
-    const roleOf = async () => (await checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME))).text;
-    expect(await roleOf()).toContain('beta: the hook settings of the folder lack the hook of these events:');
-    expect((await deps.fs.remove(folder)).ok).toBe(true);
-    expect(await roleOf()).toContain('beta: the hook settings of the folder are not checked (the folder /owner/work of the worker beta is not a folder).');
-  });
-
-  it.each([false, true])('shows the config value %s when every own session file agrees', async (idle) => {
-    const deps = await initialized();
-    const config = sampleConfig();
-    writeConfig(deps, { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: idle } } });
-    await withWorker(deps);
-    seedValue(deps, coordinator, idle);
-    seedValue(deps, copy, idle);
-    const before = new Map(deps.files);
-    expect(await findingOf(deps)).toEqual({ id: 'idle-compaction', level: 'ok', text: `session.idle_compaction is ${idle}` });
-    expect(deps.files).toEqual(before);
-  });
-
-  it.each([
-    ['the coordinator', coordinator, 'factory reboot'],
-    ['worker alpha', copy, 'factory restart alpha'],
-  ])('warns for another, absent or non-boolean value in %s and gives its remedy', async (name, folder, restart) => {
-    const deps = await initialized();
-    await withWorker(deps);
-    seedValue(deps, copy, false);
-    for (const value of [true, undefined, 'private-file-text' + String.fromCodePoint(0x1b, 0x200b), 0, null, {}, []]) {
-      seedValue(deps, folder, value);
-      const finding = await findingOf(deps);
-      expect(finding).toMatchObject({ id: 'idle-compaction', level: 'warn' });
-      expect(finding?.text).toContain(name);
-      expect(finding?.text).toContain(`Run "factory upgrade", then "${restart}"`);
-      expect(finding?.text).not.toContain(HOME);
-      expect(finding?.text).not.toContain('private-file-text');
-    }
-  });
-
-  it('clears the idle warning after upgrade writes the absent value with the yes flag outside a factory session', async () => {
-    const deps = await initialized();
-    deps.seed(settingsFileOf(coordinator), JSON.stringify({ hooks: ownSettingsEntries.hooks }));
-    expect(deps.env['FACTORY_SESSION']).toBeUndefined();
-    expect(await findingOf(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('the coordinator') });
-    expect((await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [] })).ok).toBe(true);
-    expect(JSON.parse(deps.files.get(settingsFileOf(coordinator)) ?? '{}')).toMatchObject({ idleCompaction: false });
-    expect(await findingOf(deps)).toEqual({ id: 'idle-compaction', level: 'ok', text: 'session.idle_compaction is false' });
-  });
-
-  it('warns when the config is true and the session file holds false', async () => {
-    const deps = await initialized();
-    const config = sampleConfig();
-    writeConfig(deps, { ...config, core: { ...config.core, session: { ...config.core.session, idle_compaction: true } } });
-    expect(await findingOf(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('the coordinator') });
-  });
-
-  it.each([undefined, {}, { idleCompaction: true }, { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'other hook' }] }] } }])(
-    'skips a session file with no own hook (case %#)',
-    async (settings) => {
-      const deps = await initialized();
-      await withWorker(deps);
-      if (settings === undefined) deps.files.delete(settingsFileOf(copy));
-      else deps.seed(settingsFileOf(copy), JSON.stringify(settings));
-      deps.seed(settingsFileOf(coordinator), JSON.stringify({ idleCompaction: true }));
-      expect(await findingOf(deps)).toEqual({ id: 'idle-compaction', level: 'ok', text: 'session.idle_compaction is false' });
-    },
-  );
-
-  it('uses the own command under any matcher even when other events are absent', async () => {
-    const deps = await initialized();
-    deps.seed(settingsFileOf(coordinator), JSON.stringify({
-      hooks: { Notification: [{ matcher: 'other-notice', hooks: [{ type: 'command', command: 'factory hook Notification' }] }] },
-      idleCompaction: true,
-    }));
-    expect(await findingOf(deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('the coordinator') });
-  });
-
-  it.each(['not json', '[]', '{"hooks": []}', '{"hooks": {"Stop": "x"}}', ' '.repeat(maxFileBytes + 1)])(
-    'lists a session file that does not parse as not read (case %#)',
-    async (text) => {
-      const deps = await initialized();
-      await withWorker(deps);
-      deps.seed(settingsFileOf(coordinator), text);
-      deps.seed(settingsFileOf(copy), text);
-      const finding = await findingOf(deps);
-      expect(finding).toMatchObject({ level: 'warn' });
-      expect(finding?.text).toContain('the coordinator: not read');
-      expect(finding?.text).toContain('worker alpha: not read');
-    },
-  );
-
-  it.each([coordinator, copy])('lists a read fault as not read without its error text (case %#)', async (folder) => {
-    const deps = await initialized();
-    await withWorker(deps);
-    seedValue(deps, copy, false);
-    const broken = { ...deps, fs: { ...deps.fs, readTextLimited: async (path: string, max: number) =>
-      path === settingsFileOf(folder) ? failure(`private-file-text at ${path}`) : deps.fs.readTextLimited(path, max) } };
-    const finding = await findingOf(broken);
-    expect(finding).toMatchObject({ level: 'warn', text: expect.stringContaining('not read') });
-    expect(finding?.text).not.toContain('private-file-text');
-    expect(finding?.text).not.toContain(HOME);
-  });
-
-  it('does not check an invalid config and reads no session settings file', async () => {
-    const deps = await initialized();
-    deps.files.set(`${HOME}/factory.yaml`, 'schema: 2\n');
-    const state = await inspectConfig(deps, HOME);
-    const reads: string[] = [];
-    const watched = withFsWatch(deps, (_method, file) => { reads.push(file); });
-    expect(await checkIdleCompaction(watched, HOME, state)).toEqual({ id: 'idle-compaction', level: 'warn', text: 'not checked: factory.yaml is not valid' });
-    expect(reads).toEqual([]);
-  });
-
-  it('fails when the worker list cannot be read', async () => {
-    const deps = await initialized();
-    deps.seed(layoutOf(HOME).workersDir, 'not a folder');
-    expect(await findingOf(deps)).toMatchObject({ level: 'fail' });
-  });
-
-  it('fails when the worker list exceeds its record bound', async () => {
-    const deps = await initialized();
-    const bounded = { ...deps, fs: { ...deps.fs, list: async (path: string) => path === layoutOf(HOME).workersDir
-      ? ok(Array.from({ length: workerRecord.maxEntries + 1 }, (_, index) => `worker-${index}`)) : deps.fs.list(path) } };
-    deps.seedDir(layoutOf(HOME).workersDir);
-    expect(await findingOf(bounded)).toMatchObject({
-      level: 'fail', text: `cannot list the workers: ${layoutOf(HOME).workersDir} holds more than ${workerRecord.maxEntries} entries.`,
-    });
-  });
-
-  it('keeps file text and paths out of the check in text and JSON', async () => {
-    const deps = await initialized();
-    await withWorker(deps);
-    seedValue(deps, coordinator, 'private-file-text' + String.fromCodePoint(0x1b, 0x200b));
-    seedValue(deps, copy, true);
-    const output = await doctor(deps);
-    const finding = (output.json['checks'] as CheckResult[]).find((result) => result.id === 'idle-compaction');
-    expect(finding).toMatchObject({ level: 'warn' });
-    const line = output.lines.find((entry) => entry.text.startsWith('idle-compaction '));
-    expect(line).toBeDefined();
-    for (const text of [JSON.stringify(finding), JSON.stringify(line)]) {
-      expect(text).not.toContain(HOME);
-      expect(text).not.toContain('settings.local.json');
-      expect(text).not.toContain('private-file-text');
-      expect(text).toContain('the coordinator');
-      expect(text).toContain('worker alpha');
-    }
-  });
-});
-
 describe('doctor: the children', () => {
   const layer2With = (children: FactoryConfig['core']['children']): FactoryConfig => {
     const config = sampleConfig();
@@ -1460,19 +1132,19 @@ describe('doctor: the children', () => {
     seedConfig(deps, path, { ...config, core: { ...config.core, node: { id, layer } } });
   };
 
-  const probe = async (deps: FakeDeps) => checkChildren(deps, HOME, await inspectConfig(deps, HOME));
+  const probe = async (deps: FakeDeps) => checkChildren(deps, await inspectConfig(deps, HOME));
 
   it('is ok for a node without children', async () => {
     const deps = await initialized();
     expect(await probe(deps)).toEqual({ id: 'children', level: 'ok', text: 'no child is configured' });
   });
 
-  it('is ok when each child answers and is on the layer below', async () => {
+  it('is ok when each child answers, on any layer', async () => {
     const deps = makeDeps();
     writeConfig(deps, layer2With([{ id: 'web', address: 'file:///w/web-factory' }, { id: 'api', address: 'file:///w/api-factory' }]));
     childAt(deps, '/w/web-factory', 'web', 1);
-    childAt(deps, '/w/api-factory', 'api', 1);
-    expect(await probe(deps)).toEqual({ id: 'children', level: 'ok', text: '2 children answer, all on layer 1' });
+    childAt(deps, '/w/api-factory', 'api', 3);
+    expect(await probe(deps)).toEqual({ id: 'children', level: 'ok', text: '2 children answer' });
   });
 
   it('warns for a child that is unknown, and names the child and the reason', async () => {
@@ -1501,89 +1173,19 @@ describe('doctor: the children', () => {
     expect(result.text).toBe(`mismatch: web (${childReasons.otherId}); unknown: api (no factory.yaml found there)`);
   });
 
-  it('fails for a child on the wrong layer, and names the layer that is needed', async () => {
-    const deps = makeDeps();
-    writeConfig(deps, layer2With([{ id: 'web', address: 'file:///w/web-factory' }]));
-    childAt(deps, '/w/web-factory', 'web', 3);
-    const result = await probe(deps);
-    expect(result.level).toBe('fail');
-    expect(result.text).toBe('wrong layer: web is on layer 3, but layer 1 is needed');
-  });
-
-  it('fails and lists both problems when one child has the wrong layer and another is unknown', async () => {
-    const deps = makeDeps();
-    writeConfig(deps, layer2With([{ id: 'web', address: 'file:///w/web-factory' }, { id: 'api', address: 'file:///w/api-factory' }]));
-    childAt(deps, '/w/web-factory', 'web', 2);
-    const result = await probe(deps);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('wrong layer: web is on layer 2');
-    expect(result.text).toContain('unknown: api (');
-  });
-
-  it('fails for a child on layer 1 under a node on layer 1, because workers are layer 0', async () => {
-    const deps = makeDeps();
-    const config = sampleConfig();
-    writeConfig(deps, { ...config, core: { ...config.core, children: [{ id: 'web', address: 'file:///w/web-factory' }] } });
-    childAt(deps, '/w/web-factory', 'web', 1);
-    expect((await probe(deps)).level).toBe('fail');
-  });
-
   it('warns that it cannot check when the config is not valid', async () => {
     const deps = makeDeps();
     deps.seed(`${HOME}/factory.yaml`, 'x: 1\n');
     expect((await probe(deps)).level).toBe('warn');
   });
 
-  describe('one id space for workers and children', () => {
-    const webChild = [{ id: 'web', address: 'file:///w/web-factory' }];
-
-    it('fails for a child with the id of a worker that has a record, and names the id', async () => {
-      const deps = makeDeps();
-      writeConfig(deps, layer2With(webChild));
-      childAt(deps, '/w/web-factory', 'web', 1);
-      const written = await writeWorkerRecord(deps, HOME, {
-        id: 'web',
-        project: 'web',
-        workCopy: `${HOME}/work-copies/web/web`,
-        branch: 'worker/web',
-      });
-      expect(written.ok).toBe(true);
-      expect(await probe(deps)).toEqual({
-        id: 'children',
-        level: 'fail',
-        text: 'id overlap: web is the id of a child and of a worker',
-      });
-    });
-
-    it('fails for a child with the id of a worker that the config names', async () => {
-      const deps = makeDeps();
-      const config = layer2With(webChild);
-      writeConfig(deps, { ...config, core: { ...config.core, workers: { web: { proxy: 'none' } } } });
-      childAt(deps, '/w/web-factory', 'web', 1);
-      expect(await probe(deps)).toMatchObject({ level: 'fail', text: 'id overlap: web is the id of a child and of a worker' });
-    });
-
-    it('fails for a child with the name of a worker folder that holds a record that is not valid', async () => {
-      const deps = makeDeps();
-      writeConfig(deps, layer2With(webChild));
-      childAt(deps, '/w/web-factory', 'web', 1);
-      deps.seed(workerPathsOf(HOME, 'web').recordFile, 'not json');
-      expect((await probe(deps)).level).toBe('fail');
-    });
-
-    it('stays ok when the worker ids and the child ids differ', async () => {
-      const deps = makeDeps();
-      writeConfig(deps, layer2With(webChild));
-      childAt(deps, '/w/web-factory', 'web', 1);
-      const written = await writeWorkerRecord(deps, HOME, {
-        id: 'alpha',
-        project: 'web',
-        workCopy: `${HOME}/work-copies/web/alpha`,
-        branch: 'worker/alpha',
-      });
-      expect(written.ok).toBe(true);
-      expect((await probe(deps)).level).toBe('ok');
-    });
+  it('is ok for a child with the id of a worker', async () => {
+    const deps = makeDeps();
+    writeConfig(deps, layer2With([{ id: 'web', address: 'file:///w/web-factory' }]));
+    childAt(deps, '/w/web-factory', 'web', 1);
+    const written = await writeWorkerRecord(deps, HOME, { id: 'web', project: 'web', workCopy: `${HOME}/work-copies/web/web`, branch: 'worker/web' });
+    expect(written.ok).toBe(true);
+    expect((await probe(deps)).level).toBe('ok');
   });
 });
 
@@ -1705,92 +1307,6 @@ describe('doctor: the size of the board files', () => {
   });
 });
 
-describe('doctor: the lessons file of the coordinator', () => {
-  const LESSONS = `${HOME}/.factory/${files.lessons}`;
-  /** `count` entries: each has a Rule line, a Why line and a How line. */
-  const entries = (count: number): string =>
-    Array.from({ length: count }, (_unused, index) => `${lessonLimits.entryMark} rule ${index}\nWhy: a reason\nHow: a step\n`).join('\n');
-
-  it('passes when there is no lessons file yet', async () => {
-    const deps = await initialized();
-    expect(await checkLessons(deps, HOME)).toMatchObject({ id: 'lessons', level: 'ok' });
-  });
-
-  it('passes for a file with 40 entries, and counts the lines that start with Rule: only', async () => {
-    const deps = await initialized();
-    deps.files.set(LESSONS, entries(lessonLimits.maxEntries));
-    expect(await checkLessons(deps, HOME)).toMatchObject({ level: 'ok' });
-  });
-
-  it('fails for a file with 41 entries, names the limit and the remedy, and leaves the file as it was', async () => {
-    const deps = await initialized();
-    const text = entries(lessonLimits.maxEntries + 1);
-    deps.files.set(LESSONS, text);
-    const result = await checkLessons(deps, HOME);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain(`${dirs.state}/${files.lessons} holds 41 entries`);
-    expect(result.text).toContain(`more than ${lessonLimits.maxEntries}`);
-    expect(result.text).toContain('Remove old entries');
-    expect(deps.files.get(LESSONS)).toBe(text);
-  });
-
-  it('passes for a file of exactly the size cap, and fails for a file of one byte more', async () => {
-    const deps = await initialized();
-    const atCap = `${entries(1)}${'x'.repeat(lessonLimits.maxBytes - entries(1).length)}`;
-    expect(atCap.length).toBe(lessonLimits.maxBytes);
-    deps.files.set(LESSONS, atCap);
-    expect(await checkLessons(deps, HOME)).toMatchObject({ level: 'ok' });
-    deps.files.set(LESSONS, `${atCap}x`);
-    const result = await checkLessons(deps, HOME);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain(`${lessonLimits.maxBytes + 1} bytes`);
-    expect(result.text).toContain(`more than ${lessonLimits.maxBytes} bytes`);
-    expect(deps.files.get(LESSONS)).toBe(`${atCap}x`);
-  });
-
-  it('reads the file through a link', async () => {
-    const TARGET = '/elsewhere/lessons.md';
-    const deps = await initialized({ links: { [LESSONS]: TARGET } });
-    deps.seed(TARGET, entries(1));
-    const result = await checkLessons(deps, HOME);
-    expect(result.level, result.text).toBe('ok');
-    expect(deps.files.get(TARGET)).toBe(entries(1));
-  });
-
-  it('fails for a folder at the path of the file', async () => {
-    const deps = await initialized();
-    deps.seedDir(LESSONS);
-    const result = await checkLessons(deps, HOME);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('is not a plain file');
-  });
-
-  it('fails, and does not pass, when the file cannot be looked at', async () => {
-    const deps = await initialized();
-    const broken: Deps = { ...deps, fs: { ...deps.fs, statInfo: async () => failure('cannot look at the file: EACCES') } };
-    const result = await checkLessons(broken, HOME);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('EACCES');
-  });
-
-  it('fails, and does not pass, when the file cannot be read', async () => {
-    const deps = await initialized();
-    deps.files.set(LESSONS, entries(1));
-    const broken: Deps = { ...deps, fs: { ...deps.fs, readTextLimited: async () => failure('cannot read the file: EIO') } };
-    const result = await checkLessons(broken, HOME);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('EIO');
-  });
-
-  it('shows as a failure in the command, and the command is failed', async () => {
-    const deps = await initialized();
-    deps.files.set(LESSONS, entries(lessonLimits.maxEntries + 1));
-    const output = await doctor(deps);
-    expect(levelOf(output.json['checks'] as CheckResult[], 'lessons')).toBe('fail');
-    expect(output.failed).toBe(true);
-  });
-});
-
 describe('doctor: projects', () => {
   const withProject = (deps: FakeDeps) => {
     writeConfig(deps, sampleConfig());
@@ -1814,88 +1330,6 @@ describe('doctor: projects', () => {
     expect((await checkProjects(deps, HOME, await inspectConfig(deps, HOME))).text).toBe('no project is configured');
     deps.files.set(`${HOME}/factory.yaml`, 'x: 1\n');
     expect((await checkProjects(deps, HOME, await inspectConfig(deps, HOME))).level).toBe('warn');
-  });
-});
-
-describe('doctor: projects that the factory can not share', () => {
-  const WEB = sampleConfig().recipe.projects[0]!;
-  const configWith = (projects: readonly Record<string, unknown>[], sources: Record<string, string> = {}): FactoryConfig => {
-    const sample = sampleConfig();
-    return {
-      ...sample,
-      core: { ...sample.core, sources },
-      recipe: { ...sample.recipe, projects: projects as unknown as FactoryConfig['recipe']['projects'] },
-    };
-  };
-  const stateOf = async (config: FactoryConfig) => {
-    const deps = makeDeps();
-    writeConfig(deps, config);
-    return { deps, state: await inspectConfig(deps, HOME) };
-  };
-  const noUrl = (id: string, path: string): Record<string, unknown> => {
-    const { url: _url, ...rest } = WEB;
-    return { ...rest, id, path };
-  };
-
-  it('is ok when each project has a URL that a host serves', async () => {
-    const { state } = await stateOf(configWith([WEB]));
-    expect(checkProjectUrls(state)).toEqual([
-      { id: 'project-urls', level: 'ok', text: '1 project has a URL that can be shared' },
-    ]);
-  });
-
-  it('is ok for a config without projects', async () => {
-    const { state } = await stateOf(configWith([]));
-    expect(checkProjectUrls(state)).toEqual([{ id: 'project-urls', level: 'ok', text: 'no project is configured' }]);
-  });
-
-  it('warns once per project with no URL, and names the project and the fix', async () => {
-    const { state } = await stateOf(configWith([noUrl('lib', 'lib'), WEB, noUrl('tool', 'tool')]));
-    const results = checkProjectUrls(state);
-    expect(results.map((result) => [result.id, result.level])).toEqual([
-      ['project-urls:lib', 'warn'],
-      ['project-urls:tool', 'warn'],
-    ]);
-    expect(results[0]?.text).toContain('cannot be shared with the repo of the project lib');
-    expect(results[0]?.text).toContain('Add an origin to the repo and set url for the project in factory.yaml');
-    expect(results[0]?.text).toContain('factory doctor');
-  });
-
-  it.each([
-    ['a file URL', 'file:///srv/acme/web.git', 'is a file URL'],
-    ['a path of this machine', '/srv/acme/web', 'is a path of one machine'],
-  ])('warns for %s in the url key', async (_name, url, reason) => {
-    const { state } = await stateOf(configWith([{ ...WEB, url }]));
-    const [result] = checkProjectUrls(state);
-    expect(result).toMatchObject({ id: 'project-urls:web', level: 'warn' });
-    expect(result?.text).toContain(reason);
-  });
-
-  it('names the local source from the local file in the fix, never in a tracked file', async () => {
-    const { state, deps } = await stateOf(configWith([noUrl('lib', 'lib')], { lib: '/srv/code/lib' }));
-    const [result] = checkProjectUrls(state);
-    expect(result?.text).toContain('Add an origin to the repo (/srv/code/lib) and set url');
-    expect(deps.files.get(`${HOME}/factory.yaml`)).not.toContain('/srv/code/lib');
-  });
-
-  it('finds the source when the key writes the project path another way', async () => {
-    const { state } = await stateOf(configWith([noUrl('lib', 'lib')], { 'lib/': '/srv/code/lib' }));
-    expect(checkProjectUrls(state)[0]?.text).toContain('(/srv/code/lib)');
-  });
-
-  it('is not checked when the config is not valid', async () => {
-    const deps = makeDeps();
-    deps.files.set(`${HOME}/factory.yaml`, 'x: 1\n');
-    expect(checkProjectUrls(await inspectConfig(deps, HOME))).toMatchObject([{ id: 'project-urls', level: 'warn' }]);
-  });
-
-  it('warns in the command, does not fail it, and sets no exit code', async () => {
-    const deps = makeDeps({ git: { repos: { '/w/node/lib': {} } } });
-    writeConfig(deps, configWith([noUrl('lib', 'lib')]));
-    const output = await doctor(deps);
-    expect(levelOf(output.json['checks'] as CheckResult[], 'project-urls:lib')).toBe('warn');
-    expect(output.lines.some((line) => line.level === 'warn' && line.text.includes('cannot be shared'))).toBe(true);
-    expect(output.exitCode).toBeUndefined();
   });
 
   it('is ok for a URL with a token, and prints no part of the token', async () => {
@@ -1964,97 +1398,30 @@ describe('doctor: the command', () => {
       'config',
       'config-version',
       'state',
-      'root',
       'index',
       'node-id',
       'blocks',
-      'setup-text',
       'role-delivery',
       'roles',
       'tracker',
-      'idle-compaction',
       'children',
       'root-repo',
       'root-files',
-      'proxy-env',
       'proxy',
       'tools',
       'agent-version',
       'state-repo',
       'board-size',
-      'lessons',
       'projects',
-      'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('24 ok, 0 warnings, 0 failures');
-  });
-
-  it('checks each stored path below a doc folder without a file read', async () => {
-    const deps = await initialized({ env: { HOME: '/person' } });
-    const local = `${HOME}/factory.local.yaml`;
-    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /exports/guides }\n`);
-    deps.seed('/exports/guides/notes.md', 'Notes');
-    deps.seed('/exports/guides/plan.md', 'Plan');
-    deps.seed(`${HOME}/guides:plan.md`, 'Legacy plan');
-    const docs = ['guides:notes.md', 'guides:plan.md'];
-    deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs }] }));
-    const opened: string[] = [];
-    const output = await doctor(withFsWatch(deps, (method, path) => {
-      if (method === 'openChecked' && path.startsWith('/exports/')) opened.push(path);
-    }));
-    const row = (output.json['checks'] as CheckResult[]).find(({ id }) => id === 'doc-folders');
-    expect(row).toMatchObject({ level: 'fail', text: expect.stringContaining('is not clear') });
-    expect(row?.text).not.toContain('is ready');
-    expect(opened).toEqual([]);
-    expect(JSON.stringify(output.json)).not.toContain('/exports/');
-  });
-
-  it.each([
-    { name: 'a missing folder', folders: { guides: '/exports/guides' }, docs: [], ready: false, unreadable: false, text: 'folder guides is missing' },
-    { name: 'an unset folder name', folders: null, docs: ['remote:plan.md'], ready: false, unreadable: false, text: 'folder remote is not set here' },
-    { name: 'an unreadable board', folders: { guides: '/exports/guides' }, docs: [], ready: true, unreadable: true, text: 'cannot check the doc entries of the board' },
-  ])('warns about $name in the doc folder check', async ({ folders, docs, ready, unreadable, text }) => {
-    const deps = await initialized({ env: { HOME: '/person' } });
-    const local = `${HOME}/factory.local.yaml`;
-    if (folders !== null) deps.seed(local, `${deps.files.get(local)}\ndoc_folders: ${JSON.stringify(folders)}\n`);
-    if (ready) deps.seedDir('/exports/guides');
-    const board = { merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs }] };
-    deps.seed(`${HOME}/.factory/board.json`, unreadable ? 'not JSON' : JSON.stringify(board));
-    const output = await doctor(deps);
-    expect(output.json['checks']).toContainEqual({ id: 'doc-folders', level: 'warn', text });
-  });
-
-  it('prints paths for ready, missing and linked doc folders only in text', async () => {
-    const paths = { guides: '/exports/guides', gone: '/exports/gone\nfolder', linked: '/exports/linked\tfolder' };
-    const target = '/exports/real\nfolder';
-    const deps = await initialized({ env: { HOME: '/person', XDG_STATE_HOME: '/local/state' }, links: { [paths.linked]: target } });
-    const local = `${HOME}/factory.local.yaml`;
-    deps.seedDir(paths.guides);
-    deps.seedDir(paths.linked);
-    deps.seedDir(target);
-    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: ${JSON.stringify(paths)}\n`);
-    deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
-    const output = await doctor(deps);
-    const checks = output.json['checks'] as CheckResult[];
-    expect(checks).toHaveLength(25);
-    const row = checks.find(({ id }) => id === 'doc-folders');
-    expect(row).toMatchObject({ level: 'warn' });
-    expect(row?.text).toContain('folder guides is ready');
-    expect(row?.text).toContain('folder gone is missing');
-    expect(row?.text).toContain('folder linked is ready');
-    expect(row?.text).toContain('folder remote is not set here');
-    expect(output.lines.map((line) => line.text)).toEqual(expect.arrayContaining([
-      'guides: /exports/guides',
-      'gone: /exports/gone\\nfolder',
-      'linked: /exports/real\\nfolder',
-    ]));
-    expect(JSON.stringify(output.json)).not.toContain('/exports/');
+    expect(output.lines.at(-1)?.text).toBe('18 ok, 0 warnings, 0 failures');
   });
 
   it('is failed when one check fails, and not failed for warnings only', async () => {
-    const warned = await initialized({ env: { ANTHROPIC_BASE_URL: 'http://x' } });
+    const warned = await initialized({ tools: ['git'] });
     warned.seedDir(`${HOME}/.factory/.git`);
     const warnedOutput = await doctor(warned);
+    expect(levelOf(warnedOutput.json['checks'] as CheckResult[], 'tools')).toBe('warn');
     expect(warnedOutput.json['summary']).toMatchObject({ fail: 0 });
     expect(warnedOutput.failed).toBe(false);
 
@@ -2071,7 +1438,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(24);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(18);
   });
 
   it('finds the node by walking up from the current folder', async () => {
@@ -2136,6 +1503,15 @@ describe('doctor: the local file', () => {
     expect(run.exitCode).toBeUndefined();
   });
 
+  it('fails with no own exit code for a local file that is a folder', async () => {
+    const deps = await initialized();
+    deps.files.delete(LOCAL);
+    deps.seedDir(LOCAL);
+    const run = await doctor(deps);
+    expect(run.failed).toBe(true);
+    expect(run.exitCode).toBeUndefined();
+  });
+
   it('never prints a value of a local file that is not valid', async () => {
     const deps = await initialized();
     deps.files.set(LOCAL, `${deps.files.get(LOCAL) ?? ''}extra: ${FAKE_GITHUB_TOKEN}\n`);
@@ -2147,106 +1523,16 @@ describe('doctor: the local file', () => {
 describe('doctor: the setup text and the rendered blocks', () => {
   const SETUP = `${HOME}/setup/coordinator.md`;
   const SETUP_WORKER = `${HOME}/setup/roles/worker.md`;
-  const WORKER_MD = `${HOME}/.factory/roles/worker.md`;
-  const setupCheck = async (deps: FakeDeps): Promise<CheckResult> => checkSetupText(deps, HOME);
-
-  it('is ok on a new node, where every line is in a block', async () => {
-    const deps = await initialized();
-    expect(await setupCheck(deps)).toMatchObject({ id: 'setup-text', level: 'ok' });
-  });
-
-  it.each([CLAUDE_MD, WORKER_MD])('does not count lines in %s if its bytes are not UTF-8', async (file) => {
-    const deps = await initialized();
-    deps.invalidUtf8.add(file);
-    const result = await setupCheck(deps);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain(file);
-    expect(result.text).toContain('not valid UTF-8');
-  });
-
-  it('warns when coordinator/CLAUDE.md holds text outside its blocks that the setup file does not hold, and names the setup file', async () => {
-    const deps = await initialized();
-    deps.files.set(CLAUDE_MD, `My own rules.\nA second rule.\n\n${deps.files.get(CLAUDE_MD) ?? ''}`);
-    const result = await setupCheck(deps);
-    expect(result.level).toBe('warn');
-    expect(result.text).toBe(
-      'coordinator/CLAUDE.md holds 2 lines outside its blocks that setup/coordinator.md does not hold. ' +
-        'Only the setup folder travels. Move the text to setup/coordinator.md, then run "factory upgrade".',
-    );
-  });
-
-  it('never prints the text of the person', async () => {
-    const deps = await initialized();
-    deps.files.set(CLAUDE_MD, `A private line.\n\n${deps.files.get(CLAUDE_MD) ?? ''}`);
-    const run = await doctor(deps);
-    expect(JSON.stringify(run)).not.toContain('A private line.');
-    expect(levelOf(run.json['checks'] as CheckResult[], 'setup-text')).toBe('warn');
-  });
-
-  it('counts a line once when it is singular, and names no line that the setup file holds', async () => {
-    const deps = await initialized();
-    deps.files.set(CLAUDE_MD, `Shared rule.\nOnly here.\n\n${deps.files.get(CLAUDE_MD) ?? ''}`);
-    deps.files.set(SETUP, 'Shared rule.\n');
-    const result = await setupCheck(deps);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('holds 1 line outside its blocks');
-  });
-
-  it('is ok when the setup file holds every line that stands outside the blocks', async () => {
-    const deps = await initialized();
-    deps.files.set(CLAUDE_MD, `Shared rule.\n\n${deps.files.get(CLAUDE_MD) ?? ''}`);
-    deps.files.set(SETUP, 'Shared rule.\n');
-    expect((await setupCheck(deps)).level).toBe('ok');
-  });
-
-  it('does not count the lines inside a block, edited or not', async () => {
-    const deps = await initialized();
-    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('A stage shows where the work is.', 'Do as you like.'));
-    expect((await setupCheck(deps)).level).toBe('ok');
-  });
-
-  it('checks the worker file too, and names the worker text of the setup folder', async () => {
-    const deps = await initialized();
-    deps.files.set(WORKER_MD, `Notes of mine.\n\n${deps.files.get(WORKER_MD) ?? ''}`);
-    const result = await setupCheck(deps);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('.factory/roles/worker.md holds 1 line outside its blocks that setup/roles/worker.md does not hold');
-    expect(result.text).toContain('Move the text to setup/roles/worker.md');
-    expect(result.text).not.toContain('coordinator/CLAUDE.md');
-  });
-
-  it('names both setup files when both rendered files hold such text', async () => {
-    const deps = await initialized();
-    deps.files.set(CLAUDE_MD, `One.\n\n${deps.files.get(CLAUDE_MD) ?? ''}`);
-    deps.files.set(WORKER_MD, `Two.\n\n${deps.files.get(WORKER_MD) ?? ''}`);
-    const result = await setupCheck(deps);
-    expect(result.text).toContain('Move the text to setup/coordinator.md or to setup/roles/worker.md');
-  });
-
-  it('is ok when the rendered files are not there', async () => {
-    const deps = await initialized();
-    deps.files.delete(CLAUDE_MD);
-    deps.files.delete(WORKER_MD);
-    expect((await setupCheck(deps)).level).toBe('ok');
-  });
-
-  it('leaves a file with broken markers to the blocks check', async () => {
-    const deps = await initialized();
-    deps.files.set(CLAUDE_MD, '<!-- factory:begin x v1 sha256=zz -->\nLoose text.\n');
-    expect((await setupCheck(deps)).level).toBe('ok');
-  });
 
   it.each([
     ['a line that starts a block', 'holds a line that starts a managed block', '<!-- factory:begin coordinator v1 sha256=abc -->\n'],
     ['a text over the byte bound', 'is larger than 65536 bytes', 'x'.repeat(65_537)],
-  ])('fails the blocks check and the setup text check for a setup file with %s, and names the file', async (_name, words, text) => {
+  ])('fails the blocks check for a setup file with %s, and names the file', async (_name, words, text) => {
     const deps = await initialized();
     deps.files.set(SETUP, text);
-    const blocks = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
-    for (const result of [blocks, await setupCheck(deps)]) {
-      expect(result.level).toBe('fail');
-      expect(result.text).toBe(`setup/coordinator.md ${words}. Correct setup/coordinator.md, then run "factory doctor" again.`);
-    }
+    const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
+    expect(result.level).toBe('fail');
+    expect(result.text).toBe(`setup/coordinator.md ${words}. Correct setup/coordinator.md, then run "factory doctor" again.`);
   });
 
   it('warns that a setup block is out of date after a change of the setup file, and names upgrade', async () => {
@@ -2339,6 +1625,26 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
   };
 
   const check = async (deps: FakeDeps): Promise<CheckResult> => checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME));
+
+  it('counts the hooks of a folder worker beside a copy worker', async () => {
+    const deps = await initialized({ env: { HOME: '/owner' } });
+    seedOwnHooks(deps, await withWorker(deps, 'alpha'));
+    expect((await writeWorkerRecord(deps, HOME, { id: 'beta', folder: '/owner/work' })).ok).toBe(true);
+    seedOwnHooks(deps, '/owner/work');
+    expect(await check(deps)).toMatchObject({ level: 'ok', text: expect.stringContaining('every hook event in 2 of 2 worker folders') });
+  });
+
+  it('names the folder, not a work copy, when the hook settings of a folder worker are not fit', async () => {
+    const deps = await initialized({ env: { HOME: '/owner' } });
+    const folder = '/owner/work';
+    deps.seedDir('/owner/.claude');
+    deps.seedDir(folder);
+    expect((await writeWorkerRecord(deps, HOME, { id: 'beta', folder })).ok).toBe(true);
+    const roleOf = async () => (await checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME))).text;
+    expect(await roleOf()).toContain('beta: the hook settings of the folder lack the hook of these events:');
+    expect((await deps.fs.remove(folder)).ok).toBe(true);
+    expect(await roleOf()).toContain('beta: the hook settings of the folder are not checked (the folder /owner/work of the worker beta is not a folder).');
+  });
 
   it('is ok for a node with no worker, and names the cap', async () => {
     const deps = await initialized();

@@ -136,11 +136,11 @@ describe('upgrade --tree', () => {
     if (edit === 'late edit') {
       expect(deps.files.get(path)).toBe('Late edit.\n');
       expect(stdout).not.toContain('changed during the run');
-      expect(stdout).toContain('leaf  layer 1  fail  Run "factory upgrade --home <path>" to check the upgrade failure.\n      leaf  layer 1  not reached');
+      expect(stdout).toContain('leaf  -  fail  Run "factory upgrade --home <path>" to check the upgrade failure.\n      leaf  -  not reached');
       return;
     }
     expect(snapshot(deps, LONG_LEAF)).toEqual(before);
-    const leaf = kept ? stdout : stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));
+    const leaf = kept ? stdout : stdout.slice(stdout.indexOf('leaf  -  fail'), stdout.indexOf('sibling  layer 2'));
     const gitPrefix = `git -C ${LONG_LEAF}/.factory --work-tree=.`;
     const command = kept ? `factory upgrade --home ${LONG_LEAF}`
       : `${gitPrefix} update-index --no-skip-worktree -- roadmaps/README.md && ${gitPrefix} add -f -- roadmaps/README.md && ${gitPrefix} commit -m 'Keep my edit' -- roadmaps/README.md`;
@@ -193,7 +193,7 @@ describe('upgrade --tree', () => {
     expect(doc).toMatchObject({ schema: 'factory.upgrade-tree/v1', home: ROOT, ok: false, machine: [], omitted: 0 });
     expect(doc.nodes).toMatchObject([
       { id: 'root', layer: 3, home: ROOT, depth: 0, exitCode: 0, reason: null, result: { schema: 'factory.upgrade/v1' } },
-      { id: 'branch', layer: 2, home: null, depth: 1, exitCode: 4, state: 'refused', result: null, reason: treeReasons.targetUnreadable },
+      { id: 'branch', layer: null, home: null, depth: 1, exitCode: 4, state: 'refused', result: null, reason: treeReasons.targetUnreadable },
       { id: 'branch', depth: 2, state: 'not reached', reason: treeReasons.notReached },
       { id: 'sibling', result: { schema: 'factory.upgrade/v1' } },
     ]);
@@ -239,14 +239,14 @@ describe('upgrade --tree', () => {
 
   it('keeps a refused child intact and upgrades its sibling', async () => {
     const deps = await setup();
-    await patchNode(deps, BRANCH, (core) => ({ ...core, node: { ...core.node, layer: 1 } }));
+    await patchNode(deps, BRANCH, (core) => ({ ...core, node: { ...core.node, id: 'other' } }));
     stateOld(deps, BRANCH);
     stateOld(deps, SIBLING);
     const before = snapshot(deps, BRANCH);
     const { doc, exitCode } = await documentOf(deps, '--yes');
     expect(exitCode).toBe(4);
     expect(doc.nodes).toMatchObject([
-      { id: 'root' }, { id: 'branch', state: 'refused', reason: treeReasons.otherLayer },
+      { id: 'root' }, { id: 'branch', state: 'refused', reason: treeReasons.otherId },
       { id: 'branch', state: 'not reached' }, { id: 'sibling', state: 'changed' },
     ]);
     expect(snapshot(deps, BRANCH)).toEqual(before);

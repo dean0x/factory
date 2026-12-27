@@ -1021,7 +1021,6 @@ describe('init: a project with no URL to share', () => {
     expect(warning).toContain('origin');
     expect(warning).toContain('url');
     expect(warning).toContain('factory.yaml');
-    expect(warning).toContain('factory doctor');
   });
 
   it('puts the warning in the JSON document, and the exit stays 0', async () => {
