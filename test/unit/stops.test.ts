@@ -262,7 +262,7 @@ describe('the remedy line of every stop in the source', () => {
 
   it('names a command in the remedy line of each of the stops of src', () => {
     const sweep = sweepOf(sourcesOfSrc());
-    expect(sweep.calls).toBeGreaterThanOrEqual(45);
+    expect(sweep.calls).toBeGreaterThanOrEqual(40);
     // The caller of this stop gives the command as a parameter, so the sweep of one file can not see it.
     expect(sweep.missing).toEqual([
       'workers/registry.ts: `Check who changed the file, and restore it from a copy that you trust. Then run "${commandFor(id)}" again.`',

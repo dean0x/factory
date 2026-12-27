@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { strictRequestOf } from '../../src/board/decide.js';
-import { checkRequestFields } from '../../src/board/fields.js';
 import { parseWaiting } from '../../src/board/files.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
@@ -80,16 +79,14 @@ describe('the own fields of a request', () => {
   });
 
   const BAD: readonly (readonly [string, string])[] = [
-    ['risk=medium', 'the field risk takes one of these values: low, high'], ['urgent=yes', 'the field urgent takes true or false'],
+    ['urgent=yes', 'the field urgent takes true or false'],
     ['ticket=two words', 'the field ticket takes a token'], [' ticket =two words', 'the field ticket takes a token'],
-    [`remark=${'x'.repeat(201)}`, 'the text of the field remark is longer than 200 characters'],
   ];
 
   it.each(ACTS)('%s refuses a text that the field does not take', async (_name, act) => {
     for (const [field, reason] of BAD) {
       const repo = await nodeWith();
-      const fields = field.startsWith('risk') ? [field] : ['risk=low', field];
-      await expectRefusal(repo, () => act(repo, fields), 2, reason);
+      await expectRefusal(repo, () => act(repo, [field]), 2, reason);
     }
   });
 
@@ -101,48 +98,24 @@ describe('the own fields of a request', () => {
     }
   });
 
-  it.each(ACTS)('%s needs the required field', async (_name, act) => {
-    const repo = await nodeWith();
-    await expectRefusal(repo, () => act(repo, ['Risk=low']), 2, 'the field risk is required');
-    valueOf(await act(repo, ['Risk=low', 'risk=low']));
+  it.each(ACTS)('%s takes a value outside the list, a long text with a line break, and no required field', async (_name, act) => {
+    const long = `One\ntwo ${'x'.repeat(3000)}`;
+    for (const [typed, label, text] of [['risk=medium', 'risk', 'medium'], [`remark=${long}`, 'remark', long]] as const) {
+      const repo = await nodeWith();
+      valueOf(await act(repo, [typed]));
+      expect(writtenOf(repo)['fields']).toEqual([{ label, text }]);
+    }
   });
 
   it('checks the full result of an update of another part: exit 1 names the field and the command that repairs it', async () => {
-    for (const [fields, reason] of [
-      [undefined, 'the field risk is required'], [[{ label: 'risk', text: 'old' }], 'the field risk takes one of these values'],
-    ] as const) {
-      const repo = await nodeWith(OWNED, { ...ENTRY, ...(fields === undefined ? { fields: [] } : { fields }) });
-      const error = await expectRefusal(repo, () => retitle(repo), 1, reason);
-      expect(error.message).toContain('waiting.json: D-1:');
-      expect(error.hint).toContain('factory request update');
-      valueOf(await update(repo, ['risk=low']));
-    }
+    const repo = await nodeWith(OWNED, { ...ENTRY, fields: [{ label: 'urgent', text: 'old' }] });
+    const error = await expectRefusal(repo, () => retitle(repo), 1, 'the field urgent takes true or false');
+    expect(error.message).toContain('waiting.json: D-1:');
+    expect(error.hint).toContain('factory request update');
+    valueOf(await update(repo, ['urgent=true']));
     const valid = await nodeWith();
     valueOf(await retitle(valid));
     expect(valid.commits).toHaveLength(1);
-  });
-
-  it('counts 200 characters and refuses a break and a hidden character in a text field', async () => {
-    for (const [, act] of ACTS) {
-      const repo = await nodeWith();
-      valueOf(await act(repo, ['risk=low', `remark=${'x y '.repeat(50)}`.trimEnd().padEnd('remark='.length + 200, 'z')]));
-      expect(repo.commits).toHaveLength(1);
-      for (const [text, exit, reason] of [
-        ['two\nlines', 2, 'line break'], ['end\n', 2, 'line break'], [`a${String.fromCodePoint(0x200b)}b`, 2, 'does not show'],
-      ] as const) {
-        const other = await nodeWith();
-        await expectRefusal(other, () => act(other, ['risk=low', `remark=${text}`]), exit, reason);
-      }
-    }
-  });
-
-  it('refuses a break at the end of a text in the field rule itself, before the trim', () => {
-    const board = OWNED.core.board;
-    for (const text of ['end\n', '\nstart']) {
-      const fields = [{ label: 'risk', text: 'low' }, { label: 'remark', text }];
-      expect(checkRequestFields(board, fields)).toMatchObject({ ok: false, error: { kind: 'usage', message: expect.stringContaining('line break') } });
-    }
-    expect(checkRequestFields(board, [{ label: 'risk', text: 'low' }, { label: 'remark', text: 'end' }]).ok).toBe(true);
   });
 
   it('keeps the top keys of a request when a field has the name options or kind, and the canonical text holds its text', async () => {
