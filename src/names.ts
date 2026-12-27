@@ -549,9 +549,6 @@ export const claudeEnvStrip = {
 /** The most bytes that factory reads from one config, state or index file. A larger file is refused. */
 export const maxFileBytes = 1_048_576;
 
-/** The most bytes in a file linked as a doc. */
-export const maxDocBytes = 10_485_760;
-
 export const docFolderLimits = { maxCount: 10, name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
 
 /** The share of `maxFileBytes`, in percent, at which `doctor` warns about the board, the waiting file or the decision log. */
@@ -713,26 +710,18 @@ export const decisionRecordName = {
   suffix: '.md',
 } as const;
 
-/**
- * The limits of a track. An id starts with a lowercase letter and holds lowercase letters, digits and hyphens, up to `maxIdChars`.
- * A name is one line of at most `maxNameChars` characters. A factory has at most `maxTracks` tracks.
- */
-export const trackLimits = { idPattern: /^[a-z][a-z0-9-]*$/, maxIdChars: 32, maxNameChars: 60, maxTracks: 30 } as const;
+/** A track id starts with a lowercase letter and holds lowercase letters, digits and hyphens. */
+export const trackIdPattern = /^[a-z][a-z0-9-]*$/;
 
 export const epicKeys = { project: 'project', priority: 'priority' } as const;
-export const epicLimits = { prefix: 'E-', maxNumber: 999_999, maxRecords: 100, maxTitleChars: 100, priorities: ['P0', 'P1', 'P2'] } as const;
+export const epicLimits = { prefix: 'E-', maxNumber: 999_999, priorities: ['P0', 'P1', 'P2'] } as const;
 
-export const issueLimits = {
-  pattern: /^(?:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,38}\/)?([A-Za-z0-9._-]{1,100}))?#[1-9][0-9]{0,8}$/,
-  maxIssues: 20,
-} as const;
+/** The form of an issue: `#12`, `repo#12` or `owner/repo#12`. */
+export const issuePattern = /^(?:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,38}\/)?([A-Za-z0-9._-]{1,100}))?#[1-9][0-9]{0,8}$/;
 
 export const resultKeys = { kind: 'kind', ref: 'ref', version: 'version', at: 'at', text: 'text' } as const;
 
-export const resultLimits = {
-  maxRefChars: 200, maxVersionChars: 60, maxTextChars: 500,
-  timePattern: /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,3}))?Z$/,
-} as const;
+export const resultTimePattern = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,3}))?Z$/;
 
 /**
  * The most track lines that `item list` prints. The output holds at most 20 lines (`MAX_OUTPUT_LINES` in
@@ -974,41 +963,8 @@ export const requestKinds = { decision: 'decision', command: 'command', informat
 export const requestGroups = { now: 'now', later: 'later' } as const;
 
 /**
- * The limits of the text of a board write. A title, a text, a question and the text of an option are one line each, with at most
- * this many characters. A decision has at most `maxOptions` options. The note of an answer, an item note and a close reason
- * each have one line of at most `maxNoteChars` characters. A link to a file is a relative path of at most `maxDocPathChars` characters.
- */
-export const boardTextLimits = {
-  maxTitleChars: 100,
-  maxTextChars: 500,
-  maxQuestionChars: 500,
-  maxOptionChars: 500,
-  maxNoteChars: 500,
-  maxOptions: 9,
-  maxDocPathChars: 200,
-  maxDocWebChars: 300,
-  /** The most characters of the epic of an item. */
-  maxEpicChars: 60,
-  /** The most docs that one item holds. A write that would pass it is a usage error. */
-  maxItemDocs: 10,
-  /** The most notes that one item holds. */
-  maxItemNotes: 30,
-  maxRequestDocs: 10,
-  maxRequestFields: 12,
-  maxRequestBytes: 48 * 1024,
-  maxFieldLabelChars: 60,
-  maxFieldTextChars: 500,
-  maxWhyChars: 500,
-  maxDecisionChars: 2000,
-  maxDecisionLines: 40,
-  /** The most characters of the name of the person or session that gave an answer. */
-  maxGivenByChars: 100,
-} as const;
-
-/**
- * The names that an owner field can not take: the keys that an item, a queue row, a track or a decision record already
- * holds, and the track and stage keys. A field never replaces a key that the core owns, and never replaces a key that
- * a decision holds.
+ * The names that an owner field can not take: the keys that an item, a queue row or a track already
+ * holds, and the track and stage keys. A field never replaces a key that the core owns.
  */
 export const reservedFieldNames: readonly string[] = [
   boardKeys.id,
@@ -1018,10 +974,6 @@ export const reservedFieldNames: readonly string[] = [
   'issues',
   'docs',
   'result',
-  'by',
-  'who',
-  'decided_by',
-  'answer',
   boardKeys.name,
   boardKeys.note,
   boardKeys.notes,
@@ -1038,9 +990,6 @@ export const reservedFieldNames: readonly string[] = [
   boardKeys.stages,
   boardKeys.releaseGroup,
 ];
-
-/** The most workers that the list of former workers of one item (`boardKeys.unassignedFrom`) holds. */
-export const markLimits = { maxFormerWorkers: 30 } as const;
 
 /** The time limit of one run of `gh`, in milliseconds. */
 export const ghTimeoutMs = 10_000;
@@ -1064,8 +1013,6 @@ const maxTokenChars = 40;
 
 export const boardLimits = {
   maxTokenChars,
-  /** The most characters of an owner field of the kind `text`. */
-  maxTextFieldChars: 200,
   tokenPattern: new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${maxTokenChars - 1}}$`),
   maxStates: 20,
   maxFields: 20,

@@ -6,7 +6,6 @@ import { isRecord } from '../migrate/inspect.js';
 import {
   boardIds,
   boardLimits,
-  boardTextLimits,
   commandLines,
   commands,
   commandText,
@@ -24,12 +23,11 @@ import {
   waitingKeys,
 } from '../names.js';
 import type { DecisionAnswer, RequestField, RequestGroup, RequestKind, RequestLink } from './contract.js';
-import { checkStoredDoc } from './edit.js';
 import type { DecisionRecordOption, DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
 import { answeredRequestOf, hasNoInformationOptions, requestEntryRemedy, requestInBothFiles, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { storedTimeOf } from './stored-time.js';
-import { shown, visibleLineIssue } from './text.js';
+import { shown, textIssue } from './text.js';
 
 /**
  * The pure steps of `decide` (design 4.10). Each step reads texts that the caller
@@ -85,15 +83,9 @@ const listOf = (words: readonly string[]): string => `${words.slice(0, -1).join(
 /** A fault of the entry of a request (exit 1). The phrase names a part of the entry and never repeats its text. */
 const strictFault = (id: string, phrase: string): Err<CliError> => failure(`${files.waiting}: ${id} ${phrase}`, requestEntryRemedy(id));
 
-/** Why a text can not be one line of at most `max` characters that the display shows as it is, as a phrase, or null. The text is not trimmed. */
-const textIssue = (text: string, max: number): string | null => {
-  if (text.trim() === '') return 'is empty';
-  return visibleLineIssue(text) ?? (text.length > max ? `is longer than ${max} characters` : null);
-};
-
-const textFieldOf = (id: string, value: unknown, label: string, max: number): CliResult<string> => {
+const textFieldOf = (id: string, value: unknown, label: string): CliResult<string> => {
   if (typeof value !== 'string') return strictFault(id, `has ${label} that is not text`);
-  const issue = textIssue(value, max);
+  const issue = textIssue(value);
   return issue === null ? ok(value) : strictFault(id, `has ${label} that ${issue}`);
 };
 
@@ -105,14 +97,14 @@ const optionOf = (id: string, value: unknown, position: number): CliResult<Decis
   }
   const key = value[optionKeys.key];
   if (typeof key !== 'string' || !boardLimits.tokenPattern.test(key)) return strictFault(id, `has ${label} with a key that is not a token`);
-  const text = textFieldOf(id, value[optionKeys.text], `the text of ${label}`, boardTextLimits.maxOptionChars);
+  const text = textFieldOf(id, value[optionKeys.text], `the text of ${label}`);
   if (!text.ok) return text;
   const rec = value[optionKeys.rec];
   if (rec !== undefined && typeof rec !== 'boolean') {
     return strictFault(id, `has ${label} with a "${optionKeys.rec}" mark that is not true or false`);
   }
   const why = Object.hasOwn(value, optionKeys.why)
-    ? textFieldOf(id, value[optionKeys.why], `the "${optionKeys.why}" of ${label}`, boardTextLimits.maxWhyChars)
+    ? textFieldOf(id, value[optionKeys.why], `the "${optionKeys.why}" of ${label}`)
     : ok(undefined);
   if (!why.ok) return why;
   return ok({ key, text: text.value, ...(rec === true ? { rec: true } : {}), ...(why.value === undefined ? {} : { why: why.value }) });
@@ -120,9 +112,7 @@ const optionOf = (id: string, value: unknown, position: number): CliResult<Decis
 
 const optionsOf = (id: string, value: unknown, kind: RequestKind | null = null): CliResult<readonly DecisionRecordOption[]> => {
   if (hasNoInformationOptions(kind, value)) return ok([]);
-  if (!Array.isArray(value) || value.length < 1 || value.length > boardTextLimits.maxOptions) {
-    return strictFault(id, `has no list of 1 to ${boardTextLimits.maxOptions} options`);
-  }
+  if (!Array.isArray(value) || value.length < 1) return strictFault(id, 'has no list with one option or more');
   const list: readonly unknown[] = value;
   const options: DecisionRecordOption[] = [];
   for (const [index, item] of list.entries()) {
@@ -160,9 +150,7 @@ const kindOf = (id: string, record: Stored): CliResult<RequestKind | null> => {
 const fieldsOf = (id: string, record: Stored): CliResult<readonly RequestField[] | null> => {
   if (!Object.hasOwn(record, decisionKeys.fields)) return ok(null);
   const value = record[decisionKeys.fields];
-  if (!Array.isArray(value) || value.length > boardTextLimits.maxRequestFields) {
-    return strictFault(id, `has no list of at most ${boardTextLimits.maxRequestFields} "${decisionKeys.fields}"`);
-  }
+  if (!Array.isArray(value)) return strictFault(id, `has a "${decisionKeys.fields}" that is not a list`);
   const list: readonly unknown[] = value;
   const fields: RequestField[] = [];
   for (const [index, field] of list.entries()) {
@@ -171,9 +159,9 @@ const fieldsOf = (id: string, record: Stored): CliResult<readonly RequestField[]
     if (Object.keys(field).some((key) => !FIELD_KEYS.includes(key))) {
       return strictFault(id, `has ${part} with a key other than ${listOf(FIELD_KEYS)}`);
     }
-    const label = textFieldOf(id, field[requestFieldKeys.label], `the label of ${part}`, boardTextLimits.maxFieldLabelChars);
+    const label = textFieldOf(id, field[requestFieldKeys.label], `the label of ${part}`);
     if (!label.ok) return label;
-    const text = textFieldOf(id, field[requestFieldKeys.text], `the text of ${part}`, boardTextLimits.maxFieldTextChars);
+    const text = textFieldOf(id, field[requestFieldKeys.text], `the text of ${part}`);
     if (!text.ok) return text;
     if (fields.some((seen) => seen.label === label.value)) return strictFault(id, `has a label twice in "${decisionKeys.fields}"`);
     fields.push({ label: label.value, text: text.value });
@@ -184,14 +172,12 @@ const fieldsOf = (id: string, record: Stored): CliResult<readonly RequestField[]
 const docsOf = (id: string, record: Stored): CliResult<readonly string[]> => {
   if (!Object.hasOwn(record, decisionKeys.docs)) return ok([]);
   const value = record[decisionKeys.docs];
-  if (!Array.isArray(value) || value.length > boardTextLimits.maxRequestDocs) {
-    return strictFault(id, `has no list of at most ${boardTextLimits.maxRequestDocs} "${decisionKeys.docs}"`);
-  }
+  if (!Array.isArray(value)) return strictFault(id, `has a "${decisionKeys.docs}" that is not a list`);
   const list: readonly unknown[] = value;
   const docs: string[] = [];
   for (const path of list) {
-    if (typeof path !== 'string' || !checkStoredDoc(path, commandLines.requestDoc).ok) {
-      return strictFault(id, `has a doc in "${decisionKeys.docs}" that fails the doc rule`);
+    if (typeof path !== 'string' || textIssue(path) !== null) {
+      return strictFault(id, `has a doc in "${decisionKeys.docs}" that is empty or is not text`);
     }
     if (docs.includes(path)) return strictFault(id, `has a doc twice in "${decisionKeys.docs}"`);
     docs.push(path);
@@ -200,9 +186,9 @@ const docsOf = (id: string, record: Stored): CliResult<readonly string[]> => {
 };
 
 /**
- * The request of the waiting file, read strictly: exact request, option and field keys; a canonical id; one-line text within
- * the write caps, with no hidden character; distinct option keys, field labels and doc paths; and an exact stored time and known
- * group and kind when present. Only an information request can have no options. The byte cap applies only to request edits.
+ * The request of the waiting file, read strictly: exact request, option and field keys; a canonical id; text that is not
+ * empty; distinct option keys, field labels and doc paths; and an exact stored time and known
+ * group and kind when present. Only an information request can have no options. 
  * Each fault is exit 1 with the restore, close and add remedy. No text is trimmed. The canonical text covers
  * the whole entry. Doc text is not part of the entry.
  */
@@ -214,9 +200,9 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
   if (Object.keys(record).some((key) => !REQUEST_KEYS.includes(key))) {
     return strictFault(id, `has a key other than ${listOf(REQUEST_KEYS)}`);
   }
-  const title = textFieldOf(id, record[decisionKeys.title], 'a title', boardTextLimits.maxTitleChars);
+  const title = textFieldOf(id, record[decisionKeys.title], 'a title');
   if (!title.ok) return title;
-  const question = textFieldOf(id, record[decisionKeys.question], 'a question', boardTextLimits.maxQuestionChars);
+  const question = textFieldOf(id, record[decisionKeys.question], 'a question');
   if (!question.ok) return question;
   const kind = kindOf(id, record);
   if (!kind.ok) return kind;
@@ -388,12 +374,6 @@ export const requireLogRoom = (logText: string): CliResult<void> =>
   Buffer.byteLength(logText, 'utf8') > maxFileBytes
     ? failure(`${files.decisionLog} would be larger than the cap of ${maxFileBytes} bytes`, LOG_ROOM_REMEDY)
     : ok(undefined);
-
-/** The note of an answer: one line of 1 to 500 characters that the display shows as it is. A bad note is exit 2. The note is not trimmed. */
-export const checkNote = (text: string): CliResult<string> => {
-  const issue = textIssue(text, boardTextLimits.maxNoteChars);
-  return issue === null ? ok(text) : usageError(`the note ${issue}`);
-};
 
 /**
  * The row of the decision log for an answer: `item`, `decision` (the option key), `date`, `at`, `given_by` when the user stated a

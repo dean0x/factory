@@ -110,12 +110,8 @@ describe('decide: the words and the flags are checked first, with exit 2', () =>
 
   it.each([
     ['a note with no text', { note: '' }],
-    ['a note over its cap', { note: 'x'.repeat(501) }],
     ['a note with a line break', { note: 'two\nlines' }],
     ['a name with no text', { givenBy: ' ' }],
-    ['a name over its cap', { givenBy: 'x'.repeat(101) }],
-    ['a name with a line break', { givenBy: 'two\nlines' }],
-    ['a name with a hidden character', { givenBy: 'zero\u200bwidth' }],
     ['a time that is not exact', { since: '2030-01-02' }],
   ])('refuses %s', async (_name, options) => {
     await stopped({}, options);

@@ -3,7 +3,7 @@ import type { BoardConfig, BoardField } from '../config/schema.js';
 import { ok } from '../core/result.js';
 import { boardIds, boardLimits, values } from '../names.js';
 import type { FieldValue, FieldValues, RequestField } from './contract.js';
-import { lineIssue, shown, visibleLineIssue } from './text.js';
+import { shown, textIssue } from './text.js';
 
 /**
  * The owner fields of the setup (the `board` block of the config). The core has no default field and no default value: a field
@@ -52,10 +52,6 @@ export const storedFieldsOf = (
 
 const valueOf = (field: BoardField, text: string): CliResult<FieldValue> => {
   switch (field.kind) {
-    case valuesKind:
-      return field.values.includes(text)
-        ? ok(text)
-        : usageError(`the field ${field.name} takes one of these values: ${field.values.join(', ')}`);
     case tokenKind:
       return boardLimits.tokenPattern.test(text)
         ? ok(text)
@@ -68,9 +64,9 @@ const valueOf = (field: BoardField, text: string): CliResult<FieldValue> => {
       return text === FLAG_ON || text === FLAG_OFF
         ? ok(text === FLAG_ON)
         : usageError(`the field ${field.name} takes ${FLAG_ON} or ${FLAG_OFF}`);
+    case valuesKind:
     case textKind: {
-      // The check of the whole text comes before the trim, so a trim can not hide a line break.
-      const issue = visibleLineIssue(text) ?? lineIssue(text, boardLimits.maxTextFieldChars);
+      const issue = textIssue(text);
       return issue === null ? ok(text.trim()) : usageError(`the text of the field ${field.name} ${issue}`);
     }
     default: {
@@ -82,15 +78,14 @@ const valueOf = (field: BoardField, text: string): CliResult<FieldValue> => {
 
 /**
  * The values of the fields that a person gave for one target. A name that the setup does not declare for the target, a name
- * that is given twice and a value that the field does not take are usage errors (exit 2) that name the field. With
- * `complete`, each required field of the target must be there too: this is the case for a new item, not for a change. A name
+ * that is given twice and a value that the field does not take are usage errors (exit 2) that name the field. The
+ * `values` list and the `required` mark of a field stop nothing: they are help text. A name
  * is found in the declared list and never as a key of an object, so a name such as `constructor` reaches nothing.
  */
 export const resolveFields = (
   board: BoardConfig | undefined,
   target: Target,
   inputs: readonly FieldInput[],
-  options: { readonly complete: boolean },
 ): CliResult<FieldValues> => {
   const declared = declaredFields(board, target);
   const given: Record<string, FieldValue> = {};
@@ -105,29 +100,22 @@ export const resolveFields = (
     if (!value.ok) return value;
     given[field.name] = value.value;
   }
-  if (options.complete) {
-    const missing = declared.find((field) => field.required && !Object.hasOwn(given, field.name));
-    if (missing !== undefined) return usageError(`the field ${missing.name} is required`);
-  }
   return ok(given);
 };
 
-/** The names of the declared fields of the kind `text` for one target. Their text needs the checks of each new board text. */
+/** The names of the declared fields of the kind `text` for one target. */
 export const textFieldNames = (board: BoardConfig | undefined, target: Target): readonly string[] =>
   declaredFields(board, target).flatMap((field) => (field.kind === textKind ? [field.name] : []));
 
 /**
  * Check the field list of a request against the fields that the setup declares for a request. A label with the name of a declared field
- * must hold a text that the field takes, and each required field must be there. Another label is free text. The list keeps the typed
+ * must hold a text that the field takes. Another label is free text. The list keeps the typed
  * text, so this gives no value to store, and no field of a request can become a key of the entry.
  */
 export const checkRequestFields = (board: BoardConfig | undefined, fields: readonly RequestField[]): CliResult<void> => {
   for (const field of declaredFields(board, requestTarget)) {
     const given = fields.find(({ label }) => label === field.name);
-    if (given === undefined) {
-      if (field.required) return usageError(`the field ${field.name} is required`);
-      continue;
-    }
+    if (given === undefined) continue;
     const value = valueOf(field, given.text);
     if (!value.ok) return value;
   }

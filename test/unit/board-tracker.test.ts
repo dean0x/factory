@@ -98,10 +98,10 @@ const WRITES: readonly (readonly [string, Write])[] = [
 
 /** Each write of the connector, with input that the connector refuses with exit 2. */
 const BAD_WRITES: readonly (readonly [string, Write])[] = [
-  ['item add', (c) => c.addItem({ title: 'x'.repeat(101), fields: { priority: 'P1' } })],
-  ['item add with an epic', (c) => c.addItem({ title: 'Second', epic: 'x'.repeat(61), fields: { priority: 'P1' } })],
+  ['item add', (c) => c.addItem({ title: ' ', fields: { priority: 'P1' } })],
+  ['item add with an epic', (c) => c.addItem({ title: 'Second', epic: ' ', fields: { priority: 'P1' } })],
   ['item update', (c) => c.updateItem('nope', { title: 'Changed' })],
-  ['item update with an epic', (c) => c.updateItem('B-1', { epic: 'two\nlines' })],
+  ['item update with an epic', (c) => c.updateItem('B-1', { epic: ' ' })],
   ['item move', (c) => c.moveItem('nope', { state: 'unknown' })],
   ['item rank with a bad id', (c) => c.rankItem('nope', { edge: flags.first })],
   ['item rank after a bad id', (c) => c.rankItem('B-2', { after: 'nope' })],

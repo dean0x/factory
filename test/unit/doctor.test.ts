@@ -1991,25 +1991,21 @@ describe('doctor: the command', () => {
     expect(output.lines.at(-1)?.text).toBe('24 ok, 0 warnings, 0 failures');
   });
 
-  it.each([
-    ['guides:.private/plan.md', 'has a refused doc path'],
-    ['guides:notes/Factory.Local.yaml', 'has a refused doc path'],
-    ['guides:plan.md', 'is not clear'],
-  ])('checks each stored path below a doc folder without a file read: %s', async (text, reason) => {
+  it('checks each stored path below a doc folder without a file read', async () => {
     const deps = await initialized({ env: { HOME: '/person' } });
     const local = `${HOME}/factory.local.yaml`;
     deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /exports/guides }\n`);
     deps.seed('/exports/guides/notes.md', 'Notes');
     deps.seed('/exports/guides/plan.md', 'Plan');
     deps.seed(`${HOME}/guides:plan.md`, 'Legacy plan');
-    const docs = ['guides:notes.md', text];
+    const docs = ['guides:notes.md', 'guides:plan.md'];
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs }] }));
     const opened: string[] = [];
     const output = await doctor(withFsWatch(deps, (method, path) => {
       if (method === 'openChecked' && path.startsWith('/exports/')) opened.push(path);
     }));
     const row = (output.json['checks'] as CheckResult[]).find(({ id }) => id === 'doc-folders');
-    expect(row).toMatchObject({ level: 'fail', text: expect.stringContaining(reason) });
+    expect(row).toMatchObject({ level: 'fail', text: expect.stringContaining('is not clear') });
     expect(row?.text).not.toContain('is ready');
     expect(opened).toEqual([]);
     expect(JSON.stringify(output.json)).not.toContain('/exports/');
@@ -2030,13 +2026,13 @@ describe('doctor: the command', () => {
     expect(output.json['checks']).toContainEqual({ id: 'doc-folders', level: 'warn', text });
   });
 
-  it('prints paths for ready, missing and refused doc folders only in text', async () => {
-    const paths = { guides: '/exports/guides', gone: '/exports/gone\nfolder', refused: '/exports/linked\tfolder' };
+  it('prints paths for ready, missing and linked doc folders only in text', async () => {
+    const paths = { guides: '/exports/guides', gone: '/exports/gone\nfolder', linked: '/exports/linked\tfolder' };
     const target = '/exports/real\nfolder';
-    const deps = await initialized({ env: { HOME: '/person', XDG_STATE_HOME: '/local/state' }, links: { [paths.refused]: target } });
+    const deps = await initialized({ env: { HOME: '/person', XDG_STATE_HOME: '/local/state' }, links: { [paths.linked]: target } });
     const local = `${HOME}/factory.local.yaml`;
     deps.seedDir(paths.guides);
-    deps.seedDir(paths.refused);
+    deps.seedDir(paths.linked);
     deps.seedDir(target);
     deps.seed(local, `${deps.files.get(local)}\ndoc_folders: ${JSON.stringify(paths)}\n`);
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
@@ -2044,15 +2040,15 @@ describe('doctor: the command', () => {
     const checks = output.json['checks'] as CheckResult[];
     expect(checks).toHaveLength(25);
     const row = checks.find(({ id }) => id === 'doc-folders');
-    expect(row).toMatchObject({ level: 'fail' });
+    expect(row).toMatchObject({ level: 'warn' });
     expect(row?.text).toContain('folder guides is ready');
     expect(row?.text).toContain('folder gone is missing');
-    expect(row?.text).toContain('folder refused is not a plain folder');
+    expect(row?.text).toContain('folder linked is ready');
     expect(row?.text).toContain('folder remote is not set here');
     expect(output.lines.map((line) => line.text)).toEqual(expect.arrayContaining([
       'guides: /exports/guides',
       'gone: /exports/gone\\nfolder',
-      'refused: /exports/linked\\tfolder (real path: /exports/real\\nfolder)',
+      'linked: /exports/real\\nfolder',
     ]));
     expect(JSON.stringify(output.json)).not.toContain('/exports/');
   });

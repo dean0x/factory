@@ -1,4 +1,4 @@
-import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
 import { commands, commandText, dirs, program, stateSaveWords, trackedFiles, type CommandText } from '../names.js';
@@ -622,20 +622,6 @@ interface StateReadyOptions {
 }
 
 const pathWithin = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`);
-
-/**
- * A plain relative path: no folder above it, no empty or dotted part, and no part that is a git folder. The git folder is compared
- * in lower case, because a disk that ignores case gives `.GIT` the same folder as `.git`.
- */
-export const isPlainPath = (path: string): boolean => {
-  const parts = path.split('/');
-  return (
-    path !== '' && !path.includes('\0') &&
-    !isAbsolute(path) &&
-    normalize(path) === path &&
-    parts.every((part) => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== GIT_ENTRY)
-  );
-};
 
 const readyHint = (command: CommandText, action = ''): string =>
   `${action}${stateSaveWords.checkFiles} before you commit. ` +

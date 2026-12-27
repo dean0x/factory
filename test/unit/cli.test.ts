@@ -923,7 +923,7 @@ describe('the item and track commands in the command line', () => {
     expect(result.out).toContain('factory item note ID TEXT [--home DIR]');
     expect(result.out).toContain('factory item close ID [--reason TEXT] [--home DIR]');
     expect(result.out).toContain('add a note to an item');
-    expect(result.out).toMatch(/--reason TEXT\s+With close: one line of at most 500 characters\. The board also stores it as a note\./);
+    expect(result.out).toMatch(/--reason TEXT\s+With close: the reason, as one line\. The board also stores it as a note\./);
     expect(result.out).toMatch(/--text TEXT\s+With add and update: the text of the item\./);
   });
 

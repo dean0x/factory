@@ -1,7 +1,6 @@
 import { join, resolve } from 'node:path';
-import { folderNameOf } from '../board/doc-entry.js';
+import { docEntryOf } from '../board/doc-entry.js';
 import { docFolderOf, factoryDocExists } from '../board/doc-folders.js';
-import { docEntryOf } from '../board/edit.js';
 import { readBoard, type BoardDoc } from '../board/files.js';
 
 import { linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
@@ -51,7 +50,6 @@ import {
   boardKeys,
 
   doctorMachineCheckIds,
-  commandLines,
   commandText,
   commands,
   dirs,
@@ -817,15 +815,11 @@ const storedDocFaults = async (
   const faults = new Map<string, CheckResult>();
   const id = checkIds.docFolders;
   for (const text of storedDocTexts(board)) {
-    const name = folderNameOf(text);
-    if (name === undefined || faults.has(name)) continue;
+    const entry = docEntryOf(text);
+    if (entry.kind !== 'folder' || faults.has(entry.name)) continue;
+    const { name } = entry;
     const root = roots.get(name);
     if (root === null) continue;
-    const entry = docEntryOf(text, commandLines.itemDoc);
-    if (!entry.ok || entry.value.kind !== 'folder') {
-      if (root !== undefined) faults.set(name, check(id, 'fail', `folder ${name} has a refused doc path`));
-      continue;
-    }
     const legacy = await factoryDocExists(deps, home, text);
     if (root === undefined) {
       if (!legacy.ok || !legacy.value) faults.set(name, check(id, 'warn', `folder ${name} is not set here`));
@@ -843,7 +837,7 @@ export const checkDocFolders = async (deps: Deps, home: string, config: DocState
   const notes: CheckResult[] = [];
   const roots = new Map<string, string | null>();
   for (const [name, path] of Object.entries(config.value.core.doc_folders ?? {})) {
-    const checked = await docFolderOf(deps, home, name, path);
+    const checked = await docFolderOf(deps, name, path);
     roots.set(name, null);
     if (!checked.ok) {
       notes.push(check(id, 'fail', checked.error.message));

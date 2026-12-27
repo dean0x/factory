@@ -11,9 +11,6 @@ import {
 } from '../names.js';
 import { projectFolderKey } from './project-path.js';
 
-/** The most parts that one path below the factory folder can have. A longer path is not one of ours. */
-export const maxPathParts = 32;
-
 const lowerKey = (path: string): string => path.normalize('NFKC').toLowerCase();
 
 /**

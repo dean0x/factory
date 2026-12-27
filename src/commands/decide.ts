@@ -1,6 +1,6 @@
 import type { DecisionRecorded } from '../board/contract.js';
-import { checkNote, chosenOptionOf, type DecideRequest } from '../board/decide.js';
-import { checkGivenBy } from '../board/edit.js';
+import { chosenOptionOf, type DecideRequest } from '../board/decide.js';
+import { checkGivenBy, checkNoteText } from '../board/edit.js';
 import { checkSince, checkUnchangedSince } from '../board/requests.js';
 import type { CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
@@ -60,7 +60,7 @@ const parse = ({ words, givenBy, note, since }: DecideOptions): CliResult<Parsed
   }
   const name = givenBy === undefined ? ok(null) : checkGivenBy(givenBy);
   if (!name.ok) return name;
-  const reason = note === undefined ? ok(null) : checkNote(note);
+  const reason = note === undefined ? ok(null) : checkNoteText(commands.note, note);
   if (!reason.ok) return reason;
   const pin = since === undefined ? ok(undefined) : checkSince(since);
   return pin.ok ? ok({ id, option, givenBy: name.value, note: reason.value, since }) : pin;

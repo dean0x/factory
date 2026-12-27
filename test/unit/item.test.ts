@@ -9,7 +9,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
-import { boardKeys, boardTextLimits, commands, commandText, env, files as fileNames, maxFileBytes, reservedFieldNames, stateLock } from '../../src/names.js';
+import { boardKeys, commands, commandText, env, files as fileNames, maxFileBytes, reservedFieldNames, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
@@ -190,7 +190,6 @@ describe('item update in one edit', () => {
   });
 
   it.each([
-    ['priority', [], 'required field priority'],
     ['stage_at', [], 'not an optional item field'],
     ['missing', [], 'not an optional item field'],
     ['epic', ['--epic', 'Support'], 'can not clear and set'],
@@ -279,12 +278,14 @@ describe('item: the fields of the setup', () => {
     expect(repo.textOf(fileNames.board)).toContain('"type": "bug"');
   });
 
-  it('refuses a value outside the list with exit 2, names the field, and changes no file', async () => {
+  it('saves a long title and a value outside the list, reads them back, and clears a required field', async () => {
     const repo = await boardNode({ board: START });
-    const error = errorOf(await run(repo, { words: ['add'], title: 'New', fields: ['priority=P9'] }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('priority');
-    expectUntouched(repo, START);
+    const title = `New ${'x'.repeat(500)}`;
+    valueOf(await run(repo, { words: ['add'], title, fields: ['priority=Next week'] }));
+    expect(itemIn(repo, 'B-2')).toMatchObject({ title, priority: 'Next week' });
+    expect(valueOf(await run(repo, { words: ['list'], json: true })).json).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ title, fields: { priority: 'Next week' } })]) });
+    expect(await runCli(['item', 'update', 'B-2', '--clear', 'priority', '--home', HOME], repo.deps, captureSink())).toBe(0);
+    expect(itemIn(repo, 'B-2')).not.toHaveProperty('priority');
   });
 
   it('refuses a field that the setup does not declare with exit 2, names the field, and changes no file', async () => {
@@ -312,17 +313,12 @@ describe('item: the fields of the setup', () => {
       expect(repo.commits[0]?.message).not.toContain('plan');
     });
 
-    it.each(ACTS)('refuses 201 characters, a line break, a hidden character, and an empty text with item %s', async (_name, given) => {
-      for (const [text, exit, reason] of [
-        ['x '.repeat(100) + 'x', 2, 'the text of the field remark is longer than 200 characters'], ['two\nlines', 2, 'line break'], ['end\n', 2, 'line break'],
-        [`a${String.fromCodePoint(0x200b)}b`, 2, 'does not show'], ['  ', 2, 'the text of the field remark is empty'],
-      ] as const) {
-        const repo = await boardNode({ board: START, config });
-        const error = errorOf(await act(repo, given, text));
-        expect(error.message).toContain(reason);
-        expect(exitCodeOf[error.kind]).toBe(exit);
-        expectUntouched(repo, START);
-      }
+    it.each(ACTS)('refuses an empty text with item %s', async (_name, given) => {
+      const repo = await boardNode({ board: START, config });
+      const error = errorOf(await act(repo, given, '  '));
+      expect(error.message).toContain('the text of the field remark is empty');
+      expect(exitCodeOf[error.kind]).toBe(2);
+      expectUntouched(repo, START);
     });
   });
 
@@ -754,12 +750,8 @@ describe('item add and update with an epic', () => {
     expect(repo.commits).toHaveLength(2);
   });
 
-  it.each([
-    ['a line break', 'Two\nlines'],
-    ['a mark of text direction', `Launch${String.fromCodePoint(0x202e)}`],
-    ['an empty text', ''],
-    ['a text over 60 characters', 'x'.repeat(61)],
-  ])('refuses an epic with %s with exit 2, names the epic, and changes no file', async (_name, epic) => {
+  it('refuses an empty epic with exit 2, names the epic, and changes no file', async () => {
+    const epic = '';
     const repo = await boardNode({ board: START });
     const added = errorOf(await run(repo, { words: ['add'], title: 'New', epic, fields: ['priority=P1'] }));
     const updated = errorOf(await run(repo, { words: ['update', 'B-1'], epic }));
@@ -837,35 +829,22 @@ describe('item doc: link a file to an item', () => {
     expect(repo.textOf(fileNames.board)).toBe(stored);
   });
 
-  it('refuses the 11th doc with exit 2, and takes a repeat of one of the ten', async () => {
+  it('links an 11th doc, and takes a repeat of a stored doc with no write', async () => {
     const paths = Array.from({ length: 10 }, (_, at) => `docs/d${at}.md`);
     const board = boardText([itemRecord('B-1', { stage: 'ticket', docs: paths })], TRACKS);
     const repo = await withDoc(board);
     repo.deps.seed(join(HOME, 'docs/d3.md'), 'x');
-    expect(exitOf(await run(repo, { words: ['doc', 'B-1', DOC] }))).toBe(2);
-    expectUntouched(repo, board);
     valueOf(await run(repo, { words: ['doc', 'B-1', 'docs/d3.md'] }));
     expectUntouched(repo, board);
+    valueOf(await run(repo, { words: ['doc', 'B-1', DOC] }));
+    expect(itemIn(repo, 'B-1')['docs']).toEqual([...paths, DOC]);
   });
 
-  it.each(['.hidden/x.md', 'docs/.hidden/x.md', 'docs/.x.md', 'docs/factory.local.yaml'])('links and shows the file %s', async (path) => {
+  it.each(['.hidden/x.md', 'docs/.x.md', 'docs/factory.local.yaml', '../outside.md'])('links and shows the file %s', async (path) => {
     const repo = await withDoc();
     repo.deps.seed(join(HOME, path), 'x');
     expect(valueOf(await run(repo, { words: ['doc', 'B-1', path] })).json).toMatchObject({ item: { docs: [path] } });
     expect(itemIn(repo, 'B-1')['docs']).toEqual([path]);
-  });
-
-  it('refuses the local config in capital letters with exit 4 and changes no file', async () => {
-    const path = fileNames.localConfig.toUpperCase();
-    const repo = await withDoc();
-    repo.deps.seed(join(HOME, path), 'x');
-    const result = await run(repo, { words: ['doc', 'B-1', path] });
-    expect(exitOf(result)).toBe(4);
-    expect(errorOf(result).message).toBe(
-      'the path "FACTORY.LOCAL.YAML" is refused: factory.local.yaml holds the settings of one person on one machine',
-    );
-    expect(errorOf(result).hint).toBe('Do not link the factory.local.yaml of the factory folder. Run "factory item doc" again with another file.');
-    expectUntouched(repo, START);
   });
 
   it.each([
@@ -873,10 +852,8 @@ describe('item doc: link a file to an item', () => {
     ['an absolute path', '/etc/passwd'],
     ['a folder', 'docs'],
     ['a file that is not there', 'docs/none.md'],
-    ['a file over the size limit', 'docs/big.md'],
   ])('refuses %s with exit 2 and changes no file', async (_name, path) => {
     const repo = await withDoc();
-    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
     expect(exitOf(await run(repo, { words: ['doc', 'B-1', path] }))).toBe(2);
     expectUntouched(repo, START);
   });
@@ -946,13 +923,7 @@ describe('item note and close with a reason', () => {
     it.each([
       ['empty text', '', 'is empty'],
       ['blank text', '   ', 'is empty'],
-      ['a line break', '\nWork started', 'is not one line'],
-      ['a control character', 'Work started\t', 'is not one line'],
-      ['a direction mark', 'Work started\u202e', 'is not one line'],
-      ['a line separator', 'Work started\u2028', 'is not one line'],
-      ['a paragraph separator', 'Work started\u2029', 'is not one line'],
-      ['a hidden character', '\ufeffWork started', 'holds a character that the screen does not show'],
-      ['text over the cap', 'x'.repeat(boardTextLimits.maxNoteChars + 1), 'is longer than 500 characters'],
+      ['a line break', 'Work\nstarted', 'is not one line'],
     ])('refuses %s before the lock', async (_name, text, message) => {
       const lockCalls: string[] = [];
       const repo = beforeLock(await boardNode({ board: START }), lockCalls);
@@ -962,9 +933,9 @@ describe('item note and close with a reason', () => {
       expectUntouched(repo, START);
     });
 
-    it('stores the full text at the length limit', async () => {
+    it('stores the full text of a long note', async () => {
       const repo = await boardNode({ board: START });
-      const text = 'x'.repeat(boardTextLimits.maxNoteChars);
+      const text = 'x'.repeat(5000);
       expect((await run(repo, options(text))).ok).toBe(true);
       expect(itemIn(repo, 'B-1')['notes']).toEqual([{ text, at: repo.deps.now().toISOString() }]);
     });
@@ -1022,7 +993,7 @@ describe('item close with a result', () => {
   it.each([
     ['--result', 'two kinds', 'the result kind must be a token'],
     ['--at', '2030-01-01T00:00:00+00:00', 'the result time must be a UTC time with Z'],
-    ['--text', 'x'.repeat(501), 'the result text is longer than 500 characters'],
+    ['--text', ' ', 'the result text is empty'],
   ])('refuses a bad %s without a write', async (flag, value, message) => {
     const repo = await boardNode({ board: START });
     const args = flag === '--result' ? [flag, value] : ['--result', 'shipped', flag, value];
@@ -1058,15 +1029,6 @@ describe('item issue flags', () => {
     expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--issue', ref], repo.deps, sink)).toBe(2);
     expect(sink.errors.join('')).toContain('an issue reference must look like');
     expectUntouched(repo, START);
-  });
-
-  it('refuses a new issue on a full list', async () => {
-    const board = boardText([itemRecord('B-1', { issues: Array.from({ length: 20 }, (_, i) => `#${i + 1}`) })]);
-    const repo = await boardNode({ board });
-    const sink = captureSink();
-    expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--issue', '#21'], repo.deps, sink)).toBe(2);
-    expect(sink.errors.join('')).toContain('an item can hold at most 20 issues');
-    expectUntouched(repo, board);
   });
 });
 
@@ -1107,10 +1069,9 @@ describe('item: the keys of the item in the JSON', () => {
     expect(item).toMatchObject({ epic: 'Launch', stages: STAGES, docs: ['docs/a.md', 'docs/b.md'] });
   });
 
-  it('keeps out of the docs each stored entry that the name check refuses or that is not text, and keeps the order of the rest', async () => {
-    const bidi = String.fromCodePoint(0x202e);
-    const docs = ['docs/a.md', '../outside.md', 'docs/.hidden/b.md', `docs/c${bidi}.md`, 7, '', '/etc/passwd', fileNames.localConfig.toUpperCase(), 'docs/d.md'];
-    expect((await jsonItemOf({ docs }))['docs']).toEqual(['docs/a.md', 'docs/.hidden/b.md', 'docs/d.md']);
+  it('keeps out of the docs each stored entry that is not text, and keeps the order of the rest', async () => {
+    const docs = ['docs/a.md', '../outside.md', 7, 'docs/d.md'];
+    expect((await jsonItemOf({ docs }))['docs']).toEqual(['docs/a.md', '../outside.md', 'docs/d.md']);
   });
 
   it.each([
@@ -1924,29 +1885,9 @@ describe('item: the paths and the sizes of a change', () => {
   it.each([
     ['a path above the factory folder', '../outside.md'],
     ['a path with a backslash', 'docs\\design.md'],
-    ['a file over the size limit', 'docs/big.md'],
   ])('item doc refuses %s with exit 2', async (_name, path) => {
     const repo = await boardNode({ board: START });
-    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
     expect((await runOn(repo.deps, ['item', 'doc', 'B-1', path])).code).toBe(2);
-    expectUntouched(repo, START);
-  });
-
-  it('item doc refuses the local config and a dot part in a doc folder', async () => {
-    const base = sampleConfigWithBoard();
-    const repo = await boardNode({ board: START, config: { ...base, core: { ...base.core, doc_folders: { guides: '/exports/guides' } } } });
-    for (const path of ['docs/FACTORY.LOCAL.YAML', '.private/notes.md', 'Factory.Local.yaml', 'docs/.private/notes.md']) {
-      repo.deps.seed(`/exports/guides/${path}`, '# Notes');
-      const result = await runOn(repo.deps, ['item', 'doc', 'B-1', `guides:${path}`]);
-      expect(result.code, path).toBe(4);
-      expect(result.err).toContain('the doc folder path has a refused part');
-      expectUntouched(repo, START);
-    }
-  });
-
-  it('item doc stops with exit 4 for the local config, because it is a private file', async () => {
-    const repo = await boardNode({ board: START });
-    expect((await runOn(repo.deps, ['item', 'doc', 'B-1', fileNames.localConfig])).code).toBe(4);
     expectUntouched(repo, START);
   });
 

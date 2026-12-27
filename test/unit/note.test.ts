@@ -71,6 +71,15 @@ it('keeps a full note in JSON output', async () => {
   expect(JSON.parse(out)).toEqual({ schema: 'factory.note/v1', saved: false, notes: [`${NOW} ${text}`] });
 });
 
+it('shows the last ten notes also when each one is long', async () => {
+  const { deps } = await make();
+  const notes = Array.from({ length: 12 }, (_, index) => `Note ${index} ${'x'.repeat(100_000)}`);
+  for (const text of notes) expect((await note(deps, text)).code).toBe(0);
+  const { code, out } = await note(deps, '--json');
+  expect(code).toBe(0);
+  expect((JSON.parse(out) as { notes: readonly string[] }).notes).toEqual(notes.slice(-10).map((text) => `${NOW} ${text}`));
+});
+
 it('shows no notes without it creating the resume folder', async () => {
   const { deps } = await make();
   const before = snapshot(deps);
@@ -93,13 +102,13 @@ it.each([
   expect(snapshot(deps)).toBe(before);
 });
 
-it.each([['x'.repeat(501)], ['First\nSecond'], ['Note\u001b'], ['First', 'Second']])(
+it.each([[' '], ['First\nSecond'], ['First', 'Second']])(
   'refuses text outside the one-line format', async (...words) => {
     const { deps } = await make();
     const before = snapshot(deps);
     const result = await note(deps, ...words);
     expect(result.code).toBe(2);
-    expect(result.err).toContain('Give one line of at most 500 visible characters.');
+    expect(result.err).toContain('Give one line of text.');
     expect(snapshot(deps)).toBe(before);
   },
 );

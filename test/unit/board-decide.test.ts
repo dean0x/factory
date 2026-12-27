@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  checkNote,
   chosenOptionOf,
   decideLogRow,
   recheckRequest,
@@ -190,8 +189,6 @@ describe('the strict read of a request', () => {
     expect(error.message).toContain(files.waiting);
   });
 
-  const LONG = (length: number): string => 'x'.repeat(length);
-
   const FAULTS: readonly (readonly [string, Entry])[] = [
     ['a key outside the allowed keys', entry({ extra: 'EVIL' })],
     ['a key with the name of a proto', JSON.parse('{"id":"D-3","title":"t","question":"q","options":[{"key":"a","text":"x"}],"__proto__":{"a":1}}') as Entry],
@@ -199,22 +196,14 @@ describe('the strict read of a request', () => {
     ['no title', { id: 'D-3', question: 'q', options: entry().options }],
     ['a title that is not text', entry({ title: 5 })],
     ['a question that is not text', entry({ question: ['EVIL'] })],
-    ['a title with a line break', entry({ title: 'EVIL\nline' })],
-    ['a question with a line separator', entry({ question: `EVIL${LINE_SEPARATOR}line` })],
-    ['an option text with a tab', entry({ options: [{ key: 'a', text: 'EVIL\tcolumn' }] })],
-    ['a title with a mark of text direction', entry({ title: `EVIL${BIDI_OVERRIDE}` })],
     ['an empty title', entry({ title: '' })],
     ['a title of spaces', entry({ title: '   ' })],
-    ['a title over its cap', entry({ title: LONG(101) })],
-    ['a question over its cap', entry({ question: LONG(501) })],
-    ['an option text over its cap', entry({ options: [{ key: 'a', text: LONG(501) }] })],
     ['an option key that is not a token', entry({ options: [{ key: 'a b EVIL', text: 'x' }] })],
     ['an empty option key', entry({ options: [{ key: '', text: 'x' }] })],
     ['an option key that starts with a hyphen', entry({ options: [{ key: '-a', text: 'x' }] })],
     ['an option key that is not text', entry({ options: [{ key: 1, text: 'x' }] })],
     ['a repeated option key', entry({ options: [{ key: 'a', text: 'x' }, { key: 'a', text: 'y' }] })],
     ['no options', entry({ options: [] })],
-    ['ten options', entry({ options: Array.from({ length: 10 }, (_, index) => ({ key: `k${index}`, text: 'x' })) })],
     ['options that are not a list', entry({ options: 'EVIL' })],
     ['an option that is not an object', entry({ options: ['EVIL'] })],
     ['an option with no text', entry({ options: [{ key: 'a' }] })],
@@ -278,11 +267,11 @@ describe('the strict read of request context', () => {
     expect(request.canonical).not.toBe(strictOf({ docs: ['guides:plan.md', 'https://example.test/a?b=1#d', 'docs/plan.md'] }).canonical);
   });
 
-  it('accepts empty context lists and the exact write caps without a trim', () => {
+  it('accepts empty context lists and long context without a trim', () => {
     expect(strictOf({ fields: [], docs: [] })).toMatchObject({ fields: [], docs: [] });
-    const fields = Array.from({ length: 12 }, (_, index) => ({ label: `${index}`.padEnd(60, 'l'), text: 't'.repeat(500) }));
-    const docs = Array.from({ length: 10 }, (_, index) => `${index}${'d'.repeat(196)}.md`);
-    const options = [{ key: 'a', text: 'y'.repeat(500), why: ` ${'w'.repeat(498)} ` }];
+    const fields = Array.from({ length: 13 }, (_, index) => ({ label: `${index}`.padEnd(61, 'l'), text: 't'.repeat(501) }));
+    const docs = [...Array.from({ length: 10 }, (_, index) => `${index}${'d'.repeat(200)}.md`), '../plan.md', 'http://example.test'];
+    const options = [{ key: 'a', text: 'y'.repeat(501), why: ` ${'w'.repeat(500)} ` }];
     expect(strictOf({ fields, docs, options })).toMatchObject({ fields, docs, options });
     expect(strictOf({ fields: [{ label: ' Cost ', text: ' Small ' }] }).fields).toEqual([{ label: ' Cost ', text: ' Small ' }]);
   });
@@ -291,23 +280,20 @@ describe('the strict read of request context', () => {
     ...['EVIL', 'Decision', 'decision ', '', null, 1, [], {}].map((kind) => ['a bad kind', 'kind', { kind }] as const),
     ['fields that are not a list', 'fields', { fields: 'EVIL' }],
     ['null fields', 'fields', { fields: null }],
-    ['thirteen fields', 'fields', { fields: Array.from({ length: 13 }, (_, index) => ({ label: String(index), text: 'x' })) }],
     ['a field that is not an object', 'fields', { fields: ['EVIL'] }],
     ['a null field', 'fields', { fields: [null] }],
     ['a field with no label', 'fields', { fields: [{ text: 'EVIL' }] }],
     ['a field with no text', 'fields', { fields: [{ label: 'EVIL' }] }],
     ['a field with an extra key', 'fields', { fields: [{ label: 'Cost', text: 'Small', extra: 'EVIL' }] }],
     ['a field with a proto key', 'fields', { fields: [JSON.parse('{"label":"Cost","text":"Small","__proto__":{}}')] }],
-    ...[null, 1, '', '   ', 'l'.repeat(61)].map((label) => ['a bad field label', 'fields', { fields: [{ label, text: 'EVIL' }] }] as const),
-    ...[null, 1, '', '   ', 't'.repeat(501)].map((text) => ['bad field text', 'fields', { fields: [{ label: 'EVIL', text }] }] as const),
+    ...[null, 1, '', '   '].map((label) => ['a bad field label', 'fields', { fields: [{ label, text: 'EVIL' }] }] as const),
+    ...[null, 1, '', '   '].map((text) => ['bad field text', 'fields', { fields: [{ label: 'EVIL', text }] }] as const),
     ['a repeated label', 'fields', { fields: [{ label: 'EVIL', text: 'x' }, { label: 'EVIL', text: 'y' }] }],
-    ...[null, 1, '', '   ', 'w'.repeat(501)].map((why) => ['a bad why', 'why', { options: [{ key: 'a', text: 'Yes', why }] }] as const),
+    ...[null, 1, '', '   '].map((why) => ['a bad why', 'why', { options: [{ key: 'a', text: 'Yes', why }] }] as const),
     ['docs that are not a list', 'docs', { docs: 'EVIL' }],
     ['null docs', 'docs', { docs: null }],
-    ['eleven docs', 'docs', { docs: Array.from({ length: 11 }, (_, index) => `docs/${index}.md`) }],
     ['a doc that is not text', 'docs', { docs: [1] }],
-    ...['', '/EVIL.md', '../EVIL.md', 'docs/../EVIL.md', 'docs//EVIL.md', 'docs\\EVIL.md', '.EVIL', 'docs/.EVIL', '.factory/orders/EVIL.md', 'factory.local.yaml', 'FaCtOrY.LoCaL.YaMl', 'd'.repeat(201)].map((path) => ['a bad doc path', 'docs', { docs: [path] }] as const),
-    ...['guides:..\\EVIL.md', 'guides:/EVIL/..', 'http://EVIL.test', 'https://EVIL@x.test/', 'https://EVIL.test/a b', `https://${'EVIL'.repeat(80)}.test`].map((text) => ['a bad link', 'docs', { docs: [text] }] as const),
+    ['an empty doc', 'docs', { docs: [' '] }],
     ['a repeated web link', 'docs', { docs: ['https://EVIL.test/', 'https://EVIL.test/'] }],
     ['a repeated doc path', 'docs', { docs: ['docs/EVIL.md', 'docs/EVIL.md'] }],
   ];
@@ -320,24 +306,6 @@ describe('the strict read of request context', () => {
     expect(error.message).not.toContain('EVIL');
     expect(error.hint).toBe(`Restore the entry in ${files.waiting} from the last commit. If the request is not changed, close it with "${commandText(commandLines.requestClose)} D-3" and add a new request with "${commandText(commandLines.requestAdd)}".`);
   });
-
-  it.each(['\n', '\r', '\t', ESCAPE, BIDI_OVERRIDE, ZERO_WIDTH_SPACE, TAG_LETTER, VARIATION_SELECTOR, LINE_SEPARATOR])(
-    'refuses hidden or multiline context with character %j', (hidden) => {
-      const changes: readonly Entry[] = [
-        { fields: [{ label: `EVIL${hidden}`, text: 'x' }] },
-        { fields: [{ label: 'Cost', text: `EVIL${hidden}` }] },
-        { options: [{ key: 'a', text: 'Yes', why: `EVIL${hidden}` }] },
-        { docs: [`docs/EVIL${hidden}.md`] },
-      ];
-      for (const change of changes) {
-        const error = errorOf(strictRequestOf(waitingOf(entry(change)), 'D-3'));
-        expect(exitCodeOf[error.kind]).toBe(1);
-        expect(error.message).not.toContain('EVIL');
-        expect(error.message).not.toContain('key other than');
-        expect(error.hint).toContain('Restore the entry');
-      }
-    },
-  );
 
   it.each([
     ['kind', { kind: 'information' }],
@@ -357,8 +325,12 @@ describe('the strict read of request context', () => {
   });
 });
 
-describe('a character that the display removes', () => {
+describe('a character that the display removes, and a line break', () => {
   const HIDDEN = [
+    ['a line break', '\n'],
+    ['a tab', '\t'],
+    ['a line separator', LINE_SEPARATOR],
+    ['a mark of text direction', BIDI_OVERRIDE],
     ['a zero width space', ZERO_WIDTH_SPACE],
     ['a tag character', TAG_LETTER],
     ['a variation selector', VARIATION_SELECTOR],
@@ -368,22 +340,17 @@ describe('a character that the display removes', () => {
     ['a lone surrogate', at(0xd800)],
   ] as const;
 
-  it.each(HIDDEN)('refuses %s in the title, the question and the text of an option, with exit 1', (_name, hidden) => {
+  it.each(HIDDEN)('takes %s in the title, the question and the text of an option, and covers it in the canonical text', (_name, hidden) => {
     const changes: readonly Entry[] = [
       { title: `Which${hidden} database?` },
       { question: `Which${hidden} database?` },
       { options: [{ key: 'a', text: `Use${hidden} SQLite.` }] },
     ];
     for (const change of changes) {
-      const error = errorOf(strictRequestOf(waitingOf(entry(change)), 'D-3'));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain(files.waiting);
+      const request = strictOf(change);
+      expect(request).toMatchObject(change);
+      expect(request.canonical).not.toBe(strictOf().canonical);
     }
-  });
-
-  it('refuses the joiner of an emoji, because the display removes it', () => {
-    const error = errorOf(strictRequestOf(waitingOf(entry({ title: `a${at(0x200d)}b` })), 'D-3'));
-    expect(exitCodeOf[error.kind]).toBe(1);
   });
 });
 
@@ -514,7 +481,7 @@ describe('the recheck under the lock', () => {
   });
 
   it('runs the strict read again: an entry that breaks a rule exits 1 and names the waiting file', () => {
-    const error = errorOf(recheckRequest(waitingOf(entry({ title: `Which${ZERO_WIDTH_SPACE}?` })), logOf(), read));
+    const error = errorOf(recheckRequest(waitingOf(entry({ title: ' ' })), logOf(), read));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(files.waiting);
   });
@@ -542,35 +509,6 @@ describe('the room of the decision log', () => {
     const twoBytes = 'é'.repeat(maxFileBytes / 2 + 1);
     expect(twoBytes.length).toBeLessThan(maxFileBytes);
     expect(exitCodeOf[errorOf(requireLogRoom(twoBytes)).kind]).toBe(1);
-  });
-});
-
-describe('the note', () => {
-  it('gives a note of one line as typed, with no trim', () => {
-    expect(unwrap(checkNote(' Cheaper to run. '))).toBe(' Cheaper to run. ');
-    expect(unwrap(checkNote('x'))).toBe('x');
-    expect(unwrap(checkNote('é'.repeat(500)))).toHaveLength(500);
-  });
-
-  const BAD = [
-    ['no text', ''],
-    ['only spaces', '   '],
-    ['more than 500 characters', 'x'.repeat(501)],
-    ['a line break', 'one\ntwo'],
-    ['a carriage return', 'one\rtwo'],
-    ['a tab', 'one\ttwo'],
-    ['a control character', `one${at(7)}two`],
-    ['a line separator', `one${LINE_SEPARATOR}two`],
-    ['a mark of text direction', `one${BIDI_OVERRIDE}two`],
-    ['a zero width space', `one${ZERO_WIDTH_SPACE}two`],
-    ['a tag character', `one${TAG_LETTER}two`],
-    ['an escape', `${ESCAPE}[31mred`],
-  ] as const;
-
-  it.each(BAD)('exits 2 for a note with %s', (_name, text) => {
-    const error = errorOf(checkNote(text));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).not.toContain(ESCAPE);
   });
 });
 

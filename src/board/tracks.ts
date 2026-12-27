@@ -1,9 +1,9 @@
 import { failure, type CliResult } from '../cli/errors.js';
 import { ok } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
-import { boardKeys, files, trackLimits } from '../names.js';
+import { boardKeys, files, trackIdPattern } from '../names.js';
 import type { BoardTrack } from './contract.js';
-import { holdsBreak } from './text.js';
+import { textIssue } from './text.js';
 
 /**
  * The tracks of the board file. `tracks` is an optional top key: a list of tracks, each with an id, a name and a roadmap flag.
@@ -16,19 +16,11 @@ const FILE = files.board;
 const textOf = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /** Why a text can not be a track id, or null when it can. The reason never repeats the text. */
-export const trackIdIssue = (id: string): string | null => {
-  if (!trackLimits.idPattern.test(id)) {
-    return 'an id starts with a lowercase letter and holds lowercase letters, digits and hyphens';
-  }
-  return id.length > trackLimits.maxIdChars ? `an id has at most ${trackLimits.maxIdChars} characters` : null;
-};
+export const trackIdIssue = (id: string): string | null =>
+  trackIdPattern.test(id) ? null : 'an id starts with a lowercase letter and holds lowercase letters, digits and hyphens';
 
 /** Why a text can not be a track name, or null when it can. The reason never repeats the text. */
-export const trackNameIssue = (name: string): string | null => {
-  if (name.trim() === '') return 'a name is text that is not empty';
-  if (holdsBreak(name)) return 'a name is one line, with no control character and no mark of text direction';
-  return name.length > trackLimits.maxNameChars ? `a name has at most ${trackLimits.maxNameChars} characters` : null;
-};
+export const trackNameIssue = (name: string): string | null => (textIssue(name) === null ? null : 'a name is text that is not empty');
 
 const trackOf = (entry: unknown, at: number): CliResult<BoardTrack> => {
   const place = `${FILE}: track ${at + 1}`;

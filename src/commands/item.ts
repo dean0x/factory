@@ -11,7 +11,6 @@ import type {
   ItemRanked,
   ItemResultPatch,
 } from '../board/contract.js';
-import { docEntryOf } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
 import { epicOf } from '../board/epics.js';
@@ -331,13 +330,11 @@ const stageCopyOf = (item: BoardItem): readonly string[] | null => {
 };
 
 /**
- * The docs of an item, in the stored order. Only a stored entry that is text and passes the doc name check is kept. This repeats the
- * name check of the write only: the checks of the file itself (a file, the size limit) are
- * the job of the reader of the path. A key that is not a list gives an empty list.
+ * The docs of an item, in the stored order. Only a stored entry that is text is kept. A key that is not a list gives an empty list.
  */
 const docsOf = (item: BoardItem): readonly string[] => {
   const stored = item.record[boardKeys.docs];
-  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string' && docEntryOf(entry, commandLines.itemDoc).ok) : [];
+  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string') : [];
 };
 
 const itemJson = (action: Subcommand, item: BoardItem): JsonDoc => ({

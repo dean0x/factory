@@ -5,15 +5,15 @@ import { displayLine, type CommandOutput } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { hasFactoryHome, sessionIdentityOf } from '../hooks/hook.js';
-import { boardTextLimits, capitalize, commands, commandText, coordinatorNotesFile, env, places, program, schemaIds } from '../names.js';
+import { capitalize, commands, commandText, coordinatorNotesFile, env, places, program, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 
 const MAX_LINES = 10;
-// Allow four UTF-8 bytes per character, the date and separators, and one line at the cut.
-const TAIL_BYTES = (MAX_LINES + 1) * (4 * boardTextLimits.maxNoteChars + 32);
+/** The sizes of the reads of the end of the file. The second read holds the last lines also when each one is as long as a command line can be. */
+const TAIL_BYTES = [65_536, 16_777_216] as const;
 const USE_SESSION = `Run "${commandText(commands.note)}" from a session that ${capitalize(program)} started.`;
-const TEXT_REMEDY = `Give one line of at most ${boardTextLimits.maxNoteChars} visible characters. Then run "${commandText(commands.note)}" again.`;
+const TEXT_REMEDY = `Give one line of text. Then run "${commandText(commands.note)}" again.`;
 
 const noteOutput = (notes: readonly string[], saved: boolean): CommandOutput => {
   const fallback = saved ? 'Note saved.' : 'No notes.';
@@ -26,13 +26,17 @@ const noteOutput = (notes: readonly string[], saved: boolean): CommandOutput => 
 };
 
 const readNotes = async (deps: Deps, path: string): Promise<CliResult<CommandOutput>> => {
-  const read = await deps.fs.readTail(path, TAIL_BYTES);
-  if (!read.ok) return read;
-  if (read.value === null) return ok(noteOutput([], false));
-  const { text, cut } = read.value;
-  const lines = text.split('\n');
-  if (cut) lines.shift();
-  if (lines.at(-1) === '') lines.pop();
+  let lines: readonly string[] = [];
+  for (const bytes of TAIL_BYTES) {
+    const read = await deps.fs.readTail(path, bytes);
+    if (!read.ok) return read;
+    if (read.value === null) return ok(noteOutput([], false));
+    const { text, cut } = read.value;
+    const all = text.split('\n');
+    // The first line of a cut text is only the end of a line. The last line break ends the file.
+    lines = all.slice(cut ? 1 : 0, all.at(-1) === '' ? -1 : undefined);
+    if (!cut || lines.length >= MAX_LINES) break;
+  }
   return ok(noteOutput(lines.slice(-MAX_LINES), false));
 };
 

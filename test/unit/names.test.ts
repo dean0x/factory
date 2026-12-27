@@ -7,7 +7,6 @@ import {
   blockNames,
   retiredBlockNames,
   boardKeys,
-  boardTextLimits,
   checkIds,
   claudeSettings,
   commandLines,
@@ -31,7 +30,6 @@ import {
   lockWords,
   machineNames,
   marker,
-  markLimits,
   maxFileBytes,
   maxSetupTextBytes,
   maxTrackLines,
@@ -1688,18 +1686,13 @@ describe('the names of the board records', () => {
     expect(Object.values(requestCommands)).toEqual(['add', 'list', 'close', 'log', 'doc', 'update', 'rank']);
   });
 
-  it('names request context and its write limits', () => {
+  it('names request context', () => {
     expect([flags.kind, flags.why, flags.doc]).toEqual(['kind', 'why', 'doc']);
     expect(commandLines.requestDoc).toBe('request doc');
     expect([decisionKeys.kind, decisionKeys.fields, decisionKeys.docs, optionKeys.why]).toEqual(['kind', 'fields', 'docs', 'why']);
     expect(requestFieldKeys).toEqual({ label: 'label', text: 'text' });
     expect(requestKinds).toEqual({ decision: 'decision', command: 'command', information: 'information' });
     expect(requestWords.kind).toBe('request kind');
-    expect(boardTextLimits).toMatchObject({
-      maxRequestDocs: 10, maxRequestFields: 12, maxRequestBytes: 49152,
-      maxFieldLabelChars: 60, maxFieldTextChars: 500, maxOptionChars: 500, maxWhyChars: 500,
-      maxDecisionChars: 2000, maxDecisionLines: 40,
-    });
   });
 
   it('lists the item subcommands in the order shown to the user', () => {
@@ -1721,11 +1714,9 @@ describe('the names of the board records', () => {
     expect(itemWords.reason).toBe('reason');
   });
 
-  it('names the item note keys and caps the list at 30', () => {
+  it('names the item note keys', () => {
     expect(boardKeys.notes).toBe('notes');
     expect(boardKeys.noteAt).toBe('at');
-    expect(boardTextLimits.maxItemNotes).toBe(30);
-    expect(boardTextLimits.maxNoteChars).toBe(500);
   });
 
   it('names the flags of a request link', () => {
@@ -1738,10 +1729,6 @@ describe('the names of the board records', () => {
     expect(reservedFieldNames).toContain(boardKeys.mergedPrHead);
     expect(reservedFieldNames).toContain(boardKeys.unassignedFrom);
     expect(duplicatesOf(reservedFieldNames)).toEqual([]);
-  });
-
-  it('caps the list of former workers of an item at 30', () => {
-    expect(markLimits.maxFormerWorkers).toBe(30);
   });
 
   it('gives the gh time limit that init and the record check of the software recipe share', () => {
@@ -1764,12 +1751,6 @@ describe('the names of the board data for an outside review page', () => {
     expect(reservedFieldNames).not.toContain('release');
     expect(reservedFieldNames).not.toContain('kind');
   });
-
-  it('caps an epic at 60 characters and the docs of one item at 10', () => {
-    expect(boardTextLimits.maxEpicChars).toBe(60);
-    expect(boardTextLimits.maxItemDocs).toBe(10);
-  });
-
 });
 
 describe('the lessons file of the coordinator', () => {

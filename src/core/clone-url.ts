@@ -1,7 +1,5 @@
 import { address } from '../names.js';
 
-const HOST = '[A-Za-z0-9][A-Za-z0-9.-]*';
-export const plainHostPattern = new RegExp(`^${HOST}$`);
 const SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//;
 /** A scheme and the user part after it. A value such as `helper::https://user@host` holds the scheme in the middle. */
 const SCHEME_AND_USER = /([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)@/g;

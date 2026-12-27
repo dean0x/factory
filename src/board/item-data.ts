@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { ok } from '../core/result.js';
-import { boardKeys, boardLimits, commandLines, commandText, files, flags, flagText, issueLimits, itemWords, resultKeys, resultLimits } from '../names.js';
+import { boardKeys, boardLimits, commandLines, commandText, files, flags, flagText, issuePattern, itemWords, resultKeys, resultTimePattern } from '../names.js';
 import type { BoardItem, ItemResult, ItemResultPatch } from './contract.js';
 import { storedTimeOf } from './stored-time.js';
-import { storedLineIssue, visibleLineIssue } from './text.js';
+import { textIssue } from './text.js';
 
 const issueRef = z.string().refine((value) => {
-  const matched = issueLimits.pattern.exec(value);
+  const matched = issuePattern.exec(value);
   return matched !== null && matched[0] === value && matched[1] !== '.' && matched[1] !== '..';
 });
 const issueKey = (ref: string): string => ref.toLowerCase();
@@ -27,14 +27,14 @@ const storedIssues = (value: unknown): readonly string[] | null => {
   return refs;
 };
 
-const resultKind = z.string().regex(boardLimits.tokenPattern).refine((kind) => visibleLineIssue(kind) === null);
-const resultLine = (max: number) => z.string().refine((text) => storedLineIssue(text, max) === null);
+const resultKind = z.string().regex(boardLimits.tokenPattern);
+const resultText = z.string().refine((text) => textIssue(text) === null);
 const storedResult = z.strictObject({
   [resultKeys.kind]: resultKind,
-  [resultKeys.ref]: resultLine(resultLimits.maxRefChars).optional(),
-  [resultKeys.version]: resultLine(resultLimits.maxVersionChars).optional(),
+  [resultKeys.ref]: resultText.optional(),
+  [resultKeys.version]: resultText.optional(),
   [resultKeys.at]: z.string().refine((at) => storedTimeOf(at) !== null).optional(),
-  [resultKeys.text]: resultLine(resultLimits.maxTextChars).optional(),
+  [resultKeys.text]: resultText.optional(),
 });
 
 const itemResultOf = (value: unknown): ItemResult | null => {
@@ -72,7 +72,7 @@ export const checkIssues = (add: readonly string[] = [], remove: readonly string
   return ok({ add: additions.data, remove: removed });
 };
 
-/** Undefined means no change. Null means delete the key. Only a new entry can hit the cap. */
+/** Undefined means no change. Null means delete the key. */
 export const issuesAfter = (item: BoardItem | undefined, { add, remove }: IssueChanges): CliResult<readonly string[] | null | undefined> => {
   if (add.length === 0 && remove.size === 0) return ok(undefined);
   let before: readonly string[] = [];
@@ -90,34 +90,30 @@ export const issuesAfter = (item: BoardItem | undefined, { add, remove }: IssueC
     seen.add(key);
     added.push(ref);
   }
-  if (added.length > 0 && kept.length + added.length > issueLimits.maxIssues) {
-    return usageError(`an item can hold at most ${issueLimits.maxIssues} issues`,
-      `Remove an issue with "${commandText(commandLines.itemUpdate)} ID ${flagText(flags.removeIssue)} REF".`);
-  }
   if (added.length === 0 && kept.length === before.length) return ok(undefined);
   return ok(added.length === 0 && kept.length === 0 ? null : [...kept, ...added]);
 };
 
 const resultTimeOf = (text: string): string | null => {
-  const match = resultLimits.timePattern.exec(text);
+  const match = resultTimePattern.exec(text);
   const whole = match?.[1];
   if (whole === undefined || match?.[0] !== text) return null;
   return storedTimeOf(`${whole}.${(match[2] ?? '').padEnd(3, '0')}Z`);
 };
 
 const resultTextParts = [
-  [resultKeys.ref, 'reference', resultLimits.maxRefChars],
-  [resultKeys.version, resultKeys.version, resultLimits.maxVersionChars],
-  [resultKeys.text, resultKeys.text, resultLimits.maxTextChars],
+  [resultKeys.ref, 'reference'],
+  [resultKeys.version, resultKeys.version],
+  [resultKeys.text, resultKeys.text],
 ] as const;
 
 /** Check the form of the supplied parts before the lock. The kind can be any token: a stage of the recipe or another word. */
 export const checkResultPatch = (patch: ItemResultPatch): CliResult<ItemResultPatch> => {
   if (patch.kind !== undefined && !resultKind.safeParse(patch.kind).success) return usageError('the result kind must be a token');
-  for (const [key, name, max] of resultTextParts) {
+  for (const [key, name] of resultTextParts) {
     const text = patch[key];
     if (text === undefined) continue;
-    const issue = storedLineIssue(text, max);
+    const issue = textIssue(text);
     if (issue !== null) return usageError(`the result ${name} ${issue}`);
   }
   const at = patch.at === undefined ? undefined : resultTimeOf(patch.at);

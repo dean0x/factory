@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayLine, removedByDisplay, renderJson, visibleText, wrapText } from '../../src/cli/output.js';
+import { displayLine, renderJson, visibleText, wrapText } from '../../src/cli/output.js';
 import { maxDisplayWidth } from '../../src/names.js';
 
 /** Characters that the source of this file does not hold as they are. */
@@ -151,25 +151,13 @@ const REMOVED_CHARACTERS: readonly (readonly [string, string])[] = [
   ['Mongolian free variation selector', at(0x180b)],
 ];
 
-describe('the display predicate', () => {
-  it.each(REMOVED_CHARACTERS)('is true for a text with the %s', (_name, character) => {
-    expect(removedByDisplay(`a${character}b`)).toBe(true);
-  });
-
+describe('the removed characters', () => {
   it.each(REMOVED_CHARACTERS.filter(([name]) => name !== 'carriage return'))(
-    'agrees with displayLine: the %s is a character that displayLine removes',
+    'displayLine removes the %s',
     (_name, character) => {
       expect(displayLine(`a${character}b`)).toBe('ab');
-      expect(removedByDisplay(`a${character}b`)).toBe(true);
     },
   );
-
-  it('is false for clean text, a newline, a tab, non-ASCII text and an emoji', () => {
-    expect(removedByDisplay('Pick the plan for the release.')).toBe(false);
-    expect(removedByDisplay('one\ntwo\tthree')).toBe(false);
-    expect(removedByDisplay(`${E_ACUTE}crire ${EMOJI}`)).toBe(false);
-    expect(removedByDisplay('')).toBe(false);
-  });
 
   it.each(SILENT_CHARACTERS)('shows the %s as an escape in the visible text and removes it from a JSON string', (_name, code) => {
     const character = at(code);
@@ -179,15 +167,8 @@ describe('the display predicate', () => {
 
   it('keeps a pair of surrogates that makes one character, and a combining mark that is not default ignorable', () => {
     const pair = `${EMOJI}${at(0x301)}`;
-    expect(removedByDisplay(pair)).toBe(false);
     expect(displayLine(pair)).toBe(pair);
     expect(visibleText(pair)).toBe(pair);
-  });
-
-  it('gives the same answer over repeated calls, for a hidden and for a clean text', () => {
-    const hidden = `a${ZERO_WIDTH_SPACE}b`;
-    const answers = [1, 2, 3, 4].map(() => [removedByDisplay(hidden), removedByDisplay(hidden), removedByDisplay('clean')]);
-    expect(answers).toEqual(Array.from({ length: 4 }, () => [true, true, false]));
   });
 });
 

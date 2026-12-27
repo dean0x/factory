@@ -8,22 +8,6 @@ import { captureSink } from '../helpers/sink.js';
 
 const BOARD = boardText([itemRecord('B-1')]);
 
-describe('track name changes', () => {
-  const board = boardText([], [{ id: 'core', name: 'Core', roadmap: false }]);
-
-  it('refuses a track name with a hidden character without a write', async () => {
-    const name = 'Core\u200b';
-    const repo = await boardNode({ board });
-    const sink = captureSink();
-    expect(await runCli(['track', 'update', 'core', '--name', name, '--home', HOME], repo.deps, sink)).toBe(2);
-    const error = sink.errors.join('');
-    expect(error).toContain('screen does not show');
-    expect(error).not.toContain(name);
-    expect(repo.textOf('board.json')).toBe(board);
-    expect(repo.commits).toEqual([]);
-  });
-});
-
 describe('parent IDs', () => {
   const setup = sampleBoard();
   const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
@@ -36,7 +20,7 @@ describe('parent IDs', () => {
     ['add', '--field', ['--title', 'New', '--field', 'priority=P1']],
   ])('checks text from item %s %s without echoing it', async (action, flag, words) => {
     for (const [text, reason] of [
-      ['B-2\u200b', 'screen does not show'],
+      ['B-2\u200b', 'the field part-of takes an item id'],
       [`ghp_${'a'.repeat(36)}`, 'the field part-of takes an item id'],
     ] as const) {
       const repo = await boardNode({ board, config });
@@ -52,7 +36,7 @@ describe('parent IDs', () => {
 
 describe('chosen item ID text', () => {
   it.each([
-    ['B-2\u200b', 2, 'screen does not show'],
+    ['B-2\u200b', 2, '--id takes B-1 to B-999999'],
     [`ghp_${'a'.repeat(36)}`, 2, '--id takes B-1 to B-999999'],
   ] as const)('refuses an unsafe ID without a write', async (text, code, reason) => {
     const repo = await boardNode({ board: BOARD });
@@ -66,6 +50,8 @@ describe('chosen item ID text', () => {
 });
 
 describe('text in an atomic item edit', () => {
+  const unknown = { state: 'unknown state', stage: 'unknown stage', clear: 'not an optional item field' } as const;
+
   it.each([
     [['add', '--title', 'New', '--field', 'priority=P1'], 'state', 'open'],
     [['update', 'B-1'], 'state', 'doing'],
@@ -73,8 +59,8 @@ describe('text in an atomic item edit', () => {
     [['update', 'B-1'], 'clear', 'type'],
   ] as const)('refuses unsafe text in --%s', async (args, flag, valid) => {
     for (const [text, code, reason] of [
-      [`${valid}\u200b`, 2, 'screen does not show'],
-      [`ghp_${'a'.repeat(36)}`, 2, { state: 'unknown state', stage: 'unknown stage', clear: 'not an optional item field' }[flag]],
+      [`${valid}\u200b`, 2, unknown[flag]],
+      [`ghp_${'a'.repeat(36)}`, 2, unknown[flag]],
     ] as const) {
       const repo = await boardNode({ board: BOARD });
       const sink = captureSink();
@@ -92,7 +78,7 @@ describe('item list parent filter text', () => {
   const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
 
   it.each([
-    ['a hidden character', 'B-1\u200b', 2, 'screen does not show'],
+    ['a hidden character', 'B-1\u200b', 2, 'board.json has no item'],
     ['a token-like value', `ghp_${'a'.repeat(36)}`, 2, 'board.json has no item'],
   ] as const)('refuses a parent filter with %s', async (_case, text, code, reason) => {
     const repo = await boardNode({ board: BOARD, config });
@@ -124,10 +110,7 @@ describe('new issue text', () => {
 describe('result text', () => {
   it.each([
     ['result', 'the result kind must be a token'],
-    ['ref', 'holds a character that the screen does not show'],
-    ['result-version', 'holds a character that the screen does not show'],
     ['at', 'the result time must be a UTC time with Z'],
-    ['text', 'holds a character that the screen does not show'],
   ])('refuses a hidden character in --%s', async (flag, message) => {
     const text = 'shipped\u200b';
     const repo = await boardNode({ board: BOARD });
@@ -193,32 +176,6 @@ describe('doc links', () => {
     expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `guides:${path}`], repo.deps, sink), sink.errors.join('')).toBe(0);
     expect(JSON.parse(repo.textOf('board.json') ?? '')).toMatchObject({ items: [{ docs: [`guides:${path}`] }] });
     expect(repo.commits).toHaveLength(1);
-  });
-
-  it('refuses a folder path with a hidden character without echoing it', async () => {
-    const path = 'plan\u200b.md';
-    const repo = await withFolder();
-    repo.deps.seed(`/exports/guides/${path}`, '# Plan');
-    const sink = captureSink();
-    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `guides:${path}`, '--json'], repo.deps, sink)).toBe(2);
-    const shown = sink.errors.join('') + sink.out.join('');
-    expect(shown).toContain('the doc folder path must use one visible line');
-    expect(shown).not.toContain(`guides:${path}`);
-    expect(repo.textOf('board.json')).toBe(BOARD);
-    expect(repo.commits).toEqual([]);
-  });
-
-  it.each([
-    [`http://example.test/${hex}`, 'the web address must start with https://'],
-    [`${page}/guides/one\u200b`, 'the web address must use visible ASCII and no backslash'],
-  ])('refuses an address without echoing it', async (text, message) => {
-    const repo = await boardNode({ board: BOARD });
-    const sink = captureSink();
-    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', text], repo.deps, sink)).toBe(2);
-    expect(sink.errors.join('')).toContain(message);
-    expect(sink.errors.join('')).not.toContain(text);
-    expect(repo.textOf('board.json')).toBe(BOARD);
-    expect(repo.commits).toEqual([]);
   });
 
   it.each([hex, 'a1b2c3d4'.repeat(8)])('accepts a whole commit path part and makes no second commit', async (head) => {

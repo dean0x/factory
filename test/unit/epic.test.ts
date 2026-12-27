@@ -72,11 +72,6 @@ describe('epic records', () => {
     await refuses(await boardNode({ board }), 1, holder, 'add', '--title', 'Launch');
   });
 
-  it('refuses a 101st epic', async () => {
-    const repo = await boardNode({ board: withEpics(Array.from({ length: 100 }, (_, index) => epic(`E-${index + 1}`))) });
-    await refuses(repo, 2, 'at most 100 epics', 'add', '--title', 'Launch');
-  });
-
   it('refuses removal of an epic that a closed item names', async () => {
     const repo = await boardNode({ board: withEpics([epic('E-1')], [itemRecord('B-1', { epic: 'E-1', status: 'done' })]) });
     await refuses(repo, 1, 'item B-1 names the epic E-1', 'remove', 'E-1');
@@ -92,7 +87,7 @@ describe('epic records', () => {
     const repo = await boardNode();
     await refuses(repo, 2, 'is not in the config', 'add', '--title', 'Launch', '--project', 'absent');
     await refuses(repo, 2, 'P0, P1, P2', 'add', '--title', 'Launch', '--priority', 'P3');
-    await refuses(repo, 2, 'longer than 100 characters', 'add', '--title', 'x'.repeat(101));
+    await refuses(repo, 2, 'the epic title is empty', 'add', '--title', ' ');
   });
 
   it('moves open and closed items with the exact label in one commit', async () => {
@@ -116,15 +111,6 @@ describe('epic records', () => {
     await refuses(repo, 2, 'no item has that exact epic label', 'add', '--from-label', 'Launch');
   });
 
-  it('needs a separate title when the old label exceeds 100 characters', async () => {
-    const label = 'Long label '.repeat(10);
-    const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: label })]) });
-    await refuses(repo, 2, 'use --title', 'add', '--from-label', label);
-    const added = await run(repo, 'add', '--from-label', label, '--title', 'Long label', '--json');
-    expect(added.code).toBe(0);
-    expect(JSON.parse(added.out)).toMatchObject({ epic: { title: 'Long label' }, moved: 1 });
-  });
-
   it('matches a legacy label without an echo', async () => {
     const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: token }), itemRecord('B-2', { epic: 'Launch' })]) });
     const added = await run(repo, 'add', '--from-label', token, '--title', 'Launch', '--json');
@@ -144,17 +130,6 @@ describe('epic records', () => {
     expect(JSON.parse(added.out)).toMatchObject({ epic: { id: 'E-1', title: 'Launch' }, moved: 1 });
     expect(JSON.parse(repo.textOf(files.board) ?? '')).toMatchObject({ items: [{ id: 'B-1', epic: 'E-1' }, { id: 'B-2', epic: 'Launch' }] });
     expect(repo.commits.map((commit) => commit.staged)).toEqual([[files.board]]);
-  });
-
-  it('requires a title for a label with a hidden character', async () => {
-    const label = 'Launch\u200b';
-    const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: label })]) });
-    await refuses(repo, 2, 'the label holds a character that the screen does not show; use --title TEXT', 'add', '--from-label', label);
-  });
-
-  it('refuses to read a board with 101 epic records', async () => {
-    const repo = await boardNode({ board: withEpics(Array.from({ length: 101 }, (_, index) => epic(`E-${index + 1}`))) });
-    await refuses(repo, 1, 'the board has more than 100 epics', 'list');
   });
 
   it('leaves only the original board keys after the last epic is cleared and removed', async () => {
@@ -179,8 +154,7 @@ describe('epic records', () => {
   it.each([
     [[epic('E-1'), epic('E-1')], 'the epic id E-1 is used twice'],
     [[{ id: 'E-1', title: 1 }], 'has a bad title'],
-    [[{ id: 'E-1', title: `${'x'.repeat(100)} ` }], 'has a bad title'],
-    [[{ id: 'E-1', title: 'Launch\u200b' }], 'has a bad title'],
+    [[{ id: 'E-1', title: ' ' }], 'has a bad title'],
     [[{ id: 'E-01', title: 'Launch' }], 'has a bad id'],
     [[{ ...epic('E-1'), other: 'extra' }], 'has an unknown key'],
     [[{ ...epic('E-1'), priority: 'P3' }], 'has a bad priority'],
@@ -193,6 +167,18 @@ describe('epic records', () => {
   it.each(['add', 'update'])('checks the title of an epic %s before it writes', async (action) => {
     const repo = await boardNode({ board: withEpics([epic('E-1')]) });
     const words = action === 'add' ? [action] : [action, 'E-1'];
-    await refuses(repo, 2, 'screen does not show', ...words, '--title', 'Launch\u200b');
+    await refuses(repo, 2, 'is empty', ...words, '--title', '  ');
+  });
+
+  it('saves and reads back a 101st epic with a long title, also from a label', async () => {
+    const label = 'Long label '.repeat(10);
+    const board = withEpics(Array.from({ length: 100 }, (_, index) => epic(`E-${index + 1}`)), [itemRecord('B-1', { epic: label })]);
+    const repo = await boardNode({ board });
+    expect((await run(repo, 'add', '--from-label', label)).code).toBe(0);
+    const title = `Two\nlines ${'x'.repeat(200)}`;
+    expect((await run(repo, 'add', '--title', title)).code).toBe(0);
+    const listed = JSON.parse((await run(repo, 'list', '--json')).out) as { epics: readonly { id: string; title: string }[] };
+    expect(listed.epics).toHaveLength(102);
+    expect(listed.epics.slice(-2)).toMatchObject([{ id: 'E-101', title: label }, { id: 'E-102', title }]);
   });
 });
