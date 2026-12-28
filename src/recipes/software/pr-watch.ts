@@ -150,7 +150,7 @@ const readLimit = (retry: boolean): number => prWatchPoll.reads * (retry ? 1 + p
 /**
  * Each set has at most `prWatchPoll.reads` reads, `intervalMs` apart. A write starts a new set.
  * The first good PR read pins the head and the review decision. Count failures of the watch and merge reads separately.
- * A merge read also uses one read from the current set. A stop ends a wait at once and prevents a new read or merge.
+ * Each watch read can lead to one merge read. A stop ends a wait at once and prevents a new read or merge.
  *
  * With a head flag, GitHub can show the old head for some seconds after a push. Until the pinned head has shown once, a read of
  * another head is ignored for `headLagReads` reads: its checks, state and review decision count toward no verdict and set no
@@ -242,10 +242,7 @@ const loop = async <T>(deps: Deps, request: WatchRequest, stop: StopWatch, confi
     counts = nextCounts;
     failures = 0;
     if (confirm !== undefined && (event === 'passed' || event === 'merged')) {
-      if (reads >= maxReads || phaseReads >= prWatchPoll.reads) return ended('no-change');
       sawMerge ||= event === 'merged';
-      reads += 1;
-      phaseReads += 1;
       const checked = await confirm(head, review, sawMerge);
       if (stop.ended()) return ended('stopped');
       if (checked.kind === 'confirmed') return { result: 'confirmed', value: checked.value };

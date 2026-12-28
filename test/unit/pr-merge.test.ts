@@ -402,17 +402,31 @@ describe('pr merge --wait', () => {
     const world = setup({ read: readSeries(reply(), readError, reply(), readError, reply(), readError) });
     expect(await output(world.run, waiting)).toMatchObject({
       exitCode: 1, json: {
-        result: 'unreadable', reasons: ['could not read the PR facts'], reads: 6,
+        result: 'unreadable', reasons: ['could not read the PR facts'], reads: 3,
         remedy: `Check that gh is installed and signed in to github.com, then run "factory pr merge ${ref} --wait --json" again.`,
       },
     });
     expect(mergeCalls(world)).toEqual([]);
   });
 
-  it('counts merge reads in the same bound as watch reads', async () => {
-    const world = setup({ read: readSeries(...Array.from({ length: 31 }, () => [reply(), reply(pending)]).flat()) });
+  it('makes at most one merge read per watch read and keeps the watch limit', async () => {
+    const world = setup({ read: readSeries(...Array.from({ length: 60 }, () => [reply(), reply(pending)]).flat()) });
     expect(await output(world.run, waiting)).toMatchObject({ exitCode: 3, json: { result: 'no-change', reads: 60 } });
-    expect(world.ghCalls).toHaveLength(60);
+    expect(world.ghCalls).toHaveLength(120);
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('merges once when the checks pass on the last watch read', async () => {
+    const world = setup({ read: readSeries(...Array.from({ length: 59 }, () => reply(pending)), reply(), reply()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, json: { result: 'merged' } });
+    expect(world.log.filter((step) => step === 'view')).toHaveLength(61);
+    expect(mergeCalls(world)).toHaveLength(1);
+  });
+
+  it('ends with NO CHANGE if the merge read fails after the last watch read', async () => {
+    const world = setup({ read: readSeries(...Array.from({ length: 59 }, () => reply(pending)), reply(), readError) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 3, json: { result: 'no-change', reads: 60 } });
+    expect(world.ghCalls).toHaveLength(61);
     expect(mergeCalls(world)).toEqual([]);
   });
 
