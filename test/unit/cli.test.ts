@@ -579,6 +579,13 @@ describe('the worker and refresh commands in the command line', () => {
     }
   });
 
+  it('explains that a dialog can receive the send keys', async () => {
+    const { deps } = made();
+    const help = await runOn(deps, ['send', '--help']);
+    expect(help.code).toBe(0);
+    expect(help.out).toContain('If a dialog opens just as the keys go out, it can receive them.');
+  });
+
   it('shows one usage line for each subcommand of worker', () => {
     const usageOf = (name: string): string => commandTable.find((command) => command.name === name)?.usage ?? '';
     for (const subcommand of Object.values(workerCommands)) {

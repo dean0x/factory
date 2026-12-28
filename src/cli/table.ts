@@ -357,7 +357,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.send,
     summary: `Send text to a live session. ID is a pane ID, an exact session name, or a short ${roles.worker} name. ` +
       'C-u deletes a half-typed text in the pane. $() and backticks in the text run in the shell of the caller. ' +
-      'The session treats the text as text from its user.',
+      'The session treats the text as text from its user. If a dialog opens just as the keys go out, it can receive them.',
     usage: `${commandText(commands.send)} ID ["text"] [${flagText(flags.file)} F] [${flagText(flags.clear)} | ${flagText(flags.compact)}]`,
     positionals: true,
     options: {
