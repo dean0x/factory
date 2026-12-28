@@ -239,6 +239,8 @@ export interface RepairUndo {
   readonly left: readonly string[];
   readonly copies: readonly string[];
   readonly problem: string | null;
+  /** The names of the old backups that the undo deleted. */
+  readonly removedBackups: readonly string[];
 }
 
 const saveFilesOf = (texts: readonly RepairText[]): SaveFile[] => texts.flatMap<SaveFile>(({ path, after, before, head, disk }) => {
@@ -316,7 +318,7 @@ const copyAndSave = async (
 
 const finishUndo = async (
   deps: Deps, layout: Layout, survey: RepairSurvey, copies: readonly string[], done: CliResult<void>, answers: LostAnswers,
-): Promise<RepairUndo> => {
+): Promise<Omit<RepairUndo, 'removedBackups'>> => {
   const { changed } = survey;
   const restored: string[] = [];
   const removed: string[] = [];
@@ -359,12 +361,11 @@ export const undoRepair = async (deps: Deps, layout: Layout, findLost: FindLostA
     const copies: string[] = [];
     const done = await copyAndSave(deps, layout, texts.value, ready.value, copies, held);
     const result = await finishUndo(deps, layout, survey.value, copies, done, answers);
-    if (copiedAndRestored(result) && (await held()).ok) {
-      const problems = await pruneKeptTexts(deps, layout.home, copies, () => workerSettingsBackupsOf(deps, layout.home));
-      for (const warning of problems) deps.warn(warning);
-    }
-    return ok(result);
+    if (!copiedAndRestored(result) || !(await held()).ok) return ok({ ...result, removedBackups: [] });
+    const pruned = await pruneKeptTexts(deps, layout.home, copies, () => workerSettingsBackupsOf(deps, layout.home));
+    for (const warning of pruned.problems) deps.warn(warning);
+    return ok({ ...result, removedBackups: pruned.removed });
   }, commandLines.stateRepairUndo);
 };
 
-const copiedAndRestored = (result: RepairUndo): boolean => result.copies.length > 0 && result.left.length === 0 && result.problem === null;
+const copiedAndRestored = (result: Omit<RepairUndo, 'removedBackups'>): boolean => result.copies.length > 0 && result.left.length === 0 && result.problem === null;

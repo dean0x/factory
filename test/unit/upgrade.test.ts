@@ -5310,6 +5310,64 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(deps.files.has(coordinatorCopy)).toBe(true);
   });
 
+  const stampOfDay = (day: number): string => `2029-01-${String(day).padStart(2, '0')}T00-00-00-000Z`;
+  const fullBackups = (deps: FakeDeps): void => {
+    for (let day = 1; day <= 6; day += 1) deps.seed(`${BACKUPS_DIR}/${stampOfDay(day)}/board.json`, 'old');
+  };
+  const coordinatorCopies = (deps: FakeDeps, count: number): string[] => {
+    const names = Array.from({ length: count }, (_unused, index) => `${stampOfDay(index + 1)}-claude-settings-coordinator.json`);
+    for (const name of names) deps.seed(`${BACKUPS_DIR}/${name}`, 'old');
+    return names;
+  };
+  const deletedLines = (output: CommandOutput): string[] => lineTexts(output).filter((line) => line.startsWith('Deleted '));
+  /** A spec that changes a shared file too, so the upgrade makes a full backup. */
+  const fullSpec = (): UpgradeSpec => blocksSpec(withBlock('coordinator', 'New coordinator text.'));
+
+  it('names the old backups that it deletes in one line, the folders and the files, and lists them in the JSON', async () => {
+    const { deps } = await olderFactory();
+    fullBackups(deps);
+    deps.seed(`${BACKUPS_DIR}/mine/notes.txt`, 'mine');
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    const names = coordinatorCopies(deps, 10);
+    const output = success(await upgrade(deps, fullSpec()));
+    const gone = [stampOfDay(1), stampOfDay(2), names[0]];
+    expect(deletedLines(output)).toEqual([`Deleted 3 old backups from .factory/backups: ${gone.join(', ')}.`]);
+    expect(output.json['removedBackups']).toEqual(gone.map((name) => `.factory/backups/${name}`));
+    expect(deps.files.get(`${BACKUPS_DIR}/mine/notes.txt`)).toBe('mine');
+  });
+
+  it('names at most 20 deleted backups and then the count of the rest', async () => {
+    const { deps } = await olderFactory();
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    const names = coordinatorCopies(deps, 31);
+    const output = success(await upgrade(deps, currentSpec));
+    expect(deletedLines(output)).toEqual([`Deleted 22 old backups from .factory/backups: ${names.slice(0, 20).join(', ')} and 2 more.`]);
+  });
+
+  it('names them when only the hook settings change', async () => {
+    const { deps } = await olderFactory();
+    success(await upgrade(deps, currentSpec));
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    const names = coordinatorCopies(deps, 10);
+    const output = success(await upgrade(deps, currentSpec));
+    expect(deletedLines(output)).toEqual([`Deleted 1 old backup from .factory/backups: ${names[0]}.`]);
+    expect(output.json).toMatchObject({ backup: null, removedBackups: [`.factory/backups/${names[0]}`] });
+  });
+
+  it('names the deleted full backups when a settings write fails after them', async () => {
+    const { deps } = await olderFactory();
+    fullBackups(deps);
+    const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), fullSpec()));
+    expect(error.message).toContain(`Deleted 2 old backups from .factory/backups: ${stampOfDay(1)}, ${stampOfDay(2)}.`);
+  });
+
+  it('has no line and no list when it deletes no backup', async () => {
+    const { deps } = await olderFactory();
+    const output = success(await upgrade(deps, currentSpec));
+    expect(deletedLines(output)).toEqual([]);
+    expect(output.json).not.toHaveProperty('removedBackups');
+  });
+
   const renameFailing = (deps: FakeDeps, target: string): FakeDeps => ({
     ...deps,
     fs: { ...deps.fs, writeTextAtomic: async (path, text, mode) => (path === target ? failure('disk full') : deps.fs.writeTextAtomic(path, text, mode)) },

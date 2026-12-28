@@ -47,7 +47,7 @@ import {
   treeReasons,
 } from '../names.js';
 import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
-import { pruneKeptTexts } from '../state/kept-texts.js';
+import { deletedBackupsText, pruneKeptTexts, type Pruned } from '../state/kept-texts.js';
 import type { KeptSettings } from '../state/session-settings.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { nodeStateSchema } from '../state/schema.js';
@@ -207,8 +207,15 @@ const queueRowLines = (rows: readonly unknown[]): readonly OutLine[] => rows.len
   ...rows.map((row): OutLine => ({ level: 'text', alwaysPrint: true, text: `queue row: ${queueRowLine(row)}` })),
 ];
 
-const prunedLines = (problems: readonly string[]): readonly OutLine[] =>
-  problems.length === 0 ? [] : [{ level: 'warn', text: `Old ${dirs.backups} could not be removed: ${problems.join('; ')}.` }];
+/** The line that names the backups that the run deleted, then the line that names the failures. */
+const prunedLines = (home: string, ...prunes: readonly Pruned[]): readonly OutLine[] => {
+  const deleted = deletedBackupsText(home, prunes.flatMap(({ removed }) => removed));
+  const problems = prunes.flatMap((pruned) => pruned.problems);
+  return [
+    ...(deleted === null ? [] : [{ level: 'ok' as const, text: deleted }]),
+    ...(problems.length === 0 ? [] : [{ level: 'warn' as const, text: `Old ${dirs.backups} could not be removed: ${problems.join('; ')}.` }]),
+  ];
+};
 
 /** Read the queue key and the exact text to compare under the lock. */
 const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPlan): Promise<CliResult<NewFile | null>> => {
@@ -418,6 +425,7 @@ const upgradeAt = async (
         ...(keptSettings.length === 0 ? {} : { hookSettingsBackups: keptSettings.map(({ path }) => path) }),
         backup: backupPath,
         blockBackups: blockBackups.map((saved) => saved.path),
+        ...(removedBackups.length === 0 ? {} : { removedBackups: [...removedBackups] }),
         committed,
         hookSettings,
       },
@@ -430,6 +438,12 @@ const upgradeAt = async (
   const writtenSettings: string[] = [];
   const keptSettings: KeptSettings[] = [];
   let templateNotes: readonly OutLine[] = [];
+  /** The backups that the run deleted, as paths relative to the home. */
+  const removedBackups: string[] = [];
+  const noteRemoved = ({ removed }: Pruned): void => {
+    const folder = relative(home, layout.backupsDir);
+    removedBackups.push(...removed.map((name) => join(folder, name)));
+  };
   const noteSettingsWrite = (file: string, kept: KeptSettings | null): void => {
     writtenSettings.push(file);
     if (kept !== null) keptSettings.push(kept);
@@ -487,7 +501,9 @@ const upgradeAt = async (
       return err(withErrorFacts(applied.error, facts.map(({ text }) => text)));
     }
     const kept = keptSettings.map(({ path }) => path);
-    const pruneLines = kept.length === 0 ? [] : prunedLines(await pruneKeptTexts(deps, home, kept, () => workerSettingsBackupsOf(deps, home)));
+    const pruned = kept.length === 0 ? null : await pruneKeptTexts(deps, home, kept, () => workerSettingsBackupsOf(deps, home));
+    if (pruned !== null) noteRemoved(pruned);
+    const pruneLines = pruned === null ? [] : prunedLines(home, pruned);
     return done([...hookLines, ...applied.value.lines, ...pruneLines], null, false, [], applied.value.changed);
   }
 
@@ -667,6 +683,9 @@ const upgradeAt = async (
   const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, pruneLines, indexed } = applied.value;
 
   const oldBackups = await pruneBackups(deps, home, backupDir);
+  noteRemoved(oldBackups);
+  // A stop below names them too.
+  const oldBackupLines = prunedLines(home, oldBackups);
   templateNotes = templateLines(backupPath);
   const keptLines: readonly OutLine[] = [
     ...savedBlocks.map((saved): OutLine => ({ level: 'ok', text: `Kept the old text of block ${saved.block} in ${saved.path}.` })),
@@ -679,16 +698,18 @@ const upgradeAt = async (
     const stateFact = `The state upgrade is done${stateChanged ? ' and committed' : ''}. The backup is in ${backupPath}.`;
     if (tree) {
       const facts: OutLine[] = [{ level: 'ok', text: stateFact }, ...hookLines];
-      facts.push(...valueLines(backupPath), ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines, ...indexed);
+      facts.push(...valueLines(backupPath), ...keptLines, ...keptSettings.map(keptSettingsLine), ...oldBackupLines, ...pruneLines, ...indexed);
       return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
     }
     const facts = [stateFact, ...recordWarnings(backupPath),
-      ...[...valueLines(backupPath), ...hookLines, ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines].map(({ text }) => text)];
+      ...[...valueLines(backupPath), ...hookLines, ...keptLines, ...keptSettings.map(keptSettingsLine), ...oldBackupLines,
+        ...pruneLines].map(({ text }) => text)];
     return err(withErrorFacts(hookApplied.error, facts));
   }
   const oldTexts = await pruneKeptTexts(deps, home, [
     ...savedBlocks.map(({ path }) => path), ...keptSettings.map(({ path }) => path),
   ], () => workerSettingsBackupsOf(deps, home));
+  noteRemoved(oldTexts);
   return done(
     [
       ...valueLines(backupPath),
@@ -696,7 +717,7 @@ const upgradeAt = async (
       ...keptLines,
       ...(rootMade === null ? [] : [rootRepoLine(rootMade)]),
       { level: 'ok', text: `Changed ${count} ${count === 1 ? 'file' : 'files'}. The backup is in ${backupPath}.` },
-      ...prunedLines([...oldBackups, ...oldTexts]),
+      ...prunedLines(home, oldBackups, oldTexts),
       ...pruneLines,
       ...indexed,
       ...hookApplied.value.lines,
