@@ -575,21 +575,21 @@ describe('node deps: the terminal', () => {
       });
 
       it('returns an error when the input stays open and sends nothing', async () => {
-        const text = createNodeDeps().readStdin(1024);
+        const text = createNodeDeps().readStdin(1024, hookNames.stdinTimeoutMs);
         await vi.advanceTimersByTimeAsync(hookNames.stdinTimeoutMs);
         expect(await text).toEqual({ ok: false, error: { kind: 'failure', message: 'cannot read stdin: ETIMEDOUT' } });
         expect(input.destroyed).toBe(true);
       });
 
       it('returns an error when some bytes came and the input stays open', async () => {
-        const text = createNodeDeps().readStdin(1024);
+        const text = createNodeDeps().readStdin(1024, hookNames.stdinTimeoutMs);
         input.write('{"a":');
         await vi.advanceTimersByTimeAsync(hookNames.stdinTimeoutMs);
         expect(await text).toEqual({ ok: false, error: { kind: 'failure', message: 'cannot read stdin: ETIMEDOUT' } });
       });
 
       it('returns the text when the input ends before the limit, and leaves no timer', async () => {
-        const text = createNodeDeps().readStdin(1024);
+        const text = createNodeDeps().readStdin(1024, hookNames.stdinTimeoutMs);
         input.end('abc');
         await vi.advanceTimersByTimeAsync(hookNames.stdinTimeoutMs - 1);
         expect(await text).toEqual({ ok: true, value: 'abc' });
@@ -597,7 +597,7 @@ describe('node deps: the terminal', () => {
       });
 
       it('leaves no timer when the input is larger than the byte cap', async () => {
-        const text = createNodeDeps().readStdin(2);
+        const text = createNodeDeps().readStdin(2, hookNames.stdinTimeoutMs);
         input.end('abc');
         expect((await text).ok).toBe(false);
         expect(vi.getTimerCount()).toBe(0);

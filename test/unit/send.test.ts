@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { PassThrough } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
+import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { createFakeDeps, exited, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
@@ -30,6 +32,7 @@ interface Options {
   readonly proof?: (read: number, input: string | undefined) => readonly object[];
   readonly failedProof?: number;
   readonly stdin?: string;
+  readonly readStdin?: Deps['readStdin'];
   readonly ownPane?: string;
   readonly stateHome?: string;
   readonly workers?: readonly string[];
@@ -95,7 +98,7 @@ const fixture = (options: Options = {}) => {
   };
   const send = async (args: readonly string[] = ['a1', text], code = 0, out = 'SENT a1\n', count = 1) => {
     const sink = captureSink();
-    const exit = await runCli(['send', ...args], { ...deps, fs: { ...deps.fs, readTail } }, sink);
+    const exit = await runCli(['send', ...args], { ...deps, readStdin: options.readStdin ?? deps.readStdin, fs: { ...deps.fs, readTail } }, sink);
     const receipt = sink.out.join('');
     expect(chains()).toHaveLength(count);
     expect({ code: exit, out: receipt, err: sink.errors.join('') }).toEqual({ code, out, err: '' });
@@ -445,6 +448,25 @@ it('saves the exact input in the worker inbox before it types the pointer', asyn
   expect(filesAtEnter[0]?.get(path)).toBe(stdin);
   expect(deps.modes.get(path)).toBe(0o600);
   expect(chains()[0]?.input).toBe(filePointer(path));
+});
+
+it('accepts a slow pipe on standard input', async () => {
+  const input = new PassThrough();
+  const stdin = process.stdin;
+  Object.defineProperty(process, 'stdin', { value: input, configurable: true });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const { send, filesAtEnter, chains } = fixture({ readStdin: createNodeDeps().readStdin, proof: pointerProof });
+    const run = send(['%1', '--file', '-'], 0, 'SENT %1\n');
+    input.write('Count the boxes.\n');
+    await vi.advanceTimersByTimeAsync(3000);
+    input.end('Count the lids.\n');
+    await run;
+    expect(filesAtEnter[0]?.get(taskPathOf(chains()[0]?.input))).toBe('Count the boxes.\nCount the lids.\n');
+  } finally {
+    vi.useRealTimers();
+    Object.defineProperty(process, 'stdin', { value: stdin, configurable: true });
+  }
 });
 
 it('uses the user state folder when a session has a worker name but no worker pane', async () => {

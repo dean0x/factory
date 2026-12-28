@@ -130,7 +130,7 @@ const ownerOutputOf = async (deps: Deps, command: string, stdin: string): Promis
  * output or `context N%`. With no known percent and no command output, it is `context ?%`.
  */
 export const runStatusline = async (deps: Deps, registry: RecipeRegistry): Promise<StatuslineShown> => {
-  const read = await deps.readStdin(hookNames.maxStdinBytes);
+  const read = await deps.readStdin(hookNames.maxStdinBytes, hookNames.stdinTimeoutMs);
   if (!read.ok) return { text: statuslineTextOf(null), note: read.error.message };
   const stdin = read.value;
 

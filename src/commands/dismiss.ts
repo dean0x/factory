@@ -9,7 +9,7 @@ import { locateHomeFolder } from '../core/home.js';
 import { err, ok } from '../core/result.js';
 import type { PaneRow } from '../launch/tmux.js';
 import {
-  capitalize, commandLines, commands, commandText, dismissStopCases, dismissWords, files, flags, flagText, program, roles, schemaIds, statusWords, workerListWords,
+  capitalize, commandLines, commands, commandText, dismissStopCases, dismissWords, files, flags, flagText, hookNames, program, roles, schemaIds, statusWords, workerListWords,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
@@ -552,7 +552,7 @@ const readIdleAnswer = async (deps: Deps, shown: string): Promise<CliResult<stri
   if (deps.stdinIsTTY) {
     return deps.prompt(printable(`${shown}Dismiss which ${roles.worker}s? Type their ids with spaces, or press Enter to end nothing: `));
   }
-  const answer = await deps.readStdin(MAX_IDLE_ANSWER_BYTES);
+  const answer = await deps.readStdin(MAX_IDLE_ANSWER_BYTES, hookNames.stdinTimeoutMs);
   return answer.ok ? ok(answer.value.split(/[\r\n]/, 1)[0] ?? '') : answer;
 };
 

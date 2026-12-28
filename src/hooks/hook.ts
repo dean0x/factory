@@ -71,7 +71,7 @@ interface HookInput {
 
 /** The fields of the stdin of the hook. The input must name the event that the command line names. */
 const readInput = async (deps: Deps, event: HookEvent): Promise<CliResult<HookInput>> => {
-  const text = await deps.readStdin(hookNames.maxStdinBytes);
+  const text = await deps.readStdin(hookNames.maxStdinBytes, hookNames.stdinTimeoutMs);
   if (!text.ok) return text;
   const json = parseJsonText(text.value);
   if (!json.ok) return failure(`the input is not valid: ${json.error}`);

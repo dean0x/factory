@@ -28,7 +28,6 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { failure, type CliResult } from '../cli/errors.js';
 import { renderWarnings } from '../cli/output.js';
-import { hookNames } from '../names.js';
 import { ok } from './result.js';
 import {
   MAX_ANSWER_CHARS,
@@ -110,10 +109,11 @@ const decodeStrict = (path: string, bytes: Buffer): CliResult<string> => {
  * rest of an input that is too large stays unread: the stream is closed. When the input is not whole after `timeoutMs`
  * milliseconds, the stream is closed and the read fails with the code ETIMEDOUT. The timer ends with the read.
  */
-const readStreamBounded = async (input: Readable, maxBytes: number, timeoutMs: number): Promise<string | null> => {
+const readStreamBounded = async (input: Readable, maxBytes: number, timeoutMs: number | undefined): Promise<string | null> => {
   const chunks: Buffer[] = [];
   let size = 0;
-  const timer = setTimeout(() => input.destroy(Object.assign(new Error('the input is not whole in time'), { code: 'ETIMEDOUT' })), timeoutMs);
+  const timer = timeoutMs === undefined ? undefined :
+    setTimeout(() => input.destroy(Object.assign(new Error('the input is not whole in time'), { code: 'ETIMEDOUT' })), timeoutMs);
   try {
     for await (const chunk of input) {
       const kept = (chunk as Buffer).subarray(0, maxBytes + 1 - size);
@@ -131,12 +131,12 @@ const readStreamBounded = async (input: Readable, maxBytes: number, timeoutMs: n
 const stdinIsTerminal = (): boolean => process.stdin.isTTY === true;
 
 /** The standard input as text. A terminal gives empty text at once: it has no end, so a read would wait for a person. */
-const readStdin = async (maxBytes: number): Promise<CliResult<string>> => {
+const readStdin = async (maxBytes: number, timeoutMs?: number): Promise<CliResult<string>> => {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     return failure(`cannot read stdin: ${maxBytes} is not a number of bytes`);
   }
   if (stdinIsTerminal()) return ok('');
-  const text = await attempt('read', 'stdin', () => readStreamBounded(process.stdin, maxBytes, hookNames.stdinTimeoutMs));
+  const text = await attempt('read', 'stdin', () => readStreamBounded(process.stdin, maxBytes, timeoutMs));
   if (!text.ok) return text;
   return text.value === null ? failure(`cannot read stdin: larger than ${maxBytes} bytes`) : ok(text.value);
 };
