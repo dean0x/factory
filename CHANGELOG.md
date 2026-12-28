@@ -10,6 +10,8 @@ Commands now find your factory from the project folder that `init` cloned from. 
 
 If you have 0.11.0 or 0.11.1, install the new version: `npm install --global @dean0x/factory@latest`. This release changes no agent text, so `factory upgrade` is not necessary. In a factory session that an earlier version started, `shutdown` can name the empty pane of the workers window, for example `%7 (zsh)`. If you come from an earlier version, follow "To update" in the notes of 0.11.0.
 
+If you use the board mod, also run `claude plugin update factory-board@factory`, and then `/reload-plugins` in the Claude Code session.
+
 ### Added
 
 - Before `dismiss` removes a work copy, it gives a name under `refs/factory/kept/` to each older commit that only that work copy names. It shows the names, and `--json` lists them in `keptCommits`. They stay in the clone until you delete them.
@@ -29,6 +31,7 @@ If you have 0.11.0 or 0.11.1, install the new version: `npm install --global @de
 
 - When the removal of a work copy fails part way, `dismiss` also names the folders that can lack files, where the other files are, and how to finish.
 - For a commit that no branch holds, `dismiss` gives a command that also works during a rebase.
+- The version of the board mod is now 0.2.1, so `claude plugin update` installs its changes. The version was 0.2.0 before, also after the mod changed.
 - The README of the board mod says how Claude Code 2.1.339 and later install it: at user scope, with no question.
 - The board mod shows the error of a failed command, also if a warning comes before it.
 
