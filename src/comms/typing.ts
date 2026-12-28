@@ -1,8 +1,8 @@
 import { failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { err, ok } from '../core/result.js';
+import { ok } from '../core/result.js';
 import { capturePaneArgs, chainedArgs, isInMode, paneModeArgs, type TmuxArgs } from '../launch/tmux.js';
-import { tmuxCall, tmuxStep } from '../launch/tmux-run.js';
+import { tmuxCall } from '../launch/tmux-run.js';
 import { typing } from '../names.js';
 
 /** Only this module holds the tmux input verbs. Free text goes through stdin, not through tmux arguments. */
@@ -19,7 +19,7 @@ export type TypingOutcome =
   | { readonly kind: 'typed'; readonly typedAt: Date };
 
 /** One of the fixed lines that the module types. */
-export type TypedLine = (typeof typing.lines)[keyof typeof typing.lines];
+type TypedLine = (typeof typing.lines)[keyof typeof typing.lines];
 
 const NON_PLAIN_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
@@ -88,7 +88,7 @@ const mayShowDialog = (lines: readonly string[]): boolean => {
   return added !== -1 && hasFooter(lines.slice(0, added));
 };
 
-export type ScreenState =
+type ScreenState =
   | { readonly kind: 'prompt' | 'other-prompt' | 'no-box' }
   /** `text` starts below the last rule above the dialog. */
   | { readonly kind: 'dialog'; readonly text: string };
@@ -237,11 +237,3 @@ export const typeAtNormalPrompt = (
 export const queueLine = (
   deps: Deps, pane: string, line: TypedLine, thenAgain: string, timeoutMs: number, beforeKeys: BeforeKeys,
 ): Promise<TypingOutcome> => typeAtPrompt(deps, pane, { kind: 'fixed', line }, thenAgain, timeoutMs, beforeKeys, 'allow-missing');
-
-/** A fixed line for a reset, as literal keys. A screen with no input box passes. */
-export const typeLine = async (deps: Deps, pane: string, line: TypedLine, thenAgain: string): Promise<CliResult<void>> => {
-  const ready = await requireTypedPane((args) => tmuxStep(deps, args), pane, thenAgain, 'allow-missing');
-  if (!ready.ok) return ready;
-  const typed = await tmuxStep(deps, typeArgs(pane, line));
-  return typed.ok ? ok(undefined) : err(await clearFailedLine(deps, pane, typed.error));
-};

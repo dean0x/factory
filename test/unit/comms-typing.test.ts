@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
-import { checkFreeText, typeAtNormalPrompt, typeLine, typeText } from '../../src/comms/typing.js';
+import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
+import { checkFreeText, queueLine, typeAtNormalPrompt, typeText, type TypingOutcome } from '../../src/comms/typing.js';
 import type { Deps } from '../../src/core/deps.js';
+import { ok } from '../../src/core/result.js';
 import { typing } from '../../src/names.js';
 import { createFakeDeps, exited, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { recordedScreen as recorded } from '../helpers/screens.js';
@@ -27,8 +28,10 @@ const setup = (screen = recorded('numbered'), wrap: Wrap = (handler) => handler,
   return { deps, log, sent };
 };
 
-const errorOf = (result: CliResult<unknown>): CliError => {
-  if (result.ok) throw new Error('expected a refusal, but the line was typed');
+const compact = (deps: Deps) => queueLine(deps, PANE, typing.lines.compact, AGAIN, 100, async () => ok(undefined));
+
+const errorOf = (result: TypingOutcome | ReturnType<typeof checkFreeText>): CliError => {
+  if (!('error' in result)) throw new Error('expected a refusal, but the line passed');
   return result.error;
 };
 
@@ -39,7 +42,7 @@ const text = (value: string) => ({ pane: PANE, literal: true, text: value });
 describe('the typing builder makes one tmux run', () => {
   it('types the line with 3 send-keys calls in one run, joined by the separator, with -l and -- before the text', async () => {
     const { deps, log, sent } = setup();
-    expect((await typeLine(deps, PANE, typing.lines.clear, AGAIN)).ok).toBe(true);
+    expect((await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN)).kind).toBe('typed');
     expect(sent()).toHaveLength(1);
     expect(sent()[0]?.args).toEqual([
       'send-keys', '-t', PANE, 'C-u', ';',
@@ -49,15 +52,26 @@ describe('the typing builder makes one tmux run', () => {
     expect(log.typed()).toEqual([KEY_CLEAR, text('/clear'), KEY_ENTER]);
   });
 
+  it('queues no compact if the final check fails after the capture', async () => {
+    const { deps, log, sent } = setup('');
+    const checked = async () => {
+      expect(log.commands().at(-1)).toBe('capture-pane -p -t %7');
+      return failure('the conversation changed');
+    };
+    const result = await queueLine(deps, PANE, typing.lines.compact, AGAIN, 100, checked);
+    expect(result).toMatchObject({ kind: 'not-typed', error: { message: 'the conversation changed' } });
+    expect(sent()).toEqual([]);
+  });
+
   it('types the compact line the same way', async () => {
     const { deps, log } = setup();
-    expect((await typeLine(deps, PANE, typing.lines.compact, AGAIN)).ok).toBe(true);
+    expect((await compact(deps)).kind).toBe('typed');
     expect(log.typed()).toEqual([KEY_CLEAR, text('/compact'), KEY_ENTER]);
   });
 
   it('reads the mode of the pane once, then the screen once with one capture-pane, and the capture is the last call before the keys', async () => {
     const { deps, log } = setup();
-    await typeLine(deps, PANE, typing.lines.clear, AGAIN);
+    await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN);
     expect(log.commands()).toEqual([
       `display-message -p -t ${PANE} #{pane_in_mode}`,
       `capture-pane -p -t ${PANE}`,
@@ -67,16 +81,16 @@ describe('the typing builder makes one tmux run', () => {
 
   it('exits 1 and types nothing for a pane that does not exist', async () => {
     const { deps, log, sent } = setup();
-    const error = errorOf(await typeLine(deps, '%99', typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, '%99', typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('%99');
+    expect(error.message).toContain('capture-pane');
     expect(sent()).toEqual([]);
     expect(log.typed()).toEqual([]);
   });
 
   it.each(Object.values(typing.lines))('types the fixed line %s as one word of the second call', async (line) => {
     const { deps, log, sent } = setup();
-    expect((await typeLine(deps, PANE, line, AGAIN)).ok).toBe(true);
+    expect((await typeAtNormalPrompt(deps, PANE, line, AGAIN)).kind).toBe('typed');
     expect(log.typed()).toEqual([KEY_CLEAR, text(line), KEY_ENTER]);
     expect(sent()[0]?.args).toContain(line);
   });
@@ -222,7 +236,7 @@ describe('the capture refuses a dialog list', () => {
     ['a border sign, then spaces, before each line', '  │  ❯ 1. Yes\n  │    2. No\n'],
   ])('exits 3 and types nothing for a screen with %s', async (_what, screen) => {
     const { deps, log } = setup(screen);
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.message).toContain(PANE);
     expect(error.hint).toContain(PANE);
@@ -232,7 +246,7 @@ describe('the capture refuses a dialog list', () => {
 
   it('ends the remedy of a dialog with the clause of the caller, so it names the command to run again', async () => {
     const { deps } = setup(DIALOG);
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(error.hint).toBe(`Look at pane ${PANE} and answer the dialog there. ${AGAIN}`);
   });
 
@@ -248,20 +262,20 @@ describe('the capture refuses a dialog list', () => {
     ['a border sign inside a line before the pointer', '│ x ❯ 1. Yes\n│   2. No\n'],
   ])('types normally for a screen with %s', async (_what, screen) => {
     const { deps, log } = setup(screen);
-    expect((await typeLine(deps, PANE, typing.lines.compact, AGAIN)).ok).toBe(true);
+    expect((await compact(deps)).kind).toBe('typed');
     expect(log.typed()).toEqual([KEY_CLEAR, text('/compact'), KEY_ENTER]);
   });
 });
 
 describe('the dialog check before each typed line', () => {
-  /** Each entry that types: free text, a clear at the normal prompt and a reset line. */
+  /** Each entry that types: free text, a clear at the normal prompt and a compact in the caller pane. */
   const sendEntries = [
     ['free text', (deps: Deps) => typeText(deps, PANE, 'text', AGAIN)],
     ['clear at the normal prompt', (deps: Deps) => typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN)],
   ] as const;
   const entries = [
     ...sendEntries,
-    ['reset', (deps: Deps) => typeLine(deps, PANE, typing.lines.compact, AGAIN)],
+    ['compact in the caller pane', compact],
   ] as const;
   const expectNoInput = (world: ReturnType<typeof setup>) => {
     expectNoKeys(world);
@@ -340,7 +354,7 @@ describe('the dialog check before each typed line', () => {
 describe('the pane mode check', () => {
   it('exits 3 for a pane in a mode of tmux, types nothing, and reads no screen', async () => {
     const { deps, log, sent } = setup(undefined, undefined, true);
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.message).toBe(`the pane ${PANE} is in a mode of tmux, so the keys would not reach the session`);
     expect(sent()).toEqual([]);
@@ -350,13 +364,13 @@ describe('the pane mode check', () => {
 
   it('ends the remedy of a mode with the way to leave it and the clause of the caller', async () => {
     const { deps } = setup(undefined, undefined, true);
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.compact, AGAIN));
+    const error = errorOf(await compact(deps));
     expect(error.hint).toBe(`Press q in pane ${PANE} to leave the mode. ${AGAIN}`);
   });
 
   it('exits 3 for a pane with two open modes', async () => {
     const { deps, sent } = setup(undefined, (handler) => (call) => (call.args.includes('#{pane_in_mode}') ? exited(0, '2\n') : handler(call)));
-    expect(exitCodeOf[errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(3);
+    expect(exitCodeOf[errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(3);
     expect(sent()).toEqual([]);
   });
 
@@ -364,7 +378,7 @@ describe('the pane mode check', () => {
     const { deps, sent } = setup(undefined, (handler) => (call) =>
       call.args.includes('#{pane_in_mode}') ? exited(1, '', 'server gone\n') : handler(call),
     );
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(sent()).toEqual([]);
     expect(deps.calls.map((call) => call.args[0])).toEqual(['display-message']);
@@ -374,13 +388,13 @@ describe('the pane mode check', () => {
     const { deps, sent } = setup(undefined, (handler) => (call) =>
       call.args.includes('#{pane_in_mode}') ? failure('cannot run tmux: timed out') : handler(call),
     );
-    expect(exitCodeOf[errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(1);
+    expect(exitCodeOf[errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(1);
     expect(sent()).toEqual([]);
   });
 
   it('reads the mode before the screen, so a pane in a mode with a dialog on it is exit 3 for the mode', async () => {
     const { deps } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n', undefined, true);
-    expect(errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN)).message).toContain('mode of tmux');
+    expect(errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN)).message).toContain('mode of tmux');
   });
 });
 
@@ -390,7 +404,7 @@ describe('a failed run clears the input line once', () => {
 
   it('exits 1 and sends exactly one C-u when the run fails', async () => {
     const { deps, log, sent } = setup(undefined, failsTheRun);
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('send-keys');
     expect(sent()).toHaveLength(2);
@@ -403,7 +417,7 @@ describe('a failed run clears the input line once', () => {
     const { deps, log, sent } = setup(undefined, (handler) => (call) =>
       call.args[0] === 'send-keys' && call.args.includes(';') ? failure('cannot run tmux: timed out') : handler(call),
     );
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(sent()).toHaveLength(2);
     expect(log.typed()).toEqual([KEY_CLEAR]);
@@ -411,7 +425,7 @@ describe('a failed run clears the input line once', () => {
 
   it('exits 1, sends the C-u once and does not retry when the clean-up fails too, and names the pane input', async () => {
     const { deps, log, sent } = setup(undefined, (handler) => (call) => (call.args[0] === 'send-keys' ? exited(1, '', 'gone\n') : handler(call)));
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(`input line of pane ${PANE} may still hold text`);
     expect(sent()).toHaveLength(2);
@@ -420,7 +434,7 @@ describe('a failed run clears the input line once', () => {
 
   it('sends no C-u when the capture fails, because nothing was typed', async () => {
     const { deps, sent } = setup(undefined, (handler) => (call) => (call.args[0] === 'capture-pane' ? exited(1, '', 'gone\n') : handler(call)));
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(sent()).toEqual([]);
   });
