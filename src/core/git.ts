@@ -1070,37 +1070,24 @@ export const stashCountOf = async (deps: Deps, dir: string): Promise<CliResult<n
   return ok(result.value.stdout.split('\n').filter((line) => line !== '').length);
 };
 
-/** The files of a git folder in which a rebase or a merge with `--autostash` names the commit of the changes that it put aside. */
-const AUTOSTASH_FILES = ['rebase-merge/autostash', 'rebase-apply/autostash', 'MERGE_AUTOSTASH'] as const;
-/** The most bytes of such a file: one commit id and a line end. */
-const AUTOSTASH_MAX_BYTES = 128;
-
-/** The commits that an open rebase or merge of the work copy put aside. No ref and no log names them. */
-const autostashesOf = async (deps: Deps, workCopy: string, options?: GitReadOptions): Promise<CliResult<readonly string[]>> => {
-  const gitDir = await gitOutputWith(gitAt(deps, workCopy, options), ['rev-parse', '--absolute-git-dir']);
-  if (gitDir === null || !isAbsolute(gitDir)) return failure(`cannot read the git folder of ${workCopy}`);
-  const found: string[] = [];
-  for (const file of AUTOSTASH_FILES) {
-    const path = join(gitDir, file);
-    const read = await deps.fs.openChecked(path, { maxBytes: AUTOSTASH_MAX_BYTES, decode: 'fatal' });
-    if (!read.ok) return read;
-    if (read.value.state === 'absent') continue;
-    const id = read.value.state === 'opened' ? (read.value.text?.trim() ?? '') : '';
-    if (!isObjectId(id)) return failure(`cannot read the commit id in ${path}`);
-    found.push(id);
-  }
-  return ok(found);
+/** The git folder of the work copy at `dir`: an absolute path. */
+export const workCopyGitDirOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string>> => {
+  const gitDir = await gitOutputWith(gitAt(deps, dir, options), ['rev-parse', '--absolute-git-dir']);
+  return gitDir !== null && isAbsolute(gitDir) ? ok(gitDir) : failure(`cannot read the git folder of ${dir}`);
 };
 
 /** The most bytes of a list of commits from the logs of a repo. */
 const MAX_COMMIT_LIST_BYTES = 64 * 1024 * 1024;
 
 /**
- * The commits that lose their last name when git removes the work copy: only the log of its HEAD, its own refs or an open rebase
- * or merge names them, and no ref and no other log of the clone does. The list has the newest commit of each line of work, and
- * the commits below it stay with it. A read that fails is a failure, never an empty list.
+ * The commits that lose their last name when git removes the work copy: only the log of its HEAD, its own refs or `aside` names
+ * them, and no ref and no other log of the clone does. `aside` holds the commits that the caller found in other files of the work
+ * copy. The list has the newest commit of each line of work, and the commits below it stay with it. A read that fails is a
+ * failure, never an empty list.
  */
-export const commitsOnlyNamedBy = async (deps: Deps, clone: string, workCopy: string, options?: GitReadOptions): Promise<CliResult<readonly string[]>> => {
+export const commitsOnlyNamedBy = async (
+  deps: Deps, clone: string, workCopy: string, aside: readonly string[], options?: GitReadOptions,
+): Promise<CliResult<readonly string[]>> => {
   const what = `cannot look for older commits of ${workCopy}`;
   const read = async (dir: string, args: readonly string[], input?: string): Promise<CliResult<readonly string[]>> => {
     const git = gitAt(deps, dir, { ...options, maxOutputBytes: MAX_COMMIT_LIST_BYTES, ...(input === undefined ? {} : { input }) });
@@ -1112,9 +1099,7 @@ export const commitsOnlyNamedBy = async (deps: Deps, clone: string, workCopy: st
   };
   const named = await read(workCopy, ['--no-walk', '--all', '--reflog']);
   if (!named.ok) return named;
-  const aside = await autostashesOf(deps, workCopy, options);
-  if (!aside.ok) return aside;
-  const ids = [...named.value, ...aside.value];
+  const ids = [...named.value, ...aside];
   if (ids.length === 0) return ok([]);
   const rows = await read(clone, ['--parents', '--stdin', '--not', '--all', '--reflog'], `${ids.join('\n')}\n`);
   if (!rows.ok) return rows;
