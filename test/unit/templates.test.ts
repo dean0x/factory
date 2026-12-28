@@ -16,6 +16,7 @@ import { coordinatorValuesFor, fillTemplate, workerValuesFor } from '../../src/t
 import type { BlockTemplate } from '../../src/templates/types.js';
 import { allBlocks, blockInput, layer1Blocks, layer2Blocks, softwareRecipe } from '../helpers/blocks.js';
 import { denyMatches } from '../helpers/deny-list.js';
+import { GONE_COMMAND } from '../helpers/gone-commands.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 
 const texts: readonly (readonly [string, string])[] = [
@@ -287,7 +288,6 @@ describe('role templates', () => {
 
 describe('the agent texts hold only facts', () => {
   const worker = bodyIn(layer1Blocks, 'worker');
-  const GONE_COMMAND = /\bfactory (?:packet|queue|report|worker relay)\b|--force\b/;
   const RULE_WORD = /\b(?:rules?|guards?|polic(?:y|ies)|approv(?:e|ed|al|als)|must|never|should|ask the owner|SendMessage|ListAgents)\b/i;
 
   it.each(texts)('names no gone command and gives no rule in %s', (_name, text) => {

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -14,6 +14,7 @@ import {
   scanDoc,
   type DocHit,
 } from '../helpers/plain-words.js';
+import { GONE_COMMAND } from '../helpers/gone-commands.js';
 import { OLD_WORD_LIST as SRC_OLD_WORD_LIST } from '../helpers/old-words.js';
 
 const DOCS = join(__dirname, '..', '..', 'docs');
@@ -433,4 +434,29 @@ describe('the README and the CHANGELOG part', () => {
     const part = changelogPartOf(readTop('CHANGELOG.md'), SCANNED_CHANGELOG_VERSION);
     expect(describeHits(scanDoc('CHANGELOG.md', part))).toEqual([]);
   });
+});
+
+describe('the removed commands', () => {
+  const pages: readonly (readonly [string, string])[] = [
+    ['README.md', readFileSync(join(DOCS, '..', 'README.md'), 'utf8')],
+    ...readdirSync(DOCS)
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => [`docs/${name}`, readDoc(name)] as const),
+  ];
+
+  it('reads the README and each page of the docs folder', () => {
+    expect(pages.map(([name]) => name)).toEqual(expect.arrayContaining(['README.md', ...SCANNED_DOCS.map((name) => `docs/${name}`)]));
+  });
+
+  it.each(pages)('are not in %s', (_name, text) => {
+    const lines = text.split('\n').flatMap((line, index) => (GONE_COMMAND.test(line) ? [index + 1] : []));
+    expect(lines).toEqual([]);
+  });
+
+  it.each(['factory packet apply', 'factory queue', 'factory report --since', 'factory worker relay ID', 'factory dismiss ID --force'])(
+    'are found in a line with "%s"',
+    (command) => {
+      expect(`Run \`${command}\` now.`).toMatch(GONE_COMMAND);
+    },
+  );
 });

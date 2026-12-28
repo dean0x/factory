@@ -75,7 +75,7 @@ describe('config migration, schema 1 to 2', () => {
       const message = messageOf(result);
       expect(message).toContain('lists a project');
       expect(message).toContain('has no clone URL');
-      expect(message).toContain('make the node again');
+      expect(message).toContain('make the node again in a new folder');
       expect(message).toContain('factory init');
     });
 

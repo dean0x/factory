@@ -70,7 +70,7 @@ const refuseProjects = (): CliResult<never> =>
   failure(
     `${schema1.keys.projects}: this ${roles.node} lists a project. A project of the older layout sits outside the new ` +
       'folder and has no clone URL, so the upgrade stops and changes no file. ' +
-      `To go on, make the ${roles.node} again with "${commandText(commands.init)}", ` +
+      `To go on, make the ${roles.node} again in a new folder with "${commandText(commands.init)}", ` +
       `and give each repo with ${flagText(flags.project)}.`,
   );
 
