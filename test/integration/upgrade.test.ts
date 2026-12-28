@@ -348,8 +348,8 @@ describe('factory upgrade (built binary)', () => {
   });
 
   it.each([
-    [1, 'coordinator', 11, 15],
-    [2, 'manager', 4, 7],
+    [1, 'coordinator', 11, 16],
+    [2, 'manager', 4, 8],
   ])(
     'on layer %i it writes the block %s of version %i again as version %i, and leaves the labels of the other blocks as they are',
     async (layer, name, older, current) => {
@@ -376,7 +376,7 @@ describe('factory upgrade (built binary)', () => {
       expect(upgraded.stdout).toContain(`block ${name}: version ${older} to ${current}`);
       expect(await box.read(claudePath)).toContain(`<!-- factory:begin ${name} v${current} sha256=`);
       const state = JSON.parse(await box.read(nodePath)) as { blocks: Record<string, number> };
-      expect(state.blocks).toMatchObject({ [name]: current, context: 4, worker: 11, 'worker-context': 4 });
+      expect(state.blocks).toMatchObject({ [name]: current, context: 5, worker: 12, 'worker-context': 5 });
       expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
     },
   );
@@ -924,7 +924,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect(names).toContain('orders');
     expect(await readdir(join(state, 'roles'))).toEqual(['worker.md']);
     const node = JSON.parse(await box.read(join(state, 'node.json'))) as Record<string, unknown>;
-    expect(node).toMatchObject({ schema_version: 2, blocks: { coordinator: 15, context: 4, worker: 11, 'worker-context': 4 } });
+    expect(node).toMatchObject({ schema_version: 2, blocks: { coordinator: 16, context: 5, worker: 12, 'worker-context': 5 } });
 
     const changes = await box.git(state, ['diff', '--name-status', '-M', 'HEAD~1', 'HEAD']);
     expect(changes.stdout).toContain('protocol.md');

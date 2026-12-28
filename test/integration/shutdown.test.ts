@@ -19,7 +19,7 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
 
     const result = await lab.factory('shutdown');
     expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain('Stopped the workers: alpha, beta.');
+    expect(result.stdout).toContain('Stopped the workers: alpha (it was busy), beta.');
     expect(result.stdout).toContain('Ended the tmux session demo.');
 
     expect(await lab.hasSession('demo')).toBe(false);
@@ -55,7 +55,7 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
 
     const result = await lab.factory('shutdown');
     expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain('Stopped the workers: alpha, beta.');
+    expect(result.stdout).toContain('Stopped the workers: alpha (state not known), beta.');
     expect(await lab.hasSession('demo')).toBe(false);
     for (const { pid } of before) expect(await waitUntilEnded(pid), loadNote()).toBe(true);
   }, LIFECYCLE_CASE_MS);
