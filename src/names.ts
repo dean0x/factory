@@ -71,7 +71,6 @@ export const commands = {
   lock: 'lock',
   pr: 'pr',
   check: 'check',
-  self: 'self',
   layout: 'layout',
   upgrade: 'upgrade',
   hook: 'hook',
@@ -102,7 +101,6 @@ export const terms = [
   'setup',
   'request',
   'assignment',
-  'session reset',
   'check',
   'track',
   'stage',
@@ -127,7 +125,6 @@ export const workerCommands = {
   stop: 'stop',
   resume: 'resume',
   summon: 'summon',
-  reset: 'reset',
   mark: 'mark',
 } as const;
 
@@ -164,9 +161,6 @@ export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 
 /** The subcommands of `lock`. */
 export const lockCommands = { run: 'run' } as const;
 
-/** The subcommands of `self`. */
-export const selfCommands = { reset: 'reset' } as const;
-
 /** The subcommands of `state`. */
 export const stateCommands = { repair: 'repair' } as const;
 
@@ -189,7 +183,6 @@ export const commandLines = {
   workerStop: `${commands.worker} ${workerCommands.stop}`,
   workerResume: `${commands.worker} ${workerCommands.resume}`,
   workerSummon: `${commands.worker} ${workerCommands.summon}`,
-  workerReset: `${commands.worker} ${workerCommands.reset}`,
   workerMark: `${commands.worker} ${workerCommands.mark}`,
   itemAdd: `${commands.item} ${itemCommands.add}`,
   itemUpdate: `${commands.item} ${itemCommands.update}`,
@@ -217,7 +210,6 @@ export const commandLines = {
   requestUpdate: `${commands.request} ${requestCommands.update}`,
   requestRank: `${commands.request} ${requestCommands.rank}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
-  selfReset: `${commands.self} ${selfCommands.reset}`,
   stateRepair: `${commands.state} ${stateCommands.repair}`,
   stateRepairUndo: `${commands.state} ${stateCommands.repair} --${stateRepair.undo}`,
 } as const;
@@ -319,7 +311,7 @@ export const files = {
   workerLastSession: 'last-session',
   /** The hold word of one worker: `workers/<id>/hold-word` holds `parked` or `on-hold`. No file: the worker has no hold word. */
   workerHold: 'hold-word',
-  /** The notes of a worker for its next turn, in its inbox folder: a reset needs them before it clears or compacts the session. */
+  /** The notes of a worker for its next turn, in its inbox folder. */
   resume: 'resume.md',
   /** The append-only notes of a session, separate from its resume file. */
   sessionNotes: 'notes.md',
@@ -1330,55 +1322,7 @@ export const homeTrustWords = {
     `Then run "${commandText(commands.watch)} ${paneId}".`,
 } as const;
 
-/** What a session reset of a worker needs to name for one kind: the flag, the typed line, the events that confirm it, and the verb of the verdict. */
-interface ResetKindWords {
-  readonly flag: string;
-  readonly line: string;
-  /** The hook events of which the first one after the typing confirms the reset. */
-  readonly events: readonly HookEvent[];
-  /** True when the reset starts a new session: the pointer of the worker must name another session than before. */
-  readonly newSession: boolean;
-  readonly done: string;
-}
-
-/**
- * The two kinds of session reset (design 4.12). A clear types `/clear` and is confirmed by the `SessionStart` line of a new
- * session. A compact types `/compact` and is confirmed by a `PreCompact` or a `SessionStart` line of the same session.
- */
-export const resetKinds = {
-  clear: { flag: flags.clear, line: typing.lines.clear, events: ['SessionStart'], newSession: true, done: 'cleared' },
-  compact: { flag: flags.compact, line: typing.lines.compact, events: ['PreCompact', 'SessionStart'], newSession: false, done: 'compacted' },
-} as const satisfies Readonly<Record<string, ResetKindWords>>;
-
-/** A kind of session reset: a key of `resetKinds`. */
-export type ResetKind = keyof typeof resetKinds;
-
-/**
- * The wait after a reset line was typed into a worker pane: the check runs at most `attempts` times, and waits `intervalMs` before
- * each check. So the wait is at most `attempts` times `intervalMs`. At each check the pane must still run the launch of the worker.
- */
-export const resetConfirm = { attempts: 10, intervalMs: 1_000 } as const;
-
-/**
- * The words of the output of `self reset`. The command types `/compact` into the pane of the coordinator itself, and the session runs
- * the line after its current turn, so the output says that the line is queued and never that the compact is done.
- */
-export const selfResetWords = { queued: 'QUEUED:', after: 'the compact runs after the current turn' } as const;
-
-/** The name of the file with the resume notes of the coordinator of a node, in the folder `dirs.resume` of the state folder. */
-export const coordinatorResumeFile = (nodeId: string): string => `${nodeId}.md`;
 export const coordinatorNotesFile = (nodeId: string): string => `${nodeId}.${files.sessionNotes}`;
-
-/**
- * The start time of the process of a pane. The macOS `ps` has no `etimes`, and tmux has no format for the start time of a pane, so
- * the check asks `ps` for the elapsed time of the pane process. `timeoutMs` bounds the call. `etime` is the one form of the answer
- * that the check accepts: spaces at the ends and one new line at the end, then optional days and a dash (days need hours), optional
- * hours, and minutes and seconds with 2 digits each. The groups are the days, the hours, the minutes and the seconds.
- */
-export const paneElapsed = {
-  timeoutMs: 5_000,
-  etime: /^ *(?:(?:([0-9]{1,5})-)?([0-9]{2}):)?([0-9]{2}):([0-9]{2}) *\n?$/,
-} as const;
 
 /**
  * The start time of a process for the token lock. The lock asks `ps` for `lstart`, which is a point in time, so a slow `ps` call
@@ -1667,12 +1611,9 @@ export const treeReasons = {
 /**
  * The rules and the words of `dismiss` (design 4.11). A line of a reason that stops the free starts with `stuck`. The dry run and the
  * free name at most `maxIgnoredShown` of the ignored files that the removal deletes and at most `maxInboxShown` of the inbox files
- * that move, and a reason names at most `maxFilesNamed` changed files. The table of `--idle` has the columns `columns`. The work of a
- * worker is pushed when, after a fetch of `remote`, its head is on the branch of the worker or on the default branch of that remote:
- * `worker reset` asks for it.
+ * that move, and a reason names at most `maxFilesNamed` changed files. The table of `--idle` has the columns `columns`.
  */
 export const dismissWords = {
-  remote: 'origin',
   stuck: 'STUCK:',
   maxIgnoredShown: 20,
   maxFilesNamed: 5,
@@ -1686,13 +1627,6 @@ export const dismissWords = {
   /** The cell of the ignored count for a worker whose files can not be read. */
   noCount: '-',
 } as const;
-
-/**
- * How git links a work copy to its clone (the files that `git worktree add` makes). The file `.git` in the work copy has a line that
- * starts with `linkPrefix` and names a folder `<git folder of the clone>/<adminFolder>/<name>`. The file `backPointer` in that folder
- * names the `.git` file of the work copy. Both files are at most `maxBytes` long.
- */
-export const workCopyGit = { linkPrefix: 'gitdir:', adminFolder: 'worktrees', backPointer: 'gitdir', maxBytes: 4096 } as const;
 
 /** The names after the timestamp of the old text that a run keeps in the backups folder, and the most entries of each kind that stay. */
 export const keptTexts = { settings: 'claude-settings', repair: 'state-repair', maxEntries: 10 } as const;
@@ -2196,9 +2130,7 @@ export const schemaIds = {
   workerStop: `${program}.worker-stop/v1`,
   workerResume: `${program}.worker-resume/v1`,
   workerSummon: `${program}.worker-summon/v1`,
-  workerReset: `${program}.worker-reset/v1`,
   workerMark: `${program}.worker-mark/v1`,
-  selfReset: `${program}.self-reset/v1`,
   note: `${program}.${commands.note}/v1`,
   layout: `${program}.layout/v1`,
   upgrade: `${program}.upgrade/v1`,
@@ -2319,10 +2251,8 @@ export const templateValues: Readonly<Record<string, string>> = {
   watchCommand: commandText(commands.watch),
   workerListCommand: commandText(commandLines.workerList),
   dismissCommand: commandText(commands.dismiss),
-  workerResetCommand: workerCommandText(workerCommands.reset),
   sendCommand: commandText(commands.send),
   nodeSendCommand: `${commandText(commandLines.nodeSend)} <id> ${flagText(flags.file)} FILE`,
-  selfResetCommand: commandText(`${commands.self} ${selfCommands.reset}`),
   noteCommand: commandText(commands.note),
   decideCommand: commandText(commands.decide),
   requestCloseCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.madeBy)} NAME ${flagText(flags.decision)} TEXT`,

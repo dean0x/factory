@@ -24,9 +24,9 @@ A node is a folder with a config file, a layer and an owner. A node on layer 1 o
 | `factory worker new ID (--project PROJECT \| --in FOLDER) [--assignment FILE]` | Make a worker in a pane of the window `workers`: in a new work copy on the branch `worker/ID`, or with `--in` in a folder of yours. It also writes the hook settings there. `--assignment` copies a task file to the assignment folder of the worker. See "Make a worker" and "Start a worker in your own folder". |
 | `factory worker list` | List the workers: the pane, the state (`at prompt`, `busy`, `waits` or `unknown`), the context percent and the mark `PREPARE` or `MAX`. It changes nothing. See "List the workers". |
 | `factory worker mark ID parked\|on-hold\|none` | Set the hold word of a worker, `parked` or `on-hold`, or clear it with `none`. It writes only the hold file of the worker. See "List the workers". |
-| `factory worker reset ID --clear` or `--compact` | Type `/clear` or `/compact` into the pane of one worker, and check that it happened. See "Give work to a worker". |
-| `factory worker watch [ID]... [--ready ID]... [--since TIME]` | Check the workers every 30 seconds, at most 2,880 times (24 hours). It exits at the first report: a finish of a worker, a pane that ended, a dialog that waits, a worker that looks stalled, or a worker of `--ready` that is ready after a block. It writes only its run marker, and only in the coordinator pane. See "Give work to a worker". |
-| `factory self reset` | Queue a `/compact` for the coordinator itself, after it wrote its resume notes. See "Give work to a worker". |
+| `factory send ID --clear "text"` or `factory send ID --compact` | Clear a session and send text, or send a compact. |
+| `factory watch [ID...]` | Report when a session is done, needs an answer or ends. Run it in the background. |
+| `factory send "$TMUX_PANE" --compact` | Queue a compact in this pane. |
 | `factory worker stop ID` | End the program of the pane of the worker with `kill -TERM`, and close the pane. It stops a session in each state, also from its own pane. See "Stop a worker". |
 | `factory worker resume ID` | Start a stopped worker again in a new pane. It continues the earlier conversation of the worker, and it says "Resumed" only after the new session wrote its SessionStart line. See "Resume a worker". |
 | `factory worker summon ID [--for TIME]` | Show the pane of the worker in the slot of the window `view` for `TIME` (default 15m, from 1m to 2h). The board comes back by itself. See "Summon a worker". |
@@ -229,13 +229,12 @@ The whole text has at most 9000 characters, with the source line. The hook never
 
 If the setup file has a fault, the worker gets the worker text of the package and one line that names the fault. The faults are the faults of "The setup text" and a text that is too long. If the config or the input of the hook can not be used, the hook prints no text. The hook prints one line on stderr for each fault, and the exit code stays 0.
 
-The commands that start or reset a worker check the role text. A fault is exit code 1, and the message names the fix:
+The commands that start a worker check the role text. A fault is exit code 1, and the message names the fix:
 
 - `worker new` reads the role text before it makes the work copy. A fault leaves no work copy, no branch and no record.
 - `worker resume`, `restart` and `reboot` check the role text before they start a pane. `restart` and `reboot` do this after the stop, so a fault can leave a worker stopped. The message says so and names the command that starts the worker again. The recovery in `start` warns for a worker that can not start, and goes on.
-- `worker reset` checks the role text before it types a key.
 
-Each start of a worker adds missing hook settings if it can write the settings file. See "Make a worker" for settings links in a work copy. If `disableAllHooks` is `true` in that settings file, Claude Code runs no hook. The start then prints one line: the worker gets no role text. Factory also cannot see what this worker does, so its state is `unknown`. `worker reset`, `refresh` and `dismiss --idle` do not act on a worker with this state. To correct this, remove the key. When the worker waits at its prompt, end its pane. Then run `factory worker resume ID`.
+Each start of a worker adds missing hook settings if it can write the settings file. See "Make a worker" for settings links in a work copy. If `disableAllHooks` is `true` in that settings file, Claude Code runs no hook. The start then prints one line: the worker gets no role text. Factory also cannot see what this worker does, so its state is `unknown`. `refresh` and `dismiss --idle` do not act on a worker with this state. To correct this, remove the key. When the worker waits at its prompt, end its pane. Then run `factory worker resume ID`.
 
 ### Start a factory
 
@@ -272,7 +271,7 @@ Claude Code saves a conversation at the first prompt. If the last session of the
 
 `start` warns if a worker has no usable id. If `start` cannot confirm a worker, the warning gives the worker's error and remedy. `start` still tries the next worker. The session stays, and the exit code stays 0.
 
-If the coordinator or a worker that `start` tries to resume waits at a folder question, `start` names the session and pane. Answer the question there. Factory never answers it. For a worker, then run `factory worker watch --ready ID`. A coordinator question does not change the exit code.
+If the coordinator or a worker that `start` tries to resume waits at a folder question, `start` names the session and pane. Answer the question there. Factory never answers it. Then run `factory watch %PANE` in the background. A coordinator question does not change the exit code.
 
 One run asks each proxy once.
 
@@ -331,7 +330,7 @@ To end the worker, run `factory dismiss alpha`. It shows what it would do. With 
 - `factory dismiss --idle` does not list this worker.
 - Two workers can use one folder. They then share its files, so they can change the same file. Only the last dismiss changes the settings file.
 
-`start`, `restart`, `reboot`, `refresh`, `worker resume` and `upgrade` work with this worker, and each checks the folder again. If a folder fails the check, `start` and `upgrade` give one warning and continue with the other workers. `refresh` skips the worker with a warning. `restart` and `reboot` check the folder after the stop, so the worker can stay stopped. `worker stop`, `shutdown` and `dismiss` also work when the folder is gone. `worker reset` is not for this worker: use `factory send alpha --clear "TEXT"` or `factory send alpha "/compact"`.
+`start`, `restart`, `reboot`, `refresh`, `worker resume` and `upgrade` work with this worker, and each checks the folder again. If a folder fails the check, `start` and `upgrade` give one warning and continue with the other workers. `refresh` skips the worker with a warning. `restart` and `reboot` check the folder after the stop, so the worker can stay stopped. `worker stop`, `shutdown` and `dismiss` also work when the folder is gone. Use `factory send alpha --clear "text"` to clear it and send text. Use `factory send alpha --compact` to send a compact.
 
 **Known limits**
 
@@ -375,7 +374,7 @@ A folder of `.factory/workers/` with no valid record is named in a warning, and 
 
 For a worker with a folder, `worker list --json`, `status --json` and `board --json` show `project: null` and give its path in `folder`. A worker with a work copy has no `folder` key. The shared report shows `-` for a worker with a folder and does not include the path.
 
-`stalled` is a hint. A long tool call writes no hook event, so a worker in such a call reads as stalled. `worker watch` keeps its own rule for a busy worker.
+`stalled` is a hint. A long tool call writes no hook event, so a worker in such a call reads as stalled.
 
 ```sh
 factory worker mark ID parked
@@ -710,7 +709,7 @@ A resume with `--resume` prints "Resumed" only after the new session proves itse
 
 While Claude Code asks to trust a folder of the launch, the session holds back its hooks, so no line comes. After the last check, the command reads the screen of the pane once and types nothing. A match needs a dialog choice list and both words, "trust" and "folder", on a choice line or the line directly above the choices.
 
-If the screen matches, the exit code is still 3. The message names the question and the reason from the last check. With `worker resume --json`, the `factory.error/v1` document has `error.code` set to `"trust-question-wait"`. The owner can answer in the pane. Then run `factory worker watch --ready ID`. The remedy also names the factory folder step for later starts. If the owner sees no question and the earlier conversation did not load, use the recovery steps above.
+If the screen matches, the exit code is still 3. The message names the question and the reason from the last check. With `worker resume --json`, the `factory.error/v1` document has `error.code` set to `"trust-question-wait"`. The owner can answer in the pane. Then run `factory watch %PANE` in the background. The remedy also names the factory folder step for later starts. If the owner sees no question and the earlier conversation did not load, use the recovery steps above.
 
 ### Shut down, restart and reboot
 
@@ -738,7 +737,7 @@ If the pane matches a folder trust question, `restart` gives the same remedy as 
 
 Then it ends the session as `shutdown` does and starts it again with the recovery of `start`. It prints the command that attaches. Inside the session, `reboot` stops and starts only the workers. The session and the coordinator pane stay. One run asks each proxy once.
 
-`reboot` warns for each worker that it cannot confirm. If a worker or the coordinator waits at a folder question, `reboot` names the session and pane. Answer the question there. For a worker, then run `factory worker watch --ready ID`. If `reboot` cannot confirm one or more workers, the exit code is 1. If all those workers wait at a folder question, the exit code is 3 instead. A coordinator question does not change the exit code.
+`reboot` warns for each worker that it cannot confirm. If a worker or the coordinator waits at a folder question, `reboot` names the session and pane. Answer the question there. Then run `factory watch %PANE` in the background. If `reboot` cannot confirm one or more workers, the exit code is 1. If all those workers wait at a folder question, the exit code is 3 instead. A coordinator question does not change the exit code.
 
 `factory refresh` applies an update to a factory that runs. It restarts the live workers first, then the coordinator in its own pane. It keeps the tmux session, each conversation and each pane's launch `PATH`. If a pane has no launch `PATH`, refresh leaves that pane open. It does not start workers that have no live pane. A worker that it cannot restart gives a warning, for example a worker with no session id. The other sessions restart. If the state of a worker or the coordinator is not known, `refresh` leaves that session open and names it. The other sessions can restart. A skip gives exit code 1 on a completed run.
 
@@ -780,9 +779,9 @@ The command writes a new random token into the pane option `@slot_summon` of the
 
 ```sh
 factory worker new alpha --project web --assignment .factory/orders/task.md
-factory worker watch
-factory worker reset alpha --clear
-factory self reset
+factory watch alpha
+factory send alpha --clear "text"
+factory send "$TMUX_PANE" --compact
 ```
 
 Use `factory send ID TEXT` to give a worker its next task or a short message. For a long task, use a file. These parts help:
@@ -790,30 +789,10 @@ Use `factory send ID TEXT` to give a worker its next task or a short message. Fo
 - **Session names.** `start` and `worker new` start each session with `--name`. The coordinator gets the node id. A worker gets the node id, an underscore and the worker id, for example `demo_alpha`. An id can not hold an underscore, so two nodes with different ids never give the same name. The name is not a word of the pane binding, so a pane that an older version started without a name still binds.
 - **Assignment files.** The assignment folder of a worker is `.factory/workers/ID/inbox/`, and the variable `FACTORY_INBOX` names it. A long task is a file in that folder, and the message names the file. The file is the durable copy of the task.
 - **`--assignment FILE`.** `worker new` copies the file to `assignment.md` in the assignment folder before the worker starts. Before it writes anything, it checks the file. The file can be in any folder that you can read. A relative path that starts with `.factory/orders/` and has no `..` part names that folder of the factory folder, from any folder, for example from `coordinator/`. A file that does not exist, is not a regular file, is larger than 1 MiB, is not UTF-8 or holds a NUL byte exits with code 2. If the copy fails, the command exits with code 1, keeps the worker and does not start it. The message names the copy by hand to `.factory/workers/ID/inbox/assignment.md`, then `factory worker resume ID`. The output has one more line, and `--json` has the field `assignment`. The flags `--assignment`, `--clear`, `--compact`, `--ready` and `--since` exit with code 2 on the `worker` commands that they do not belong to.
-- **`worker watch [ID]... [--ready ID]... [--since TIME]`.** It watches every recorded worker, or the workers that you name. The workers of `--ready` are watched too. A worker with no pane at the start is not checked, and when no worker has a pane the command prints `NO WORKER: no worker has a pane to watch` and exits. That run takes no run marker. Else it checks every 30 seconds, at most 2,880 times (24 hours). It exits at the first check that finds a change.
-
-  For each worker, the watch reports the first change in this order:
-  1. A pane ended, is gone, or does not match the launch of the worker.
-  2. The last-seen line is missing or is not valid.
-  3. The worker finished (JSON kind `finished`).
-  4. The worker waits for an answer (`waits`).
-  5. The worker looks stalled (`stalled?`). Its state is `busy`, and the newer of the event and percent times is older than 15 minutes.
-
-  A worker with no valid line yet gets two checks to write one. This includes the first check. After that, or after the watch reads a valid line, a missing or invalid line is a change. Level kinds (`stalled?`, `waits`) report again at each new run.
-
-  The line keeps the time of the last `Stop`, even if a new turn or a dialog follows it. If an older line has no saved finish time and its event is `Stop`, the watch uses the event time. A finish must be later than the baseline and at or before the check time. The event `SessionStart` sets no finish.
-
-  For the baseline, the watch takes the later of the event and finish times from the first check. The baseline cannot be later than the first check or `--since`. If there is no event time, finish time, or `--since`, there is no baseline time.
-
-  With `--ready ID` (repeat it for more workers), the watch also waits for a worker that waits for you, for example at a dialog: for that worker a missing line, a line that is not valid, the state `waits` and a finish are no change, and the change is `ready` (JSON kind `readyAfterBlock`): a valid line at `at prompt` or `busy` that is newer than the start of the pane. Its pane changes stay changes, and the other workers keep their rules. Each line of a report ends with `last check TIME`, and `--json` has the field `checkedAt`. TIME is a UTC time that ends with Z. Give it to the next run as `--since TIME`, so that the next run reports a finish that came between the two runs. A bad TIME is exit code 2. The output is `CHANGED: ID what last check TIME`, `NO CHANGE: IDs last check TIME` or `NO WORKER: ...`, and the exit code is 0 for all three. One watch runs for each factory folder. A new run in the coordinator pane writes a new token to its run marker, the file `.factory/state/worker-watch-run`, and the older run of the coordinator ends at its next check with `REPLACED: a newer watch runs last check TIME` and exit code 0. So a `--ready` run also replaces the general run, and it watches the other workers as before. A run in any other place takes no run marker and does not read it. It does not replace the run of the coordinator, and a change of the marker does not end it. A run marker that is missing or has no valid token is exit code 1 with `watch marker lost`, for a run in the coordinator pane. A run also ends with `ENDED: the parent process of the watch changed last check TIME` when its parent process changes. No tmux session is exit code 3, a session of another factory folder is 3, a read fault is 1, and an unknown worker id or a record that is not valid is 2. It never types or signals, and it writes only its run marker. `--json` prints `factory.worker-watch/v1`.
-
-  **Limits.** The file keeps only the last finish. If a check finds a pane change, it does not report the finish. A `Stop` that cannot get the file lock in time is lost. If a write replaces a line that is not valid, the file loses the finish. A worker of `--ready` does not report a finish before it is ready.
-
-  **After an update.** Run the watch again in the coordinator pane. The earlier run in that pane ends with `REPLACED:` at its next check.
-
-  Run the watch as a background task of the coordinator. Pass the time of its last report as `--since`. Run it again after `worker new`. Do not run it again for a `REPLACED` report, or the two runs replace each other without end. When the newer run fails with exit code 1, run it again, and tell the user when that fails again. Run it once again after `watch marker lost`, and tell the user when that fails again.
-- **`worker reset ID --clear` or `--compact`.** It types `/clear` or `/compact` into the pane of one worker, and checks that it happened. It is for a worker with a work copy. For a worker with a folder, it exits with code 2 and names `factory send ID --clear TEXT`, or `factory send ID "/compact"`. It exits with code 2 for neither or both flags, and with code 3 when no session runs. It refuses before it types any key, in these cases: the worker has no live pane (3, `factory worker resume ID`) or two (2); the pane is in the slot of the window `view` (3); the hook settings of the work copy lack an event (3, `factory upgrade`, then `factory restart ID`), turn every hook off (3, remove `disableAllHooks`, end the pane, then `factory worker resume ID`); the role text that the session gets at its next start has a fault (1; see "The role text of a worker"); the work is not pushed, the work copy has a changed file or the stash of the repo holds an entry (1); `.factory/workers/ID/inbox/resume.md` is missing, is empty or is over 1 MiB (3); the state is `busy` or `waits` (1); the last-seen line is older than the pane process (3); the pane is in a mode of tmux (3); the pane shows a dialog or text that looks like one (3); the input box is at a different prompt, for example in shell mode (3). Then it types `C-u`, the command and `Enter` in one tmux run, and checks up to 10 times, one second apart. After `--clear` the pointer must name a new session with `SessionStart`. After `--compact` the line must show `PreCompact` or `SessionStart`. No confirmation is exit code 3 (look at the pane, then run it again), and a pane that ends during the check is exit code 1. The output has a verdict line, the age of the resume file and the next step: `factory send ID TEXT`, or `factory restart ID` first when the worker has no name after a clear. `--json` prints `factory.worker-reset/v1`. The files `assignment.md` and `resume.md` stay in the assignment folder.
-- **`self reset`.** It queues a `/compact` for the coordinator itself. Write the resume notes to `.factory/resume/NODE_ID.md` first. The notes can hold the section `Standing routines` (see "Upgrade a factory"). The command exits with code 3 and names the file when it is missing or empty. It also exits with code 3 when the coordinator settings lack one of the 6 hook events (`factory upgrade`, then `factory reboot`), when they turn every hook off, or when a dialog waits in the coordinator pane. It types nothing if the input box is at a different prompt, for example in shell mode (3). On success it prints `QUEUED: the compact runs after the current turn` and exits with code 0. `--json` prints `factory.self-reset/v1`.
+- **`factory watch [ID...]`.** Run it in the background. It checks live sessions every 20 seconds for up to 24 hours. It reports when a session is done, needs an answer or ends. It can also report when a new session is ready.
+- **`factory send ID --clear "text"`.** Clear a session, then send the text.
+- **`factory send ID --compact`.** Send a compact to a session that is idle. The result says if the keys went to the pane.
+- **`factory send "$TMUX_PANE" --compact`.** Queue a compact in this pane.
 
 A changed `session.idle_compaction` value takes effect only after the settings write and a new session start. Run `factory upgrade` first to write the value into existing session files. For one worker, run `factory restart ID`. For the live workers and the coordinator, run `factory refresh`. You can also run `factory reboot` outside the factory session. A clear or compact alone does not apply the change.
 

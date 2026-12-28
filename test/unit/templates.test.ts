@@ -36,16 +36,16 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 15, 'claudeFile', 'f7bbc0769dc5274f879a0ff0b182844aa563d9991cb5e163a97569cea5268f2c'],
-      ['context', 4, 'claudeFile', 'f2790bf2185d06ab74f1ab78bed3ffd2f3e1924b589cb8f10cbe58263ddeb8f8'],
-      ['worker', 11, 'workerFile', '69dec7a7c76a841c1bb05719a72e76c46f526eee015936b513f4283c9d2a631c'],
-      ['worker-context', 4, 'workerFile', '4e4df70fbb7896a779103d8ef2895c611fc743c410701fa1b6bab977cfbe6922'],
+      ['coordinator', 16, 'claudeFile', '7ead8c17e06914a90d3fbbd509ba6e3d5ba75602f963db7219cb9a67f9b20ff3'],
+      ['context', 5, 'claudeFile', '4cbbe96eb69e6e9b4fa440a71c1e7e3d14917507cedbaffd9278a0eaed9b8d61'],
+      ['worker', 12, 'workerFile', '85be764105fb4001281b73907e9a4ae1fccba805e93a5347d9b3107998be5550'],
+      ['worker-context', 5, 'workerFile', '81e1093b4e19002fc2853acc4aee6e1f9d37052d51d2c6abe58a8d0460b289c8'],
     ],
     [
-      ['manager', 7, 'claudeFile', '0621aee374fd90022380b1826fdabe516ef58f494802d42798cac2563252ecda'],
-      ['context', 4, 'claudeFile', 'f2790bf2185d06ab74f1ab78bed3ffd2f3e1924b589cb8f10cbe58263ddeb8f8'],
-      ['worker', 11, 'workerFile', '436a2d34eb28fc938f6c7ba0db8f3ac9c90c0e2646f4594d7b523fb082ee822c'],
-      ['worker-context', 4, 'workerFile', '4e4df70fbb7896a779103d8ef2895c611fc743c410701fa1b6bab977cfbe6922'],
+      ['manager', 8, 'claudeFile', 'febc9f3c02266e4da4d50f9655e716f6aece84a3ed664692eb0c63543bf15799'],
+      ['context', 5, 'claudeFile', '4cbbe96eb69e6e9b4fa440a71c1e7e3d14917507cedbaffd9278a0eaed9b8d61'],
+      ['worker', 12, 'workerFile', 'de11bcc7f6c78fee8ee7f7117c231357a837c2619bafcc353d0bb9084d20df70'],
+      ['worker-context', 5, 'workerFile', '81e1093b4e19002fc2853acc4aee6e1f9d37052d51d2c6abe58a8d0460b289c8'],
     ],
   ]);
 });
@@ -131,27 +131,27 @@ const summary = (blocks: readonly { name: string; version: number; target: strin
 describe('block templates', () => {
   it('gives layer 1 the coordinator and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
-      ['coordinator', 15, 'claudeFile'],
-      ['context', 4, 'claudeFile'],
-      ['worker', 11, 'workerFile'],
-      ['worker-context', 4, 'workerFile'],
+      ['coordinator', 16, 'claudeFile'],
+      ['context', 5, 'claudeFile'],
+      ['worker', 12, 'workerFile'],
+      ['worker-context', 5, 'workerFile'],
     ]);
   });
 
   it('gives layer 2 the manager and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(2)))).toEqual([
-      ['manager', 7, 'claudeFile'],
-      ['context', 4, 'claudeFile'],
-      ['worker', 11, 'workerFile'],
-      ['worker-context', 4, 'workerFile'],
+      ['manager', 8, 'claudeFile'],
+      ['context', 5, 'claudeFile'],
+      ['worker', 12, 'workerFile'],
+      ['worker-context', 5, 'workerFile'],
     ]);
   });
 
   it.each([3, 4, 16])('gives layer %i the context and worker blocks without a home role block', (layer) => {
     expect(summary(blockTemplatesFor(blockInput(layer)))).toEqual([
-      ['context', 4, 'claudeFile'],
-      ['worker', 11, 'workerFile'],
-      ['worker-context', 4, 'workerFile'],
+      ['context', 5, 'claudeFile'],
+      ['worker', 12, 'workerFile'],
+      ['worker-context', 5, 'workerFile'],
     ]);
   });
 
@@ -345,16 +345,23 @@ describe('the facts of the coordinator text', () => {
     );
   });
 
-  it('tells how the watch, the clear and the compact work', () => {
-    expect(coordinator).toContain('It ends at its first report, or after 24 hours with no change.');
+  it('names the watch and merge commands as background tasks', () => {
+    expect(coordinator).toContain('`factory watch [ID...]` reports when a session is done, needs an answer or ends. Run it in the background.');
+    expect(coordinator).toContain('`factory pr merge PR --wait` waits for checks to pass, then merges. Run it in the background.');
+  });
+
+  it('names the send commands for a long task, a clear and a compact', () => {
+    expect(coordinator).toContain('`factory send ID --file -` reads a long task from standard input.');
     const context = bodyIn(layer1Blocks, 'context');
-    expect(context).toContain('To clear a worker with a work copy, use `factory worker reset <id> --clear`. To compact it, use `factory worker reset <id> --compact`.');
-    expect(context).toContain('To clear a worker with a folder, use `factory send <id> --clear TEXT`.');
-    expect(context).toContain('write the resume file `../.factory/resume/demo.md`, then run `factory self reset`');
+    expect(context).toContain('`factory send ID --clear "text"` clears a session, then sends the text.');
+    expect(context).toContain('`factory send ID --compact` sends a compact to a session that is idle.');
+    for (const name of ['context', 'worker-context']) {
+      expect(bodyIn(layer1Blocks, name)).toContain('`factory send "$TMUX_PANE" --compact` queues a compact in this pane.');
+    }
   });
 });
 
-it.each(['context', 'worker-context'])('tells the %s session how to use notes after a reset', (name) => {
+it.each(['context', 'worker-context'])('tells the %s session how to use notes after a clear or compact', (name) => {
   const block = layer1Blocks.find((candidate) => candidate.name === name);
   expect(block?.body).toMatch(/- After a clear or a compact, run `factory note` and read your resume file\.$/);
 });
@@ -522,8 +529,8 @@ describe('the worker file templates of a config (workerFileTemplatesFor)', () =>
   it('puts the setup worker block after the worker and context blocks', () => {
     const templates = workerFileTemplatesFor(config, worker);
     expect(summary(templates)).toEqual([
-      ['worker', 11, 'workerFile'],
-      ['worker-context', 4, 'workerFile'],
+      ['worker', 12, 'workerFile'],
+      ['worker-context', 5, 'workerFile'],
       ['setup-worker', 1, 'workerFile'],
     ]);
     expect(templates[2]?.body).toBe(worker);

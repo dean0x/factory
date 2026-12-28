@@ -13,7 +13,7 @@ const NODE = 'demo';
 const COORDINATOR_PANE = '%0';
 const SLOT_PANE = '%1';
 /** The command that a person runs again, without the program name. */
-const AGAIN = 'worker reset alpha --clear';
+const AGAIN = 'refresh';
 
 const session = { effort: 'high', model: 'default', proxyBaseUrl: null, path: '/bin', agent: 'claude' } as const;
 

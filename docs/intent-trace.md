@@ -57,7 +57,7 @@ How to read the table:
 | Design v2 and a new roadmap replace FAC-M2 to FAC-M7 | §9 | None. `docs/design.md` and `docs/roadmap-v2.md` are the result | not applicable: the answer is the two documents |
 | The review of the v2 code covers the FAC-M1 setup and upgrade code | §9 | FAC-M2: `scripts/check-review-scope.sh docs/reviews/fac-m2-review-summary.md` exits 0 | covered |
 | FAC-M1 goes to `dean0x/factory` as it is | §9 | FAC-M1 is done (PR #1) | covered |
-| The doorbell inbox goes into FAC-M4 | §4.12 | `factory send` replaces the inbox. FAC-M4: session-name, `worker new --assignment`, `worker reset` and `worker watch` tests | covered |
+| The doorbell inbox goes into FAC-M4 | §4.12 | `factory send` replaces the inbox. FAC-M4: session-name, `worker new --assignment`, `send` and `watch` tests | covered |
 | The git commands across work copies (`factory copies`) go into FAC-M5 and FAC-M5b | §4.2 | FAC-M5: `copies list` and `copies status` tests. FAC-M5b: `copies sync` and `copies clean` tests | covered |
 | The rest of the 8 firstmate ideas, and `inbox next` and `inbox ack` | §4.8, §4.12 | Idea 3 and idea 4: FAC-M8 (`node tree` test, inherit list test). Idea 5: FAC-M5 (report tests) and FAC-M8 (rollup). Idea 8: FAC-M3 (`state pull` and `upgrade` on a dirty state repo). `inbox next` and `inbox ack`: retired, because `factory send` replaces the inbox (no records) | covered |
 | Build order M2, M4, M5, M6, M7, M11, M5b, then M3, M8, M10, M9 | §9 | None. The table "Milestones" of the roadmap holds the order. FAC-M5b comes after FAC-M7. FAC-M11 comes after FAC-M7 and before FAC-M5b and FAC-M3. FAC-M10 comes after FAC-M8 and before FAC-M9 | not applicable: a build order, not a feature |

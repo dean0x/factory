@@ -19,7 +19,6 @@ import { runNote } from '../commands/note.js';
 import { runEpic } from '../commands/epic.js';
 import { runRefreshCommand } from '../commands/refresh.js';
 import { runRequest } from '../commands/request.js';
-import { runSelf } from '../commands/self.js';
 import { invalidSendFlags, runSend } from '../commands/send.js';
 import { runStart } from '../commands/start.js';
 import { runState } from '../commands/state.js';
@@ -29,7 +28,7 @@ import { runUpgrade } from '../commands/upgrade.js';
 import { runUsageRefresh } from '../commands/usage-refresh.js';
 import { runUsage } from '../commands/usage.js';
 import { runVersion } from '../commands/version.js';
-import { runWorker } from '../commands/worker.js';
+import { runWorker, workerUsageMessage } from '../commands/worker.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import {
@@ -113,7 +112,7 @@ export interface Command {
    * For a command whose exit codes overlap with the codes of its child: the message of a usage error of the line, as the command
    * prints it. The command marks its own error lines, so a person can tell them from the output of the child.
    */
-  readonly usageMessage?: (message: string) => string;
+  readonly usageMessage?: (message: string, args: readonly string[]) => string;
   /** For a command that reports flag errors on stdout without the parser's raw error text. */
   readonly invalidFlags?: (args: readonly string[]) => CommandOutput;
   run(given: Given, deps: Deps): Promise<CliResult<CommandOutput>>;
@@ -458,14 +457,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.worker,
-    summary: `Make, run, reset and mark the ${roles.worker}s of the ${roles.node}.`,
+    usageMessage: workerUsageMessage,
+    summary: `Make, run and mark the ${roles.worker}s of the ${roles.node}.`,
     usage: [
       `${commandText(commandLines.workerNew)} ID (${flagText(flags.project)} PROJECT | ${flagText(flags.in)} FOLDER) [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerStop)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerResume)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerSummon)} ID [${flagText(flags.for)} TIME] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.workerReset)} ID ${flagText(flags.clear)}|${flagText(flags.compact)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerMark)} ID ${[...Object.values(workerHold.words), workerHold.none].join('|')} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
@@ -501,18 +500,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'boolean',
         description: 'No effect. The command asks no question about the Claude Code settings.',
       },
-      [flags.clear]: {
-        type: 'boolean',
-        description:
-          `With ${workerCommands.reset}: clear the session of the ${roles.worker} (types ${typing.lines.clear} in its pane). ` +
-          `The ${roles.worker} starts a new session.`,
-      },
-      [flags.compact]: {
-        type: 'boolean',
-        description:
-          `With ${workerCommands.reset}: compact the session of the ${roles.worker} (types ${typing.lines.compact} in its pane). ` +
-          `The session continues with a short summary.`,
-      },
     },
     run: (given, deps) =>
       runWorker(
@@ -524,8 +511,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           project: given.string(flags.project),
           folder: given.string(flags.in),
           duration: given.string(flags.for),
-          clear: given.bool(flags.clear),
-          compact: given.bool(flags.compact),
           assignment: given.string(flags.assignment),
         },
         registry,
@@ -538,16 +523,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     positionals: true,
     options: {},
     run: (given, deps) => runNote(deps, given.positionals(), registry),
-  },
-  {
-    name: commands.self,
-    summary:
-      `Queue ${typing.lines.compact} in the pane of the ${roles.coordinator}. The ${roles.coordinator} runs it ` +
-      `after it wrote its resume notes.`,
-    usage: `${commandText(commandLines.selfReset)} [${flagText(flags.home)} DIR]`,
-    positionals: true,
-    options: { [flags.home]: foundHomeOption },
-    run: (given, deps) => runSelf(deps, { home: given.string(flags.home), words: given.positionals() }, registry),
   },
   {
     name: commands.layout,

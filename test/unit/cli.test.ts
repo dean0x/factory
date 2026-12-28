@@ -20,7 +20,6 @@ import {
   flags,
   itemCommands,
   requestCommands,
-  selfCommands,
   trackCommands,
   workerCommands,
 } from '../../src/names.js';
@@ -546,7 +545,7 @@ describe('control characters in error text', () => {
   });
 });
 
-describe('the worker and self commands in the command line', () => {
+describe('the worker and refresh commands in the command line', () => {
   /** A node in the factory list, with a tmux session of the node unless `session` is false, and no worker. */
   const made = (session = true) => {
     const { handler } = tmuxHandler({ sessions: session ? { [NODE]: HOME } : {}, panes: [] });
@@ -580,30 +579,25 @@ describe('the worker and self commands in the command line', () => {
     }
   });
 
-  it('shows one usage line for each subcommand of worker and of self', () => {
+  it('shows one usage line for each subcommand of worker', () => {
     const usageOf = (name: string): string => commandTable.find((command) => command.name === name)?.usage ?? '';
     for (const subcommand of Object.values(workerCommands)) {
       expect(usageOf(commands.worker), subcommand).toContain(`factory ${commands.worker} ${subcommand} `);
     }
-    for (const subcommand of Object.values(selfCommands)) {
-      expect(usageOf(commands.self), subcommand).toContain(`factory ${commands.self} ${subcommand} `);
-    }
   });
 
-  it('does not accept watch as a worker subcommand', async () => {
+  it.each([
+    [['worker', 'watch'], 'unknown subcommand "watch"'],
+    [['worker', 'reset', 'alpha', '--clear'], 'unknown subcommand "reset"'],
+    [['worker', 'reset', 'alpha', '--compact'], 'unknown subcommand "reset"'],
+    [['worker', 'reset'], 'unknown subcommand "reset"'],
+    [['self', 'reset'], 'unknown command "self"'],
+  ])('rejects removed command %j before it runs a program', async (argv, message) => {
     const { deps } = made();
-    const result = await runOn(deps, ['worker', 'watch']);
+    const result = await runOn(deps, argv);
     expect(result.code).toBe(2);
-    expect(result.err).toContain('unknown subcommand "watch"');
+    expect(result.err).toContain(message);
     expect(deps.calls).toEqual([]);
-  });
-
-  it('shows the usage and flags of worker reset in worker help', async () => {
-    const result = await run(['worker', '--help']);
-    expect(result.code).toBe(0);
-    expect(result.out).toContain('factory worker reset ID --clear|--compact [--home DIR]');
-    expect(result.out).toMatch(/--clear\s+With reset: clear the session of the worker/);
-    expect(result.out).toMatch(/--compact\s+With reset: compact the session of the worker/);
   });
 
   it('shows the assignment flag in the usage of worker new and in the flag list of worker', async () => {
@@ -613,14 +607,6 @@ describe('the worker and self commands in the command line', () => {
     expect(result.out).toMatch(/--yes\s+No effect\./);
     expect(result.out).toMatch(/--assignment FILE\s+With new: copy the text of FILE/);
     expect(result.out).toContain('.factory/orders/');
-  });
-
-  it('lists self in the help, and shows the usage of self reset', async () => {
-    const listed = await run(['help']);
-    expect(listed.out).toMatch(/\n {2}self {6}\S/);
-    const result = await run(['self', '--help']);
-    expect(result.code).toBe(0);
-    expect(result.out).toContain('Usage: factory self reset [--home DIR]');
   });
 
   it('names both template files under the overwrite flag in upgrade help', async () => {
@@ -637,42 +623,9 @@ describe('the worker and self commands in the command line', () => {
   });
 
   it.each([
-    ['worker reset with no flag', ['worker', 'reset', 'alpha'], 'needs one of --clear and --compact'],
-    ['worker reset with both flags', ['worker', 'reset', 'alpha', '--clear', '--compact'], 'and not both'],
-    ['worker reset with no id', ['worker', 'reset', '--clear'], 'takes one argument'],
-    ['worker reset with two ids', ['worker', 'reset', 'alpha', 'beta', '--clear'], 'takes one argument'],
-    ['self with no subcommand', ['self'], 'needs a subcommand: reset'],
-    ['self with an unknown subcommand', ['self', 'nope'], 'unknown subcommand "nope"'],
-    ['self reset with a word', ['self', 'reset', 'now'], 'takes no argument'],
-  ])('exits 2 for %s, and runs no program', async (_name, argv, message) => {
-    const { deps } = made();
-    const result = await runOn(deps, [...argv, '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain(message);
-    expect(deps.calls).toEqual([]);
-  });
-
-  it.each([
-    ['worker stop with --clear', ['worker', 'stop', 'alpha', '--clear'], '--clear belongs to reset only'],
-    ['worker stop with --compact', ['worker', 'stop', 'alpha', '--compact'], '--compact belongs to reset only'],
-    ['worker new with --clear', ['worker', 'new', 'alpha', '--project', 'web', '--clear'], '--clear belongs to reset only'],
-    ['worker resume with --compact', ['worker', 'resume', 'alpha', '--compact'], '--compact belongs to reset only'],
-    ['worker summon with --clear', ['worker', 'summon', 'alpha', '--clear'], '--clear belongs to reset only'],
-    ['worker list with --clear', ['worker', 'list', '--clear'], '--clear belongs to reset only'],
-    ['worker stop with both flags', ['worker', 'stop', 'alpha', '--clear', '--compact'], '--clear and --compact belong to reset only'],
-  ])('exits 2 for %s, names reset, and runs no program', async (_name, argv, message) => {
-    const { deps } = made();
-    const result = await runOn(deps, [...argv, '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain(message);
-    expect(deps.calls).toEqual([]);
-  });
-
-  it.each([
     ['worker stop', ['worker', 'stop', 'alpha']],
     ['worker resume', ['worker', 'resume', 'alpha']],
     ['worker summon', ['worker', 'summon', 'alpha']],
-    ['worker reset', ['worker', 'reset', 'alpha', '--clear']],
     ['worker list', ['worker', 'list']],
   ])('exits 2 for %s with --assignment, names new, and runs no program', async (_name, argv) => {
     const { deps } = made();
@@ -686,21 +639,6 @@ describe('the worker and self commands in the command line', () => {
     const result = await runOn(made().deps, ['worker', 'nope', '--assignment', 'task.md', '--home', HOME]);
     expect(result.code).toBe(2);
     expect(result.err).toContain('unknown subcommand "nope"');
-  });
-
-  it.each([['--clear'], ['--compact']])('runs worker reset with %s for any caller, and exits 2 for an id that has no record', async (flag) => {
-    const result = await runOn(made().deps, ['worker', 'reset', 'ghost', flag, '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('the worker ghost has no record');
-  });
-
-  it.each([
-    ['worker reset', ['worker', 'reset', 'alpha', '--clear']],
-    ['self reset', ['self', 'reset']],
-  ])('exits 3 for %s when no session of the node runs, and names factory start', async (_name, argv) => {
-    const result = await runOn(made(false).deps, [...argv, '--home', HOME]);
-    expect(result.code).toBe(3);
-    expect(result.err).toContain('"factory start"');
   });
 });
 

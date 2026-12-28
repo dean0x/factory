@@ -12,14 +12,12 @@ import {
   blobTextOf,
   commonDirOf,
   defaultBranchOf,
-  fetchBranches,
   gitClone,
   headEntriesAt,
   headOf,
   ignoredFilesOf,
   ignoredPathsOf,
   initRootRepo,
-  isAncestor,
   isFileMode,
   isWorkTreeRoot,
   LINK_MODE,
@@ -27,7 +25,6 @@ import {
   MAX_IGNORE_PATHS,
   MAX_SCAN_ENTRIES,
   originUrlOf,
-  remoteBranchHeadOf,
   remoteDefaultBranchOf,
   removeWorkTree,
   requireStateRepoCommit,
@@ -46,7 +43,6 @@ import { commands, trackedFiles } from '../../src/names.js';
 import { boardAtHead } from '../../src/state/head-board.js';
 import { createFakeDeps, exited, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import {
-  FILE_MONITOR_OFF_WORD,
   gitHandler,
   NO_REPO_AT_MOUNT_POINT,
   STATE_GIT,
@@ -484,16 +480,12 @@ describe('git: the status of a state repo', () => {
 describe('git: the repository of a named folder', () => {
   const dir = '/w/node';
   const copy = '/w/copy';
-  const gitDir = '/w/git';
   const sha = 'a'.repeat(40);
   const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<unknown>])[] = [
     ['initRootRepo', (deps) => initRootRepo(deps, dir, { paths: ['setup'], message: 'first', branch: 'main' })],
     ['gitClone', (deps) => gitClone(deps, copy, dir)],
     ['addWorkTree', (deps) => addWorkTree(deps, dir, 'work', copy)],
     ['removeWorkTree', (deps) => removeWorkTree(deps, dir, copy)],
-    ['fetchBranches', (deps) => fetchBranches(deps, dir, 'origin', 'work')],
-    ['remoteBranchHeadOf', (deps) => remoteBranchHeadOf(deps, dir, 'origin', 'main')],
-    ['isAncestor', (deps) => isAncestor(deps, dir, sha, 'b'.repeat(40))],
     ['stashCountOf', (deps) => stashCountOf(deps, dir)],
     ['commonDirOf', (deps) => commonDirOf(deps, dir)],
     ['originUrlOf', (deps) => originUrlOf(deps, dir)],
@@ -506,8 +498,6 @@ describe('git: the repository of a named folder', () => {
     ['ignoredPathsOf', (deps) => ignoredPathsOf(deps, dir, ['note'])],
     ['headEntriesAt', (deps) => headEntriesAt(deps, dir, 'note')],
     ['blobTextOf', (deps) => blobTextOf(deps, dir, sha)],
-    ['headOf', (deps) => headOf(deps, dir, { gitDir })],
-    ['statusOf', (deps) => statusOf(deps, dir, { gitDir })],
     ['ignoredFilesOf', (deps) => ignoredFilesOf(deps, dir, 1)],
   ];
 
@@ -998,7 +988,7 @@ describe('git: files marked in a linked work tree', () => {
       const gitDir = join(clone, '.git', 'worktrees', 'copy');
       const before = await readFile(join(gitDir, 'index'));
 
-      const status = await statusOf(deps, copy, { gitDir });
+      const status = await statusOf(deps, copy, { fileMonitorOff: true });
       expect(status.ok ? status.value.map(({ path }) => path).sort() : status).toEqual([odd, 'executable', 'link']);
       expect((await readFile(join(gitDir, 'index'))).equals(before)).toBe(true);
     } finally {
@@ -1046,8 +1036,6 @@ it('finds a marked edit when the sparse index lists more than one MiB', async ()
 describe('git: the checks before a work copy is freed', () => {
   const COPY = '/w/node/work-copies/web/alpha';
   const CLONE = '/w/node/web';
-  const HEAD = '3b9f379c935c5c919fc9b946a5103110cdeed1f3';
-  const REMOTE_HEAD = 'edb1527b23ccdb7ac7d3ae02584b377b406514fe';
 
   const asked = (answer: ReturnType<RunHandler>) => {
     const calls: string[][] = [];
@@ -1059,121 +1047,6 @@ describe('git: the checks before a work copy is freed', () => {
     });
     return { deps, calls };
   };
-
-  describe('the reads of a work copy with the git folder that its clone keeps for it', () => {
-    const GIT_DIR = '/w/node/web/.git/worktrees/alpha';
-    const named = ['-C', COPY, '-c', FILE_MONITOR_OFF_WORD, '--git-dir', GIT_DIR, '--work-tree', COPY];
-
-    it('reads the last commit from that git folder, with the file monitor off', async () => {
-      const { deps, calls } = asked(exited(0, `${HEAD}\n`));
-      expect(await headOf(deps, COPY, { gitDir: GIT_DIR })).toEqual({ ok: true, value: HEAD });
-      expect(calls).toEqual([[...named, 'rev-parse', '--verify', 'HEAD']]);
-    });
-
-    it('reads the changes from that git folder, with the file monitor off', async () => {
-      const calls: string[][] = [];
-      const deps = createFakeDeps({ run: ({ args }) => {
-        calls.push([...args]);
-        return exited(0, args.includes('status') ? ' M a.ts\0' : '');
-      } });
-      expect(await statusOf(deps, COPY, { gitDir: GIT_DIR })).toEqual({ ok: true, value: [{ index: ' ', tree: 'M', path: 'a.ts' }] });
-      expect(calls).toEqual([
-        [...named, '--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all'],
-        [...named, 'ls-files', '-v', '--stage', '-z'],
-      ]);
-    });
-  });
-
-  describe('the fetch of the branches of one remote', () => {
-    it('fetches the branches under one prefix from one remote, drops the ones that the remote lost, and fetches no tag', async () => {
-      const { deps, calls } = asked(exited(0));
-      expect(await fetchBranches(deps, COPY, 'origin', 'worker')).toEqual({ ok: true, value: undefined });
-      expect(calls).toEqual([['-C', COPY, 'fetch', '--prune', '--no-tags', 'origin', '+refs/heads/worker/*:refs/remotes/origin/worker/*']]);
-    });
-
-    it('fetches each extra branch by name in the same call, so one fetch updates every copy that a check reads', async () => {
-      const { deps, calls } = asked(exited(0));
-      expect(await fetchBranches(deps, COPY, 'origin', 'worker', ['main'])).toEqual({ ok: true, value: undefined });
-      expect(calls).toEqual([
-        ['-C', COPY, 'fetch', '--prune', '--no-tags', 'origin', '+refs/heads/worker/*:refs/remotes/origin/worker/*', '+refs/heads/main:refs/remotes/origin/main'],
-      ]);
-    });
-
-    it('refuses an extra branch that is not a branch name before any call', async () => {
-      const { deps, calls } = asked(exited(0));
-      expect(await fetchBranches(deps, COPY, 'origin', 'worker', ['--upload-pack=x'])).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      expect(calls).toEqual([]);
-    });
-
-    it('is a failure that names the remote and the exit code when git can not fetch', async () => {
-      const { deps } = asked(exited(128, '', 'fatal: unable to access the remote\n'));
-      expect(await fetchBranches(deps, COPY, 'origin', 'worker')).toMatchObject({
-        ok: false,
-        error: { kind: 'failure', message: 'cannot fetch origin: git exited with 128 (fatal: unable to access the remote)' },
-      });
-    });
-
-    it('is a failure when git can not run', async () => {
-      const { deps } = asked(failure('cannot run git: ENOENT'));
-      expect(await fetchBranches(deps, COPY, 'origin', 'worker')).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    });
-
-    it.each([['-x', 'worker'], ['origin', '--upload-pack=x'], ['', 'worker'], ['origin', '']])(
-      'refuses the remote %j and the prefix %j before any call',
-      async (remote, prefix) => {
-        const { deps, calls } = asked(exited(0));
-        expect(await fetchBranches(deps, COPY, remote, prefix)).toMatchObject({ ok: false, error: { kind: 'failure' } });
-        expect(calls).toEqual([]);
-      },
-    );
-  });
-
-  describe('the head of a branch of the remote', () => {
-    it('is the commit id that the remote branch names after the fetch', async () => {
-      const { deps, calls } = asked(exited(0, `${REMOTE_HEAD}\n`));
-      expect(await remoteBranchHeadOf(deps, COPY, 'origin', 'worker/alpha')).toEqual({ ok: true, value: REMOTE_HEAD });
-      expect(calls).toEqual([['-C', COPY, 'rev-parse', '--verify', '--quiet', 'refs/remotes/origin/worker/alpha']]);
-    });
-
-    it('is null when the remote has no such branch', async () => {
-      expect(await remoteBranchHeadOf(asked(exited(1)).deps, COPY, 'origin', 'worker/alpha')).toEqual({ ok: true, value: null });
-    });
-
-    it('is a failure for any other exit code, and for a name that is not a branch name', async () => {
-      expect(await remoteBranchHeadOf(asked(exited(128)).deps, COPY, 'origin', 'worker/alpha')).toMatchObject({ ok: false });
-      const { deps, calls } = asked(exited(0, `${REMOTE_HEAD}\n`));
-      expect(await remoteBranchHeadOf(deps, COPY, 'origin', '--all')).toMatchObject({ ok: false });
-      expect(calls).toEqual([]);
-    });
-  });
-
-  describe('the ancestor test', () => {
-    it('is true when no commit of the first commit is missing from the second: git counts 0', async () => {
-      const { deps, calls } = asked(exited(0, '0\n'));
-      expect(await isAncestor(deps, COPY, HEAD, REMOTE_HEAD)).toEqual({ ok: true, value: true });
-      expect(calls).toEqual([['-C', COPY, 'rev-list', '--count', `${REMOTE_HEAD}..${HEAD}`]]);
-    });
-
-    it('is false when git counts a commit that the second commit lacks', async () => {
-      expect(await isAncestor(asked(exited(0, '3\n')).deps, COPY, HEAD, REMOTE_HEAD)).toEqual({ ok: true, value: false });
-    });
-
-    it('is a failure for a bad exit code and for text that is no count: an error is never read as either answer', async () => {
-      expect(await isAncestor(asked(exited(128, '', 'fatal: bad revision\n')).deps, COPY, HEAD, REMOTE_HEAD)).toMatchObject({
-        ok: false,
-        error: { kind: 'failure' },
-      });
-      expect(await isAncestor(asked(exited(0, '')).deps, COPY, HEAD, REMOTE_HEAD)).toMatchObject({ ok: false });
-      expect(await isAncestor(asked(exited(0, 'zero\n')).deps, COPY, HEAD, REMOTE_HEAD)).toMatchObject({ ok: false });
-    });
-
-    it('refuses a word that is not a commit id, before any call', async () => {
-      const { deps, calls } = asked(exited(0));
-      expect(await isAncestor(deps, COPY, '--help', REMOTE_HEAD)).toMatchObject({ ok: false });
-      expect(await isAncestor(deps, COPY, HEAD, 'origin/main')).toMatchObject({ ok: false });
-      expect(calls).toEqual([]);
-    });
-  });
 
   describe('the stash', () => {
     it('counts the entries of the stash list', async () => {

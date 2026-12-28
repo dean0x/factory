@@ -33,17 +33,14 @@ export const parseGithubRepo = (url: string): string | null => {
 const FILE_MONITOR_OFF = 'core.fsmonitor=';
 
 export interface GitReadOptions {
-  /** Use this repo instead of the `.git` entry in the work tree. This also turns off the file monitor. */
-  readonly gitDir?: string;
   /** Turn off the file monitor without a change to repo discovery. */
   readonly fileMonitorOff?: boolean;
 }
 
 /** The first words of a git command in the folder `dir`. */
-const gitIn = (dir: string, { gitDir, fileMonitorOff }: GitReadOptions): readonly string[] => [
+const gitIn = (dir: string, { fileMonitorOff }: GitReadOptions): readonly string[] => [
   '-C', dir,
-  ...(gitDir !== undefined || fileMonitorOff === true ? ['-c', FILE_MONITOR_OFF] : []),
-  ...(gitDir === undefined ? [] : ['--git-dir', gitDir, '--work-tree', dir]),
+  ...(fileMonitorOff === true ? ['-c', FILE_MONITOR_OFF] : []),
 ];
 
 type GitRun = (args: readonly string[]) => Promise<CliResult<RunOutput>>;
@@ -1044,77 +1041,6 @@ export interface IndexEntry {
 
 /** `<mode> <id> <stage>TAB<path>`: the line of `git ls-files --stage -z`. */
 const INDEX_ENTRY = /^(\d{6}) ([0-9a-f]{40,64}) (\d)\t([\s\S]+)$/;
-
-/** The longest wait for a fetch: it reads the network. */
-const FETCH_TIMEOUT_MS = 60_000;
-
-/** The glob of a refspec: every branch below a prefix. */
-const ALL_BELOW = '*';
-
-/**
- * Fetch the branches under `<prefix>/` of one remote into `refs/remotes/<remote>/<prefix>/`, in one call. A branch that the remote
- * no longer has is dropped from the local copies (`--prune`, limited to this prefix), so after a fetch that worked, a local copy
- * is the state of the remote now: it is never an older answer. A failed fetch leaves the copies as they were, and the caller must
- * not use them. Each branch of `also` is fetched by its name in the same call, so one fetch updates every copy that a check reads.
- * No tag is fetched. The remote, the prefix and the names must be branch names, so no word acts as an option.
- */
-export const fetchBranches = async (
-  deps: Deps,
-  dir: string,
-  remote: string,
-  prefix: string,
-  also: readonly string[] = [],
-): Promise<CliResult<void>> => {
-  if (!isBranchName(remote) || !isBranchName(prefix) || !also.every(isBranchName)) {
-    return failure('cannot fetch: the remote, the branch prefix and the branches must be names');
-  }
-  const what = `fetch ${remote}`;
-  const refspecs = [
-    `+refs/heads/${prefix}/${ALL_BELOW}:refs/remotes/${remote}/${prefix}/${ALL_BELOW}`,
-    ...also.map((branch) => `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`),
-  ];
-  const result = await gitAt(deps, dir, { timeoutMs: FETCH_TIMEOUT_MS })(['fetch', '--prune', '--no-tags', remote, ...refspecs]);
-  if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
-    return failure(`cannot ${what}: git took longer than ${FETCH_TIMEOUT_MS / 1000} seconds`);
-  }
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  return result.value.exitCode === 0 ? ok(undefined) : exitFailure(what, result.value.exitCode, result.value.stderr);
-};
-
-/**
- * The commit id that the branch of a remote has in the local copies (`refs/remotes/<remote>/<branch>`), or null when there is no
- * such copy. The caller fetches first (`fetchBranches`), because a copy that no fetch updated is an old answer.
- */
-export const remoteBranchHeadOf = async (
-  deps: Deps,
-  dir: string,
-  remote: string,
-  branch: string,
-): Promise<CliResult<string | null>> => {
-  if (!isBranchName(remote) || !isBranchName(branch)) return failure('cannot look for a remote branch: the names must be branch names');
-  const what = `look for the branch ${branch} of ${remote}`;
-  const result = await gitAt(deps, dir)(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`]);
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  if (result.value.exitCode === 1) return ok(null);
-  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
-  const id = result.value.stdout.trim();
-  return OBJECT_ID.test(id) ? ok(id) : failure(`cannot ${what}: git printed text that is not a commit id`);
-};
-
-/**
- * True when the commit `ancestor` is the commit `descendant` or lies below it. Git counts the commits that `ancestor` holds and
- * `descendant` lacks: a count of 0 means that every commit of `ancestor` is on `descendant`. A bad exit code and text that is no
- * count are failures, so an error is never read as either answer. Both words must be commit ids.
- */
-export const isAncestor = async (deps: Deps, dir: string, ancestor: string, descendant: string): Promise<CliResult<boolean>> => {
-  if (!OBJECT_ID.test(ancestor) || !OBJECT_ID.test(descendant)) return failure('cannot compare commits: a commit id is not valid');
-  const what = 'compare two commits';
-  const result = await gitAt(deps, dir)(['rev-list', '--count', `${descendant}..${ancestor}`]);
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
-  const count = result.value.stdout.trim();
-  return /^\d+$/.test(count) ? ok(count === '0') : failure(`cannot ${what}: git printed text that is not a count`);
-};
 
 /**
  * The count of entries in the stash of the repo of `dir`. Every work tree of one repo shares one stash. A failure is never a count:

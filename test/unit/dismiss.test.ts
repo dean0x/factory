@@ -16,7 +16,6 @@ import { ok } from '../../src/core/result.js';
 import { dismissWords, files, hookNames, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
-import { fetchClone, planDismiss, unpushedReasons } from '../../src/workers/dismiss.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { readWorkerRecord, writeWorkerRecord, type SettingsFacts } from '../../src/workers/registry.js';
 import type { WorkItem, WorkItemPort } from '../../src/workers/work-items.js';
@@ -1242,85 +1241,6 @@ describe('dismiss ID: the path of the work copy', () => {
 });
 
 /** The path checks at the end of `worker reset`. */
-describe('planDismiss: the git link of the work copy', () => {
-  const link = `${ALPHA}/.git`;
-  const WORDS = { again: 'worker reset alpha', command: 'worker reset', verb: 'use' };
-
-  it('gives the git folder that the clone keeps for the work copy', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }] });
-    expect(await planDismiss(made.deps, HOME, sampleConfig(), { id: 'alpha', project: 'web' }, WORDS)).toMatchObject({
-      ok: true, value: { clone: cloneOf('web'), workCopy: ALPHA, gitDir: adminOf('alpha'), branch: 'worker/alpha' },
-    });
-  });
-
-  it.each<[string, (made: Made) => void]>([
-    [
-      'names a folder inside the work copy that holds a matching back link',
-      (made) => {
-        made.deps.seed(link, `gitdir: ${ALPHA}/x\n`);
-        made.deps.seed(`${ALPHA}/x/gitdir`, `${link}\n`);
-      },
-    ],
-    [
-      'names a relative folder inside the work copy that holds a matching back link',
-      (made) => {
-        made.deps.seed(link, 'gitdir: ./x\n');
-        made.deps.seed(`${ALPHA}/x/gitdir`, `${link}\n`);
-      },
-    ],
-    [
-      'names the git folder of the clone itself',
-      (made) => {
-        made.deps.seed(link, `gitdir: ${cloneOf('web')}/.git\n`);
-        made.deps.seed(`${cloneOf('web')}/.git/gitdir`, `${link}\n`);
-      },
-    ],
-    [
-      'names a folder that the clone keeps for another work copy',
-      (made) => {
-        made.deps.seed(link, `gitdir: ${adminOf('beta')}\n`);
-      },
-    ],
-    [
-      'names a folder of the clone whose back link names another file',
-      (made) => {
-        made.deps.seed(`${adminOf('alpha')}/gitdir`, `${copyOf('beta')}/.git\n`);
-      },
-    ],
-    [
-      'names a folder that does not exist',
-      (made) => {
-        made.deps.seed(link, `gitdir: ${cloneOf('web')}/.git/worktrees/ghost\n`);
-      },
-    ],
-    [
-      'holds no gitdir line',
-      (made) => {
-        made.deps.seed(link, 'not a link to a git folder\n');
-      },
-    ],
-    [
-      'is a folder',
-      (made) => {
-        made.deps.files.delete(link);
-        made.deps.seedDir(link);
-      },
-    ],
-    [
-      'is missing',
-      (made) => {
-        made.deps.files.delete(link);
-      },
-    ],
-  ])('gives exit 1, with no git read of the work copy, when the .git entry of the work copy %s', async (_name, change) => {
-    const made = await make({ workers: [{ id: 'alpha' }, { id: 'beta' }] });
-    change(made);
-    const plan = await planDismiss(made.deps, HOME, sampleConfig(), { id: 'alpha', project: 'web' }, WORDS);
-    expect(plan).toMatchObject({ ok: false, error: { kind: 'failure', hint: expect.stringContaining('worker reset alpha') } });
-    expect(made.git.calls.filter((call) => call.args[1] === ALPHA)).toEqual([]);
-  });
-});
-
 describe('dismiss --idle', () => {
   const fleet: readonly Seed[] = [
     { id: 'alpha' },
@@ -1714,61 +1634,6 @@ describe('dismiss --idle: the work items come from the board', () => {
     expect(output.warnings[0]).toContain(files.board);
   });
 
-});
-
-/** The reasons that `worker reset` gives for work that is not on the remote. */
-describe('unpushedReasons', () => {
-  /** The clone knows its default branch, and the remote has it one commit ahead of the head of the worker. The worker branch is not on the remote. */
-  const onDefault: GitFixture = {
-    repos: { [cloneOf('web')]: { originHead: 'origin/main' } },
-    remotes: { [cloneOf('web')]: { copies: { main: OLDER } } },
-    ancestors: { [OLDER]: [HEAD] },
-  };
-  const offDefault: GitFixture = { ...onDefault, ancestors: {} };
-  const copiesOf = (copies: Readonly<Record<string, string>>, now = copies): GitFixture => ({ ...offDefault, remotes: { [cloneOf('web')]: { copies, now } } });
-
-  const reasonsOf = async (made: Made): Promise<readonly string[]> => {
-    const words = { again: 'worker reset alpha', command: 'worker reset', verb: 'use' };
-    const plan = await planDismiss(made.deps, HOME, sampleConfig(), { id: 'alpha', project: 'web' }, words);
-    if (!plan.ok) throw new Error(plan.error.message);
-    const fetched = await fetchClone(made.deps, plan.value);
-    if (!fetched.ok) throw new Error(fetched.error.message);
-    const reasons = await unpushedReasons(made.deps, plan.value);
-    if (!reasons.ok) throw new Error(reasons.error.message);
-    return reasons.value;
-  };
-
-  it.each<[string, GitFixture, readonly string[]]>([
-    ['the head is on the remote branch of the worker', {}, []],
-    ['the head is below the default branch', onDefault, []],
-    ['the head is on neither branch', offDefault, ['the branch worker/alpha is not on the remote origin, and its head is not on origin/main']],
-    ['the remote dropped the branch', copiesOf({ 'worker/alpha': HEAD, main: OLDER }, { main: OLDER }), ['is not on the remote origin']],
-    ['the head has commits that both branches lack', copiesOf({ 'worker/alpha': OLDER, main: OLDER }), ['has commits that origin/worker/alpha does not hold, and origin/main does not hold them either']],
-    ['a file changed and the stash has an entry', { status: { [ALPHA]: ' M a.ts\0' }, stashes: { [cloneOf('web')]: 2 } }, ['a.ts', 'the stash of the repo holds 2 entries']],
-    ['the commit is on no branch', { ...offDefault, headBranches: { [ALPHA]: null } }, ['is on no branch', 'is not on the remote origin']],
-    ['the work copy has no commit', { heads: {} }, ['the work copy has no commit']],
-  ])('gives the reasons when %s', async (_name, git, parts) => {
-    expect(await reasonsOf(await make({ workers: [{ id: 'alpha' }], git }))).toEqual(parts.map((part) => expect.stringContaining(part)));
-  });
-
-  it('reads the work copy from the git folder that the clone keeps for it, with the file monitor off', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }] });
-    await reasonsOf(made);
-    const reads = made.git.calls.filter((call) => call.args[1] === ALPHA);
-    expect(reads.map((call) => call.args.slice(8).find((arg) => arg !== '--no-optional-locks'))).toEqual(['rev-parse', 'symbolic-ref', 'status', 'ls-files']);
-    for (const call of reads) {
-      expect(call.args.slice(2, 8)).toEqual(['-c', FILE_MONITOR_OFF_WORD, '--git-dir', adminOf('alpha'), '--work-tree', ALPHA]);
-    }
-  });
-
-  it('fetches the worker branches and the default branch of the clone in one call', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], git: onDefault });
-    await reasonsOf(made);
-    expect(made.git.calls.filter((call) => call.args[2] === 'fetch').map((call) => call.args.slice(1))).toEqual([[
-      cloneOf('web'), 'fetch', '--prune', '--no-tags', 'origin',
-      '+refs/heads/worker/*:refs/remotes/origin/worker/*', '+refs/heads/main:refs/remotes/origin/main',
-    ]]);
-  });
 });
 
 const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);

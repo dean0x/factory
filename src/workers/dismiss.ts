@@ -1,20 +1,14 @@
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { resolve } from 'node:path';
 import { asSentence, failure, hasCode, stopCaseRefused, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, visibleLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import {
-  commonDirOf,
-  defaultBranchOf,
-  fetchBranches,
-  GIT_ENTRY,
   headBranchOf,
   headOf,
   ignoredFilesOf,
-  isAncestor,
   isOnBranch,
   isWorkTreeRoot,
-  remoteBranchHeadOf,
   removeWorkTree,
   stashCountOf,
   statusOf,
@@ -26,11 +20,11 @@ import {
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import type { PaneRow } from '../launch/tmux.js';
-import { commands, commandText, dirs, dismissWords, flags, flagText, lastSeen, roles, workCopyGit, type StopCase } from '../names.js';
+import { commands, commandText, dismissWords, flags, flagText, lastSeen, roles, type StopCase } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { readOwnLastSeen, removeLastSeen } from './last-seen.js';
-import { branchOf, removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
+import { removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
 import { requireOtherPane, stopStateText, stopWorker, type StopOutcome } from './stop.js';
 import { moveWorkerFiles, moveWorkerFilesBack, stayText, type KeptFiles } from './worker-files.js';
 
@@ -38,7 +32,7 @@ import { moveWorkerFiles, moveWorkerFilesBack, stayText, type KeptFiles } from '
  * The steps of `dismiss` (design 4.11, "Dismiss"). A worker is freed in one order: one look at the work copy reads and changes
  * nothing; then the pane ends. Under the state lock, the commits on no branch are read again, the files of the worker move to the
  * reviews folder, the work copy is removed with the plain git command (never with force), and the last-seen line and the record are
- * deleted. The branch stays. The path checks and the push check at the end of `worker reset` are here too.
+ * deleted. The branch stays.
  */
 
 /** What names a worker for the checks: the id and the project of its record. */
@@ -54,162 +48,13 @@ interface CopyPlace {
   readonly workCopy: string;
 }
 
-/** A worker that passed the checks of the path: its work copy is a folder below `work-copies/`, and its clone is another folder. */
-export interface DismissPlan extends DismissTarget, CopyPlace {
-  /** The git folder that the clone keeps for the work copy. Every git read of the work copy takes the repo from this folder. */
-  readonly gitDir: string;
-  readonly branch: string;
-  /** The default branch of the clone (`defaultBranchOf`), or null when the clone names none. */
-  readonly defaultBranch: string | null;
-}
-
 /** The dry run of one worker, without the program name. */
 export const dismissLine = (id: string): string => `${commands.dismiss} ${id}`;
 
 /** The command that frees a worker, without the program name. */
 export const dismissYesLine = (id: string): string => `${dismissLine(id)} ${flagText(flags.yes)}`;
 
-/**
- * How a command names itself in the refusals of `planDismiss`: the command to run again (without the program name), the command as a
- * message names it, and the verb for what the command does not do with a folder that failed a check.
- */
-interface PlanWords {
-  readonly again: string;
-  readonly command: string;
-  readonly verb: string;
-}
-
 const runAgain = (again: string): string => `Run "${commandText(again)}" again.`;
-
-/** True when `path` is `root` or lies below it. Both are real paths. */
-const isInside = (root: string, path: string): boolean => {
-  const rest = relative(root, path);
-  return rest === '' || (!isAbsolute(rest) && rest !== '..' && !rest.startsWith(`..${sep}`));
-};
-
-/**
- * The work copy must be a folder below the real folder `work-copies/`, at the depth `<project>/<id>`. The real paths are compared
- * with `path.relative`, so a link anywhere in the path that leads outside is a stop (exit 1).
- */
-const requireBelowWorkCopies = async (
-  deps: Deps,
-  home: string,
-  target: DismissTarget,
-  workCopy: string,
-  words: PlanWords,
-): Promise<CliResult<string>> => {
-  const copies = await deps.fs.realpath(layoutOf(home).workCopiesDir);
-  if (!copies.ok) return copies;
-  const real = await deps.fs.realpath(workCopy);
-  if (!real.ok) return real;
-  const rest = relative(copies.value, real.value);
-  const parts = rest.split(sep);
-  if (isAbsolute(rest) || parts.length !== 2 || parts[0] === '..' || parts[0] === '' || parts[1] !== target.id) {
-    return failure(
-      `the work copy ${workCopy} of the ${roles.worker} ${target.id} is not a folder of ${dirs.workCopies}/<project>/${target.id}, so ${words.command} does not ${words.verb} it`,
-      `Check the folder and the links in its path. ${runAgain(words.again)}`,
-    );
-  }
-  return ok(real.value);
-};
-
-/** The folder that the `gitdir:` line of the file `.git` names, as it is written, or null when the text has no such line. */
-const linkedFolderOf = (text: string): string | null => {
-  const [line = ''] = text.split('\n');
-  if (!line.startsWith(workCopyGit.linkPrefix)) return null;
-  const folder = line.slice(workCopyGit.linkPrefix.length).trim();
-  return folder === '' ? null : folder;
-};
-
-/**
- * The git folder that the clone keeps for the work copy: a folder directly below `<git folder of the clone>/worktrees/`. The file
- * `.git` of the work copy must be a plain file, and its `gitdir:` line must name such a folder, and that folder must name the file
- * `.git` of this work copy back. Git takes the repo of a work copy from the folder that the file names, and a worker can write the
- * file, so every other link is a stop (exit 1), and no git command runs in the work copy. `workCopy` is the real path.
- */
-const requireOwnGitDir = async (
-  deps: Deps,
-  target: DismissTarget,
-  clone: string,
-  workCopy: string,
-  words: PlanWords,
-): Promise<CliResult<string>> => {
-  const refused = (): CliResult<never> =>
-    failure(
-      `the file ${GIT_ENTRY} of the work copy ${workCopy} of the ${roles.worker} ${target.id} does not name the folder that the clone ${clone} keeps for it, so ${words.command} runs no git command there`,
-      `Check the file ${GIT_ENTRY} in the work copy. ${runAgain(words.again)}`,
-    );
-  const entry = join(workCopy, GIT_ENTRY);
-  const kind = await deps.fs.lstat(entry);
-  if (!kind.ok) return kind;
-  if (kind.value !== 'file') return refused();
-  const text = await deps.fs.readTextLimited(entry, workCopyGit.maxBytes);
-  const named = text.ok ? linkedFolderOf(text.value) : null;
-  if (named === null) return refused();
-  const common = await commonDirOf(deps, clone);
-  if (common === null) {
-    return failure(`cannot find the git folder of the clone ${clone} of the project ${target.project}`, `Check the clone. ${runAgain(words.again)}`);
-  }
-  const realCommon = await deps.fs.realpath(common);
-  if (!realCommon.ok) return realCommon;
-  const admin = await deps.fs.realpath(resolve(workCopy, named));
-  if (!admin.ok || dirname(admin.value) !== join(realCommon.value, workCopyGit.adminFolder)) return refused();
-  const back = await deps.fs.readTextLimited(join(admin.value, workCopyGit.backPointer), workCopyGit.maxBytes);
-  if (!back.ok) return refused();
-  const pointed = await deps.fs.realpath(resolve(admin.value, back.value.trim()));
-  return pointed.ok && pointed.value === entry ? ok(admin.value) : refused();
-};
-
-/**
- * The checks of the path, before anything is read from git or changed. The work copy must be the folder that the record rule gives,
- * a folder, and below the real folder of the work copies (exit 1). The project must be in the
- * config, and its clone must be a git work tree that is not inside the work copy (exit 1): the clone is never freed. The file `.git`
- * of the work copy must name the git folder that the clone keeps for it (exit 1). The refusals speak the words of the caller (`words`).
- */
-export const planDismiss = async (
-  deps: Deps,
-  home: string,
-  config: FactoryConfig,
-  target: DismissTarget,
-  words: PlanWords,
-): Promise<CliResult<DismissPlan>> => {
-  const { id, project: projectId } = target;
-  const again = runAgain(words.again);
-  const workCopy = workCopyOf(home, projectId, id);
-  const kind = await deps.fs.stat(workCopy);
-  if (!kind.ok) return kind;
-  if (kind.value !== 'dir') {
-    return failure(`the work copy ${workCopy} of the ${roles.worker} ${id} is not a folder`, `Restore the folder. ${again}`);
-  }
-  const real = await requireBelowWorkCopies(deps, home, target, workCopy, words);
-  if (!real.ok) return real;
-  const project = config.recipe.projects.find((candidate) => candidate.id === projectId);
-  if (project === undefined) {
-    return failure(`the project ${projectId} of the ${roles.worker} ${id} is not in the config of this ${roles.node}`, `Add the project to the config. ${again}`);
-  }
-  const clone = resolve(home, project.path);
-  const realClone = await deps.fs.realpath(clone);
-  if (!realClone.ok || !(await isWorkTreeRoot(deps, clone))) {
-    return failure(`the clone of the project ${projectId} (${clone}) is not a git work tree`, `Clone the repo of the project into that folder. ${again}`);
-  }
-  if (isInside(real.value, realClone.value)) {
-    return failure(
-      `the clone ${clone} of the project ${projectId} lies inside the work copy of the ${roles.worker} ${id}, so ${words.command} does not ${words.verb} it`,
-      `Check the path of the project in the config. ${again}`,
-    );
-  }
-  const gitDir = await requireOwnGitDir(deps, target, clone, real.value, words);
-  if (!gitDir.ok) return gitDir;
-  return ok({
-    id,
-    project: projectId,
-    clone,
-    workCopy: real.value,
-    gitDir: gitDir.value,
-    branch: branchOf(id),
-    defaultBranch: await defaultBranchOf(deps, clone),
-  });
-};
 
 /** A reason that stops a free, as a clause, and the step that clears it, as whole sentences. */
 export interface DismissStop {
@@ -217,49 +62,9 @@ export interface DismissStop {
   readonly remedy: string;
 }
 
-/**
- * One fetch of a clone, for the worker branches and for the default branch of the clone: after it, the copies of these remote
- * branches are the state of the remote now.
- */
-export const fetchClone = (deps: Deps, plan: DismissPlan): Promise<CliResult<void>> =>
-  fetchBranches(deps, plan.clone, dismissWords.remote, roles.worker, plan.defaultBranch === null ? [] : [plan.defaultBranch]);
-
 const namedFiles = (paths: readonly string[]): string => {
   const shown = paths.slice(0, dismissWords.maxFilesNamed).join(', ');
   return paths.length > dismissWords.maxFilesNamed ? `${shown} and ${paths.length - dismissWords.maxFilesNamed} more` : shown;
-};
-
-/**
- * True when the commit `head` is the commit of the remote copy `copy` or lies below it. A missing copy holds no commit. The clone
- * answers, because every work copy of a repo shares its commits.
- */
-const isBelowCopy = async (deps: Deps, clone: string, head: string, copy: string | null): Promise<CliResult<boolean>> =>
-  copy === null ? ok(false) : isAncestor(deps, clone, head, copy);
-
-/**
- * The reason that the commits of the branch are not on the remote, or null when they are. The head must be on the remote copy of
- * the branch of the worker, or on the remote copy of the default branch of the clone: a new worker with no commit of its own has a
- * head on the default branch, so it holds nothing that the remote lacks. The default branch is read only when the own branch fails.
- */
-const missingCommits = async (deps: Deps, plan: DismissPlan, head: string): Promise<CliResult<string | null>> => {
-  const { clone, branch, defaultBranch } = plan;
-  const remote = dismissWords.remote;
-  const own = await remoteBranchHeadOf(deps, clone, remote, branch);
-  if (!own.ok) return own;
-  const onOwn = await isBelowCopy(deps, clone, head, own.value);
-  if (!onOwn.ok) return onOwn;
-  if (onOwn.value) return ok(null);
-  const main = defaultBranch === null ? ok(null) : await remoteBranchHeadOf(deps, clone, remote, defaultBranch);
-  if (!main.ok) return main;
-  const onMain = await isBelowCopy(deps, clone, head, main.value);
-  if (!onMain.ok) return onMain;
-  if (onMain.value) return ok(null);
-  if (own.value === null) {
-    const also = defaultBranch === null ? '' : `, and its head is not on ${remote}/${defaultBranch}`;
-    return ok(`the branch ${branch} is not on the remote ${remote}${also}`);
-  }
-  const also = defaultBranch === null ? '' : `, and ${remote}/${defaultBranch} does not hold them either`;
-  return ok(`the branch ${branch} has commits that ${remote}/${branch} does not hold${also}`);
 };
 
 /** Keep shell words with control characters on one line. */
@@ -348,27 +153,6 @@ export const stashNoteOf = async (deps: Deps, clone: string): Promise<CliResult<
   if (!stash.ok) return stash;
   if (stash.value === 0) return ok(null);
   return ok(`the stash of the repo holds ${stash.value} ${stash.value === 1 ? 'entry' : 'entries'}, and every work copy of the project shares it`);
-};
-
-/**
- * The reasons that the work of a worker is not saved on the remote, or an empty list when it is. The caller fetched the clone first
- * (`fetchClone`). The work is saved when the work copy is clean, the head is on the remote branch of the worker or on the default
- * branch of the clone (the head is that commit or below it), and the stash is empty.
- */
-export const unpushedReasons = async (deps: Deps, plan: DismissPlan): Promise<CliResult<readonly string[]>> => {
-  const options = { gitDir: plan.gitDir };
-  const read = await readHead(deps, plan, options);
-  if (!read.ok) return read;
-  const { head, loose } = read.value;
-  const status = await statusOf(deps, plan.workCopy, options);
-  if (!status.ok) return status;
-  const files = changedFiles(plan.workCopy, status.value).map(({ reason }) => reason);
-  const unpushed = head === null ? ok(null) : await missingCommits(deps, plan, head);
-  if (!unpushed.ok) return unpushed;
-  const stash = await stashNoteOf(deps, plan.clone);
-  if (!stash.ok) return stash;
-  const commits = head === null ? ['the work copy has no commit', ...files] : [...files, ...loose.map(({ reason }) => reason)];
-  return ok([...commits, ...[unpushed.value, stash.value].filter((reason) => reason !== null)]);
 };
 
 const COPY_READ = { fileMonitorOff: true } as const;

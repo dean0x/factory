@@ -98,7 +98,7 @@ describe('the glossary and the plain words', () => {
 
   it('gives each scanned jargon term a plain word that differs from the term', () => {
     const scanned = PLAIN_WORDS.filter((row) => row.scan === 'scanned');
-    expect(scanned.length).toBeGreaterThan(13);
+    expect(scanned).toHaveLength(13);
     for (const row of scanned) expect(row.plain.toLowerCase(), row.term).not.toBe(row.term.toLowerCase());
   });
 
@@ -140,7 +140,6 @@ describe('the docs scan: what it finds', () => {
   });
 
   it.each([
-    ['changeover', 'A changeover is a clear.'],
     ['work order', 'Send a work order.'],
     ['heartbeat', 'The heartbeat hook runs.'],
     ['bench window', 'The bench window has panes.'],
@@ -258,7 +257,7 @@ describe('the docs scan: what it skips', () => {
 });
 
 describe('the (was: old word) mark of a glossary entry', () => {
-  it.each([...OLD_WORD_LIST, 'work order', 'changeover', 'heartbeat', 'bench window', 'outbox', 'adapter'])(
+  it.each([...OLD_WORD_LIST, 'work order', 'heartbeat', 'bench window', 'outbox', 'adapter'])(
     'is not a hit right after the bold term of a glossary entry: (was: %s)',
     (word) => {
       expect(scanDoc('glossary.md', `- **new word** (was: ${word}): A plain sentence.\n`)).toEqual([]);
@@ -453,7 +452,7 @@ describe('the removed commands', () => {
     expect(lines).toEqual([]);
   });
 
-  it.each(['factory packet apply', 'factory queue', 'factory report --since', 'factory worker relay ID', 'factory dismiss ID --force'])(
+  it.each(['factory packet apply', 'factory queue', 'factory report --since', 'factory worker relay ID', 'factory dismiss ID --force', 'factory worker watch', 'worker reset', 'self reset'])(
     'are found in a line with "%s"',
     (command) => {
       expect(`Run \`${command}\` now.`).toMatch(GONE_COMMAND);

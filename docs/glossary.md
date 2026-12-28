@@ -18,7 +18,6 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **setup** (was: variant): A setup is one named way to run a recipe. It adds text to the package text. The config key stays `recipe.variant`.
 - **request** (was: andon): A request is an item that waits for the owner. It can be a question to answer or an action to do.
 - **assignment** (was: work order): An assignment is a written task for a worker or a child node. A worker gets it as a file in its assignment folder.
-- **session reset** (was: changeover): A session reset wipes or shortens the memory of a session between two phases. A saved handoff keeps the state.
 - **check** (was: inspect): A check looks at one piece of finished work. It says READY or NOT READY, with the reasons.
 - **work item**: A work item is one unit of work on the board.
 - **track**: A track is a named stream of work with its own roadmap. A worker is not a track.
@@ -65,7 +64,6 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 
 | Term | Plain word in user text | Scan | Note |
 |---|---|---|---|
-| changeover | session reset | scanned | a clear or a compact between two phases; the commands are `worker reset` and `self reset` |
 | work order | assignment | scanned | a written assignment for a worker or a child node; "work item" stays the unit of work, and "task" is not used |
 | variant | setup | by hand | the key `variant` stays until FAC-M6, when the setup folder replaces the variant; so both name one thing |
 | heartbeat | last seen | scanned | the file name stays |

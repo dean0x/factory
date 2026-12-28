@@ -44,7 +44,6 @@ import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
 import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
-import { parseReset, resetOutput, resetWorker } from '../workers/reset.js';
 import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
 import { stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
@@ -63,10 +62,6 @@ export interface WorkerOptions extends UsageTargetOptions {
   readonly folder?: string | undefined;
   /** The text of the time flag of a summon, `<n>m` or `<n>h`. Undefined: the default time. */
   readonly duration: string | undefined;
-  /** True when the person gave the clear flag. Only a reset reads it. Absent: false. */
-  readonly clear?: boolean;
-  /** True when the person gave the compact flag. Only a reset reads it. Absent: false. */
-  readonly compact?: boolean;
   /** The path of the assignment file of a new worker. Only `new` reads it. Absent: the worker has no assignment. */
   readonly assignment?: string | undefined;
 }
@@ -615,28 +610,6 @@ const runSummon = async (
 };
 
 /**
- * `worker reset ID --clear|--compact`: the words of the command line (exit 2), then the factory folder and its config, then
- * `resetWorker`, which does every check before it types.
- */
-const runReset = async (
-  deps: Deps,
-  options: WorkerOptions,
-  args: readonly string[],
-  registry: RecipeRegistry,
-): Promise<CliResult<CommandOutput>> => {
-  const parsed = parseReset({ words: args, clear: options.clear === true, compact: options.compact === true });
-  if (!parsed.ok) return parsed;
-  const located = await locateHomeFolder(deps, options.home, commands.worker);
-  if (!located.ok) return located;
-  const home = located.value;
-  const loaded = await loadConfig(deps, home, registry);
-  if (!loaded.ok) return loaded;
-  const { workerId, kind } = parsed.value;
-  const reset = await resetWorker(deps, { home, config: loaded.value, workerId, kind });
-  return reset.ok ? ok(resetOutput(reset.value)) : reset;
-};
-
-/**
  * `worker mark ID parked|on-hold|none`: sets the hold word of the worker, or clears it with `none` (`writeHold`). The words are
  * checked first (exit 2), then the node, then the record of the worker (`requireRecord`). It writes only the hold file of the worker.
  * No check of factory reads a hold word.
@@ -674,13 +647,6 @@ const runMark = async (
   });
 };
 
-/** The flags `--clear` and `--compact` belong to `reset`. Another subcommand refuses them (exit 2), so no flag is taken and then ignored. */
-const requireNoResetFlags = (options: WorkerOptions): CliResult<void> => {
-  const given = [...(options.clear === true ? [flags.clear] : []), ...(options.compact === true ? [flags.compact] : [])];
-  if (given.length === 0) return ok(undefined);
-  return needsUsage(`${given.map(flagText).join(' and ')} ${given.length === 1 ? 'belongs' : 'belong'} to ${workerCommands.reset} only`);
-};
-
 /** The flag `--assignment` belongs to `new`. Another subcommand refuses it (exit 2), so no flag is taken and then ignored. */
 const requireNoAssignment = (options: WorkerOptions): CliResult<void> =>
   options.assignment === undefined ? ok(undefined) : needsUsage(`${flagText(flags.assignment)} belongs to ${workerCommands.new} only`);
@@ -691,8 +657,6 @@ const requireOwnFlags = (subcommand: string, options: WorkerOptions): CliResult<
   if (!syncs && (options.tokenmeter !== undefined || options.usageDataDir !== undefined)) {
     return needsUsage(`The usage options belong to ${workerCommands.new} and ${workerCommands.stop} only.`);
   }
-  const stray = subcommand === workerCommands.reset ? ok(undefined) : requireNoResetFlags(options);
-  if (!stray.ok) return stray;
   if (subcommand !== workerCommands.new && options.folder !== undefined) {
     return needsUsage(`${flagText(flags.in)} belongs to ${workerCommands.new} only`);
   }
@@ -700,6 +664,14 @@ const requireOwnFlags = (subcommand: string, options: WorkerOptions): CliResult<
 };
 
 const isSubcommand = (word: string | undefined): word is string => Object.values<string>(workerCommands).includes(word ?? '');
+
+/** The normal error when the first word is not a worker subcommand. */
+const unknownSubcommandMessage = (word: string): string =>
+  `unknown subcommand ${JSON.stringify(word)}. The subcommands are: ${SUBCOMMANDS}`;
+
+/** Name an unknown subcommand even if a later flag does not parse. */
+export const workerUsageMessage = (message: string, [word]: readonly string[]): string =>
+  word === undefined || word.startsWith('-') || isSubcommand(word) ? message : unknownSubcommandMessage(word);
 
 /** `worker <subcommand>`: the commands of the workers of a node. */
 export const runWorker = async (
@@ -726,8 +698,6 @@ export const runWorker = async (
       return runResume(deps, options, args, registry);
     case workerCommands.summon:
       return runSummon(deps, options, args, registry);
-    case workerCommands.reset:
-      return runReset(deps, options, args, registry);
     case workerCommands.mark:
       return runMark(deps, options, args);
     case workerCommands.list:
@@ -735,6 +705,6 @@ export const runWorker = async (
         ? runWorkerList(deps, { home: options.home }, registry, boardWorkItems(registry))
         : needsUsage(`${workerCommands.list} takes no argument`);
     default:
-      return needsUsage(`unknown subcommand ${JSON.stringify(subcommand)}. The subcommands are: ${SUBCOMMANDS}`);
+      return needsUsage(unknownSubcommandMessage(subcommand));
   }
 };

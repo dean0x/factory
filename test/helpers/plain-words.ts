@@ -17,12 +17,6 @@ export interface PlainWordRow {
 
 export const PLAIN_WORDS: readonly PlainWordRow[] = [
   {
-    term: 'changeover',
-    plain: 'session reset',
-    scan: 'scanned',
-    note: 'a clear or a compact between two phases; the commands are `worker reset` and `self reset`',
-  },
-  {
     term: 'work order',
     plain: 'assignment',
     scan: 'scanned',
@@ -179,7 +173,6 @@ const jargon = (term: string, source: string): JargonPattern => ({
  * The scanned jargon rows of the table, each with the pattern that the docs scan uses.
  */
 export const JARGON_PATTERNS: readonly JargonPattern[] = [
-  jargon('changeover', 'changeovers?'),
   jargon('work order', 'work orders?'),
   jargon('heartbeat', 'heartbeats?'),
   jargon('bench window', 'bench windows?'),

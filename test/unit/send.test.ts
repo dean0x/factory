@@ -324,6 +324,21 @@ it('waits for idle, clears once and sends once to the new session', async () => 
   expect(deps.now().getTime() - now.getTime()).toBe(1000);
 });
 
+it.each([true, false])('keeps the worker inbox files after a clear attempt, confirmed: %s', async (confirmed) => {
+  const { deps, send } = fixture({ rows: (_list, count) => confirmed && count > 0 ? [{ sessionId: nextId }] : [{}] });
+  const inbox = `${cwd}/.factory/workers/a1/inbox`;
+  const assignment = `${inbox}/assignment.md`;
+  const resume = `${inbox}/resume.md`;
+  deps.seed(assignment, 'the task');
+  deps.seed(resume, 'what is done and what is next');
+
+  if (confirmed) await send(clear, 0, 'SENT a1\n', 2);
+  else await send(clear, 1, uncleared);
+
+  expect(deps.files.get(assignment)).toBe('the task');
+  expect(deps.files.get(resume)).toBe('what is done and what is next');
+});
+
 it('finds idle after a failed list read without a second clear or send', async () => {
   await fixture({ rows: (list, count) => count > 0 ? [{ sessionId: nextId }]
     : list === 2 ? null : [{ status: list === 1 ? 'busy' : 'idle' }] }).send(clear, 0, 'SENT a1\n', 2);

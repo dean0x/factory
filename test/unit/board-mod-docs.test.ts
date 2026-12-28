@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { extname, join, relative } from 'node:path';
 import { expect, it } from 'vitest';
+import { GONE_COMMAND } from '../helpers/gone-commands.js';
 
 const MOD = join(__dirname, '../../plugins/factory-board');
 const desktop = readFileSync(join(MOD, 'DESKTOP.md'), 'utf8');
@@ -27,4 +28,13 @@ it.each([
 
 it('uses no absolute home paths in the desktop guide', () => {
   expect(/[\\/](?:Users|home)[\\/]|-Users-/i.test(desktop)).toBe(false);
+});
+
+it('keeps removed commands out of the plugin files', () => {
+  const extensions = new Set(['.md', '.json', '.ts', '.tsx', '.txt']);
+  const paths = readdirSync(MOD, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && extensions.has(extname(entry.name)))
+    .map((entry) => join(entry.parentPath, entry.name));
+  expect(paths.map((path) => relative(MOD, path))).toContain('README.md');
+  expect(paths.filter((path) => GONE_COMMAND.test(readFileSync(path, 'utf8')))).toEqual([]);
 });

@@ -8,7 +8,7 @@ Rules:
 - The column "Measured" is the size of the default output on the fixture of the job. The size in tokens is the number of characters divided by 4, rounded up. The text is the plain text that a person sees on a terminal without color. A unit test of each built job checks the entry against the output on the fixture of that test. The entry shows `-` until the milestone that builds the job.
 - Row 1 measures the `READY` and `MERGED AND RECORDED` results on the same fixture.
 - Row 13 measures `factory pr watch` without `--retry`. The fixture reads an open pull request with two passed checks, once. The output has 3 lines on this fixture and at most 4 lines without the flag. With the flag, the output has at most 5 lines.
-- Row 14 measures `factory worker watch` on a fixture with two changes. `factory worker recover` comes in FAC-M5 and adds no figure before then.
+- Rows 7, 14 and 17 have no figure for the current commands.
 - `scripts/budget-check.sh` (FAC-M5b) fails when a measured value is more than twice its budget. It passes for the jobs built so far.
 
 | # | Job (design §3) | Command | Built in | After (design §3) | Budget | Measured |
@@ -19,17 +19,17 @@ Rules:
 | 4 | Worker creation | `factory worker new` | FAC-M4 | 1 call, 1–2k | 2000 | 75 |
 | 5 | Board and owner-item updates | `factory item …`, `factory request …`, `factory track …` | FAC-M5 | 1–2 calls, 1–3k | 3000 | - |
 | 6 | Read a recorded answer | `factory decide read <D-n>` | This version (`local`); planned: `artifact` (FAC-M11), `github` (FAC-M3) | 1 call, <1k | 1000 | - |
-| 7 | Worker session reset, then a new assignment | `factory worker reset` | FAC-M4 | 1 call, 1k | 1000 | 55 |
+| 7 | Worker clear and new task | `factory send ID --clear "text"` | This version | 1 call | 1000 | - |
 | 8 | Release pre-check and post-check | `factory release check`, `factory release verify` | FAC-M5b | 1 call each, 2–3k | 3000 | - |
 | 9 | Issue audit and labels | `factory issues audit` | FAC-M5 | 1 call plus the new issues only (no figure) | 1000 | - |
 | 10 | Decision record and profile update | `factory decide <D-n> <option>` | FAC-M5 | 1 call, 1–2k | 2000 | - |
 | 11 | Work copy cleanup | `factory copies clean` | FAC-M5b | 1 call, 1k | 1000 | - |
 | 12 | Pointer to a decision for a worker | `factory send` | FAC-M5 | 1 call, <1k | 1000 | 27 |
 | 13 | CI watch | `factory pr watch` | FAC-M5 | 1 call, <1k | 1000 | 28 |
-| 14 | Stopped-worker watch and limit recovery | `factory worker watch`, `factory worker recover` | FAC-M4 (watch), FAC-M5 (recover) | <1k plus (no figure) | 1000 | 33 |
+| 14 | Session watch | `factory watch [ID...]` | This version | 1 call | 1000 | - |
 | 15 | Move of an outside session into tmux | `factory worker adopt` | FAC-M7 | 1 call, <1k | 1000 | - |
 | 16 | Resource check | built into `worker new`; `factory machine` | FAC-M4 | 0–1 call (no figure) | 1000 | 51 |
-| 17 | Coordinator self-compact | `factory self reset` | FAC-M4 | 1 call (no figure) | 1000 | 14 |
+| 17 | Compact in this pane | `factory send "$TMUX_PANE" --compact` | This version | 1 call | 1000 | - |
 
 ## Other command measurements
 
@@ -44,6 +44,6 @@ These figures use the same measure as the job table. They are not additional job
 
 ## Worker role text
 
-The sample software worker block (version 11) uses 145 tokens with no setup text.
-With the source line and context rules, the full sample uses 227 tokens.
+The sample software worker block (version 12) uses 162 tokens with no setup text.
+With the source line and context rules, the full sample uses 262 tokens.
 These estimates use the same rule as the table: divide the character count by 4 and round up.

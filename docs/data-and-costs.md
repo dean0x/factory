@@ -29,7 +29,7 @@ This page tells you what Factory costs, what it writes, what it sends to other c
 Factory has no server. Data leaves your machine to these places only:
 
 - **Anthropic.** Claude Code sends the work of each session to its API, as in each other Claude Code session.
-- **Your git hosts.** `init` clones your repos. `worker reset` fetches from `origin`.
+- **Your git hosts.** `init` clones your repos.
 - **GitHub.** The pull request commands, `item record` and the login question of `init` use `gh` with your own login. `pr merge` merges a pull request. `pr watch --retry` can start a job again.
 - **A proxy, only if your own config names one.** The proxy host receives the API traffic of the sessions. Use only a proxy that you control.
 

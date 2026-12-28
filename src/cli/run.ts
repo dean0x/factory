@@ -116,7 +116,7 @@ export const runCli = async (
         : renderText(output, detectStyle(deps.env, sink.isTTY, false), false));
       return EXIT_USAGE;
     }
-    const message = command.usageMessage?.(parsed.error.message) ?? parsed.error.message;
+    const message = command.usageMessage?.(parsed.error.message, rest) ?? parsed.error.message;
     await sink.stderr(
       renderError({ ...parsed.error, message, hint: `Run "${commandText(command.name)} ${flagText(flags.help)}".` }),
     );

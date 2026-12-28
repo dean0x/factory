@@ -92,6 +92,7 @@ import { createFakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { OLD_WORD_ENDINGS, OLD_WORD_LIST, oldWordsIn } from '../helpers/old-words.js';
 import { runInit } from '../helpers/package-registry.js';
+import { GONE_COMMAND } from '../helpers/gone-commands.js';
 import { JARGON_ERE, JARGON_PATTERNS, jargonIn } from '../helpers/plain-words.js';
 import { MAX_OUTPUT_LINES } from '../helpers/short-output.js';
 import { allSourceFiles, callsOf, codeOfExpression, importPathsOf, literalsOf, shellValue, stripComments } from '../helpers/source-scan.js';
@@ -480,6 +481,11 @@ describe('words of the old names', () => {
   it('keeps the old words and the jargon words out of the help of every command', () => {
     const texts = [renderHelp(), ...commandTable.map(renderCommandHelp)];
     expect(texts.flatMap(plainWordsIn)).toEqual([]);
+  });
+
+  it('keeps removed commands out of help for every command', () => {
+    const texts = [renderHelp(), ...commandTable.map(renderCommandHelp)];
+    expect(texts.filter((text) => GONE_COMMAND.test(text))).toEqual([]);
   });
 
   it('keeps the old words out of package.json, which the npm page shows', () => {
