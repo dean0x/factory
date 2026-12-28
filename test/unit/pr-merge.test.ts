@@ -444,7 +444,9 @@ describe('pr merge --wait', () => {
 });
 
 describe('pr merge --repo', () => {
-  it.each([{ options: [] }, { options: ['--wait'] }, { options: ['--wait', '--json'] }])('uses squash and no board outside a factory: $options', async ({ options }) => {
+  it.each([
+    { options: [] }, { options: ['--wait'] }, { options: ['--wait', '--json'] }, { options: ['--project', 'web'] },
+  ])('uses squash and no board outside a factory: $options', async ({ options }) => {
     const deps = createFakeDeps({ run: ({ args: call }) => {
       if (call[1] === 'merge') return exited(0);
       return call.includes('state,mergedAt,headRefOid') ? confirmationOf(mergedPr) : exited(0, JSON.stringify(openPr));
@@ -569,6 +571,16 @@ describe('pr merge on the board of a factory', () => {
     expect(result).toMatchObject({ code: 0, err: '', out: expect.stringContaining('No item changed: no project in this factory matches the repo.') });
     expect(world.merges()).toEqual([expect.arrayContaining(['--repo', 'github.com/acme/other', '--squash'])]);
     expect(world.commits).toEqual([]);
+  });
+
+  it.each([
+    ['missing', 'acme/web', 'the project "missing" is not listed in the config of this node'],
+    ['web', 'acme/other', '--project web does not match --repo acme/other'],
+  ])('stops before GitHub when project %s does not match repo %s', async (id, repo, message) => {
+    const world = await nodeWorld();
+    const result = await world.run('--repo', repo, '--project', id, '--wait');
+    expect(result).toMatchObject({ code: 2, out: '', err: expect.stringContaining(message) });
+    expect(world.ghCalls).toEqual([]);
   });
 
   it('merges and records in the session of a worker, with no request on the board', async () => {

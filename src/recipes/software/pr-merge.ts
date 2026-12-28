@@ -161,8 +161,16 @@ const destinationOf = async (host: RecipeHost, deps: Deps, args: MergeArgs): Pro
   const work = opened.value;
   if (args.repo !== undefined) {
     const repo = args.repo;
-    const matches = work.projects().filter((project) =>
-      (args.project === undefined || project.id === args.project) && parseGithubRepo(project.url ?? '')?.toLowerCase() === repo.toLowerCase());
+    const matchesRepo = (project: RecipeProject): boolean =>
+      parseGithubRepo(project.url ?? '')?.toLowerCase() === repo.toLowerCase();
+    if (args.project !== undefined) {
+      const project = work.project(args.project);
+      if (!project.ok) return project;
+      return matchesRepo(project.value) ? ok(configured(repo, project.value, work)) : usageError(
+        `${flagText(flags.project)} ${project.value.id} does not match ${flagText(prFlags.repo)} ${repo}.`, USAGE_HINT,
+      );
+    }
+    const matches = work.projects().filter(matchesRepo);
     const [project, other] = matches;
     if (other !== undefined) return ok(standalone(repo, AMBIGUOUS_PROJECT));
     return ok(project === undefined ? standalone(repo, NO_PROJECT) : configured(repo, project, work));
