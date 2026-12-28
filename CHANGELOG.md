@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- `send --clear` checks the state of the session again just before it clears it. If background work still runs, or if the state is not known, it stops with `NOT SENT` and clears nothing. A new reason, `background work still runs in the session`, names this case.
+- `send --clear` clears a session only from the idle state, and reads the state again just before the keys. If a turn or background work runs, if a question is open, or if the state is not known, it stops with `NOT SENT` and clears nothing. Two new reasons name background work and an open question.
 - `docs/commands.md` and `docs/design.md` name the current versions of the blocks.
 - `node add-child` on a folder with no `factory.yaml` says to run `factory init` first. For another fault of that file, it names `factory doctor`. Before, both said to start the child.
 - `node send` to a child that does not answer names `factory node children` for the reason. It does not say to start the child.

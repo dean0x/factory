@@ -411,8 +411,14 @@ it('does not clear when a shell is in front of the session at the end of the wai
 });
 
 it('does not clear when the pane shows a dialog', async () => {
-  await fixture({ tmuxFault: 'choices', rows: () => [{ status: 'waiting' }] }).send(clear, 3,
+  await fixture({ tmuxFault: 'choices' }).send(clear, 3,
     'NOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n', 0);
+});
+
+it('does not clear while the session waits for an answer, and names the pane', async () => {
+  const { send, deps } = fixture({ rows: () => [{ status: 'waiting' }] });
+  await send(clear, 3, 'NOT SENT a1: the session waits for an answer in pane %1\n', 0);
+  expect(deps.sleeps).toHaveLength(29);
 });
 
 it('reports a proven clear but no text when a shell is in front of the new session', async () => {
@@ -589,6 +595,7 @@ it('clears once after the background work ends', async () => {
 });
 
 it.each([
+  ['waiting', 'the session waits for an answer in pane %1'],
   ['busy', 'the session is still busy'], ['shell', 'background work still runs in the session'], ['unknown', 'the session is not idle'],
 ])('does not clear a session that changes to %s before the keys', async (status, reason) => {
   const { send, deps } = fixture({ rows: (list) => [{ status: list === 1 ? 'idle' : status }] });

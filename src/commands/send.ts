@@ -46,8 +46,7 @@ const hasOnlyBackgroundWork = async (deps: Deps, target: Target): Promise<boolea
 /** Why the session cannot take the line now, or null. A compact keeps background work, and a clear waits for it. */
 const blockerOf = async (deps: Deps, target: Target, action: FixedAction): Promise<string | null> => {
   if (target.state === states.idle) return null;
-  // The screen check stops a clear at a dialog and names the pane.
-  if (action === flags.clear && target.state === states.waiting) return null;
+  if (action === flags.clear && target.state === states.waiting) return `the session waits for an answer in pane ${target.paneId}`;
   if (await hasOnlyBackgroundWork(deps, target)) return action === flags.clear ? backgroundWork : null;
   return action === flags.clear && target.state === states.busy ? busy : notIdle;
 };
@@ -175,7 +174,7 @@ const requireSameConversation = async (deps: Deps, target: Target, before?: Fixe
   return blocker === null ? requireInFront(current.value) : failure(blocker);
 };
 
-/** Wait for a target that can take a fixed line. A clear also checks the screen for a dialog. */
+/** Wait for a target that can take a fixed line. */
 const waitForIdle = async (deps: Deps, target: Target, action: FixedAction): Promise<CliResult<Target>> => {
   let row = target;
   let reason: string = notIdle;
