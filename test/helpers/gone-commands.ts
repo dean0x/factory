@@ -1,2 +1,2 @@
-/** The commands and the flag that 0.10.0 removed. No agent text, README line or docs page names them. */
-export const GONE_COMMAND = /\bfactory (?:packet|queue|report|worker relay)\b|--force\b/;
+/** Removed commands and flags do not appear in current help, agent text, docs, or plugin text. */
+export const GONE_COMMAND = /\bfactory (?:packet|queue|report|worker relay)\b|\b(?:worker (?:watch|reset)|self reset)\b|--force\b/;

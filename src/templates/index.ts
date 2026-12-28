@@ -12,14 +12,14 @@ import type { BlockInput, BlockTemplate, SetupTexts } from './types.js';
 
 const contextFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.context,
-  version: 4,
+  version: 5,
   target: 'claudeFile',
   body: fillTemplate(CONTEXT_LINES, coordinatorValuesFor(input)),
 });
 
 const workerContextFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.workerContext,
-  version: 4,
+  version: 5,
   target: 'workerFile',
   body: fillTemplate(WORKER_CONTEXT_LINES, workerValuesFor(input)),
 });

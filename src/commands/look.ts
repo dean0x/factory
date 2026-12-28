@@ -2,11 +2,11 @@ import { usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, wrapText, type CommandOutput, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { agentSessionList, commands, flags, flagText, roles, schemaIds } from '../names.js';
+import { agentSessionList, commands, flags, flagText, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { listLiveSessions, listQuestionSessions, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer } from '../sessions/transcript.js';
-import { findSession, panesOf } from './session-target.js';
+import { findSession, sharedSessionWarning } from './session-target.js';
 
 const maxOwnLines = 17;
 const maxCellChars = 100;
@@ -32,7 +32,7 @@ interface FullAnswer {
   readonly cut: boolean;
 }
 
-const cleanText = (text: string): string =>
+export const cleanText = (text: string): string =>
   text.replaceAll('\r\n', '\n').split('\n').map((line) => displayLine(line, line.length)).join('\n').trim();
 
 const cleanCell = (text: string | null, width: number): string | null =>
@@ -43,9 +43,11 @@ const lastSentence = (clean: string): string | null => {
   return displayLine(last, maxCellChars).trimEnd() || null;
 };
 
-const fullAnswer = (clean: string): FullAnswer => clean.length <= maxAnswerChars
+export const fullAnswer = (clean: string): FullAnswer => clean.length <= maxAnswerChars
   ? { text: clean || null, cut: false }
   : { text: wrapText(clean, maxAnswerChars)[0] ?? null, cut: true };
+
+export const answerCutText = `Answer cut at ${maxAnswerChars} characters.`;
 
 const ageOf = (now: number, atMs: number | null): string | null => {
   if (atMs === null) return null;
@@ -102,7 +104,8 @@ const readRows = async (deps: Deps, sessions: readonly LiveSession[], unlisted: 
     const row: LookRow = {
       name: cleanCell(session.name, session.name?.length ?? 0),
       pane: session.paneId,
-      state: session.state === states.busy && summary?.turnEnded === true ? background : session.state,
+      state: session.state === states.shell || (session.state === states.busy && summary?.turnEnded === true)
+        ? background : session.state,
       atMs, age: ageOf(now, atMs), tokens: summary?.contextTokens ?? null,
       waitingFor: cleanCell(session.waitingFor, maxCellChars), question: cleanCell(summary?.question ?? null, maxCellChars),
       text: lastSentence(clean),
@@ -130,11 +133,9 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
   if (id !== undefined) {
     const target = await findSession(deps, selected, id, registry, commands.look);
     if (!target.ok) return target;
-    const { session, workers } = target.value;
-    selected = [session];
-    if (workers.length > 0) {
-      shared.push(`this is the session in ${panesOf([session])}; the ID is also the ID of the ${roles.worker} in ${panesOf(workers)}`);
-    }
+    selected = [target.value.session];
+    const warning = sharedSessionWarning(target.value);
+    if (warning !== null) shared.push(warning);
   }
   const { rows, warnings: unread, answer } = await readRows(deps, selected, waiting.value, full);
   const warnings = [...shared, ...unread];
@@ -143,7 +144,7 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
     lines: [
       ...lines,
       ...(answer?.text == null ? [] : [textLine(answer.text)]),
-      ...(answer?.cut === true ? [textLine(`Answer cut at ${maxAnswerChars} characters.`)] : []),
+      ...(answer?.cut === true ? [textLine(answerCutText)] : []),
     ],
     json: { schema: schemaIds.look, sessions: rows.map(({ atMs: _atMs, ...row }) => ({ ...row, ...answer })), warnings },
     warnings,

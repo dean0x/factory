@@ -26,12 +26,6 @@ export interface PathInfo {
  */
 export type TextDecode = 'lenient' | 'fatal';
 
-/**
- * What a path itself is, with no link followed. A link has the kind `link` and no other fact. Any other path has the facts of
- * `PathInfo`.
- */
-export type LinkInfo = PathInfo | { readonly kind: 'link' };
-
 /** Why `openChecked` refuses a file before it reads a byte: the file is not a regular file, or it holds more bytes than the cap. */
 export type CheckedFault = 'wrong-kind' | 'size';
 
@@ -92,11 +86,6 @@ export interface Fs {
   /** The facts of the path, or null when it does not exist. */
   statInfo(path: string): Promise<CliResult<PathInfo | null>>;
   /**
-   * The facts of the path itself, or null when it does not exist. A link as the last part of the path is `{ kind: 'link' }`, also when
-   * its target is missing, and it is not followed. A link in a folder above the path is followed.
-   */
-  lstatInfo(path: string): Promise<CliResult<LinkInfo | null>>;
-  /**
    * Open the file once, and check it on the open handle. The open waits for no pipe, so a pipe at the path does not hold the call.
    * The checks use the facts of the handle: regular file, then size (`maxBytes`). A file that passes is read from the same handle,
    * at most `maxBytes` plus one byte, and the handle is closed on every path. A path that changes after the open can change none of
@@ -139,6 +128,8 @@ export interface Fs {
 export interface RunOptions {
   readonly cwd?: string;
   readonly timeoutMs?: number;
+  /** The output limit in bytes. The default is 1 MiB. */
+  readonly maxOutputBytes?: number;
   /** Use the repository of the named folder. If set, use this index file. */
   readonly stateRepo?: { readonly indexFile?: string };
   /**
@@ -251,11 +242,11 @@ export interface Deps {
   writeStdout(text: string): Promise<CliResult<void>>;
   /**
    * Read the standard input of this process to its end, as UTF-8 text. It reads at most `maxBytes` plus one byte: an input
-   * of more than `maxBytes` bytes is an error, and the rest stays unread. An input that is not whole after a fixed time
-   * limit is an error too: a pipe that stays open and sends nothing does not hold the program. When a person types at
+   * of more than `maxBytes` bytes is an error, and the rest stays unread. If set, `timeoutMs` limits the wait for the input
+   * to end. A time limit gives an error. When a person types at
    * the input, the value is empty text at once, and nothing is read.
    */
-  readStdin(maxBytes: number): Promise<CliResult<string>>;
+  readStdin(maxBytes: number, timeoutMs?: number): Promise<CliResult<string>>;
   /** Ask one question and read one line of the answer, at most `MAX_ANSWER_CHARS` characters. The question goes to stderr. */
   prompt(question: string): Promise<CliResult<string>>;
   /**

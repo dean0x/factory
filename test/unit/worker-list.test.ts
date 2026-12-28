@@ -5,7 +5,7 @@ import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
-import { boardKeys, files, schemaIds, watchPoll, workerRowKeys, type HookEvent } from '../../src/names.js';
+import { boardKeys, files, schemaIds, workerActivity, workerRowKeys, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { readOwnLastSeen, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeHold } from '../../src/workers/hold.js';
@@ -279,7 +279,7 @@ describe('worker list: the table', () => {
 
   it('says that a worker is stalled when its session is busy and its activity is older than the limit', async () => {
     const made = await make({ workers: [{ id: 'alpha', line: { event: 'UserPromptSubmit', percent: 10 } }], panes: [pane('alpha')] });
-    made.deps.advance(watchPoll.stalledAfterMs);
+    made.deps.advance(workerActivity.stalledAfterMs);
     expect(jsonOf(await listed(made)).workers[0]?.stalled).toBe(false);
     made.deps.advance(1);
     expect(jsonOf(await listed(made)).workers[0]).toMatchObject({ stalled: true, sessionState: 'busy' });

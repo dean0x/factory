@@ -10,18 +10,14 @@ import {
   capitalize,
   commandLines,
   commandText,
-  flags,
-  flagText,
+  commands,
   homeTrustWords,
   lastSeen,
   launchConfirm,
   program,
-  resetConfirm,
-  resetKinds,
   roles,
   trustQuestion,
   type HookEvent,
-  type ResetKind,
 } from '../names.js';
 import { workerPathsOf } from '../state/layout.js';
 import { readOwnLastSeen } from './last-seen.js';
@@ -171,7 +167,7 @@ export const coordinatorQuestionWarnings = async (deps: Deps, target: Coordinato
 /**
  * The pane runs, but it waits on a folder trust question, and the session holds back its hook until the answer. This is a check
  * verdict (exit 3) with a code, so that a caller can tell it apart. The owner answers each question in the pane, and
- * `worker watch --ready` then waits for the worker. It never says that the worker resumed.
+ * `watch` can then report the state of the session. This remedy does not confirm a resume.
  */
 const waitsOnTrust = (request: LaunchConfirmRequest, reason: string): CliResult<never> => {
   const { folder, home, agent, paneId, workerId } = request;
@@ -180,7 +176,7 @@ const waitsOnTrust = (request: LaunchConfirmRequest, reason: string): CliResult<
     `resume not confirmed: the pane ${paneId} of the ${roles.worker} ${workerId} waits on a folder trust question, ` +
       (request.prompt === undefined ? `so its session wrote no ${launchConfirm.event} line within ${SECONDS} seconds (${reason})` : `so ${program} cannot confirm its continue line`),
     `The ${roles.owner} answers each folder trust question in the pane ${paneId}. ` +
-      `Then run "${commandText(commandLines.workerWatch)} ${flagText(flags.ready)} ${workerId}". ` +
+      `Then run "${commandText(commands.watch)} ${paneId}". ` +
       `${homeTrustWords.remedy(folder ?? home, agent)} ` +
       `If the ${roles.owner} sees no question in the pane and the earlier conversation did not load, ${recoverySteps(request)}`,
   );
@@ -192,15 +188,11 @@ interface Expected {
   readonly events: readonly HookEvent[];
   /** The event of the line must be later than this time. */
   readonly after: Date;
-  /** The words for that time, for the reason: for example `the start of the pane`. */
-  readonly afterWords: string;
-  /** When set, the line must belong to another session than this one: the pointer of the worker names a new session. */
-  readonly newSessionOf?: string;
 }
 
 /**
  * The hook event that confirms what the caller expects, or the reason it does not confirm. The last-seen line must belong to
- * the worker, satisfy any session requirement, hold one of the expected events, and have a time after the given time.
+ * the worker, hold one of the expected events, and have a time after the given time.
  */
 const confirmEvent = async (deps: Deps, home: string, workerId: string, expected: Expected): Promise<Result<HookEvent, string>> => {
   const seen = await readOwnLastSeen(deps, home, workerId);
@@ -212,10 +204,7 @@ const confirmEvent = async (deps: Deps, home: string, workerId: string, expected
     return err(`the last event is ${event ?? 'none'}, not ${expected.events.join(' or ')}`);
   }
   const at = Date.parse(line[keys.eventAt] ?? '');
-  if (!(at > expected.after.getTime())) return err(`the last ${event} came before ${expected.afterWords}`);
-  if (expected.newSessionOf !== undefined && line[keys.sessionId] === expected.newSessionOf) {
-    return err(`the pointer of the ${roles.worker} still names the earlier session`);
-  }
+  if (!(at > expected.after.getTime())) return err(`the last ${event} came before the start of the pane`);
   return ok(event);
 };
 
@@ -235,7 +224,6 @@ export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): 
   const expected: Expected = {
     events: prompted ? PROMPT_EVENTS : [launchConfirm.event],
     after: launchedAt,
-    afterWords: 'the start of the pane',
   };
   let sawSessionStart = false;
   let reason = '';
@@ -261,77 +249,4 @@ export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): 
   }
   if (await showsTrustQuestion(deps, paneId)) return waitsOnTrust(request, sawSessionStart ? 'the prompt waits' : reason);
   return sawSessionStart ? ok({ lineConfirmed: false }) : notConfirmed(request, reason);
-};
-
-/** What the confirm of a reset needs to know. */
-export interface ResetConfirmRequest {
-  /** The node home, the root of the config repo: an absolute path. */
-  readonly home: string;
-  /** The pane that took the typed line. */
-  readonly paneId: string;
-  readonly workerId: string;
-  /** The time before the line was typed. A hook event counts only when it is after this time. */
-  readonly typedAt: Date;
-  /** The id of the session that the pointer of the worker named before the line was typed. */
-  readonly sessionBefore: string;
-  /** The command that a person runs again, without the program name. */
-  readonly again: string;
-  readonly kind: ResetKind;
-}
-
-/** The ending of the message for a pane that does not run the launch of the worker any more. */
-const RESET_ENDINGS: Readonly<Record<Exclude<PaneLife, 'running'>, string>> = {
-  ended: 'ended during the reset',
-  gone: 'is gone after the reset line was typed',
-  other: `no longer runs the launch of the ${roles.worker}`,
-};
-
-/** The pane ended, is gone, or is not the launch of the worker any more: a failure (exit 1). The worker needs a new pane. */
-const resetPaneFailure = (request: ResetConfirmRequest, life: Exclude<PaneLife, 'running'>): CliResult<never> =>
-  failure(
-    `the pane ${request.paneId} of the ${roles.worker} ${request.workerId} ${RESET_ENDINGS[life]}`,
-    `Run "${commandFor(commandLines.workerResume, request.workerId)}" to start the ${roles.worker} again.`,
-  );
-
-const RESET_SECONDS = (resetConfirm.attempts * resetConfirm.intervalMs) / MS_PER_SECOND;
-
-/** The line was typed, but the hook line of the reset did not come: a check verdict (exit 3), not a fault. It never says that the reset worked. */
-const resetNotConfirmed = (request: ResetConfirmRequest, reason: string): CliResult<never> => {
-  const { paneId, workerId, kind, again } = request;
-  const { events, line } = resetKinds[kind];
-  return notReady(
-    `the line ${line} was typed into the pane ${paneId} of the ${roles.worker} ${workerId}, but its session wrote no ${events.join(' or ')} line ` +
-      `within ${RESET_SECONDS} seconds (${reason}); look at the pane ${paneId}`,
-    `Run "${commandFor(commandLines.workerSummon, workerId)}" to look at the pane ${paneId}. Then run "${commandText(again)}" again.`,
-  );
-};
-
-/**
- * Waits for the session of a worker to show that a reset line took effect. Each check comes after a wait of
- * `resetConfirm.intervalMs`, and there are at most `resetConfirm.attempts` checks. At each check the pane must still run the launch of
- * the worker: a pane that ended, is gone, or is another program is a failure (exit 1). A clear is confirmed by a `SessionStart` line of
- * a new session. A compact is confirmed by a `PreCompact` or `SessionStart` line with a time after the typing, and the session id is not
- * compared. No such line within the checks is "not confirmed" (exit 3). Nothing is typed, closed or undone.
- */
-export const confirmReset = async (deps: Deps, request: ResetConfirmRequest): Promise<CliResult<void>> => {
-  const { home, paneId, workerId, kind, typedAt, sessionBefore } = request;
-  const words = resetKinds[kind];
-  let reason = '';
-  for (let check = 1; check <= resetConfirm.attempts; check += 1) {
-    await deps.sleep(resetConfirm.intervalMs);
-    const life = await readPaneLife(deps, { home, paneId, workerId });
-    if (!life.ok) {
-      return failure(life.error.message, `Run "${commandText(commandLines.workerList)}" to see if the ${roles.worker} ${workerId} has a live pane.`);
-    }
-    if (life.value !== 'running') return resetPaneFailure(request, life.value);
-    const seen = await confirmEvent(deps, home, workerId, {
-      events: words.events,
-      after: typedAt,
-      afterWords: 'the typed line',
-      ...(words.newSession ? { newSessionOf: sessionBefore } : {}),
-    });
-    if (seen.ok) return ok(undefined);
-    reason = seen.error;
-  }
-  return resetNotConfirmed(request, reason);
 };

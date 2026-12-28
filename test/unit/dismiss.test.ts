@@ -16,7 +16,6 @@ import { ok } from '../../src/core/result.js';
 import { dismissWords, files, hookNames, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
-import { fetchClone, planDismiss, unpushedReasons } from '../../src/workers/dismiss.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { readWorkerRecord, writeWorkerRecord, type SettingsFacts } from '../../src/workers/registry.js';
 import type { WorkItem, WorkItemPort } from '../../src/workers/work-items.js';
@@ -322,6 +321,77 @@ describe('dismiss: the words of the command line', () => {
   });
 });
 
+describe('dismiss: a marked file has an edit', () => {
+  const path = 'edited\nfile.txt';
+  const fixture = async (marked: Readonly<Record<string, 's' | 'S'>> = { [path]: 's' }) => {
+    const made = await make({ workers: [{ id: 'alpha' }], piped: 'alpha\n' });
+    made.deps.seedDir(tmpdir());
+    const rows = Object.entries(marked).map(([file, tag]) => `${tag} 100644 ${HEAD} 0\t${file}\0`).join('');
+    const changes = Object.keys(marked).map((file) => `${file}\0`).join('');
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) => {
+      if (args.includes('ls-files') && args.includes('--stage')) return Promise.resolve(exited(0, rows));
+      if (options?.stateRepo?.indexFile !== undefined) return Promise.resolve(exited(0, args.includes('diff') ? changes : ''));
+      return made.deps.run(command, args, options);
+    } };
+    return { ...made, deps };
+  };
+
+  it('limits the number of commands and counts the marked files left out', async () => {
+    const made = await fixture({ a: 's', b: 'S', c: 'S', d: 'S', e: 's', f: 'S', g: 'S' });
+    const sink = captureSink();
+    expect(await runCli(['dismiss', 'alpha', '--yes', '--home', HOME], made.deps, sink)).toBe(1);
+    const text = sink.out.join('');
+    expect(text.match(/update-index --no-/g)).toHaveLength(5);
+    expect(text).toContain('There are 3 more marked files.');
+    expect(text).not.toContain('update-index --no-skip-worktree -- e');
+  });
+
+  it.each([false, true])('names the change and the commands to clear both marks (yes: %s)', async (yes) => {
+    const made = await fixture();
+    const sink = captureSink();
+    expect(await runCli(['dismiss', 'alpha', ...(yes ? ['--yes'] : []), '--home', HOME], made.deps, sink)).toBe(1);
+    const text = sink.out.join('');
+    expect(text).toContain('1 file is changed and not saved in Git');
+    for (const mark of ['skip-worktree', 'assume-unchanged']) {
+      expect(text).toContain(`git -C ${ALPHA} update-index --no-${mark} -- $'edited\\x0afile.txt'`);
+    }
+    await expectKept(made);
+  });
+
+  it('keeps the copy if the worker edits a marked file as its pane ends', async () => {
+    const made = await fixture({ 'note.txt': 'S' });
+    const notes = workerPathsOf(HOME, 'alpha').notesFile;
+    made.deps.seed(notes, 'Keep this note.');
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) =>
+      args.includes('diff') && !made.events.includes('terminate') ? Promise.resolve(exited(0, '')) : made.deps.run(command, args, options),
+    };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain('1 file is changed and not saved in Git: note.txt');
+    expect(error.hint).toContain(`git -C ${ALPHA} update-index --no-skip-worktree -- note.txt`);
+    expect(error.hint).toContain('factory dismiss alpha --yes');
+    expect(made.events).toEqual(['terminate']);
+    expect(made.deps.files.get(notes)).toBe('Keep this note.');
+    expect(await recordState(made, 'alpha')).toBe('valid');
+  });
+
+  it.each(['ls-files', 'update-index', 'diff'])('keeps the worker when %s fails on marked files', async (step) => {
+    const made = await fixture();
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) =>
+      args.includes(step) ? Promise.resolve(exited(128)) : made.deps.run(command, args, options),
+    };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain(`the marked files of ${ALPHA}: git exited with 128`);
+    await expectKept(made);
+  });
+
+  it('gives the same stop for an idle worker', async () => {
+    const made = await fixture();
+    const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));
+    expect(textOf(output)).toContain(`git -C ${ALPHA} update-index --no-skip-worktree -- $'edited\\x0afile.txt'`);
+    await expectKept(made);
+  });
+});
+
 describe('dismiss ID: the dry run', () => {
   it('says what it would end and free, and changes nothing', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
@@ -358,7 +428,7 @@ describe('dismiss ID: the dry run', () => {
     expect(JSON.stringify(made.tmux.panes())).toBe(panesBefore);
     // Every git command reads.
     for (const command of made.git.commands()) {
-      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|status|for-each-ref|stash list)/);
+      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|(?:--no-optional-locks )?status|ls-files|for-each-ref|stash list)/);
     }
     await expectKept(made);
   });
@@ -507,8 +577,27 @@ describe('inboxFilesIn', () => {
 
 describe('dismiss ID: the work that the removal would lose', () => {
   type Case = readonly [string, GitFixture, string];
+  const reviewDeleted = `Check the deleted files with "git -C ${ALPHA} status --short".`;
+  const restoreMissing = `If a file that you want to keep is missing, run "git -C ${ALPHA} --literal-pathspecs restore -- PATH".`;
+  const beforeCommit = 'Replace PATH with the file path. Restore these files before you commit.';
   const stops: readonly Case[] = [
     ['an untracked file is there', { status: { [ALPHA]: '?? notes/new.md\0' } }, 'notes/new.md'],
+    [
+      'only a tracked file was deleted',
+      { status: { [ALPHA]: ' D src/deleted.ts\0' } },
+      `1 file is changed and not saved in Git: src/deleted.ts. ${reviewDeleted} ${restoreMissing} ${beforeCommit}`,
+    ],
+    [
+      'one tracked file changed and another was deleted',
+      { status: { [ALPHA]: ' M src/changed.ts\0 D src/deleted.ts\0' } },
+      `2 files are changed and not saved in Git: src/changed.ts, src/deleted.ts. ${reviewDeleted} ${restoreMissing} ${beforeCommit}`,
+    ],
+    [
+      'a deletion is staged',
+      { status: { [ALPHA]: 'D  src/deleted.ts\0' } },
+      `1 file is changed and not saved in Git: src/deleted.ts. ${reviewDeleted} ` +
+        `If you want to undo a staged deletion, run "git -C ${ALPHA} --literal-pathspecs restore --staged -- PATH". ${restoreMissing} ${beforeCommit}`,
+    ],
     ['a tracked file changed', { status: { [ALPHA]: ' M src/changed.ts\0' } }, '1 file is changed and not saved in Git: src/changed.ts. Commit it, or delete it yourself.'],
     [
       'three files changed',
@@ -637,6 +726,13 @@ describe('dismiss ID --yes: the free', () => {
     expect(output.failed).toBe(false);
     expect(textOf(output)).toContain('The removal deleted 3 ignored files: cache/run.log, .env.local, dist/.');
     expect(output.json).toMatchObject({ freed: true, workers: [{ id: 'alpha', ignored: files }] });
+  });
+
+  it('names the busy state from the last read before the pane ends', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], atLook: (made) => made.turnBusy('alpha') });
+    const { id } = paneOf(made, 'alpha');
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(output)).toContain(`Ended the pane ${id} of the worker alpha (it was busy).`);
   });
 
   it('reports the ignored files from after the pane ends in text and JSON', async () => {
@@ -772,6 +868,37 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     seedFiles(made);
     return made;
   };
+  it('names only ignored paths that are gone after a failed removal', async () => {
+    const files = ['gone/', 'stays', 'unreadable'];
+    const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: files }, worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
+    made.deps.seed(`${ALPHA}/gone/log`, 'one');
+    made.deps.seed(`${ALPHA}/stays`, 'two');
+    const deps: FakeDeps = { ...made.deps,
+      run: async (command, args, options) => {
+        if (args.includes('worktree') && args.includes('remove')) await made.deps.fs.remove(`${ALPHA}/gone`);
+        return made.deps.run(command, args, options);
+      },
+      fs: { ...made.deps.fs, lstat: (path) => path === `${ALPHA}/unreadable`
+        ? Promise.resolve(failure('cannot check this file')) : made.deps.fs.lstat(path) },
+    };
+    const { message } = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(message).toContain('The removal deleted 1 ignored file: gone/.');
+    expect(message).not.toMatch(/stays|unreadable/);
+  });
+
+  it('caps the names when a failed removal deletes more than twenty ignored files', async () => {
+    const files = Array.from({ length: 22 }, (_, index) => `cache/file-${index}`);
+    const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: files }, worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
+    for (const path of files) made.deps.seed(`${ALPHA}/${path}`, 'text');
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args.includes('worktree') && args.includes('remove')) await made.deps.fs.remove(`${ALPHA}/cache`);
+      return made.deps.run(command, args, options);
+    } };
+    const { message } = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(message).toContain('The removal deleted more than 20 ignored files: cache/file-0,');
+    expect(message).not.toContain('cache/file-20');
+  });
+
   it('puts the inbox and notes back if Git cannot read ignored files just before removal', async () => {
     const ignoredReadFails: Record<string, string> = {};
     const made = await withFiles({ git: { ignoredReadFails } });
@@ -1159,85 +1286,6 @@ describe('dismiss ID: the path of the work copy', () => {
 });
 
 /** The path checks at the end of `worker reset`. */
-describe('planDismiss: the git link of the work copy', () => {
-  const link = `${ALPHA}/.git`;
-  const WORDS = { again: 'worker reset alpha', command: 'worker reset', verb: 'use' };
-
-  it('gives the git folder that the clone keeps for the work copy', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }] });
-    expect(await planDismiss(made.deps, HOME, sampleConfig(), { id: 'alpha', project: 'web' }, WORDS)).toMatchObject({
-      ok: true, value: { clone: cloneOf('web'), workCopy: ALPHA, gitDir: adminOf('alpha'), branch: 'worker/alpha' },
-    });
-  });
-
-  it.each<[string, (made: Made) => void]>([
-    [
-      'names a folder inside the work copy that holds a matching back link',
-      (made) => {
-        made.deps.seed(link, `gitdir: ${ALPHA}/x\n`);
-        made.deps.seed(`${ALPHA}/x/gitdir`, `${link}\n`);
-      },
-    ],
-    [
-      'names a relative folder inside the work copy that holds a matching back link',
-      (made) => {
-        made.deps.seed(link, 'gitdir: ./x\n');
-        made.deps.seed(`${ALPHA}/x/gitdir`, `${link}\n`);
-      },
-    ],
-    [
-      'names the git folder of the clone itself',
-      (made) => {
-        made.deps.seed(link, `gitdir: ${cloneOf('web')}/.git\n`);
-        made.deps.seed(`${cloneOf('web')}/.git/gitdir`, `${link}\n`);
-      },
-    ],
-    [
-      'names a folder that the clone keeps for another work copy',
-      (made) => {
-        made.deps.seed(link, `gitdir: ${adminOf('beta')}\n`);
-      },
-    ],
-    [
-      'names a folder of the clone whose back link names another file',
-      (made) => {
-        made.deps.seed(`${adminOf('alpha')}/gitdir`, `${copyOf('beta')}/.git\n`);
-      },
-    ],
-    [
-      'names a folder that does not exist',
-      (made) => {
-        made.deps.seed(link, `gitdir: ${cloneOf('web')}/.git/worktrees/ghost\n`);
-      },
-    ],
-    [
-      'holds no gitdir line',
-      (made) => {
-        made.deps.seed(link, 'not a link to a git folder\n');
-      },
-    ],
-    [
-      'is a folder',
-      (made) => {
-        made.deps.files.delete(link);
-        made.deps.seedDir(link);
-      },
-    ],
-    [
-      'is missing',
-      (made) => {
-        made.deps.files.delete(link);
-      },
-    ],
-  ])('gives exit 1, with no git read of the work copy, when the .git entry of the work copy %s', async (_name, change) => {
-    const made = await make({ workers: [{ id: 'alpha' }, { id: 'beta' }] });
-    change(made);
-    const plan = await planDismiss(made.deps, HOME, sampleConfig(), { id: 'alpha', project: 'web' }, WORDS);
-    expect(plan).toMatchObject({ ok: false, error: { kind: 'failure', hint: expect.stringContaining('worker reset alpha') } });
-    expect(made.git.calls.filter((call) => call.args[1] === ALPHA)).toEqual([]);
-  });
-});
-
 describe('dismiss --idle', () => {
   const fleet: readonly Seed[] = [
     { id: 'alpha' },
@@ -1633,61 +1681,6 @@ describe('dismiss --idle: the work items come from the board', () => {
 
 });
 
-/** The reasons that `worker reset` gives for work that is not on the remote. */
-describe('unpushedReasons', () => {
-  /** The clone knows its default branch, and the remote has it one commit ahead of the head of the worker. The worker branch is not on the remote. */
-  const onDefault: GitFixture = {
-    repos: { [cloneOf('web')]: { originHead: 'origin/main' } },
-    remotes: { [cloneOf('web')]: { copies: { main: OLDER } } },
-    ancestors: { [OLDER]: [HEAD] },
-  };
-  const offDefault: GitFixture = { ...onDefault, ancestors: {} };
-  const copiesOf = (copies: Readonly<Record<string, string>>, now = copies): GitFixture => ({ ...offDefault, remotes: { [cloneOf('web')]: { copies, now } } });
-
-  const reasonsOf = async (made: Made): Promise<readonly string[]> => {
-    const words = { again: 'worker reset alpha', command: 'worker reset', verb: 'use' };
-    const plan = await planDismiss(made.deps, HOME, sampleConfig(), { id: 'alpha', project: 'web' }, words);
-    if (!plan.ok) throw new Error(plan.error.message);
-    const fetched = await fetchClone(made.deps, plan.value);
-    if (!fetched.ok) throw new Error(fetched.error.message);
-    const reasons = await unpushedReasons(made.deps, plan.value);
-    if (!reasons.ok) throw new Error(reasons.error.message);
-    return reasons.value;
-  };
-
-  it.each<[string, GitFixture, readonly string[]]>([
-    ['the head is on the remote branch of the worker', {}, []],
-    ['the head is below the default branch', onDefault, []],
-    ['the head is on neither branch', offDefault, ['the branch worker/alpha is not on the remote origin, and its head is not on origin/main']],
-    ['the remote dropped the branch', copiesOf({ 'worker/alpha': HEAD, main: OLDER }, { main: OLDER }), ['is not on the remote origin']],
-    ['the head has commits that both branches lack', copiesOf({ 'worker/alpha': OLDER, main: OLDER }), ['has commits that origin/worker/alpha does not hold, and origin/main does not hold them either']],
-    ['a file changed and the stash has an entry', { status: { [ALPHA]: ' M a.ts\0' }, stashes: { [cloneOf('web')]: 2 } }, ['a.ts', 'the stash of the repo holds 2 entries']],
-    ['the commit is on no branch', { ...offDefault, headBranches: { [ALPHA]: null } }, ['is on no branch', 'is not on the remote origin']],
-    ['the work copy has no commit', { heads: {} }, ['the work copy has no commit']],
-  ])('gives the reasons when %s', async (_name, git, parts) => {
-    expect(await reasonsOf(await make({ workers: [{ id: 'alpha' }], git }))).toEqual(parts.map((part) => expect.stringContaining(part)));
-  });
-
-  it('reads the work copy from the git folder that the clone keeps for it, with the file monitor off', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }] });
-    await reasonsOf(made);
-    const reads = made.git.calls.filter((call) => call.args[1] === ALPHA);
-    expect(reads.map((call) => call.args[8])).toEqual(['rev-parse', 'symbolic-ref', 'status']);
-    for (const call of reads) {
-      expect(call.args.slice(2, 8)).toEqual(['-c', FILE_MONITOR_OFF_WORD, '--git-dir', adminOf('alpha'), '--work-tree', ALPHA]);
-    }
-  });
-
-  it('fetches the worker branches and the default branch of the clone in one call', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], git: onDefault });
-    await reasonsOf(made);
-    expect(made.git.calls.filter((call) => call.args[2] === 'fetch').map((call) => call.args.slice(1))).toEqual([[
-      cloneOf('web'), 'fetch', '--prune', '--no-tags', 'origin',
-      '+refs/heads/worker/*:refs/remotes/origin/worker/*', '+refs/heads/main:refs/remotes/origin/main',
-    ]]);
-  });
-});
-
 const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);
 
 describe('dismiss ID --yes: the second look at the commits', () => {
@@ -1727,6 +1720,25 @@ describe('dismiss ID --yes: the second look at the commits', () => {
     expect(textOf(output)).toContain(`The commit ${OLDER} stays on another branch.`);
     expect(output.json).toMatchObject({ workers: [{ branch: null, head: OLDER }] });
     expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it('keeps the work copy when Git cannot read a detached HEAD after the pane ends', async () => {
+    const headBranches: Record<string, string | null> = {};
+    const made = await make({ workers: [{ id: 'alpha' }], git: { headBranches } });
+    const changed = changingDeps(made, () => { headBranches[ALPHA] = null; });
+    const deps: FakeDeps = {
+      ...changed,
+      run: async (command, args, options) =>
+        command === 'git' && args[1] === ALPHA && args.includes('rev-parse') && args.at(-1) === 'HEAD' && headBranches[ALPHA] === null
+          ? exited(128) : changed.run(command, args, options),
+    };
+    const result = await runDismiss(deps, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining(`cannot read the last commit of ${ALPHA}: git exited with 128`) },
+    });
+    expect(removals(made)).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('valid');
   });
 
   it('keeps the work copy when git can not read the commits after the pane ended', async () => {

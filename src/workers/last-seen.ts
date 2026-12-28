@@ -8,7 +8,7 @@ import { withFolderLock, writeInFolder } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import {
   emptyStartSources, eventState, files, hookNames, lastSeen, privateFile, roles, schemaIds, sessionStartState,
-  watchPoll, type HookEvent, type HookStartSource, type HookState,
+  workerActivity, type HookEvent, type HookStartSource, type HookState,
 } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
@@ -62,8 +62,8 @@ const lastSeenSchema = z
 export type LastSeen = z.infer<typeof lastSeenSchema>;
 
 /** The stored finish time, or the event time if an older line ended with Stop. */
-export const lastFinishOf = (line: LastSeen): string | null =>
-  line[keys.finishedAt] ?? (line[keys.event] === watchPoll.finishEvent ? line[keys.eventAt] : null);
+const lastFinishOf = (line: LastSeen): string | null =>
+  line[keys.finishedAt] ?? (line[keys.event] === workerActivity.finishEvent ? line[keys.eventAt] : null);
 
 /** What a read finds: a valid line, a file that is not valid and the reason, or no file. */
 export type LastSeenRead =
@@ -169,7 +169,7 @@ const changedLine = (
       sessionId,
       change.event,
       at,
-      change.event === watchPoll.finishEvent ? at : storedFinish,
+      change.event === workerActivity.finishEvent ? at : storedFinish,
       stored?.[keys.contextPct] ?? null,
       stored?.[keys.pctAt] ?? null,
       marker,

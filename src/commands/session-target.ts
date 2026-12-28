@@ -2,7 +2,7 @@ import type { CliResult } from '../cli/errors.js';
 import { readNodeId } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { sessionNames, type CommandName } from '../names.js';
+import { roles, sessionNames, type CommandName } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { liveSessionNodeId, resolveLiveSession, type LiveSession } from '../sessions/live.js';
 
@@ -16,6 +16,9 @@ const alone = (found: CliResult<LiveSession>): CliResult<FoundSession> =>
   found.ok ? ok({ session: found.value, workers: [] }) : found;
 
 export const panesOf = (sessions: readonly LiveSession[]): string => sessions.map(({ paneId }) => paneId ?? '(no pane)').join(', ');
+
+export const sharedSessionWarning = ({ session, workers }: FoundSession): string | null => workers.length === 0 ? null :
+  `this is the session in ${panesOf([session])}; the ID is also the ID of the ${roles.worker} in ${panesOf(workers)}`;
 
 export const findSession = async (
   deps: Deps, sessions: readonly LiveSession[], id: string, registry: RecipeRegistry, command: CommandName,

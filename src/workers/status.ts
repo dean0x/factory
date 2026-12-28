@@ -1,6 +1,6 @@
 import { displayLine } from '../cli/output.js';
 import type { PaneRow } from '../launch/tmux.js';
-import { keys, lastSeen, roles, statusWords, watchPoll, workerListWords, workerRowKeys, type HookState } from '../names.js';
+import { keys, lastSeen, roles, statusWords, workerActivity, workerListWords, workerRowKeys, type HookState } from '../names.js';
 import type { Hold, HoldRead } from './hold.js';
 import { promptStateOf, type LastSeen } from './last-seen.js';
 import type { MachineLimits } from './machine.js';
@@ -62,7 +62,7 @@ interface WorkerStatusFacts {
   readonly workItem: WorkItem;
   /** True when the pane lives, the session waits at the prompt and its last event is older than `idle_after`. It says nothing of the work item. */
   readonly idle: boolean;
-  /** True when the pane lives, the session works and its newest write (`activityAt`) is older than `watchPoll.stalledAfterMs`. It is a hint. */
+  /** True when the pane lives, the session works and its newest write (`activityAt`) is older than `workerActivity.stalledAfterMs`. It is a hint. */
   readonly stalled: boolean;
   /** True when the board knows the work item of the worker and the worker has no open item. */
   readonly noOpenWork: boolean;
@@ -157,14 +157,14 @@ const isIdle = (running: boolean, state: WorkerState, eventAt: string | null, no
 };
 
 /**
- * A session that works is stalled when its newest write is more than `watchPoll.stalledAfterMs` old. A missing time, a time that
+ * A session that works is stalled when its newest write is more than `workerActivity.stalledAfterMs` old. A missing time, a time that
  * does not parse and a time after the current time are never stalled: an unknown fact fails closed. It is a hint: a long tool call
  * with no hook write reads as stalled.
  */
 const isStalledAt = (activityAt: string | null, now: Date): boolean => {
   if (activityAt === null) return false;
   const writtenAt = Date.parse(activityAt);
-  return !Number.isNaN(writtenAt) && now.getTime() - writtenAt > watchPoll.stalledAfterMs;
+  return !Number.isNaN(writtenAt) && now.getTime() - writtenAt > workerActivity.stalledAfterMs;
 };
 
 /** True when the board knows the work of the worker and the worker has no open item. An unknown work item is never free of work. */

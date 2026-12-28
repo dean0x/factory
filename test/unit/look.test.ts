@@ -16,7 +16,7 @@ type Row = ReturnType<typeof session>;
 const pathOf = (row: Row) => `/placeholder/user/.claude/projects/-placeholder-project/${row.sessionId}.jsonl`;
 
 /** `agents` holds the lines of the marked panes, and `screens` holds the screen of each pane. */
-const fixture = (rows: readonly Row[], listCode = 0, agents: readonly string[] = [], screens: Readonly<Record<string, string>> = {}) => createFakeDeps({
+const fixture = (rows: readonly (Omit<Row, 'status'> & { status?: string })[], listCode = 0, agents: readonly string[] = [], screens: Readonly<Record<string, string>> = {}) => createFakeDeps({
   cwd: project, env: { HOME: '/placeholder/user' }, now,
   run: ({ command, args }) => {
     if (command === 'claude') return exited(listCode, JSON.stringify(rows));
@@ -105,6 +105,11 @@ describe('a session that waits on a folder question', () => {
   });
 });
 
+it('keeps an interactive session with no status in the unknown group', async () => {
+  const { status: _status, ...row } = session(1, 'alpha');
+  expect((await look(['alpha'], fixture([row]))).out).toBe('alpha unknown - - -\n');
+});
+
 it('prints a short line when there are no sessions', async () => {
   expect(await look([])).toEqual({ code: 0, out: 'No live sessions.\n', err: '' });
 });
@@ -128,6 +133,7 @@ it.each([
   ['idle', 'end_turn', 'alpha idle 3m 182k Count complete.\n'],
   ['busy', 'tool_use', 'alpha busy 3m 182k Count complete.\n'],
   ['busy', 'end_turn', 'alpha background 3m 182k Count complete.\n'],
+  ['shell', 'tool_use', 'alpha background 3m 182k Count complete.\n'],
 ])('shows one line for %s with stop reason %s', async (state, reason, out) => {
   const row = session(1, 'alpha', state, 'approval');
   const deps = fixture([row]);

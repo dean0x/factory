@@ -2,6 +2,9 @@
 
 This file holds the rule for the word "safe" and the table of the ways to stop a session (design section 4.11). The rule comes first. The table follows it. `scripts/check-session-stop.sh` checks this file.
 
+The stop reports of `dismiss`, `restart`, `reboot` and `shutdown` say if a stopped session was busy or its state was unknown.
+After you dismiss a worker, an `ended` report from `factory watch` is normal.
+
 ## The rule for safe
 
 A way to stop a session is **safe** when all four facts hold:

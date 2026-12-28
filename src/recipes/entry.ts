@@ -124,6 +124,7 @@ export interface WorkFacts {
 export interface WorkHost {
   /** Select a project from the open config. Without an id, require exactly one project. */
   readonly project: (id: string | undefined) => CliResult<RecipeProject>;
+  readonly projects: () => readonly RecipeProject[];
   readonly find: (query: Pick<WorkItemQuery, 'point' | typeof flags.ref | 'branch' | 'recordedHead'>) => Promise<CliResult<WorkItemLookup>>;
   readonly facts: (target: Omit<RequestLink, 'point'> & { readonly project?: string }) => Promise<CliResult<WorkFacts>>;
   readonly record: (target: { readonly item: string; readonly ref: string; readonly head?: string; readonly project?: string }) => Promise<CliResult<RecordedWork>>;

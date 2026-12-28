@@ -16,7 +16,7 @@ How to read the table:
 |---|---|---|---|
 | Replace "lane" and "pack" with factory words | §4.1, §7 | FAC-M2: the names test finds no `lane`, `pack` or `brief` in `--help`, templates and files that `init` writes, and no `@lane` under `src/`. Design v3 PR: the same test finds none of the eight words of the setup of today (design §7) | covered |
 | Keep node, owner, project | §4.1 | FAC-M2: names test; glossary test (entries for node, owner, project) | covered |
-| Factory words for commands and items | §4.1, §4.2, §7 | FAC-M4 (session reset), FAC-M5 (request, check) and FAC-M5b (release check): each command has its own criterion. FAC-M2: names test and glossary test. Design v3 PR: the plain-words table in `docs/glossary.md` | covered |
+| Factory words for commands and items | §4.1, §4.2, §7 | FAC-M4 (clear and compact), FAC-M5 (request, check) and FAC-M5b (release check): each command has its own criterion. FAC-M2: names test and glossary test. Design v3 PR: the plain-words table in `docs/glossary.md` | covered |
 | Use the team tracker (GitHub, Jira, Linear); the user picks it | §4.10, §4.4 | FAC-M11: the choice of the board (`local`, `artifact`, `github` or a board plugin; config test). FAC-M3: tracker choice test (`init --tracker github` with a fake `gh`; `doctor` exits 0; a public store exits 1). FAC-M9: Jira and Linear as board plugins | covered |
 | Do not build an own review desk | §4.10, §4.2 | None. The command map has no desk row, and docs check 3 fails on one. The direction "one task interface" and the board contract change the ask in part: the review page is a board connector choice, the `artifact` connector of FAC-M11. factory still builds no desk of its own | not applicable: the ask is to not build it |
 | A decision is a labelled item; a script reads the answer; private store; bounded watch | §4.10, §6 | §4.10: `factory decide read <D-n>` shows one local request. Roadmap FAC-M11: the planned page read ("Page answer test") and the "Local change feed test" (`watch` for every kind of board). Roadmap FAC-M3: the planned GitHub read, the public store check in `doctor` and the `watch` bound test | covered |
@@ -40,7 +40,7 @@ How to read the table:
 | `software` first, in a plain and a devflow form | §4.9, §2.2 | FAC-M2 (plain), FAC-M6 (devflow) | covered |
 | Git commands for multi-repo work, from mars | §3, §4.2 | FAC-M5: `copies list` and `copies status` tests on fixture repos, with the case `STUCK:`. FAC-M5b: `copies sync` and `copies clean` tests | covered |
 | Analysis of firstmate: what it is, how it works, what factory takes | §4.8 | None. `docs/research/firstmate-and-mars.md` is the answer | not applicable: the answer is a document |
-| Explain the doorbell inbox; make it the only way to send text | §4.12 | FAC-M4: session-name tests; static test that only `src/comms/` types into a pane; a typed text of at most 4,000 characters. `factory send` replaces the inbox | covered |
+| Explain the doorbell inbox; make it the only way to send text | §4.12 | `send` pastes a plain line of up to 4,000 characters. It saves other text in the bound worker inbox or the user state folder, then sends the path. Only `src/comms/` types into a pane (static test). | covered |
 | Communication as its own module | §4.12, §5.3 | FAC-M4: static test (only `src/comms/` holds a tmux input verb); FAC-M5 the report file, FAC-M8 `deliver` | covered |
 | Same machine only; no remote host | §5.3, §4.4 | FAC-M2: the config refuses `ssh://`, `https://` and relative addresses (tests) | covered |
 | TypeScript on Node 22+, `factory`, `@dean0x/factory`, MIT, `.factory/`, `factory.yaml` | §4.7, §9 | FAC-M1 is done (PR #1) | covered |
@@ -57,7 +57,7 @@ How to read the table:
 | Design v2 and a new roadmap replace FAC-M2 to FAC-M7 | §9 | None. `docs/design.md` and `docs/roadmap-v2.md` are the result | not applicable: the answer is the two documents |
 | The review of the v2 code covers the FAC-M1 setup and upgrade code | §9 | FAC-M2: `scripts/check-review-scope.sh docs/reviews/fac-m2-review-summary.md` exits 0 | covered |
 | FAC-M1 goes to `dean0x/factory` as it is | §9 | FAC-M1 is done (PR #1) | covered |
-| The doorbell inbox goes into FAC-M4 | §4.12 | `factory send` replaces the inbox. FAC-M4: session-name, `worker new --assignment`, `worker reset` and `worker watch` tests | covered |
+| The doorbell inbox goes into FAC-M4 | §4.12 | FAC-M4: session-name, `worker new --assignment`, `send` and `watch` tests | covered |
 | The git commands across work copies (`factory copies`) go into FAC-M5 and FAC-M5b | §4.2 | FAC-M5: `copies list` and `copies status` tests. FAC-M5b: `copies sync` and `copies clean` tests | covered |
 | The rest of the 8 firstmate ideas, and `inbox next` and `inbox ack` | §4.8, §4.12 | Idea 3 and idea 4: FAC-M8 (`node tree` test, inherit list test). Idea 5: FAC-M5 (report tests) and FAC-M8 (rollup). Idea 8: FAC-M3 (`state pull` and `upgrade` on a dirty state repo). `inbox next` and `inbox ack`: retired, because `factory send` replaces the inbox (no records) | covered |
 | Build order M2, M4, M5, M6, M7, M11, M5b, then M3, M8, M10, M9 | §9 | None. The table "Milestones" of the roadmap holds the order. FAC-M5b comes after FAC-M7. FAC-M11 comes after FAC-M7 and before FAC-M5b and FAC-M3. FAC-M10 comes after FAC-M8 and before FAC-M9 | not applicable: a build order, not a feature |

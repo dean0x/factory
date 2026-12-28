@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
@@ -32,24 +33,23 @@ export const parseGithubRepo = (url: string): string | null => {
 const FILE_MONITOR_OFF = 'core.fsmonitor=';
 
 export interface GitReadOptions {
-  /** Use this repo instead of the `.git` entry in the work tree. This also turns off the file monitor. */
-  readonly gitDir?: string;
   /** Turn off the file monitor without a change to repo discovery. */
   readonly fileMonitorOff?: boolean;
 }
 
 /** The first words of a git command in the folder `dir`. */
-const gitIn = (dir: string, { gitDir, fileMonitorOff }: GitReadOptions): readonly string[] => [
+const gitIn = (dir: string, { fileMonitorOff }: GitReadOptions): readonly string[] => [
   '-C', dir,
-  ...(gitDir !== undefined || fileMonitorOff === true ? ['-c', FILE_MONITOR_OFF] : []),
-  ...(gitDir === undefined ? [] : ['--git-dir', gitDir, '--work-tree', dir]),
+  ...(fileMonitorOff === true ? ['-c', FILE_MONITOR_OFF] : []),
 ];
 
 type GitRun = (args: readonly string[]) => Promise<CliResult<RunOutput>>;
 
 const gitAt = (
-  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, ...read }: GitReadOptions & { readonly timeoutMs?: number } = {},
-): GitRun => (args) => deps.run('git', [...gitIn(dir, read), ...args], { timeoutMs, stateRepo: {} });
+  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, maxOutputBytes, ...read }: GitReadOptions & Pick<RunOptions, 'timeoutMs' | 'maxOutputBytes'> = {},
+): GitRun => (args) => deps.run('git', [...gitIn(dir, read), ...args], {
+  timeoutMs, stateRepo: {}, ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+});
 
 const gitForCurrentFolder = (deps: Deps): GitRun =>
   (args) => deps.run('git', ['-C', deps.cwd, ...args], { timeoutMs: GIT_TIMEOUT_MS });
@@ -501,12 +501,24 @@ export const ignoredPathsOf = async (
   return ok(ignored);
 };
 
-/** The commit that HEAD names, or null when the repo has no commit. It is an error when git cannot run. */
-export const headOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string | null>> => {
-  const result = await gitAt(deps, dir, options)(['rev-parse', '--verify', HEAD_REV]);
-  if (!result.ok) return failure(`cannot read the last commit of ${dir}: ${result.error.message}`);
-  return ok(result.value.exitCode === 0 ? result.value.stdout.trim() : null);
+/** The exit code of `git rev-parse -q --verify` for a name that git does not find: the repo has no commit. */
+const GIT_NOT_FOUND_EXIT = 1;
+
+const headWith = async (run: GitRun, dir: string): Promise<CliResult<string | null>> => {
+  const what = `cannot read the last commit of ${dir}`;
+  const result = await run(['rev-parse', '-q', '--verify', HEAD_REV]);
+  if (!result.ok) return failure(`${what}: ${result.error.message}`);
+  if (result.value.exitCode === 0) {
+    const id = result.value.stdout.trim();
+    return isObjectId(id) ? ok(id) : failure(`${what}: git did not print a full commit id`);
+  }
+  if (result.value.exitCode === GIT_NOT_FOUND_EXIT) return ok(null);
+  return failure(`${what}: git exited with ${result.value.exitCode}`);
 };
+
+/** The commit that HEAD names, or null when the repo has no commit. A failed read is an error. */
+export const headOf = (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string | null>> =>
+  headWith(gitAt(deps, dir, options), dir);
 
 /** The prefix of the full name of a local branch. */
 const BRANCH_REFS = 'refs/heads/';
@@ -538,24 +550,9 @@ export const isOnBranch = async (deps: Deps, dir: string, commit: string): Promi
   return ok(result.value.stdout.trim() !== '');
 };
 
-/** The exit code of `git rev-parse -q --verify` for a name that git does not find: the repo has no commit. */
-const GIT_NOT_FOUND_EXIT = 1;
-
-/**
- * As `headOf`, for the state repo at `dir`. Only the exit code that means "not found" (1, with the quiet form of `rev-parse`) is a repo
- * with no commit. Any other exit code is an error, so a HEAD that git cannot read is never taken for a repo with no commit.
- */
-export const stateHeadOf = async (deps: Deps, dir: string): Promise<CliResult<string | null>> => {
-  const what = `cannot read the last commit of ${dir}`;
-  const result = await stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS })(['rev-parse', '-q', '--verify', HEAD_REV]);
-  if (!result.ok) return failure(`${what}: ${result.error.message}`);
-  if (result.value.exitCode === 0) {
-    const id = result.value.stdout.trim();
-    return isObjectId(id) ? ok(id) : failure(`${what}: git did not print a full commit id`);
-  }
-  if (result.value.exitCode === GIT_NOT_FOUND_EXIT) return ok(null);
-  return failure(`${what}: git exited with ${result.value.exitCode}`);
-};
+/** As `headOf`, for the state repo at `dir`. */
+export const stateHeadOf = (deps: Deps, dir: string): Promise<CliResult<string | null>> =>
+  headWith(stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS }), dir);
 
 /** One path of `git status`: its state in the index, its state in the work tree, and the path in the repo. */
 export interface StatusEntry {
@@ -903,9 +900,88 @@ const statusEntriesOf = (result: CliResult<RunOutput>, dir: string): CliResult<r
 
 const STATUS_WORDS = ['status', '--porcelain', '-z', '--untracked-files=all'] as const;
 
+export interface MarkedChange {
+  readonly path: string;
+  readonly skipWorktree: boolean;
+  readonly assumeUnchanged: boolean;
+}
+
+/** Compare only the marked paths. A fresh index has no cached stat data and no marks. */
+const compareMarked = async (
+  deps: Deps, dir: string, options: GitReadOptions, rows: readonly string[],
+): Promise<CliResult<string>> => {
+  const key = deps.randomHex(12);
+  if (!key.ok) return key;
+  const folder = join(tmpdir(), `${program}-index-${key.value}`);
+  const made = await deps.fs.mkdirOne(folder, 0o700);
+  if (!made.ok) return made;
+  const run = (args: readonly string[], input?: string) => deps.run('git', [
+    ...gitIn(dir, options), '--no-optional-locks', '-c', 'core.fsmonitor=', '-c', 'core.sparseCheckout=false',
+    '-c', 'core.splitIndex=false', '-c', 'core.ignoreStat=false', ...args,
+  ], { timeoutMs: GIT_TIMEOUT_MS, stateRepo: { indexFile: join(folder, 'index') }, ...(input === undefined ? {} : { input }) });
+  const seeded = await run(['update-index', '-z', '--index-info'], `${rows.join('\0')}\0`);
+  const result = seeded.ok && seeded.value.exitCode === 0
+    ? await run(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--diff-filter=d', '--'])
+    : seeded;
+  const cleaned = await deps.fs.remove(folder);
+  if (!result.ok) return result;
+  if (result.value.exitCode !== 0) return failure(`cannot compare the marked files of ${dir}: git exited with ${result.value.exitCode}`);
+  return cleaned.ok ? ok(result.value.stdout) : cleaned;
+};
+
+/** The list includes every tracked path, not just marked paths. */
+const MAX_TRACKED_LIST_BYTES = 64 * 1024 * 1024;
+
+/** Edits of marked paths that still exist. A missing sparse path does not count. */
+const markedChangesOf = async (deps: Deps, dir: string, options: GitReadOptions = {}): Promise<CliResult<readonly MarkedChange[]>> => {
+  const listed = await gitAt(deps, dir, { ...options, maxOutputBytes: MAX_TRACKED_LIST_BYTES })(['ls-files', '-v', '--stage', '-z']);
+  if (!listed.ok) return listed;
+  const { exitCode, stdout } = listed.value;
+  const what = `cannot read the marked files of ${dir}`;
+  if (exitCode !== 0) return failure(`${what}: git exited with ${exitCode}`);
+  const rows: string[] = [];
+  const marks = new Map<string, MarkedChange>();
+  for (const line of stdout.split('\0')) {
+    const tag = line[0] ?? '';
+    if (tag !== 'S' && !/^[a-z]$/.test(tag)) continue;
+    const tab = line.indexOf('\t');
+    if (tab === -1 || line.includes('\ufffd')) return failure(what);
+    if (line[tab - 1] !== '0') continue; // Status reports conflicts.
+    const path = line.slice(tab + 1);
+    rows.push(line.slice(2));
+    marks.set(path, { path, skipWorktree: tag === 'S' || tag === 's', assumeUnchanged: tag !== 'S' });
+  }
+  if (rows.length === 0) return ok([]);
+  const compared = await compareMarked(deps, dir, options, rows);
+  if (!compared.ok) return compared;
+  const changes: MarkedChange[] = [];
+  for (const path of compared.value.split('\0')) {
+    if (path === '') continue;
+    const mark = marks.get(path);
+    if (mark === undefined) return failure(what);
+    changes.push(mark);
+  }
+  return ok(changes);
+};
+
 /** The changes in the index and work tree at `dir`. Every untracked file has its own entry. */
-export const statusOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<readonly StatusEntry[]>> =>
-  statusEntriesOf(await gitAt(deps, dir, options)(STATUS_WORDS), dir);
+export const statusOf = async (
+  deps: Deps, dir: string, options?: GitReadOptions,
+): Promise<CliResult<readonly (StatusEntry & { readonly mark?: MarkedChange })[]>> => {
+  const status = statusEntriesOf(await gitAt(deps, dir, options)(['--no-optional-locks', ...STATUS_WORDS]), dir);
+  if (!status.ok) return status;
+  const marked = await markedChangesOf(deps, dir, options);
+  if (!marked.ok) return marked;
+  const marks = new Map(marked.value.map((mark) => [mark.path, mark]));
+  const paths = new Set(status.value.map(({ path }) => path));
+  return ok([
+    ...status.value.map((entry) => {
+      const mark = marks.get(entry.path);
+      return mark === undefined ? entry : { ...entry, mark };
+    }),
+    ...marked.value.filter(({ path }) => !paths.has(path)).map((mark) => ({ index: ' ', tree: 'M', path: mark.path, mark })),
+  ]);
+};
 
 /**
  * The changes in the index and in the work tree of the state repo at `dir`, as `statusOf`. The work tree of a submodule is not read,
@@ -962,77 +1038,6 @@ export interface IndexEntry {
 
 /** `<mode> <id> <stage>TAB<path>`: the line of `git ls-files --stage -z`. */
 const INDEX_ENTRY = /^(\d{6}) ([0-9a-f]{40,64}) (\d)\t([\s\S]+)$/;
-
-/** The longest wait for a fetch: it reads the network. */
-const FETCH_TIMEOUT_MS = 60_000;
-
-/** The glob of a refspec: every branch below a prefix. */
-const ALL_BELOW = '*';
-
-/**
- * Fetch the branches under `<prefix>/` of one remote into `refs/remotes/<remote>/<prefix>/`, in one call. A branch that the remote
- * no longer has is dropped from the local copies (`--prune`, limited to this prefix), so after a fetch that worked, a local copy
- * is the state of the remote now: it is never an older answer. A failed fetch leaves the copies as they were, and the caller must
- * not use them. Each branch of `also` is fetched by its name in the same call, so one fetch updates every copy that a check reads.
- * No tag is fetched. The remote, the prefix and the names must be branch names, so no word acts as an option.
- */
-export const fetchBranches = async (
-  deps: Deps,
-  dir: string,
-  remote: string,
-  prefix: string,
-  also: readonly string[] = [],
-): Promise<CliResult<void>> => {
-  if (!isBranchName(remote) || !isBranchName(prefix) || !also.every(isBranchName)) {
-    return failure('cannot fetch: the remote, the branch prefix and the branches must be names');
-  }
-  const what = `fetch ${remote}`;
-  const refspecs = [
-    `+refs/heads/${prefix}/${ALL_BELOW}:refs/remotes/${remote}/${prefix}/${ALL_BELOW}`,
-    ...also.map((branch) => `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`),
-  ];
-  const result = await gitAt(deps, dir, { timeoutMs: FETCH_TIMEOUT_MS })(['fetch', '--prune', '--no-tags', remote, ...refspecs]);
-  if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
-    return failure(`cannot ${what}: git took longer than ${FETCH_TIMEOUT_MS / 1000} seconds`);
-  }
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  return result.value.exitCode === 0 ? ok(undefined) : exitFailure(what, result.value.exitCode, result.value.stderr);
-};
-
-/**
- * The commit id that the branch of a remote has in the local copies (`refs/remotes/<remote>/<branch>`), or null when there is no
- * such copy. The caller fetches first (`fetchBranches`), because a copy that no fetch updated is an old answer.
- */
-export const remoteBranchHeadOf = async (
-  deps: Deps,
-  dir: string,
-  remote: string,
-  branch: string,
-): Promise<CliResult<string | null>> => {
-  if (!isBranchName(remote) || !isBranchName(branch)) return failure('cannot look for a remote branch: the names must be branch names');
-  const what = `look for the branch ${branch} of ${remote}`;
-  const result = await gitAt(deps, dir)(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`]);
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  if (result.value.exitCode === 1) return ok(null);
-  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
-  const id = result.value.stdout.trim();
-  return OBJECT_ID.test(id) ? ok(id) : failure(`cannot ${what}: git printed text that is not a commit id`);
-};
-
-/**
- * True when the commit `ancestor` is the commit `descendant` or lies below it. Git counts the commits that `ancestor` holds and
- * `descendant` lacks: a count of 0 means that every commit of `ancestor` is on `descendant`. A bad exit code and text that is no
- * count are failures, so an error is never read as either answer. Both words must be commit ids.
- */
-export const isAncestor = async (deps: Deps, dir: string, ancestor: string, descendant: string): Promise<CliResult<boolean>> => {
-  if (!OBJECT_ID.test(ancestor) || !OBJECT_ID.test(descendant)) return failure('cannot compare commits: a commit id is not valid');
-  const what = 'compare two commits';
-  const result = await gitAt(deps, dir)(['rev-list', '--count', `${descendant}..${ancestor}`]);
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
-  const count = result.value.stdout.trim();
-  return /^\d+$/.test(count) ? ok(count === '0') : failure(`cannot ${what}: git printed text that is not a count`);
-};
 
 /**
  * The count of entries in the stash of the repo of `dir`. Every work tree of one repo shares one stash. A failure is never a count:

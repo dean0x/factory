@@ -28,7 +28,6 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { failure, type CliResult } from '../cli/errors.js';
 import { renderWarnings } from '../cli/output.js';
-import { hookNames } from '../names.js';
 import { ok } from './result.js';
 import {
   MAX_ANSWER_CHARS,
@@ -39,7 +38,6 @@ import {
   type CheckedOpenRequest,
   type Deps,
   type Fs,
-  type LinkInfo,
   type LinkKind,
   type PathInfo,
   type PathKind,
@@ -50,7 +48,8 @@ import {
 const DEFAULT_RUN_TIMEOUT_MS = 30_000;
 export const MAX_RUN_OUTPUT_BYTES = 1_048_576;
 export const OUTPUT_TOO_LARGE = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
-export const GROUP_OUTPUT_TOO_LARGE = `its output is larger than ${MAX_RUN_OUTPUT_BYTES} bytes`;
+const groupOutputTooLarge = (bytes: number): string => `its output is larger than ${bytes} bytes`;
+export const GROUP_OUTPUT_TOO_LARGE = groupOutputTooLarge(MAX_RUN_OUTPUT_BYTES);
 export const RUN_NOT_FOUND = 'ENOENT';
 export const TIME_LIMIT_SIGNAL = 'SIGTERM';
 /** The signal that stops a process group at the time limit. A process can not catch it. */
@@ -110,10 +109,11 @@ const decodeStrict = (path: string, bytes: Buffer): CliResult<string> => {
  * rest of an input that is too large stays unread: the stream is closed. When the input is not whole after `timeoutMs`
  * milliseconds, the stream is closed and the read fails with the code ETIMEDOUT. The timer ends with the read.
  */
-const readStreamBounded = async (input: Readable, maxBytes: number, timeoutMs: number): Promise<string | null> => {
+const readStreamBounded = async (input: Readable, maxBytes: number, timeoutMs: number | undefined): Promise<string | null> => {
   const chunks: Buffer[] = [];
   let size = 0;
-  const timer = setTimeout(() => input.destroy(Object.assign(new Error('the input is not whole in time'), { code: 'ETIMEDOUT' })), timeoutMs);
+  const timer = timeoutMs === undefined ? undefined :
+    setTimeout(() => input.destroy(Object.assign(new Error('the input is not whole in time'), { code: 'ETIMEDOUT' })), timeoutMs);
   try {
     for await (const chunk of input) {
       const kept = (chunk as Buffer).subarray(0, maxBytes + 1 - size);
@@ -131,12 +131,12 @@ const readStreamBounded = async (input: Readable, maxBytes: number, timeoutMs: n
 const stdinIsTerminal = (): boolean => process.stdin.isTTY === true;
 
 /** The standard input as text. A terminal gives empty text at once: it has no end, so a read would wait for a person. */
-const readStdin = async (maxBytes: number): Promise<CliResult<string>> => {
+const readStdin = async (maxBytes: number, timeoutMs?: number): Promise<CliResult<string>> => {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     return failure(`cannot read stdin: ${maxBytes} is not a number of bytes`);
   }
   if (stdinIsTerminal()) return ok('');
-  const text = await attempt('read', 'stdin', () => readStreamBounded(process.stdin, maxBytes, hookNames.stdinTimeoutMs));
+  const text = await attempt('read', 'stdin', () => readStreamBounded(process.stdin, maxBytes, timeoutMs));
   if (!text.ok) return text;
   return text.value === null ? failure(`cannot read stdin: larger than ${maxBytes} bytes`) : ok(text.value);
 };
@@ -192,15 +192,6 @@ const MISSING_CODES: readonly string[] = ['ENOENT', 'ENOTDIR'];
 const statInfo = async (path: string): Promise<CliResult<PathInfo | null>> => {
   try {
     return ok(infoOf(await stat(path)));
-  } catch (cause) {
-    return MISSING_CODES.includes(errorCode(cause)) ? ok(null) : failure(`cannot stat ${path}: ${errorCode(cause)}`);
-  }
-};
-
-const lstatInfo = async (path: string): Promise<CliResult<LinkInfo | null>> => {
-  try {
-    const info = await lstat(path);
-    return ok(info.isSymbolicLink() ? { kind: 'link' } : infoOf(info));
   } catch (cause) {
     return MISSING_CODES.includes(errorCode(cause)) ? ok(null) : failure(`cannot stat ${path}: ${errorCode(cause)}`);
   }
@@ -447,7 +438,6 @@ const nodeFs: Fs = {
     return info.ok ? ok(info.value?.kind ?? null) : info;
   },
   statInfo,
-  lstatInfo,
   openChecked: (path, request) => openCheckedFile(path, request, false),
   readTail,
   appendLine,
@@ -501,7 +491,9 @@ const feedInput = (stdin: Writable | null, input: string | undefined): void => {
   stdin?.end(input, 'utf8');
 };
 
-const runPlain = (command: string, args: readonly string[], options: RunOptions | undefined): Promise<CliResult<RunOutput>> =>
+const runPlain = (
+  command: string, args: readonly string[], options: RunOptions | undefined, maxOutputBytes: number,
+): Promise<CliResult<RunOutput>> =>
   new Promise((resolve) => {
     const child = execFile(
       command,
@@ -510,7 +502,7 @@ const runPlain = (command: string, args: readonly string[], options: RunOptions 
         cwd: options?.cwd ?? process.cwd(),
         timeout: options?.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
         killSignal: TIME_LIMIT_SIGNAL,
-        maxBuffer: MAX_RUN_OUTPUT_BYTES,
+        maxBuffer: maxOutputBytes,
         encoding: 'utf8',
         windowsHide: true,
         env: runEnvOf(options),
@@ -546,7 +538,9 @@ const stopGroup = (pid: number | undefined): void => {
  * of the stop. The abort of `RunOptions.signal` stops the group in the same way. The value has the same form as the value
  * of `runPlain`.
  */
-const runInGroup = (command: string, args: readonly string[], options: RunOptions): Promise<CliResult<RunOutput>> =>
+const runInGroup = (
+  command: string, args: readonly string[], options: RunOptions, maxOutputBytes: number,
+): Promise<CliResult<RunOutput>> =>
   new Promise((resolve) => {
     if (options.signal?.aborted === true) {
       resolve(failure(`cannot run ${command}: ${ABORT_CODE}`));
@@ -571,7 +565,7 @@ const runInGroup = (command: string, args: readonly string[], options: RunOption
     };
     const stoppedResult = (): CliResult<RunOutput> =>
       output.tooLarge
-        ? failure(`cannot run ${command}: ${GROUP_OUTPUT_TOO_LARGE}`)
+        ? failure(`cannot run ${command}: ${groupOutputTooLarge(maxOutputBytes)}`)
         : failure(`cannot run ${command}: ${GROUP_STOP_SIGNAL}`);
     const stop = (): void => {
       stopGroup(child.pid);
@@ -588,7 +582,7 @@ const runInGroup = (command: string, args: readonly string[], options: RunOption
       (chunks: Buffer[]) =>
       (chunk: Buffer): void => {
         output.bytes += chunk.length;
-        if (output.bytes <= MAX_RUN_OUTPUT_BYTES) chunks.push(chunk);
+        if (output.bytes <= maxOutputBytes) chunks.push(chunk);
         else {
           output.tooLarge = true;
           stop();
@@ -772,10 +766,13 @@ const writeStdoutText = (text: string): Promise<CliResult<void>> =>
 
 export const createNodeDeps = (): Deps => ({
   fs: nodeFs,
-  run: (command, args, options) =>
-    options?.processGroup === true && process.platform !== NATIVE_WINDOWS
-      ? runInGroup(command, args, options)
-      : runPlain(command, args, options),
+  run: (command, args, options) => {
+    const limit = options?.maxOutputBytes ?? MAX_RUN_OUTPUT_BYTES;
+    if (!Number.isSafeInteger(limit) || limit < 1) return Promise.resolve(failure(`cannot run ${command}: invalid output limit`));
+    return options?.processGroup === true && process.platform !== NATIVE_WINDOWS
+      ? runInGroup(command, args, options, limit)
+      : runPlain(command, args, options, limit);
+  },
   runAttached: runAttachedProgram,
   stdinIsTTY: stdinIsTerminal(),
   stdoutIsTTY: process.stdout.isTTY === true,

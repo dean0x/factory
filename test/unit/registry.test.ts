@@ -415,7 +415,7 @@ describe('readWorkerRecord', () => {
 });
 
 describe('requireRecord: the command in the remedy', () => {
-  const AGAIN = 'factory worker reset';
+  const AGAIN = 'factory worker mark';
 
   const hintOf = <T>(result: CliResult<T>): string => {
     if (result.ok) throw new Error('the call should have failed');
@@ -423,19 +423,19 @@ describe('requireRecord: the command in the remedy', () => {
   };
 
   it('puts the tail after the id in the remedy of a worker with no record', async () => {
-    const hint = hintOf(await requireRecord(make(), HOME, 'web-search', AGAIN, '--clear'));
-    expect(hint).toContain('Then run "factory worker reset ID --clear" with the id of one of them.');
+    const hint = hintOf(await requireRecord(make(), HOME, 'web-search', AGAIN, 'parked'));
+    expect(hint).toContain('Then run "factory worker mark ID parked" with the id of one of them.');
   });
 
   it('puts the tail after the id in the remedy of a record that is not valid', async () => {
     const deps = make();
     deps.seed(recordPath('web-search'), 'not a record');
-    const hint = hintOf(await requireRecord(deps, HOME, 'web-search', AGAIN, '--clear'));
-    expect(hint).toContain('Then run "factory worker reset ID --clear" with the id of one of them.');
+    const hint = hintOf(await requireRecord(deps, HOME, 'web-search', AGAIN, 'parked'));
+    expect(hint).toContain('Then run "factory worker mark ID parked" with the id of one of them.');
   });
 
   it('keeps the remedy with the id only when it has no tail', async () => {
-    expect(hintOf(await requireRecord(make(), HOME, 'web-search', AGAIN))).toContain('Then run "factory worker reset ID" with the id of one of them.');
+    expect(hintOf(await requireRecord(make(), HOME, 'web-search', AGAIN))).toContain('Then run "factory worker mark ID" with the id of one of them.');
   });
 });
 

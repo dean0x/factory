@@ -1,8 +1,8 @@
 import { failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { err, ok } from '../core/result.js';
+import { ok } from '../core/result.js';
 import { capturePaneArgs, chainedArgs, isInMode, paneModeArgs, type TmuxArgs } from '../launch/tmux.js';
-import { tmuxCall, tmuxStep } from '../launch/tmux-run.js';
+import { tmuxCall } from '../launch/tmux-run.js';
 import { typing } from '../names.js';
 
 /** Only this module holds the tmux input verbs. Free text goes through stdin, not through tmux arguments. */
@@ -19,20 +19,20 @@ export type TypingOutcome =
   | { readonly kind: 'typed'; readonly typedAt: Date };
 
 /** One of the fixed lines that the module types. */
-export type TypedLine = (typeof typing.lines)[keyof typeof typing.lines];
+type TypedLine = (typeof typing.lines)[keyof typeof typing.lines];
 
-const CONTROL_CHARACTER = /\p{Cc}/u;
+const NON_PLAIN_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
-/** Check and trim the text before any pane or session reads. */
+/** Accept only one short line of text, not a line that enters shell mode. */
 export const checkFreeText = (input: string): CliResult<string> => {
   const text = input.trim();
   const max = typing.maxTextChars;
   if (text === '') return usageError('the text to type is empty');
-  if (text.startsWith('!')) return usageError('the text to type starts with an exclamation mark');
-  if (text.length > max * 2 || (text.length > max && [...text].length > max)) {
-    return usageError(`the text to type has more than ${max} characters`);
+  if (NON_PLAIN_CHARACTER.test(input) || text.startsWith('!') ||
+      text.length > max * 2 || (text.length > max && [...text].length > max)) {
+    return usageError('the text must fit on one plain line');
   }
-  return CONTROL_CHARACTER.test(text) ? usageError('the text to type has a control character') : ok(text);
+  return ok(text);
 };
 
 const TRAILING_RETURN = /\r$/;
@@ -88,7 +88,7 @@ const mayShowDialog = (lines: readonly string[]): boolean => {
   return added !== -1 && hasFooter(lines.slice(0, added));
 };
 
-export type ScreenState =
+type ScreenState =
   | { readonly kind: 'prompt' | 'other-prompt' | 'no-box' }
   /** `text` starts below the last rule above the dialog. */
   | { readonly kind: 'dialog'; readonly text: string };
@@ -177,40 +177,36 @@ const prepareInput = (deps: Deps, pane: string, input: Submission): CliResult<Pr
 };
 
 /** The buffer clean-up fails when no buffer is left, so only the `C-u` tells if the line is clear. */
-const clearFailedLine = async (
-  deps: Deps, pane: string, error: CliError, timeoutMs?: number,
-): Promise<CliError> => {
-  const cleaned = await tmuxCall(deps, clearArgs(pane), timeoutMs);
-  return cleaned.ok && cleaned.value.exitCode === 0
+const clearFailedLine = async (step: ReadTmux, pane: string, error: CliError, thenAgain: string): Promise<CliError> => {
+  const ready = await requireTypedPane(step, pane, thenAgain, 'require-normal');
+  const cleaned = ready.ok ? await step(clearArgs(pane)) : ready;
+  return cleaned.ok
     ? { ...error, message: `${error.message}; the input line of pane ${pane} was cleared, with any draft in it` }
     : failure(`${error.message}; the input line of pane ${pane} may still hold text`).error;
 };
 
 type BeforeKeys = () => Promise<CliResult<void>>;
 
-/** Take the time right before the keys. Load and submit in one tmux run, with no retry. */
-const submit = async (
-  deps: Deps, pane: string, input: Submission, timeoutMs?: number, beforeKeys?: BeforeKeys,
+/** Read the screen last. Load and submit in one tmux run, with no retry. */
+const typeAtPrompt = async (
+  deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
+  prompt: PromptCheck = 'require-normal',
 ): Promise<TypingOutcome> => {
-  const prepared = prepareInput(deps, pane, input);
-  if (!prepared.ok) return notTyped(prepared.error);
-  const { args, buffer } = prepared.value;
   if (beforeKeys !== undefined) {
     const checked = await beforeKeys();
     if (!checked.ok) return notTyped(checked.error);
   }
+  const prepared = prepareInput(deps, pane, input);
+  if (!prepared.ok) return notTyped(prepared.error);
+  const { args, buffer } = prepared.value;
+  const step = (args: TmuxArgs) => quietStep(deps, args, timeoutMs);
+  const ready = await requireTypedPane(step, pane, thenAgain, prompt);
+  if (!ready.ok) return notTyped(ready.error);
   const typedAt = deps.now();
   const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
   if (sent.ok) return { kind: 'typed', typedAt };
   if (buffer !== undefined) await deleteBuffer(deps, buffer, timeoutMs);
-  return { kind: 'unconfirmed', error: await clearFailedLine(deps, pane, sent.error, timeoutMs) };
-};
-
-const typeAtPrompt = async (
-  deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
-): Promise<TypingOutcome> => {
-  const ready = await requireTypedPane((args) => quietStep(deps, args, timeoutMs), pane, thenAgain, 'require-normal');
-  return ready.ok ? submit(deps, pane, input, timeoutMs, beforeKeys) : notTyped(ready.error);
+  return { kind: 'unconfirmed', error: await clearFailedLine(step, pane, sent.error, thenAgain) };
 };
 
 /**
@@ -232,10 +228,7 @@ export const typeAtNormalPrompt = (
   deps: Deps, pane: string, line: TypedLine, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
 ): Promise<TypingOutcome> => typeAtPrompt(deps, pane, { kind: 'fixed', line }, thenAgain, timeoutMs, beforeKeys);
 
-/** A fixed line for a reset, as literal keys. A screen with no input box passes. */
-export const typeLine = async (deps: Deps, pane: string, line: TypedLine, thenAgain: string): Promise<CliResult<void>> => {
-  const ready = await requireTypedPane((args) => tmuxStep(deps, args), pane, thenAgain, 'allow-missing');
-  if (!ready.ok) return ready;
-  const typed = await tmuxStep(deps, typeArgs(pane, line));
-  return typed.ok ? ok(undefined) : err(await clearFailedLine(deps, pane, typed.error));
-};
+/** Queue a fixed line in the caller's own pane. The input box can be absent during its turn. */
+export const queueLine = (
+  deps: Deps, pane: string, line: TypedLine, thenAgain: string, timeoutMs: number, beforeKeys: BeforeKeys,
+): Promise<TypingOutcome> => typeAtPrompt(deps, pane, { kind: 'fixed', line }, thenAgain, timeoutMs, beforeKeys, 'allow-missing');

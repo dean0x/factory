@@ -79,7 +79,7 @@ const doubtsOf = async (
   const starts = await processStartSecondsOf(deps, events.map(({ pid }) => pid));
   for (const { id, pid, eventAt } of events) {
     const start = starts.ok ? starts.value.get(pid) : undefined;
-    if (start === undefined || !isLineAfterStart(eventAt, start, 'inclusive')) doubts.set(id, { kind: 'not-current' });
+    if (start === undefined || !isLineAfterStart(eventAt, start)) doubts.set(id, { kind: 'not-current' });
   }
   return { doubts, warning: starts.ok ? null : `cannot tell what the ${roles.worker}s do now: ${starts.error}` };
 };

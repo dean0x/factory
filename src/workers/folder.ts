@@ -1,4 +1,4 @@
-import { failure, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { rerunOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
@@ -25,15 +25,6 @@ const subjectOf = (id: string, folder: string): string => `the folder ${folder} 
 /** The end of each remedy for a folder of a user. For `reboot` it also names the way out. */
 const retryOf = (id: string, again: string): string =>
   again === commands.reboot ? `Or run "${commandText(commands.dismiss)} ${id}". ${rerunOf(again)}` : rerunOf(again);
-
-/**
- * A fault of the settings file of a folder of a user, with the name of its worker. The kind of the error stays. The end with the
- * way out takes the place of the last sentence of the remedy, which says to run the command again.
- */
-export const folderSettingsFault = (id: string, folder: string, again: string, error: CliError): CliError => {
-  const remedy = error.hint?.replace(rerunOf(again), '').trimEnd() ?? 'Check the settings file.';
-  return { ...error, message: `cannot use ${subjectOf(id, folder)}: ${error.message}`, hint: `${remedy} ${retryOf(id, again)}` };
-};
 
 /** The folder of a worker must be there before a launch or a step that uses its settings. */
 export const requireWorkerFolder = async (

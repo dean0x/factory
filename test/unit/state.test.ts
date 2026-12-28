@@ -157,7 +157,6 @@ describe('layout', () => {
       heartbeatDir: '/h/node/.factory/state/heartbeat',
       coordinatorLastSessionFile: '/h/node/.factory/state/coordinator-last-session',
       homeTrustFile: '/h/node/.factory/state/home-trust-done',
-      watchRunFile: '/h/node/.factory/state/worker-watch-run',
       locksDir: '/h/node/.factory/locks',
     });
   });

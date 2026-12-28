@@ -73,13 +73,13 @@ describe('the glossary of the program', () => {
     expect(text).toContain('A worker gets it as a file in its assignment folder.');
   });
 
-  it.each(['worker', 'session reset', 'request'])('does not call the built word "%s" unbuilt', (term) => {
+  it.each(['worker', 'request'])('does not call the built word "%s" unbuilt', (term) => {
     const text = glossary.find((word) => word.term === term)?.text ?? '';
     expect(text.length, term).toBeGreaterThan(0);
     expect(text, term).not.toContain('Not built yet');
   });
 
-  it.each(['worker', 'assignment', 'session reset', 'request'])('holds the same text as docs/glossary.md for "%s"', (term) => {
+  it.each(['worker', 'assignment', 'request'])('holds the same text as docs/glossary.md for "%s"', (term) => {
     const program = glossary.find((word) => word.term === term)?.text;
     const entry = partEntries(CORE_HEADING).find((candidate) => candidate.term === term);
     expect(entry, term).toBeDefined();
@@ -240,7 +240,6 @@ describe('docs/glossary.md', () => {
       'setup',
       'request',
       'assignment',
-      'session reset',
       'check',
       'track',
       'stage',
@@ -295,7 +294,6 @@ describe('docs/glossary.md', () => {
     expect(marks.get('worker')).toBe('cell');
     expect(marks.get('request')).toBe('andon');
     expect(marks.get('assignment')).toBe('work order');
-    expect(marks.get('session reset')).toBe('changeover');
     expect(marks.get('check')).toBe('inspect');
     expect(marks.get('release check')).toBe('ship');
     expect(marks.get('setup')).toBe('variant');

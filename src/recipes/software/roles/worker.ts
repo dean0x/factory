@@ -7,6 +7,7 @@ export const WORKER_LINES: readonly string[] = [
   '',
   '- The {{coordinator}} session has the name `{{nodeId}}`. `{{sendCommand}} {{nodeId}} TEXT` gives it a text.',
   '- `{{sendCommand}} {{nodeId}} {{fileFlag}} FILE` gives it a line that names the file.',
+  '- `{{sendCommand}} ID {{fileFlag}} -` reads a long task from standard input.',
   `- \`{{decideCommand}} ${decideWords.read} D-n {{jsonFlag}}\` shows the answer to a closed {{requestWord}}.`,
   '',
   '## Assignments',

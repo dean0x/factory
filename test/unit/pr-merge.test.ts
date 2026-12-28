@@ -88,7 +88,7 @@ const setup = (options: Setup = {}) => {
     ...deps, writeStdout: options.showFails ? async () => failure('cannot write the state') : deps.writeStdout,
   });
   const check = () => checkCommandFor(host).run(givenOf([ref], args), deps);
-  return { run, check, calls, log, ghCalls: deps.calls, warned: deps.warned, written: deps.written };
+  return { run, check, calls, log, ghCalls: deps.calls, warned: deps.warned, written: deps.written, signals: deps.signals };
 };
 
 const output = async (run: ReturnType<typeof setup>['run'], flags?: Readonly<Record<string, string | boolean>>) => {
@@ -259,7 +259,7 @@ describe('pr merge', () => {
       ['NOT MERGED', 'gh could not complete the merge call: cannot run gh: ENOENT', checkState], 'gh could not complete the merge call: cannot run gh: ENOENT'],
     ['non-zero', () => exited(1, privateText, ghError), () => confirmationOf(openPr), 1, 3, ['NOT MERGED', ghErrorLine, checkState], ghErrorLine],
     ['a head change', () => exited(1, '', ghError), () => confirmationOf({ ...openPr, headRefOid: moved }), 3, 1,
-      ['HEAD MOVED', 'the PR head does not match the pin', ghErrorLine, 'Check the new head. Run check again.'], ghErrorLine],
+      ['HEAD MOVED', 'the PR head does not match the pin', ghErrorLine, 'Check the new head before any new merge call.'], ghErrorLine],
     ['an unreadable view', () => exited(1), () => exited(0, privateText), 1, 3,
       ['UNKNOWN', 'gh could not complete the merge call.', checkState], 'gh could not complete the merge call.'],
     ['exit 0', () => exited(0), () => confirmationOf(openPr), 1, 3,
@@ -357,6 +357,266 @@ describe('pr merge', () => {
   });
 });
 
+const mergeCalls = (world: ReturnType<typeof setup>) => world.ghCalls.filter(({ args: call }) => call[1] === 'merge');
+
+describe('pr merge --wait', () => {
+  const waiting = { wait: true, json: true };
+  const pending = { statusCheckRollup: [{ __typename: 'CheckRun', status: 'IN_PROGRESS', conclusion: null }] } as const;
+  const failed = { statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'FAILURE' }] } as const;
+  const cut = Array.from({ length: 100 }, () => ({ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }));
+  const tooLong = exited(0, `${JSON.stringify(openPr)}${' '.repeat(262_144)}`);
+  const reply = (fields: object = {}) => exited(0, JSON.stringify({ ...openPr, ...fields }));
+  const empty = reply({ statusCheckRollup: [] });
+  const readError = exited(1);
+  const readSeries = (...answers: ReturnType<RunHandler>[]): RunHandler => {
+    let next = 0;
+    return () => answers[next++] ?? exited(1);
+  };
+
+  it('waits for the checks and merges the head from the watch', async () => {
+    const world = setup({
+      read: readSeries(reply({ ...pending, headRefOid: moved }), reply({ headRefOid: moved }), reply({ headRefOid: moved })),
+      confirm: () => confirmationOf({ ...mergedPr, headRefOid: moved }),
+    });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, json: { schema: 'factory.pr-merge/v1', result: 'merged', head: moved } });
+    expect(mergeCalls(world).map(({ args: call }) => call)).toEqual([
+      ['pr', 'merge', '--repo', 'github.com/acme/web', '--match-head-commit', moved, '--rebase', '--', ref],
+    ]);
+  });
+
+  const passed = { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' };
+  const newCheckPending = reply({ statusCheckRollup: [passed, ...pending.statusCheckRollup] });
+  const newCheckPassed = reply({ statusCheckRollup: [passed, passed] });
+
+  it.each([
+    ['a new pending check', newCheckPending, newCheckPassed],
+    ['a failed merge read', readError, reply()],
+  ])('waits and merges once after %s', async (_name, lateRead, recovered) => {
+    const world = setup({ read: readSeries(reply(), lateRead, recovered, recovered) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, json: { result: 'merged' } });
+    expect(world.log.filter((step) => step === 'view')).toHaveLength(4);
+    expect(mergeCalls(world)).toHaveLength(1);
+  });
+
+  it('ends after three failed merge reads even if the watch reads pass', async () => {
+    const world = setup({ read: readSeries(reply(), readError, reply(), readError, reply(), readError) });
+    expect(await output(world.run, waiting)).toMatchObject({
+      exitCode: 1, json: {
+        result: 'unreadable', reasons: ['could not read the PR facts'], reads: 3,
+        remedy: `Check that gh is installed and signed in to github.com, then run "factory pr merge ${ref} --wait --json" again.`,
+      },
+    });
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('makes at most one merge read per watch read and keeps the watch limit', async () => {
+    const world = setup({ read: readSeries(...Array.from({ length: 60 }, () => [reply(), reply(pending)]).flat()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 3, json: { result: 'no-change', reads: 60 } });
+    expect(world.ghCalls).toHaveLength(120);
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('merges once when the checks pass on the last watch read', async () => {
+    const world = setup({ read: readSeries(...Array.from({ length: 59 }, () => reply(pending)), reply(), reply()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, json: { result: 'merged' } });
+    expect(world.log.filter((step) => step === 'view')).toHaveLength(61);
+    expect(mergeCalls(world)).toHaveLength(1);
+  });
+
+  it('ends with NO CHANGE if the merge read fails after the last watch read', async () => {
+    const world = setup({ read: readSeries(...Array.from({ length: 59 }, () => reply(pending)), reply(), readError) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 3, json: { result: 'no-change', reads: 60 } });
+    expect(world.ghCalls).toHaveLength(61);
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('does not merge if a stop signal arrives during the merge read', async () => {
+    let reads = 0;
+    const world = setup({ read: () => {
+      if (++reads === 2) world.signals.emit('SIGTERM');
+      return reply();
+    } });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 3, json: { result: 'stopped' } });
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('does not merge if a later read does not confirm an observed merge', async () => {
+    const world = setup({ read: readSeries(reply({ state: 'MERGED' }), readError, reply(), reply()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 1, text: expect.stringContaining('did not confirm the merge') });
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it.each([
+    ['a failed read', readError],
+    ['a read of the old head', reply({ headRefOid: moved })],
+  ])('reports NO CHECKS after two empty reads at the pinned head after %s', async (_name, first) => {
+    const world = setup({ read: readSeries(first, empty, empty) });
+    expect(await output(world.run, { ...waiting, head })).toMatchObject({ exitCode: 3, text: expect.stringMatching(/^NO CHECKS /), json: { reads: 3 } });
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('does not report NO CHECKS for two empty watch reads after real checks', async () => {
+    const world = setup({ read: readSeries(reply(pending), empty, empty, reply(), reply()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, json: { result: 'merged' } });
+    expect(mergeCalls(world)).toHaveLength(1);
+  });
+
+  it.each([
+    ['a moved head during the wait', [reply(pending), reply({ headRefOid: moved })], 'head-moved', 3, 'HEAD MOVED'],
+    ['a moved head after the wait', [reply(), reply({ headRefOid: moved })], 'head-moved', 3, 'HEAD MOVED'],
+    ['a failed check', [reply(failed)], 'failed', 3, 'FAILED'],
+    ['a failed check after the wait', [reply(), reply(failed)], 'failed', 3, 'FAILED'],
+    ['a changed review during the wait', [reply(pending), reply({ reviewDecision: 'CHANGES_REQUESTED' })], 'review-changed', 3, 'REVIEW CHANGED'],
+    ['a changed review after the wait', [reply(), reply({ reviewDecision: 'CHANGES_REQUESTED' })], 'review-changed', 3, 'REVIEW CHANGED'],
+    ['a read failure', [], 'unreadable', 1, 'UNREADABLE'],
+    ['no checks', [reply({ statusCheckRollup: [] }), reply({ statusCheckRollup: null })], 'no-checks', 3, 'NO CHECKS'],
+    ['the GitHub check limit', [reply({ statusCheckRollup: cut })], 'unreadable', 1, '100 or more check contexts'],
+    ['the reader output limit', [tooLong], 'unreadable', 1, 'check list is too long'],
+    ['a cut list after the wait', [reply(), reply({ statusCheckRollup: cut })], 'unreadable', 1, '100 or more check contexts'],
+    ['the reader output limit after the wait', [reply(), tooLong], 'unreadable', 1, 'check list is too long'],
+    ['a closed PR', [reply({ state: 'CLOSED' })], 'closed', 3, 'CLOSED'],
+  ] as const)('does not merge or record after %s', async (_name, answers, result, exitCode, text) => {
+    const world = setup({ read: readSeries(...answers) });
+    const outcome = await output(world.run, waiting);
+    expect(outcome).toMatchObject({ exitCode, json: { schema: 'factory.pr-merge/v1', result } });
+    expect(outcome.text).toContain(text);
+    expect(mergeCalls(world)).toEqual([]);
+    expect(world.calls.map(([step]) => step)).not.toContain('record');
+  });
+
+  it('does not merge a new head that GitHub sees after the merge read', async () => {
+    const world = setup({
+      merge: () => exited(1, '', 'Head does not match'),
+      confirm: () => confirmationOf({ ...openPr, headRefOid: moved }),
+    });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 3, json: { result: 'head-moved', currentHead: moved } });
+    expect(mergeCalls(world).map(({ args: call }) => call)).toEqual([expect.arrayContaining(['--match-head-commit', head])]);
+    expect(world.calls.map(([step]) => step)).not.toContain('record');
+  });
+
+  it('does not merge when an already merged watch result is not confirmed', async () => {
+    const world = setup({ read: readSeries(reply({ state: 'MERGED' }), reply()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 1, text: expect.stringContaining('did not confirm the merge') });
+    expect(mergeCalls(world)).toEqual([]);
+    expect(world.calls.map(([step]) => step)).not.toContain('record');
+  });
+
+  it('records an already merged PR even when it has no checks', async () => {
+    const world = setup({ view: { ...mergedPr, statusCheckRollup: null } });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, text: 'MERGED AND RECORDED\n' });
+    expect(mergeCalls(world)).toEqual([]);
+    expect(world.calls).toContainEqual(['record', { item, ref, head, project: project.id }]);
+  });
+
+  it('repeats only the record after the board does not take it', async () => {
+    let merged = false;
+    let records = 0;
+    const world = setup({
+      merge: () => { merged = true; return exited(0); },
+      read: () => reply(merged ? mergedPr : openPr),
+      work: { record: async () => ++records === 1 ? failure('the record refused') : ok(recordedWork) },
+    });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 1, text: expect.stringContaining(notRecorded) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, text: 'MERGED AND RECORDED\n' });
+    expect(records).toBe(2);
+    expect(mergeCalls(world)).toHaveLength(1);
+  });
+});
+
+describe('pr merge --repo', () => {
+  it('names a command that the CLI accepts after a merge read fails outside a factory', async () => {
+    const first = createFakeDeps({ run: () => exited(1) });
+    const sink = captureSink();
+    const flags = ['--head', head, '--repo', 'acme/other', '--project=--web'];
+    expect(await runCli(['pr', 'merge', ref, ...flags], first, sink)).toBe(1);
+    const match = sink.out.join('').match(/^Check the GitHub connection\. Run "(factory pr merge [^"]+)" again\.$/m);
+    expect(match?.[1]).toBe(`factory pr merge ${ref} ${flags.join(' ')}`);
+    const second = createFakeDeps({ run: () => exited(0, JSON.stringify(mergedPr)) });
+    expect(await runCli(match?.[1]?.split(' ').slice(1) ?? [], second, captureSink())).toBe(0);
+  });
+
+  it.each([false, true])('asks the caller to check the new head, not repeat the pin: wait=%s', async (wait) => {
+    let reads = 0;
+    const world = setup({ read: () => exited(0, JSON.stringify({ ...openPr, headRefOid: wait && reads++ === 0 ? head : moved })) });
+    const result = await output(world.run, { repo: 'acme/other', head, wait });
+    const remedy = 'Check the new head before any new merge call.';
+    expect(result).toMatchObject({ exitCode: 3, json: { result: 'head-moved', remedy, currentHead: moved } });
+    expect(result.text).toContain(`${remedy}\n`);
+    expect(result.text).not.toContain('Run check again.');
+  });
+
+  it('names the full command to repeat after a wait that cannot read GitHub', async () => {
+    const deps = createFakeDeps({ run: () => exited(1) });
+    const sink = captureSink();
+    expect(await runCli(['pr', 'merge', ref, '--repo', 'acme/other', '--wait', '--retry'], deps, sink)).toBe(1);
+    expect(sink.out.join('')).toContain(`then run "factory pr merge ${ref} --wait --retry --repo acme/other" again.`);
+  });
+
+  it.each([
+    { options: [] }, { options: ['--wait'] }, { options: ['--wait', '--json'] }, { options: ['--project', 'web'] },
+  ])('uses squash and no board outside a factory: $options', async ({ options }) => {
+    const deps = createFakeDeps({ run: ({ args: call }) => {
+      if (call[1] === 'merge') return exited(0);
+      return call.includes('state,mergedAt,headRefOid') ? confirmationOf(mergedPr) : exited(0, JSON.stringify(openPr));
+    } });
+    const sink = captureSink();
+    const code = await runCli(['pr', 'merge', ref, '--repo', 'acme/other', ...options], deps, sink);
+    expect(code).toBe(0);
+    const out = sink.out.join('');
+    if (options.includes('--json')) {
+      expect(JSON.parse(out)).toMatchObject({
+        schema: 'factory.pr-merge/v1', result: 'merged-no-item', pr, head, item: null, noItem: 'no factory folder', requestedMethod: 'squash',
+      });
+    } else {
+      expect(out).toContain('Requested method: squash.');
+      expect(out).toContain('No item changed: no factory folder.');
+    }
+    expect(deps.calls.filter(({ args: call }) => call[1] === 'merge').map(({ args: call }) => call)).toEqual([
+      ['pr', 'merge', '--repo', 'github.com/acme/other', '--match-head-commit', head, '--squash', '--', ref],
+    ]);
+  });
+
+  it('reports no method for a PR that GitHub already merged', async () => {
+    const world = setup({ view: mergedPr });
+    const result = await output(world.run, { repo: 'acme/web', wait: true });
+    expect(result.json).toMatchObject({ result: 'merged-no-item', item: null });
+    expect(result.json).not.toHaveProperty('requestedMethod');
+    expect(result.text).not.toContain('squash');
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('uses squash without a record if two projects match, unless the caller selects one', async () => {
+    const work = { projects: () => [project, { ...project, id: 'other', merge_method: 'merge' }] };
+    const ambiguous = setup({ work });
+    const flags = { repo: 'acme/web', wait: true };
+    const result = await output(ambiguous.run, flags);
+    expect(result.json).toMatchObject({ result: 'merged-no-item', requestedMethod: 'squash', item: null });
+    expect(result.text).toContain('more than one project matches the repo; use --project to select one');
+    expect(mergeCalls(ambiguous)[0]?.args).toContain('--squash');
+    expect(ambiguous.log).not.toContain('record');
+    const selected = setup({ work });
+    expect((await output(selected.run, { ...flags, project: 'web' })).json).toMatchObject({ result: 'merged', item });
+    expect(mergeCalls(selected)[0]?.args).toContain('--rebase');
+    expect(selected.log).toContain('record');
+  });
+
+  it.each(['github.com/acme/web', 'acme/web/', 'acme/web\n', '/web', 'acme/--web', 'acme/../web'])('refuses the repo %j before any call', async (repo) => {
+    const world = setup();
+    expect(await world.run({ repo, wait: true })).toEqual(usageError('--repo: give a GitHub repo as OWNER/NAME.', 'Run "factory pr --help".'));
+    expect(world.log).toEqual([]);
+    expect(world.ghCalls).toEqual([]);
+  });
+
+  it('refuses an invalid PR number with a valid repo before any call', async () => {
+    const world = setup();
+    expect(await world.run({ repo: 'acme/web', wait: true }, ['merge', '01'])).toMatchObject({ ok: false, error: {
+      kind: 'usage', message: 'PR number: must be a whole number of one to nine digits, with no leading zero',
+    } });
+    expect(world.log).toEqual([]);
+    expect(world.ghCalls).toEqual([]);
+  });
+});
+
 interface NodeSetup {
   readonly hosted?: boolean;
   readonly noClosedState?: boolean;
@@ -404,6 +664,33 @@ const nodeWorld = async ({ hosted = false, noClosedState = false, recordHead = h
 };
 
 describe('pr merge on the board of a factory', () => {
+  it('uses the configured project for a repo match, without a project flag', async () => {
+    const world = await nodeWorld();
+    const result = await world.run('--repo', 'Acme/Web', '--wait', '--json');
+    expect(result).toMatchObject({ code: 0, err: '' });
+    expect(JSON.parse(result.out)).toMatchObject({ result: 'merged', item });
+    expect(world.merges()).toEqual([expect.arrayContaining(['--repo', 'github.com/Acme/Web', '--squash'])]);
+    expect(world.commits).toHaveLength(1);
+  });
+
+  it('changes no board item when the repo does not match a configured project', async () => {
+    const world = await nodeWorld();
+    const result = await world.run('--repo', 'acme/other');
+    expect(result).toMatchObject({ code: 0, err: '', out: expect.stringContaining('No item changed: no project in this factory matches the repo.') });
+    expect(world.merges()).toEqual([expect.arrayContaining(['--repo', 'github.com/acme/other', '--squash'])]);
+    expect(world.commits).toEqual([]);
+  });
+
+  it.each([
+    ['missing', 'acme/web', 'the project "missing" is not listed in the config of this node'],
+    ['web', 'acme/other', '--project web does not match --repo acme/other'],
+  ])('stops before GitHub when project %s does not match repo %s', async (id, repo, message) => {
+    const world = await nodeWorld();
+    const result = await world.run('--repo', repo, '--project', id, '--wait');
+    expect(result).toMatchObject({ code: 2, out: '', err: expect.stringContaining(message) });
+    expect(world.ghCalls).toEqual([]);
+  });
+
   it('merges and records in the session of a worker, with no request on the board', async () => {
     const world = await nodeWorld();
     expect(await world.run()).toEqual({ code: 0, out: `${cleanLine}\nMERGED AND RECORDED\n`, err: '' });

@@ -71,7 +71,7 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     await expectRuleOf('alpha', 'beta');
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 3 when the new pane of a worker waits on a folder trust question, and the remedy names the pane and worker watch --ready', async () => {
+  it('exits 3 when the new pane of a worker waits on a folder trust question, and the remedy names the pane and watch command', async () => {
     await lab.node();
     await writeFile(join(lab.outDir, 'trust-question-beta'), '');
 
@@ -83,7 +83,7 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     expect(beta).toBeDefined();
     expect(result.stderr).toContain(`the pane ${beta?.pane} of the worker beta waits on a folder trust question`);
     expect(result.stderr).toContain(
-      `The owner answers each folder trust question in the pane ${beta?.pane}. Then run "factory worker watch --ready beta".`,
+      `The owner answers each folder trust question in the pane ${beta?.pane}. Then run "factory watch ${beta?.pane}".`,
     );
     expect(await lab.launchCount('beta')).toBe(2);
   }, LIFECYCLE_CASE_MS);

@@ -2,6 +2,53 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
+Watch any live session, send a full task, and wait for checks and merge in one call. Three older commands are gone.
+
+- **Session reports.** `factory watch [ID...]` waits for a new answer, a question, a new idle session or a session end.
+- **Tasks and context.** `factory send` takes text from standard input, saves task files, and can clear or compact a session.
+- **Merge after checks.** `factory pr merge PR --wait` waits for checks and merges the same head. Use `--repo OWNER/NAME` to merge outside a factory.
+
+**To update**
+
+Upgrade all machines that use the same factory folder or board together.
+
+1. On each machine, install the new version: `npm install --global @dean0x/factory@latest`.
+2. In the factory folder, run `factory upgrade` to write the new agent texts. Use `factory upgrade --dry-run` to see the changes first.
+3. Save unsent drafts. Run `factory refresh` from a terminal outside the factory session. It restarts the live workers, then the coordinator, at their idle prompts so they get the new texts.
+
+### Removed
+
+| Gone | Use this |
+|---|---|
+| `factory worker watch`, with `--ready` or `--since` | `factory watch [ID...]`. The watch keeps its own marks. |
+| `factory worker reset ID --clear` | `factory send ID --clear "text"` |
+| `factory worker reset ID --compact` | `factory send ID --compact` |
+| `factory self reset` | `factory send "$TMUX_PANE" --compact` |
+
+Each old command gives exit code 2 and names its replacement in text and in `factory.error/v1` JSON.
+
+### Added
+
+- `watch` checks every 20 seconds for up to 24 hours. With an ID, the first watch reports an idle session at once: `done` with an answer or `ready` without one. If you give no IDs and the caller has no saved marks, watch reports `waits` and saves the other states. With saved marks, a watch without IDs can report a session that ended between calls, even if it only saw it at work. An `ended` report after your own dismiss is normal.
+- `watch` does not report its caller or report a stall alone. Use `factory status --json` to check for stalled workers. The watch uses marks to report new questions without repeat reports. `--json` uses `factory.watch/v1`. A report gives exit code 0, the time limit gives 124, and the loss of the parent process gives 3. Wrong use gives 2, and a fault gives 1.
+- `send --file -` reads standard input with no time limit. Text from standard input or an argument can be up to 1 MiB. Factory pastes a short plain line. It saves other text in the bound worker inbox or the user state folder. It saves a task file even if no session matches and prints its path on failure. `--file FILE` sends the path of an existing file and does not copy it. `send --json` has `compact` for the compact receipt and `taskFile` for a saved path on failure.
+- A plain `send` checks that the same session is still in front before it sends keys.
+- `send --compact` can take an optional task. Use `factory send "$TMUX_PANE" --compact` to queue the line in your own pane. A receipt says the keys went to the pane, not that the compact completed. A session with only background work can take `/compact`. `--clear` waits for background work to finish. Do not combine `--clear` and `--compact`.
+- Run `pr merge PR --wait` in the background. With `--retry`, allow four hours for the waits, plus time for GitHub calls. Retry starts jobs again only if they got no runner. The wait gives late checks time to start and can continue after a failed read. After `UNREADABLE`, the output gives the command to run again with the same flags. After `HEAD MOVED`, it tells you to check the new head. If GitHub already merged the PR, the command goes to the record step.
+- `pr merge --repo OWNER/NAME` uses squash and writes no board record outside a factory. It does the same inside a factory if no project matches or more than one matches. Use `--project ID` to select a match. Inside a factory, an unknown project or one for another repo stops before any GitHub call. A merge request without a project gives `Requested method: squash.` in text and `requestedMethod` in JSON.
+
+### Changed
+
+- `look`, `send` and `watch` use session files for long paths and paths with non-ASCII characters. If no file is available, `watch` reports a change from busy to idle.
+- After the session ends, `dismiss` checks the work copy files again. It stops if it finds a changed file. If Git cannot read `HEAD`, the work copy and its record stay.
+- `dismiss` gives steps to check and restore deleted tracked files. For edits to files with the Git mark `skip-worktree` or `assume-unchanged`, it gives the command that removes the mark.
+- If work copy removal fails part way, `dismiss` names the ignored files that it confirms are gone.
+- `dismiss`, `worker stop`, `restart`, `reboot` and `shutdown` say if a stopped session was busy or had an unknown state.
+- `look` shows `background` when a session has a background command and no active foreground turn.
+- The coordinator and manager texts say that an `ended` report after their own dismiss is normal. The session texts show the current `watch`, `send` and compact forms.
+
 ## [0.10.0] - 2026-12-28
 
 Commands now do their job with fewer stops and fewer questions. Four commands and exit code 4 are gone.

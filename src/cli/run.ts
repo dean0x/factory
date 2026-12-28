@@ -1,7 +1,8 @@
+import { parseArgs } from 'node:util';
 import type { Deps } from '../core/deps.js';
 import { hookOutputOf, runHook } from '../hooks/hook.js';
 import { runStatusline } from '../hooks/statusline.js';
-import { commands, commandText, flags, flagShorts, flagText, helpTopics, hookNames, oldStateHook, program, schemaIds } from '../names.js';
+import { commands, commandText, flags, flagShorts, flagText, helpTopics, hookNames, oldStateHook, program, removedCommandHint, schemaIds } from '../names.js';
 import { exitCodeFor, exitCodeOf, failure } from './errors.js';
 import { detectStyle, printable, renderError, renderJson, renderText, renderWarnings } from './output.js';
 import { recipes, type RecipeRegistry } from '../recipes/index.js';
@@ -10,6 +11,7 @@ import { wordsOutput } from './words.js';
 
 export interface Sink {
   stdout(text: string): Promise<void>;
+  readonly confirmedStdout?: Deps['writeStdout'];
   stderr(text: string): Promise<void>;
   readonly isTTY: boolean;
 }
@@ -51,6 +53,16 @@ const runHookRoute = async (words: readonly string[], deps: Deps, sink: Sink, re
     await sink.stderr(note(`internal error: ${cause instanceof Error ? cause.message : 'unknown'}`));
   }
   return EXIT_OK;
+};
+
+/** Only for an error: old options can prevent a strict parse. Never dispatch a command from these words. */
+const removedUsage = (name: string, args: readonly string[]) => {
+  const { positionals, values } = parseArgs({
+    args: [...args], strict: false, allowPositionals: true,
+    options: { [flags.home]: { type: 'string' }, [flags.json]: { type: 'boolean' } },
+  });
+  const hint = removedCommandHint(name, positionals[0] ?? '');
+  return { hint, words: hint === undefined ? args : positionals, json: hint !== undefined && values[flags.json] === true };
 };
 
 /** Run one command line. The registry sets the recipes that the commands accept. The package registry is the default. */
@@ -99,8 +111,10 @@ export const runCli = async (
 
   const command = findCommand(first === flagText(flags.version) ? commands.version : first);
   if (command === undefined) {
-    const unknown = renderError({ kind: 'usage', message: `unknown command "${first}"` });
-    await sink.stderr(`${unknown}\n${renderHelp(table)}`);
+    const { hint, json } = removedUsage(first, rest);
+    const error = { kind: 'usage' as const, message: `unknown command "${first}"`, ...(hint === undefined ? {} : { hint }) };
+    if (json) await sink.stdout(renderJson({ schema: schemaIds.error, error }));
+    await sink.stderr(`${renderError(error)}\n${renderHelp(table)}`);
     return EXIT_USAGE;
   }
 
@@ -115,10 +129,11 @@ export const runCli = async (
         : renderText(output, detectStyle(deps.env, sink.isTTY, false), false));
       return EXIT_USAGE;
     }
-    const message = command.usageMessage?.(parsed.error.message) ?? parsed.error.message;
-    await sink.stderr(
-      renderError({ ...parsed.error, message, hint: `Run "${commandText(command.name)} ${flagText(flags.help)}".` }),
-    );
+    const { words, json } = removedUsage(first, rest);
+    const message = command.usageMessage?.(parsed.error.message, words) ?? parsed.error.message;
+    const error = { ...parsed.error, message, hint: `Run "${commandText(command.name)} ${flagText(flags.help)}".` };
+    if (json) await sink.stdout(renderJson({ schema: schemaIds.error, error }));
+    await sink.stderr(renderError(error));
     return exitCodeOf[parsed.error.kind];
   }
   const given = parsed.value;
@@ -140,12 +155,24 @@ export const runCli = async (
     return exitCodeFor(result.error);
   }
 
-  if (json) {
-    await sink.stdout(renderJson(result.value.json));
+  const output = result.value;
+  const text = json ? renderJson(output.json) : renderText(output, detectStyle(deps.env, sink.isTTY, given.bool(flags.noColor)), given.bool(flags.quiet));
+  if (output.afterOutput !== undefined && sink.confirmedStdout !== undefined) {
+    const written = await sink.confirmedStdout(text);
+    if (!written.ok) {
+      await sink.stderr(renderError(written.error));
+      return exitCodeFor(written.error);
+    }
   } else {
-    const style = detectStyle(deps.env, sink.isTTY, given.bool(flags.noColor));
-    await sink.stdout(renderText(result.value, style, given.bool(flags.quiet)));
-    await sink.stderr(renderWarnings(result.value.warnings));
+    await sink.stdout(text);
   }
-  return result.value.failed ? (result.value.exitCode ?? EXIT_FAILURE) : EXIT_OK;
+  if (output.afterOutput !== undefined) {
+    const saved = await output.afterOutput();
+    if (!saved.ok) {
+      await sink.stderr(renderError(saved.error, !json));
+      return exitCodeFor(saved.error);
+    }
+  }
+  if (!json) await sink.stderr(renderWarnings(output.warnings));
+  return output.failed ? (output.exitCode ?? EXIT_FAILURE) : EXIT_OK;
 };

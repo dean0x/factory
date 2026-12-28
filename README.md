@@ -53,9 +53,10 @@ Start a worker on "Fix the login page". Tell me when the pull request is open.
 Copy the `board` block of the [sample setup](https://github.com/dean0x/factory/blob/main/examples/factory.board.yaml) into your `factory.yaml`, and your coordinator can track every task from ticket to merge. From there:
 
 - **Every worker gets a real workplace.** Its own branch, its own work copy, and its own pane in the window `workers`, where you can watch it type. Want a worker in a folder you already have? `factory worker new alpha --in ~/work/notes` starts it there.
-- **You stop checking tabs.** `factory worker watch` looks at every worker every 30 seconds, and tells your coordinator when one finishes, gets stuck or waits for an answer.
-- **Every stage can start with a clear head.** Your coordinator clears a worker with one command. The worker then reads its task file and its notes, and carries on.
+- **You get session updates.** Run `factory watch [ID...]` in the background. It reports when a session is done, needs an answer or ends. An `ended` report is normal after you dismiss a worker.
+- **You can send a full task.** Use `factory send alpha --file - < task.md`. Use `factory send alpha --clear "text"` to clear the session before the next task.
 - **You can look over any shoulder.** `factory worker summon alpha --for 30m` puts that worker next to your coordinator. After 30 minutes, the board comes back by itself.
+- **You can wait for checks and merge in one call.** Run `factory pr merge PR --wait` in the background.
 
 The [quick start](https://github.com/dean0x/factory/blob/main/docs/quick-start.md) takes you from the install to your first worker.
 

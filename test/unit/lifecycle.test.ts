@@ -593,7 +593,7 @@ describe('shutdown', () => {
     expect(made.tmux.commands().filter((command) => command.startsWith('kill-session'))).toEqual([`kill-session -t =${NODE}`]);
     expect(made.events.at(-1)).toBe('tmux kill-session');
     expect(made.tmux.sessions().has(NODE)).toBe(false);
-    expect(textOf(output)).toBe(`Stopped the workers: alpha, beta, gamma.\nEnded the tmux session ${NODE}.`);
+    expect(textOf(output)).toBe(`Stopped the workers: alpha (it was busy), beta, gamma (it was busy).\nEnded the tmux session ${NODE}.`);
     expect(output.json).toMatchObject({ schema: schemaIds.shutdown, running: true, workers: ['alpha', 'beta', 'gamma'] });
   });
 
@@ -895,7 +895,8 @@ describe('restart', () => {
   it('restarts a session whose line holds no event', async () => {
     const made = await make({ workers: { alpha: {} } });
     seedLineWithoutEvent(made.deps, 'alpha');
-    await succeeded(restart(made, 'alpha'));
+    const output = await succeeded(restart(made, 'alpha'));
+    expect(textOf(output)).toContain('Stopped the worker alpha (state not known).');
     expect(made.deps.terminated).toEqual([PID.alpha]);
   });
 
@@ -1054,6 +1055,13 @@ describe('restart', () => {
 });
 
 describe('reboot', () => {
+  it.each([undefined, 'coordinator'] as const)('names a busy worker in the stop report (caller: %s)', async (from) => {
+    const made = await make({ workers: { alpha: { event: 'UserPromptSubmit' } }, ...(from === undefined ? {} : { from }) });
+    const output = await succeeded(reboot(made));
+    expect(textOf(output)).toContain('Stopped the workers: alpha (it was busy).');
+    expect(output.json).toMatchObject({ stopped: ['alpha'] });
+  });
+
   it('ends the session as shutdown does and starts it again with each worker resumed by its id', async () => {
     const made = await make({
       sessions: { [NODE]: HOME, other: OTHER_HOME },
@@ -1447,8 +1455,8 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
   /** The id of the newest pane with the mark of the worker. */
   const newPaneOf = (made: Made, id: Id): string | undefined =>
     made.tmux.panes().filter((pane) => pane.options[tmuxNames.optionWorker] === id).at(-1)?.id;
-  const trustRemedy = (pane: string | undefined, id: Id): string =>
-    `The owner answers each folder trust question in the pane ${pane ?? 'none'}. Then run "factory worker watch --ready ${id}".`;
+  const trustRemedy = (pane: string | undefined): string =>
+    `The owner answers each folder trust question in the pane ${pane ?? 'none'}. Then run "factory watch ${pane ?? 'none'}".`;
   /** Each resume starts its session, except for these workers: their panes run and write no line. */
   const silentWorkers = (...ids: readonly Id[]): Program => async (wait) => {
     if (ids.some((id) => wait.resumeId === SESSION[id])) return;
@@ -1456,14 +1464,14 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
   };
   const silentBeta = silentWorkers('beta');
 
-  it('restart exits 3, says that the worker stopped, and names the pane and worker watch --ready', async () => {
+  it('restart exits 3, says that the worker stopped, and names the pane and watch command', async () => {
     const made = await make({ newPaneScreen: TRUST_SCREEN, program: () => undefined });
     const error = await failed(restart(made, 'alpha'));
     expect(made.deps.terminated).toEqual([PID.alpha]);
     expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.message).toContain('waits on a folder trust question');
     expect(error.message).toContain('The worker alpha stopped and did not start again');
-    expect(error.hint).toContain(trustRemedy(newPaneOf(made, 'alpha'), 'alpha'));
+    expect(error.hint).toContain(trustRemedy(newPaneOf(made, 'alpha')));
     expect(made.tmux.typed()).toEqual([]);
   });
 
@@ -1474,7 +1482,7 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     expect(output.exitCode).toBe(3);
     expect(output.json['workers']).toEqual({ resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: ['beta'] });
     expect(textOf(output)).toContain('Did not start again: beta.');
-    expect(made.deps.warned.join('\n')).toContain(trustRemedy(newPaneOf(made, 'beta'), 'beta'));
+    expect(made.deps.warned.join('\n')).toContain(trustRemedy(newPaneOf(made, 'beta')));
     expect(made.tmux.typed()).toEqual([]);
   });
 
@@ -1485,8 +1493,8 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     expect(output.exitCode).toBe(3);
     expect(output.json['workers']).toEqual({ resumed: ['alpha'], started: [], skipped: [], failed: ['beta', 'gamma'] });
     expect(made.deps.warned).toEqual(expect.arrayContaining([
-      expect.stringContaining(trustRemedy(newPaneOf(made, 'beta'), 'beta')),
-      expect.stringContaining(trustRemedy(newPaneOf(made, 'gamma'), 'gamma')),
+      expect.stringContaining(trustRemedy(newPaneOf(made, 'beta'))),
+      expect.stringContaining(trustRemedy(newPaneOf(made, 'gamma'))),
     ]));
   });
 
@@ -1496,7 +1504,7 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     expect(output.json).toMatchObject({ inSession: true, workers: { resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: ['beta'] } });
     expect(output.failed).toBe(true);
     expect(output.exitCode).toBe(3);
-    expect(made.deps.warned.join('\n')).toContain(trustRemedy(newPaneOf(made, 'beta'), 'beta'));
+    expect(made.deps.warned.join('\n')).toContain(trustRemedy(newPaneOf(made, 'beta')));
     expect(made.tmux.typed()).toEqual([]);
   });
 
@@ -1532,7 +1540,7 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     expect(output.failed).toBe(true);
     expect(output.exitCode).toBeUndefined();
     expect(made.deps.warned.join('\n')).toContain('resume not confirmed');
-    expect(made.deps.warned.join('\n')).not.toContain('factory worker watch --ready');
+    expect(made.deps.warned.join('\n')).not.toContain('factory watch %');
   });
 
   it('reboot keeps exit 1 when the pane shows a trust quote with no choice list', async () => {
@@ -1544,7 +1552,7 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     const warning = made.deps.warned.join('\n');
     expect(warning).toContain('the last event is Stop, not SessionStart');
     expect(warning).toContain('factory worker summon beta');
-    expect(warning).not.toContain('factory worker watch --ready');
+    expect(warning).not.toContain('factory watch %');
     expect(warning).not.toContain(quote);
   });
 });

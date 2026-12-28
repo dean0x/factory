@@ -10,7 +10,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import type { PaneRow } from '../../src/launch/tmux.js';
-import { files, maxDisplayWidth, refreshRunPath, schemaIds, watchPoll, workerRowKeys, type HookEvent } from '../../src/names.js';
+import { files, maxDisplayWidth, refreshRunPath, schemaIds, workerActivity, workerRowKeys, type HookEvent } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeLastSeen, writeWorkerSession, type LastSeen } from '../../src/workers/last-seen.js';
@@ -274,7 +274,7 @@ describe('status: the builder', () => {
     const rowOf = (change: Partial<StatusInput>) => boardRowOf(firstOf(inputOf(change)).entry);
     const lineMap = (read: LineRead): ReadonlyMap<string, LineRead> => new Map([['alpha', read]]);
     const busyAt = (ms: number): ReadonlyMap<string, LineRead> => lineMap(lineWith({ event: 'UserPromptSubmit', event_at: msAgo(ms) }));
-    const LIMIT = watchPoll.stalledAfterMs;
+    const LIMIT = workerActivity.stalledAfterMs;
 
     it.each([
       ['older than the limit', LIMIT + 1, true],
@@ -786,7 +786,7 @@ describe('status: the table', () => {
 
   it('says that a worker is stalled when its session is busy and its activity is older than the limit', async () => {
     const made = await make({ workers: [{ id: 'alpha', line: { event: 'UserPromptSubmit', percent: 10 } }], panes: [pane('alpha')] });
-    made.deps.advance(watchPoll.stalledAfterMs);
+    made.deps.advance(workerActivity.stalledAfterMs);
     expect(jsonOf(await statusOf(made)).workers[0]?.stalled).toBe(false);
     made.deps.advance(1);
     expect(jsonOf(await statusOf(made)).workers[0]).toMatchObject({ stalled: true, sessionState: 'busy' });

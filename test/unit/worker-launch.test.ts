@@ -933,7 +933,7 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
     '  2. No, exit',
   ].join('\n');
   const OTHER_SCREEN = 'Welcome back. The earlier conversation is loading.\n> ';
-  const TRUST_REMEDY = `The owner answers each folder trust question in the pane ${FIRST_NEW_PANE}. Then run "factory worker watch --ready alpha".`;
+  const TRUST_REMEDY = `The owner answers each folder trust question in the pane ${FIRST_NEW_PANE}. Then run "factory watch ${FIRST_NEW_PANE}".`;
   const FALLBACK = `If the owner sees no question in the pane and the earlier conversation did not load, run "factory worker stop alpha", ` +
     `delete the file ${POINTER}, and run "factory worker resume alpha" to start a new conversation.`;
   const NOT_CONFIRMED = `resume not confirmed: the pane ${FIRST_NEW_PANE} of the worker alpha runs, but its session wrote no SessionStart line`;
@@ -941,7 +941,7 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
   const noLine: Program = () => undefined;
   const captures = (made: Made): number => made.tmux.calls.filter((call) => call.args[0] === 'capture-pane').length;
 
-  it('ends with exit 3 and a remedy that names the pane and worker watch --ready, and keeps the pane', async () => {
+  it('ends with exit 3 and a remedy that names the pane and watch command, and keeps the pane', async () => {
     const made = make({ tmux: { newPaneScreen: TRUST_SCREEN }, program: noLine });
     const error = await failed(made, { resumeId: UUID });
     expectLaunchRule(made, { proxy: null });

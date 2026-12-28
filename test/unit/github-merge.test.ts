@@ -81,9 +81,13 @@ describe('runMerge', () => {
     expect(deps.sleeps).toEqual([]);
   });
 
-  it('does not start gh for an invalid pin', async () => {
+  it.each([
+    { head: HEAD.slice(1), message: 'The head must be a full commit id of 40 lowercase hex digits.' },
+    { repo: 'example/project\n', message: 'The repo name is not valid for GitHub.' },
+    { number: 1_000_000_000, message: 'PR number: must be a whole number of one to nine digits, with no leading zero' },
+  ])('does not start gh for an invalid target: $message', async ({ message, ...bad }) => {
     const deps = sequence();
-    expect(await runMerge(deps, { ...REQUEST, head: HEAD.slice(1) })).toMatchObject({ ok: false, error: { kind: 'usage' } });
+    expect(await runMerge(deps, { ...REQUEST, ...bad })).toMatchObject({ ok: false, error: { kind: 'usage', message } });
     expect(deps.calls).toEqual([]);
   });
 });

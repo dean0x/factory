@@ -439,7 +439,7 @@ describe('worker new: the work, in order', () => {
     const output = await succeeded(made);
     expect(plainText(output)).toBe(
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\nIt runs in the pane %3 of the window workers.\n' +
-        'If a folder question appears, the owner answers it once in the pane %3. Then run "factory worker watch --ready alpha". ' +
+        'If a folder question appears, the owner answers it once in the pane %3. Then run "factory watch %3". ' +
         `Run "claude" once in ${HOME} and answer yes there if you trust the folder.\n`,
     );
     expect(output.json).toEqual({
@@ -474,7 +474,7 @@ describe('worker new: the output is short', () => {
   it('names the home trust step and the watch command', async () => {
     const output = await succeeded(make());
     expect(plainText(output)).toContain(`Run "claude" once in ${HOME} and answer yes there if you trust the folder.`);
-    expect(plainText(output)).toContain('Then run "factory worker watch --ready alpha".');
+    expect(plainText(output)).toContain('Then run "factory watch %3".');
   });
 
   it('has a short first line and few lines, also with warnings', async () => {
@@ -531,7 +531,7 @@ describe('worker new --assignment: the source check and the copy', () => {
     expect(plainText(withFile)).toBe(
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\n' +
         'It runs in the pane %3 of the window workers.\n' +
-        'If a folder question appears, the owner answers it once in the pane %3. Then run "factory worker watch --ready alpha". ' +
+        'If a folder question appears, the owner answers it once in the pane %3. Then run "factory watch %3". ' +
         `Run "claude" once in ${HOME} and answer yes there if you trust the folder.\n` +
         'Copied the assignment to .factory/workers/alpha/inbox/assignment.md.\n',
     );
@@ -1811,12 +1811,12 @@ describe('worker stop: a state that is not known', () => {
   it.each([
     ['no last-seen line', { pointer: null, lines: [] }],
     ['a last-seen line with no event', { lines: [{ session: ALPHA_SESSION, event: null }] }],
-  ])('stops a worker with %s, and says no state', async (_name, seed) => {
+  ])('stops a worker with %s, and says its state is not known', async (_name, seed) => {
     const made = await withWorkers({ tmux: { panes: [alphaPane()] } }, seed);
     const output = await stopped(made);
     expect(made.deps.terminated).toEqual([ALPHA_PID]);
     expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);
-    expect(plainText(output)).toContain(`The process ${ALPHA_PID} of the pane ${ALPHA_PANE} ended after kill -TERM.`);
+    expect(plainText(output)).toContain(`The process ${ALPHA_PID} of the pane ${ALPHA_PANE} ended after kill -TERM (state not known).`);
     expect(plainText(output)).not.toContain('The session was');
     expect(output.json).toMatchObject({ state: null });
   });
@@ -2185,13 +2185,13 @@ describe('worker resume: the command says Resumed only when the session wrote it
   });
 
   it(
-    'says "resume not confirmed" (exit 3) when the pane shows a folder trust question, names the pane and worker watch --ready, and types nothing',
+    'says "resume not confirmed" (exit 3) when the pane shows a folder trust question, names the pane and watch command, and types nothing',
     async () => {
       const screen = 'Quick safety check: Is this a project you created or one you trust?\n> 1. Yes, I trust this folder\n  2. No, exit\n';
       const made = await withWorkers({ program: () => undefined, tmux: { newPaneScreen: screen } });
       const error = await notConfirmed(made);
       expect(error.message).toContain(`the pane ${FIRST_NEW_PANE} of the worker alpha waits on a folder trust question`);
-      expect(error.hint).toContain(`The owner answers each folder trust question in the pane ${FIRST_NEW_PANE}. Then run "factory worker watch --ready alpha".`);
+      expect(error.hint).toContain(`The owner answers each folder trust question in the pane ${FIRST_NEW_PANE}. Then run "factory watch ${FIRST_NEW_PANE}".`);
       expect(made.tmux.typed()).toEqual([]);
     },
   );

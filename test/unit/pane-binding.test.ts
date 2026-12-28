@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { coordinatorLaunchMarks, launchArgv, stripScript, workerLaunchArgv } from '../../src/launch/argv.js';
 import { paneBinding, refreshText } from '../../src/names.js';
-import { startsCoordinator, startsWorker, wordsOfStartCommand } from '../../src/workers/binding.js';
+import { startsWorker, wordsOfStartCommand } from '../../src/workers/binding.js';
 import { startCommandText } from '../helpers/tmux-fake.js';
 
 const HOME = '/w/node';
@@ -181,13 +181,6 @@ describe('the name of the session is not a mark of the pane binding', () => {
     expect(startsWorker(named, HOME, 'alpha')).toBe(true);
     expect(startsWorker(withoutName(named), HOME, 'alpha')).toBe(true);
   });
-
-  it('the start command of the coordinator binds with --name and binds without it', () => {
-    const named = coordinatorStartOf();
-    expect(wordsOfStartCommand(named)).toContain('--name');
-    expect(startsCoordinator(named, HOME, NODE, STATE)).toBe(true);
-    expect(startsCoordinator(withoutName(named), HOME, NODE, STATE)).toBe(true);
-  });
 });
 
 describe('the start command of a resume with a prompt', () => {
@@ -197,77 +190,13 @@ describe('the start command of a resume with a prompt', () => {
     expect(startsWorker(start, HOME, 'alpha')).toBe(true);
   });
 
-  it('keeps the whole prompt and binds the coordinator pane', () => {
+  it('keeps the whole prompt in the coordinator start command', () => {
     const start = coordinatorStartOf(PROMPTED_RESUME);
     expect(wordsOfStartCommand(start)).toContain(refreshText.continue);
-    expect(startsCoordinator(start, HOME, NODE, STATE)).toBe(true);
   });
 });
 
-describe('startsCoordinator: the start command shows that the launch of the coordinator made the pane', () => {
-  it('is true for the start command of the launch of the coordinator', () => {
-    expect(startsCoordinator(coordinatorStartOf(), HOME, NODE, STATE)).toBe(true);
-  });
-
-  it('is true when the factory folder has a space in its path, which tmux puts in quotes', () => {
-    const home = '/w/my node';
-    const start = coordinatorStartOf({ home, stateDir: `${home}/.factory/state` });
-    expect(start).toContain('"FACTORY_HOME=/w/my node"');
-    expect(startsCoordinator(start, home, NODE, `${home}/.factory/state`)).toBe(true);
-  });
-
-  it('is true when the launch adds project folders after the state folder', () => {
-    const start = coordinatorStartOf({ projects: ['/w/projects/web'] });
-    expect(startsCoordinator(start, HOME, NODE, STATE)).toBe(true);
-  });
-
-  it('is false for the start command of the launch of a coordinator of another node', () => {
-    expect(startsCoordinator(coordinatorStartOf({ sessionId: 'other' }), HOME, NODE, STATE)).toBe(false);
-  });
-
-  it('is false for the start command of the launch of a coordinator in another factory folder', () => {
-    const start = coordinatorStartOf({ home: '/other/node', stateDir: '/other/node/.factory/state' });
-    expect(startsCoordinator(start, HOME, NODE, STATE)).toBe(false);
-  });
-
-  it('is false for the start command of the launch of a worker, also when the id of the worker is the id of the node', () => {
-    expect(startsCoordinator(startCommandOf(NODE), HOME, NODE, STATE)).toBe(false);
-  });
-
-  it('is false for the start command of the launch of a coordinator when the state folder is another folder', () => {
-    expect(startsCoordinator(coordinatorStartOf(), HOME, NODE, `${HOME}/.factory/other`)).toBe(false);
-  });
-
-  it.each([
-    ['no command: a pane that runs the shell', ''],
-    ['a program that is not the launch', 'sleep 3000'],
-    ['the session word only', 'env FACTORY_SESSION=demo claude'],
-    ['a text that is not a start command', '"env FACTORY_SESSION=demo'],
-  ])('is false for %s', (_name, startCommand) => {
-    expect(startsCoordinator(startCommand, HOME, NODE, STATE)).toBe(false);
-  });
-
-  it('is false when one of the words of the launch is gone', () => {
-    const words = wordsOfStartCommand(coordinatorStartOf()) ?? [];
-    const without = (drop: (word: string) => boolean): string => startCommandText(words.filter((word) => !drop(word)));
-    expect(startsCoordinator(without((word) => word.startsWith('FACTORY_HOME=')), HOME, NODE, STATE)).toBe(false);
-    expect(startsCoordinator(without((word) => word.startsWith('FACTORY_SESSION=')), HOME, NODE, STATE)).toBe(false);
-    expect(startsCoordinator(without((word) => word === '--add-dir'), HOME, NODE, STATE)).toBe(false);
-  });
-
-  it('is false when the folder after the flag is not the state folder', () => {
-    const words = wordsOfStartCommand(coordinatorStartOf()) ?? [];
-    const swapped = words.map((word, index) => (words[index - 1] === '--add-dir' ? '/w/elsewhere' : word));
-    expect(startsCoordinator(startCommandText(swapped), HOME, NODE, STATE)).toBe(false);
-  });
-
-  it('does not take the words of the launch from inside one quoted word', () => {
-    const words = wordsOfStartCommand(coordinatorStartOf()) ?? [];
-    expect(startsCoordinator(startCommandText(['env', words.join(' ')]), HOME, NODE, STATE)).toBe(false);
-  });
-});
-
-describe('coordinatorLaunchMarks: the words that the launch and the check of the coordinator pane share', () => {
+describe('coordinatorLaunchMarks: the words in the start command of the coordinator', () => {
   it('names the variables of the factory folder and of the node, and the state folder as the one folder to bind', () => {
     expect(coordinatorLaunchMarks(HOME, NODE, STATE)).toEqual({
       variables: [`FACTORY_HOME=${HOME}`, `FACTORY_SESSION=${NODE}`],

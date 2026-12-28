@@ -2,7 +2,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { CliResult } from '../cli/errors.js';
 import { env, privateFile, program } from '../names.js';
 import type { Deps } from './deps.js';
-import { freeLock, holdsLock, takeLock } from './file-lock.js';
+import { freeLock, takeLock } from './file-lock.js';
 import { err, ok, type Err, type Result } from './result.js';
 import type { FolderLock } from './safe-write.js';
 
@@ -93,35 +93,7 @@ export interface PrivateChangeError {
   readonly writeState: WriteState;
 }
 
-export interface PrivateChangeOptions {
-  /**
-   * Check, just before the rename, that the lock file still holds the token of this call. A lock that another process took
-   * over writes nothing. The check makes the window of a stale lock smaller, and does not close it: a pause between the check
-   * and the rename is still possible.
-   */
-  readonly recheckLock?: boolean;
-}
-
 const notSaved = (message: string): Err<PrivateChangeError> => err({ message, writeState: 'not-saved' });
-
-/** The atomic write of the new text. With `recheckLock`, a lock that this call no longer holds, or that cannot be checked, writes nothing. */
-const writeUnderLock = async (
-  deps: Deps,
-  path: string,
-  held: { readonly lockPath: string; readonly token: string },
-  text: string,
-  options: PrivateChangeOptions,
-): Promise<Result<void, string>> => {
-  if (options.recheckLock === true) {
-    const holds = await holdsLock(deps, held.lockPath, held.token);
-    if (!holds.ok) return err(`the lock ${held.lockPath} cannot be checked, so nothing was written: ${holds.error}`);
-    if (!holds.value) {
-      return err(`another ${program} command took the lock ${held.lockPath} over, so nothing was written. Wait until that command ends, then try again.`);
-    }
-  }
-  const written = await deps.fs.writeTextAtomic(path, text, privateFile.fileMode);
-  return written.ok ? ok(undefined) : err(written.error.message);
-};
 
 /**
  * Change a per-user file. The call makes the folder ready, takes the lock file beside the file, reads the current text,
@@ -135,7 +107,6 @@ export const changePrivateFile = async (
   path: string,
   maxBytes: number,
   change: PrivateChange,
-  options: PrivateChangeOptions = {},
 ): Promise<Result<void, PrivateChangeError>> => {
   const folder = await preparePrivateFolder(deps, path);
   if (!folder.ok) return notSaved(folder.error.message);
@@ -145,10 +116,10 @@ export const changePrivateFile = async (
 
   const current = await readPrivateText(deps, path, maxBytes);
   const next = current.ok ? await change(current.value) : err(`${path} cannot be read: ${current.error}`);
-  const written = next.ok ? await writeUnderLock(deps, path, { lockPath, token: locked.value }, next.value, options) : null;
+  const written = next.ok ? await deps.fs.writeTextAtomic(path, next.value, privateFile.fileMode) : null;
   const lockGone = await freeLock(deps, lockPath, locked.value);
   if (!next.ok) return notSaved(next.error);
-  if (written?.ok === false) return notSaved(written.error);
+  if (written?.ok === false) return notSaved(written.error.message);
   return lockGone.ok
     ? ok(undefined)
     : err({

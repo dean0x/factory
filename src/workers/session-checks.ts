@@ -3,110 +3,24 @@ import { holdsAnyOwnCommand, hookSettingsPlaceOf, missingHookEvents, turnsHooksO
 import type { Deps } from '../core/deps.js';
 import { processStartSecondOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
-import { toolNames } from '../core/tools.js';
 import { isRecord } from '../migrate/inspect.js';
-import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
+import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, roles, type HookEvent } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
 import { promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
 import { requireWorkerFolder } from './folder.js';
 import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath, type WorkerRecord } from './registry.js';
 
-/**
- * The checks that `worker reset` and `self reset` share before they type a line into a session pane. Each check stands alone and
- * returns a `CliResult`: a session that is not ready is exit 3. A command that
- * names `again` gets it back in the remedy line, as the command to run again after the fix (without the program name).
- */
-
-const MS_PER_SECOND = 1000;
-const SECONDS_PER_MINUTE = 60;
-const MINUTES_PER_HOUR = 60;
-const HOURS_PER_DAY = 24;
-
-/** The milliseconds in an elapsed time as `ps` prints it, or null for text of any other form or a part out of range. */
-const elapsedMsOf = (text: string): number | null => {
-  const match = paneElapsed.etime.exec(text);
-  if (match === null) return null;
-  const [, daysText = '0', hoursText = '0', minutesText = '', secondsText = ''] = match;
-  const [days, hours, minutes, seconds] = [daysText, hoursText, minutesText, secondsText].map(Number);
-  if (days === undefined || hours === undefined || minutes === undefined || seconds === undefined) return null;
-  if (hours >= HOURS_PER_DAY || minutes >= MINUTES_PER_HOUR || seconds >= SECONDS_PER_MINUTE) return null;
-  return (((days * HOURS_PER_DAY + hours) * MINUTES_PER_HOUR + minutes) * SECONDS_PER_MINUTE + seconds) * MS_PER_SECOND;
-};
-
-/**
- * When the process of a pane started, in milliseconds since the epoch: the time of now minus the time that `ps` says the process
- * runs. The clock is read after `ps` returns, so a slow `ps` makes the start later, and a line check against the start gets
- * stricter. The pid stays the same through the start chain of a launch, so the pane pid is the process of the session. The call runs
- * with the default environment, so the locale is C. A pid that is not a positive integer, a `ps` that fails or runs past the limit,
- * empty output (the process is gone) and any text that is not the one form of the answer are exit 3. The text of the output is never
- * repeated.
- */
-export const paneProcessStart = async (deps: Deps, pid: number, again: string): Promise<CliResult<number>> => {
-  const unreadable = () =>
-    notReady('cannot read when the process of the pane started', `Look at the pane in tmux. Then run "${commandText(again)}" again.`);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return unreadable();
-  const ran = await deps.run(toolNames.ps, ['-o', 'etime=', '-p', String(pid)], { timeoutMs: paneElapsed.timeoutMs });
-  const now = deps.now().getTime();
-  if (!ran.ok || ran.value.exitCode !== 0) return unreadable();
-  const elapsed = elapsedMsOf(ran.value.stdout);
-  return elapsed === null ? unreadable() : ok(now - elapsed);
-};
-
 /** Why an event from before the start of the process says nothing about the session. */
 const LINE_NOT_LATER = 'the last-seen line is not later than the start of the session';
 
-/** True when the event is later than the start. The inclusive boundary also takes the start itself. A text that is no time is not later. */
-export const isLineAfterStart = (eventAt: string, start: number, boundary: 'strict' | 'inclusive'): boolean => {
+/** True when the event is at or after the start. A text that is no time is not later. */
+export const isLineAfterStart = (eventAt: string, start: number): boolean => {
   const at = Date.parse(eventAt);
-  return Number.isFinite(at) && (at > start || (boundary === 'inclusive' && at === start));
+  return Number.isFinite(at) && at >= start;
 };
 
-/**
- * Compare the last-seen time with the elapsed-time estimate of the process start, for reset and watch. An event that is not later,
- * and an invalid timestamp, are exit 3.
- */
-export const requireLineAfterStart = (eventAt: string, start: number, again: string): CliResult<void> => {
-  if (isLineAfterStart(eventAt, start, 'strict')) return ok(undefined);
-  return notReady(
-    LINE_NOT_LATER,
-    `Wait until the session reports, or look at the pane in tmux. Then run "${commandText(again)}" again.`,
-  );
-};
-
-export interface ResumeFileRequest {
-  /** The folders above the file, from the top down. */
-  readonly folders: readonly NamedPath[];
-  readonly file: NamedPath;
-  readonly again: string;
-}
-
-export interface ResumeFile {
-  /** How long ago the file changed, in milliseconds. 0 for a time in the future. */
-  readonly ageMs: number;
-}
-
-/**
- * The resume notes file must be a file with text. It is read through `readCheckedFile`, so no more than `maxFileBytes` are read. A
- * file that is missing, empty (also only white space), above the limit or of the wrong kind is exit 3, and the refusal names the
- * file. The text is not repeated.
- */
-export const requireResumeFile = async (deps: Deps, request: ResumeFileRequest): Promise<CliResult<ResumeFile>> => {
-  const { folders, file, again } = request;
-  const write = `Write the notes for the next turn of the session to ${file.path}. Then run "${commandText(again)}" again.`;
-  const read = await readCheckedFile(deps, folders, file, maxFileBytes);
-  if (!read.ok) return read;
-  const found = read.value;
-  if (found.state === 'absent') return notReady(`${file.what} is missing: ${file.path}`, write);
-  if (found.state === 'invalid') return notReady(`cannot use ${file.path}: ${found.reason}`, write);
-  if (found.text.trim() === '') return notReady(`${file.what} is empty: ${file.path}`, write);
-  const info = await deps.fs.statInfo(file.path);
-  if (!info.ok) return info;
-  if (info.value === null) return notReady(`${file.what} is missing: ${file.path}`, write);
-  return ok({ ageMs: Math.max(0, deps.now().getTime() - info.value.mtimeMs) });
-};
-
-export interface SettingsRequest {
+interface SettingsRequest {
   /** The session folder: the work copy or folder of a worker, or the coordinator folder. */
   readonly folder: string;
   /** The command that starts the session again, without the program name: for example `restart alpha` or `reboot`. */
@@ -217,7 +131,7 @@ const readCurrentSession = async <T extends ReportedSession>(
   if (eventAt === null || promptStateOf(seen.value.line, 'required') === null) {
     return ok({ state: 'unknown', reason: 'the last-seen line does not show its state' });
   }
-  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen.value : { state: 'unknown', reason: LINE_NOT_LATER });
+  return ok(isLineAfterStart(eventAt, start.value) ? seen.value : { state: 'unknown', reason: LINE_NOT_LATER });
 };
 
 export const readLiveCoordinator = async (deps: Deps, home: string, pid: number) => {

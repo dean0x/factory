@@ -1,5 +1,5 @@
 import { maxDisplayWidth } from '../names.js';
-import { localErrorDetails, type CliError } from './errors.js';
+import { localErrorDetails, type CliError, type CliResult } from './errors.js';
 
 export type LineLevel = 'text' | 'heading' | 'ok' | 'warn' | 'fail';
 
@@ -22,6 +22,8 @@ export interface CommandOutput {
   readonly json: JsonDoc;
   readonly warnings: readonly string[];
   readonly failed: boolean;
+  /** Save only the facts that stdout accepted. */
+  readonly afterOutput?: () => Promise<CliResult<void>>;
   /** The exit code of a failed command, when it is not the common failure code. */
   readonly exitCode?: number;
   /** The text width, including any status symbol. */

@@ -76,6 +76,12 @@ describe('node deps: run', () => {
     expect(result).toEqual({ ok: false, error: { kind: 'failure', message: `cannot run ${process.execPath}: ${OUTPUT_TOO_LARGE}` } });
   });
 
+  it.each([false, true])('uses the caller output limit (process group: %s)', async (processGroup) => {
+    const input = 'ab';
+    expect(await deps.run('cat', [], { input, processGroup, maxOutputBytes: 2 })).toMatchObject({ ok: true, value: { stdout: input } });
+    expect(await deps.run('cat', [], { input, processGroup, maxOutputBytes: 1 })).toMatchObject({ ok: false });
+  });
+
   it('runs in the folder that the caller names', async () => {
     const result = await deps.run('pwd', [], { cwd: dir });
     expect(result.ok && result.value.stdout.trim().endsWith(dir.split('/').pop() ?? '?')).toBe(true);
@@ -569,21 +575,21 @@ describe('node deps: the terminal', () => {
       });
 
       it('returns an error when the input stays open and sends nothing', async () => {
-        const text = createNodeDeps().readStdin(1024);
+        const text = createNodeDeps().readStdin(1024, hookNames.stdinTimeoutMs);
         await vi.advanceTimersByTimeAsync(hookNames.stdinTimeoutMs);
         expect(await text).toEqual({ ok: false, error: { kind: 'failure', message: 'cannot read stdin: ETIMEDOUT' } });
         expect(input.destroyed).toBe(true);
       });
 
       it('returns an error when some bytes came and the input stays open', async () => {
-        const text = createNodeDeps().readStdin(1024);
+        const text = createNodeDeps().readStdin(1024, hookNames.stdinTimeoutMs);
         input.write('{"a":');
         await vi.advanceTimersByTimeAsync(hookNames.stdinTimeoutMs);
         expect(await text).toEqual({ ok: false, error: { kind: 'failure', message: 'cannot read stdin: ETIMEDOUT' } });
       });
 
       it('returns the text when the input ends before the limit, and leaves no timer', async () => {
-        const text = createNodeDeps().readStdin(1024);
+        const text = createNodeDeps().readStdin(1024, hookNames.stdinTimeoutMs);
         input.end('abc');
         await vi.advanceTimersByTimeAsync(hookNames.stdinTimeoutMs - 1);
         expect(await text).toEqual({ ok: true, value: 'abc' });
@@ -591,7 +597,7 @@ describe('node deps: the terminal', () => {
       });
 
       it('leaves no timer when the input is larger than the byte cap', async () => {
-        const text = createNodeDeps().readStdin(2);
+        const text = createNodeDeps().readStdin(2, hookNames.stdinTimeoutMs);
         input.end('abc');
         expect((await text).ok).toBe(false);
         expect(vi.getTimerCount()).toBe(0);
@@ -1052,29 +1058,9 @@ describe('node deps: facts and mode', () => {
   });
 });
 
-describe('node deps: lstatInfo', () => {
-  it('tells the facts of a file and of a folder, and null for a path that does not exist or lies below a file', async () => {
-    const file = fresh('lstat-info-file.txt');
-    await writeFile(file, 'abc', 'utf8');
-    await chmod(file, 0o640);
-    expect(await deps.fs.lstatInfo(file)).toEqual({ ok: true, value: { kind: 'file', mode: 0o640, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 3 } });
-    expect(await deps.fs.lstatInfo(dir)).toMatchObject({ ok: true, value: { kind: 'dir' } });
-    expect(await deps.fs.lstatInfo(fresh('lstat-info-none'))).toEqual({ ok: true, value: null });
-    expect(await deps.fs.lstatInfo(join(file, 'below'))).toEqual({ ok: true, value: null });
-  });
-
-  it('tells a link to a file, a link to a folder and a link with no target as a link, and follows none of them', async () => {
-    const target = fresh('lstat-info-target.txt');
-    await writeFile(target, 'x', 'utf8');
-    const toFile = fresh('lstat-info-to-file');
-    const toFolder = fresh('lstat-info-to-folder');
-    const dangling = fresh('lstat-info-dangling');
-    await symlink(target, toFile);
-    await symlink(dir, toFolder);
-    await symlink(join(dir, 'lstat-info-no-target'), dangling);
-    for (const link of [toFile, toFolder, dangling]) {
-      expect(await deps.fs.lstatInfo(link)).toEqual({ ok: true, value: { kind: 'link' } });
-    }
+describe('node deps: file information', () => {
+  it('exposes only the supported file information methods', () => {
+    expect(Object.keys(deps.fs).filter((name) => name.endsWith('statInfo'))).toEqual(['statInfo']);
   });
 });
 
