@@ -1,9 +1,7 @@
 import { Document, isMap, isScalar, isSeq, Scalar, type Pair, type YAMLMap, type YAMLSeq } from 'yaml';
 import { failure, type CliResult } from '../cli/errors.js';
-import { checkFileAddress } from '../comms/address.js';
-import { isSlug } from '../config/primitives.js';
 import { ok } from '../core/result.js';
-import { commands, commandText, flags, flagText, ignoredKeys, keys, nodeCommands, roles, schema1, values } from '../names.js';
+import { commands, commandText, flags, flagText, ignoredKeys, keys, roles, schema1, values } from '../names.js';
 import type { Migration } from './runner.js';
 
 const FROM = 1;
@@ -84,34 +82,6 @@ const checkProjects = (root: YAMLMap): CliResult<YAMLSeq | undefined> => {
   return projects.items.length === 0 ? ok(projects) : refuseProjects();
 };
 
-/**
- * The children of a node on layer 1 are workers, and a worker is not a node link. So the list must be empty.
- * The address of a child must be a file address. The error names the child and never repeats the address.
- */
-const checkChildren = (root: YAMLMap): CliResult<void> => {
-  const children = root.get(keys.root.children, true);
-  if (children === undefined) return ok(undefined);
-  if (!isSeq(children)) return failure(`${keys.root.children} must be a list`);
-  for (const [index, child] of children.items.entries()) {
-    if (!isMap(child)) continue;
-    const address = child.get(keys.link.address);
-    if (typeof address !== 'string') continue;
-    const checked = checkFileAddress(address);
-    if (!checked.ok) {
-      const id = child.get(keys.link.id);
-      const who = typeof id === 'string' && isSlug(id) ? ` "${id}"` : '';
-      return failure(`${keys.root.children}[${index}]${who}: ${keys.link.address}: ${checked.error}`);
-    }
-  }
-  if (children.items.length === 0) return ok(undefined);
-  return failure(
-    `${keys.root.children}: a ${roles.node} on layer ${COORDINATOR_LAYER} has ${roles.worker}s as its children, ` +
-      `so this list must be empty. Remove the entries and run "${commandText(commands.upgrade)}" again. ` +
-      `To manage other ${roles.node}s, set ${keys.root.node}.${keys.node.layer} to 2 after the upgrade, ` +
-      `and add them with "${commandText(commands.node)} ${nodeCommands.addChild}".`,
-  );
-};
-
 const migrateDocument = (doc: Document): CliResult<void> => {
   const root = doc.contents;
   if (!isMap(root)) return failure('the config must be a mapping of keys');
@@ -120,8 +90,6 @@ const migrateDocument = (doc: Document): CliResult<void> => {
 
   const node = migrateNode(root);
   if (!node.ok) return node;
-  const children = checkChildren(root);
-  if (!children.ok) return children;
   const projects = checkProjects(root);
   if (!projects.ok) return projects;
 

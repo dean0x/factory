@@ -17,8 +17,6 @@ const stateSchema1To2: Migration = {
     const blocks = raw[stateKeys.blocks];
     if (!isRecord(blocks)) return failure(`${stateKeys.blocks} must be a mapping`);
     const renamed = new Map(schema1BlockRenames.map((rename) => [rename.from, rename.to]));
-    const taken = schema1BlockRenames.find((rename) => rename.from in blocks && rename.to in blocks);
-    if (taken !== undefined) return failure(`${stateKeys.blocks} holds both ${taken.from} and ${taken.to}`);
     return ok({
       ...raw,
       [stateKeys.schemaVersion]: TO,

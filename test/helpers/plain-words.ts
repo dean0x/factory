@@ -54,7 +54,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
   },
   { term: 'root rule', plain: 'registration check', scan: 'scanned', note: '' },
   { term: 'allow list', plain: 'share list', scan: 'scanned', note: 'the factory part of the root `.gitignore`' },
-  { term: 'core block', plain: 'fixed rules', scan: 'scanned', note: 'the role text of the package' },
+  { term: 'core block', plain: 'package text', scan: 'scanned', note: 'the role text of the package' },
   { term: 'trust step', plain: '(not in user text)', scan: 'scanned', note: '' },
   { term: 'tracker', plain: 'board', scan: 'by hand', note: 'the key `tracker` stays' },
   {

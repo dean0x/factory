@@ -23,7 +23,7 @@ const SENTENCES: Readonly<Record<(typeof terms)[number], string>> = {
   recipe:
     'A {{recipe}} is the kind of work that a {{program}} does, such as software or marketing.',
   setup:
-    'A setup is one named way to run a {{recipe}}. It adds text to the fixed rules. ' +
+    'A setup is one named way to run a {{recipe}}. It adds text to the package text. ' +
     'The config key stays `{{variantKey}}`.',
   request: 'A request is an item that waits for the {{owner}}. It can be a question to answer or an action to do.',
   assignment:

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { z } from 'zod';
 import { inspectBlocks, recordedBlockNames, type BlockStatus } from '../../src/blocks/status.js';
 import { sha256Hex, parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
@@ -3652,24 +3653,19 @@ describe('upgrade: a node of schema 1', () => {
     const { deps } = makeOldNode({ doc });
     const before = live(deps);
     const error = refusal(await upgrade(deps));
-    expect(error.message).toContain('factory.yaml: migration from version 1 to 2 failed');
-    expect(error.message).toContain('children[0] "team-a"');
+    expect(error.message).toContain('factory.yaml: children.0.address');
     expect(error.message).not.toContain('SECRET-TOKEN');
     expect(live(deps)).toEqual(before);
   });
 
-  it('stops on a child with a file address, because the children of layer 1 are workers, and changes nothing', async () => {
+  it('keeps the child nodes of the old list', async () => {
     const doc = schema1Doc();
-    doc.children = [{ id: 'team-a', address: 'file:///work/team-a' }];
+    const children = [{ id: 'team-a', address: 'file:///work/team-a' }];
+    doc.children = children;
     const { deps } = makeOldNode({ doc });
-    const before = live(deps);
-    for (const dryRun of [false, true]) {
-      const error = refusal(await upgrade(deps, currentSpec, { dryRun }));
-      expect(error.message).toContain('factory.yaml: migration from version 1 to 2 failed');
-      expect(error.message).toContain('this list must be empty');
-      expect(error.message).toContain('factory node add-child');
-    }
-    expect(live(deps)).toEqual(before);
+    expect((await upgrade(deps)).ok).toBe(true);
+    const texts = [CONFIG, LOCAL].map((path) => parse(deps.files.get(path) ?? '') as Record<string, unknown>);
+    expect(texts.flatMap((text) => (text['children'] === undefined ? [] : [text['children']]))).toEqual([children]);
   });
 
   it.each([false, true])('restores moved folders and keeps an owner file (new file: %s)', async (ownerFile) => {

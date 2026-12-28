@@ -1325,25 +1325,25 @@ The coordinator gives a worker its next task with `factory send`. A long task is
 
 ### 4.13 Core and setup
 
-factory has two kinds of files. The **core** is the metal: the code, and the fixed rules that every factory needs. A **setup** is the text and the scripts that a person adds on top of the core. A setup is code. Its role texts and its coordinator text are session instructions, and a session obeys them. Dean's own examples are setup. The fixed rules are core. factory is clay: a person gets the software and changes it to fit the way they work, and still gets the updates of the package.
+factory has two kinds of files. The **core** is the metal: the code, and the package text that every factory needs. A **setup** is the text and the scripts that a person adds on top of the core. A setup is code. Its role texts and its coordinator text are session instructions, and a session obeys them. Dean's own examples are setup. The package text are core. factory is clay: a person gets the software and changes it to fit the way they work, and still gets the updates of the package.
 
 | Part | Kind | Rule |
 |---|---|---|
 | The priorities rule | setup | A person writes it. A second factory can take it from a shared setup. |
 | The lifecycle of work (plan, build, review, fix, release) | setup | The recipe gives a default. A person can change it. |
 | The review rules | setup | The recipe gives a default. A person can change it. |
-| The role texts | setup | The recipe renders the role block. A person adds text outside the fixed rules, in the tracked files `setup/coordinator.md` and `setup/roles/worker.md`. |
+| The role texts | setup | The recipe renders the role block. A person adds text outside the package text, in the tracked files `setup/coordinator.md` and `setup/roles/worker.md`. |
 | The scripts | setup | A script is a file of the setup. FAC-M6 builds the setup list. |
 | The owner hooks | setup | The hook list `setup/hooks` names an event and a setup script for each entry. Factory writes the event to a file, then runs the script. It gives the event on stdin. A hook has a run-time bound, a named number in `src/names.ts`; factory stops a hook at the bound. A hook that fails or stops at the bound prints one warning line, and the command keeps its exit code (FAC-M6). |
 | The owner fields of the board | setup | The setup names the fields and their values. The connector contract carries them (§4.10, FAC-M5). |
 | The board connectors `local`, `artifact` and `github` | core | They are internal board plugins. The package holds them, and they use the same contract as a board plugin of the owner (§4.15, FAC-M11). |
 | The board plugins of the owner | not a setup file | A board plugin is an npm package that the owner installs. The owner names it in `factory.local.yaml`. It is not a file of the setup. The install is the trust decision (§4.15). |
 | The decision profile | core and setup | The store, the record tools and the use of the profile in decisions are core. The principles and the records are the owner's content. Each owner decision through `factory decide` writes a decision record that the profile uses later, so factory decides more on its own as the profile grows (FAC-M5). |
-| The fixed rules (the role text of the package) | core | Your setup text comes after them. Factory never writes over a block of a newer version. |
+| The package text (the role text of the package) | core | Your setup text comes after it. Factory never writes over a block of a newer version. |
 | The role block that the recipe renders | core | The package renders intact blocks again when their text changes. `upgrade` can merge edits to coordinator role blocks. A conflict keeps the edit (§4.5). |
 | The factory part of the `.gitignore` | core | It keeps private files out of git. Put owner rules after the end marker. |
 
-- A setup adds text only outside the fixed rules.
+- A setup adds text only outside the package text.
 - **Local text.** `coordinator/CLAUDE.md` stays out of Git. Each machine renders role text for its own settings.
 - **Setup text.** `upgrade` does not write `setup/coordinator.md` and `setup/roles/worker.md`. If a setup block needs a replacement, `upgrade` uses the setup file and backs up the old block. The rendered worker file is a copy for people. The worker hook uses the package text and the setup text, not the rendered file.
 - **Owner text.** Text outside the managed blocks stays. `upgrade` merges a role edit only if the two changes have no conflict (§4.5). If it cannot merge, it keeps the edit and names `factory upgrade --overwrite <block>`. The output shows no block text.
@@ -1420,7 +1420,7 @@ Every node has the same mechanics: `factory.yaml` and `node.json`, the report di
   - layer 0, **worker**: runs the work cycle (plain or devflow) on one track of one project. Text: the worker rules of the package and the text of `setup/roles/worker.md`. The hook gives this text to each worker session (§4.6). factory also renders it into `.factory/roles/worker.md`, a copy for people that no session reads (§4.3). Every node from layer 1 up has this file, because it can hold workers.
   - layer 1, **coordinator**: manages workers across one or many projects (the Orchestrator today). Text: `coordinator/CLAUDE.md`, which factory renders from the package and from the tracked `setup/coordinator.md` (§4.3). The rendered file holds the managed blocks. One block, `projects`, lists the projects of the node: the id, the setup and the stage-to-command map of each. `init`, `recipe variant` and `upgrade` write it from `recipe.projects[]`. So the coordinator knows that it runs one plain project, one devflow project, or both. Two coordinators with different project sets have the same text except this block.
   - layer 2, **manager**: manages coordinators and can hold workers. It handles priorities, capacity and requests across its children.
-  - A layer above 2 has no role template. `init` and `doctor` warn and name the layer. The files still include the fixed rules and the worker role.
+  - A layer above 2 has no role template. `init` and `doctor` warn and name the layer. The files still include the package text and the worker role.
 - **The context blocks.** On every layer, `coordinator/CLAUDE.md` has the block `context`. The worker text has `worker` and `worker-context` before the setup text. These blocks name the column with the percent, the reset commands and the resume files. They hold no rule about the time of a compact or a clear: a person writes such a rule in the setup text.
 - **A child node can be on any layer from 1.** A parent on layer 1 can have child nodes too. The layer of a child has no rule.
 - **A node from layer 1 up can hold workers.** `factory worker new` works on every layer from 1. The worker file renders on every layer from 1. A node holds child nodes and workers at the same time.

@@ -120,37 +120,25 @@ describe('config migration, schema 1 to 2', () => {
     expect(parseMixed(migrated).success).toBe(true);
   });
 
-  it('stops when a node on layer 1 lists a child, also with a file address, and gives the remedy', () => {
+  it('keeps the child nodes of the old list', () => {
     const doc = schema1Doc();
-    doc.children = [{ id: 'team-a', address: 'file:///work/team-a' }];
-    const message = messageOf(migrateConfig(doc));
-    expect(message).toContain('children');
-    expect(message).toContain('workers');
-    expect(message).toContain('node.layer');
-    expect(message).toContain('factory node add-child');
-    expect(message).not.toContain('team-a');
-    expect(message).not.toContain('/work/');
+    const children = [{ id: 'team-a', address: 'file:///work/team-a' }];
+    doc.children = children;
+    const migrated = valueOf(migrateConfig(doc));
+    expect(migrated).toMatchObject({ children });
+    expect(parseMixed(migrated).success).toBe(true);
   });
 
-  it.each([
-    ['an ssh address', 'ssh://deploy:SECRET-TOKEN@host/work'],
-    ['an https address', 'https://example.com/node'],
-    ['a relative path', '../team-a'],
-    ['a host', 'file://host/work'],
-    ['a .. segment', 'file:///work/../etc'],
-    ['a percent sign', 'file:///work/a%20b'],
-    ['a query', 'file:///work?x=1'],
-  ])('stops and names the child when its address is %s', (_label, address) => {
+  it.each<[string, unknown]>([
+    ['a child address that is no file address', [{ id: 'team-b', address: 'ssh://deploy:SECRET-TOKEN@host/work' }]],
+    ['children that are not a list', 'none'],
+  ])('leaves %s for the schema 2 parser to name', (_label, children) => {
     const doc = schema1Doc();
-    doc.children = [
-      { id: 'team-a', address: 'file:///work/team-a' },
-      { id: 'team-b', address },
-    ];
-    const message = messageOf(migrateConfig(doc));
-    expect(message).toContain('children[1]');
-    expect(message).toContain('"team-b"');
-    expect(message).not.toContain('SECRET-TOKEN');
-    expect(message).not.toContain(address);
+    doc.children = children;
+    const parsed = parseMixed(valueOf(migrateConfig(doc)));
+    const issues = parsed.success ? '' : JSON.stringify(parsed.error.issues);
+    expect(issues).toContain('children');
+    expect(issues).not.toContain('SECRET-TOKEN');
   });
 
   it('does not change its input', () => {
@@ -180,13 +168,10 @@ describe('config migration, schema 1 to 2', () => {
     expect(messageOf(migrateConfig(doc))).toContain('node');
   });
 
-  it('refuses projects and children that are not lists', () => {
+  it('refuses projects that are not a list', () => {
     const projects = schema1Doc();
     projects.projects = {};
     expect(messageOf(migrateConfig(projects))).toContain('projects');
-    const children = schema1Doc();
-    children.children = 'none';
-    expect(messageOf(migrateConfig(children))).toContain('children');
   });
 
   it('leaves an unknown key for the schema 2 parser to name', () => {
@@ -228,10 +213,10 @@ describe('state migration, schema 1 to 2', () => {
     });
   });
 
-  it('refuses a state that holds a worker block already', () => {
-    const result = migrateState(state({ protocol: 1, worker: 1 }));
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toContain('worker');
+  it('gives one worker block for a state that holds both names', () => {
+    const migrated = valueOf(migrateState(state({ protocol: 1, worker: 1 })));
+    expect(migrated).toMatchObject({ blocks: { worker: 1 } });
+    expect(migrated).not.toHaveProperty('blocks.protocol');
   });
 
   it('refuses a state that is not a mapping, and blocks that are not a mapping', () => {

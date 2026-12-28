@@ -256,7 +256,7 @@ describe('docs/glossary.md', () => {
       'received factory',
       'moved factory',
       'hash',
-      'fixed rules',
+      'package text',
       'backup file',
       'terminal window',
       'last seen',

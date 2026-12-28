@@ -68,6 +68,7 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 - If the merge is done and the board record is missing, `pr merge` exits with code 1. Run the same command again to add the record.
 - Your own Git hooks run for a commit in the state folder.
 - `node send` has no limit on the inbox of the child.
+- `upgrade` of a factory from 0.1.0 keeps its child nodes.
 - `doctor --tree` and `upgrade --tree` take each folder one time. A folder that comes again gives a row and exit code 1. A row that was `refused` is `fail`.
 
 ### Fixed

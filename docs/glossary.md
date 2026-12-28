@@ -15,7 +15,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **worker** (was: cell): A worker is a session in one work copy or one folder of yours. It does all the steps for one track of one project.
 - **coordinator**: A coordinator is a node on layer 1. It runs the factory for its owner and gives assignments to workers.
 - **recipe**: A recipe is the kind of work that a factory does, such as software or marketing.
-- **setup** (was: variant): A setup is one named way to run a recipe. It adds text to the fixed rules. The config key stays `recipe.variant`.
+- **setup** (was: variant): A setup is one named way to run a recipe. It adds text to the package text. The config key stays `recipe.variant`.
 - **request** (was: andon): A request is an item that waits for the owner. It can be a question to answer or an action to do.
 - **assignment** (was: work order): An assignment is a written task for a worker or a child node. A worker gets it as a file in its assignment folder.
 - **session reset** (was: changeover): A session reset wipes or shortens the memory of a session between two phases. A saved handoff keeps the state.
@@ -37,7 +37,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **received factory**: A received factory is a factory folder that you cloned from the shared config of another machine or person.
 - **moved factory**: A moved factory is a factory folder that is now at another path on this machine.
 - **hash**: A hash is a short code that changes when a text changes. The marker of a managed block holds the hash of its text.
-- **fixed rules** (was: core block): The fixed rules are the role text that the package gives to each session. Your setup text comes after them.
+- **package text** (was: core block): The package text is the role text that the package gives to each session. Your setup text comes after it.
 - **backup file** (was: block backup): A backup file keeps the old text of a block or a settings file. Its name shows the time and the block or session.
 - **terminal window** (was: TTY): A terminal window is a window where you type commands. Some steps need one, because they ask you a question.
 - **last seen** (was: heartbeat): Last seen is a file for each session. It shows the last activity, the session id and the context percent.
@@ -78,7 +78,7 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 | state marker | factory marker | scanned | `.factory/node.json`; "state file" is not used, because the state folder holds many files, and "node file" is not used, because it does not say which file |
 | root rule | registration check | scanned |  |
 | allow list | share list | scanned | the factory part of the root `.gitignore` |
-| core block | fixed rules | scanned | the role text of the package |
+| core block | package text | scanned | the role text of the package |
 | trust step | (not in user text) | scanned |  |
 | tracker | board | by hand | the key `tracker` stays |
 | checkouts | work copies | by hand | the folder name is `work-copies`; code identifiers can keep a short internal name, but user text, docs and the folder say `work-copies`; "checkout" is also a common git word, so the row is by hand |
