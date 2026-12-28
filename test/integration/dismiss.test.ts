@@ -185,6 +185,80 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     expect(kept.stdout.trim()).toBe(head);
   }, LIFECYCLE_CASE_MS);
 
+  it('keeps an older commit that only the log of the work copy names, also after a clean-up of the clone', async () => {
+    await lab.node();
+    const git = async (dir: string, ...args: string[]): Promise<string> => {
+      const run = await lab.box.git(dir, args);
+      expect(run.code, run.stderr).toBe(0);
+      return run.stdout.trim();
+    };
+    const copy = copyOf('alpha');
+    await git(copy, 'switch', '-q', '--detach');
+    await commitWork('alpha');
+    await commitWork('alpha');
+    const older = await git(copy, 'rev-parse', 'HEAD');
+    await git(copy, 'switch', '-q', 'worker/alpha');
+    // The log of the branch stays in the clone and names this commit, so it needs no other name.
+    await commitWork('alpha');
+    await git(copy, 'commit', '--amend', '--allow-empty', '-q', '-m', 'a second text');
+    const ref = `refs/factory/kept/alpha/${older.slice(0, 12)}`;
+
+    const dry = await lab.factory('dismiss', ['alpha']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain(`Would keep 1 older commit that no branch holds, as ${ref}.`);
+    expect(await git(cloneOf(), 'for-each-ref', 'refs/factory')).toBe('');
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, freed.stderr).toBe(0);
+    expect(freed.stdout).toContain(`Kept 1 older commit that no branch holds, as ${ref}.`);
+    await git(cloneOf(), 'reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all');
+    await git(cloneOf(), 'gc', '-q', '--prune=now');
+    expect(await git(cloneOf(), 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/factory')).toBe(`${ref} ${older}`);
+    expect(await git(cloneOf(), 'cat-file', '-t', `${older}~1`)).toBe('commit');
+  }, LIFECYCLE_CASE_MS);
+
+  it('keeps the changes that an open rebase put aside', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await commitWork('alpha');
+    await writeFile(join(copy, 'aside.txt'), 'put aside\n');
+    expect((await lab.box.git(copy, ['add', 'aside.txt'])).code).toBe(0);
+    const stopped = await lab.box.git(copy, ['rebase', '-q', '--autostash', '--exec', 'false', 'HEAD~1']);
+    expect(stopped.code).not.toBe(0);
+    expect(existsSync(join(copy, 'aside.txt'))).toBe(false);
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    const [ref] = /refs\/factory\/kept\/alpha\/[0-9a-f]{12}/.exec(freed.stdout) ?? [];
+    const kept = await lab.box.git(cloneOf(), ['show', `${ref}:aside.txt`]);
+    expect(kept.stdout).toBe('put aside\n');
+  }, LIFECYCLE_CASE_MS);
+
+  it('names what is gone and what is left when git cannot delete a folder, and a second run ends the free', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await writeFile(join(cloneOf(), '.git', 'info', 'exclude'), 'data/\nlocal.env\n', { flag: 'a' });
+    await mkdir(join(copy, 'data', 'locked'), { recursive: true });
+    await writeFile(join(copy, 'data', 'locked', 'kept.db'), 'kept\n');
+    await writeFile(join(copy, 'local.env'), 'local\n');
+    await chmod(join(copy, 'data', 'locked'), 0o500);
+
+    const failed = await lab.factory('dismiss', ['alpha', '--yes']);
+    await chmod(join(copy, 'data', 'locked'), 0o700);
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toMatch(/The removal deleted \d+ ignored files?: .*local\.env/);
+    expect(failed.stderr).toContain('Files in these ignored folders can be gone too: data/.');
+    expect(failed.stderr).toMatch(/The files that are left are in .*work-copies\/web\/alpha\./);
+    expect(existsSync(recordDirOf('alpha'))).toBe(true);
+
+    const aside = join(lab.box.root, 'aside');
+    await rename(copy, aside);
+    expect(await readFile(join(aside, 'data', 'locked', 'kept.db'), 'utf8')).toBe('kept\n');
+    const again = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(again.code, again.stderr).toBe(0);
+    expect(existsSync(recordDirOf('alpha'))).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
   it('warns about an entry of the stash, frees the worker, and keeps the entry', async () => {
     await lab.node();
     await writeFile(join(copyOf('alpha'), 'saved.txt'), 'in the stash\n');

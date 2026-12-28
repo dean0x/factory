@@ -392,6 +392,62 @@ describe('dismiss: a marked file has an edit', () => {
   });
 });
 
+describe('dismiss: commits that only the work copy names', () => {
+  const REF = `refs/factory/kept/alpha/${OLDER.slice(0, 12)}`;
+  const withOlder = (git: GitFixture = {}, setup: Setup = {}): Promise<Made> =>
+    make({ workers: [{ id: 'alpha' }], ...setup, git: { onlyNamed: { [ALPHA]: [OLDER] }, ...git } });
+  const inputs = (made: Made) => made.git.calls.filter(({ args }) => args.includes('update-ref')).map(({ args, input }) => [args[1], input]);
+
+  it('names them in the dry run and changes no ref', async () => {
+    const made = await withOlder();
+    const output = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(output)).toContain(`Would keep 1 older commit that no branch holds, as ${REF}.`);
+    expect(output.json).toMatchObject({ workers: [{ keptCommits: [{ commit: OLDER, ref: REF }] }] });
+    expect(inputs(made)).toEqual([]);
+    await expectKept(made);
+  });
+
+  it('gives each one a name in the clone before the removal', async () => {
+    const made = await withOlder();
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(inputs(made)).toEqual([[cloneOf('web'), `create ${REF} ${OLDER}\n`]]);
+    const commands = made.git.rawCommands();
+    expect(commands.findIndex((command) => command.includes('update-ref'))).toBeLessThan(commands.findIndex((command) => command.includes('worktree remove')));
+    expect(textOf(output)).toContain(`Kept 1 older commit that no branch holds, as ${REF}. To see one, run "git -C ${cloneOf('web')} log ${REF}".`);
+    expect(output.json).toMatchObject({ workers: [{ keptCommits: [{ commit: OLDER, ref: REF }] }] });
+  });
+
+  it('keeps the work copy when git cannot write the name', async () => {
+    const made = await withOlder({ updateRefFails: { [cloneOf('web')]: 'fatal: cannot lock ref' } });
+    const error = await errorOf(made, { words: ['alpha'], yes: true });
+    expect(error.message).toContain('cannot lock ref');
+    expect(removals(made)).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('valid');
+  });
+
+  it('names the kept commit when a later step fails', async () => {
+    const made = await withOlder({ worktreeRemoveFails: { [cloneOf('web')]: 'the work copy is locked' } });
+    const error = await errorOf(made, { words: ['alpha'], yes: true });
+    expect(error.message).toMatch(new RegExp(`Done before this fault: .*as ${REF}`));
+  });
+
+  it('ends nothing when the search for them fails', async () => {
+    const made = await withOlder();
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) =>
+      args.includes('rev-list') ? Promise.resolve(exited(128)) : made.deps.run(command, args, options) };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain(`cannot look for older commits of ${ALPHA}`);
+    await expectKept(made);
+  });
+
+  it('names them in the idle list and after the pick', async () => {
+    const made = await withOlder({}, { piped: 'alpha\n' });
+    const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));
+    expect(made.deps.written.join('')).toContain(`alpha: Would keep 1 older commit that no branch holds, as ${REF}.`);
+    expect(textOf(output)).toContain(`Kept 1 older commit that no branch holds, as ${REF}.`);
+  });
+});
+
 describe('dismiss ID: the dry run', () => {
   it('says what it would end and free, and changes nothing', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
@@ -428,7 +484,7 @@ describe('dismiss ID: the dry run', () => {
     expect(JSON.stringify(made.tmux.panes())).toBe(panesBefore);
     // Every git command reads.
     for (const command of made.git.commands()) {
-      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|(?:--no-optional-locks )?status|ls-files|for-each-ref|stash list)/);
+      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|(?:--no-optional-locks )?status|ls-files|for-each-ref|stash list|rev-list)/);
     }
     await expectKept(made);
   });
@@ -868,6 +924,32 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     seedFiles(made);
     return made;
   };
+  it('says where the rest of the files is after a removal that ended in the middle, and how to finish', async () => {
+    const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: ['data/', 'local.env'] }, worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
+    made.deps.seed(`${ALPHA}/data/part.db`, 'one');
+    let began = false;
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args.includes('worktree') && args.includes('remove')) began = true;
+      // Git deletes its record of the work copy also when a file stays.
+      if (began && args[1] === ALPHA) return exited(128);
+      return made.deps.run(command, args, options);
+    } };
+    const { message, hint } = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(message).toContain('The removal deleted 1 ignored file: local.env.');
+    expect(message).toContain('Files in these ignored folders can be gone too: data/.');
+    expect(message).toContain(`The files that are left are in ${ALPHA}.`);
+    expect(hint).toBe(`Copy each file that you want to keep out of ${ALPHA}. Then move or delete that folder. Then run "factory dismiss alpha --yes" again.`);
+    expect(await recordState(made, 'alpha')).toBe('valid');
+  });
+
+  it('claims no deletion when git refuses the removal before it begins', async () => {
+    const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: ['data/'] }, worktreeRemoveFails: { [cloneOf('web')]: 'the work copy is locked' } } });
+    made.deps.seed(`${ALPHA}/data/part.db`, 'one');
+    const { message, hint } = await errorOf(made, { words: ['alpha'], yes: true });
+    expect(message).not.toMatch(/gone|deleted|left are/);
+    expect(hint).toContain('worktree unlock');
+  });
+
   it('names only ignored paths that are gone after a failed removal', async () => {
     const files = ['gone/', 'stays', 'unreadable'];
     const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: files }, worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });

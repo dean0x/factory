@@ -62,6 +62,10 @@ export interface GitFixture {
   readonly checkIgnoreFailsFor?: readonly string[];
   /** The folders that stay out of every work tree, also after `git init` ran in them. */
   readonly noWorkTree?: readonly string[];
+  /** The commits that only the log of the HEAD of a work copy names, by folder. */
+  readonly onlyNamed?: Readonly<Record<string, readonly string[]>>;
+  /** What a refused `git update-ref --stdin` prints on stderr, by folder. */
+  readonly updateRefFails?: Readonly<Record<string, string>>;
   /** The commit id that `git rev-parse --verify HEAD` prints, by folder. It wins over `committed`. */
   readonly heads?: Readonly<Record<string, string>>;
   /** The branch that HEAD names, by folder, or null for a HEAD that names no branch. A folder with no entry is on `worker/<its name>`. */
@@ -280,6 +284,15 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
     if (args[2] === 'for-each-ref') {
       const commit = args[args.indexOf('--contains') + 1] ?? '';
       return exited(0, fixture.onBranches?.includes(commit) === true ? 'refs/heads/kept\n' : '');
+    }
+    if (rest === 'rev-list --single-worktree --ignore-missing --no-walk --all --reflog') {
+      return exited(0, (fixture.onlyNamed?.[dir] ?? []).map((id) => `${id}\n`).join(''));
+    }
+    // Each commit of the input has no parent here. The integration test covers the search through real parents.
+    if (rest === 'rev-list --single-worktree --ignore-missing --parents --stdin --not --all --reflog') return exited(0, call.input ?? '');
+    if (rest === 'update-ref --stdin') {
+      const refused = fixture.updateRefFails?.[dir];
+      return refused === undefined ? exited(0) : exited(128, '', `${refused}\n`);
     }
     if (args[2] === 'rev-list' && args[3] === '--count') {
       const [descendant = '', ancestor = ''] = (args[4] ?? '').split('..');
