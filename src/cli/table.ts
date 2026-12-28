@@ -264,7 +264,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.shutdown,
-    summary: `Stop the ${roles.worker}s and end the tmux session of the ${roles.node}. Nothing else stops.`,
+    summary: `Stop the ${roles.worker}s and end the tmux session of the ${roles.node}. Each pane of that session ends.`,
     usage: `${commandText(commands.shutdown)} [${flagText(flags.home)} DIR]`,
     options: { [flags.home]: foundHomeOption },
     run: (given, deps) => runShutdown(deps, { home: given.string(flags.home) }, registry),

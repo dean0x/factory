@@ -124,9 +124,8 @@ const flagsOf = (fields: readonly string[]): readonly boolean[] | null => {
 export const sessionPaneListArgs = (id: string): TmuxArgs =>
   call('list-panes', '-s', '-t', windowTarget(id, ''), '-F', [
     PANE_ID_FORMAT,
+    '#{pane_pid}',
     '#{pane_dead}',
-    optionIs(tmuxNames.optionWorker, ''),
-    optionIs(tmuxNames.optionNode, id),
     optionIs(tmuxNames.optionSlot, tmuxNames.slotBoard),
     optionIs(tmuxNames.optionSpare, '1'),
     `#{==:#{window_name},${tmuxNames.windowRefresh}}`,
@@ -136,9 +135,9 @@ export const sessionPaneListArgs = (id: string): TmuxArgs =>
 
 export interface SessionPane {
   readonly paneId: string;
+  /** The pid of the first process of the pane, or null when tmux gives none. */
+  readonly pid: number | null;
   readonly dead: boolean;
-  readonly worker: boolean;
-  readonly coordinator: boolean;
   readonly board: boolean;
   /** True for the empty pane that a new workers window starts with. */
   readonly spare: boolean;
@@ -150,22 +149,22 @@ export interface SessionPane {
   readonly startCommand: string;
 }
 
-/** The count of fields before the program: the id and the six flags of the read. */
-const FIELDS_BEFORE_PROGRAM = 7;
+/** The count of fields before the program: the id, the pid and the four flags of the read. */
+const FIELDS_BEFORE_PROGRAM = 6;
 
 /** Reads the output of the call from `sessionPaneListArgs`. The error names no text of the output. */
 export const parseSessionPanes = (text: string): Result<readonly SessionPane[], string> => {
   const panes: SessionPane[] = [];
   for (const line of text.split('\n').filter((part) => part !== '')) {
     const fields = line.split(FIELD_SEPARATOR);
-    const [paneId = '', , , , , , , program = ''] = fields;
-    const flags = flagsOf(fields.slice(1, FIELDS_BEFORE_PROGRAM));
+    const [paneId = '', pid = '', , , , , program = ''] = fields;
+    const flags = flagsOf(fields.slice(2, FIELDS_BEFORE_PROGRAM));
     if (fields.length <= FIELDS_BEFORE_PROGRAM + 1 || !isPaneId(paneId) || flags === null) {
       return err('the read gives a line that is not the line of a pane');
     }
-    const [dead = false, noWorker = false, coordinator = false, board = false, spare = false, refreshWindow = false] = flags;
+    const [dead = false, board = false, spare = false, refreshWindow = false] = flags;
     panes.push({
-      paneId, dead, worker: !noWorker, coordinator, board, spare, refreshWindow, program,
+      paneId, pid: PID_PATTERN.test(pid) ? Number(pid) : null, dead, board, spare, refreshWindow, program,
       startCommand: fields.slice(FIELDS_BEFORE_PROGRAM + 1).join(FIELD_SEPARATOR),
     });
   }

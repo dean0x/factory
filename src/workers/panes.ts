@@ -21,7 +21,7 @@ import {
   type SessionPane,
 } from '../launch/tmux.js';
 import { requireOwnSession, requireSession, sessionExists, tmuxCall, tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, env, flags, flagText, roles, shellPrograms } from '../names.js';
+import { agentSessionList, commands, commandText, env, flags, flagText, roles, shellPrograms } from '../names.js';
 import { startsWorker } from './binding.js';
 
 /**
@@ -44,24 +44,50 @@ export interface OtherPane {
 const RUNNER_WORDS = `${commands.refresh} ${flagText(flags.runner)} `;
 
 /**
- * True for a pane of factory: a worker, the coordinator, the board, a refresh runner, and the empty pane of the workers window
- * while nothing but a shell or the caller runs in it.
+ * True when the first process of a pane is all that runs in it: its words name no script, and no process has it as its parent.
+ * A read that fails gives false, so that the pane is named.
  */
-const opensForFactory = (pane: SessionPane, own: string | undefined): boolean =>
-  pane.worker || pane.coordinator || pane.board ||
-  (pane.refreshWindow && pane.startCommand.includes(RUNNER_WORDS)) ||
-  (pane.spare && (pane.paneId === own || shellPrograms.includes(pane.program)));
+const runsAlone = async (deps: Deps, pid: number): Promise<boolean> => {
+  const read = (args: readonly string[]) => deps.run(toolNames.ps, args, { timeoutMs: agentSessionList.timeoutMs });
+  const [own, parents] = await Promise.all([read(['-o', 'args=', '-p', String(pid)]), read(['-A', '-o', 'ppid='])]);
+  if (!own.ok || !parents.ok || own.value.exitCode !== 0 || parents.value.exitCode !== 0) return false;
+  const [, ...words] = own.value.stdout.trim().split(/\s+/);
+  return words.every((word) => word.startsWith('-')) &&
+    !parents.value.stdout.split('\n').some((line) => Number(line.trim()) === pid);
+};
 
-/** The live panes of the session that are not panes of factory, from one list call. */
-export const readOtherPanes = async (deps: Deps, id: string): Promise<CliResult<readonly OtherPane[]>> => {
+/**
+ * True for the empty pane of a workers window while only the caller or its own first shell runs in it. tmux made the pane with
+ * no command, and a shell script shows as a shell too.
+ */
+const isEmptySpare = async (deps: Deps, pane: SessionPane): Promise<boolean> => {
+  if (!pane.spare) return false;
+  if (pane.paneId === deps.env[env.tmuxPane]) return true;
+  return pane.startCommand === '' && pane.pid !== null && shellPrograms.includes(pane.program) && runsAlone(deps, pane.pid);
+};
+
+/** True for a pane that factory opened for its own use: the board, a refresh runner and an empty pane of a workers window. */
+const opensForFactory = async (deps: Deps, pane: SessionPane): Promise<boolean> =>
+  pane.board || (pane.refreshWindow && pane.startCommand.includes(RUNNER_WORDS)) || isEmptySpare(deps, pane);
+
+/**
+ * The live panes of the session that the end of the session ends and that no other line of the command names, from one list
+ * call. `coordinator` is the pane that the command found as the coordinator pane, or null. A pane with a worker mark is in the
+ * list: the workers stopped before this read.
+ */
+export const readOtherPanes = async (
+  deps: Deps, id: string, coordinator: string | null,
+): Promise<CliResult<readonly OtherPane[]>> => {
   const listed = await tmuxStep(deps, sessionPaneListArgs(id));
   if (!listed.ok) return listed;
   const panes = parseSessionPanes(listed.value);
   if (!panes.ok) return failure(`cannot read the panes of the session ${id}: ${panes.error}`);
-  const own = deps.env[env.tmuxPane];
-  return ok(panes.value
-    .filter((pane) => !pane.dead && !opensForFactory(pane, own))
-    .map(({ paneId, program }) => ({ pane: paneId, program })));
+  const others: OtherPane[] = [];
+  for (const pane of panes.value) {
+    if (pane.dead || pane.paneId === coordinator || (await opensForFactory(deps, pane))) continue;
+    others.push({ pane: pane.paneId, program: pane.program });
+  }
+  return ok(others);
 };
 
 /**

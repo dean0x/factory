@@ -1,6 +1,7 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { shellWord } from '../../src/core/shell-word.js';
 import { hasTmux, isAlive, LIFECYCLE_CASE_MS, useLab, waitUntilEnded } from './lifecycle-lab.js';
 import { loadNote } from './load.js';
 
@@ -37,6 +38,23 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     const result = await lab.factory('shutdown');
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toContain(`Panes that end with the session: ${made.stdout.trim()} (sleep).\n`);
+    expect(await lab.hasSession('demo')).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
+  it('names the empty pane of the workers window when a person runs a shell script in it', async () => {
+    await lab.node();
+    const listed = await lab.tmux(['list-panes', '-s', '-t', '=demo:', '-F', '#{pane_id} #{@factory_spare}']);
+    const [spare = ''] = listed.stdout.split('\n').find((line) => line.endsWith(' 1'))?.split(' ') ?? [];
+    expect(spare).toMatch(/^%\d+$/);
+    const script = join(lab.outDir, 'job.sh');
+    await writeFile(script, `#!/bin/bash\necho started > ${shellWord(join(lab.outDir, 'job-started'))}\nsleep 300\n`);
+    await chmod(script, 0o755);
+    expect((await lab.tmux(['send-keys', '-t', spare, shellWord(script), 'Enter'])).code).toBe(0);
+    await lab.waitForFile('job-started');
+
+    const result = await lab.factory('shutdown');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`Panes that end with the session: ${spare} (bash).\n`);
     expect(await lab.hasSession('demo')).toBe(false);
   }, LIFECYCLE_CASE_MS);
 

@@ -24,13 +24,14 @@ import {
   runsInside,
   stopWorkers,
   stoppedWorkerText,
+  type CoordinatorStop,
   type EndReport,
   type StoppedWorker,
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
 import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
 import { listWorkerRecords, requireRecord } from '../workers/registry.js';
-import { stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
+import { stopCaseText, stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js';
 
@@ -62,14 +63,28 @@ const otherPaneLines = (panes: EndReport['otherPanes']): readonly OutLine[] => {
   return names.length === 0 ? [] : [text(`Panes that end with the session: ${listedNames(names)}.`)];
 };
 
+/** A coordinator that waited at its prompt has no line. */
+const coordinatorLines = (coordinator: CoordinatorStop | null): readonly OutLine[] => {
+  const state = coordinator === null ? '' : stopCaseText(coordinator.state);
+  return state === '' ? [] : [text(`Stopped the ${roles.coordinator}${state}.`)];
+};
+
 /** The lines about what ends with the session, without the workers. They are true before the end and after it. */
-const endLines = ({ coordinatorState, otherPanes }: EndReport): readonly OutLine[] => [
-  ...(coordinatorState === '' ? [] : [text(`Stopped the ${roles.coordinator}${coordinatorState}.`)]),
+const endLines = ({ coordinator, otherPanes }: EndReport): readonly OutLine[] => [
+  ...coordinatorLines(coordinator),
   ...otherPaneLines(otherPanes),
 ];
 
 /** The report of an end where no session ran. */
-const nothingEnded: EndReport = { stopped: [], coordinatorState: '', otherPanes: [] };
+const nothingEnded: EndReport = { stopped: [], coordinator: null, otherPanes: [] };
+
+/** The state of each stopped worker for a JSON document. `ended` is a worker whose program had ended before the command. */
+const workerStates = (stopped: readonly StoppedWorker[]) =>
+  stopped.map(({ id, outcome }) => ({ id, state: outcome.kind === 'stopped' ? outcome.state ?? 'unknown' : 'ended' }));
+
+/** The state of the coordinator for a JSON document. Null is a coordinator that got no signal. */
+const coordinatorState = (coordinator: CoordinatorStop | null) =>
+  coordinator === null ? null : coordinator.state ?? 'unknown';
 
 /**
  * Prints the report of a shutdown at once, before the session ends. A command that runs in a pane of the session ends with the
@@ -85,7 +100,7 @@ const announceEnd = (deps: Deps, session: string, report: EndReport): void => {
 };
 
 /**
- * `shutdown`: ends this factory and nothing else. With no session it says that nothing runs and exits 0. A session of the same
+ * `shutdown`: ends the tmux session of this factory, with each pane in it, and no other session. With no session it says that nothing runs and exits 0. A session of the same
  * name that belongs to another folder, or that has no home option, stays (exit 3). From the pane of a worker, the command stops
  * nothing (exit 2). Else each worker stops, and the session ends by its exact name. From a pane of the session, the report is
  * printed before the session ends (`announceEnd`).
@@ -106,7 +121,9 @@ export const runShutdown = async (
   if (panes.value === null) {
     return ok({
       lines: [text(`Nothing runs: the tmux session ${session} does not run.`)],
-      json: { schema: schemaIds.shutdown, session, running: false, workers: [], otherPanes: [] },
+      json: {
+        schema: schemaIds.shutdown, session, running: false, workers: [], workerStates: [], coordinatorState: null, otherPanes: [],
+      },
       warnings: [],
       failed: false,
     });
@@ -128,7 +145,10 @@ export const runShutdown = async (
       ...endLines(ended.value),
       text(`Ended the tmux session ${session}.`),
     ],
-    json: { schema: schemaIds.shutdown, session, running: true, workers: stopped.map(({ id }) => id), otherPanes },
+    json: {
+      schema: schemaIds.shutdown, session, running: true, workers: stopped.map(({ id }) => id),
+      workerStates: workerStates(stopped), coordinatorState: coordinatorState(ended.value.coordinator), otherPanes,
+    },
     warnings: [],
     failed: false,
   });
@@ -269,7 +289,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
     ],
     json: {
       schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped.map(({ id }) => id), started: false, workers: report,
-      otherPanes: [],
+      workerStates: workerStates(stopped.stopped), coordinatorState: null, otherPanes: [],
     },
     warnings: questions,
     failed: someFailed(report),
@@ -311,6 +331,8 @@ const rebootOutside = async (
       session,
       inSession: false,
       stopped: stopped.map(({ id }) => id),
+      workerStates: workerStates(stopped),
+      coordinatorState: coordinatorState(ended.value.coordinator),
       otherPanes,
       started: true,
       proxy,

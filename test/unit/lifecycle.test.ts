@@ -117,6 +117,10 @@ interface Setup {
   readonly endedCoordinator?: boolean;
   /** The first word of a tmux command that fails with exit code 1, for example `kill-session`. */
   readonly failing?: string;
+  /** The process ids that have a child process. Default: none. */
+  readonly parents?: readonly number[];
+  /** The words of the first process of a pane, as `ps` prints them. Default: a login shell. Null: the read fails. */
+  readonly firstProcess?: string | null;
   /** What the program of a new pane does. Default: each resume starts the session of its worker. */
   readonly program?: Program;
   /** The text that a capture of the screen of each new worker pane prints. Default: empty. */
@@ -217,6 +221,10 @@ const make = async (setup: Setup = {}): Promise<Made> => {
       if (call.command === 'git') {
         events.push(`git ${subcommandOf(call)}`);
         return git(call);
+      }
+      if (call.command === 'ps' && call.args.includes('ppid=')) return exited(0, (setup.parents ?? [1]).join('\n'));
+      if (call.command === 'ps' && call.args.includes('args=')) {
+        return setup.firstProcess === null ? exited(1) : exited(0, `${setup.firstProcess ?? '-zsh'}\n`);
       }
       if (call.command === 'ps') return psPanes(setup.startOf)(call);
       events.push(`tmux ${call.args[0]}`);
@@ -341,9 +349,10 @@ const seedLineWithoutEvent = (deps: FakeDeps, id: Id): void => {
 
 const countOf = (made: Made, word: string): number => made.tmux.commands().filter((command) => command.startsWith(word)).length;
 
-/** The lists of the panes of the session that a command reads: the calls of `list-panes` that print the pid of a pane. */
+/** The lists of the panes that a command acts on: the calls of `list-panes` with the pid and without the program of a pane. */
 const paneLists = (made: Made): number =>
-  made.tmux.commands().filter((command) => command.startsWith('list-panes') && command.includes('#{pane_pid}')).length;
+  made.tmux.commands().filter((command) =>
+    command.startsWith('list-panes') && command.includes('#{pane_pid}') && !command.includes('#{pane_current_command}')).length;
 
 /** The panes that carry a worker mark, in the order of their making. */
 const workerPanes = (made: Made) => made.tmux.panes().filter((pane) => pane.session === NODE && pane.options[tmuxNames.optionWorker] !== undefined);
@@ -835,8 +844,21 @@ describe('what ends with the session is named', () => {
   const ended = `Ended the tmux session ${NODE}.`;
   const stopped = 'Stopped the workers: alpha, beta, gamma.';
 
-  it.each([['shutdown', shutdown], ['reboot', reboot]] as const)('%s names a busy coordinator', async (_name, run) => {
-    const output = await succeeded(run(await make({ coordinatorEvent: 'UserPromptSubmit' })));
+  it.each([['shutdown', shutdown], ['reboot', reboot]] as const)('%s names a busy coordinator, as it was before the signal', async (_name, run) => {
+    const made = await make({ coordinatorEvent: 'UserPromptSubmit' });
+    // The program ends at the signal, and its session then has no line: a later read would not find it busy.
+    const terminate = made.deps.terminate;
+    const ending: Made = {
+      ...made,
+      deps: {
+        ...made.deps,
+        terminate: (pid) => {
+          if (pid === made.coordinatorPid) made.deps.files.delete(`${layoutOf(HOME).heartbeatDir}/${COORDINATOR_SESSION}`);
+          return terminate(pid);
+        },
+      },
+    };
+    const output = await succeeded(run(ending));
     expect(linesOf(output)).toContain(busyLine);
   });
 
@@ -879,6 +901,88 @@ describe('what ends with the session is named', () => {
     const many = Array.from({ length: 23 }, (_, index) => own(`%${30 + index}`, 'vim'));
     const names = many.slice(0, 20).map((pane) => `${pane.id} (vim)`).join(', ');
     expect(await shutdownLines({ otherPanes: many })).toContain(`Panes that end with the session: ${names} and 3 more.`);
+  });
+
+  const spare = (more: Partial<PaneFixture> = {}) =>
+    own('%20', 'bash', { pid: 5000, options: { [tmuxNames.optionSpare]: '1' }, ...more });
+  const spareLine = /^Panes that end with the session: .*%20 \(bash\)/m;
+
+  it.each<[string, Setup]>([
+    ['a process runs under its first shell', { otherPanes: [spare()], parents: [1, 5000] }],
+    ['a script took the place of its first shell', { otherPanes: [spare()], firstProcess: '/bin/bash ./job.sh' }],
+    ['tmux made it with a command', { otherPanes: [spare({ command: ['bash', 'job.sh'] })] }],
+    ['the read of its processes fails', { otherPanes: [spare()], firstProcess: null }],
+  ])('names the empty pane of the workers window when %s', async (_case, setup) => {
+    // A setup that changes what each read of a process gives names the other empty pane of the session too.
+    expect((await shutdownLines(setup)).join('\n')).toMatch(spareLine);
+  });
+
+  it.each(['-zsh', '/bin/zsh -l'])('does not name an empty pane that only its first shell %s runs in', async (firstProcess) => {
+    expect(await shutdownLines({ otherPanes: [spare()], firstProcess, parents: [1, 4999] })).toEqual([stopped, ended]);
+  });
+
+  it.each(['delta', 'not a worker'])('names a live pane with the worker mark %j that the command did not stop', async (mark) => {
+    const made = await make({ coordinatorResumes: true, otherPanes: [own('%20', 'node')] });
+    const run = made.deps.run;
+    const late: Made = {
+      ...made,
+      deps: {
+        ...made.deps,
+        // A worker starts after the first list of the panes.
+        run: async (command, args, options) => {
+          if (command === 'tmux' && args.some((word) => word.includes('pane_current_command'))) {
+            await run('tmux', ['set-option', '-p', '-t', '%20', tmuxNames.optionWorker, mark]);
+          }
+          return run(command, args, options);
+        },
+      },
+    };
+    expect(linesOf(await succeeded(shutdown(late)))).toEqual([stopped, 'Panes that end with the session: %20 (node).', ended]);
+  });
+
+  it('names a coordinator that is not in its place with the other panes, and sends it no signal', async () => {
+    const made = await make({ coordinatorEvent: 'UserPromptSubmit' });
+    const board = `%${Number(made.coordinator.slice(1)) + 1}`;
+    expect((await made.deps.run('tmux', ['swap-pane', '-d', '-s', made.coordinator, '-t', board])).ok).toBe(true);
+    const output = await succeeded(shutdown(made));
+    expect(linesOf(output)).toEqual([stopped, `Panes that end with the session: ${made.coordinator} (zsh).`, ended]);
+    expect(made.deps.terminated).not.toContain(made.coordinatorPid);
+    expect(output.json['coordinatorState']).toBeNull();
+  });
+
+  const tried = 'The command tried to stop the coordinator (it was busy).';
+
+  it.each([
+    ['shutdown', shutdown, { stuck: 'coordinator' }],
+    ['reboot', reboot, { stuck: 'coordinator' }],
+    ['shutdown', shutdown, { failing: 'kill-session' }],
+    ['reboot', reboot, { failing: 'kill-session' }],
+  ] as const)('%s names the busy coordinator in the error, case %#', async (_name, run, setup) => {
+    const error = await failed(run(await make({ coordinatorEvent: 'UserPromptSubmit', ...setup })));
+    expect(error.message).toContain(`Stopped before this fault: alpha, beta, gamma. ${tried.slice(0, -1)}`);
+  });
+
+  it('does not name a coordinator that waited at its prompt in the error', async () => {
+    const error = await failed(shutdown(await make({ coordinatorResumes: true, failing: 'kill-session' })));
+    expect(error.message).not.toContain('coordinator');
+  });
+
+  const busyWorkers: Setup = {
+    workers: { alpha: { event: 'UserPromptSubmit' }, beta: {}, gamma: { pane: 'dead' } }, coordinatorEvent: 'UserPromptSubmit',
+  };
+  const workerStates = [{ id: 'alpha', state: 'busy' }, { id: 'beta', state: 'idle' }, { id: 'gamma', state: 'ended' }];
+
+  it.each([['shutdown', shutdown], ['reboot', reboot]] as const)('%s gives the states in the JSON document', async (_name, run) => {
+    const output = await succeeded(run(await make(busyWorkers)));
+    expect(output.json['workerStates']).toEqual(workerStates);
+    expect(output.json['coordinatorState']).toBe('busy');
+  });
+
+  it('gives a state that is not known, and no state for a coordinator that got no signal, in the JSON document', async () => {
+    expect((await succeeded(shutdown(await make()))).json['coordinatorState']).toBe('unknown');
+    expect((await succeeded(shutdown(await make({ sessions: {} })))).json).toMatchObject({ coordinatorState: null, workerStates: [] });
+    const inside = await succeeded(reboot(await make({ from: 'board', coordinatorEvent: 'UserPromptSubmit' })));
+    expect(inside.json['coordinatorState']).toBeNull();
   });
 
   it('ends the session and says so when the list of the other panes can not be read', async () => {
