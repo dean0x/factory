@@ -26,7 +26,13 @@ import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { commands, hookNames, maxFileBytes } from '../../src/names.js';
 import { settleSessionSettings } from '../../src/state/session-settings.js';
+import { planHookSettings } from '../../src/upgrade/hook-settings.js';
+import { launchWorker } from '../../src/workers/launch.js';
+import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { STATE_ENV } from '../helpers/role-delivery.js';
+import { sampleConfig } from '../helpers/sample-config.js';
+import { tmuxHandler } from '../helpers/tmux-fake.js';
 
 const FOLDER = '/h/factory/coordinator';
 const CLAUDE = `${FOLDER}/.claude`;
@@ -297,6 +303,41 @@ describe('hook settings: the change', () => {
     expect(shown).not.toContain('factory hook statusline');
     expect(groupsOf(stored(deps), 'Stop')).toEqual([stop]);
     expect(groupsOf(stored(deps), 'PreCompact')).toEqual(EXPECTED_ENTRIES.hooks.PreCompact);
+  });
+});
+
+describe('work copy hook settings', () => {
+  const home = '/h/node';
+  const copy = `${home}/work-copies/web/alpha`;
+  const file = `${copy}/.claude/settings.local.json`;
+  const outside = '/other/settings.json';
+  const worker = { id: 'alpha', project: 'web', workCopy: copy, branch: 'alpha', base: 'main' };
+
+  it('lets a resume start when the worker has no hooks in its work copy', async () => {
+    const { handler, log } = tmuxHandler({ sessions: { demo: home } });
+    const deps = createFakeDeps({ env: STATE_ENV, links: { [file]: outside }, run: handler });
+    deps.seedDir(dirname(file));
+    deps.seed(outside, '{}');
+
+    const launched = await launchWorker(deps, {
+      home, worker, config: sampleConfig(), retry: 'worker resume alpha', resumeId: '0b9f3c1e-5d2a-4e7b-9c10-a1b2c3d4e5f6',
+    });
+
+    expect(launched).toMatchObject({ ok: true, value: { paneId: expect.any(String) } });
+    expect(log.panes().at(-1)?.cwd).toBe(copy);
+    expect(deps.files.get(outside)).toBe('{}');
+  });
+
+  it('plans the upgrade without the settings file outside the work copy', async () => {
+    const deps = createFakeDeps({ links: { [file]: outside } });
+    deps.seedDir(`${home}/coordinator`);
+    deps.seedDir(dirname(file));
+    deps.seed(outside, 'not JSON');
+    expect((await writeWorkerRecord(deps, home, worker)).ok).toBe(true);
+
+    expect(await planHookSettings(deps, home, false)).toEqual(ok([]));
+    expect(deps.warned).toHaveLength(1);
+    expect(deps.warned[0]).toContain('No factory hooks for worker alpha.');
   });
 });
 
@@ -860,6 +901,151 @@ describe('hook settings: with the real file system', () => {
     expect(outcomeOf(await ensureHookSettings(watched, options)).kind).toBe('written');
     expect(warnings.filter((warning) => warning === line)).toHaveLength(1);
     expect((await lstat(file)).isFile()).toBe(true);
+  });
+
+  it.each([false, true])('names the real file in a work copy through a link chain: %s', async (chain) => {
+    const { session, home, deps } = await fresh();
+    const alias = join(home, 'work-copy');
+    const file = join(session, '.claude', 'settings.local.json');
+    const real = join(session, 'shared.json');
+    const middle = join(session, 'link.json');
+    await mkdir(dirname(file));
+    await writeFile(real, '{}');
+    await symlink(session, alias);
+    if (chain) await symlink(real, middle);
+    await symlink(chain ? middle : real, file);
+    const options = { ...request({ folder: alias, home }), workerId: 'alpha' };
+
+    const dry = outcomeOf(await settleSessionSettings(deps, options, true));
+    expect(dry).toMatchObject({ kind: 'would-write', file: real, change: expect.stringContaining(real) });
+    expect(await readFile(real, 'utf8')).toBe('{}');
+    expect(outcomeOf(await settleSessionSettings(deps, options))).toEqual({ kind: 'written', file: real });
+    expect(JSON.parse(await readFile(real, 'utf8'))).toEqual(EXPECTED_ENTRIES);
+    expect((await lstat(file)).isSymbolicLink()).toBe(true);
+  });
+
+  it('writes to the real file through a .claude link inside the work copy', async () => {
+    const { session, home, deps } = await fresh();
+    const folder = join(session, '.claude');
+    const real = join(session, 'shared');
+    const file = join(real, 'settings.local.json');
+    await mkdir(real);
+    await symlink(real, folder);
+
+    expect(outcomeOf(await settleSessionSettings(deps, { ...request({ folder: session, home }), workerId: 'alpha' })))
+      .toEqual({ kind: 'written', file });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(EXPECTED_ENTRIES);
+    expect((await lstat(folder)).isSymbolicLink()).toBe(true);
+  });
+
+  it.each(['file', 'chain', 'folder', 'missing folder'])('leaves a work copy settings link to a %s as it is', async (kind) => {
+    const { session, home, userClaude, deps } = await fresh();
+    const folder = join(session, '.claude');
+    const file = join(folder, 'settings.local.json');
+    const real = join(userClaude, 'settings.local.json');
+    const missing = join(home, 'not-there');
+    const warnings: string[] = [];
+    const calls: string[] = [];
+    const watched = logged({ ...deps, warn: (warning) => warnings.push(warning) }, calls);
+    await writeFile(real, '{"statusLine":"mine"}');
+    if (kind === 'folder' || kind === 'missing folder') {
+      await symlink(kind === 'folder' ? userClaude : missing, folder);
+    } else {
+      await mkdir(folder);
+      const middle = join(session, 'link.json');
+      if (kind === 'chain') await symlink(real, middle);
+      await symlink(kind === 'chain' ? middle : real, file);
+    }
+    const options = { ...request({ folder: session, home }), workerId: 'alpha' };
+
+    expect(outcomeOf(await settleSessionSettings(watched, options, true)).kind).toBe('not-written');
+    expect(outcomeOf(await settleSessionSettings(watched, options)).kind).toBe('not-written');
+    expect(warnings).toHaveLength(2);
+    expect(warnings[1]).toContain('No factory hooks for worker alpha.');
+    expect(warnings[1]).toContain('factory worker resume alpha');
+    expect(calls).toEqual(['warn', 'warn']);
+    expect(await readFile(real, 'utf8')).toBe('{"statusLine":"mine"}');
+    expect(await lstat(missing).catch(() => null)).toBeNull();
+  });
+
+  it('does not replace a work copy settings link to a missing file outside it', async () => {
+    const { session, home, deps } = await fresh();
+    const file = join(session, '.claude', 'settings.local.json');
+    const missing = join(home, 'absent.json');
+    await mkdir(dirname(file));
+    await symlink(missing, file);
+
+    const outcome = await settleSessionSettings(deps, { ...request({ folder: session, home }), workerId: 'alpha' });
+
+    expect(outcomeOf(outcome).kind).toBe('not-written');
+    expect((await lstat(file)).isSymbolicLink()).toBe(true);
+    await expect(lstat(missing)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['lstat', 'realpath'] as const)('reports a work copy %s fault as a fault', async (method) => {
+    const { session, deps } = await fresh();
+    const file = join(session, '.claude', 'settings.local.json');
+    const real = join(session, 'shared.json');
+    await mkdir(dirname(file));
+    await writeFile(real, '{}');
+    await symlink(real, file);
+    const denied = failure(`${method}: EACCES`);
+    const fs = { ...deps.fs, [method]: async (path: string) => path === file ? denied : deps.fs[method](path) };
+
+    expect(await ensureHookSettings({ ...deps, fs }, request({ folder: session, workCopy: true }))).toEqual(denied);
+  });
+
+  it('does not write after the link changes during backup', async () => {
+    const { session, home, deps } = await fresh();
+    const file = join(session, '.claude', 'settings.local.json');
+    const real = join(session, 'shared.json');
+    const outside = join(home, 'other.json');
+    const old = '{"statusLine":"mine"}';
+    await mkdir(dirname(file));
+    await writeFile(real, old);
+    await writeFile(outside, old);
+    await symlink(real, file);
+    const outcome = await ensureHookSettings(deps, request({
+      folder: session, workCopy: true, beforeWrite: async () => {
+        await rm(file);
+        await symlink(outside, file);
+        return ok(null);
+      },
+    }));
+
+    expect(outcomeOf(outcome).kind).toBe('not-written');
+    expect(await readFile(real, 'utf8')).toBe(old);
+    expect(await readFile(outside, 'utf8')).toBe(old);
+  });
+
+  it('keeps no backup if the link no longer leads into the work copy after the file read', async () => {
+    const { session, home, deps } = await fresh();
+    const file = join(session, '.claude', 'settings.local.json');
+    const real = join(session, 'shared.json');
+    const outside = join(home, 'other.json');
+    const old = '{"statusLine":"mine"}';
+    await mkdir(dirname(file));
+    await writeFile(real, old);
+    await writeFile(outside, old);
+    await symlink(real, file);
+    let reads = 0;
+    const readTextLimited: Deps['fs']['readTextLimited'] = async (path, ...args) => {
+      const content = await deps.fs.readTextLimited(path, ...args);
+      if ((path === file || path === real) && ++reads === 2) {
+        await rm(file);
+        await symlink(outside, file);
+      }
+      return content;
+    };
+    const calls: string[] = [];
+    const watched = logged({ ...deps, fs: { ...deps.fs, readTextLimited } }, calls);
+
+    const outcome = await settleSessionSettings(watched, { ...request({ folder: session, home }), workerId: 'alpha' });
+
+    expect(outcomeOf(outcome).kind).toBe('not-written');
+    expect(calls).toEqual(['warn']);
+    expect(await readFile(real, 'utf8')).toBe(old);
+    expect(await readFile(outside, 'utf8')).toBe(old);
   });
 
   it('keeps the bytes of a file that is not a JSON object', async () => {

@@ -146,6 +146,8 @@ export interface WorkerLaunch {
   readonly warnings: readonly string[];
   /** For a launch with a prompt, true when an own hook after SessionStart confirms the line. */
   readonly lineConfirmed?: boolean;
+  /** True when the settings link prevented a hook check. */
+  readonly noHookCheck?: true;
   /** The absolute path of the old settings kept by this launch of a folder worker, when it kept one. */
   readonly settingsBackup?: string;
   /** The keys of the user values that the launch replaced and kept in that backup. */
@@ -284,9 +286,11 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const marked = await markPane(deps, paneRequest);
   if (!marked.ok) return launchError(marked.error);
   const tileWarnings = await tilePanes(deps, session);
+  const hookCheck = settings.value.kind === 'not-written' ? { noHookCheck: true as const } : {};
   const confirmed = await confirmLaunch(deps, {
     ...paneRequest,
     ...(worker.folder === undefined ? {} : { folder }),
+    ...hookCheck,
     agent: config.core.session.agent,
     launchedAt,
     ...promptInput,
@@ -297,6 +301,7 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
     proxy: proxy.value.label,
     warnings: [...(proxy.value.warning === undefined ? [] : [proxy.value.warning]), ...tileWarnings],
     ...(kept === undefined ? {} : { settingsBackup: kept.path, settingsReplaced: kept.replaced }),
+    ...hookCheck,
     ...confirmed.value,
   });
 };

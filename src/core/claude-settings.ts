@@ -24,7 +24,7 @@ import { sha256Hex } from '../blocks/managed.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { blobTextOf, headEntriesAt, isFileMode, LINK_MODE } from './git.js';
-import { isWrittenInside, realPathOf, userClaudeFolderOf } from './paths.js';
+import { isSameOrInside, isWrittenInside, realPathOf, userClaudeFolderOf } from './paths.js';
 import { userStatePathOf } from './private-file.js';
 import { err, ok } from './result.js';
 
@@ -117,6 +117,10 @@ export interface SettingsWrite {
 }
 
 export interface HookSettingsRequest extends HookSettingsTarget {
+  /** True when the write must stay in the real work copy. */
+  readonly workCopy?: true;
+  /** True when the dry run must skip a file with no hook of this program. */
+  readonly onlyWithHooks?: true;
   /** True for a dry run: the call checks the target and returns the change. It writes nothing. */
   readonly dryRun: boolean;
   /**
@@ -137,7 +141,7 @@ export type HookSettingsOutcome = {
   /** True when the user turned every hook off in the file (`disableAllHooks`). Absent for another value. */
   readonly hooksOff?: true;
 } & (
-  | { readonly kind: 'in-place'; readonly file: string }
+  | { readonly kind: 'in-place' | 'not-written'; readonly file: string }
   /** `kept` is absent when the write replaced no value of the user. */
   | { readonly kind: 'written'; readonly file: string; readonly kept?: KeptSettingsText }
   | { readonly kind: 'would-write'; readonly file: string; readonly change: string }
@@ -156,6 +160,29 @@ const targetOf = (folder: string): Target => {
   const root = resolve(folder);
   const claudeFolder = join(root, dirs.claude);
   return { folder: root, claudeFolder, file: join(claudeFolder, localSettingsFile) };
+};
+
+/** Resolve an existing link. A link with no target gives null. A path without a link can be new. */
+const resolveSettingsLink = async (deps: Deps, path: string): Promise<CliResult<string | null>> => {
+  const entry = await deps.fs.lstat(path);
+  if (!entry.ok) return entry;
+  if (entry.value !== 'link') return realPathOf(deps, path);
+  const target = await deps.fs.stat(path);
+  if (!target.ok) return target;
+  return target.value === null ? ok(null) : deps.fs.realpath(path);
+};
+
+const copyTargetOf = async (deps: Deps, folder: string): Promise<CliResult<Target | null>> => {
+  const root = await realPathOf(deps, folder);
+  if (!root.ok) return root;
+  const target = targetOf(root.value);
+  const parent = await resolveSettingsLink(deps, target.claudeFolder);
+  if (!parent.ok) return parent;
+  if (parent.value === null || !isSameOrInside(root.value, parent.value)) return ok(null);
+  const file = await resolveSettingsLink(deps, join(parent.value, localSettingsFile));
+  if (!file.ok) return file;
+  return ok(file.value === null || !isSameOrInside(root.value, file.value)
+    ? null : { ...target, claudeFolder: parent.value, file: file.value });
 };
 
 /** The folder `.claude` and the hook settings file in it, for a session folder: the file that this module reads and writes. */
@@ -444,8 +471,7 @@ interface TargetRead {
 }
 
 /** The checks of the target, then the read of the file. A part of another kind or a file that is no object stops it. */
-const readTarget = async (deps: Deps, place: HookSettingsPlace): Promise<CliResult<TargetRead>> => {
-  const target = targetOf(place.folder);
+const readTarget = async (deps: Deps, place: HookSettingsPlace, target = targetOf(place.folder)): Promise<CliResult<TargetRead>> => {
   const parts = await checkParts(deps, target);
   if (!parts.ok) return parts;
   const content = parts.value.exists ? await readSettings(deps, target.file, place.command) : ok(null);
@@ -477,11 +503,11 @@ export const holdsAnyOwnCommand = (settings: Settings): boolean => {
  * another event: the file gives true, and `ensureHookSettings` then names that event. The checks of the target are those of
  * `ensureHookSettings`, so a file that is not a JSON object is a failure (exit 1). The call writes nothing.
  */
-export const holdsOwnHook = async (deps: Deps, place: HookSettingsPlace): Promise<CliResult<boolean>> => {
-  const folder = await deps.fs.stat(place.folder);
+export const holdsOwnHook = async (deps: Deps, place: HookSettingsPlace, target = targetOf(place.folder)): Promise<CliResult<boolean>> => {
+  const folder = await deps.fs.stat(target.folder);
   if (!folder.ok) return folder;
   if (folder.value === null) return ok(false);
-  const read = await readTarget(deps, place);
+  const read = await readTarget(deps, place, target);
   if (!read.ok) return read;
   const { content } = read.value;
   return ok(content !== null && holdsAnyOwnCommand(content.settings));
@@ -505,6 +531,10 @@ const warnLatest = (deps: Deps, file: string): void =>
  * writes nothing. The key that turns every hook off stays as it is, and the outcome names it.
  */
 export const ensureHookSettings = async (deps: Deps, request: HookSettingsRequest): Promise<CliResult<HookSettingsOutcome>> => {
+  const place = targetOf(request.folder);
+  const skipped = ok({ kind: 'not-written' as const, file: place.file });
+  const copy = request.workCopy === true;
+  const targetNow = () => copy ? copyTargetOf(deps, place.folder) : Promise.resolve(ok(place));
   const apply = async ({ target, text, change }: Plan, checks: number): Promise<CliResult<HookSettingsOutcome>> => {
     const { file, claudeFolder } = target;
     const { settings, replaced, lines } = change;
@@ -518,31 +548,62 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
     if (!info.ok) return info;
     // After a retry, record the current bytes even if they already have the wanted entries.
     const next = inPlace && text !== null ? text : settingsText(settings);
-    const path = await request.beforeWrite({ old: text, next, replaced, ...(checks < SETTINGS_CHECKS ? { retry: true } : {}) });
+    const keep = () => request.beforeWrite({ old: text, next, replaced, ...(checks < SETTINGS_CHECKS ? { retry: true } : {}) });
+    let path = copy ? ok(null) : await keep();
     if (!path.ok) return path;
     const withBackup = <T>(result: CliResult<T>): CliResult<T> =>
-      result.ok || path.value === null ? result : err(withErrorFacts(result.error, [`A copy of the file is in ${path.value}.`]));
-    const made = text === null ? await deps.fs.mkdir(claudeFolder) : ok(undefined);
-    if (!made.ok) return withBackup(made);
-    if (checks > 0) {
-      const now = await readTarget(deps, request);
-      if (!now.ok) return withBackup(now);
-      if ((now.value.content?.text ?? null) !== text) {
-        const retry = await planChange(deps, request, now.value);
-        return withBackup(retry.ok ? await apply(retry.value, checks - 1) : retry);
-      }
-    } else {
-      warnLatest(deps, file);
+      result.ok || !path.ok || path.value === null ? result : err(withErrorFacts(result.error, [`A copy of the file is in ${path.value}.`]));
+    const mkdir = () => text === null ? deps.fs.mkdir(claudeFolder) : Promise.resolve(ok(undefined));
+    const retarget = async (): Promise<CliResult<HookSettingsOutcome> | null> => {
+      const current = await targetNow();
+      if (!current.ok) return withBackup(current);
+      if (current.value === null) return skipped;
+      if (current.value.file === file && current.value.claudeFolder === claudeFolder) return null;
+      return checks > 0 ? withBackup(await start(checks - 1)) : skipped;
+    };
+    if (!copy) {
+      const made = await mkdir();
+      if (!made.ok) return withBackup(made);
     }
+    const now = checks > 0 ? await readTarget(deps, request, target) : ok(null);
+    const changed = copy ? await retarget() : null;
+    if (changed !== null) return changed;
+    if (!now.ok) return withBackup(now);
+    if (now.value !== null && (now.value.content?.text ?? null) !== text) {
+      const retry = await planChange(deps, request, now.value);
+      return withBackup(retry.ok ? await apply(retry.value, checks - 1) : retry);
+    }
+    if (checks === 0) warnLatest(deps, file);
     if (inPlace) return ok({ kind: 'in-place', ...facts });
-    deps.warn(shown);
+    if (copy) {
+      path = await keep();
+      if (!path.ok) return path;
+      const made = await mkdir();
+      if (!made.ok) return withBackup(made);
+    }
+    if (!copy) deps.warn(shown);
     if (link !== null) deps.warn(link);
+    const redirected = copy ? await retarget() : null;
+    if (redirected !== null) return redirected;
     const written = await deps.fs.writeTextAtomic(file, next, info.value?.mode ?? localFileModes.private);
     if (!written.ok) return withBackup(written);
+    if (copy) deps.warn(shown);
     return ok({ kind: 'written', ...facts, ...(path.value === null || replaced.length === 0 ? {} : { kept: { path: path.value, replaced } }) });
   };
-  const planned = await planChange(deps, request);
-  return planned.ok ? apply(planned.value, SETTINGS_CHECKS) : planned;
+  const start = async (checks: number): Promise<CliResult<HookSettingsOutcome>> => {
+    const target = await targetNow();
+    if (!target.ok) return target;
+    if (target.value === null) return skipped;
+    if (request.onlyWithHooks === true) {
+      const holds = await holdsOwnHook(deps, request, target.value);
+      if (!holds.ok) return holds;
+      if (!holds.value) return ok({ kind: 'in-place', file: target.value.file });
+    }
+    const read = await readTarget(deps, request, target.value);
+    const planned = read.ok ? await planChange(deps, request, read.value) : read;
+    return planned.ok ? apply(planned.value, checks) : planned;
+  };
+  return start(SETTINGS_CHECKS);
 };
 
 /** The keys of the two values of the user that factory replaces. */

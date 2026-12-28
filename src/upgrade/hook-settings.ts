@@ -1,6 +1,5 @@
 import { asSentence, failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
-import { holdsOwnHook } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commands, commandText, roles } from '../names.js';
@@ -56,10 +55,7 @@ const warnFolder = (deps: Deps, target: SessionSettings, error: CliError): void 
 const planTarget = async (deps: Deps, target: SessionSettings): Promise<CliResult<HookChange | null>> => {
   const folder = await checkFolder(deps, target);
   if (!folder.ok) return folder;
-  const holds = await holdsOwnHook(deps, target);
-  if (!holds.ok) return holds;
-  if (!holds.value) return ok(null);
-  const outcome = await ensureSessionSettings(deps, target, true);
+  const outcome = await ensureSessionSettings(deps, target, true, true);
   if (!outcome.ok) return outcome;
   return ok(outcome.value.kind === 'would-write' ? { ...target, file: outcome.value.file, change: outcome.value.change } : null);
 };

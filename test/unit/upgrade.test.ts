@@ -5188,17 +5188,38 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(output.json).toMatchObject({ hookSettings: [] });
   });
 
-  it('brings a settings file up to date through a link, and the link stays', async () => {
+  it('names the real settings file when a link leads into the work copy', async () => {
     const links: Record<string, string> = {};
     const { deps } = await olderFactory({ links });
-    const old = text(deps, copySettings('beta'));
-    deps.files.delete(copySettings('beta'));
-    deps.seed('/outside/settings.json', old);
-    links[copySettings('beta')] = '/outside/settings.json';
-    success(await upgrade(deps, currentSpec));
-    expect(text(deps, '/outside/settings.json')).toContain(ownSettingsEntries.statusLine.command);
-    expect(text(deps, '/outside/settings.json')).not.toBe(old);
-    expect(await deps.fs.lstat(copySettings('beta'))).toEqual({ ok: true, value: 'link' });
+    const file = copySettings('beta');
+    const real = file.replace('settings.local.json', 'shared.json');
+    const old = text(deps, file);
+    deps.files.delete(file);
+    deps.seed(real, old);
+    links[file] = real;
+    const outcome = success(await upgrade(deps, currentSpec));
+    expect(outcome.json).toMatchObject({ hookSettings: expect.arrayContaining([real]) });
+    expect(text(deps, real)).toContain(ownSettingsEntries.statusLine.command);
+    expect(text(deps, real)).not.toBe(old);
+    expect(await deps.fs.lstat(file)).toEqual({ ok: true, value: 'link' });
+  });
+
+  it.each([true, false])('does not write outside a work copy when the link target exists: %s', async (exists) => {
+    const links: Record<string, string> = {};
+    const { deps } = await olderFactory({ links });
+    const file = copySettings('beta');
+    const outside = '/outside/settings.json';
+    const old = text(deps, file);
+    deps.files.delete(file);
+    deps.seedDir('/outside');
+    if (exists) deps.seed(outside, old);
+    links[file] = outside;
+
+    const output = success(await upgrade(deps, currentSpec));
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES.filter((path) => path !== file) });
+    expect(deps.files.get(outside)).toBe(exists ? old : undefined);
+    expect(deps.warned.filter((line) => line.startsWith('No factory hooks for worker beta.'))).toHaveLength(1);
+    expect(await deps.fs.lstat(file)).toEqual({ ok: true, value: 'link' });
   });
 
   it('stops with exit 1 for a settings file that is not a JSON object, before any write', async () => {

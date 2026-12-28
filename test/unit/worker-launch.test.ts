@@ -625,14 +625,15 @@ describe('the launch of a worker: the settings of the work copy', () => {
   it.each([
     ['settings file', SETTINGS_FILE, '/elsewhere/claude'],
     ['settings folder', `${COPY}/.claude`, '/elsewhere/claude/settings.local.json'],
-  ])('writes the hooks through a %s that is a link, and starts the worker', async (_name, path, file) => {
+  ])('starts the worker without a write through an outside %s link', async (_name, path, file) => {
     const made = make({ links: { [path]: '/elsewhere/claude' } });
     made.deps.files.delete(SETTINGS_FILE);
     made.deps.dirs.delete(`${COPY}/.claude`);
     if (path === SETTINGS_FILE) made.deps.seedDir(`${COPY}/.claude`);
     made.deps.seed(file, '{"model":"opus"}');
     await launched(made, { proxy: null });
-    expect(JSON.parse(made.deps.files.get(file) ?? '')).toEqual({ model: 'opus', ...ownSettingsEntries });
+    expect(made.deps.files.get(file)).toBe('{"model":"opus"}');
+    expect(made.deps.warned).toEqual([expect.stringContaining('No factory hooks for worker alpha.')]);
     expect(await made.deps.fs.lstat(path)).toEqual({ ok: true, value: 'link' });
   });
 

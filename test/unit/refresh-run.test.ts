@@ -58,6 +58,7 @@ interface Setup {
   readonly coordinatorPane?: boolean;
   readonly skipped?: RefreshWorkerPlan['skipped'];
   readonly workerHook?: HookEvent | null;
+  readonly links?: Readonly<Record<string, string>>;
   readonly coordinatorHook?: HookEvent | null;
   readonly respawned?: 'dead' | 'same pid';
   readonly termStays?: boolean;
@@ -81,6 +82,7 @@ const make = async (setup: Setup = {}) => {
     os: 'darwin', termEndsAfterChecks: setup.termStays === true ? 31 : 0,
     env: { ...STATE_ENV, ...CLAUDE_ENV, PATH: '/bin', HOME: '/owner', FACTORY_HOME: '/test/other', FACTORY_SESSION: 'foreign', TMUX_PANE: '%0' },
     fetch: () => failure('no answer'),
+    ...(setup.links === undefined ? {} : { links: setup.links }),
   });
   const trace: string[] = [];
   const calls: RunCall[] = [];
@@ -633,7 +635,29 @@ describe('refresh runner', () => {
     expect(resumes(lab).map(({ args }) => args[0])).toEqual(['respawn-pane']);
   });
 
-  it.each([null, 'SessionStart'] as const)('does not confirm the worker continue line on %s', async (workerHook) => {
+  it('reports a restarted worker with no hooks without a continue-line fault', async () => {
+    const file = settingsFileOf(COPY);
+    const outside = '/elsewhere/settings.local.json';
+    const links: Record<string, string> = {};
+    const lab = await make({ workerHook: null, links });
+    lab.deps.seed(outside, '{}');
+    lab.onSleep(async () => {
+      if (!lab.deps.terminated.includes(WORKER_PID)) return;
+      lab.deps.files.delete(file);
+      links[file] = outside;
+    });
+
+    const record = await finish(lab);
+    expect(record.outcomes[0]).toEqual({
+      role: 'worker', id: 'alpha', status: 'resumed',
+      notices: ['No factory hooks for worker alpha. Set the settings link to a target in the work copy. ' +
+        'If its pane is open, run "factory worker stop alpha". Run "factory worker resume alpha".'],
+    });
+    expect(lab.deps.files.get(outside)).toBe('{}');
+    expect(refreshExitCode(record)).toBe(0);
+  });
+
+  it.each([null, 'SessionStart'] as const)('reports an unconfirmed continue line when hooks give %s', async (workerHook) => {
     const lab = await make({ workerHook });
     const record = await finish(lab);
     expectFault(record, 'alpha', 'not confirmed', 'factory worker resume alpha');

@@ -204,7 +204,7 @@ const resumeStoppedWorker = async (
     const error = hasCode(launched.error, trustQuestionWait) ? launched.error : failure(launched.error.message).error;
     return ok(sessionFault(roles.worker, id, error, remedy));
   }
-  const outcome = launched.value.lineConfirmed === true ? running(roles.worker, id, resumeId)
+  const outcome = launched.value.noHookCheck === true || launched.value.lineConfirmed === true ? running(roles.worker, id, resumeId)
     : sessionFault(roles.worker, id, failure('the continue line was not confirmed').error, remedy);
   return ok(withNotices(outcome, launched.value.warnings));
 };

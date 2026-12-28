@@ -11,7 +11,7 @@ import {
 } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
-import { capitalize, dirs, maxFileBytes, program, roles } from '../names.js';
+import { capitalize, commandLines, commandText, dirs, maxFileBytes, program, roles } from '../names.js';
 import {
   listWorkerRecords,
   readCheckedFile,
@@ -165,20 +165,26 @@ const writeFolderSettings = (
 
 /** Write the hook settings of one session folder, and keep before the write what the folder needs. */
 export const ensureSessionSettings = async (
-  deps: Deps, settings: SessionSettings, dryRun: boolean,
+  deps: Deps, settings: SessionSettings, dryRun: boolean, onlyWithHooks?: true,
 ): Promise<CliResult<HookSettingsOutcome>> => {
   const { folderRecord, workerId, ...target } = settings;
+  const preview = { dryRun, ...(onlyWithHooks === true ? { onlyWithHooks } : {}) };
   if (folderRecord !== undefined) {
     // A dry run writes nothing, so it needs no lock and keeps nothing.
     return dryRun
-      ? ensureHookSettings(deps, { ...target, folderWorker: true, dryRun, beforeWrite: async () => ok(null) })
+      ? ensureHookSettings(deps, { ...target, ...preview, folderWorker: true, beforeWrite: async () => ok(null) })
       : writeFolderSettings(deps, target, folderRecord);
   }
-  return ensureHookSettings(deps, {
-    ...target, dryRun,
+  const outcome = await ensureHookSettings(deps, {
+    ...target, ...preview, ...(workerId === null ? {} : { workCopy: true }),
     beforeWrite: async ({ old, replaced, retry }) =>
       old === null || replaced.length === 0 ? ok(null) : keepSettings(deps, target.home, workerId, old, target.command, retry),
   });
+  if (outcome.ok && outcome.value.kind === 'not-written') {
+    deps.warn(`No ${program} hooks for ${roles.worker} ${workerId}. Set the settings link to a target in the work copy. ` +
+      `If its pane is open, run "${commandText(commandLines.workerStop)} ${workerId}". Run "${commandText(commandLines.workerResume)} ${workerId}".`);
+  }
+  return outcome;
 };
 
 /** The old text that a write kept, or null when the write replaced no value of the user. */

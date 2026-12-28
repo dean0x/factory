@@ -52,6 +52,8 @@ export interface PaneFailureRequest {
 
 export interface LaunchConfirmRequest extends PaneFailureRequest {
   readonly agent: string;
+  /** True when the launch could not add its hooks. Check the pane only. */
+  readonly noHookCheck?: true;
   /** The folder of the user where the session starts. Absent for a work copy: the remedy of a trust question then names the home. */
   readonly folder?: string;
   /** The time before the pane was made. A hook event counts only when it is after this time. */
@@ -228,7 +230,8 @@ const confirmEvent = async (deps: Deps, home: string, workerId: string, expected
 export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): Promise<CliResult<LaunchConfirmation | undefined>> => {
   const { home, paneId, workerId, launchedAt, resuming, prompt } = request;
   const prompted = prompt !== undefined;
-  const checks = resuming || prompted ? launchConfirm.attempts : 1;
+  const checkHooks = request.noHookCheck !== true && (resuming || prompted);
+  const checks = checkHooks ? launchConfirm.attempts : 1;
   const expected: Expected = {
     events: prompted ? PROMPT_EVENTS : [launchConfirm.event],
     after: launchedAt,
@@ -243,7 +246,7 @@ export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): 
       return failure(life.error.message, `Run "${commandText(commandLines.workerList)}" to see if the ${roles.worker} ${workerId} has a live pane.`);
     }
     if (life.value !== 'running') return paneFailure(request, life.value);
-    if (!resuming && !prompted) return ok(undefined);
+    if (!checkHooks) return ok(undefined);
     const seen = await confirmEvent(deps, home, workerId, expected);
     if (!seen.ok) {
       reason = seen.error;
