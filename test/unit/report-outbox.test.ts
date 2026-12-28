@@ -55,6 +55,16 @@ describe('report file writer', () => {
     expect([...deps.files.keys()]).toEqual(['/outside/report']);
   });
 
+  it('writes the full report and warns once when the parent node can not read a report of this size', async () => {
+    const deps = nodeWithOutbox();
+    const report = { ...REPORT, requests: [{ id: '1', title: 'é'.repeat(reportLimits.maxBytes / 2), origin: 'alpha' }] };
+    const text = reportTextOf(report);
+    expect(text.length).toBeLessThan(reportLimits.maxBytes);
+    expect(await writeReportFile(deps, HOME, report)).toEqual({ ok: true, value: 'written' });
+    expect(deps.files.get(LAYOUT.reportFile)).toBe(text);
+    expect(deps.warned).toEqual(['The parent node can not read a report of this size.']);
+  });
+
   it('gives a failure, and leaves the older file, when the write fails', async () => {
     const deps = nodeWithOutbox();
     deps.seed(LAYOUT.reportFile, 'old text\n');
