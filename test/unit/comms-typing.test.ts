@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
-import { checkFreeText, queueLine, typeAtNormalPrompt, typeText, type TypingOutcome } from '../../src/comms/typing.js';
+import { checkFreeText, queueLine, typeAtNormalPrompt, typeText } from '../../src/comms/typing.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { typing } from '../../src/names.js';
@@ -30,7 +30,7 @@ const setup = (screen = recorded('numbered'), wrap: Wrap = (handler) => handler,
 
 const compact = (deps: Deps) => queueLine(deps, PANE, typing.lines.compact, AGAIN, 100, async () => ok(undefined));
 
-const errorOf = (result: TypingOutcome | ReturnType<typeof checkFreeText>): CliError => {
+const errorOf = (result: Awaited<ReturnType<typeof typeText>> | ReturnType<typeof checkFreeText>): CliError => {
   if (!('error' in result)) throw new Error('expected a refusal, but the line passed');
   return result.error;
 };
