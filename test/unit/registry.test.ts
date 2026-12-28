@@ -1,4 +1,7 @@
+import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { sha256Hex } from '../../src/blocks/managed.js';
+import { ensureSessionSettings } from '../../src/state/session-settings.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
 import { files, schemaIds, workerRecord } from '../../src/names.js';
@@ -674,6 +677,35 @@ describe('listWorkerRecords', () => {
 });
 
 describe('the settings backup that a worker record names', () => {
+  it('keeps the old owner values and a permission added during the backup', async () => {
+    const deps = make({ env: { HOME: '/owner' } });
+    const folder = '/owner/app';
+    const file = join(folder, '.claude', 'settings.local.json');
+    const backupFolder = layoutOf(HOME).backupsDir;
+    const prior = { statusLine: { type: 'command', command: 'my-line' } };
+    const newest = { ...prior, permissions: { allow: ['Read'] } };
+    deps.seed(file, JSON.stringify(prior));
+    const record = valueOf(await writeWorkerRecord(deps, HOME, { id: 'alpha', folder }));
+    if (record.folder === undefined) throw new Error('expected a folder worker');
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method === 'writeTextExclusive' && path.startsWith(`${backupFolder}/`)) deps.seed(file, JSON.stringify(newest));
+    });
+
+    const outcome = valueOf(await ensureSessionSettings(watched, {
+      home: HOME, folder, workerId: record.id, folderRecord: record, command: 'start', idleCompaction: true,
+    }, false));
+
+    const text = deps.files.get(file) ?? '';
+    expect(JSON.parse(text)).toMatchObject({ permissions: newest.permissions, idleCompaction: true });
+    const current = valueOf(await requireRecord(deps, HOME, record.id, 'start'));
+    const facts = current.settings;
+    expect(facts).toMatchObject({ before: { backup: expect.any(String) }, sha256: sha256Hex(text), idle: true });
+    if (facts === undefined || !('backup' in facts.before)) throw new Error('expected a settings backup');
+    const backup = join(backupFolder, facts.before.backup);
+    expect(deps.files.get(backup)).toBe(JSON.stringify(newest));
+    expect(outcome).toMatchObject({ kept: { path: backup, replaced: ['statusLine'] } });
+  });
+
   it('stays when the older backups go, and the older ones that no record names go', async () => {
     const deps = make();
     const names = Array.from({ length: 13 }, (_, day) => `2030-01-${String(day + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-alpha.json`);

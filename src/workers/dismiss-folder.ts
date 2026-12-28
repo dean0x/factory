@@ -185,7 +185,8 @@ export const freeFolderWorker = async (deps: Deps, request: FreeRequest): Promis
     if (record.folder === undefined) return failure(`the record of the ${roles.worker} ${workerId} changed`);
     const planned = await planFolderDismiss(deps, home, record);
     if (!planned.ok) return planned;
-    const { heir, settings, backup, backupSpent } = planned.value;
+    const { heir, settings, backup } = planned.value;
+    let plan = planned.value;
     let copy: string | null = null;
     if (heir !== null) {
       const facts = heir.text === null ? heir.facts : { ...heir.facts, before: { text: heir.text } };
@@ -201,7 +202,8 @@ export const freeFolderWorker = async (deps: Deps, request: FreeRequest): Promis
       const applied = await applySettingsReturn(deps, settings.request, settings.plan);
       if (!applied.ok) return applied;
       returned = applied.value;
-      progress.done.push(...returnedStep(settings.plan));
+      plan = { ...plan, settings: { ...settings, plan: returned.plan }, backupSpent: backup !== null && usesBackup(returned.plan) };
+      progress.done.push(...returnedStep(returned.plan));
     }
     progress.left = [moveStep, last];
     const moved = await moveWorkerFiles(deps, home, workerId);
@@ -210,8 +212,8 @@ export const freeFolderWorker = async (deps: Deps, request: FreeRequest): Promis
     progress.left = [last];
     const removed = await removeLineAndRecord(deps, home, workerId, progress);
     if (!removed.ok) return removed;
-    const gone = backup === null || !backupSpent ? ok(undefined) : await deps.fs.removeFile(backup);
-    return ok({ plan: planned.value, copy, returned, kept: moved.value, backupFault: gone.ok ? null : gone.error.message });
+    const gone = backup === null || !plan.backupSpent ? ok(undefined) : await deps.fs.removeFile(backup);
+    return ok({ plan, copy, returned, kept: moved.value, backupFault: gone.ok ? null : gone.error.message });
   };
   const freed = await endAndFree(deps, request, ['give back the settings file', moveStep, last], steps);
   return freed.ok ? ok({ stopped: freed.value.stopped, ...freed.value.value }) : freed;

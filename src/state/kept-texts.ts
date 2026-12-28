@@ -7,7 +7,8 @@ import { layoutOf } from './layout.js';
 
 /** Old text of the owner that a run replaces: a new entry in the backups folder, apart from the full backup of the run. */
 
-export const timestampOf = (deps: Deps): string => deps.now().toISOString().replace(/[:.]/g, '-');
+const stampOf = (time: Date): string => time.toISOString().replace(/[:.]/g, '-');
+export const timestampOf = (deps: Deps): string => stampOf(deps.now());
 
 export const STAMP_PATTERN = '\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z';
 
@@ -44,19 +45,24 @@ const takenPath = (home: string, path: string, command: string): CliResult<never
   );
 
 /**
- * Write one new file `<stamp>-<suffix>` with mode 600 and return its path. The create-only write never replaces a file, so a
- * file at the path is a stop (exit 1).
+ * Write one new file `<stamp>-<suffix>` with mode 600 and return its path. With `nextName`, try up to ten adjacent stamps.
+ * The create-only write never replaces a file.
  */
 export const keepText = async (
-  deps: Deps, home: string, suffix: string, text: string, command: string, sync?: true,
+  deps: Deps, home: string, suffix: string, text: string, command: string, sync?: true, nextName?: true,
 ): Promise<CliResult<string>> => {
   const { backupsDir } = layoutOf(home);
-  const path = join(backupsDir, `${timestampOf(deps)}-${suffix}`);
+  const time = deps.now().getTime();
   const folder = await deps.fs.mkdir(backupsDir);
   if (!folder.ok) return folder;
-  const created = await deps.fs.writeTextExclusive(path, text, localFileModes.private, sync);
-  if (!created.ok) return created;
-  return created.value ? ok(path) : takenPath(home, path, command);
+  const create = async (offset: number): Promise<CliResult<string>> => {
+    const path = join(backupsDir, `${stampOf(new Date(time + offset))}-${suffix}`);
+    const created = await deps.fs.writeTextExclusive(path, text, localFileModes.private, sync);
+    if (!created.ok) return created;
+    if (created.value) return ok(path);
+    return nextName === true && offset < 9 ? create(offset + 1) : takenPath(home, path, command);
+  };
+  return create(0);
 };
 
 const oldRepairCopies = (names: readonly string[], isCurrent: (name: string) => boolean): readonly string[] => {

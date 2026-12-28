@@ -208,9 +208,7 @@ describe('hook settings: the change', () => {
     expect(shown).toContain(FILE);
     for (const event of hookNames.events) expect(shown).toContain(`factory hook ${event}`);
     expect(shown).toContain('factory hook statusline');
-    expect(log[0]).toBe('warn');
-    expect(log.slice(1).every((line) => line.startsWith('write:'))).toBe(true);
-    expect(log.length).toBeGreaterThan(1);
+    expect(log).toEqual(['write:mkdir', 'warn', 'write:writeTextAtomic']);
     expect(stored(deps)).toEqual(EXPECTED_ENTRIES);
     expect(deps.files.get(FILE)?.endsWith('\n')).toBe(true);
   });
@@ -319,8 +317,40 @@ describe('hook settings: the old text before a write that replaces a value of th
       kind: 'written', file: FILE, kept: { path: KEPT, replaced: ['statusLine'] },
     });
     expect(writes).toEqual([{ old: OLD, next: deps.files.get(FILE), replaced: ['statusLine'] }]);
-    expect(log.slice(0, 2)).toEqual(['warn', 'keep']);
+    expect(log).toEqual(['keep', 'warn', 'write:writeTextAtomic']);
     expect(stored(deps)).toEqual({ model: 'opus', ...EXPECTED_ENTRIES });
+  });
+
+  it('uses the new file text when the file changes directly before the write', async () => {
+    const deps = makeDeps();
+    deps.seed(FILE, OLD);
+    const later = '{"model":"opus","statusLine":{"type":"command","command":"late-line"}}';
+    let reads = 0;
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method === 'readTextLimited' && path === FILE && ++reads === 2) deps.seed(FILE, later);
+    });
+
+    const outcome = outcomeOf(await ensureHookSettings(watched, request()));
+
+    expect(outcome.kind).toBe('written');
+    expect(deps.warned.join('\n')).toContain('late-line');
+    expect(deps.warned.join('\n')).not.toContain('my-line');
+  });
+
+  it('uses the newest text and warns once if the file changes at each check', async () => {
+    const deps = makeDeps();
+    deps.seed(FILE, OLD);
+    let reads = 0;
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method === 'readTextLimited' && path === FILE) deps.seed(FILE, JSON.stringify({ model: `opus-${++reads}` }));
+    });
+
+    expect(outcomeOf(await ensureHookSettings(watched, request())).kind).toBe('written');
+
+    expect(stored(deps)).toEqual({ model: 'opus-4', ...EXPECTED_ENTRIES });
+    expect(deps.warned.filter((line) => line.includes('keeps the latest text'))).toEqual([
+      `${FILE} changed three times. Factory keeps the latest text for this change.`,
+    ]);
   });
 
   it.each([true, false])('keeps an idle value of %s without a status line when the file has no own hook', async (idle) => {
@@ -405,7 +435,7 @@ describe('hook settings: the old text before a write that replaces a value of th
     const error = errorOf(await ensureHookSettings(logged(deps, log), request({ beforeWrite: async () => failure('no space for the backup') })));
     expect(error.message).toBe('no space for the backup');
     expect(deps.files.get(FILE)).toBe(OLD);
-    expect(log).toEqual(['warn']);
+    expect(log).toEqual([]);
   });
 
   it('names the kept text when the write fails after it', async () => {
@@ -810,6 +840,28 @@ describe('hook settings: with the real file system', () => {
     expect((await lstat(join(folder, 'settings.local.json'))).isSymbolicLink()).toBe(true);
   });
 
+  it('names a link with no target in the dry run and before a new file replaces it', async () => {
+    const { session, home, deps } = await fresh();
+    const folder = join(session, '.claude');
+    const file = join(folder, 'settings.local.json');
+    await mkdir(folder);
+    await symlink(join(home, 'absent.json'), file);
+    const warnings: string[] = [];
+    const options = request({ folder: session });
+    const line = `${file} is a link with no target. A new file replaces the link.`;
+
+    const preview = outcomeOf(await ensureHookSettings(deps, { ...options, dryRun: true }));
+    expect(preview).toMatchObject({ kind: 'would-write', change: expect.stringContaining(line) });
+    expect((await lstat(file)).isSymbolicLink()).toBe(true);
+
+    const watched = withFsWatch({ ...deps, warn: (warning) => warnings.push(warning) }, (method, path) => {
+      if (method === 'writeTextAtomic' && path === file) expect(warnings.filter((warning) => warning === line)).toHaveLength(1);
+    });
+    expect(outcomeOf(await ensureHookSettings(watched, options)).kind).toBe('written');
+    expect(warnings.filter((warning) => warning === line)).toHaveLength(1);
+    expect((await lstat(file)).isFile()).toBe(true);
+  });
+
   it('keeps the bytes of a file that is not a JSON object', async () => {
     const { session, deps } = await fresh();
     const folder = join(session, '.claude');
@@ -1043,6 +1095,19 @@ describe('the return of a settings file of a folder of the user', () => {
     expect(await deps.fs.statInfo(FILE)).toMatchObject({ value: { mode: 0o640 } });
   });
 
+  it.each([true, false])('keeps a new rule before a return that would restore the old file (%s)', async (hadFile) => {
+    const old = hadFile ? OLD : '{}';
+    const original = launched(old);
+    const { deps, plan } = await planFor(original, hadFile ? textBefore : noFile(true));
+    const permissions = { allow: ['Read'] };
+    deps.seed(FILE, JSON.stringify({ ...stored(deps), permissions }));
+
+    const done = await applied(deps, plan);
+
+    expect(stored(deps)).toEqual({ ...(JSON.parse(old) as object), permissions });
+    expect(done).toMatchObject({ plan: { state: 'changed', remove: false, removeFolder: false }, folderRemoved: false });
+  });
+
   it('writes the old bytes back when only factory entries and the layout differ', async () => {
     const { deps, plan } = await planFor(JSON.stringify(JSON.parse(launched(OLD))), textBefore, launched(OLD));
     await applied(deps, plan);
@@ -1052,7 +1117,7 @@ describe('the return of a settings file of a folder of the user', () => {
   it.each([true, false])('removes the file that factory made, and the folder only when factory made it (%s)', async (madeFolder) => {
     const { deps, plan } = await planFor(launched('{}'), noFile(madeFolder));
     expect(plan.state).toBe('removed');
-    expect(await applied(deps, plan)).toEqual({ folderRemoved: madeFolder, folderStays: null });
+    expect(await applied(deps, plan)).toEqual({ plan, folderRemoved: madeFolder, folderStays: null });
     expect(deps.files.has(FILE)).toBe(false);
     expect((await deps.fs.lstat(CLAUDE))).toEqual(ok(madeFolder ? null : 'dir'));
   });
@@ -1061,7 +1126,7 @@ describe('the return of a settings file of a folder of the user', () => {
     const { deps, plan } = await planFor(launched('{}'), noFile(true));
     deps.seed(`${CLAUDE}/notes.md`, 'mine');
     const done = await applied(deps, plan);
-    expect(done).toEqual({ folderRemoved: false, folderStays: expect.stringContaining('ENOTEMPTY') });
+    expect(done).toEqual({ plan, folderRemoved: false, folderStays: expect.stringContaining('ENOTEMPTY') });
     expect([deps.files.has(FILE), deps.files.get(`${CLAUDE}/notes.md`)]).toEqual([false, 'mine']);
   });
 

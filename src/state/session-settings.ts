@@ -47,8 +47,9 @@ export const coordinatorSettingsOf = (home: string, command: string, idleCompact
   ({ home, folder: layoutOf(home).coordinatorDir, command, idleCompaction, workerId: null });
 
 /** Keep a text of the settings file of a session folder as a new backup, and give its path. */
-const keepSettings = (deps: Deps, home: string, workerId: string | null, text: string, command: string): Promise<CliResult<string>> =>
-  keepText(deps, home, settingsSuffix(workerId), text, command);
+const keepSettings = (
+  deps: Deps, home: string, workerId: string | null, text: string, command: string, retry?: true,
+): Promise<CliResult<string>> => keepText(deps, home, settingsSuffix(workerId), text, command, undefined, retry);
 
 /** The text of the settings backup with this name. */
 export const readSettingsBackup = async (deps: Deps, home: string, name: string): Promise<CliResult<string>> => {
@@ -74,14 +75,14 @@ export type NewSettingsFacts = Omit<SettingsFacts, 'before'> & { readonly before
  * that is not there. The value is the path of that backup, or null when the facts hold no text.
  */
 export const recordSettings = async (
-  deps: Deps, home: string, record: FolderWorkerRecord, facts: NewSettingsFacts, command: string,
+  deps: Deps, home: string, record: FolderWorkerRecord, facts: NewSettingsFacts, command: string, retry?: true,
 ): Promise<CliResult<string | null>> => {
   const { before } = facts;
   if (!('text' in before)) {
     const saved = await setWorkerSettings(deps, home, record, { ...facts, before });
     return saved.ok ? ok(null) : saved;
   }
-  const kept = await keepSettings(deps, home, record.id, before.text, command);
+  const kept = await keepSettings(deps, home, record.id, before.text, command, retry);
   if (!kept.ok) return kept;
   const saved = await setWorkerSettings(deps, home, record, { ...facts, before: { backup: basename(kept.value) } });
   return saved.ok ? kept : err(withErrorFacts(saved.error, [`A copy of the file is in ${kept.value}.`]));
@@ -124,14 +125,15 @@ const beforeOf = async (
 /**
  * The step before a write into a folder of the user: the backup, then the record of the holder, then the file. So a write that
  * stops after this step leaves facts that a later run and a dismiss can use. The value is the path of the backup that holds the
- * replaced values, or the path of a new backup.
+ * replaced values, or the path of a new backup. Each attempt uses the facts from before this call, not the facts of an attempt
+ * that did not write the settings file.
  */
 const recordFolderWrite = (deps: Deps, target: HookSettingsTarget, holder: FolderWorkerRecord) =>
-  async ({ old, next, replaced }: SettingsWrite): Promise<CliResult<string | null>> => {
+  async ({ old, next, replaced, retry }: SettingsWrite): Promise<CliResult<string | null>> => {
     const before = await beforeOf(deps, target, holder.settings, old);
     if (!before.ok) return before;
     const facts = { before: before.value, sha256: sha256Hex(next), idle: target.idleCompaction };
-    const kept = await recordSettings(deps, target.home, holder, facts, target.command);
+    const kept = await recordSettings(deps, target.home, holder, facts, target.command, retry);
     if (!kept.ok || kept.value !== null || replaced.length === 0 || !('backup' in before.value)) return kept;
     return ok(join(layoutOf(target.home).backupsDir, before.value.backup));
   };
@@ -174,8 +176,8 @@ export const ensureSessionSettings = async (
   }
   return ensureHookSettings(deps, {
     ...target, dryRun,
-    beforeWrite: async ({ old, replaced }) =>
-      old === null || replaced.length === 0 ? ok(null) : keepSettings(deps, target.home, workerId, old, target.command),
+    beforeWrite: async ({ old, replaced, retry }) =>
+      old === null || replaced.length === 0 ? ok(null) : keepSettings(deps, target.home, workerId, old, target.command, retry),
   });
 };
 
