@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A command finds the factory also from the project folder that `init` cloned from. If exactly one factory has a clone of that repo, the command uses it and names it in one line on standard error. If none fits, the message names up to three of your factory folders.
+
+### Fixed
+
+- The README of the board mod says how Claude Code 2.1.339 and later install it: at user scope, with no question.
+
 ## [0.11.1] - 2026-12-28
 
 `factory send --clear` now clears only an idle session. The usage bars include the current window, and the messages for child nodes name the right next command.

@@ -1,11 +1,12 @@
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { usageError, type CliResult } from '../cli/errors.js';
 import { absolutePath, slug } from '../config/primitives.js';
-import { commandText, env, files, flagText, flags, homeIndex, places, type CommandText } from '../names.js';
+import { commandText, env, files, flagText, flags, homeIndex, places, program, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
-import { currentCommonDir, GIT_ENTRY } from './git.js';
+import { withoutUserPart } from './clone-url.js';
+import { currentCommonDir, GIT_ENTRY, originUrlOf } from './git.js';
 import { comparable, folderKeyOf, isSameOrInside, realPathOf } from './paths.js';
 import { changePrivateFile, readPrivateText, userStatePathOf } from './private-file.js';
 import { err, ok, type Result } from './result.js';
@@ -295,12 +296,45 @@ const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command
   );
 };
 
+/** The runs that named the factory folder already. Some commands search for the folder more than once. */
+const namedFor = new WeakSet<Deps>();
+
+/** The most clones of the factory list that one search reads. Each one is a git call. */
+const MAX_CLONE_CHECKS = 100;
+
+/**
+ * The home with a clone of the repo that the current folder belongs to, or null. `init` clones each project into the factory folder,
+ * so the folder that the project came from is outside it. A clone matches when both repos have the same origin, or when its origin
+ * is the path of `repo`. The user part of a URL does not count.
+ */
+const homeOfClone = async (
+  deps: Deps,
+  projects: readonly IndexedProject[],
+  repo: string,
+  command: CommandText,
+): Promise<CliResult<string | null>> => {
+  const origin = await originUrlOf(deps, repo);
+  const wanted = origin === null || origin === '' ? null : withoutUserPart(origin);
+  const repoKey = await folderKeyOf(deps, repo);
+  const homes: string[] = [];
+  for (const { home, project } of (await presentOf(deps, projects)).slice(0, MAX_CLONE_CHECKS)) {
+    // Git reads the repo of a parent folder when a clone is gone.
+    const own = await deps.fs.stat(join(project, GIT_ENTRY));
+    if (!own.ok || own.value === null) continue;
+    const from = await originUrlOf(deps, project);
+    if (from === null || from === '') continue;
+    if (withoutUserPart(from) === wanted || (isAbsolute(from) && (await folderKeyOf(deps, from)) === repoKey)) homes.push(home);
+  }
+  return homeOfMatch(matchOfHomes(homes), `the git repo ${repo} is a project of more than one ${places.folder}`, command);
+};
+
 /**
  * The home of a listed project whose git folder is the common git folder of the current folder, or null. The current folder is then
  * a git work tree of the project that lies outside it, for example a work tree that `git worktree add` made. A project counts when
- * the common git folder is its own `.git` folder, so the check is one git call on the current folder and no call on a project.
+ * the common git folder is its own `.git` folder, so this check is one git call on the current folder and no call on a project. When
+ * no project counts, a clone of the repo decides (`homeOfClone`), and the command names that factory in one line.
  */
-const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command: CommandText): Promise<CliResult<string | null>> => {
+const homeOfRepo = async (deps: Deps, entries: readonly HomeEntry[], command: CommandText): Promise<CliResult<string | null>> => {
   const projects = projectsOf(entries);
   if (projects.length === 0) return ok(null);
   const common = await currentCommonDir(deps);
@@ -313,16 +347,36 @@ const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command
     deps,
     projects.filter(({ project }) => comparable(deps, project) === comparable(deps, repo)),
   );
-  return homeOfMatch(
+  const listed = homeOfMatch(
     matchOfHomes(present.map(({ home }) => home)),
     `the git repo ${repo} belongs to a project of more than one ${places.folder}`,
     command,
   );
+  if (!listed.ok || listed.value !== null) return listed;
+  const cloned = await homeOfClone(deps, projects, repo, command);
+  if (cloned.ok && cloned.value !== null && !namedFor.has(deps)) {
+    namedFor.add(deps);
+    deps.warn(`This folder is a project of the ${places.folder} ${cloned.value}. The command uses that ${program}.`);
+  }
+  return cloned;
+};
+
+/** The homes of the factory list that still hold their config file, or none when the list cannot be read. */
+export const presentHomes = async (deps: Deps): Promise<readonly string[]> => {
+  const path = indexPathOf(deps);
+  const entries = path === null ? ok([]) : await readHomeIndex(deps, path);
+  const homes: string[] = [];
+  for (const entry of entries.ok ? entries.value : []) {
+    const home = entry[homeIndex.keys.home];
+    if (await homeExists(deps, home)) homes.push(home);
+  }
+  return homes;
 };
 
 /**
  * The node home whose project holds the current folder, or null when no entry does. When no project holds the folder, the home
- * whose project has the same git repo as the folder (a work tree of the project outside it). A home that is gone is ignored.
+ * whose project has the same git repo as the folder (a work tree of the project outside it), and then the home with a clone of that
+ * repo. A home that is gone is ignored.
  * An index that cannot be read, and a tie between two homes, are errors that name the file or the homes.
  * `command` is the command that runs: the remedy line of an error names it.
  */
@@ -331,5 +385,5 @@ export const findHomeInIndex = async (deps: Deps, command: CommandText): Promise
   if (!entries.ok || entries.value === null) return entries.ok ? ok(null) : entries;
   const holding = await homeHoldingCwd(deps, entries.value, command);
   if (!holding.ok || holding.value !== null) return holding;
-  return homeOfWorkTree(deps, entries.value, command);
+  return homeOfRepo(deps, entries.value, command);
 };

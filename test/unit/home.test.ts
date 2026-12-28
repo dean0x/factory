@@ -234,6 +234,101 @@ describe('home: a git work tree of a listed project', () => {
   });
 });
 
+describe('home: the folder that init cloned a project from', () => {
+  const FACTORY = '/w/web-factory';
+  const CLONE = `${FACTORY}/web`;
+  /** The project folder of the person, beside the factory folder. */
+  const FOLDER = '/w/web';
+  const URL = 'https://github.com/acme/web.git';
+
+  const cloneDeps = (
+    origins: { readonly folder?: string; readonly clone?: string } = { folder: URL, clone: URL },
+    repos: GitFixture['repos'] = {},
+    cwd = FOLDER,
+  ): { readonly deps: FakeDeps; readonly git: GitLog } => {
+    const { handler, log } = gitHandler({
+      repos: {
+        [FOLDER]: origins.folder === undefined ? {} : { origin: origins.folder },
+        [CLONE]: origins.clone === undefined ? {} : { origin: origins.clone },
+        ...repos,
+      },
+    });
+    const deps = createFakeDeps({ cwd, env: { XDG_STATE_HOME: '/state' }, run: handler });
+    deps.seed(`${FACTORY}/factory.yaml`, 'schema: 2\n');
+    for (const folder of [cwd, `${FOLDER}/.git`, `${CLONE}/.git`]) deps.seedDir(folder);
+    registerRoot(deps, FACTORY, 'demo', [CLONE]);
+    return { deps, git: log };
+  };
+
+  it('finds the one factory with a clone of the same origin, and names it in one line', async () => {
+    const { deps } = cloneDeps();
+    expect(await located(deps)).toBe(FACTORY);
+    expect(await located(deps)).toBe(FACTORY);
+    expect(deps.warned).toEqual([`This folder is a project of the factory folder ${FACTORY}. The command uses that factory.`]);
+  });
+
+  it('finds it from a clone of the folder itself, when the project has no origin', async () => {
+    expect(await located(cloneDeps({ clone: FOLDER }).deps)).toBe(FACTORY);
+  });
+
+  it('does not compare the user part of the origin, and never shows it', async () => {
+    const { deps } = cloneDeps({ folder: 'https://me:secret@github.com/acme/web.git', clone: URL });
+    expect(await located(deps)).toBe(FACTORY);
+    expect(deps.warned.join('\n')).not.toContain('secret');
+  });
+
+  it('finds it from a separate work tree of the folder', async () => {
+    const tree = '/elsewhere/web-fix';
+    expect(await located(cloneDeps(undefined, { [tree]: { commonDir: `${FOLDER}/.git` } }, tree).deps)).toBe(FACTORY);
+  });
+
+  it.each([
+    ['another origin', { folder: 'https://github.com/acme/api.git', clone: URL }],
+    ['no origin on both sides', {}],
+    ['no origin in the folder', { clone: URL }],
+    ['a clone of another folder', { clone: '/w/api' }],
+  ])('stops for %s, and names the factory folder of the list', async (_name, origins) => {
+    const { deps } = cloneDeps(origins);
+    const error = await stopped(deps);
+    expect(error.kind).toBe('usage');
+    expect(error.hint).toContain('Run "factory init" here, or use --home DIR');
+    expect(error.hint).toContain(`Your factory folders: ${FACTORY}.`);
+    expect(deps.warned).toEqual([]);
+  });
+
+  it('stops with exit 2 and names both folders when two factories have a clone of it', async () => {
+    const second = '/w/second/web';
+    const { deps } = cloneDeps(undefined, { [second]: { origin: URL } });
+    deps.seed('/w/second/factory.yaml', 'schema: 2\n');
+    deps.seedDir(`${second}/.git`);
+    registerRoot(deps, '/w/second', 'second', [second]);
+    const error = await stopped(deps);
+    expect(error.kind).toBe('usage');
+    expect(error.message).toContain(FACTORY);
+    expect(error.message).toContain('/w/second');
+    expect(error.hint).toContain('--home DIR');
+    expect(deps.warned).toEqual([]);
+  });
+
+  it('looks at no more than 100 clones', async () => {
+    const { deps, git } = cloneDeps({ folder: 'https://github.com/acme/api.git', clone: URL });
+    const clones = Array.from({ length: 120 }, (_, index) => `${FACTORY}/p${index}`);
+    for (const clone of clones) deps.seedDir(`${clone}/.git`);
+    registerRoot(deps, FACTORY, 'demo', clones);
+    await stopped(deps);
+    expect(git.commands().filter((line) => line === 'config remote.origin.url')).toHaveLength(101);
+  });
+
+  it('names at most three factory folders in the hint, and counts the rest', async () => {
+    const { deps } = cloneDeps({});
+    for (const name of ['a', 'b', 'c', 'd']) {
+      deps.seed(`/w/${name}/factory.yaml`, 'schema: 2\n');
+      registerRoot(deps, `/w/${name}`, name, []);
+    }
+    expect((await stopped(deps)).hint).toContain('/w/b and 2 more.');
+  });
+});
+
 describe('home: a folder with a config file', () => {
   it.each([
     ['the home flag', HOME, HOME, {}],
