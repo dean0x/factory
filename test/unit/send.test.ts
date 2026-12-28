@@ -27,7 +27,8 @@ const enqueue = (content?: string) => ({ type: 'queue-operation', operation: 'en
 const pathOf = (sessionId: string) => `${home}/.claude/projects/-placeholder-project/${sessionId}.jsonl`;
 
 interface Options {
-  readonly rows?: (list: number, chains: number, captures: number) => readonly Row[] | null;
+  readonly rows?: (list: number, chains: number) => readonly Row[] | null;
+  readonly screen?: () => string;
   readonly tmuxFault?: 'mode' | 'choices' | 'other-prompt' | 'no-box' | 'read' | 'chain';
   readonly proof?: (read: number, input: string | undefined) => readonly object[];
   readonly failedProof?: number;
@@ -47,9 +48,10 @@ const screenOf = (fault: Options['tmuxFault']): string => {
   }
 };
 
+const keyCalls = (deps: FakeDeps) => deps.calls.filter(({ args }) => args.includes('send-keys') || args.includes('paste-buffer'));
+
 const fixture = (options: Options = {}) => {
   let list = 0;
-  let captures = 0;
   let reads = 0;
   let rows: readonly Row[] = [];
   let typedAt = now;
@@ -61,7 +63,7 @@ const fixture = (options: Options = {}) => {
     const { command, args } = call;
     if (command === 'claude') {
       list += 1;
-      const current = options.rows === undefined ? [{}] : options.rows(list, chains().length, captures);
+      const current = options.rows === undefined ? [{}] : options.rows(list, chains().length);
       if (current === null) return exited(1);
       rows = current;
       return exited(0, JSON.stringify(rows.map((row) => ({ ...valid, ...row }))));
@@ -74,8 +76,7 @@ const fixture = (options: Options = {}) => {
       case 'show-options': return exited(0, cwd);
       case 'display-message': return exited(0, options.tmuxFault === 'mode' ? '1' : '0');
       case 'capture-pane':
-        captures += 1;
-        return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0, screenOf(options.tmuxFault));
+        return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0, options.screen?.() ?? screenOf(options.tmuxFault));
       case 'load-buffer':
       case 'send-keys':
         if (!args.includes('Enter')) return exited(0);
@@ -86,7 +87,7 @@ const fixture = (options: Options = {}) => {
       default: return exited(0);
     }
   } });
-  const chains = () => deps.calls.filter(({ args }) => args.includes('send-keys') && args.includes('Enter'));
+  const chains = () => keyCalls(deps).filter(({ args }) => args.includes('Enter'));
   const readTail: Deps['fs']['readTail'] = async (path, max) => {
     reads += 1;
     if (reads === options.failedProof) return failure('read failed');
@@ -128,7 +129,7 @@ it('accepts 4,000 characters without an output echo', async () => {
 it('sends at once to a busy session and reports proof of a queue entry', async () => {
   const { send, deps, reads } = fixture({ rows: () => [{ status: 'busy' }], proof: () => [enqueue(text)] });
   await send(['a1', text], 0, 'QUEUED a1\n');
-  expect(deps.calls.filter(({ command }) => command === 'claude')).toHaveLength(1);
+  expect(deps.sleeps).toEqual([]);
   expect(reads()).toBe(1);
 });
 
@@ -306,14 +307,14 @@ it('clears nothing if the conversation changes in the wait', async () => {
 });
 
 it('clears nothing if the conversation changes at the clear prompt', async () => {
-  const { send } = fixture({ rows: (_list, _count, captures) => captures === 0 ? [{}] : [{ sessionId: nextId }] });
+  const { send } = fixture({ rows: (list) => list === 1 ? [{}] : [{ sessionId: nextId }] });
   await send(clear, 3, changed, 0);
 });
 
-it('reports the clear but sends no text if the conversation changes at the text prompt', async () => {
+it('reports the clear but sends no text if the conversation changes after the clear', async () => {
   const otherId = '00000000-0000-4000-8000-000000000003';
-  const { send, chains } = fixture({ rows: (_list, count, captures) =>
-    count === 0 ? [{}] : [{ sessionId: captures < 2 ? nextId : otherId }] });
+  const { send, chains } = fixture({ rows: (list, count) =>
+    count === 0 ? [{}] : [{ sessionId: list === 3 ? nextId : otherId }] });
   await send(clear, 1, cleared);
   expect(chains()[0]?.args).toContain('/clear');
 });
@@ -502,6 +503,18 @@ it('sends a pointer after the clear, not the task contents', async () => {
   expect(filesAtEnter[0]?.get(taskPathOf(chains()[1]?.input))).toBe('!Count the boxes.');
 });
 
+it('keeps the task and types nothing if the session leaves the front after the save', async () => {
+  const stdin = 'One\ntwo';
+  const { deps } = fixture({ stdin, rows: () => [{ stat: deps.files.size === 0 ? 'S+' : 'S' }] });
+  const sink = captureSink();
+  const exit = await runCli(['send', 'a1', '--file', '-'], deps, sink);
+  const [path = ''] = deps.files.keys();
+  expect(deps.files.get(path)).toBe(stdin);
+  expect(keyCalls(deps)).toEqual([]);
+  expect(exit).toBe(3);
+  expect(sink.out.join('')).toBe(`NOT SENT a1: the session is not in front\nTask file: ${path}\n`);
+});
+
 it('keeps a task from standard input and gives its path when the target does not exist', async () => {
   const stdin = 'One\ntwo';
   const { deps, chains } = fixture({ stdin, rows: () => [] });
@@ -587,6 +600,30 @@ it('queues text only after compact in its own busy pane and reports both results
   const [compact, body] = chains();
   expect(compact?.args).toContain('/compact');
   expect(body?.input).toBe(text);
+});
+
+it('sends no compact keys if a dialog opens during the last session read', async () => {
+  let screen = recordedScreen('numbered');
+  const { send, deps } = fixture({ screen: () => screen, rows: (list) => {
+    if (list === 2) screen = recordedScreen('permission');
+    return [{}];
+  } });
+  await send(['a1', '--compact'], 3,
+    'NOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n', 0);
+  expect(keyCalls(deps)).toEqual([]);
+});
+
+it('reports the compact but sends no text keys if a dialog opens before the text', async () => {
+  let screen = recordedScreen('numbered');
+  const { send, deps, chains } = fixture({ screen: () => screen, rows: (_list, count) => {
+    if (count === 1) screen = recordedScreen('permission');
+    return [{}];
+  } });
+  await send(['a1', text, '--compact'], 3,
+    'SENT a1: /compact keys sent to the pane.\nNOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n');
+  expect(chains()[0]?.args).toContain('/compact');
+  expect(keyCalls(deps)).toEqual(chains());
+  expect(deps.calls.some(({ args }) => args.includes('paste-buffer'))).toBe(false);
 });
 
 it('does not type the task after an unconfirmed compact and reports its saved path in JSON', async () => {

@@ -177,41 +177,36 @@ const prepareInput = (deps: Deps, pane: string, input: Submission): CliResult<Pr
 };
 
 /** The buffer clean-up fails when no buffer is left, so only the `C-u` tells if the line is clear. */
-const clearFailedLine = async (
-  deps: Deps, pane: string, error: CliError, timeoutMs?: number,
-): Promise<CliError> => {
-  const cleaned = await tmuxCall(deps, clearArgs(pane), timeoutMs);
-  return cleaned.ok && cleaned.value.exitCode === 0
+const clearFailedLine = async (step: ReadTmux, pane: string, error: CliError, thenAgain: string): Promise<CliError> => {
+  const ready = await requireTypedPane(step, pane, thenAgain, 'require-normal');
+  const cleaned = ready.ok ? await step(clearArgs(pane)) : ready;
+  return cleaned.ok
     ? { ...error, message: `${error.message}; the input line of pane ${pane} was cleared, with any draft in it` }
     : failure(`${error.message}; the input line of pane ${pane} may still hold text`).error;
 };
 
 type BeforeKeys = () => Promise<CliResult<void>>;
 
-/** Take the time right before the keys. Load and submit in one tmux run, with no retry. */
-const submit = async (
-  deps: Deps, pane: string, input: Submission, timeoutMs?: number, beforeKeys?: BeforeKeys,
-): Promise<TypingOutcome> => {
-  const prepared = prepareInput(deps, pane, input);
-  if (!prepared.ok) return notTyped(prepared.error);
-  const { args, buffer } = prepared.value;
-  if (beforeKeys !== undefined) {
-    const checked = await beforeKeys();
-    if (!checked.ok) return notTyped(checked.error);
-  }
-  const typedAt = deps.now();
-  const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
-  if (sent.ok) return { kind: 'typed', typedAt };
-  if (buffer !== undefined) await deleteBuffer(deps, buffer, timeoutMs);
-  return { kind: 'unconfirmed', error: await clearFailedLine(deps, pane, sent.error, timeoutMs) };
-};
-
+/** Read the screen last. Load and submit in one tmux run, with no retry. */
 const typeAtPrompt = async (
   deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
   prompt: PromptCheck = 'require-normal',
 ): Promise<TypingOutcome> => {
-  const ready = await requireTypedPane((args) => quietStep(deps, args, timeoutMs), pane, thenAgain, prompt);
-  return ready.ok ? submit(deps, pane, input, timeoutMs, beforeKeys) : notTyped(ready.error);
+  if (beforeKeys !== undefined) {
+    const checked = await beforeKeys();
+    if (!checked.ok) return notTyped(checked.error);
+  }
+  const prepared = prepareInput(deps, pane, input);
+  if (!prepared.ok) return notTyped(prepared.error);
+  const { args, buffer } = prepared.value;
+  const step = (args: TmuxArgs) => quietStep(deps, args, timeoutMs);
+  const ready = await requireTypedPane(step, pane, thenAgain, prompt);
+  if (!ready.ok) return notTyped(ready.error);
+  const typedAt = deps.now();
+  const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
+  if (sent.ok) return { kind: 'typed', typedAt };
+  if (buffer !== undefined) await deleteBuffer(deps, buffer, timeoutMs);
+  return { kind: 'unconfirmed', error: await clearFailedLine(step, pane, sent.error, thenAgain) };
 };
 
 /**

@@ -221,8 +221,8 @@ const submit = async (deps: Deps, target: Target, text: string, after?: FixedAct
     after === flags.clear ? { status: 'cleared', code: 1, reason } : { status: 'not-sent', code, reason };
   const front = requireInFront(target);
   if (!front.ok) return notSent(front.error.message);
-  const beforeKeys = after === undefined ? undefined : () => requireSameConversation(deps, target);
-  const typed = await typeText(deps, target.paneId, text, thenAgain, tmuxMs, beforeKeys);
+  const typed = await typeText(deps, target.paneId, text, thenAgain, tmuxMs,
+    () => requireSameConversation(deps, target));
   switch (typed.kind) {
     case 'bad-input': return notSent(typed.error.message, 2);
     case 'not-typed': return notSent(withHint(typed.error));

@@ -52,15 +52,27 @@ describe('the typing builder makes one tmux run', () => {
     expect(log.typed()).toEqual([KEY_CLEAR, text('/clear'), KEY_ENTER]);
   });
 
-  it('queues no compact if the final check fails after the capture', async () => {
-    const { deps, log, sent } = setup('');
-    const checked = async () => {
-      expect(log.commands().at(-1)).toBe('capture-pane -p -t %7');
-      return failure('the conversation changed');
-    };
-    const result = await queueLine(deps, PANE, typing.lines.compact, AGAIN, 100, checked);
+  it('queues no compact and reads no screen if the conversation check fails', async () => {
+    const { deps, log } = setup('');
+    const result = await queueLine(deps, PANE, typing.lines.compact, AGAIN, 100,
+      async () => failure('the conversation changed'));
     expect(result).toMatchObject({ kind: 'not-typed', error: { message: 'the conversation changed' } });
-    expect(sent()).toEqual([]);
+    expect(log.commands()).toEqual([]);
+  });
+
+  it('sends no keys into a dialog that opens during the conversation check', async () => {
+    let screen = recorded('numbered');
+    const { deps } = setup(undefined, (handler) => (call) =>
+      call.args[0] === 'capture-pane' ? exited(0, screen) : handler(call));
+    const outcome = await typeText(deps, PANE, 'Count the boxes.', AGAIN, 100, async () => {
+      await deps.sleep(1000);
+      screen = recorded('permission');
+      return ok(undefined);
+    });
+    expect(deps.calls.filter(({ args }) => args.includes('send-keys') || args.includes('paste-buffer'))).toEqual([]);
+    const error = errorOf(outcome);
+    expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.message).toBe('the pane %7 shows a dialog or a text that looks like one');
   });
 
   it('types the compact line the same way', async () => {
@@ -198,7 +210,10 @@ describe('free text input', () => {
     const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, 300);
     expect(outcome).toMatchObject({ kind: 'unconfirmed', error: { message: expect.stringContaining(reason) } });
     const name = world.deps.calls[2]?.args[2];
-    expect(world.deps.calls.slice(3).map(({ args }) => args)).toEqual([['delete-buffer', '-b', name], ['send-keys', '-t', PANE, 'C-u']]);
+    expect(world.deps.calls.slice(3).map(({ args }) => args)).toEqual([
+      ['delete-buffer', '-b', name], ['display-message', '-p', '-t', PANE, '#{pane_in_mode}'],
+      ['capture-pane', '-p', '-t', PANE], ['send-keys', '-t', PANE, 'C-u'],
+    ]);
     expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 300)).toBe(true);
     const result = JSON.stringify(outcome);
     expect(result).not.toContain(SAMPLE_TEXT);
@@ -429,6 +444,23 @@ describe('a failed run clears the input line once', () => {
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(`input line of pane ${PANE} may still hold text`);
     expect(sent()).toHaveLength(2);
+    expect(log.typed()).toEqual([]);
+  });
+
+  it('leaves the input alone if a dialog opens after a failed run', async () => {
+    let screen = recorded('numbered');
+    const { deps, sent, log } = setup(undefined, (handler) => (call) => {
+      if (call.args[0] === 'capture-pane') return exited(0, screen);
+      if (call.args[0] === 'send-keys' && call.args.includes('Enter')) {
+        screen = recorded('permission');
+        return exited(1, '', 'no space\n');
+      }
+      return handler(call);
+    });
+    const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain(`input line of pane ${PANE} may still hold text`);
+    expect(sent()).toHaveLength(1);
     expect(log.typed()).toEqual([]);
   });
 
