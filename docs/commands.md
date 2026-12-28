@@ -745,7 +745,7 @@ git branch NAME refs/factory/kept/alpha/HEX         # get one back as a branch
 git update-ref -d refs/factory/kept/alpha/HEX       # delete one name
 ```
 
-Then the pane ends (`kill -TERM`, as in `worker stop`). Under the state lock, `dismiss` checks the work copy for changed files and loose commits again. If it finds either or cannot finish the check, it exits with code 1 and keeps the work copy and record. Then it gives the older commits their names. If that fails, the work copy and record stay.
+Then the pane ends (`kill -TERM`, as in `worker stop`). If its input box held a draft that was not sent, the output names it (see "Shut down, restart and reboot"). Under the state lock, `dismiss` checks the work copy for changed files and loose commits again. If it finds either or cannot finish the check, it exits with code 1 and keeps the work copy and record. Then it gives the older commits their names. If that fails, the work copy and record stay.
 
 The inbox, `notes.md` and other entries of `.factory/workers/ID/` move to a new folder in `.factory/reviews/`: `ID`, `ID-2` and so on. If the first move must cross disks, Factory uses `.factory/state/reviews/` instead. Git ignores that folder. The output and `movedTo` name the destination. A link moves as a link. Factory checks up to 256 entries for other files and shows at most 20 names. Entries it cannot move and entries that arrive late stay in the worker folder. The output names the folder and the entries it can read.
 
@@ -820,6 +820,8 @@ The role text, the settings file, the folder and the proxy of a launch are check
 If the coordinator got the signal and the session then does not end, the error says if the coordinator was busy.
 
 With `--json`, `workerStates` is a list with `id` and `state` for each stopped worker. `coordinatorState` is the state of the coordinator before the stop, or null if the command did not stop it. A state is `idle`, `busy` or `unknown`. For a worker whose program had ended, it is `ended`. `otherPanes` is a list with `pane` and `program`. The list is empty if there is no such pane, and in a `reboot` inside the session. It is `null` if Factory could not read the panes. If a `reboot` cannot start the session again, it prints these lines as warnings.
+
+`shutdown`, `restart`, `reboot`, `worker stop` and `dismiss` read the input box of a session once before they end it. If it holds a draft that was not sent, they print `Deleted the draft in the input box of %5: TEXT`. If `shutdown` runs in the coordinator pane, the line for that pane is `The draft in the input box of %3 ends with the session: TEXT`. `--quiet` does not hide these lines. With `--json`, `drafts` is a list with `pane`, `text` and `deleted`. The key is there only if there was a draft. If Factory cannot read the box, it prints no line, and the session ends.
 
 `restart ID` stops the worker and starts it again with `--resume` and its session id. The id must have a record, else exit code 2. With no tmux session it exits with code 3 and names `factory start`. If the new session does not write its line, the command gives the launch error and keeps its remedy. If the launch gives no remedy, `restart` names `factory worker resume ID`.
 
