@@ -357,6 +357,8 @@ describe('pr merge', () => {
   });
 });
 
+const mergeCalls = (world: ReturnType<typeof setup>) => world.ghCalls.filter(({ args: call }) => call[1] === 'merge');
+
 describe('pr merge --wait', () => {
   const waiting = { wait: true, json: true };
   const pending = { statusCheckRollup: [{ __typename: 'CheckRun', status: 'IN_PROGRESS', conclusion: null }] } as const;
@@ -368,7 +370,6 @@ describe('pr merge --wait', () => {
     let next = 0;
     return () => answers[next++] ?? exited(1);
   };
-  const mergeCalls = (world: ReturnType<typeof setup>) => world.ghCalls.filter(({ args: call }) => call[1] === 'merge');
 
   it('waits for the checks and merges the head from the watch', async () => {
     const world = setup({
@@ -453,13 +454,40 @@ describe('pr merge --repo', () => {
     expect(code).toBe(0);
     const out = sink.out.join('');
     if (options.includes('--json')) {
-      expect(JSON.parse(out)).toMatchObject({ schema: 'factory.pr-merge/v1', result: 'merged-no-item', pr, head, item: null, noItem: 'no factory folder' });
+      expect(JSON.parse(out)).toMatchObject({
+        schema: 'factory.pr-merge/v1', result: 'merged-no-item', pr, head, item: null, noItem: 'no factory folder', requestedMethod: 'squash',
+      });
     } else {
+      expect(out).toContain('Requested method: squash.');
       expect(out).toContain('No item changed: no factory folder.');
     }
     expect(deps.calls.filter(({ args: call }) => call[1] === 'merge').map(({ args: call }) => call)).toEqual([
       ['pr', 'merge', '--repo', 'github.com/acme/other', '--match-head-commit', head, '--squash', '--', ref],
     ]);
+  });
+
+  it('reports no method for a PR that GitHub already merged', async () => {
+    const world = setup({ view: mergedPr });
+    const result = await output(world.run, { repo: 'acme/web', wait: true });
+    expect(result.json).toMatchObject({ result: 'merged-no-item', item: null });
+    expect(result.json).not.toHaveProperty('requestedMethod');
+    expect(result.text).not.toContain('squash');
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('uses squash without a record if two projects match, unless the caller selects one', async () => {
+    const work = { projects: () => [project, { ...project, id: 'other', merge_method: 'merge' }] };
+    const ambiguous = setup({ work });
+    const flags = { repo: 'acme/web', wait: true };
+    const result = await output(ambiguous.run, flags);
+    expect(result.json).toMatchObject({ result: 'merged-no-item', requestedMethod: 'squash', item: null });
+    expect(result.text).toContain('more than one project matches the repo; use --project to select one');
+    expect(mergeCalls(ambiguous)[0]?.args).toContain('--squash');
+    expect(ambiguous.log).not.toContain('record');
+    const selected = setup({ work });
+    expect((await output(selected.run, { ...flags, project: 'web' })).json).toMatchObject({ result: 'merged', item });
+    expect(mergeCalls(selected)[0]?.args).toContain('--rebase');
+    expect(selected.log).toContain('record');
   });
 
   it.each(['github.com/acme/web', 'acme/web/', 'acme/web\n', '/web', 'acme/--web', 'acme/../web'])('refuses the repo %j before any call', async (repo) => {

@@ -97,11 +97,13 @@ interface MergeReport {
   readonly item: MergeItem;
   readonly state: readonly string[];
   readonly project: string | undefined;
+  /** Show the default only if we asked GitHub to merge without a project. */
+  readonly requestedMethod: MergeDestination['method'];
   /** The error of the merge call, or null for a call that ended well. */
   readonly callError: string | null;
 }
 
-const outputOf = ({ target, item, state, project, callError }: MergeReport, outcome: MergeOutcome): CommandOutput => {
+const outputOf = ({ target, item, state, project, requestedMethod, callError }: MergeReport, outcome: MergeOutcome): CommandOutput => {
   const verdict = prMergeWords[outcome.kind];
   // An item without a worker record needs an explicit project. A PR number alone can name another repo's PR.
   const projectWords = `${flagText(flags.project)} ${project ?? ''}`;
@@ -115,8 +117,11 @@ const outputOf = ({ target, item, state, project, callError }: MergeReport, outc
     case 'merged':
     case 'already-recorded':
       return mergeOutput(target, outcome.kind, 0, [verdict], fields);
-    case 'merged-no-item':
-      return mergeOutput(target, outcome.kind, 0, [verdict, `${prMergeWords.noItem} ${outcome.reason}.`], { ...fields, noItem: outcome.reason }, true);
+    case 'merged-no-item': {
+      const method = requestedMethod === undefined ? [] : [`Requested method: ${requestedMethod}.`];
+      return mergeOutput(target, outcome.kind, 0, [verdict, ...method, `${prMergeWords.noItem} ${outcome.reason}.`],
+        { ...fields, noItem: outcome.reason, ...(requestedMethod === undefined ? {} : { requestedMethod }) }, true);
+    }
     case 'merged-not-recorded': {
       const { line, remedy } = outcome;
       return mergeOutput(target, outcome.kind, exitCodeOf.failure, [verdict, line, ...(remedy === null ? [] : [remedy]), ...recordLine(`To record the merge, run ${again} again, or`)],
@@ -173,7 +178,8 @@ const finishMerge = async (
 ): Promise<CliResult<CommandOutput>> => {
   const { pr, item, state } = read;
   const target = { repo: destination.repo, number: args.number, head: pr.headRefOid };
-  const report = { target, item, state, project: destination.project?.id, callError: null };
+  const requestedMethod = read.merged || destination.project !== undefined ? undefined : destination.method;
+  const report = { target, item, state, project: destination.project?.id, requestedMethod, callError: null };
   if (read.merged) return ok(outputOf(report, await recordMerge(destination, target, item)));
   const { method } = destination;
   if (method === undefined) return failure('The project merge method is invalid.', checkRemedies.node);
