@@ -1,3 +1,4 @@
+import { parseArgs } from 'node:util';
 import type { Deps } from '../core/deps.js';
 import { hookOutputOf, runHook } from '../hooks/hook.js';
 import { runStatusline } from '../hooks/statusline.js';
@@ -54,6 +55,16 @@ const runHookRoute = async (words: readonly string[], deps: Deps, sink: Sink, re
   return EXIT_OK;
 };
 
+/** Only for an error: old options can prevent a strict parse. Never dispatch a command from these words. */
+const removedUsage = (name: string, args: readonly string[]) => {
+  const { positionals, values } = parseArgs({
+    args: [...args], strict: false, allowPositionals: true,
+    options: { [flags.home]: { type: 'string' }, [flags.json]: { type: 'boolean' } },
+  });
+  const hint = removedCommandHint(name, positionals[0] ?? '');
+  return { hint, words: hint === undefined ? args : positionals, json: hint !== undefined && values[flags.json] === true };
+};
+
 /** Run one command line. The registry sets the recipes that the commands accept. The package registry is the default. */
 export const runCli = async (
   argv: readonly string[],
@@ -100,9 +111,10 @@ export const runCli = async (
 
   const command = findCommand(first === flagText(flags.version) ? commands.version : first);
   if (command === undefined) {
-    const hint = removedCommandHint(first, rest[0] ?? '');
-    const unknown = renderError({ kind: 'usage', message: `unknown command "${first}"`, ...(hint === undefined ? {} : { hint }) });
-    await sink.stderr(`${unknown}\n${renderHelp(table)}`);
+    const { hint, json } = removedUsage(first, rest);
+    const error = { kind: 'usage' as const, message: `unknown command "${first}"`, ...(hint === undefined ? {} : { hint }) };
+    if (json) await sink.stdout(renderJson({ schema: schemaIds.error, error }));
+    await sink.stderr(`${renderError(error)}\n${renderHelp(table)}`);
     return EXIT_USAGE;
   }
 
@@ -117,10 +129,11 @@ export const runCli = async (
         : renderText(output, detectStyle(deps.env, sink.isTTY, false), false));
       return EXIT_USAGE;
     }
-    const message = command.usageMessage?.(parsed.error.message, rest) ?? parsed.error.message;
-    await sink.stderr(
-      renderError({ ...parsed.error, message, hint: `Run "${commandText(command.name)} ${flagText(flags.help)}".` }),
-    );
+    const { words, json } = removedUsage(first, rest);
+    const message = command.usageMessage?.(parsed.error.message, words) ?? parsed.error.message;
+    const error = { ...parsed.error, message, hint: `Run "${commandText(command.name)} ${flagText(flags.help)}".` };
+    if (json) await sink.stdout(renderJson({ schema: schemaIds.error, error }));
+    await sink.stderr(renderError(error));
     return exitCodeOf[parsed.error.kind];
   }
   const given = parsed.value;

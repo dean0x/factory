@@ -602,6 +602,24 @@ describe('the worker and refresh commands in the command line', () => {
     expect(deps.calls).toEqual([]);
   });
 
+  it.each([
+    [['worker', 'watch', 'alpha', '--since', '2026-12-28T00:00:00Z', '--json'], 'factory watch [ID...]'],
+    [['worker', '--json', 'watch', 'alpha', '--ready', 'beta'], 'factory watch [ID...]'],
+    [['worker', '--json', '--home', '/node', 'reset', 'alpha', '--clear'], 'factory send ID --clear "text"'],
+    [['worker', 'reset', 'alpha', '--compact', '--json'], 'factory send ID --clear "text"'],
+    [['self', '--json', 'reset'], 'factory send "$TMUX_PANE" --compact'],
+    [['self', 'reset', '--json'], 'factory send "$TMUX_PANE" --compact'],
+  ] as const)('names the replacement on stderr and in the error document for %j', async (argv, replacement) => {
+    const { deps } = made();
+    const result = await runOn(deps, [...argv]);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain(replacement);
+    const doc = JSON.parse(result.out);
+    expect(doc).toMatchObject({ schema: 'factory.error/v1', error: { kind: 'usage' } });
+    expect(`${doc.error.message} ${doc.error.hint}`).toContain(replacement);
+    expect(deps.calls).toEqual([]);
+  });
+
   it('shows the assignment flag in the usage of worker new and in the flag list of worker', async () => {
     const result = await run(['worker', '--help']);
     expect(result.code).toBe(0);
