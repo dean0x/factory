@@ -49,8 +49,10 @@ const gitIn = (dir: string, { gitDir, fileMonitorOff }: GitReadOptions): readonl
 type GitRun = (args: readonly string[]) => Promise<CliResult<RunOutput>>;
 
 const gitAt = (
-  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, ...read }: GitReadOptions & { readonly timeoutMs?: number } = {},
-): GitRun => (args) => deps.run('git', [...gitIn(dir, read), ...args], { timeoutMs, stateRepo: {} });
+  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, maxOutputBytes, ...read }: GitReadOptions & Pick<RunOptions, 'timeoutMs' | 'maxOutputBytes'> = {},
+): GitRun => (args) => deps.run('git', [...gitIn(dir, read), ...args], {
+  timeoutMs, stateRepo: {}, ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+});
 
 const gitForCurrentFolder = (deps: Deps): GitRun =>
   (args) => deps.run('git', ['-C', deps.cwd, ...args], { timeoutMs: GIT_TIMEOUT_MS });
@@ -933,9 +935,12 @@ const compareMarked = async (
   return cleaned.ok ? ok(result.value.stdout) : cleaned;
 };
 
+/** The list includes every tracked path, not just marked paths. */
+const MAX_TRACKED_LIST_BYTES = 64 * 1024 * 1024;
+
 /** Edits of marked paths that still exist. A missing sparse path does not count. */
 const markedChangesOf = async (deps: Deps, dir: string, options: GitReadOptions = {}): Promise<CliResult<readonly MarkedChange[]>> => {
-  const listed = await gitAt(deps, dir, options)(['ls-files', '-v', '--stage', '-z']);
+  const listed = await gitAt(deps, dir, { ...options, maxOutputBytes: MAX_TRACKED_LIST_BYTES })(['ls-files', '-v', '--stage', '-z']);
   if (!listed.ok) return listed;
   const { exitCode, stdout } = listed.value;
   const what = `cannot read the marked files of ${dir}`;

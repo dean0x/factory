@@ -128,6 +128,8 @@ export interface Fs {
 export interface RunOptions {
   readonly cwd?: string;
   readonly timeoutMs?: number;
+  /** The output limit in bytes. The default is 1 MiB. */
+  readonly maxOutputBytes?: number;
   /** Use the repository of the named folder. If set, use this index file. */
   readonly stateRepo?: { readonly indexFile?: string };
   /**

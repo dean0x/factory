@@ -1008,6 +1008,41 @@ describe('git: files marked in a linked work tree', () => {
   });
 });
 
+it('finds a marked edit when the sparse index lists more than one MiB', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'factory-large-index-'));
+  try {
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    const deps = createNodeDeps();
+    const git = async (args: readonly string[], input?: string): Promise<string> => {
+      const ran = await deps.run('git', ['-C', root, ...args], { stateRepo: {}, timeoutMs: 3_000, ...(input === undefined ? {} : { input }) });
+      if (!ran.ok) throw new Error(ran.error.message);
+      expect(ran.value.exitCode, ran.value.stderr).toBe(0);
+      return ran.value.stdout;
+    };
+    await git(['init', '-q', '-b', 'main']);
+    const blob = (await git(['hash-object', '-w', '--stdin'], 'original\n')).trim();
+    const absent = Array.from({ length: 12_000 }, (_, index) => `excluded/long-folder-name-for-the-index-fixture/path-${index}.txt`);
+    const path = 'edited.txt';
+    const entries = [...absent, path].map((name) => `100644 ${blob}\t${name}\0`).join('');
+    expect(Buffer.byteLength(entries)).toBeGreaterThan(1_048_576);
+    await git(['update-index', '-z', '--index-info'], entries);
+    await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'first']);
+    await writeFile(join(root, path), 'original\n');
+    await git(['sparse-checkout', 'set', '--no-cone', `/${path}`]);
+    const tags = (await git(['ls-files', '-v', '-z'])).split('\0');
+    expect(tags.filter((row) => row.startsWith('S '))).toHaveLength(12_000);
+    await git(['update-index', '--assume-unchanged', '--', path]);
+    await writeFile(join(root, path), 'edit\n');
+
+    const status = await statusOf(deps, root);
+    expect(status.ok ? status.value.map((entry) => entry.path) : status.error.message).toEqual([path]);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 describe('git: the checks before a work copy is freed', () => {
   const COPY = '/w/node/work-copies/web/alpha';
   const CLONE = '/w/node/web';

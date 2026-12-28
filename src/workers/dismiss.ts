@@ -281,7 +281,17 @@ const changedFiles = (
   if (entries.length === 0) return [];
   const one = entries.length === 1;
   const paths = entries.map(({ path, mark }) => mark === undefined ? path : visibleLine(path));
-  const clear = entries.flatMap(({ mark }) => mark === undefined ? [] : clearMarks(workCopy, mark));
+  const marked = entries.flatMap(({ mark }) => mark === undefined ? [] : [mark]);
+  const clear: string[] = [];
+  let shown = 0;
+  for (const mark of marked.slice(0, dismissWords.maxFilesNamed)) {
+    const commands = clearMarks(workCopy, mark);
+    if (clear.length + commands.length > dismissWords.maxFilesNamed) break;
+    clear.push(...commands);
+    shown += 1;
+  }
+  const more = marked.length - shown;
+  if (more > 0) clear.push(more === 1 ? 'There is 1 more marked file.' : `There are ${more} more marked files.`);
   return [
     {
       reason: `${paths.length} ${one ? 'file is' : 'files are'} changed and not saved in Git: ${namedFiles(paths)}`,

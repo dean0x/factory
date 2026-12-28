@@ -76,6 +76,12 @@ describe('node deps: run', () => {
     expect(result).toEqual({ ok: false, error: { kind: 'failure', message: `cannot run ${process.execPath}: ${OUTPUT_TOO_LARGE}` } });
   });
 
+  it.each([false, true])('uses the caller output limit (process group: %s)', async (processGroup) => {
+    const input = 'ab';
+    expect(await deps.run('cat', [], { input, processGroup, maxOutputBytes: 2 })).toMatchObject({ ok: true, value: { stdout: input } });
+    expect(await deps.run('cat', [], { input, processGroup, maxOutputBytes: 1 })).toMatchObject({ ok: false });
+  });
+
   it('runs in the folder that the caller names', async () => {
     const result = await deps.run('pwd', [], { cwd: dir });
     expect(result.ok && result.value.stdout.trim().endsWith(dir.split('/').pop() ?? '?')).toBe(true);

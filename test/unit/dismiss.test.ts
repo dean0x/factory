@@ -324,16 +324,28 @@ describe('dismiss: the words of the command line', () => {
 
 describe('dismiss: a marked file has an edit', () => {
   const path = 'edited\nfile.txt';
-  const fixture = async () => {
+  const fixture = async (marked: Readonly<Record<string, 's' | 'S'>> = { [path]: 's' }) => {
     const made = await make({ workers: [{ id: 'alpha' }], piped: 'alpha\n' });
     made.deps.seedDir(tmpdir());
+    const rows = Object.entries(marked).map(([file, tag]) => `${tag} 100644 ${HEAD} 0\t${file}\0`).join('');
+    const changes = Object.keys(marked).map((file) => `${file}\0`).join('');
     const deps: FakeDeps = { ...made.deps, run: (command, args, options) => {
-      if (args.includes('ls-files') && args.includes('--stage')) return Promise.resolve(exited(0, `s 100644 ${HEAD} 0\t${path}\0`));
-      if (options?.stateRepo?.indexFile !== undefined) return Promise.resolve(exited(0, args.includes('diff') ? `${path}\0` : ''));
+      if (args.includes('ls-files') && args.includes('--stage')) return Promise.resolve(exited(0, rows));
+      if (options?.stateRepo?.indexFile !== undefined) return Promise.resolve(exited(0, args.includes('diff') ? changes : ''));
       return made.deps.run(command, args, options);
     } };
     return { ...made, deps };
   };
+
+  it('limits the number of commands and counts the marked files left out', async () => {
+    const made = await fixture({ a: 's', b: 'S', c: 'S', d: 'S', e: 's', f: 'S', g: 'S' });
+    const sink = captureSink();
+    expect(await runCli(['dismiss', 'alpha', '--yes', '--home', HOME], made.deps, sink)).toBe(1);
+    const text = sink.out.join('');
+    expect(text.match(/update-index --no-/g)).toHaveLength(5);
+    expect(text).toContain('There are 3 more marked files.');
+    expect(text).not.toContain('update-index --no-skip-worktree -- e');
+  });
 
   it.each([false, true])('names the change and the commands to clear both marks (yes: %s)', async (yes) => {
     const made = await fixture();
