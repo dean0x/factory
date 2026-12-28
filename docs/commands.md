@@ -499,11 +499,10 @@ A compact receipt shows only that the keys went to the pane. It does not prove t
 
 The keys that Factory sends first clear the input line. Before the keys, Factory reads the input box:
 
-- If the box holds a typed draft of one line, Factory prints `Deleted the draft in the input box of PANE: TEXT`. With `--json`, `deletedDraft` holds the text. A dim hint or suggestion is not a draft.
-- If the box holds more than one line, the keys delete only one line of it, and Factory names no draft. The other lines can go to the session with the text that Factory types. For your text, the answer is then `UNCONFIRMED`.
-- If the cursor is inside a draft, the text after the cursor can stay in the box.
+- If the box holds a typed draft of one row with the cursor at its end, the keys delete it. Factory prints `Deleted the draft in the input box of PANE: TEXT`.
+- If the draft has more than one row, or the cursor is not at its end, the keys delete only a part of it. The rest can go to the session with the text or the command that Factory types. Factory prints `The draft in the input box of PANE may be deleted: TEXT`. For your text, the answer can then be `UNCONFIRMED`. With `--compact`, look at the pane, because the compact may not run.
 
-If the key send fails, Factory clears the input line only if a new look shows the normal prompt. If it cannot clear the line, it prints `The draft in the input box of PANE may be deleted: TEXT`, and `--json` has `deletedDraft` too. `--quiet` does not hide the draft line.
+A dim hint or suggestion is not a draft. If the key send fails, Factory clears the input line only if a new look shows the normal prompt. If it cannot clear the line, it also prints the line with `may be deleted`. A command that types two times, for example `--clear` with a text, prints one line for each draft. `--quiet` does not hide these lines. With `--json`, `drafts` is a list with `text` and `deleted`. `deleted` is false for a draft that may be deleted. The key is there only if there was a draft.
 
 | Answer | Exit | What it means |
 | --- | --- | --- |
@@ -725,7 +724,8 @@ These facts stop the command with exit code 1 and change nothing. Each one print
 - The work copy has a changed or an untracked file. This includes edits to files with the Git mark `skip-worktree` or `assume-unchanged`.
   For a marked edit, the output gives a `git update-index --no-skip-worktree` or `git update-index --no-assume-unchanged` command as applicable.
   For deleted tracked files, the output gives `git status --short` and the steps to restore the files.
-- The work copy has a detached HEAD, and no local or remote-tracking branch holds its current commit.
+- The work copy holds a separate git repo in a folder with tracked files. `git status` does not show such a repo, and no commit of the work copy holds its commits. Move it out of the work copy, or delete it.
+- The work copy has a detached HEAD, and no local or remote-tracking branch holds its current commit. The output gives a `git branch` command, which also works during a rebase.
 
 For commits, only the current commit of a detached HEAD stops the command. If Git cannot read `HEAD`, or Factory cannot finish the look for older commits, the work copy and its record stay.
 
@@ -733,7 +733,7 @@ The work copy path must name the root of a Git work tree. If it is a link to a w
 
 An entry in the stash of the repo gives only a warning. The stash stays in the clone.
 
-Git keeps a log of the `HEAD` of each work copy, and the removal deletes that log. Before the removal, `dismiss` gives a name in the clone to each older commit that only the work copy names. Such a name comes from the log of its `HEAD`, from its own refs, or from the changes that an open rebase or merge with `--autostash` put aside. The name is `refs/factory/kept/ID/HEX`, where `HEX` is the first 12 characters of the commit id. The newest commit of each line of work gets the name, and the commits below it stay with it.
+Git keeps a log of the `HEAD` of each work copy, and the removal deletes that log. Before the removal, `dismiss` gives a name in the clone to each older commit that only the work copy names. Such a name comes from the log of its `HEAD`, from its own refs, from `ORIG_HEAD`, or from the changes that an open rebase or merge with `--autostash` put aside. The name is `refs/factory/kept/ID/HEX`, where `HEX` is the first 12 characters of the commit id. The newest commit of each line of work gets the name, and the commits below it stay with it.
 
 A commit that a ref or a log of the clone still names gets no new name. Git can delete a commit that only a log names after that log entry expires.
 
@@ -749,11 +749,11 @@ Then the pane ends (`kill -TERM`, as in `worker stop`). Under the state lock, `d
 
 The inbox, `notes.md` and other entries of `.factory/workers/ID/` move to a new folder in `.factory/reviews/`: `ID`, `ID-2` and so on. If the first move must cross disks, Factory uses `.factory/state/reviews/` instead. Git ignores that folder. The output and `movedTo` name the destination. A link moves as a link. Factory checks up to 256 entries for other files and shows at most 20 names. Entries it cannot move and entries that arrive late stay in the worker folder. The output names the folder and the entries it can read.
 
-After the move, Factory reads the ignored files just before it runs `git worktree remove` without force. The reads of the work copy turn off the file monitor. If the last read or the removal fails, Factory tries to move the files back. The output names the files that could not go back. The dry run and the free give the count and up to 20 paths of the ignored files. Copy each ignored file that you want to keep before you free the worker. If work copy removal fails part way, the error names the ignored files that are gone and the ignored folders that can lack files. It says where the files that are left are, and how to finish the free. If Git does not know the folder as a work copy then, copy the files that you want to keep. Then move or delete the folder, and run the command again.
+After the move, Factory reads the ignored files just before it runs `git worktree remove` without force. The reads of the work copy turn off the file monitor. If the last read or the removal fails, Factory tries to move the files back. The output names the files that could not go back. The dry run and the free give the count and up to 20 paths of the ignored files. Copy each ignored file that you want to keep before you free the worker. If a `git am` is open in the work copy, the dry run and the free also name its patches, because the removal deletes them. If work copy removal fails part way, the error names the ignored files that are gone and the ignored folders that can lack files. It says where the files that are left are, and how to finish the free. If Git does not know the folder as a work copy then, copy the files that you want to keep. Then move or delete the folder, and run the command again.
 
 Factory deletes `worker.json`, `last-session`, `hold-word` and the last-seen line. It removes the worker folder only if it is empty. If the folder stays, `status` and `worker list` warn that it has no `worker.json`. The remaining folder does not reserve the id. The branch always stays. Delete or rename the branch before you use that id again in the same project. An open item keeps the worker id. The output names `item unassign`. If a step fails, the output names the next step.
 
-`--json` prints `factory.dismiss/v1` with the keys `home`, `idle`, `yes`, `freed` and `workers`. The row of the worker has `id`, `project`, `branch`, `head`, `openItems` and `stuck`. `openItems` is null when the board does not say what work the worker has. The row also has `keptCommits`, a list with `commit` and `ref`. Before a free, it lists the commits that the free would keep. A dry run and a free add the lists `ignored` and `inbox`, and the list `notes` when the worker has a `notes.md` file. A free also adds `ended` and `movedTo`. For a worker with a folder, the row has `id`, `project` (null), `folder`, `openItems` and `stuck` (an empty list). A dry run and a free add `settingsFile`, `settingsBackup`, `backupNamedBy`, `backupCopy`, `settingsState`, `givenBack`, `stays`, `notGivenBack` and `inbox`, and `notes` when the worker has a `notes.md` file. A free also adds `ended` and `movedTo`.
+`--json` prints `factory.dismiss/v1` with the keys `home`, `idle`, `yes`, `freed` and `workers`. The row of the worker has `id`, `project`, `branch`, `head`, `openItems` and `stuck`. `openItems` is null when the board does not say what work the worker has. The row also has `keptCommits`, a list with `commit` and `ref`. Before a free, it lists the commits that the free would keep. A dry run and a free add the lists `ignored`, `patches` and `inbox`, and the list `notes` when the worker has a `notes.md` file. `patches` names the patches of an open `git am`. If the work copy has too many tracked files to look for a separate git repo, the output says so, and the row has `reposUnsearched` (true). A free also adds `ended` and `movedTo`. For a worker with a folder, the row has `id`, `project` (null), `folder`, `openItems` and `stuck` (an empty list). A dry run and a free add `settingsFile`, `settingsBackup`, `backupNamedBy`, `backupCopy`, `settingsState`, `givenBack`, `stays`, `notGivenBack` and `inbox`, and `notes` when the worker has a `notes.md` file. A free also adds `ended` and `movedTo`.
 
 Each dry run or free adds `otherFiles` with `paths` and `reachedCap`. A free adds `otherFiles.remaining` if the worker folder stays. It has `folder`, `paths` and `reachedCap`.
 
@@ -814,10 +814,12 @@ The role text, the settings file, the folder and the proxy of a launch are check
 `shutdown`, and `reboot` outside the session, also name what ends with the session:
 
 - `Stopped the coordinator (it was busy).` or `Stopped the coordinator (state not known).` There is no such line for a coordinator that waited at its prompt, or for `shutdown` in the coordinator pane.
-- `Panes that end with the session: %7 (vim), %9 (zsh).` These are the live panes that are not panes of Factory, each with the program in front. After 20 names, the line ends with `and N more`.
+- `Panes that end with the session: %7 (vim), %9 (zsh).` These are the live panes that are not panes of Factory, each with the program in front. The list also has the first pane of the workers window if a program runs in it, a worker that started during the command, and a coordinator pane that is not in its usual place. After 20 names, the line ends with `and N more`.
 - `The list of the other panes of the session could not be read.` The session ends also then.
 
-With `--json`, `otherPanes` is a list with `pane` and `program`. The list is empty if there is no such pane, and in a `reboot` inside the session. It is `null` if Factory could not read the panes. If a `reboot` cannot start the session again, it prints these lines as warnings.
+If the coordinator got the signal and the session then does not end, the error says if the coordinator was busy.
+
+With `--json`, `workerStates` is a list with `id` and `state` for each stopped worker. `coordinatorState` is the state of the coordinator before the stop, or null if the command did not stop it. A state is `idle`, `busy` or `unknown`. For a worker whose program had ended, it is `ended`. `otherPanes` is a list with `pane` and `program`. The list is empty if there is no such pane, and in a `reboot` inside the session. It is `null` if Factory could not read the panes. If a `reboot` cannot start the session again, it prints these lines as warnings.
 
 `restart ID` stops the worker and starts it again with `--resume` and its session id. The id must have a record, else exit code 2. With no tmux session it exits with code 3 and names `factory start`. If the new session does not write its line, the command gives the launch error and keeps its remedy. If the launch gives no remedy, `restart` names `factory worker resume ID`.
 

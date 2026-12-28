@@ -13,18 +13,21 @@ If you have 0.11.0 or 0.11.1, install the new version: `npm install --global @de
 ### Added
 
 - Before `dismiss` removes a work copy, it gives a name under `refs/factory/kept/` to each older commit that only that work copy names. It shows the names, and `--json` lists them in `keptCommits`. They stay in the clone until you delete them.
-- `send` names a typed draft of one line that it deletes from the input box. With `--json`, `deletedDraft` holds the text.
-- `shutdown`, and `reboot` outside the factory session, name a coordinator that was busy and the other panes that end with the session. With `--json`, `otherPanes` lists the panes.
+- `dismiss` stops for a separate git repo in a folder with tracked files, and names it. It also names the patches of an open `git am` that the removal deletes.
+- `send` names each typed draft that its keys delete, or may delete, from the input box. With `--json`, `drafts` lists them.
+- `shutdown`, and `reboot` outside the factory session, name a coordinator that was busy and the other panes that end with the session. With `--json`, `otherPanes` lists the panes, and `workerStates` and `coordinatorState` give the states before the stop.
 - `upgrade` and `state repair --undo` name the old backups that they delete. With `--json`, `removedBackups` lists them.
 - `refresh --result` says when a folder question is answered and the session runs again. It also says when the coordinator was not restarted, and names the command.
 
 ### Changed
 
 - A command finds the factory also from the project folder that `init` cloned from. If exactly one factory has a clone of that repo, the command uses it and names it in one line on standard error. If more than one can fit, it stops and names the folders. If none fits, the message names up to three of your factory folders.
+- A command in a git hook uses the repo of its current folder, not the repo of the hook. `init` also no longer reads `GIT_DIR` or `GIT_WORK_TREE`.
 
 ### Fixed
 
 - When the removal of a work copy fails part way, `dismiss` also names the folders that can lack files, where the other files are, and how to finish.
+- For a commit that no branch holds, `dismiss` gives a command that also works during a rebase.
 - The README of the board mod says how Claude Code 2.1.339 and later install it: at user scope, with no question.
 - The board mod shows the error of a failed command, also if a warning comes before it.
 

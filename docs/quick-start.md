@@ -238,7 +238,7 @@ The first command is a dry run. It prints the steps and changes nothing. Read it
 
 The second command frees the worker. It ends the pane, removes the work copy and deletes the record. The inbox, notes and other worker files move to a reviews folder. The output names the destination and any files that stay in the worker folder. The branch `worker/alpha` stays. If your watch reports `ended` after the dismiss, that is normal.
 
-A changed or untracked file in the work copy gives `STUCK:`. So does a detached HEAD that no branch holds. Older commits that only the work copy names do not stop the command. The free keeps them in the clone under `refs/factory/kept/` and names them (see [Dismiss a worker](https://github.com/dean0x/factory/blob/main/docs/commands.md#dismiss-a-worker)). The command does not look for work that is not pushed.
+A changed or untracked file in the work copy gives `STUCK:`. So does a separate git repo in a folder with tracked files, and a detached HEAD that no branch holds. Older commits that only the work copy names do not stop the command. The free keeps them in the clone under `refs/factory/kept/` and names them (see [Dismiss a worker](https://github.com/dean0x/factory/blob/main/docs/commands.md#dismiss-a-worker)). The command does not look for work that is not pushed.
 
 ## 11. Update
 

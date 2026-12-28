@@ -49,7 +49,7 @@ When you push the config repo, only `factory.yaml`, `.gitignore` and `setup/` go
 
 - `factory dismiss ID` is a dry run. It shows what a free deletes.
 - `factory dismiss ID --yes` removes the work copy, with the files that git ignores there. It also deletes the record of the worker. Its inbox, notes and other worker files move to a reviews folder. The output names the destination and any files that stay in the worker folder. Copy each ignored file that you want to keep first.
-- A changed or untracked file stops the free. So does a detached HEAD that no branch holds. The free does not look for work that is not pushed. An open item gives a warning.
+- A changed or untracked file stops the free. So does a separate git repo in a folder with tracked files, and a detached HEAD that no branch holds. The free does not look for work that is not pushed. An open item gives a warning.
 - Before the free removes the work copy, it gives a name under `refs/factory/kept/` to each older commit that only the work copy names. The names stay in the clone until you delete them. See [Dismiss a worker](commands.md#dismiss-a-worker).
 - The branch always stays.
 - For a worker in a folder of yours, `dismiss` never deletes, moves or empties the folder. The last `dismiss` of the folder takes the entries of Factory out of its settings file.
