@@ -22,6 +22,7 @@ import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
 import { blockRenamesOf } from '../migrate/files.js';
+import { stateRecordChoices } from '../migrate/state.js';
 import {
   actionTreeStates,
   blockMergeActions,
@@ -338,6 +339,10 @@ const upgradeAt = async (
     level: 'warn',
     text: `${file}: ${configValueWarning}${backupPath === undefined ? '' : ` The backup is in ${backupPath}.`}`,
   }));
+  const recordChoices = state.value.kind === 'migrate' ? stateRecordChoices(state.value.raw) : [];
+  const recordWarnings = (backupPath: string | null): string[] => recordChoices.map(({ from, to }) =>
+    `${upgrade.state.spec.file}: The record for ${to} stays instead of the record for ${from}.` +
+    (backupPath === null ? '' : ` The backup is in ${backupPath}.`));
   // A role text above the cap is a warning only: the run writes its files, and no worker starts until the text is shorter.
   const roleSizeWarning = roleTextSizeWarning(blockSet.value.templates, commandText(commands.upgrade));
   const roleSizeWarnings = roleSizeWarning === null ? [] : [roleSizeWarning];
@@ -396,9 +401,12 @@ const upgradeAt = async (
     hookSettings: readonly string[] = [],
     stop?: CliError,
     changesStay = otherChanges,
-  ): CliResult<UpgradeOutput> =>
-    ok({
-      lines: tree ? [...lines.filter((line) => line.level === 'warn' || line.alwaysPrint), ...extra]
+  ): CliResult<UpgradeOutput> => {
+    const records = options.dryRun || (backupPath !== null && changesStay) ? recordWarnings(backupPath) : [];
+    const jsonWarnings = [...skips, ...keeps, ...templateNotes].map(({ text }) => text).concat(records);
+    return ok({
+      lines: tree ? [...lines.filter((line) => line.level === 'warn' || line.alwaysPrint), ...extra,
+        ...records.map((text): OutLine => ({ level: 'warn', text }))]
         : [...lines, ...extra].filter((line) => !skips.includes(line) && !templateNotes.includes(line)),
       json: {
         schema: schemaIds.upgrade,
@@ -406,17 +414,18 @@ const upgradeAt = async (
         dryRun: options.dryRun,
         changed: changesStay || (options.dryRun ? oldHookDue : oldHookRemoved),
         ...summary,
-        ...(skips.length + keeps.length + templateNotes.length === 0 ? {} : { warnings: [...skips, ...keeps, ...templateNotes].map(({ text }) => text) }),
+        ...(jsonWarnings.length === 0 ? {} : { warnings: jsonWarnings }),
         ...(keptSettings.length === 0 ? {} : { hookSettingsBackups: keptSettings.map(({ path }) => path) }),
         backup: backupPath,
         blockBackups: blockBackups.map((saved) => saved.path),
         committed,
         hookSettings,
       },
-      warnings: [...warnings, ...extra.filter((line) => line.level === 'warn').map((line) => line.text)],
+      warnings: [...warnings, ...extra.filter((line) => line.level === 'warn').map((line) => line.text), ...records],
       failed: stop !== undefined,
       ...(stop === undefined ? {} : { exitCode: exitCodeFor(stop), part: isPartialSave(stop) }),
     });
+  };
 
   const writtenSettings: string[] = [];
   const keptSettings: KeptSettings[] = [];
@@ -630,7 +639,7 @@ const upgradeAt = async (
     const stateChanged = land?.committed ?? false;
     const finished = async (): Promise<CliResult<UpgradeOutput>> => failed(failure(
       `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}${registrationUnchanged} The backup is in ${backupPath}. ${stateSaveWords.waitForLock}`,
-    ).error, [], stateChanged);
+    ).error, tree ? [] : recordWarnings(backupPath).map((text) => ({ level: 'warn', text })), stateChanged);
     if (!(await checkHeld()).ok) return finished();
     const pruned = needsLock ? await pruneBases(deps, layout) : ok(undefined);
     if (!(await checkHeld()).ok) return finished();
@@ -673,7 +682,7 @@ const upgradeAt = async (
       facts.push(...valueLines(backupPath), ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines, ...indexed);
       return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
     }
-    const facts = [stateFact,
+    const facts = [stateFact, ...recordWarnings(backupPath),
       ...[...valueLines(backupPath), ...hookLines, ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines].map(({ text }) => text)];
     return err(withErrorFacts(hookApplied.error, facts));
   }

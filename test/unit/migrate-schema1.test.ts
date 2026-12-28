@@ -219,6 +219,13 @@ describe('state migration, schema 1 to 2', () => {
     expect(migrated).not.toHaveProperty('blocks.protocol');
   });
 
+  it.each([{ protocol: 1, worker: 2 }, { worker: 2, protocol: 1 }])(
+    'keeps the record of the present block name in %j',
+    (blocks) => {
+      expect(valueOf(migrateState(state(blocks)))).toMatchObject({ blocks: { worker: 2 } });
+    },
+  );
+
   it('refuses a state that is not a mapping, and blocks that are not a mapping', () => {
     expect(migrateState([]).ok).toBe(false);
     expect(migrateState({ schema_version: 1, blocks: [] }).ok).toBe(false);

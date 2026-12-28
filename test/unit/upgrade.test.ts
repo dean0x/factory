@@ -2825,6 +2825,20 @@ describe('upgrade: a node of schema 1', () => {
     expect(deps.files.has(`${BACKUP}/factory.local.yaml`)).toBe(false);
   });
 
+  it.each([false, true])('names the block record that stays when both names are present (dry run: %s)', async (dryRun) => {
+    const { deps } = makeOldNode({ seed: (fake) => {
+      fake.seed(NODE_JSON, JSON.stringify({ schema_version: 1, created_with: '0.1.0', blocks: { worker: 2, protocol: 1 } }));
+    } });
+    const original = text(deps, NODE_JSON);
+    const output = success(await upgrade(deps, currentSpec, { dryRun }));
+    const line = '.factory/node.json: The record for worker stays instead of the record for protocol.';
+    const warning = dryRun ? line : `${line} The backup is in .factory/backups/2030-01-02T03-04-05-678Z.`;
+    expect(output.warnings.filter((message) => message.startsWith(line))).toEqual([warning]);
+    expect(output.json.warnings).toContain(warning);
+    expect(output.lines.some(({ text }) => text.startsWith(line))).toBe(false);
+    expect(deps.files.get(dryRun ? NODE_JSON : `${BACKUP}/.factory/node.json`)).toBe(original);
+  });
+
   it('moves the files, migrates the config and the state, renames the block, and commits once', async () => {
     const { deps, gitSince } = makeOldNode();
     const output = success(await upgrade(deps));
