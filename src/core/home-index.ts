@@ -251,17 +251,19 @@ const readEntries = async (deps: Deps, command: CommandText): Promise<CliResult<
 const projectsOf = (entries: readonly HomeEntry[]): readonly IndexedProject[] =>
   entries.flatMap((entry) => entry[homeIndex.keys.projects].map((project) => ({ home: entry[homeIndex.keys.home], project })));
 
-/** The candidates whose home still holds its config file. Each home is checked once. */
-const presentOf = async (deps: Deps, candidates: readonly IndexedProject[]): Promise<readonly IndexedProject[]> => {
-  const present: IndexedProject[] = [];
-  const checked = new Map<string, boolean>();
+/**
+ * The candidates whose home is not known to be gone. A home that cannot be checked counts, so no other home is chosen in its
+ * place. Each home is checked once.
+ */
+const notGoneOf = async (deps: Deps, candidates: readonly IndexedProject[]): Promise<readonly IndexedProject[]> => {
+  const kept: IndexedProject[] = [];
+  const checked = new Map<string, HomeState>();
   for (const candidate of candidates) {
-    const known = checked.get(candidate.home);
-    const exists = known ?? (await homeExists(deps, candidate.home));
-    checked.set(candidate.home, exists);
-    if (exists) present.push(candidate);
+    const state = checked.get(candidate.home) ?? (await homeStateOf(deps, candidate.home));
+    checked.set(candidate.home, state);
+    if (state !== 'gone') kept.push(candidate);
   }
-  return present;
+  return kept;
 };
 
 /** How to name the home. Some commands have no home flag, so the folder comes first. */
@@ -292,9 +294,9 @@ const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command
   const folder = await deps.fs.realpath(deps.cwd);
   if (!folder.ok) return folder;
   const holding = projectsOf(entries).filter(({ project }) => isSameOrInside(project, folder.value));
-  const present = await presentOf(deps, holding);
+  const candidates = await notGoneOf(deps, holding);
   return homeOfMatch(
-    matchFolder(present, folder.value),
+    matchFolder(candidates, folder.value),
     `the folder ${folder.value} is in a project of more than one ${places.folder}`,
     command,
   );
@@ -394,12 +396,12 @@ const homeOfRepo = async (deps: Deps, entries: readonly HomeEntry[], command: Co
   if (!real.ok) return real;
   if (basename(real.value) !== GIT_ENTRY) return ok(null);
   const repo = dirname(real.value);
-  const present = await presentOf(
+  const candidates = await notGoneOf(
     deps,
     projects.filter(({ project }) => comparable(deps, project) === comparable(deps, repo)),
   );
   const listed = homeOfMatch(
-    matchOfHomes(present.map(({ home }) => home)),
+    matchOfHomes(candidates.map(({ home }) => home)),
     `the git repo ${repo} belongs to a project of more than one ${places.folder}`,
     command,
   );
