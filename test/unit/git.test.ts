@@ -370,14 +370,27 @@ it('allows only the shared save to advance the state commit', () => {
 });
 
 describe('git: the commit that HEAD names', () => {
-  const head = (run: RunHandler) => headOf(createFakeDeps({ cwd: WS, run }), '/w/node/.factory');
+  const dir = '/w/node/work-copies/web/alpha';
+  const head = (run: RunHandler) => headOf(createFakeDeps({ cwd: WS, run }), dir);
 
-  it('is the commit id when the repo has a commit', async () => {
-    expect(await head(() => exited(0, 'abc123\n'))).toEqual({ ok: true, value: 'abc123' });
+  it('is the full commit id when the repo has a commit', async () => {
+    const id = 'a'.repeat(40);
+    expect(await head(() => exited(0, `${id}\n`))).toEqual({ ok: true, value: id });
   });
 
-  it('is null when the repo has no commit', async () => {
-    expect(await head(() => exited(128))).toEqual({ ok: true, value: null });
+  it('is null when the new branch has no commit', async () => {
+    const { handler } = gitHandler({ repos: { [dir]: {} }, headBranches: { [dir]: 'new' } });
+    expect(await head(handler)).toEqual({ ok: true, value: null });
+  });
+
+  it('is an error when git reports a numeric failure', async () => {
+    expect(await head(() => exited(128))).toMatchObject({
+      ok: false, error: { message: `cannot read the last commit of ${dir}: git exited with 128` },
+    });
+  });
+
+  it('is an error when git exits successfully without a full id', async () => {
+    expect(await head(() => exited(0, 'abc123\n'))).toMatchObject({ ok: false });
   });
 
   it('is an error when git cannot run', async () => {

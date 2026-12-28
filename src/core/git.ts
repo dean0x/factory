@@ -501,12 +501,24 @@ export const ignoredPathsOf = async (
   return ok(ignored);
 };
 
-/** The commit that HEAD names, or null when the repo has no commit. It is an error when git cannot run. */
-export const headOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string | null>> => {
-  const result = await gitAt(deps, dir, options)(['rev-parse', '--verify', HEAD_REV]);
-  if (!result.ok) return failure(`cannot read the last commit of ${dir}: ${result.error.message}`);
-  return ok(result.value.exitCode === 0 ? result.value.stdout.trim() : null);
+/** The exit code of `git rev-parse -q --verify` for a name that git does not find: the repo has no commit. */
+const GIT_NOT_FOUND_EXIT = 1;
+
+const headWith = async (run: GitRun, dir: string): Promise<CliResult<string | null>> => {
+  const what = `cannot read the last commit of ${dir}`;
+  const result = await run(['rev-parse', '-q', '--verify', HEAD_REV]);
+  if (!result.ok) return failure(`${what}: ${result.error.message}`);
+  if (result.value.exitCode === 0) {
+    const id = result.value.stdout.trim();
+    return isObjectId(id) ? ok(id) : failure(`${what}: git did not print a full commit id`);
+  }
+  if (result.value.exitCode === GIT_NOT_FOUND_EXIT) return ok(null);
+  return failure(`${what}: git exited with ${result.value.exitCode}`);
 };
+
+/** The commit that HEAD names, or null when the repo has no commit. A failed read is an error. */
+export const headOf = (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string | null>> =>
+  headWith(gitAt(deps, dir, options), dir);
 
 /** The prefix of the full name of a local branch. */
 const BRANCH_REFS = 'refs/heads/';
@@ -538,24 +550,9 @@ export const isOnBranch = async (deps: Deps, dir: string, commit: string): Promi
   return ok(result.value.stdout.trim() !== '');
 };
 
-/** The exit code of `git rev-parse -q --verify` for a name that git does not find: the repo has no commit. */
-const GIT_NOT_FOUND_EXIT = 1;
-
-/**
- * As `headOf`, for the state repo at `dir`. Only the exit code that means "not found" (1, with the quiet form of `rev-parse`) is a repo
- * with no commit. Any other exit code is an error, so a HEAD that git cannot read is never taken for a repo with no commit.
- */
-export const stateHeadOf = async (deps: Deps, dir: string): Promise<CliResult<string | null>> => {
-  const what = `cannot read the last commit of ${dir}`;
-  const result = await stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS })(['rev-parse', '-q', '--verify', HEAD_REV]);
-  if (!result.ok) return failure(`${what}: ${result.error.message}`);
-  if (result.value.exitCode === 0) {
-    const id = result.value.stdout.trim();
-    return isObjectId(id) ? ok(id) : failure(`${what}: git did not print a full commit id`);
-  }
-  if (result.value.exitCode === GIT_NOT_FOUND_EXIT) return ok(null);
-  return failure(`${what}: git exited with ${result.value.exitCode}`);
-};
+/** As `headOf`, for the state repo at `dir`. */
+export const stateHeadOf = (deps: Deps, dir: string): Promise<CliResult<string | null>> =>
+  headWith(stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS }), dir);
 
 /** One path of `git status`: its state in the index, its state in the work tree, and the path in the repo. */
 export interface StatusEntry {

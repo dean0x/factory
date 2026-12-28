@@ -16,6 +16,7 @@ import {
   type GitReadOptions,
   type IgnoredList,
   type MarkedChange,
+  type StatusEntry,
 } from '../core/git.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
@@ -81,7 +82,7 @@ const clearMarks = (workCopy: string, { path, skipWorktree, assumeUnchanged }: M
 
 /** The reason and the step for the changed and untracked files of a work copy, or an empty list for a clean work copy. */
 const changedFiles = (
-  workCopy: string, entries: readonly { readonly path: string; readonly mark?: MarkedChange }[],
+  workCopy: string, entries: readonly (StatusEntry & { readonly mark?: MarkedChange })[],
 ): readonly DismissStop[] => {
   if (entries.length === 0) return [];
   const one = entries.length === 1;
@@ -97,10 +98,21 @@ const changedFiles = (
   }
   const more = marked.length - shown;
   if (more > 0) clear.push(more === 1 ? 'There is 1 more marked file.' : `There are ${more} more marked files.`);
+  const stagedDeletion = entries.some(({ index }) => index === 'D');
+  if (stagedDeletion || entries.some(({ tree }) => tree === 'D')) {
+    const git = `git -C ${pathWord(workCopy)}`;
+    const restore = `${git} --literal-pathspecs restore`;
+    clear.push(`Check the deleted files with "${git} status --short".`);
+    if (stagedDeletion) clear.push(`If you want to undo a staged deletion, run "${restore} --staged -- PATH".`);
+    clear.push(`If a file that you want to keep is missing, run "${restore} -- PATH".`);
+    clear.push('Replace PATH with the file path. Restore these files before you commit.');
+  } else {
+    clear.push(one ? 'Commit it, or delete it yourself.' : 'Commit them, or delete them yourself.');
+  }
   return [
     {
       reason: `${paths.length} ${one ? 'file is' : 'files are'} changed and not saved in Git: ${namedFiles(paths)}`,
-      remedy: [...clear, one ? 'Commit it, or delete it yourself.' : 'Commit them, or delete them yourself.'].join(' '),
+      remedy: clear.join(' '),
     },
   ];
 };

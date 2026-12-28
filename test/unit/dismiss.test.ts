@@ -577,8 +577,27 @@ describe('inboxFilesIn', () => {
 
 describe('dismiss ID: the work that the removal would lose', () => {
   type Case = readonly [string, GitFixture, string];
+  const reviewDeleted = `Check the deleted files with "git -C ${ALPHA} status --short".`;
+  const restoreMissing = `If a file that you want to keep is missing, run "git -C ${ALPHA} --literal-pathspecs restore -- PATH".`;
+  const beforeCommit = 'Replace PATH with the file path. Restore these files before you commit.';
   const stops: readonly Case[] = [
     ['an untracked file is there', { status: { [ALPHA]: '?? notes/new.md\0' } }, 'notes/new.md'],
+    [
+      'only a tracked file was deleted',
+      { status: { [ALPHA]: ' D src/deleted.ts\0' } },
+      `1 file is changed and not saved in Git: src/deleted.ts. ${reviewDeleted} ${restoreMissing} ${beforeCommit}`,
+    ],
+    [
+      'one tracked file changed and another was deleted',
+      { status: { [ALPHA]: ' M src/changed.ts\0 D src/deleted.ts\0' } },
+      `2 files are changed and not saved in Git: src/changed.ts, src/deleted.ts. ${reviewDeleted} ${restoreMissing} ${beforeCommit}`,
+    ],
+    [
+      'a deletion is staged',
+      { status: { [ALPHA]: 'D  src/deleted.ts\0' } },
+      `1 file is changed and not saved in Git: src/deleted.ts. ${reviewDeleted} ` +
+        `If you want to undo a staged deletion, run "git -C ${ALPHA} --literal-pathspecs restore --staged -- PATH". ${restoreMissing} ${beforeCommit}`,
+    ],
     ['a tracked file changed', { status: { [ALPHA]: ' M src/changed.ts\0' } }, '1 file is changed and not saved in Git: src/changed.ts. Commit it, or delete it yourself.'],
     [
       'three files changed',
@@ -1701,6 +1720,25 @@ describe('dismiss ID --yes: the second look at the commits', () => {
     expect(textOf(output)).toContain(`The commit ${OLDER} stays on another branch.`);
     expect(output.json).toMatchObject({ workers: [{ branch: null, head: OLDER }] });
     expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it('keeps the work copy when Git cannot read a detached HEAD after the pane ends', async () => {
+    const headBranches: Record<string, string | null> = {};
+    const made = await make({ workers: [{ id: 'alpha' }], git: { headBranches } });
+    const changed = changingDeps(made, () => { headBranches[ALPHA] = null; });
+    const deps: FakeDeps = {
+      ...changed,
+      run: async (command, args, options) =>
+        command === 'git' && args[1] === ALPHA && args.includes('rev-parse') && args.at(-1) === 'HEAD' && headBranches[ALPHA] === null
+          ? exited(128) : changed.run(command, args, options),
+    };
+    const result = await runDismiss(deps, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining(`cannot read the last commit of ${ALPHA}: git exited with 128`) },
+    });
+    expect(removals(made)).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('valid');
   });
 
   it('keeps the work copy when git can not read the commits after the pane ended', async () => {
