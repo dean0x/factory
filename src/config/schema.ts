@@ -68,7 +68,9 @@ const ownerSchema = z.strictObject({
  */
 const sharedSessionSchema = z.strictObject({
   [keys.session.permissionMode]: z.unknown().optional(),
-  [keys.session.agent]: z.string().min(1).default(values.agent),
+  [keys.session.agent]: z.string()
+    .regex(/^[A-Za-z0-9_][A-Za-z0-9_-]*$/, 'must be one plain name. Use only letters, digits, - and _. Start with a letter, digit or _.')
+    .default(values.agent),
   [keys.session.effort]: z.enum(values.efforts, { error: `must be one of: ${values.efforts.join(', ')}` }),
   [keys.session.model]: z.string().min(1),
   [keys.session.idleCompaction]: z.boolean({ error: 'must be true or false' }).default(values.defaultIdleCompaction),

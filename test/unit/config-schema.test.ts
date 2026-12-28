@@ -317,9 +317,9 @@ describe('config schema 2', () => {
     });
   });
 
-  describe('session.agent', () => {
-    it('accepts any name, and defaults to claude when the key is missing', () => {
-      for (const agent of ['claude', 'codex', 'claude-code']) {
+  describe('the agent setting takes one plain name', () => {
+    it('takes one plain name and defaults to claude when the key is absent', () => {
+      for (const agent of ['claude', 'codex', 'claude-code', '_Agent_2', '2nd-agent']) {
         const named = sampleObject();
         named['session'].agent = agent;
         expect(parsedOf(named).core.session.agent).toBe(agent);
@@ -329,14 +329,20 @@ describe('config schema 2', () => {
       expect(parsedOf(raw).core.session.agent).toBe('claude');
     });
 
-    it.each(['', 1, true, null, ['claude']])(
-      'refuses the agent %j, and names the key as a bad value, not as an unknown key',
+    it.each(['tools/claude', '-claude', 'agent=name', 'agent name', '', 'agent:name', 'agent.name', 'agent\n'])(
+      'names the rule when %j is not one plain agent name',
       (agent) => {
-        const message = check((raw) => (raw['session'].agent = agent));
-        expect(message).toContain('session.agent:');
-        expect(message).not.toContain('unknown key');
+        expect(check((raw) => (raw['session'].agent = agent))).toBe(
+          'session.agent: must be one plain name. Use only letters, digits, - and _. Start with a letter, digit or _.',
+        );
       },
     );
+
+    it.each([1, true, null, ['claude']])('names the key when %j is not text', (agent) => {
+      const message = check((raw) => (raw['session'].agent = agent));
+      expect(message).toContain('session.agent:');
+      expect(message).not.toContain('unknown key');
+    });
   });
 
   describe('limits.idle_after', () => {
