@@ -386,6 +386,7 @@ describe('pr merge --wait', () => {
     ['a moved head during the wait', [reply(pending), reply({ headRefOid: moved })], 'head-moved', 3, 'HEAD MOVED'],
     ['a moved head after the wait', [reply(), reply({ headRefOid: moved })], 'head-moved', 3, 'HEAD MOVED'],
     ['a failed check', [reply(failed)], 'failed', 3, 'FAILED'],
+    ['a failed check after the wait', [reply(), reply(failed)], 'failed', 3, 'FAILED'],
     ['a changed review during the wait', [reply(pending), reply({ reviewDecision: 'CHANGES_REQUESTED' })], 'review-changed', 3, 'REVIEW CHANGED'],
     ['a changed review after the wait', [reply(), reply({ reviewDecision: 'CHANGES_REQUESTED' })], 'review-changed', 3, 'REVIEW CHANGED'],
     ['a read failure', [], 'unreadable', 1, 'UNREADABLE'],

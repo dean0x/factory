@@ -205,6 +205,13 @@ it('does not report a clear of a known session as a finish', async () => {
   expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%3', state: 'ready' })]);
 });
 
+it('does not report a clear during a watch as a finish', async () => {
+  const { world, answer, watch } = fixture([busy(alpha)]);
+  answer(alpha, 'I started.', 0, 'tool_use');
+  world.onSleep = () => { world.rows = [{ ...alpha, sessionId: beta.sessionId }, session(3)]; };
+  expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%3', state: 'ready' })]);
+});
+
 it('reports all finishes from one poll', async () => {
   const { world, answer, watch } = fixture([busy(alpha), busy(beta)]);
   world.onSleep = () => { world.rows = [alpha, beta]; answer(alpha, 'First.'); answer(beta, 'Second.'); };
