@@ -14,6 +14,7 @@ import { err, ok, type Result } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import {
   address as addressNames,
+  childReasons,
   commandLines,
   commands,
   commandText,
@@ -293,7 +294,11 @@ const runAddChild = async (
 
   const answer = await fileTransport(deps, registry).ping(target.value.address);
   if (answer.kind === 'unknown') {
-    return failure(`cannot add the child: ${answer.reason}`, `Start the child. ${ADD_AGAIN}`);
+    const remedy =
+      answer.reason === childReasons.noConfig
+        ? `Check the path. For a new child, run "${commandText(commands.init)}" first: it prints the folder of the child.`
+        : `Run "${commandText(commands.doctor)}" in the folder of the child to see the detail.`;
+    return failure(`cannot add the child: ${answer.reason}`, `${remedy} ${ADD_AGAIN}`);
   }
   if (answer.id === config.core.node.id) {
     return failure(
@@ -372,7 +377,7 @@ const refuseDelivery = (result: Exclude<DeliverResult, { readonly kind: 'written
   const children = `${commandText(commands.node)} ${nodeCommands.children}`;
   switch (result.kind) {
     case 'notAnswering':
-      return notReady(stopped(id, nodeSendReasons.notAnswering), `Start the child. Run "${children}" to see its state. ${again}`);
+      return notReady(stopped(id, nodeSendReasons.notAnswering), `Run "${children}" to see the reason, and repair the child. ${again}`);
     case 'mismatch':
       return result.stranded === null
         ? failure(

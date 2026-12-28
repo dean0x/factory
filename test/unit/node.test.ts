@@ -225,12 +225,12 @@ describe('node add-child', () => {
     expect(childrenInFile(deps)).toEqual([{ id: 'web', address: 'file:///w/web-factory' }]);
   });
 
-  it('fails for a child whose folder does not exist, says why and tells to start the child', async () => {
+  it('fails for a child whose folder does not exist, says why and names init', async () => {
     const result = await node(make(), 'add-child', '/w/none');
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) {
       expect(result.error.message).toBe('cannot add the child: no factory.yaml found there');
-      expect(result.error.hint).toBe('Start the child. Then run "factory node add-child" again.');
+      expect(result.error.hint).toBe('Check the path. For a new child, run "factory init" first: it prints the folder of the child. Then run "factory node add-child" again.');
     }
   });
 
@@ -240,6 +240,7 @@ describe('node add-child', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) {
       expect(result.error.message).toBe(`cannot add the child: ${childReasons.configInvalid}`);
+      expect(result.error.hint).toBe('Run "factory doctor" in the folder of the child to see the detail. Then run "factory node add-child" again.');
       expect(result.error.message).not.toContain('session.effort');
       expect(result.error.message).not.toContain('wild');
     }
@@ -915,6 +916,11 @@ describe('node send', () => {
     expect(exitCodeOf[error.kind]).toBe(code);
     expect(error.hint).toMatch(/"[a-z]+ [^"]+"/);
     if (reason !== null) expect(error.message).toContain(reason);
+  });
+
+  it('names the command that shows the reason when the child does not answer, and does not tell to start it', async () => {
+    const error = await refused(sendable({ homes: { [CHILD]: null } }));
+    expect(error.hint).toBe('Run "factory node children" to see the reason, and repair the child. Then run "factory node send web --file FILE" again.');
   });
 
   it('exits 2 for a missing id, a missing --file and an extra word', async () => {

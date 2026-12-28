@@ -888,7 +888,7 @@ A bad address gives exit code 2. These cases give exit code 1 and name a remedy:
 
 `node children` pings each child and shows its state. The state is `ok` when the child answers with the id that the config lists. It is `mismatch` when the child answers with another id, and `unknown` when it does not answer. `node children --json` has the same states, and `factory doctor` fails the check `children` for a `mismatch`.
 
-The ping reads only the `factory.yaml` of the child. A child whose `factory.yaml` is absent, can not be read or is not valid shows `unknown` with a fixed reason and no key names. `add-child` refuses such a child with exit code 1. Run `factory doctor` in the child folder to see the detail.
+The ping reads only the `factory.yaml` of the child. A child whose `factory.yaml` is absent, can not be read or is not valid shows `unknown` with a fixed reason and no key names. `add-child` refuses such a child with exit code 1. If the child has no `factory.yaml`, run `factory init` for it first. In the other cases, run `factory doctor` in the child folder to see the detail.
 
 A node on layer 1 or above can hold workers. A node on layer 2 or above holds workers and child nodes at the same time. A worker is on layer 0. `factory worker new` works on every layer from 1, and the worker file `.factory/roles/worker.md` is written on every layer from 1.
 
@@ -932,7 +932,7 @@ Every failure prints `cannot send to ID: REASON` and one remedy line that names 
 | 0 | The file is written. | Tell the child to read the file. |
 | 1 | A fault of the file system, for example no `.factory` folder in the child. Or the id of the child differs from the config. | Check the folder, its rights and the free space. For another id, run `factory node children`. Fix the child, or run `factory node remove-child ID` and add it again. If the message names a file, delete it with `rm`. |
 | 2 | The command line or the file is wrong: the id is not a child, `--file` is absent, or FILE is bad. | Run `factory node children` for the ids. Fix the file. Run the command again. |
-| 3 | Not ready: the child does not answer. | Start the child. Run the command again. |
+| 3 | Not ready: the child does not answer. | Run `factory node children` to see the reason. Repair the child. Run the command again. |
 The session name is the id of the child. A reader can see a partial file during the write, because the command creates the file in place. Tell the child about the file after the command ends.
 
 ### Show the tree of child nodes
@@ -950,7 +950,7 @@ The first line is the verdict line: `OK:` or `CHECK:`, the id, the layer, and th
 CHECK: top (layer 3): nodes 3, unknown 1, mismatch 0, warnings 0
   mid  ok  workers 0, in progress 0, requests 0, children 2  12s
     web  ok  workers 2, in progress 1, requests 0, children 0  8s  reported by mid
-    api  unknown: the child has no report file  reported by mid
+    api  unknown: the child has no report file: run "factory status" in that factory folder  reported by mid
 ```
 
 The state of a line is one of these:
