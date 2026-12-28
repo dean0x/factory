@@ -107,6 +107,71 @@ export const agentPaneListArgs = (): TmuxArgs =>
 export const paneListArgs = (id: string): TmuxArgs =>
   call('list-panes', '-s', '-t', windowTarget(id, ''), '-F', PANE_LIST_FORMAT);
 
+/** The flags of the fields: `1` is true and `0` is false. Any other text gives null. */
+const flagsOf = (fields: readonly string[]): readonly boolean[] | null => {
+  const flags: boolean[] = [];
+  for (const field of fields) {
+    if (field !== '0' && field !== '1') return null;
+    flags.push(field === '1');
+  }
+  return flags;
+};
+
+/**
+ * Lists every pane of the session with the facts that tell a pane of factory from another one. tmux compares each mark, so no
+ * text of a mark is read. The two texts of the program come last. `parseSessionPanes` reads the output.
+ */
+export const sessionPaneListArgs = (id: string): TmuxArgs =>
+  call('list-panes', '-s', '-t', windowTarget(id, ''), '-F', [
+    PANE_ID_FORMAT,
+    '#{pane_dead}',
+    optionIs(tmuxNames.optionWorker, ''),
+    optionIs(tmuxNames.optionNode, id),
+    optionIs(tmuxNames.optionSlot, tmuxNames.slotBoard),
+    optionIs(tmuxNames.optionSpare, '1'),
+    `#{==:#{window_name},${tmuxNames.windowRefresh}}`,
+    '#{pane_current_command}',
+    '#{pane_start_command}',
+  ].join(FIELD_SEPARATOR));
+
+export interface SessionPane {
+  readonly paneId: string;
+  readonly dead: boolean;
+  readonly worker: boolean;
+  readonly coordinator: boolean;
+  readonly board: boolean;
+  /** True for the empty pane that a new workers window starts with. */
+  readonly spare: boolean;
+  /** True when the pane is in a window with the name of the refresh window. */
+  readonly refreshWindow: boolean;
+  /** The program in front in the pane. */
+  readonly program: string;
+  /** The command that made the pane, as tmux shows it. It can hold a token, so no output shows it. */
+  readonly startCommand: string;
+}
+
+/** The count of fields before the program: the id and the six flags of the read. */
+const FIELDS_BEFORE_PROGRAM = 7;
+
+/** Reads the output of the call from `sessionPaneListArgs`. The error names no text of the output. */
+export const parseSessionPanes = (text: string): Result<readonly SessionPane[], string> => {
+  const panes: SessionPane[] = [];
+  for (const line of text.split('\n').filter((part) => part !== '')) {
+    const fields = line.split(FIELD_SEPARATOR);
+    const [paneId = '', , , , , , , program = ''] = fields;
+    const flags = flagsOf(fields.slice(1, FIELDS_BEFORE_PROGRAM));
+    if (fields.length <= FIELDS_BEFORE_PROGRAM + 1 || !isPaneId(paneId) || flags === null) {
+      return err('the read gives a line that is not the line of a pane');
+    }
+    const [dead = false, noWorker = false, coordinator = false, board = false, spare = false, refreshWindow = false] = flags;
+    panes.push({
+      paneId, dead, worker: !noWorker, coordinator, board, spare, refreshWindow, program,
+      startCommand: fields.slice(FIELDS_BEFORE_PROGRAM + 1).join(FIELD_SEPARATOR),
+    });
+  }
+  return ok(panes);
+};
+
 /** Prints the line of one pane, in the format of the pane list. `parsePaneList` reads the output. */
 export const paneReadArgs = (pane: string): TmuxArgs => call('display-message', '-p', '-t', pane, PANE_LIST_FORMAT);
 
@@ -173,16 +238,6 @@ export interface PaneBind {
 
 /** The count of fields before the start command: the id, the pid, the end flag and the two flags of the read. */
 const FIELDS_BEFORE_START = 5;
-
-/** The flags of the fields: `1` is true and `0` is false. Any other text gives null. */
-const flagsOf = (fields: readonly string[]): readonly boolean[] | null => {
-  const flags: boolean[] = [];
-  for (const field of fields) {
-    if (field !== '0' && field !== '1') return null;
-    flags.push(field === '1');
-  }
-  return flags;
-};
 
 /**
  * Reads the output of the call from `paneBindArgs`: one line, with five fields that have a fixed form and the start command
@@ -458,10 +513,18 @@ export const summonTimerArgs = (input: {
   return call('run-shell', '-b', text);
 };
 
-/** Makes a window in the background, in the folder. The empty window in the target makes it a window of the session. */
+/**
+ * Makes a window in the background, in the folder, and marks its empty pane as one that factory opened. The empty window in the
+ * target makes it a window of the session.
+ */
 export const newWindowArgs = (id: string, name: string, cwd: string): Result<TmuxArgs, string> => {
   const folder = tmuxFolderWord(cwd);
-  return folder.ok ? ok(call('new-window', '-d', '-t', windowTarget(id, ''), '-n', name, '-c', folder.value)) : folder;
+  return folder.ok
+    ? ok(chainedArgs([
+        ['new-window', '-d', '-t', windowTarget(id, ''), '-n', name, '-c', folder.value],
+        ['set-option', '-p', '-t', windowTarget(id, name), tmuxNames.optionSpare, '1'],
+      ]))
+    : folder;
 };
 
 /** Starts the detached refresh runner and prints its pane id. The caller then uses `runnerWindowExitArgs`. */

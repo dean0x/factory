@@ -29,6 +29,17 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     expect((await lab.box.git(lab.stateOf(), ['log', '--format=%H'])).stdout).toBe(log);
   }, LIFECYCLE_CASE_MS);
 
+  it('names a pane that a person opened, with its program, and no pane that factory opened', async () => {
+    await lab.node();
+    const made = await lab.tmux(['new-window', '-d', '-t', '=demo:', '-n', 'bench', '-P', '-F', '#{pane_id}', 'sleep', '300']);
+    expect(made.code, made.stderr).toBe(0);
+
+    const result = await lab.factory('shutdown');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`Panes that end with the session: ${made.stdout.trim()} (sleep).\n`);
+    expect(await lab.hasSession('demo')).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
   it('ends the program of the coordinator pane with TERM before it ends the session', async () => {
     await writeFile(join(lab.outDir, 'record-term-demo'), '');
     await lab.node();

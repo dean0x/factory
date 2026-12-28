@@ -50,7 +50,7 @@ describe('the tmux fake: windows and panes', () => {
     const { log, startSession } = fakeTmux();
     startSession('demo');
     expect(where(log)).toEqual(['%0@view', '%1@view', '%2@workers']);
-    expect(log.panes().map((pane) => pane.options)).toEqual([{ '@node': 'demo' }, { '@slot': 'board' }, {}]);
+    expect(log.panes().map((pane) => pane.options)).toEqual([{ '@node': 'demo' }, { '@slot': 'board' }, { '@factory_spare': '1' }]);
     expect(log.panes()[0]?.cwd).toBe('/w/node/coordinator');
     expect(log.panes()[0]?.command).toEqual(['claude']);
     expect(log.sessions().get('demo')).toBe('/w/node');
@@ -62,9 +62,9 @@ describe('the tmux fake: windows and panes', () => {
     expect(rowsOf('demo').map((row) => row.worker)).toEqual([null, null, null]);
   });
 
-  it('gives a session of the fixture the pane options that start sets: the node mark and the board mark', () => {
+  it('gives a session of the fixture the pane options that start sets: the node, the board and the empty pane', () => {
     const { log } = fakeTmux({ sessions: { demo: '/w/node' } });
-    expect(log.panes().map((pane) => pane.options)).toEqual([{ '@node': 'demo' }, { '@slot': 'board' }, {}]);
+    expect(log.panes().map((pane) => pane.options)).toEqual([{ '@node': 'demo' }, { '@slot': 'board' }, { '@factory_spare': '1' }]);
   });
 
   it('lists the panes with the id, the pid, the dead flag and the worker option, and the list parses', () => {

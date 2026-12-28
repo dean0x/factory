@@ -15,7 +15,7 @@ import {
   type StopCase,
   type StopWay,
 } from '../names.js';
-import { promptStateOf, readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
+import { promptStateOf, readOwnLastSeen, type CoordinatorSessionRead, type OwnSessionRead } from './last-seen.js';
 import type { BoundPane } from './panes.js';
 import { readLiveSession } from './session-checks.js';
 import { closeWorkerPane, readWorkerPanes } from './slot.js';
@@ -66,17 +66,19 @@ export type StopOutcome =
 
 const stopStateSuffix: Readonly<Record<StopCase, string>> = { idle: '', busy: ' (it was busy)' };
 
+/** The state of a session to show alongside an end. It is empty for a session that waits at its prompt. */
+export const stopCaseText = (state: StopCase | null): string =>
+  state === null ? ' (state not known)' : stopStateSuffix[state];
+
 /** The state to show alongside an end, from the read before the signal. */
-export const stopStateText = (outcome: StopOutcome): string => {
-  if (outcome.kind !== 'stopped') return '';
-  return outcome.state === null ? ' (state not known)' : stopStateSuffix[outcome.state];
-};
+export const stopStateText = (outcome: StopOutcome): string =>
+  outcome.kind === 'stopped' ? stopCaseText(outcome.state) : '';
 
 /**
  * The case of the session for the table of ways to stop: `idle` for a session that waits at the prompt and `busy` for a session
  * that works. No valid line, and a line with no event, give null.
  */
-const stopCaseOf = (read: OwnSessionRead): StopCase | null => {
+export const stopCaseOf = (read: OwnSessionRead | CoordinatorSessionRead): StopCase | null => {
   if (read.state !== 'valid') return null;
   const state = promptStateOf(read.line);
   return state === null ? null : stopCaseOfState[state];

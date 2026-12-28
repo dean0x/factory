@@ -96,9 +96,11 @@ interface Setup {
   readonly sessions?: TmuxFixture['sessions'];
   /** True: the pointer of the coordinator holds a session id that the coordinator may resume. Default: no pointer. */
   readonly coordinatorResumes?: boolean;
+  /** The last event of the line of the coordinator. It gives the coordinator a pointer. Default: with a pointer, Stop. */
+  readonly coordinatorEvent?: HookEvent;
   /** The sessions whose conversation is not on disk. Default: each known session has one. */
   readonly unsaved?: readonly string[];
-  /** Panes of other sessions of the fixture. */
+  /** More panes: of other sessions of the fixture, and of the session of the node. */
   readonly otherPanes?: readonly PaneFixture[];
   /** The command runs in this pane of the session: the pane of the coordinator, the board pane, or the pane of a worker. Default: outside the session. */
   readonly from?: 'coordinator' | 'board' | Id;
@@ -187,16 +189,17 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   const sessions = setup.sessions ?? { [NODE]: HOME };
   const worked = IDS.filter((id) => id in specs);
   const panes = NODE in sessions ? worked.flatMap((id) => paneOf(id, specs[id] ?? {})) : [];
+  const fixturePanes = [...panes, ...(setup.otherPanes ?? [])];
   const { handler, log } = tmuxHandler({
     sessions,
-    panes: [...panes, ...(setup.otherPanes ?? [])],
+    panes: fixturePanes,
     ...(setup.failing === undefined ? {} : { failing: setup.failing }),
     ...(setup.endedCoordinator === true ? { endedCoordinators: [NODE] } : {}),
     ...(setup.newPaneScreen === undefined ? {} : { newPaneScreen: setup.newPaneScreen }),
     ...(setup.coordinatorScreen === undefined ? {} : { coordinatorScreen: setup.coordinatorScreen }),
   });
   // The fixture makes the panes of the session after the panes with an id: the coordinator pane comes first among them, then the board pane.
-  const coordinator = `%${Math.max(-1, ...panes.map((pane) => Number((pane.id ?? '%-1').slice(1)))) + 1}`;
+  const coordinator = `%${Math.max(-1, ...fixturePanes.map((pane) => Number((pane.id ?? '%-1').slice(1)))) + 1}`;
   const board = `%${Number(coordinator.slice(1)) + 1}`;
   const coordinatorPid = log.panes().find((pane) => pane.id === coordinator)?.pid;
   const callerPane = (pane: 'coordinator' | 'board' | Id): string => {
@@ -264,9 +267,12 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   registerRoot(deps, HOME, config.core.node.id);
   for (const id of worked) await seedWorker(deps, id, specs[id] ?? {}, setup.unsaved?.includes(SESSION[id]) !== true);
   seedConversations(deps, ...[...Object.values(SESSION), COORDINATOR_SESSION].filter((id) => setup.unsaved?.includes(id) !== true));
-  if (setup.coordinatorResumes === true) {
+  if (setup.coordinatorResumes === true || setup.coordinatorEvent !== undefined) {
+    const change = setup.coordinatorEvent === undefined
+      ? lastEventOf(setup.unsaved?.includes(COORDINATOR_SESSION) !== true)
+      : { kind: 'event' as const, event: setup.coordinatorEvent };
     must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
-    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(setup.unsaved?.includes(COORDINATOR_SESSION) !== true), NODE));
+    must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, change, NODE));
   }
   deps.warned.splice(0);
   events.splice(0);
@@ -582,7 +588,9 @@ describe('shutdown', () => {
   });
 
   it('stops each worker with TERM in order, then ends the session by its exact name', async () => {
-    const made = await make({ workers: { alpha: { event: 'UserPromptSubmit' }, beta: {}, gamma: { event: 'UserPromptSubmit' } } });
+    const made = await make({
+      workers: { alpha: { event: 'UserPromptSubmit' }, beta: {}, gamma: { event: 'UserPromptSubmit' } }, coordinatorResumes: true,
+    });
     const output = await succeeded(shutdown(made));
     expect(made.deps.terminated).toEqual([PID.alpha, PID.beta, PID.gamma, made.coordinatorPid]);
     expect(made.tmux.commands().filter((command) => command.startsWith('kill-pane'))).toEqual([
@@ -701,6 +709,7 @@ describe('shutdown', () => {
 
   it('ends a session that has no worker pane, and leaves the other sessions alone', async () => {
     const made = await make({
+      coordinatorResumes: true,
       workers: {},
       sessions: { [NODE]: HOME, other: OTHER_HOME },
       otherPanes: [{ session: 'other', options: { '@worker': 'alpha' }, pid: 9001 }],
@@ -805,6 +814,119 @@ describe('shutdown', () => {
     expect(made.deps.files.get(OLD_MARK_FILE)).toBe(OLD_MARK);
     expect(made.events.filter((event) => event.startsWith('git '))).toEqual([]);
     expect(countOf(made, 'kill-session')).toBe(ends);
+  });
+});
+
+describe('what ends with the session is named', () => {
+  const busyLine = 'Stopped the coordinator (it was busy).';
+  const unknownLine = 'Stopped the coordinator (state not known).';
+  const own = (id: string, currentCommand: string, more: Partial<PaneFixture> = {}): PaneFixture => ({ session: NODE, id, currentCommand, ...more });
+  const RUNNER = ['/bin/node', '/opt/factory/main.js', 'refresh', '--runner', 'a-token', '--home', HOME];
+  const others = [own('%20', 'vim'), own('%21', 'zsh', { window: 'bench' })];
+  const othersLine = 'Panes that end with the session: %20 (vim), %21 (zsh).';
+  const listed = [{ pane: '%20', program: 'vim' }, { pane: '%21', program: 'zsh' }];
+  const decoys = [
+    own('%22', 'less', { dead: true }),
+    own('%23', 'node', { window: tmuxNames.windowRefresh, command: RUNNER }),
+  ];
+  const linesOf = (output: CommandOutput): readonly string[] => output.lines.map((line) => line.text);
+  const shutdownLines = async (setup: Setup): Promise<readonly string[]> =>
+    linesOf(await succeeded(shutdown(await make({ coordinatorResumes: true, ...setup }))));
+  const ended = `Ended the tmux session ${NODE}.`;
+  const stopped = 'Stopped the workers: alpha, beta, gamma.';
+
+  it.each([['shutdown', shutdown], ['reboot', reboot]] as const)('%s names a busy coordinator', async (_name, run) => {
+    const output = await succeeded(run(await make({ coordinatorEvent: 'UserPromptSubmit' })));
+    expect(linesOf(output)).toContain(busyLine);
+  });
+
+  it('says that the state of a coordinator with no line is not known', async () => {
+    expect(await shutdownLines({ coordinatorResumes: false })).toEqual([stopped, unknownLine, ended]);
+  });
+
+  it('has no line for a coordinator that waits at its prompt, and none for an empty session', async () => {
+    expect(await shutdownLines({})).toEqual([stopped, ended]);
+  });
+
+  it.each([
+    ['runs in it', { from: 'coordinator' } as const],
+    ['has a coordinator that ended', { endedCoordinator: true }],
+  ])('has no coordinator line when the command %s', async (_case, setup) => {
+    expect(await shutdownLines({ coordinatorEvent: 'UserPromptSubmit', ...setup })).not.toContain(busyLine);
+  });
+
+  it('names each other pane with its program, and no pane that factory opened', async () => {
+    const made = await make({
+      coordinatorResumes: true, otherPanes: [...others, ...decoys, { session: 'other', id: '%24', currentCommand: 'emacs' }],
+      sessions: { [NODE]: HOME, other: null },
+    });
+    const output = await succeeded(shutdown(made));
+    expect(linesOf(output)).toEqual([stopped, othersLine, ended]);
+    expect(output.json['otherPanes']).toEqual(listed);
+  });
+
+  it('names a pane in a window with the name of the refresh window when factory did not start its program', async () => {
+    expect(await shutdownLines({ otherPanes: [own('%20', 'vim', { window: tmuxNames.windowRefresh })] }))
+      .toContain('Panes that end with the session: %20 (vim).');
+  });
+
+  it('names the empty pane of the workers window when a person runs a program in it', async () => {
+    const spare = own('%20', 'vim', { options: { [tmuxNames.optionSpare]: '1' } });
+    expect(await shutdownLines({ otherPanes: [spare] })).toContain('Panes that end with the session: %20 (vim).');
+  });
+
+  it('names at most 20 panes and then the count of the rest', async () => {
+    const many = Array.from({ length: 23 }, (_, index) => own(`%${30 + index}`, 'vim'));
+    const names = many.slice(0, 20).map((pane) => `${pane.id} (vim)`).join(', ');
+    expect(await shutdownLines({ otherPanes: many })).toContain(`Panes that end with the session: ${names} and 3 more.`);
+  });
+
+  it('ends the session and says so when the list of the other panes can not be read', async () => {
+    const made = await make({ coordinatorResumes: true, otherPanes: others });
+    const run = made.deps.run;
+    const blind: Made = {
+      ...made,
+      deps: {
+        ...made.deps,
+        run: (command, args, options) => command === 'tmux' && args.some((word) => word.includes('pane_current_command'))
+          ? Promise.resolve(exited(1, '', 'no server\n'))
+          : run(command, args, options),
+      },
+    };
+    const output = await succeeded(shutdown(blind));
+    expect(linesOf(output)).toEqual([stopped, 'The list of the other panes of the session could not be read.', ended]);
+    expect(output.json['otherPanes']).toBeNull();
+    expect(made.tmux.sessions().has(NODE)).toBe(false);
+  });
+
+  it('prints the lines before the end from a pane of the session', async () => {
+    const made = await make({ from: 'board', coordinatorEvent: 'UserPromptSubmit', otherPanes: others });
+    await succeeded(shutdown(made));
+    expect(made.deps.warned).toEqual([stopped, busyLine, othersLine, `The tmux session ${NODE} ends next: this command runs in a pane of it.`]);
+  });
+
+  it('gives an empty list when no session runs', async () => {
+    const output = await succeeded(shutdown(await make({ sessions: {} })));
+    expect(output.json['otherPanes']).toEqual([]);
+  });
+
+  it('are in the result of a reboot from outside', async () => {
+    const output = await succeeded(reboot(await make({ coordinatorEvent: 'UserPromptSubmit', otherPanes: others })));
+    expect(linesOf(output).slice(0, 4)).toEqual([stopped, busyLine, othersLine, `Started the session ${NODE} again.`]);
+    expect(output.json['otherPanes']).toEqual(listed);
+  });
+
+  it('are printed when a reboot from outside fails after the session ended', async () => {
+    const made = await make({ coordinatorEvent: 'UserPromptSubmit', otherPanes: others, failing: 'new-session' });
+    await failed(reboot(made));
+    expect(made.deps.warned).toEqual(expect.arrayContaining([busyLine, othersLine]));
+  });
+
+  it('do not end with a reboot from inside, which keeps the session', async () => {
+    const output = await succeeded(reboot(await make({ from: 'board', coordinatorEvent: 'UserPromptSubmit', otherPanes: others })));
+    expect(linesOf(output)).not.toContain(othersLine);
+    expect(linesOf(output)).not.toContain(busyLine);
+    expect(output.json['otherPanes']).toEqual([]);
   });
 });
 
@@ -1397,7 +1519,9 @@ describe('reboot', () => {
     });
 
     it('has the size of its output on the fixture of three workers in the token budget, row 3', async () => {
-      const text = plainText(await succeeded(reboot(await make())));
+      // The coordinator waits at its prompt with no prompt yet, so it has no line of its own.
+      const made = await make({ coordinatorResumes: true, unsaved: [COORDINATOR_SESSION] });
+      const text = plainText(await succeeded(reboot(made)));
       const row = budgetRow(3);
       expect(row.command).toBe('`factory reboot`');
       expect(row.measured).toBe(tokensOf(text));

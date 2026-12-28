@@ -1024,6 +1024,9 @@ export const requestText = {
   keys: { tag: 'tag', version: 'version', request: 'request' },
 } as const;
 
+/** The programs that are a shell, as `#{pane_current_command}` of tmux names them. */
+export const shellPrograms: readonly string[] = ['bash', 'csh', 'dash', 'fish', 'ksh', 'nu', 'sh', 'tcsh', 'zsh'];
+
 /**
  * The names of the tmux windows and the options that identify the session and panes of a node.
  */
@@ -1044,6 +1047,8 @@ export const tmuxNames = {
    * of the summon. The option is unset while the board is in the slot.
    */
   optionSummon: '@slot_summon',
+  /** The pane option that marks the empty pane that a new workers window starts with. */
+  optionSpare: '@factory_spare',
   slotBoard: 'board',
 } as const;
 

@@ -454,7 +454,7 @@ describe('the tmux call that asks if a pane is in a mode', () => {
 });
 
 describe('the tmux call that makes a window', () => {
-  it('makes the window in the background, in the folder', () => {
+  it('makes the window in the background, in the folder, and marks its empty pane', () => {
     expect(argvOf(newWindowArgs('demo', 'workers', '/w/node/coordinator'))).toEqual([
       'new-window',
       '-d',
@@ -464,6 +464,13 @@ describe('the tmux call that makes a window', () => {
       'workers',
       '-c',
       '/w/node/coordinator',
+      ';',
+      'set-option',
+      '-p',
+      '-t',
+      '=demo:workers',
+      '@factory_spare',
+      '1',
     ]);
   });
 

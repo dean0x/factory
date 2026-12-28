@@ -13,12 +13,15 @@ import {
   parseCoordinatorPane,
   parsePaneBind,
   parsePaneList,
+  parseSessionPanes,
+  sessionPaneListArgs,
   type CoordinatorPane,
   type LiveCoordinatorPane,
   type PaneRow,
+  type SessionPane,
 } from '../launch/tmux.js';
 import { requireOwnSession, requireSession, sessionExists, tmuxCall, tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, roles } from '../names.js';
+import { commands, commandText, env, flags, flagText, roles, shellPrograms } from '../names.js';
 import { startsWorker } from './binding.js';
 
 /**
@@ -29,6 +32,36 @@ export const listPanes = async (deps: Deps, id: string): Promise<CliResult<reado
   const listed = await tmuxStep(deps, paneListArgs(id));
   if (!listed.ok) return listed;
   return ok(parsePaneList(listed.value));
+};
+
+/** A pane that ends with the session and that factory did not open for its own use. */
+export interface OtherPane {
+  readonly pane: string;
+  readonly program: string;
+}
+
+/** The words of the program of the refresh runner: a window name alone does not tell, because a person can use it too. */
+const RUNNER_WORDS = `${commands.refresh} ${flagText(flags.runner)} `;
+
+/**
+ * True for a pane of factory: a worker, the coordinator, the board, a refresh runner, and the empty pane of the workers window
+ * while nothing but a shell or the caller runs in it.
+ */
+const opensForFactory = (pane: SessionPane, own: string | undefined): boolean =>
+  pane.worker || pane.coordinator || pane.board ||
+  (pane.refreshWindow && pane.startCommand.includes(RUNNER_WORDS)) ||
+  (pane.spare && (pane.paneId === own || shellPrograms.includes(pane.program)));
+
+/** The live panes of the session that are not panes of factory, from one list call. */
+export const readOtherPanes = async (deps: Deps, id: string): Promise<CliResult<readonly OtherPane[]>> => {
+  const listed = await tmuxStep(deps, sessionPaneListArgs(id));
+  if (!listed.ok) return listed;
+  const panes = parseSessionPanes(listed.value);
+  if (!panes.ok) return failure(`cannot read the panes of the session ${id}: ${panes.error}`);
+  const own = deps.env[env.tmuxPane];
+  return ok(panes.value
+    .filter((pane) => !pane.dead && !opensForFactory(pane, own))
+    .map(({ paneId, program }) => ({ pane: paneId, program })));
 };
 
 /**

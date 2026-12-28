@@ -1,6 +1,6 @@
 import { err, ok } from '../core/result.js';
 import { asSentence, exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import type { CommandOutput, OutLine } from '../cli/output.js';
+import { listedNames, type CommandOutput, type OutLine } from '../cli/output.js';
 import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -24,6 +24,7 @@ import {
   runsInside,
   stopWorkers,
   stoppedWorkerText,
+  type EndReport,
   type StoppedWorker,
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
@@ -55,13 +56,29 @@ const listOf = (ids: readonly string[]): string => ids.join(', ');
 const stoppedLines = (stopped: readonly StoppedWorker[]): readonly OutLine[] =>
   stopped.length === 0 ? [] : [text(`Stopped the ${roles.worker}s: ${listOf(stopped.map(stoppedWorkerText))}.`)];
 
+const otherPaneLines = (panes: EndReport['otherPanes']): readonly OutLine[] => {
+  if (panes === null) return [text('The list of the other panes of the session could not be read.')];
+  const names = panes.map(({ pane, program }) => `${pane} (${program})`);
+  return names.length === 0 ? [] : [text(`Panes that end with the session: ${listedNames(names)}.`)];
+};
+
+/** The lines about what ends with the session, without the workers. They are true before the end and after it. */
+const endLines = ({ coordinatorState, otherPanes }: EndReport): readonly OutLine[] => [
+  ...(coordinatorState === '' ? [] : [text(`Stopped the ${roles.coordinator}${coordinatorState}.`)]),
+  ...otherPaneLines(otherPanes),
+];
+
+/** The report of an end where no session ran. */
+const nothingEnded: EndReport = { stopped: [], coordinatorState: '', otherPanes: [] };
+
 /**
  * Prints the report of a shutdown at once, before the session ends. A command that runs in a pane of the session ends with the
  * session, so the lines that it returns are lost: the lines of the report go to the warning channel (stderr) instead.
  */
-const announceEnd = (deps: Deps, session: string, stopped: readonly StoppedWorker[]): void => {
+const announceEnd = (deps: Deps, session: string, report: EndReport): void => {
   const lines = [
-    ...stoppedLines(stopped),
+    ...stoppedLines(report.stopped),
+    ...endLines(report),
     text(`The tmux session ${session} ends next: this command runs in a pane of it.`),
   ];
   for (const line of lines) deps.warn(line.text);
@@ -89,7 +106,7 @@ export const runShutdown = async (
   if (panes.value === null) {
     return ok({
       lines: [text(`Nothing runs: the tmux session ${session} does not run.`)],
-      json: { schema: schemaIds.shutdown, session, running: false, workers: [] },
+      json: { schema: schemaIds.shutdown, session, running: false, workers: [], otherPanes: [] },
       warnings: [],
       failed: false,
     });
@@ -101,15 +118,17 @@ export const runShutdown = async (
     session,
     panes: panes.value,
     command: commands.shutdown,
-    ...(runsInside(deps, panes.value) ? { beforeEnd: (stopped: readonly StoppedWorker[]) => announceEnd(deps, session, stopped) } : {}),
+    ...(runsInside(deps, panes.value) ? { beforeEnd: (report: EndReport) => announceEnd(deps, session, report) } : {}),
   });
   if (!ended.ok) return ended;
+  const { stopped, otherPanes } = ended.value;
   return ok({
     lines: [
-      ...stoppedLines(ended.value),
+      ...stoppedLines(stopped),
+      ...endLines(ended.value),
       text(`Ended the tmux session ${session}.`),
     ],
-    json: { schema: schemaIds.shutdown, session, running: true, workers: ended.value.map(({ id }) => id) },
+    json: { schema: schemaIds.shutdown, session, running: true, workers: stopped.map(({ id }) => id), otherPanes },
     warnings: [],
     failed: false,
   });
@@ -248,7 +267,10 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
       text(`Kept the session ${session} and the ${roles.coordinator} pane.`),
       ...recoveryLines(report),
     ],
-    json: { schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped.map(({ id }) => id), started: false, workers: report },
+    json: {
+      schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped.map(({ id }) => id), started: false, workers: report,
+      otherPanes: [],
+    },
     warnings: questions,
     failed: someFailed(report),
     ...failedExit(report, waitsOnTrust),
@@ -265,14 +287,20 @@ const rebootOutside = async (
   panes: readonly PaneRow[] | null,
 ): Promise<CliResult<CommandOutput>> => {
   const { home, session, config, answers } = run;
-  const ended = panes === null ? ok([]) : await endSession(deps, { home, session, panes, command: commands.reboot });
+  const ended = panes === null ? ok(nothingEnded) : await endSession(deps, { home, session, panes, command: commands.reboot });
   if (!ended.ok) return ended;
+  const { stopped, otherPanes } = ended.value;
   const started = await startAgain(deps, home, config, answers);
-  if (!started.ok) return err(rebootFault(started.error, ended.value, true));
+  if (!started.ok) {
+    // No result holds the lines of the end, so they are printed here.
+    for (const line of endLines(ended.value)) deps.warn(line.text);
+    return err(rebootFault(started.error, stopped, true));
+  }
   const { proxy, coordinatorResumed, workers, waitsOnTrust, warnings } = started.value;
   return ok({
     lines: [
-      ...stoppedLines(ended.value),
+      ...stoppedLines(stopped),
+      ...endLines(ended.value),
       text(`Started the session ${session} again.`),
       ...(coordinatorResumed ? [coordinatorResumeLine()] : []),
       ...recoveryLines(workers),
@@ -282,7 +310,8 @@ const rebootOutside = async (
       schema: schemaIds.reboot,
       session,
       inSession: false,
-      stopped: ended.value.map(({ id }) => id),
+      stopped: stopped.map(({ id }) => id),
+      otherPanes,
       started: true,
       proxy,
       coordinatorResumed,

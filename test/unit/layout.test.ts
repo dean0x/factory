@@ -80,7 +80,7 @@ describe('layout: the windows', () => {
     const made = await viewOnly();
     await laidOut(made);
     const commands = made.tmux.commands();
-    const created = commands.indexOf(`new-window -d -t =${NODE}: -n workers -c ${COORDINATOR_DIR}`);
+    const created = commands.indexOf(`new-window -d -t =${NODE}: -n workers -c ${COORDINATOR_DIR} ; set-option -p -t =${NODE}:workers @factory_spare 1`);
     const tiled = commands.indexOf(`select-layout -t =${NODE}:workers tiled`);
     expect(created).toBeGreaterThanOrEqual(0);
     expect(tiled).toBeGreaterThan(created);
