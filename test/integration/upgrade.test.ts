@@ -1150,7 +1150,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
   });
 
-  it('stops on a child with an ssh address, names the child, and changes nothing', async () => {
+  it('stops on a child with an ssh address, names its place in the list, and changes nothing', async () => {
     const state = await prepareOldNode();
     const path = join(box.node, 'factory.yaml');
     const text = await box.read(path);
@@ -1160,7 +1160,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
 
     const result = await box.run(['upgrade', '--home', box.node, '--yes']);
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain('children[0] "team-a"');
+    expect(result.stderr).toContain('factory.yaml: children.0.address');
     expect(result.stderr).not.toContain('deploy@host');
     expect(await box.read(path)).toBe(edited);
     expect((await readdir(state)).sort()).toContain('protocol.md');
