@@ -11,7 +11,7 @@ import { shellWord } from '../core/shell-word.js';
 import { agentSessionList, commands, commandText, env, flags, flagText, maxFileBytes, roles, schemaIds, typing } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { listLiveSessions, type LiveSession } from '../sessions/live.js';
-import { readArrival } from '../sessions/transcript.js';
+import { readArrival, readWatchTurn } from '../sessions/transcript.js';
 import { workerPathsOf } from '../state/layout.js';
 import { readPanes } from '../workers/panes.js';
 import { findSession, panesOf } from './session-target.js';
@@ -34,7 +34,14 @@ const conversationChanged = 'the conversation changed';
 
 type Target = LiveSession & { readonly paneId: string };
 type FixedAction = typeof flags.clear | typeof flags.compact;
-const atPrompt = (state: (typeof states)[keyof typeof states]): boolean => state === states.idle || state === states.shell;
+
+/** Like look and watch, a busy session with an ended turn has only background work. */
+const atCompactPrompt = async (deps: Deps, target: Target): Promise<boolean> => {
+  if (target.state !== states.busy) return target.state === states.idle || target.state === states.shell;
+  const turn = await readWatchTurn(deps, target);
+  return turn.ok && turn.value.turnEnded;
+};
+
 type TakenStatus = 'sent' | 'queued';
 type Answer =
   | { readonly status: TakenStatus; readonly code: 0; readonly reason?: never }
@@ -154,7 +161,7 @@ const requireSameConversation = async (deps: Deps, target: Target, before?: Fixe
   if (current.value.sessionId !== target.sessionId) {
     return before === flags.clear ? clearTargetChanged(target.paneId) : failure(conversationChanged);
   }
-  if (before === flags.compact && !atPrompt(current.value.state)) return failure(notIdle);
+  if (before === flags.compact && !(await atCompactPrompt(deps, current.value))) return failure(notIdle);
   return requireInFront(current.value);
 };
 
@@ -178,7 +185,7 @@ const waitForIdle = async (deps: Deps, target: Target, action: FixedAction): Pro
       row = current.value;
       reason = waitReason;
     }
-    if (action === flags.clear ? row.state !== states.busy : atPrompt(row.state)) return ok(row);
+    if (action === flags.clear ? row.state !== states.busy : await atCompactPrompt(deps, row)) return ok(row);
   }
   return failure(reason);
 };

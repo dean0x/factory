@@ -517,6 +517,36 @@ it('waits for an idle target and reports only that the compact keys went to the 
   expect(deps.now().getTime() - now.getTime()).toBe(2000);
 });
 
+const endedTurn = JSON.stringify({
+  sessionId: id, timestamp: now.toISOString(), type: 'assistant',
+  message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] },
+});
+
+it('compacts a busy target at its prompt after the turn ends', async () => {
+  const { send, chains, deps } = fixture({ rows: () => [{ status: 'busy' }] });
+  deps.seed(pathOf(id), endedTurn);
+  await send(['a1', '--compact'], 0, 'SENT a1: /compact keys sent to the pane.\n');
+  expect(chains()[0]?.args).toContain('/compact');
+  expect(deps.sleeps).toEqual([]);
+});
+
+it('does not compact when another turn starts before the keys', async () => {
+  const { send, deps } = fixture({ rows: (list) => {
+    if (list === 2) deps.seed(pathOf(id), `${endedTurn}\n${JSON.stringify({ sessionId: id, timestamp: now.toISOString(), ...record() })}`);
+    return [{ status: 'busy' }];
+  } });
+  deps.seed(pathOf(id), endedTurn);
+  await send(['a1', '--compact'], 3, 'NOT SENT a1: the session is not idle\n', 0);
+  expect(deps.sleeps).toEqual([]);
+});
+
+it('still waits for background work before a clear', async () => {
+  const { send, deps } = fixture({ rows: () => [{ status: 'busy' }] });
+  deps.seed(pathOf(id), endedTurn);
+  await send(clear, 3, 'NOT SENT a1: the session is still busy\n', 0);
+  expect(deps.sleeps).toHaveLength(29);
+});
+
 it('compacts at the prompt while a background command runs', async () => {
   const { send, chains, deps } = fixture({ rows: () => [{ status: 'shell' }] });
   await send(['a1', '--compact'], 0, 'SENT a1: /compact keys sent to the pane.\n');
