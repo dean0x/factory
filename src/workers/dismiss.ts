@@ -1,13 +1,15 @@
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { asSentence, failure, hasCode, stopCaseRefused, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, visibleLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import {
+  commitNamedOf,
   commitsOnlyNamedBy,
   headBranchOf,
   headOf,
   ignoredFilesOf,
+  isObjectId,
   isOnBranch,
   isWorkTreeRoot,
   keepCommits,
@@ -17,6 +19,7 @@ import {
   stashCountOf,
   statusOf,
   unlockWorkTreeLine,
+  workCopyGitDirOf,
   type GitReadOptions,
   type IgnoredList,
   type KeptCommit,
@@ -183,6 +186,38 @@ export const stashNoteOf = async (deps: Deps, clone: string): Promise<CliResult<
 
 const COPY_READ = { fileMonitorOff: true } as const;
 
+/**
+ * The names of a work copy that can be the last name of a commit: a merge names the changes that it put aside with the first one, and
+ * a reset, a merge or a rebase names the commit that it started from with the other. No ref and no log has to name these commits.
+ */
+const ASIDE_NAMES = ['MERGE_AUTOSTASH', 'ORIG_HEAD'] as const;
+/** The files of a git folder in which a rebase with `--autostash` names the commit of the changes that it put aside. */
+const AUTOSTASH_FILES = ['rebase-merge/autostash', 'rebase-apply/autostash'] as const;
+/** The most bytes of such a file: one commit id and a line end. */
+const AUTOSTASH_MAX_BYTES = 128;
+
+/** The commits that the work copy names outside its refs and its logs. A read that fails is a failure, never an empty list. */
+const asideCommitsOf = async (deps: Deps, workCopy: string): Promise<CliResult<readonly string[]>> => {
+  const gitDir = await workCopyGitDirOf(deps, workCopy, COPY_READ);
+  if (!gitDir.ok) return gitDir;
+  const found: string[] = [];
+  for (const file of AUTOSTASH_FILES) {
+    const path = join(gitDir.value, file);
+    const read = await deps.fs.openChecked(path, { maxBytes: AUTOSTASH_MAX_BYTES, decode: 'fatal' });
+    if (!read.ok) return read;
+    if (read.value.state === 'absent') continue;
+    const id = read.value.state === 'opened' ? (read.value.text?.trim() ?? '') : '';
+    if (!isObjectId(id)) return failure(`cannot read the commit id in ${path}`);
+    found.push(id);
+  }
+  for (const name of ASIDE_NAMES) {
+    const id = await commitNamedOf(deps, workCopy, name, COPY_READ);
+    if (!id.ok) return id;
+    if (id.value !== null) found.push(id.value);
+  }
+  return ok(found);
+};
+
 const readIgnored = (deps: Deps, workCopy: string, cap: number = dismissWords.maxIgnoredShown): Promise<CliResult<IgnoredList>> =>
   ignoredFilesOf(deps, workCopy, cap, COPY_READ);
 
@@ -224,7 +259,9 @@ const readWork = async (deps: Deps, place: CopyPlace, id: string): Promise<CliRe
   if (!read.ok) return read;
   const status = await statusOf(deps, place.workCopy, COPY_READ);
   if (!status.ok) return status;
-  const older = await commitsOnlyNamedBy(deps, place.clone, place.workCopy, COPY_READ);
+  const aside = await asideCommitsOf(deps, place.workCopy);
+  if (!aside.ok) return aside;
+  const older = await commitsOnlyNamedBy(deps, place.clone, place.workCopy, aside.value, COPY_READ);
   if (!older.ok) return older;
   const patches = await openPatchesOf(deps, place.workCopy, COPY_READ);
   if (!patches.ok) return patches;
