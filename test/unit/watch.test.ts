@@ -143,7 +143,7 @@ it('does not report a clear of a known session as a finish', async () => {
   const { world, answer, watch } = fixture([alpha, waits(beta)]);
   answer(alpha, 'Before the clear.');
   await watch();
-  world.rows = [{ ...alpha, sessionId: beta.sessionId }];
+  world.rows = [{ ...alpha, sessionId: beta.sessionId }, waits(beta)];
   world.onSleep = () => { world.rows = [...world.rows, session(3)]; };
   expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%3', state: 'ready' })]);
 });
@@ -181,7 +181,7 @@ it('keeps caller memory if a clear changes its conversation ID', async () => {
   const { world, answer, watch } = fixture([caller, alpha, waits(beta)]);
   answer(alpha, 'Already seen.');
   await watch();
-  world.rows = [{ ...caller, sessionId: session(8).sessionId }, alpha];
+  world.rows = [{ ...caller, sessionId: session(8).sessionId }, alpha, waits(beta)];
   answer(alpha, 'Finish before the clear.', 10_000);
   expect(states((await watch()).out)).toEqual([expect.objectContaining({ text: 'Finish before the clear.' })]);
 });
@@ -233,6 +233,60 @@ it('drops marks of absent sessions on a watch with no IDs', async () => {
   world.rows = [waits(beta)];
   await watch();
   expect(memoryOf(fake)?.[1]).not.toContain('4101');
+});
+
+it('starts fresh when a new tmux server reuses the caller pane ID', async () => {
+  const { world, deps } = fixture([alpha, waits(beta)]);
+  const run = (pid: number) => call(['watch', '--json'], { ...deps, env: { ...deps.env, TMUX: `/socket,${pid},0` } });
+  await run(9100);
+  world.rows = [session(3), waits(session(4))];
+  expect(states((await run(9101)).out)).toEqual([expect.objectContaining({ pane: '%4', state: 'waits' })]);
+});
+
+it('reports a saved session that ended before the first poll', async () => {
+  const { fake, world, answer, watch, deps } = fixture([alpha]);
+  answer(alpha, 'Earlier answer.');
+  await watch(['%1']);
+  world.rows = [waits(beta)];
+  const sink = captureSink();
+  expect(await runCli(['watch', '--json'], deps, { ...sink, stdout: async (text) => {
+    expect(memoryOf(fake)?.[1]).toContain('4101');
+    await sink.stdout(text);
+  } })).toBe(0);
+  expect(states(sink.out.join(''))).toEqual([
+    expect.objectContaining({ name: null, pane: '%1', pid: 4101, state: 'ended', text: null }),
+    expect.objectContaining({ pane: '%2', state: 'waits' }),
+  ]);
+  expect(memoryOf(fake)?.[1]).not.toContain('4101');
+});
+
+const withOtherWatch = (setup: ReturnType<typeof fixture>, onRead: number) => {
+  const { fake, deps, watch } = setup;
+  let reads = 0;
+  const readTail = async (file: string, maxBytes: number) => {
+    if (file === path(alpha) && ++reads === onRead) {
+      expect((await watch(['%1'])).out).toContain('First.');
+    }
+    return fake.fs.readTail(file, maxBytes);
+  };
+  return { ...deps, fs: { ...fake.fs, readTail } };
+};
+
+it('omits a change that another watch reported before this output', async () => {
+  const setup = fixture([alpha, beta]);
+  setup.answer(alpha, 'First.');
+  setup.answer(beta, 'Second.');
+  const report = await call(['watch', '%1', '%2', '--json'], withOtherWatch(setup, 2));
+  expect(states(report.out)).toEqual([expect.objectContaining({ pane: '%2', text: 'Second.' })]);
+});
+
+it('continues when another watch reported every change from the first poll', async () => {
+  const setup = fixture([alpha]);
+  setup.answer(alpha, 'First.');
+  setup.world.onSleep = () => { setup.answer(alpha, 'Next answer.', 20_000); };
+  const report = await call(['watch', '%1', '--json'], withOtherWatch(setup, 1));
+  expect(states(report.out)).toEqual([expect.objectContaining({ pane: '%1', text: 'Next answer.' })]);
+  expect(setup.fake.sleeps).toEqual([20_000]);
 });
 
 it('uses the normal error document after three consecutive list faults', async () => {

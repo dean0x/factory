@@ -14,15 +14,35 @@ const markSchema = z.object({
   state: markState,
   atMs: z.number().int().nullable(),
 });
-const memorySchema = z.record(z.string().regex(/^(?:%[0-9]{1,10}|-):[1-9][0-9]{0,9}$/), markSchema);
+const keyPattern = /^(%[0-9]{1,10}|-):([1-9][0-9]{0,9})$/;
+const memorySchema = z.record(z.string().regex(keyPattern), markSchema);
 export type WatchMarkState = z.infer<typeof markState>;
 export type WatchMark = Readonly<z.infer<typeof markSchema>>;
 type Marks = ReadonlyMap<string, WatchMark>;
 
-export const watchKey = ({ paneId, pid }: LiveSession): string => `${paneId ?? '-'}:${pid}`;
+export type WatchIdentity = Pick<LiveSession, 'paneId' | 'pid'>;
 
-export const watchMemoryPath = (deps: Deps, pane: string, parent: number): string | null =>
-  userStatePathOf(deps, panePattern.test(pane) ? watchMemoryFiles.pane(pane.slice(1)) : watchMemoryFiles.parent(parent));
+export const watchKey = ({ paneId, pid }: WatchIdentity): string => `${paneId ?? '-'}:${pid}`;
+
+export const watchIdentity = (key: string): WatchIdentity | null => {
+  const found = keyPattern.exec(key);
+  const pane = found?.[1];
+  const pid = found?.[2];
+  return pane === undefined || pid === undefined ? null : { paneId: pane === '-' ? null : pane, pid: Number(pid) };
+};
+
+const serverPid = (value: string | undefined): string | undefined => {
+  const match = /^[^\r\n]+,([1-9][0-9]{0,9}),[0-9]+$/.exec(value ?? '');
+  const pid = match?.[1];
+  return pid !== undefined && Number(pid) <= 2_147_483_647 ? pid : undefined;
+};
+
+export const watchMemoryPath = (deps: Deps, pane: string, parent: number): string | null => {
+  if (!panePattern.test(pane)) return userStatePathOf(deps, watchMemoryFiles.parent(parent));
+  const server = serverPid(deps.env.TMUX);
+  const id = pane.slice(1);
+  return userStatePathOf(deps, watchMemoryFiles.pane(server === undefined ? id : `${server}-${id}`));
+};
 
 const parseMarks = (text: string | null): Marks | null => {
   if (text === null) return null;
