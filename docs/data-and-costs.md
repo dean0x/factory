@@ -49,14 +49,17 @@ When you push the config repo, only `factory.yaml`, `.gitignore` and `setup/` go
 
 - `factory dismiss ID` is a dry run. It shows what a free deletes.
 - `factory dismiss ID --yes` removes the work copy, with the files that git ignores there. It also deletes the record of the worker. Its inbox, notes and other worker files move to a reviews folder. The output names the destination and any files that stay in the worker folder. Copy each ignored file that you want to keep first.
-- A changed or untracked file stops the free. So does a detached HEAD that no branch holds. The command does not show older loose commits. The free does not look for work that is not pushed. An open item gives a warning.
+- A changed or untracked file stops the free. So does a detached HEAD that no branch holds. The free does not look for work that is not pushed. An open item gives a warning.
+- Before the free removes the work copy, it gives a name under `refs/factory/kept/` to each older commit that only the work copy names. The names stay in the clone until you delete them. See [Dismiss a worker](commands.md#dismiss-a-worker).
 - The branch always stays.
 - For a worker in a folder of yours, `dismiss` never deletes, moves or empties the folder. The last `dismiss` of the folder takes the entries of Factory out of its settings file.
-- `upgrade` keeps the last 5 full backups, and the last 10 backups of each other kind. It removes the older ones.
+- `upgrade` keeps the last 5 full backups, and the last 10 backups of each other kind. It removes the older ones and names them.
+- `factory send` clears the input line of the pane before it types. It names a typed draft of one line that it deletes.
 
 ## When sessions restart
 
 - `restart`, `reboot`, `refresh` and `shutdown` end sessions. The background tasks, crons and watches of each ended session end too.
+- `shutdown`, and `reboot` outside the factory session, also end each other pane of the tmux session. They name those panes.
 - `refresh` cannot see a draft that you did not send, or a menu that sends no hook event. Save your drafts first. Do not type in the panes until it ends.
 - After a restart, Claude Code can ask again if it may use a folder. The session waits until you answer in its pane. `start` and `reboot` name the pane.
 - A session that never got a prompt starts a new conversation.
