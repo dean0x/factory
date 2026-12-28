@@ -36,13 +36,13 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 16, 'claudeFile', '7ead8c17e06914a90d3fbbd509ba6e3d5ba75602f963db7219cb9a67f9b20ff3'],
+      ['coordinator', 16, 'claudeFile', '16c2ff5fcce07383efb23e4c756a102d8fcf721587eb27c24f5d5275f70f17f6'],
       ['context', 5, 'claudeFile', '4cbbe96eb69e6e9b4fa440a71c1e7e3d14917507cedbaffd9278a0eaed9b8d61'],
       ['worker', 12, 'workerFile', '85be764105fb4001281b73907e9a4ae1fccba805e93a5347d9b3107998be5550'],
       ['worker-context', 5, 'workerFile', '81e1093b4e19002fc2853acc4aee6e1f9d37052d51d2c6abe58a8d0460b289c8'],
     ],
     [
-      ['manager', 8, 'claudeFile', 'febc9f3c02266e4da4d50f9655e716f6aece84a3ed664692eb0c63543bf15799'],
+      ['manager', 8, 'claudeFile', '7d47cd6f745aee313cd217e1f86b3d5895eff804361bd87e773fe12cd032081d'],
       ['context', 5, 'claudeFile', '4cbbe96eb69e6e9b4fa440a71c1e7e3d14917507cedbaffd9278a0eaed9b8d61'],
       ['worker', 12, 'workerFile', 'de11bcc7f6c78fee8ee7f7117c231357a837c2619bafcc353d0bb9084d20df70'],
       ['worker-context', 5, 'workerFile', '81e1093b4e19002fc2853acc4aee6e1f9d37052d51d2c6abe58a8d0460b289c8'],
@@ -348,6 +348,11 @@ describe('the facts of the coordinator text', () => {
   it('names the watch and merge commands as background tasks', () => {
     expect(coordinator).toContain('`factory watch [ID...]` reports when a session is done, needs an answer or ends. Run it in the background.');
     expect(coordinator).toContain('`factory pr merge PR --wait` waits for checks to pass, then merges. Run it in the background.');
+  });
+
+  it('tells the coordinator and the manager to expect ended after their own dismiss', () => {
+    expect(coordinator).toContain('After you dismiss a worker, an `ended` report is normal.');
+    expect(bodyIn(layer2Blocks, 'manager')).toContain('After you dismiss a worker, an `ended` report is normal.');
   });
 
   it('names the send commands for a long task, a clear and a compact', () => {

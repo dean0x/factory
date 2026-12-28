@@ -15,6 +15,7 @@ export const WORKER_SECTION_LINES: readonly string[] = [
   '- `{{sendCommand}} ID {{fileFlag}} -` reads a long task from standard input.',
   '- `{{workerNewCommand}}` starts a {{worker}}.',
   '- `{{watchCommand}} [ID...]` reports when a session is done, needs an answer or ends. Run it in the background.',
+  '- After you dismiss a {{worker}}, an `ended` report is normal.',
   '- `{{dismissCommand}} <id>` shows what the dismiss does and makes no change. `{{dismissCommand}} <id> {{yesFlag}}` ends the session of the {{worker}} and removes a work copy that {{program}} made. The branch stays.',
   '- A dismiss moves the inbox and the notes of the {{worker}} to a new folder in `{{reviewsDir}}`.',
 ];
