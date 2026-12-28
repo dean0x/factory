@@ -102,7 +102,8 @@ const readRows = async (deps: Deps, sessions: readonly LiveSession[], unlisted: 
     const row: LookRow = {
       name: cleanCell(session.name, session.name?.length ?? 0),
       pane: session.paneId,
-      state: session.state === states.busy && summary?.turnEnded === true ? background : session.state,
+      state: session.state === states.shell || (session.state === states.busy && summary?.turnEnded === true)
+        ? background : session.state,
       atMs, age: ageOf(now, atMs), tokens: summary?.contextTokens ?? null,
       waitingFor: cleanCell(session.waitingFor, maxCellChars), question: cleanCell(summary?.question ?? null, maxCellChars),
       text: lastSentence(clean),

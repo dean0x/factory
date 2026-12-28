@@ -1775,7 +1775,7 @@ export const statuslinePrefixOf = (id: string, layer: number): string => `${id} 
 /** The read of the live sessions of the agent program. */
 export const agentSessionList = {
   subcommand: 'agents', timeoutMs: 2000,
-  states: { idle: 'idle', busy: 'busy', waiting: 'waiting', unknown: 'unknown' },
+  states: { idle: 'idle', shell: 'shell', busy: 'busy', waiting: 'waiting', unknown: 'unknown' },
 } as const;
 
 /** The file of a session in the user folder of Claude Code. */

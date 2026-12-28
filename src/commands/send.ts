@@ -34,6 +34,7 @@ const conversationChanged = 'the conversation changed';
 
 type Target = LiveSession & { readonly paneId: string };
 type FixedAction = typeof flags.clear | typeof flags.compact;
+const atPrompt = (state: LiveSession['state']): boolean => state === states.idle || state === states.shell;
 type TakenStatus = 'sent' | 'queued';
 type Answer =
   | { readonly status: TakenStatus; readonly code: 0; readonly reason?: never }
@@ -153,7 +154,7 @@ const requireSameConversation = async (deps: Deps, target: Target, before?: Fixe
   if (current.value.sessionId !== target.sessionId) {
     return before === flags.clear ? clearTargetChanged(target.paneId) : failure(conversationChanged);
   }
-  if (before === flags.compact && current.value.state !== states.idle) return failure(notIdle);
+  if (before === flags.compact && !atPrompt(current.value.state)) return failure(notIdle);
   return requireInFront(current.value);
 };
 
@@ -177,7 +178,7 @@ const waitForIdle = async (deps: Deps, target: Target, action: FixedAction): Pro
       row = current.value;
       reason = waitReason;
     }
-    if (action === flags.clear ? row.state !== states.busy : row.state === states.idle) return ok(row);
+    if (action === flags.clear ? row.state !== states.busy : atPrompt(row.state)) return ok(row);
   }
   return failure(reason);
 };

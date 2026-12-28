@@ -128,6 +128,7 @@ it.each([
   ['idle', 'end_turn', 'alpha idle 3m 182k Count complete.\n'],
   ['busy', 'tool_use', 'alpha busy 3m 182k Count complete.\n'],
   ['busy', 'end_turn', 'alpha background 3m 182k Count complete.\n'],
+  ['shell', 'tool_use', 'alpha background 3m 182k Count complete.\n'],
 ])('shows one line for %s with stop reason %s', async (state, reason, out) => {
   const row = session(1, 'alpha', state, 'approval');
   const deps = fixture([row]);

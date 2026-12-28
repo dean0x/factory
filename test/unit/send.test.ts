@@ -502,8 +502,15 @@ it('waits for an idle target and reports only that the compact keys went to the 
   expect(deps.now().getTime() - now.getTime()).toBe(2000);
 });
 
-it('does not compact a remote target that starts work before the keys', async () => {
-  const { send } = fixture({ rows: (reads) => [{ status: reads === 1 ? 'idle' : 'busy' }] });
+it('compacts at the prompt while a background command runs', async () => {
+  const { send, chains, deps } = fixture({ rows: () => [{ status: 'shell' }] });
+  await send(['a1', '--compact'], 0, 'SENT a1: /compact keys sent to the pane.\n');
+  expect(chains()[0]?.args).toContain('/compact');
+  expect(deps.now()).toEqual(now);
+});
+
+it.each(['busy', 'waiting', 'unknown'])('does not compact a remote target that changes to %s before the keys', async (status) => {
+  const { send } = fixture({ rows: (reads) => [{ status: reads === 1 ? 'idle' : status }] });
   await send(['a1', '--compact'], 3, 'NOT SENT a1: the session is not idle\n', 0);
 });
 
