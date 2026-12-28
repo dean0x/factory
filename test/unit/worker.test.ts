@@ -45,6 +45,7 @@ const PROJECT_COPIES = '/w/node/work-copies/web';
 const COPY = '/w/node/work-copies/web/alpha';
 const SETTINGS_FILE = '/w/node/work-copies/web/alpha/.claude/settings.local.json';
 const EXCLUDE = '/w/node/web/.git/info/exclude';
+const APPEND_EXCLUDE = `appendLine ${EXCLUDE}`;
 const ENTRY = '/.claude/settings.local.json';
 const RECORD = '/w/node/.factory/workers/alpha/worker.json';
 const INBOX = '/w/node/.factory/workers/alpha/inbox';
@@ -122,7 +123,7 @@ interface Setup {
   readonly claudeFile?: string | false;
   /** What a program of the machine check prints. A null text leaves the program out. */
   readonly machine?: Partial<Record<FactName, string | null>>;
-  /** The path whose exclusive write fails. */
+  /** The path whose write or append fails. */
   readonly failWrite?: string;
   /** After a TERM, a process still runs for this many checks, and then it ends. Default: 0. */
   readonly termEndsAfterChecks?: number;
@@ -141,7 +142,7 @@ interface Made {
   readonly dirs: Set<string>;
 }
 
-const WRITES = new Set(['writeText', 'writeTextAtomic', 'writeTextExclusive', 'rename', 'mkdir', 'remove', 'chmod']);
+const WRITES = new Set(['writeText', 'writeTextAtomic', 'writeTextExclusive', 'appendLine', 'rename', 'mkdir', 'remove', 'chmod']);
 
 const machineAnswers = (given: Setup['machine'] = {}): Record<FactName, string | null> => ({
   memory: fixture('memory_pressure.txt'),
@@ -276,6 +277,8 @@ const make = (setup: Setup = {}): Made => {
               path === failing ? failure(`cannot write ${path}: disk full`) : watched.fs.writeTextExclusive(path, text, mode),
             writeTextAtomic: async (path, text, mode) =>
               path === failing ? failure(`cannot write ${path}: disk full`) : watched.fs.writeTextAtomic(path, text, mode),
+            appendLine: async (path, line) =>
+              path === failing ? failure(`cannot append to ${path}: disk full`) : watched.fs.appendLine(path, line),
           },
     warn: (message) => {
       events.push(`warn: ${message}`);
@@ -354,7 +357,7 @@ describe('worker new: the work, in order', () => {
     const order = [
       indexOf(made, 'git worktree-add'),
       indexOf(made, `writeTextExclusive ${RECORD}`),
-      indexOf(made, `writeTextAtomic ${EXCLUDE}`),
+      indexOf(made, APPEND_EXCLUDE),
       indexOf(made, `writeTextAtomic ${SETTINGS_FILE}`),
       indexOf(made, 'tmux split-window'),
     ];
@@ -503,7 +506,7 @@ describe('worker new --assignment: the source check and the copy', () => {
     const order = [
       indexOf(made, `writeTextExclusive ${RECORD}`),
       indexOf(made, `writeTextAtomic ${ASSIGNMENT}`),
-      indexOf(made, `writeTextAtomic ${EXCLUDE}`),
+      indexOf(made, APPEND_EXCLUDE),
       indexOf(made, 'tmux split-window'),
     ];
     expect(order.every((position) => position >= 0)).toBe(true);
@@ -572,7 +575,7 @@ describe('worker new --assignment: the source check and the copy', () => {
     expect(made.deps.dirs.has(COPY)).toBe(true);
     expect(made.deps.files.has(ASSIGNMENT)).toBe(false);
     expect(indexOf(made, 'tmux split-window')).toBe(-1);
-    expect(indexOf(made, `writeTextAtomic ${EXCLUDE}`)).toBe(-1);
+    expect(indexOf(made, APPEND_EXCLUDE)).toBe(-1);
   });
 });
 
@@ -1172,16 +1175,20 @@ describe('worker new: the exclude entry of the clone', () => {
     expect(made.deps.files.get(EXCLUDE)).toBe(`${TEMPLATE}${ENTRY}\n`);
   });
 
-  it('writes the exclude file for the first worker of a clone only: the second worker finds the entry', async () => {
+  it('appends the entry for the first worker of a clone only', async () => {
     const made = make();
     await succeeded(made);
+    expect(made.events.filter((event) => event.endsWith(` ${EXCLUDE}`))).toEqual([APPEND_EXCLUDE]);
     await succeeded(made, { words: ['new', 'beta'] });
-    expect(made.events.filter((event) => event === `writeTextAtomic ${EXCLUDE}`)).toHaveLength(1);
+    expect(made.events.filter((event) => event.endsWith(` ${EXCLUDE}`))).toEqual([APPEND_EXCLUDE]);
   });
 
-  it('keeps the copy and the record when the write of the exclude file fails, and the remedy names factory dismiss', async () => {
+  it('keeps the copy and the record when the exclude append fails, and names factory dismiss', async () => {
     const made = make({ failWrite: EXCLUDE });
-    const error = await failed(made);
+    const result = await run(made);
+    expect(result).toMatchObject({ ok: false, error: { message: `cannot append to ${EXCLUDE}: disk full` } });
+    if (result.ok) return;
+    const { error } = result;
     expect(exitCodeOf[error.kind]).toBe(1);
     expectKeptCopyHint(error);
     expect(error.hint).toContain(`To start the worker, run ${RESUME}. That command does not make the exclude entry again.`);
@@ -1230,7 +1237,7 @@ describe('worker new: the machine warning', () => {
     await succeeded(made);
     const order = [
       indexOf(made, `writeTextExclusive ${RECORD}`),
-      indexOf(made, `writeTextAtomic ${EXCLUDE}`),
+      indexOf(made, APPEND_EXCLUDE),
       indexOf(made, 'machine memory_pressure'),
       indexOf(made, 'warn: machine memory'),
       indexOf(made, `writeTextAtomic ${SETTINGS_FILE}`),
