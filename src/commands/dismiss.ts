@@ -114,7 +114,7 @@ const movedLines = (kept: KeptFiles | null): readonly OutLine[] =>
   kept === null ? [] : workerFileLines(kept.files, 'Moved', kept.folder);
 
 /** Where the commits of the work copy are after the free. */
-const keptBranchLine = ({ head, branch }: Pick<WorkCopyLook, 'head' | 'branch'>): OutLine => {
+const keptBranchLine = ({ head, branch }: { readonly head: string | null; readonly branch: string | null }): OutLine => {
   if (head === null) return text('The work copy has no commit.');
   return text(branch === null ? `The commit ${head} stays on another branch.` : `The branch ${branch} stays at the commit ${head}.`);
 };

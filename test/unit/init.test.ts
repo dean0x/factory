@@ -1790,6 +1790,35 @@ describe('init: a project URL', () => {
       expect(await deps.fs.list('/w/node/api')).toEqual(ok([]));
     });
 
+    it.each<[string, GitFixture]>([
+      ['a new file', { status: { '/w/node/api': '?? notes.md\0' } }],
+      ['a file that git ignores', { ignoredFiles: { '/w/node/api': ['notes.md'] } }],
+      ['a commit or a stash entry', { ownCommits: ['/w/node/api'] }],
+    ])('keeps a clone of this run that got %s after the clone, and names it', async (_, fixture) => {
+      for (const folderWasThere of [false, true]) {
+        const deps = cloneSetup(fixture, URL_DOCS, (fake, target) => fake.seed(`${target}/notes.md`, 'mine'));
+        if (folderWasThere) deps.seedDir('/w/node/api');
+
+        const result = await runInit(deps, options({ projects: [URL_API, URL_DOCS] }));
+
+        expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+        expect(deps.files.get('/w/node/api/notes.md')).toBe('mine');
+        expect(deps.files.get('/w/node/api/README.md')).toBe('cloned');
+        expect(messageOf(result)).toContain('These clones could not be removed: /w/node/api (it holds changes that this run did not make).');
+        expect(messageOf(result)).not.toContain('Removed the clone');
+      }
+    });
+
+    it('keeps a clone of this run when git cannot read its changes', async () => {
+      const deps = cloneSetup({ ignoredReadFails: { '/w/node/api': 'fatal: index file corrupt' } }, URL_DOCS);
+
+      const result = await runInit(deps, options({ projects: [URL_API, URL_DOCS] }));
+
+      expect(deps.files.get('/w/node/api/README.md')).toBe('cloned');
+      expect(messageOf(result)).toContain('These clones could not be removed: /w/node/api (');
+      expect(messageOf(result)).toContain('index file corrupt');
+    });
+
     it('removes the clone that an earlier URL made when a later clone fails', async () => {
       const deps = cloneSetup({}, URL_DOCS);
 

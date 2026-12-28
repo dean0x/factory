@@ -1,5 +1,5 @@
 import { basename, join, resolve } from 'node:path';
-import { usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import {
   classifyOrigin,
   parseCloneUrl,
@@ -9,7 +9,7 @@ import {
   type RemoteUrl,
 } from '../core/clone-url.js';
 import type { Deps } from '../core/deps.js';
-import { gitClone, isWorkTreeRoot, originUrlOf } from '../core/git.js';
+import { cloneIsUnchanged, gitClone, isWorkTreeRoot, originUrlOf } from '../core/git.js';
 import { comparable, missingFolders, realPathOf } from '../core/paths.js';
 import { describeProjectPathIssue, projectPathIssue } from '../core/project-path.js';
 import { err, ok } from '../core/result.js';
@@ -213,14 +213,16 @@ interface Removal {
   readonly stuck: readonly string[];
 }
 
-const removeEach = async (
-  paths: readonly string[],
-  remove: (path: string) => Promise<CliResult<void>>,
+const removeEach = async <T>(
+  items: readonly T[],
+  pathOf: (item: T) => string,
+  remove: (item: T) => Promise<CliResult<void>>,
 ): Promise<Removal> => {
   const removed: string[] = [];
   const stuck: string[] = [];
-  for (const path of paths) {
-    const result = await remove(path);
+  for (const item of items) {
+    const path = pathOf(item);
+    const result = await remove(item);
     if (result.ok) removed.push(path);
     else stuck.push(`${path} (${result.error.message})`);
   }
@@ -249,10 +251,18 @@ const emptyFolder = async (deps: Deps, folder: string): Promise<CliResult<void>>
   return ok(undefined);
 };
 
+/** Remove a clone of this run. A clone that got other files or commits after `git clone` stays whole. */
+const removeClone = async (deps: Deps, { target, folderWasThere }: MadeClone): Promise<CliResult<void>> => {
+  const unchanged = await cloneIsUnchanged(deps, target);
+  if (!unchanged.ok) return unchanged;
+  if (!unchanged.value) return failure('it holds changes that this run did not make');
+  return folderWasThere ? emptyFolder(deps, target) : deps.fs.remove(target);
+};
+
 /**
  * Undo what this run made, after a later step failed: the clones in `made`, then the folders in `folders` (the deepest
  * first) when they are empty. Only these paths are removed, so a folder that was there before the run stays.
- * The message names each path that was removed, and each path that could not be removed.
+ * A clone with changes that this run did not make stays too. The message names each path that was removed, and each path that stays.
  */
 export const undoClones = async (
   deps: Deps,
@@ -261,12 +271,8 @@ export const undoClones = async (
   cause: CliError,
 ): Promise<CliResult<never>> => {
   if (made.length === 0 && folders.length === 0) return err(cause);
-  const clones = await removeEach(
-    made.map(({ target }) => target),
-    (target) =>
-      made.some((clone) => clone.target === target && clone.folderWasThere) ? emptyFolder(deps, target) : deps.fs.remove(target),
-  );
-  const emptied = await removeEach(folders, (folder) => deps.fs.removeEmptyDir(folder));
+  const clones = await removeEach(made, ({ target }) => target, (clone) => removeClone(deps, clone));
+  const emptied = await removeEach(folders, (folder) => folder, (folder) => deps.fs.removeEmptyDir(folder));
   const notes = [
     ...(clones.removed.length === 0
       ? []

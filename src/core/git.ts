@@ -1095,3 +1095,22 @@ export const ignoredFilesOf = async (deps: Deps, dir: string, maxCount: number):
   const ignored = parseStatus(result.value.stdout).filter((entry) => entry.index === '!' && entry.tree === '!');
   return ok({ paths: ignored.slice(0, maxCount).map((entry) => entry.path), reachedCap: ignored.length > maxCount });
 };
+
+/**
+ * True when the clone at `dir` holds only what `git clone` made: no changed, new or ignored file, and no commit or stash entry that
+ * its remote does not have.
+ */
+export const cloneIsUnchanged = async (deps: Deps, dir: string): Promise<CliResult<boolean>> => {
+  const git = gitAt(deps, dir);
+  const what = `read the changes of ${dir}`;
+  for (const words of [
+    ['status', '--porcelain', '-z', '--ignored', '--untracked-files=normal'],
+    ['rev-list', '--max-count=1', '--all', '--not', '--remotes', '--tags'],
+  ]) {
+    const result = await git(words);
+    if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+    if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+    if (result.value.stdout !== '') return ok(false);
+  }
+  return ok(true);
+};

@@ -74,6 +74,8 @@ export interface GitFixture {
   readonly ancestors?: Readonly<Record<string, readonly string[]>>;
   /** The count of entries of the stash, by folder. A folder with no entry has an empty stash. */
   readonly stashes?: Readonly<Record<string, number>>;
+  /** The folders whose clone holds a commit or a stash entry that its remote does not have. */
+  readonly ownCommits?: readonly string[];
   /** The files that git ignores and that exist, by folder. `git status --ignored` lists them as `!!` entries. */
   readonly ignoredFiles?: Readonly<Record<string, readonly string[]>>;
   /** The text of the error of the read of the ignored files (`git status --ignored`), by folder. The read then fails with exit code 128. */
@@ -278,6 +280,9 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
     if (args[2] === 'rev-list' && args[3] === '--count') {
       const [descendant = '', ancestor = ''] = (args[4] ?? '').split('..');
       return ancestor === descendant || fixture.ancestors?.[descendant]?.includes(ancestor) === true ? exited(0, '0\n') : exited(0, '1\n');
+    }
+    if (rest === 'rev-list --max-count=1 --all --not --remotes --tags') {
+      return exited(0, fixture.ownCommits?.includes(dir) === true ? `${COMMIT_ID}\n` : '');
     }
     if (rest === 'stash list --format=%gd') {
       const count = fixture.stashes?.[dir] ?? 0;
