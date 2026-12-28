@@ -76,7 +76,7 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 - A late hook of a dismissed worker does not make its folder again.
 - Your own lines between the share list markers in `.gitignore` move below the list.
 - `dismiss` gives the settings back in a folder that became a link.
-- When `init` fails and removes its clones, it keeps a clone that got other files or commits after the clone, and names it.
+- On failure, `init` keeps and names a new clone if it cannot confirm that the clone did not change. It also keeps one if a remote tag points to a commit on no remote branch.
 
 ### Two versions at the same time
 

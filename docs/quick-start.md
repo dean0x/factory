@@ -119,7 +119,7 @@ cd ~/work/web
 factory init
 ```
 
-`factory init` asks no question about the folder. For a project repo, it makes the factory in a folder beside the repo, for example `~/work/web-factory`, and prints what it made. The command clones the project repo into that folder. It also writes the Claude Code settings of the coordinator and prints the change. If Git has no `user.name`, it stops with exit code 2. Set the name, or use the flag `--owner-name`.
+`factory init` asks no question about the folder. For a project repo, it makes the factory in a folder beside the repo, for example `~/work/web-factory`, and prints what it made. The command clones the project repo into that folder. It also writes the Claude Code settings of the coordinator and prints the change. If Git has no `user.name`, Factory uses your login name and says how to change it. If it has no login name, it uses `owner`. Use `--owner-name` to set the name yourself.
 
 After that, Claude Code can ask if you trust the factory folder. Read the question, then answer in your terminal window.
 
