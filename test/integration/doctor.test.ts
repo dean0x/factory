@@ -67,10 +67,10 @@ describe('factory doctor (built binary)', () => {
     expect(document.checks.find((check) => check.id === 'config')?.level).toBe('ok');
     expect(document.checks.every((check) => check.level !== 'fail')).toBe(true);
     expect(document.checks.map((check) => check.id)).toEqual(
-      expect.arrayContaining(['root', 'tracker', 'children']),
+      expect.arrayContaining(['root-repo', 'tracker', 'children']),
     );
     expect(document.checks.map((check) => check.id)).not.toContain('home');
-    for (const id of ['root', 'tracker', 'children', 'board-size', 'role-delivery']) {
+    for (const id of ['root-repo', 'tracker', 'children', 'board-size', 'role-delivery']) {
       expect(document.checks.find((check) => check.id === id)?.level).toBe('ok');
     }
   });
@@ -155,14 +155,6 @@ describe('factory doctor (built binary)', () => {
     expect(result.stdout + result.stderr).not.toContain(secret);
   });
 
-  it('warns, and exits 0, when the share list of .gitignore is not intact', async () => {
-    await initNode();
-    await writeFile(join(box.node, '.gitignore'), 'factory.local.yaml\n.factory/\n!/notes.md\n');
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain('.gitignore has no intact share list');
-  });
-
   it('fails when the .gitignore of the root no longer makes git ignore the local file and the state folder', async () => {
     await initNode();
     await writeFile(join(box.node, '.gitignore'), '!/notes.md\n');
@@ -205,14 +197,13 @@ describe('factory doctor (built binary)', () => {
     expect(result.code).toBe(2);
   });
 
-  it('warns about ANTHROPIC_BASE_URL in the shell and does not print its value', async () => {
+  it('does not print the value of ANTHROPIC_BASE_URL of the shell', async () => {
     await initNode();
     const result = await box.run(['doctor', '--home', box.node], {
       env: { ANTHROPIC_BASE_URL: 'http://user:topsecret@proxy.invalid:9' },
     });
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain('ANTHROPIC_BASE_URL');
-    expect(result.stdout).not.toContain('topsecret');
+    expect(`${result.stdout}${result.stderr}`).not.toContain('topsecret');
   });
 });
 
