@@ -517,12 +517,12 @@ export const ignoredPathsOf = async (
   return ok(ignored);
 };
 
-/** The exit code of `git rev-parse -q --verify` for a name that git does not find: the repo has no commit. */
+/** The exit code of `git rev-parse -q --verify` for a name that git does not find. */
 const GIT_NOT_FOUND_EXIT = 1;
 
-const headWith = async (run: GitRun, dir: string): Promise<CliResult<string | null>> => {
-  const what = `cannot read the last commit of ${dir}`;
-  const result = await run(['rev-parse', '-q', '--verify', HEAD_REV]);
+/** The commit that `name` names, or null when git finds no such name. `what` starts the text of a failed read. */
+const commitNamedWith = async (run: GitRun, name: string, what: string): Promise<CliResult<string | null>> => {
+  const result = await run(['rev-parse', '-q', '--verify', name]);
   if (!result.ok) return failure(`${what}: ${result.error.message}`);
   if (result.value.exitCode === 0) {
     const id = result.value.stdout.trim();
@@ -531,6 +531,9 @@ const headWith = async (run: GitRun, dir: string): Promise<CliResult<string | nu
   if (result.value.exitCode === GIT_NOT_FOUND_EXIT) return ok(null);
   return failure(`${what}: git exited with ${result.value.exitCode}`);
 };
+
+const headWith = (run: GitRun, dir: string): Promise<CliResult<string | null>> =>
+  commitNamedWith(run, HEAD_REV, `cannot read the last commit of ${dir}`);
 
 /** The commit that HEAD names, or null when the repo has no commit. A failed read is an error. */
 export const headOf = (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string | null>> =>
@@ -1073,12 +1076,17 @@ export const workCopyGitDirOf = async (deps: Deps, dir: string, options?: GitRea
   return gitDir !== null && isAbsolute(gitDir) ? ok(gitDir) : failure(`cannot read the git folder of ${dir}`);
 };
 
-/** The files of a git folder in which a rebase or a merge with `--autostash` names the commit of the changes that it put aside. */
-const AUTOSTASH_FILES = ['rebase-merge/autostash', 'rebase-apply/autostash', 'MERGE_AUTOSTASH'] as const;
+/**
+ * The names of a work copy that can be the last name of a commit: a merge keeps the changes that it put aside in one, and a reset,
+ * a merge or a rebase keeps the commit that it started from in the other. No ref and no log has to name these commits.
+ */
+const ASIDE_NAMES = ['MERGE_AUTOSTASH', 'ORIG_HEAD'] as const;
+/** The files of a git folder in which a rebase with `--autostash` names the commit of the changes that it put aside. */
+const AUTOSTASH_FILES = ['rebase-merge/autostash', 'rebase-apply/autostash'] as const;
 /** The most bytes of such a file: one commit id and a line end. */
 const AUTOSTASH_MAX_BYTES = 128;
 
-/** The commits that an open rebase or merge of the work copy put aside. A read that fails is a failure, never an empty list. */
+/** The commits that the work copy names outside its refs and its logs. A read that fails is a failure, never an empty list. */
 const asideCommitsOf = async (deps: Deps, workCopy: string, options?: GitReadOptions): Promise<CliResult<readonly string[]>> => {
   const gitDir = await workCopyGitDirOf(deps, workCopy, options);
   if (!gitDir.ok) return gitDir;
@@ -1092,6 +1100,11 @@ const asideCommitsOf = async (deps: Deps, workCopy: string, options?: GitReadOpt
     if (!isObjectId(id)) return failure(`cannot read the commit id in ${path}`);
     found.push(id);
   }
+  for (const name of ASIDE_NAMES) {
+    const id = await commitNamedWith(gitAt(deps, workCopy, options), name, `cannot read ${name} of ${workCopy}`);
+    if (!id.ok) return id;
+    if (id.value !== null) found.push(id.value);
+  }
   return ok(found);
 };
 
@@ -1099,9 +1112,9 @@ const asideCommitsOf = async (deps: Deps, workCopy: string, options?: GitReadOpt
 const MAX_COMMIT_LIST_BYTES = 64 * 1024 * 1024;
 
 /**
- * The commits that lose their last name when git removes the work copy: only the log of its HEAD, its own refs or a file of an
- * open rebase or merge names them, and no ref and no other log of the clone does. The list has the newest commit of each line of
- * work, and the commits below it stay with it. A read that fails is a failure, never an empty list.
+ * The commits that lose their last name when git removes the work copy: only the log of its HEAD, its own refs, a file of an open
+ * rebase or a pseudo ref such as `ORIG_HEAD` names them, and no ref and no other log of the clone does. The list has the newest
+ * commit of each line of work, and the commits below it stay with it. A read that fails is a failure, never an empty list.
  */
 export const commitsOnlyNamedBy = async (
   deps: Deps, clone: string, workCopy: string, options?: GitReadOptions,

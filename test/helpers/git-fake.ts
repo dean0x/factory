@@ -64,6 +64,8 @@ export interface GitFixture {
   readonly noWorkTree?: readonly string[];
   /** The commits that only the log of the HEAD of a work copy names, by folder. */
   readonly onlyNamed?: Readonly<Record<string, readonly string[]>>;
+  /** The commit that a pseudo ref of a work copy names (`MERGE_AUTOSTASH`, `ORIG_HEAD`), by folder. A name with no entry is not there. */
+  readonly pseudoRefs?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** What a refused `git update-ref --stdin` prints on stderr, by folder. */
   readonly updateRefFails?: Readonly<Record<string, string>>;
   /** The commit id that `git rev-parse --verify HEAD` prints, by folder. It wins over `committed`. */
@@ -284,6 +286,11 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
     if (args[2] === 'for-each-ref') {
       const commit = args[args.indexOf('--contains') + 1] ?? '';
       return exited(0, fixture.onBranches?.includes(commit) === true ? 'refs/heads/kept\n' : '');
+    }
+    const pseudoRef = /^rev-parse -q --verify (MERGE_AUTOSTASH|ORIG_HEAD)$/.exec(rest)?.[1];
+    if (pseudoRef !== undefined) {
+      const id = fixture.pseudoRefs?.[dir]?.[pseudoRef];
+      return id === undefined ? exited(1) : exited(0, `${id}\n`);
     }
     if (rest === 'rev-list --single-worktree --ignore-missing --no-walk --all --reflog') {
       return exited(0, (fixture.onlyNamed?.[dir] ?? []).map((id) => `${id}\n`).join(''));

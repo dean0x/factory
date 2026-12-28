@@ -234,6 +234,48 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     expect(kept.stdout).toBe('put aside\n');
   }, LIFECYCLE_CASE_MS);
 
+  it('keeps the commit that only ORIG_HEAD names, in a repo that writes no log', async () => {
+    expect((await lab.box.git(lab.box.root, ['config', '--global', 'core.logAllRefUpdates', 'false'])).code).toBe(0);
+    await lab.node();
+    const copy = copyOf('alpha');
+    await commitWork('alpha');
+    const lost = (await lab.box.git(copy, ['rev-parse', 'HEAD'])).stdout.trim();
+    expect((await lab.box.git(copy, ['reset', '-q', '--hard', 'HEAD~1'])).code).toBe(0);
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    const ref = `refs/factory/kept/alpha/${lost.slice(0, 12)}`;
+    expect(freed.stdout).toContain(`Kept 1 older commit that no branch holds, as ${ref}.`);
+    expect((await lab.box.git(cloneOf(), ['rev-parse', '--verify', ref])).stdout.trim()).toBe(lost);
+  }, LIFECYCLE_CASE_MS);
+
+  it('keeps the changes that an open merge put aside, in a repo with the reftable format', async (context) => {
+    const probe = await lab.box.git(lab.box.root, ['init', '-q', '--ref-format=reftable', 'probe']);
+    context.skip(probe.code !== 0, 'this git has no reftable format');
+    expect((await lab.box.git(lab.box.root, ['config', '--global', 'init.defaultRefFormat', 'reftable'])).code).toBe(0);
+    await lab.node();
+    const copy = copyOf('alpha');
+    const git = async (...args: string[]): Promise<string> => {
+      const run = await lab.box.git(copy, args);
+      expect(run.code, run.stderr).toBe(0);
+      return run.stdout.trim();
+    };
+    expect(await git('rev-parse', '--show-ref-format')).toBe('reftable');
+    await commitWork('alpha');
+    await git('branch', 'side', 'HEAD');
+    await git('reset', '-q', '--hard', 'HEAD~1');
+    await writeFile(join(copy, 'aside.txt'), 'put aside\n');
+    await git('add', 'aside.txt');
+    await git('merge', '-q', '--autostash', '--no-ff', '--no-commit', 'side');
+    expect(existsSync(join(copy, 'aside.txt'))).toBe(false);
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    const refs = freed.stdout.match(/refs\/factory\/kept\/alpha\/[0-9a-f]{12}/g) ?? [];
+    const kept = await Promise.all(refs.map((ref) => lab.box.git(cloneOf(), ['show', `${ref}:aside.txt`])));
+    expect(kept.map((shown) => shown.stdout)).toContain('put aside\n');
+  }, LIFECYCLE_CASE_MS);
+
   it('names what is gone and what is left when git cannot delete a folder, and a second run ends the free', async () => {
     await lab.node();
     const copy = copyOf('alpha');

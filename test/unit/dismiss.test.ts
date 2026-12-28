@@ -448,6 +448,31 @@ describe('dismiss: commits that only the work copy names', () => {
   });
 });
 
+describe('dismiss: the commits that only a pseudo ref of the work copy names', () => {
+  const ASIDE = 'c'.repeat(40);
+  const refOf = (id: string): string => `refs/factory/kept/alpha/${id.slice(0, 12)}`;
+
+  it('gives the commit of MERGE_AUTOSTASH and the one of ORIG_HEAD a name before the removal', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { pseudoRefs: { [ALPHA]: { MERGE_AUTOSTASH: ASIDE, ORIG_HEAD: OLDER } } } });
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain(
+      `Would keep 2 older commits that no branch holds, as ${refOf(ASIDE)}, ${refOf(OLDER)}.`,
+    );
+    await outputOf(made, { words: ['alpha'], yes: true });
+    expect(made.git.calls.find(({ args }) => args.includes('update-ref'))?.input).toBe(
+      `create ${refOf(ASIDE)} ${ASIDE}\ncreate ${refOf(OLDER)} ${OLDER}\n`,
+    );
+  });
+
+  it.each(['MERGE_AUTOSTASH', 'ORIG_HEAD'])('ends nothing when git cannot read %s', async (name) => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) =>
+      args.at(-1) === name ? Promise.resolve(exited(128)) : made.deps.run(command, args, options) };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain(`cannot read ${name} of ${ALPHA}: git exited with 128`);
+    await expectKept(made);
+  });
+});
+
 describe('dismiss ID: the dry run', () => {
   it('says what it would end and free, and changes nothing', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
