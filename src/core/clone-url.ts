@@ -64,6 +64,40 @@ export const withoutUserPart = (url: string): string =>
     })
     .replace(SCP_PASSWORD, '$1@');
 
+/** The parts of a URL with a scheme: the scheme, the user, the host, the port and the path. */
+const URL_PARTS = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(?:([^/@]*)@)?(\[[^\]/]*\]|[^/:]*)(?::(\d*))?(?:\/(.*))?$/;
+/** The parts of the form `user@host:path`. Two colons are the address of a transport helper. */
+const SCP_PARTS = /^(?:([^/:@]*)@)?(\[[^\]/]*\]|[^/:@]+):(?!:)(.*)$/;
+const DEFAULT_PORTS: Readonly<Record<string, string>> = { http: '80', https: '443', ssh: '22', git: '9418' };
+/** The ssh user of a host that serves the repos of every person. */
+const SHARED_USER = 'git';
+/** The host that ignores the case of the letters in a path. */
+const CASELESS_HOST = 'github.com';
+
+const hostRepoKey = (user: string, host: string, port: string, path: string): string => {
+  const name = host.toLowerCase();
+  const plain = path.replace(/^\/+|\/+$/g, '');
+  const repo = plain.endsWith(GIT_SUFFIX) ? plain.slice(0, -GIT_SUFFIX.length) : plain;
+  return `${user === '' || user === SHARED_USER ? '' : `${user}@`}${name}${port === '' ? '' : `:${port}`}/${name === CASELESS_HOST ? repo.toLowerCase() : repo}`;
+};
+
+/**
+ * The repo that a remote URL names, as a text to compare: a host gives one repo a URL for each protocol. The scheme, its default port
+ * and the git suffix do not count, and neither does the user part, but an ssh user other than `git` counts, because the path can be in the
+ * folder of that user. The text never starts with a slash.
+ */
+export const repoKeyOf = (url: string): string => {
+  const clean = withoutUserPart(url);
+  const [whole, scheme = '', user = '', host = '', port = '', path = ''] = URL_PARTS.exec(clean) ?? [];
+  if (whole !== undefined && host !== '') {
+    const protocol = scheme.toLowerCase();
+    const known = protocol.includes('ssh') ? 'ssh' : protocol;
+    return hostRepoKey(user, host, port === DEFAULT_PORTS[known] ? '' : port, path);
+  }
+  const [scp, scpUser = '', scpHost = '', scpPath = ''] = SCP_PARTS.exec(clean) ?? [];
+  return scp === undefined ? clean : hostRepoKey(scpUser, scpHost, '', scpPath);
+};
+
 /** What a repo origin is, for the `url` key of a project. */
 export type OriginClass =
   /** A URL of a host, with no user part. */

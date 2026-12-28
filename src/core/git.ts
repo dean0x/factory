@@ -174,23 +174,27 @@ export const currentWorkTreeTop = async (deps: Deps): Promise<string | null> => 
   return top === null || top === '' ? null : top;
 };
 
-/** The exit code of a `git config` read when no config file holds the key. */
+/** The URL of the remote origin, or null when the repo has none. */
+export const originUrlOf = (deps: Deps, dir: string): Promise<string | null> =>
+  gitOutput(deps, dir, ['config', 'remote.origin.url']);
+
+/** The exit code of a `git config` read when the config file does not hold the key. */
 const CONFIG_VALUE_ABSENT = 1;
 
-/** The URL of the remote origin, or null when the repo has none. A read that fails or passes the time limit is an error. */
-export const readOriginUrl = async (deps: Deps, dir: string, timeoutMs = GIT_TIMEOUT_MS): Promise<CliResult<string | null>> => {
-  const result = await gitAt(deps, dir, { timeoutMs })(['config', 'remote.origin.url']);
+/**
+ * The URL of the remote origin in the config of the repo whose git folder is `.git` in `dir`, or null when that repo has none. Git reads
+ * no repo of a parent folder. A read that fails, that gives no text or that passes the time limit is an error. The limit stops every
+ * process of the read.
+ */
+export const readOwnOrigin = async (deps: Deps, dir: string, timeoutMs: number): Promise<CliResult<string | null>> => {
+  const result = await deps.run('git', ['-C', dir, `--git-dir=${GIT_ENTRY}`, 'config', '--local', '--includes', 'remote.origin.url'], {
+    timeoutMs, stateRepo: {}, processGroup: true,
+  });
   if (!result.ok) return result;
   const { exitCode, stdout } = result.value;
-  if (exitCode !== 0 && exitCode !== CONFIG_VALUE_ABSENT) return failure(`cannot read the origin of ${dir}`);
+  if (exitCode === CONFIG_VALUE_ABSENT) return ok(null);
   const url = stdout.trim();
-  return ok(exitCode !== 0 || url === '' ? null : url);
-};
-
-/** The URL of the remote origin, or null when the repo has none or the read fails. */
-export const originUrlOf = async (deps: Deps, dir: string): Promise<string | null> => {
-  const origin = await readOriginUrl(deps, dir);
-  return origin.ok ? origin.value : null;
+  return exitCode !== 0 || url === '' ? failure(`cannot read the origin of ${dir}`) : ok(url);
 };
 
 const hasIdentityWith = async (run: GitRun): Promise<boolean> => {

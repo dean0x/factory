@@ -1,12 +1,12 @@
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { usageError, type CliResult } from '../cli/errors.js';
 import { absolutePath, slug } from '../config/primitives.js';
 import { commandText, env, files, flagText, flags, homeIndex, places, program, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
-import { parseCloneUrl, withoutUserPart } from './clone-url.js';
-import { currentCommonDir, GIT_ENTRY, readOriginUrl } from './git.js';
+import { parseCloneUrl, repoKeyOf } from './clone-url.js';
+import { currentCommonDir, GIT_ENTRY, readOwnOrigin } from './git.js';
 import { comparable, folderKeyOf, isSameOrInside, realPathOf } from './paths.js';
 import { changePrivateFile, readPrivateText, userStatePathOf } from './private-file.js';
 import { err, ok, type Result } from './result.js';
@@ -264,6 +264,10 @@ const presentOf = async (deps: Deps, candidates: readonly IndexedProject[]): Pro
   return present;
 };
 
+/** How to name the home. Some commands have no home flag, so the folder comes first. */
+const chooseHomeHint = (command: CommandText): string =>
+  `Run "${commandText(command)}" again in the ${places.folder} that you want, or with ${flagText(flags.home)} DIR.`;
+
 /** The home that a match names: its one home, or null for none. Two homes are an error, and `tie` is the start of its message. */
 const homeOfMatch = (match: IndexMatch, tie: string, command: CommandText): CliResult<string | null> => {
   switch (match.kind) {
@@ -274,7 +278,7 @@ const homeOfMatch = (match: IndexMatch, tie: string, command: CommandText): CliR
     case 'tie':
       return usageError(
         `${tie}: ${match.homes.join(', ')}`,
-        `Run "${commandText(command)}" again with ${flagText(flags.home)} DIR to choose one.`,
+        chooseHomeHint(command),
       );
     default: {
       const unreachable: never = match;
@@ -302,42 +306,45 @@ const namedFor = new WeakSet<Deps>();
 /** The most clones of the factory list that one search reads. Each one is a git call. */
 const MAX_CLONE_READS = 100;
 
-/** The most time that one search takes for the clones, so a git call that does not end cannot hold the command. */
+/** The most time that one search takes to read the origins, so a git call that does not end cannot hold the command. */
 const CLONE_READS_LIMIT_MS = 5_000;
 
-const noFactoryHome = Symbol('noFactoryHome');
+/** The git folder at the end of a path: git takes it as the repo that holds it. */
+const GIT_FOLDER_END = /\/\.git\/*$/;
 
-/** Mark an error that says that the search chose no factory folder. A command that can work with no factory then goes on. */
-export const asMissingHome = (error: CliError): CliError & { readonly [noFactoryHome]: true } => ({ ...error, [noFactoryHome]: true });
+/** What an origin names, as a text to compare: a folder of this machine by its key, which starts with a slash, or else the repo of a host. */
+const sourceOf = async (deps: Deps, repo: string, origin: string): Promise<string> => {
+  const target = parseCloneUrl(origin);
+  if (target.kind === 'remote') return repoKeyOf(origin);
+  const path = target.kind === 'file' ? target.path : origin;
+  return folderKeyOf(deps, resolve(repo, path.replace(GIT_FOLDER_END, '')));
+};
 
-/** True when the error says that no factory folder was found from the current folder, or that the clones of its repo do not name one. */
-export const isMissingHome = (error: CliError): boolean => noFactoryHome in error;
-
-/** What an origin names, in a form to compare: a folder of this machine by its key, which starts with a slash, or else the URL. */
-const sourceOf = async (deps: Deps, repo: string, origin: string): Promise<string> =>
-  parseCloneUrl(origin).kind === 'local' ? folderKeyOf(deps, resolve(repo, origin)) : withoutUserPart(origin);
+/** The time that is left of a search, or 0 when the clock went back. */
+const timeLeft = (deps: Deps, start: number): number => {
+  const spent = deps.now().getTime() - start;
+  return spent < 0 ? 0 : Math.max(0, CLONE_READS_LIMIT_MS - spent);
+};
 
 /** The homes with a clone of one of the sources, and the first clone of another home that the search did not read, or null. */
 const readClones = async (
-  deps: Deps, projects: readonly IndexedProject[], sources: readonly string[],
+  deps: Deps, projects: readonly IndexedProject[], sources: readonly string[], start: number,
 ): Promise<{ readonly homes: readonly string[]; readonly unread: string | null }> => {
-  const end = deps.now().getTime() + CLONE_READS_LIMIT_MS;
   const homes = new Set<string>();
   const unread: IndexedProject[] = [];
   let reads = 0;
   for (const candidate of projects) {
     const { home, project } = candidate;
     if (homes.has(home)) continue;
-    // Git reads the repo of a parent folder when a clone is gone.
     const own = await deps.fs.stat(join(project, GIT_ENTRY));
     if (own.ok && own.value === null) continue;
-    const left = end - deps.now().getTime();
-    if (!own.ok || reads >= MAX_CLONE_READS || left <= 0) {
+    const left = timeLeft(deps, start);
+    if (!own.ok || reads >= MAX_CLONE_READS || left === 0) {
       unread.push(candidate);
       continue;
     }
     reads += 1;
-    const origin = await readOriginUrl(deps, project, left);
+    const origin = await readOwnOrigin(deps, project, left);
     if (!origin.ok) unread.push(candidate);
     else if (origin.value !== null && sources.includes(await sourceOf(deps, project, origin.value))) homes.add(home);
   }
@@ -346,30 +353,30 @@ const readClones = async (
 
 /**
  * The home with a clone of the repo that the current folder belongs to, or null. `init` clones each project into the factory folder,
- * so the folder that the project came from is outside it. A clone matches when both repos have the same origin, or when its origin
- * is the path of `repo`. The user part of a URL does not count. The search chooses a home only when no other home can match: a clone
- * that it did not read is an error.
+ * so the folder that the project came from is outside it. A clone matches when both origins name the same repo, or when its origin
+ * is the path of `repo`. The search chooses a home only when no other home can match: a clone that it did not read is an error, also when
+ * its home cannot be checked.
  */
 const homeOfClone = async (
   deps: Deps,
-  projects: readonly IndexedProject[],
+  entries: readonly HomeEntry[],
   repo: string,
   command: CommandText,
 ): Promise<CliResult<string | null>> => {
-  const origin = await readOriginUrl(deps, repo);
+  const start = deps.now().getTime();
+  const origin = await readOwnOrigin(deps, repo, CLONE_READS_LIMIT_MS);
   if (!origin.ok) return ok(null);
   const sources = [await folderKeyOf(deps, repo), ...(origin.value === null ? [] : [await sourceOf(deps, repo, origin.value)])];
-  const { homes, unread } = await readClones(deps, await presentOf(deps, projects), sources);
+  const { homes, unread } = await readClones(deps, projectsOf(await withoutGoneHomes(deps, entries)), sources, start);
   const [home] = homes;
   if (home === undefined) return ok(null);
-  const chosen = homes.length === 1 && unread !== null
+  return homes.length === 1 && unread !== null
     ? usageError(
         `the git repo ${repo} is a project of the ${places.folder} ${home}, but the origin of ${unread} was not read, so another ` +
           `${places.folder} can have it too`,
-        `Run "${commandText(command)}" again with ${flagText(flags.home)} DIR to choose one.`,
+        chooseHomeHint(command),
       )
     : homeOfMatch(matchOfHomes(homes), `the git repo ${repo} is a project of more than one ${places.folder}`, command);
-  return chosen.ok ? chosen : err(asMissingHome(chosen.error));
 };
 
 /**
@@ -397,7 +404,7 @@ const homeOfRepo = async (deps: Deps, entries: readonly HomeEntry[], command: Co
     command,
   );
   if (!listed.ok || listed.value !== null) return listed;
-  const cloned = await homeOfClone(deps, projects, repo, command);
+  const cloned = await homeOfClone(deps, entries, repo, command);
   if (cloned.ok && cloned.value !== null && !namedFor.has(deps)) {
     namedFor.add(deps);
     deps.warn(`This folder is a project of the ${places.folder} ${cloned.value}. The command uses that ${program}.`);

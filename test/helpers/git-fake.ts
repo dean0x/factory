@@ -318,6 +318,7 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       case 'rev-parse --git-common-dir':
         return repo === undefined ? exited(128) : exited(0, `${repo.commonDir ?? '.git'}\n`);
       case 'config remote.origin.url':
+      case '--git-dir=.git config --local --includes remote.origin.url':
         return repo?.origin === undefined ? exited(1) : exited(0, `${repo.origin}\n`);
       case 'rev-parse --is-inside-work-tree --show-prefix':
         return repo === undefined

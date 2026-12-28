@@ -148,6 +148,31 @@ describe('the home index (built binary, temp HOME and temp XDG_STATE_HOME)', () 
     expect(result.stderr).toContain(join(realRoot, 'second-home'));
   });
 
+  it('chooses no factory from the project folder when a second one has a clone of the repo, also when git cannot read that clone', async () => {
+    const web = await initWeb();
+    const second = join(box.root, 'second-home');
+    const init = await box.run(['init', '--yes', '--home', second, '--name', 'second', ...owner], withState());
+    expect(init.code).toBe(0);
+    const clone = await realpath(await box.makeProject('second-home/web', 'git@github.com:acme/web.git'));
+    await listProjects({ second: [clone] });
+    const board = () => box.run(['board'], { cwd: web, ...withState() });
+
+    const tie = await board();
+    expect(tie.code).toBe(2);
+    expect(tie.stderr).toContain(join(realRoot, 'web-factory'));
+    expect(tie.stderr).toContain(join(realRoot, 'second-home'));
+
+    await rm(join(clone, '.git', 'HEAD'));
+    const broken = await board();
+    expect(broken.code).toBe(2);
+    expect(broken.stderr).toContain(clone);
+
+    await rm(join(clone, '.git'), { recursive: true });
+    const gone = await board();
+    expect(gone.code, gone.stderr).toBe(0);
+    expect(gone.stderr).toContain(`This folder is a project of the factory folder ${join(realRoot, 'web-factory')}.`);
+  });
+
   it('ignores a home that no longer exists', async () => {
     const web = await initWeb();
     await rm(join(box.root, 'web-factory'), { recursive: true, force: true });

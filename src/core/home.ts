@@ -1,12 +1,16 @@
 import { dirname, join, resolve } from 'node:path';
-import { failure, usageError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { actionTreeWords, commands, commandText, env, files, flags, flagText, places, treeReasons, type CommandText } from '../names.js';
 import type { Deps } from './deps.js';
-import { asMissingHome, deepestListedRootOf, findHomeInIndex, indexPathOf, presentHomes, readHomeIndex } from './home-index.js';
+import { deepestListedRootOf, findHomeInIndex, indexPathOf, presentHomes, readHomeIndex } from './home-index.js';
 import { folderKeyOf } from './paths.js';
 import { err, ok } from './result.js';
 
 const MAX_WALK_LEVELS = 64;
+const noFactoryHome = Symbol('noFactoryHome');
+
+/** True only when the home search finds no Factory folder. */
+export const isMissingHome = (error: CliError): boolean => noFactoryHome in error;
 
 /** The nearest config file from `startDir` up to the file-system root, or null. */
 export const findNearestConfig = async (deps: Deps, startDir: string): Promise<CliResult<string | null>> => {
@@ -81,7 +85,7 @@ export const locateHome = async (deps: Deps, homeFlag: string | undefined, comma
       'or the git repo of this folder',
     `Run "${commandText(commands.init)}" here, or use ${flagText(flags.home)} DIR.${homesText(await presentHomes(deps))}`,
   );
-  return err(asMissingHome(missing.error));
+  return err({ ...missing.error, [noFactoryHome]: true });
 };
 
 /** Like `locateHome`, and the home must be a folder. */

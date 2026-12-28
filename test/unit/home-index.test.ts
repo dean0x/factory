@@ -806,7 +806,7 @@ describe('home index: finding the home of a folder', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     if (result.ok) return;
     expect(result.error.message).toContain(`is in a project of more than one factory folder: ${HOME_B}, ${HOME_A}`);
-    expect(result.error.hint).toBe('Run "factory node" again with --home DIR to choose one.');
+    expect(result.error.hint).toBe('Run "factory node" again in the factory folder that you want, or with --home DIR.');
   });
 
   it('gives null when no entry holds the folder', async () => {

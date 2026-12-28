@@ -3,7 +3,7 @@ import { displayLine, type CommandOutput } from '../../cli/output.js';
 import type { Given } from '../../cli/table.js';
 import type { Deps } from '../../core/deps.js';
 import { parseGithubRepo } from '../../core/git.js';
-import { isMissingHome } from '../../core/home-index.js';
+import { isMissingHome } from '../../core/home.js';
 import { ok } from '../../core/result.js';
 import { shellWord } from '../../core/shell-word.js';
 import { commandLines, commands, commandText, flags, flagText, program } from '../../names.js';

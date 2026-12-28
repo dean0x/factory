@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyOrigin, parseCloneUrl, withoutUserPart } from '../../src/core/clone-url.js';
+import { classifyOrigin, parseCloneUrl, repoKeyOf, withoutUserPart } from '../../src/core/clone-url.js';
 
 describe('parseCloneUrl', () => {
   it.each([
@@ -82,5 +82,26 @@ describe('classifyOrigin: what init writes as the url of a project', () => {
     ['a relative path', '../web.git'],
   ])('reports %s as a value with no URL to share', (_name, origin) => {
     expect(classifyOrigin(origin)).toEqual({ kind: 'other' });
+  });
+});
+
+describe('repoKeyOf', () => {
+  it.each([
+    'https://github.com/acme/web.git', 'https://github.com/Acme/Web/', 'https://me:secret@GitHub.com:443/acme/web', 'git@github.com:acme/web.git',
+    'github.com:/acme/web', 'ssh://git@github.com/acme/web.git', 'ssh://git@github.com:22/acme/web', 'git://github.com/acme/web.git',
+  ])('gives one text for each URL of a repo: %s', (url) => {
+    expect(repoKeyOf(url)).toBe('github.com/acme/web');
+  });
+
+  it('keeps two repos apart', () => {
+    const urls = [
+      'https://host/acme/web', 'https://host/Acme/web', 'https://host/acme/web2', 'https://host/other/web', 'https://host:8443/acme/web',
+      'https://other/acme/web', 'dean@host:acme/web', 'alex@host:acme/web', 'helper::https://host/acme/web', 'https://host',
+    ];
+    expect(new Set(urls.map(repoKeyOf)).size).toBe(urls.length);
+  });
+
+  it('never gives the form of a path', () => {
+    for (const url of ['https:///acme/web', 'host:/', 'git@host:/srv/web']) expect(repoKeyOf(url).startsWith('/')).toBe(false);
   });
 });
