@@ -1059,7 +1059,7 @@ const FORCE_ADVICE = /[,;]?\s*use (?:--force|'remove -f -f')[^\n]*/g;
 export const removeWorkTree = async (deps: Deps, clone: string, folder: string): Promise<CliResult<void>> => {
   if (!isAbsolute(folder)) return failure('cannot remove the work copy: the folder is not an absolute path');
   const what = `remove the work copy ${folder}`;
-  const result = await gitAt(deps, clone, { timeoutMs: WORKTREE_TIMEOUT_MS })([...SHOW_UNTRACKED, 'worktree', 'remove', '--', folder]);
+  const result = await gitAt(deps, clone, { timeoutMs: WORKTREE_TIMEOUT_MS, fileMonitorOff: true })([...SHOW_UNTRACKED, 'worktree', 'remove', '--', folder]);
   if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
     return failure(`cannot ${what}: git took longer than ${WORKTREE_TIMEOUT_MS / 1000} seconds`);
   }

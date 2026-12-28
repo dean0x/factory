@@ -1104,10 +1104,10 @@ describe('git: the checks before a work copy is freed', () => {
   });
 
   describe('the removal of a work copy', () => {
-    it('runs the plain git command from the clone, with no force', async () => {
+    it('runs the removal from the clone with no force or file monitor', async () => {
       const { deps, calls } = asked(exited(0));
       expect(await removeWorkTree(deps, CLONE, COPY)).toEqual({ ok: true, value: undefined });
-      expect(calls).toEqual([['-C', CLONE, '-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', COPY]]);
+      expect(calls).toEqual([['-C', CLONE, '-c', 'core.fsmonitor=', '-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', COPY]]);
       expect(calls.flat()).not.toContain('--force');
       expect(calls.flat()).not.toContain('-f');
     });
