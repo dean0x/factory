@@ -81,12 +81,12 @@ describe('the typing builder makes one tmux run', () => {
     expect(log.typed()).toEqual([KEY_CLEAR, text('/compact'), KEY_ENTER]);
   });
 
-  it('reads the mode of the pane once, then the input box with its colours, then the screen, which is the last call before the keys', async () => {
+  it('reads the input box with its colours, then the mode of the pane once, then the screen, which is the last call before the keys', async () => {
     const { deps, log } = setup();
     await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN);
     expect(log.commands()).toEqual([
-      `display-message -p -t ${PANE} #{pane_in_mode}`,
       `capture-pane -e -p -t ${PANE}`,
+      `display-message -p -t ${PANE} #{pane_in_mode}`,
       `capture-pane -p -t ${PANE}`,
       `send-keys -t ${PANE} C-u ; send-keys -t ${PANE} -l -- /clear ; send-keys -t ${PANE} Enter`,
     ]);
@@ -150,7 +150,7 @@ describe('free text input', () => {
     });
     const outcome = await typeText({ ...deps, now: () => { order.push('clock'); return deps.now(); } }, PANE, ` ${SAMPLE_TEXT} `, AGAIN, 300);
     expect(outcome).toEqual({ kind: 'typed', typedAt: deps.now() });
-    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', 'capture-pane', 'clock', 'load-buffer']);
+    expect(order).toEqual(['capture-pane', '#{pane_in_mode}', 'capture-pane', 'clock', 'load-buffer']);
     const name = deps.calls[3]?.args[2];
     expect(name).toMatch(PASTE_BUFFER);
     expect(deps.calls[3]?.input).toBe(SAMPLE_TEXT);
@@ -172,12 +172,12 @@ describe('free text input', () => {
   });
 
   it.each([
-    ['#{pane_in_mode}', exited(0, '1'), 'mode of tmux', ['#{pane_in_mode}']],
-    ['#{pane_in_mode}', exited(0, '2'), 'mode of tmux', ['#{pane_in_mode}']],
-    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['#{pane_in_mode}', 'capture-pane', 'capture-pane']],
-    ['capture-pane', exited(0, recorded('shell-mode')), 'not at its normal prompt', ['#{pane_in_mode}', 'capture-pane', 'capture-pane']],
-    ['capture-pane', exited(0, '$ '), 'no input box', ['#{pane_in_mode}', 'capture-pane', 'capture-pane']],
-    ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['#{pane_in_mode}', 'capture-pane', 'capture-pane']],
+    ['#{pane_in_mode}', exited(0, '1'), 'mode of tmux', ['capture-pane', '#{pane_in_mode}']],
+    ['#{pane_in_mode}', exited(0, '2'), 'mode of tmux', ['capture-pane', '#{pane_in_mode}']],
+    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['capture-pane', '#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(0, recorded('shell-mode')), 'not at its normal prompt', ['capture-pane', '#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(0, '$ '), 'no input box', ['capture-pane', '#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['capture-pane', '#{pane_in_mode}', 'capture-pane']],
   ] as const)('types nothing when %s does not pass with %j', async (command, answer, reason, calls) => {
     const world = setup(undefined, (handler) => (call) => call.args.includes(command) ? answer : handler(call));
     const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN);
@@ -228,7 +228,7 @@ describe('a fixed line at the normal prompt', () => {
     const world = setup();
     const outcome = await typeAtNormalPrompt(world.deps, PANE, typing.lines.clear, AGAIN, 100);
     expect(outcome).toEqual({ kind: 'typed', typedAt: world.deps.now() });
-    expect(callOrder(world)).toEqual(['#{pane_in_mode}', 'capture-pane', 'capture-pane', 'send-keys']);
+    expect(callOrder(world)).toEqual(['capture-pane', '#{pane_in_mode}', 'capture-pane', 'send-keys']);
     expect(world.log.typed()).toEqual([KEY_CLEAR, text('/clear'), KEY_ENTER]);
     expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 100)).toBe(true);
   });
@@ -257,7 +257,7 @@ describe('the capture refuses a dialog list', () => {
     expect(error.message).toContain(PANE);
     expect(error.hint).toContain(PANE);
     expect(log.typed()).toEqual([]);
-    expect(deps.calls.map((call) => call.args[0])).toEqual(['display-message', 'capture-pane', 'capture-pane']);
+    expect(deps.calls.map((call) => call.args[0])).toEqual(['capture-pane', 'display-message', 'capture-pane']);
   });
 
   it('ends the remedy of a dialog with the clause of the caller, so it names the command to run again', async () => {
@@ -368,14 +368,14 @@ describe('the dialog check before each typed line', () => {
 });
 
 describe('the pane mode check', () => {
-  it('exits 3 for a pane in a mode of tmux, types nothing, and reads no screen', async () => {
+  it('exits 3 for a pane in a mode of tmux, types nothing, and makes no screen check', async () => {
     const { deps, log, sent } = setup(undefined, undefined, true);
     const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.message).toBe(`the pane ${PANE} is in a mode of tmux, so the keys would not reach the session`);
     expect(sent()).toEqual([]);
     expect(log.typed()).toEqual([]);
-    expect(deps.calls.map((call) => call.args[0])).toEqual(['display-message']);
+    expect(deps.calls.map((call) => call.args[0])).toEqual(['capture-pane', 'display-message']);
   });
 
   it('ends the remedy of a mode with the way to leave it and the clause of the caller', async () => {
@@ -397,7 +397,7 @@ describe('the pane mode check', () => {
     const error = errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(sent()).toEqual([]);
-    expect(deps.calls.map((call) => call.args[0])).toEqual(['display-message']);
+    expect(deps.calls.map((call) => call.args[0])).toEqual(['capture-pane', 'display-message']);
   });
 
   it('exits 1 and types nothing when the read of the mode cannot start', async () => {
@@ -408,7 +408,7 @@ describe('the pane mode check', () => {
     expect(sent()).toEqual([]);
   });
 
-  it('reads the mode before the screen, so a pane in a mode with a dialog on it is exit 3 for the mode', async () => {
+  it('reads the mode before the screen check, so a pane in a mode with a dialog on it is exit 3 for the mode', async () => {
     const { deps } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n', undefined, true);
     expect(errorOf(await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN)).message).toContain('mode of tmux');
   });

@@ -106,6 +106,17 @@ describe.skipIf(!hasTmux)('factory send with a fake agent in a real pane', () =>
     expect(await typed()).toBe(`${JSON.stringify(text)}\n`);
   });
 
+  it('names a draft that wraps to a second row, whole, as maybe deleted', async () => {
+    // 153 characters in a pane of 80 columns: the row ends after a space.
+    const unsent = `${'ab '.repeat(51).trim()}c`;
+    const { send } = await start(false, unsent);
+    const text = 'Count the old boxes.';
+    const writeProof = lab.waitForFile('typed').then(async () => arrival(oldId, text));
+    const [result] = await Promise.all([send([text]), writeProof]);
+    expect(result).toEqual({ ...sent, stdout: expect.stringMatching(/^SENT a1\nThe draft in the input box of %\d+ may be deleted: /) });
+    expect(result.stdout.endsWith(`: ${unsent}\n`)).toBe(true);
+  });
+
   it('types nothing when the agent ended and only its shell is in the pane', async () => {
     const { send } = await start(true);
     expect(await send(['echo this must not reach the shell'])).toEqual({

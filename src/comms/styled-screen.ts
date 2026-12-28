@@ -65,12 +65,22 @@ export const styledLines = (screen: string): readonly (readonly Cell[])[] => {
 };
 
 /**
- * The text that a person typed in these cells, or null for none. A dim text is a hint or a suggestion, and one cell in reverse
- * video before a dim text is the cursor on it.
+ * The place of the last character that a person typed in these cells, or -1 for none. A dim text is a hint or a suggestion, and
+ * one cell in reverse video before a dim text is the cursor on it.
  */
+const lastTyped = (cells: readonly Cell[]): number =>
+  cells.map((cell, index) =>
+    !cell.dim && !(cell.reverse && cells[index + 1]?.dim === true) && cell.char.trim() !== '').lastIndexOf(true);
+
+/** The text that a person typed in these cells, or null for none. */
 export const typedText = (cells: readonly Cell[]): string | null => {
-  const typed = cells.map((cell, index) =>
-    !cell.dim && !(cell.reverse && cells[index + 1]?.dim === true) && cell.char.trim() !== '');
-  const end = typed.lastIndexOf(true);
+  const end = lastTyped(cells);
   return end === -1 ? null : cells.slice(0, end + 1).map(({ char }) => char).join('').trim();
 };
+
+/**
+ * True when the cursor, which the agent program draws as a cell in reverse video, stands after the typed text: of the cells after
+ * the text, the first one that is the cursor or is not blank is the cursor.
+ */
+export const cursorAfterText = (cells: readonly Cell[]): boolean =>
+  cells.slice(lastTyped(cells) + 1).find((cell) => cell.reverse || cell.char.trim() !== '')?.reverse === true;

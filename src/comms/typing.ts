@@ -4,7 +4,7 @@ import { ok } from '../core/result.js';
 import { capturePaneArgs, chainedArgs, isInMode, paneModeArgs, styledCaptureArgs, type TmuxArgs } from '../launch/tmux.js';
 import { tmuxCall } from '../launch/tmux-run.js';
 import { typing } from '../names.js';
-import { styledLines, typedText } from './styled-screen.js';
+import { cursorAfterText, styledLines, typedText } from './styled-screen.js';
 
 /** Only this module holds the tmux input verbs. Free text goes through stdin, not through tmux arguments. */
 const SEND_KEYS = 'send-keys';
@@ -17,7 +17,7 @@ const BUFFER_NAME_BYTES = 16;
 /** A text that stood in the input box before the keys, which clear its line. */
 export interface Draft {
   readonly text: string;
-  /** False when the keys or the clean-up did not complete, so the text can still stand in the box. */
+  /** True only when it is certain that the keys deleted the whole text. */
   readonly deleted: boolean;
 }
 
@@ -169,17 +169,29 @@ const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string,
 /** The prompt sign and the no-break space after it. */
 const PROMPT_CELLS = 2;
 
-/**
- * The draft in the input box, or null: a read that fails, a screen with no box at its normal prompt, a box of more than one line
- * (the keys clear only one line of it) and a box with no typed text give none.
- */
-const readDraft = async (readTmux: ReadTmux, pane: string): Promise<string | null> => {
+/** The most rows of the input box that a read takes. */
+const MAX_DRAFT_ROWS = 200;
+
+/** A text in the input box, as one read of the screen shows it. */
+interface BoxDraft {
+  /** The typed text of every row of the box, with one space between two rows. */
+  readonly text: string;
+  /** True for a box of one row with the cursor after the text: only then does the key that clears the line clear all of it. */
+  readonly oneLine: boolean;
+}
+
+/** The draft in the input box, or null: a read that fails, a screen with no box at its normal prompt and a box with no typed text. */
+const readBoxDraft = async (readTmux: ReadTmux, pane: string): Promise<BoxDraft | null> => {
   const screen = await readTmux(styledCaptureArgs(pane));
   if (!screen.ok) return null;
   const cells = styledLines(screen.value);
   const box = readInputBox(screenLines(cells.map((line) => line.map(({ char }) => char).join('')).join('\n')));
-  if (box === null || box.kind !== 'normal' || box.inside.count !== 1) return null;
-  return typedText((cells[box.inside.first] ?? []).slice(PROMPT_CELLS));
+  if (box === null || box.kind !== 'normal') return null;
+  const { first, count } = box.inside;
+  const rows = cells.slice(first, first + Math.min(count, MAX_DRAFT_ROWS))
+    .map((row, index) => (index === 0 ? row.slice(PROMPT_CELLS) : row));
+  const typed = rows.flatMap((row) => typedText(row) ?? []);
+  return typed.length === 0 ? null : { text: typed.join(' '), oneLine: count === 1 && cursorAfterText(rows[0] ?? []) };
 };
 
 const notTyped = (error: CliError): TypingOutcome => ({ kind: 'not-typed', error });
@@ -219,7 +231,7 @@ const clearFailedLine = async (
 
 type BeforeKeys = () => Promise<CliResult<void>>;
 
-/** Read the draft, then the screen last. Load and submit in one tmux run, with no retry. */
+/** Read the draft, then the mode of the pane, then the screen last. Load and submit in one tmux run, with no retry. */
 const typeAtPrompt = async (
   deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
   prompt: PromptCheck = 'require-normal',
@@ -232,12 +244,10 @@ const typeAtPrompt = async (
   if (!prepared.ok) return notTyped(prepared.error);
   const { args, buffer } = prepared.value;
   const step = (args: TmuxArgs) => quietStep(deps, args, timeoutMs);
-  const mode = await requireNoMode(step, pane, thenAgain);
-  if (!mode.ok) return notTyped(mode.error);
-  const draft = await readDraft(step, pane);
-  const ready = await requireTypedScreen(step, pane, thenAgain, prompt);
+  const draft = await readBoxDraft(step, pane);
+  const ready = await requireTypedPane(step, pane, thenAgain, prompt);
   if (!ready.ok) return notTyped(ready.error);
-  const draftOf = (deleted: boolean) => (draft === null ? {} : { draft: { text: draft, deleted } });
+  const draftOf = (cleared: boolean) => (draft === null ? {} : { draft: { text: draft.text, deleted: cleared && draft.oneLine } });
   const typedAt = deps.now();
   const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
   if (sent.ok) return { kind: 'typed', typedAt, ...draftOf(true) };
