@@ -1,4 +1,5 @@
 import { failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { displayLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { capturePaneArgs, chainedArgs, isInMode, paneModeArgs, styledCaptureArgs, type TmuxArgs } from '../launch/tmux.js';
@@ -20,6 +21,15 @@ export interface Draft {
   /** True only when it is certain that the keys deleted the whole text. */
   readonly deleted: boolean;
 }
+
+/** The bound of a draft in the output: the length limit of a typed line. */
+export const shownDraft = (text: string): string => displayLine(text, typing.maxTextChars);
+
+/** The line that names a draft which the keys or the end of a session deleted, or can have deleted. */
+export const draftLine = (pane: string, { text, deleted }: Draft): string =>
+  deleted
+    ? `Deleted the draft in the input box of ${pane}: ${shownDraft(text)}`
+    : `The draft in the input box of ${pane} may be deleted: ${shownDraft(text)}`;
 
 export type TypingOutcome =
   | { readonly kind: 'not-typed'; readonly error: CliError }
@@ -180,11 +190,9 @@ interface BoxDraft {
   readonly oneLine: boolean;
 }
 
-/** The draft in the input box, or null: a read that fails, a screen with no box at its normal prompt and a box with no typed text. */
-const readBoxDraft = async (readTmux: ReadTmux, pane: string): Promise<BoxDraft | null> => {
-  const screen = await readTmux(styledCaptureArgs(pane));
-  if (!screen.ok) return null;
-  const cells = styledLines(screen.value);
+/** The draft in the input box of a screen, or null: a screen with no box at its normal prompt and a box with no typed text. */
+const boxDraftOf = (screen: string): BoxDraft | null => {
+  const cells = styledLines(screen);
   const box = readInputBox(screenLines(cells.map((line) => line.map(({ char }) => char).join('')).join('\n')));
   if (box === null || box.kind !== 'normal') return null;
   const { first, count } = box.inside;
@@ -192,6 +200,23 @@ const readBoxDraft = async (readTmux: ReadTmux, pane: string): Promise<BoxDraft 
     .map((row, index) => (index === 0 ? row.slice(PROMPT_CELLS) : row));
   const typed = rows.flatMap((row) => typedText(row) ?? []);
   return typed.length === 0 ? null : { text: typed.join(' '), oneLine: count === 1 && cursorAfterText(rows[0] ?? []) };
+};
+
+/** The draft in the input box, or null: a read that fails and a screen with no draft (`boxDraftOf`). */
+const readBoxDraft = async (readTmux: ReadTmux, pane: string): Promise<BoxDraft | null> => {
+  const screen = await readTmux(styledCaptureArgs(pane));
+  return screen.ok ? boxDraftOf(screen.value) : null;
+};
+
+/**
+ * The text in the input box of a pane whose session ends next, or null: no draft, a pane in a mode of tmux, and a read that fails
+ * or takes longer than its limit. One run of tmux reads the mode, then the screen.
+ */
+export const readEndingDraft = async (deps: Deps, pane: string): Promise<string | null> => {
+  const read = await quietStep(deps, chainedArgs([paneModeArgs(pane), styledCaptureArgs(pane)]), typing.draftReadMs);
+  if (!read.ok) return null;
+  const modeEnd = read.value.indexOf('\n');
+  return isInMode(read.value.slice(0, modeEnd)) ? null : (boxDraftOf(read.value.slice(modeEnd + 1))?.text ?? null);
 };
 
 const notTyped = (error: CliError): TypingOutcome => ({ kind: 'not-typed', error });

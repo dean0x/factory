@@ -751,10 +751,14 @@ export const tmuxHandler = (
     if (call.command !== 'tmux' || version === null) return missingProgram(call.command);
     const chain = chainOf(call.args);
     let result = exited(0);
+    // As tmux does, a chain prints what each of its commands prints.
+    let printed = '';
     for (const command of chain) {
       result = execute(command, call.input);
       if (!result.ok || result.value.exitCode !== 0) return result;
+      printed += result.value.stdout;
     }
+    result = exited(0, printed);
     const created = chain.find((command) => command[0] === 'new-session');
     if (fixture.programEndsAtOnce === true && created !== undefined) {
       const name = created[created.indexOf('-s') + 1] ?? '';

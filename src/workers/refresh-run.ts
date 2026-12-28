@@ -155,7 +155,7 @@ export const actWorker = async (
   const marked = await saved(quiet, request, { kind: 'acting', role: roles.worker, id });
   if (!marked.ok) return marked;
   const stopped = await stopWorker(quiet, {
-    home, session, workerId: id, allowed: [stopCaseOfState.prompt], again: AGAIN,
+    home, session, workerId: id, allowed: [stopCaseOfState.prompt], again: AGAIN, draftsWarned: true,
   });
   if (!stopped.ok && hasCode(stopped.error, stopCaseRefused)) {
     if (stopped.error.kind === 'not-ready') {

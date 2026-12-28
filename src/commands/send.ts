@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { asSentence, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, visibleLine, type CommandOutput } from '../cli/output.js';
 import { filePointer, saveTaskFile } from '../comms/task-file.js';
-import { checkFreeText, queueLine, typeAtNormalPrompt, typeText, type Draft } from '../comms/typing.js';
+import { checkFreeText, draftLine, queueLine, shownDraft, typeAtNormalPrompt, typeText, type Draft } from '../comms/typing.js';
 import { readNodeId } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
@@ -63,14 +63,6 @@ const withDrafts = (answer: Answer, earlier: readonly (Draft | undefined)[] = []
   const drafts = [...earlier.filter((draft) => draft !== undefined), ...(answer.drafts ?? [])];
   return drafts.length === 0 ? answer : { ...answer, drafts };
 };
-
-/** The bound of a draft in the output: the length limit of a typed line. */
-const shownDraft = (text: string): string => displayLine(text, typing.maxTextChars);
-
-const draftLine = (pane: string, { text, deleted }: Draft): string =>
-  deleted
-    ? `Deleted the draft in the input box of ${pane}: ${shownDraft(text)}`
-    : `The draft in the input box of ${pane} may be deleted: ${shownDraft(text)}`;
 
 interface Receipt {
   readonly taskFile?: string;

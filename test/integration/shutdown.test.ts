@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { shellWord } from '../../src/core/shell-word.js';
 import { hasTmux, isAlive, LIFECYCLE_CASE_MS, useLab, waitUntilEnded } from './lifecycle-lab.js';
-import { loadNote } from './load.js';
+import { loadNote, scaled } from './load.js';
 
 if (!hasTmux) console.warn('shutdown.test.ts is skipped: tmux 3.0 or newer is not installed.');
 
@@ -67,6 +67,24 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     expect(result.stdout).toContain('Ended the tmux session demo.');
     expect(await lab.hasSession('demo')).toBe(false);
     expect(await readFile(join(lab.outDir, 'termed-demo'), 'utf8')).toBe('termed\n');
+  }, LIFECYCLE_CASE_MS);
+
+  it('names the unsent text of the input box of a worker and of the coordinator, with the pane', async () => {
+    await writeFile(join(lab.outDir, 'draft-alpha'), 'half a thought');
+    await writeFile(join(lab.outDir, 'draft-demo'), 'ask the owner');
+    await lab.node();
+    const alpha = (await lab.livePaneOf('alpha'))?.pane ?? '';
+    const coordinator = await lab.coordinatorPane();
+    for (const [pane, draft] of [[alpha, 'half a thought'], [coordinator, 'ask the owner']] as const) {
+      await expect.poll(async () => (await lab.tmux(['capture-pane', '-p', '-t', pane])).stdout, { timeout: scaled(10_000) }).toContain(draft);
+    }
+
+    const result = await lab.factory('shutdown');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain(
+      `Deleted the draft in the input box of ${alpha}: half a thought\nDeleted the draft in the input box of ${coordinator}: ask the owner\n`,
+    );
+    expect(await lab.hasSession('demo')).toBe(false);
   }, LIFECYCLE_CASE_MS);
 
   it('says that nothing runs and exits 0 when no session runs, also on a second run', async () => {

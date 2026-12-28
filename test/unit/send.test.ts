@@ -8,7 +8,7 @@ import { ok } from '../../src/core/result.js';
 import { createFakeDeps, exited, registerRoot, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { seedConfig } from '../helpers/sample-config.js';
-import { recordedScreen } from '../helpers/screens.js';
+import { boxedScreen, draftScreen, promptLine, recordedScreen } from '../helpers/screens.js';
 import { captureSink } from '../helpers/sink.js';
 import { tokensOf } from '../helpers/token-budget.js';
 
@@ -52,10 +52,6 @@ const screenOf = (fault: Options['tmuxFault']): string => {
   }
 };
 
-/** The prompt line of Claude Code, with its colour codes, and then what stands in the input box. */
-const promptLine = (rest: string) => `\u001b[38;5;248m❯\u00a0\u001b[39m${rest}`;
-const boxed = (...inside: readonly string[]) => ['─'.repeat(40), ...inside, '─'.repeat(40), '  ? for shortcuts'].join('\n');
-const draftScreen = (rest: string) => boxed(promptLine(rest));
 const isStyledRead = ({ args }: { readonly args: readonly string[] }) => args[0] === 'capture-pane' && args.includes('-e');
 
 const keyCalls = (deps: FakeDeps) => deps.calls.filter(({ args }) => args.includes('send-keys') || args.includes('paste-buffer'));
@@ -769,7 +765,7 @@ describe('a draft in the input box that the keys delete', () => {
   });
 
   it('is not claimed for a dim hint that takes two rows', async () => {
-    await sends(boxed(promptLine('\u001b[7mT\u001b[0;2mry "edit a file" or ask'), '  what the code does\u001b[0m'), '');
+    await sends(boxedScreen(promptLine('\u001b[7mT\u001b[0;2mry "edit a file" or ask'), '  what the code does\u001b[0m'), '');
   });
 
   it.each([
@@ -795,11 +791,11 @@ describe('a draft in the input box that the keys delete', () => {
   const long = 'count the boxes in the store room and then write the count in the list of the week, '.repeat(2).slice(0, 153).trim();
 
   it.each([
-    ['wraps', boxed(promptLine(long.slice(0, 77)), `  ${long.slice(78)}${cursor}`), `${long.slice(0, 77)} ${long.slice(78)}`],
-    ['has two lines', boxed(promptLine('first line'), `  second line${cursor}`), 'first line second line'],
-    ['has an empty line', boxed(promptLine('first line'), '', `  third${cursor}`), 'first line third'],
-    ['starts with an empty line', boxed(promptLine(''), `  second${cursor}`), 'second'],
-    ['ends with an empty line', boxed(promptLine('first'), `  ${cursor}`), 'first'],
+    ['wraps', boxedScreen(promptLine(long.slice(0, 77)), `  ${long.slice(78)}${cursor}`), `${long.slice(0, 77)} ${long.slice(78)}`],
+    ['has two lines', boxedScreen(promptLine('first line'), `  second line${cursor}`), 'first line second line'],
+    ['has an empty line', boxedScreen(promptLine('first line'), '', `  third${cursor}`), 'first line third'],
+    ['starts with an empty line', boxedScreen(promptLine(''), `  second${cursor}`), 'second'],
+    ['ends with an empty line', boxedScreen(promptLine('first'), `  ${cursor}`), 'first'],
   ])('is named whole, as maybe deleted, when it %s', async (_case, styled, words) => {
     await sends(styled, maybe(words));
   });
@@ -864,7 +860,7 @@ describe('a draft in the input box that the keys delete', () => {
   });
 
   it('of two lines is named as maybe deleted with --compact', async () => {
-    await fixture({ styled: () => boxed(promptLine('first line'), `  second line${cursor}`) })
+    await fixture({ styled: () => boxedScreen(promptLine('first line'), `  second line${cursor}`) })
       .send(['a1', '--compact'], 0, `SENT a1: /compact keys sent to the pane.\n${maybe('first line second line')}`);
   });
 

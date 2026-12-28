@@ -27,7 +27,7 @@ import { captureSink } from '../helpers/sink.js';
 import { runReboot, runRestart, runShutdown } from '../helpers/package-registry.js';
 import { seedFaultySetup, seedSetupText } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
-import { recordedScreen } from '../helpers/screens.js';
+import { boxedScreen, draftScreen, promptLine, recordedScreen } from '../helpers/screens.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
 import { budgetRow, tokensOf } from '../helpers/token-budget.js';
@@ -85,6 +85,8 @@ interface WorkerSpec {
   readonly marker?: string | null;
   /** The text of the settings file of the work copy. */
   readonly settings?: string;
+  /** The text that a capture of the screen of the pane prints. Default: empty. */
+  readonly screen?: string;
 }
 
 interface Setup {
@@ -126,6 +128,8 @@ interface Setup {
   /** The text that a capture of the screen of each new worker pane prints. Default: empty. */
   readonly newPaneScreen?: string;
   readonly coordinatorScreen?: string;
+  /** The panes that are in a mode of tmux. */
+  readonly panesInMode?: readonly string[];
 }
 
 interface Made {
@@ -167,6 +171,7 @@ const paneOf = (id: Id, spec: WorkerSpec): readonly PaneFixture[] => {
       id: PANE[id],
       pid: PID[id],
       dead: kind === 'dead',
+      ...(spec.screen === undefined ? {} : { screen: spec.screen }),
       ...(kind === 'forged' ? { command: [] } : {}),
       ...(kind === 'view' ? { window: tmuxNames.windowView } : {}),
     }),
@@ -201,6 +206,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     ...(setup.endedCoordinator === true ? { endedCoordinators: [NODE] } : {}),
     ...(setup.newPaneScreen === undefined ? {} : { newPaneScreen: setup.newPaneScreen }),
     ...(setup.coordinatorScreen === undefined ? {} : { coordinatorScreen: setup.coordinatorScreen }),
+    ...(setup.panesInMode === undefined ? {} : { panesInMode: setup.panesInMode }),
   });
   // The fixture makes the panes of the session after the panes with an id: the coordinator pane comes first among them, then the board pane.
   const coordinator = `%${Math.max(-1, ...fixturePanes.map((pane) => Number((pane.id ?? '%-1').slice(1)))) + 1}`;
@@ -1857,5 +1863,158 @@ describe('shutdown and restart: the panes of the workers', () => {
     const made = await make({ from: 'beta' });
     expect(await shutdownCode(made)).toBe(2);
     expect(made.deps.terminated.includes(PID.beta)).toBe(false);
+  });
+});
+
+describe('a draft in an input box that ends with its session', () => {
+  const worker = { screen: draftScreen('half a thought') };
+  const coordinatorScreen = draftScreen('ask the owner');
+  const workerLine = (pane: string) => `Deleted the draft in the input box of ${pane}: half a thought`;
+  const coordinatorLine = (pane: string) => `Deleted the draft in the input box of ${pane}: ask the owner`;
+  const drafted = (setup: Setup = {}) =>
+    make({ workers: { alpha: worker, beta: {}, gamma: { screen: draftScreen('\u001b[2mTry "fix a bug"') } }, coordinatorScreen, ...setup });
+  const cli = async (made: Made, ...words: readonly string[]) => {
+    const sink = captureSink();
+    const code = await runCli([...words, '--home', HOME], made.deps, sink);
+    return { code, out: sink.out.join(''), err: sink.errors.join('') };
+  };
+  const draftsIn = (text: string): readonly string[] => text.split('\n').filter((line) => line.includes('draft'));
+  const warnedDrafts = (made: Made): readonly string[] => made.deps.warned.flatMap(draftsIn);
+
+  it.each([[[] as readonly string[]], [['--quiet']]])('shutdown names the pane and the text of each draft %j', async (more) => {
+    const made = await drafted();
+    const { code, out } = await cli(made, 'shutdown', ...more);
+    expect(code).toBe(0);
+    expect(draftsIn(out)).toEqual([workerLine('%10'), coordinatorLine(made.coordinator)]);
+  });
+
+  it('shutdown gives the drafts in its JSON document', async () => {
+    const made = await drafted();
+    const { out } = await cli(made, 'shutdown', '--json');
+    expect((JSON.parse(out) as { drafts: unknown }).drafts).toEqual([
+      { pane: '%10', text: 'half a thought', deleted: true },
+      { pane: made.coordinator, text: 'ask the owner', deleted: true },
+    ]);
+  });
+
+  it('shows a draft of more than one row as one line, cut at the length limit of a typed line', async () => {
+    const long = 'x'.repeat(4_100);
+    const made = await make({ workers: { alpha: { screen: boxedScreen(promptLine('first row'), long) } } });
+    const { out } = await cli(made, 'shutdown');
+    expect(draftsIn(out)).toEqual([`Deleted the draft in the input box of %10: first row ${long}`.slice(0, 'Deleted the draft in the input box of %10: '.length + 4_000)]);
+  });
+
+  it('reads the box of each live pane once, with a limit of one second', async () => {
+    const made = await drafted();
+    await cli(made, 'shutdown');
+    const reads = made.deps.calls.filter(({ command, args }) => command === 'tmux' && args.includes('capture-pane'));
+    expect(reads.map(({ timeoutMs }) => timeoutMs)).toEqual([1_000, 1_000, 1_000, 1_000]);
+  });
+
+  it.each<[string, Setup]>([
+    ['an empty box', { workers: { alpha: { screen: draftScreen('') } } }],
+    ['a dim hint', { workers: { alpha: { screen: draftScreen('\u001b[2mTry "fix a bug"') } } }],
+    ['a screen with no input box', { workers: { alpha: { screen: '$ half a thought' } } }],
+    ['a read that fails', { workers: { alpha: worker }, coordinatorScreen, failing: 'capture-pane' }],
+    ['a pane in a mode of tmux', { workers: { alpha: worker }, panesInMode: ['%10'] }],
+    ['an ended pane', { workers: { alpha: { ...worker, pane: 'dead' } }, coordinatorScreen, endedCoordinator: true }],
+  ])('says nothing about a draft for %s, and the shutdown ends the session', async (_case, setup) => {
+    const made = await make(setup);
+    const { code, out, err } = await cli(made, 'shutdown', '--json');
+    expect({ code, err }).toEqual({ code: 0, err: '' });
+    expect(JSON.parse(out)).not.toHaveProperty('drafts');
+    expect(warnedDrafts(made)).toEqual([]);
+    expect(countOf(made, 'kill-session')).toBe(1);
+  });
+
+  it('reads no box of an ended pane', async () => {
+    const made = await make({ workers: { alpha: { ...worker, pane: 'dead' } }, endedCoordinator: true });
+    await cli(made, 'shutdown');
+    expect(countOf(made, 'capture-pane')).toBe(0);
+  });
+
+  it('warns of the drafts of the ended sessions when a later stop fails, and not of the draft that stays', async () => {
+    const made = await make({ workers: { alpha: worker, beta: worker }, coordinatorScreen, stuck: 'beta' });
+    const { code, out, err } = await cli(made, 'shutdown');
+    expect({ code, out }).toEqual({ code: 1, out: '' });
+    expect(err).toContain('did not end');
+    expect(warnedDrafts(made)).toEqual([workerLine('%10')]);
+  });
+
+  it('does not name the draft of a coordinator that does not end', async () => {
+    const made = await make({ workers: { alpha: worker }, coordinatorScreen, stuck: 'coordinator' });
+    expect((await cli(made, 'shutdown')).code).toBe(1);
+    expect(warnedDrafts(made)).toEqual([workerLine('%10')]);
+  });
+
+  it('warns of each draft when the session does not end', async () => {
+    const made = await make({ workers: { alpha: worker }, coordinatorScreen, failing: 'kill-session' });
+    expect((await cli(made, 'shutdown')).code).toBe(1);
+    expect(warnedDrafts(made)).toEqual([workerLine('%10'), coordinatorLine(made.coordinator)]);
+  });
+
+  it('prints the drafts before the session ends from a pane of the session', async () => {
+    const made = await make({ workers: { alpha: worker }, coordinatorScreen, from: 'coordinator' });
+    const warnedAtEnd: string[] = [];
+    const run = made.deps.run;
+    const deps: FakeDeps = {
+      ...made.deps,
+      run: (command, args, options) => {
+        if (args[0] === 'kill-session') warnedAtEnd.push(...warnedDrafts(made));
+        return run(command, args, options);
+      },
+    };
+    await cli({ ...made, deps }, 'shutdown');
+    expect(warnedAtEnd).toEqual([workerLine('%10'), `The draft in the input box of ${made.coordinator} ends with the session: ask the owner`]);
+  });
+
+  it('names a draft once when the session does not end from a pane of the session', async () => {
+    const made = await make({ workers: { alpha: worker }, coordinatorScreen, from: 'coordinator', failing: 'kill-session' });
+    expect((await cli(made, 'shutdown')).code).toBe(1);
+    expect(warnedDrafts(made)).toEqual([workerLine('%10'), `The draft in the input box of ${made.coordinator} ends with the session: ask the owner`]);
+  });
+
+  it('reboot outside the session names each draft, also in JSON', async () => {
+    const made = await drafted();
+    const { code, out } = await cli(made, 'reboot');
+    expect(code).toBe(0);
+    expect(draftsIn(out)).toEqual([workerLine('%10'), coordinatorLine(made.coordinator)]);
+    const json = await cli(await drafted(), 'reboot', '--json');
+    expect((JSON.parse(json.out) as { drafts: unknown }).drafts).toHaveLength(2);
+  });
+
+  it('reboot warns of the drafts when the session does not start again', async () => {
+    const made = await make({ workers: { alpha: worker }, coordinatorScreen, failing: 'new-session' });
+    expect((await cli(made, 'reboot')).code).toBe(1);
+    expect(warnedDrafts(made)).toEqual([workerLine('%10'), coordinatorLine(made.coordinator)]);
+  });
+
+  it('reboot inside the session names the drafts of the workers, and keeps the box of the coordinator', async () => {
+    const made = await make({ workers: { alpha: worker, beta: {} }, coordinatorScreen, from: 'coordinator' });
+    const { code, out } = await cli(made, 'reboot', '--json');
+    expect(code).toBe(0);
+    expect((JSON.parse(out) as { drafts: unknown }).drafts).toEqual([{ pane: '%10', text: 'half a thought', deleted: true }]);
+    const text = await cli(await make({ workers: { alpha: worker }, coordinatorScreen, from: 'coordinator' }), 'reboot');
+    expect(draftsIn(text.out)).toEqual([workerLine('%10')]);
+  });
+
+  it('reboot inside the session warns of the drafts when a later stop fails', async () => {
+    const made = await make({ workers: { alpha: worker, beta: {} }, from: 'coordinator', stuck: 'beta' });
+    expect((await cli(made, 'reboot')).code).toBe(1);
+    expect(warnedDrafts(made)).toEqual([workerLine('%10')]);
+  });
+
+  it('restart names the draft of the worker, also with --quiet and in JSON', async () => {
+    const alpha = { workers: { alpha: worker } };
+    expect(draftsIn((await cli(await make(alpha), 'restart', 'alpha')).out)).toEqual([workerLine('%10')]);
+    expect(draftsIn((await cli(await make(alpha), 'restart', 'alpha', '--quiet')).out)).toEqual([workerLine('%10')]);
+    const json = await cli(await make(alpha), 'restart', 'alpha', '--json');
+    expect((JSON.parse(json.out) as { drafts: unknown }).drafts).toEqual([{ pane: '%10', text: 'half a thought', deleted: true }]);
+  });
+
+  it('restart warns of the draft when the worker does not start again', async () => {
+    const made = await make({ workers: { alpha: worker }, failing: 'split-window' });
+    expect((await cli(made, 'restart', 'alpha')).code).toBe(1);
+    expect(warnedDrafts(made)).toEqual([workerLine('%10')]);
   });
 });

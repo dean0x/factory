@@ -1,4 +1,5 @@
 import { codedFailure, failure, stopCaseRefused, usageError, type CliResult } from '../cli/errors.js';
+import { draftLine, readEndingDraft, shownDraft } from '../comms/typing.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
 import type { PaneRow } from '../launch/tmux.js';
@@ -45,6 +46,8 @@ export interface StopRequest {
   readonly allowed?: readonly StopCase[];
   /** The command that a person runs again after a fault, without the program name. Default: the stop command of the worker. */
   readonly again?: string;
+  /** True for a command that warned about unsent drafts before it started: the stop reads no input box. */
+  readonly draftsWarned?: boolean;
 }
 
 export type StopOutcome =
@@ -62,7 +65,26 @@ export type StopOutcome =
       readonly state: StopCase | null;
       /** `closed`: this call closed the pane. `gone`: tmux had removed it when the process ended. */
       readonly pane: 'closed' | 'gone';
+      /** The text that stood unsent in the input box, which went with the session. Absent when the read showed none. */
+      readonly draft?: string;
     };
+
+/** A draft of an input box, with its pane. */
+export interface PaneDraft {
+  readonly pane: string;
+  readonly text: string;
+}
+
+/** The draft that went with the session of a stop: one, or none. */
+export const stopDrafts = (outcome: StopOutcome): readonly PaneDraft[] =>
+  outcome.kind === 'stopped' && outcome.draft !== undefined ? [{ pane: outcome.paneId, text: outcome.draft }] : [];
+
+/** The line that names a draft which went with its session. */
+export const deletedDraftLine = ({ pane, text }: PaneDraft): string => draftLine(pane, { text, deleted: true });
+
+/** The `drafts` field of a JSON document, for drafts that went with their sessions. With none there is no field. */
+export const draftFields = (drafts: readonly PaneDraft[]) =>
+  drafts.length === 0 ? {} : { drafts: drafts.map(({ pane, text }) => ({ pane, text: shownDraft(text), deleted: true })) };
 
 const stopStateSuffix: Readonly<Record<StopCase, string>> = { idle: '', busy: ' (it was busy)' };
 
@@ -201,8 +223,10 @@ const endProcess = async (deps: Deps, row: BoundPane, way: StopWay, again: strin
  *    and no signal is sent;
  * 2. the last-seen line of the worker says if the session is idle or busy. A case that the request does not allow (`allowed`) is
  *    exit 1, and nothing is sent;
- * 3. the way of the table for the case ends the process, and the command waits for its end;
- * 4. the pane is closed by its id. When a summon put the pane in the slot of the view window, the board goes back into the slot
+ * 3. the input box of the pane is read once (`readEndingDraft`), for the draft that goes with the session. The read never changes
+ *    the stop;
+ * 4. the way of the table for the case ends the process, and the command waits for its end;
+ * 5. the pane is closed by its id. When a summon put the pane in the slot of the view window, the board goes back into the slot
  *    first (`closeWorkerPane`), so the view window keeps its slot.
  * A worker with no pane gives `no-pane` and changes nothing.
  */
@@ -230,9 +254,16 @@ export const stopWorker = async (deps: Deps, request: StopRequest): Promise<CliR
   const permitted = requireAllowedCase(workerId, state, allowed, again);
   if (!permitted.ok) return permitted;
   const way = wayFor(state);
+  const draft = request.draftsWarned === true ? null : await readEndingDraft(deps, row.paneId);
   const ended = await endProcess(deps, row, way, again);
   if (!ended.ok) return ended;
   const closed = await closeWorkerPane(deps, session, row.paneId);
-  if (!closed.ok) return closed;
-  return ok({ kind: 'stopped', paneId: row.paneId, pid: row.pid, way, state, pane: closed.value });
+  if (!closed.ok) {
+    // The session ended, and no result holds its draft.
+    if (draft !== null) deps.warn(deletedDraftLine({ pane: row.paneId, text: draft }));
+    return closed;
+  }
+  return ok({
+    kind: 'stopped', paneId: row.paneId, pid: row.pid, way, state, pane: closed.value, ...(draft === null ? {} : { draft }),
+  });
 };

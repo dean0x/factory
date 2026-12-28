@@ -58,7 +58,8 @@ export const TYPING_AGENT = fileURLToPath(new URL('./typing-agent.mjs', import.m
 /**
  * A fake claude. The names of its files end with the session marker: `proxy-<marker>` says `yes` when the environment of the last launch
  * holds the proxy variable and `no` when it does not, `argv-<marker>` holds the arguments of the last launch, and
- * `launches-<marker>` has one line for each launch that ran on. A launch with `--resume <id>` acts like the program: the hook of the
+ * `launches-<marker>` has one line for each launch that ran on. A launch whose marker has a file `draft-<marker>` in the folder
+ * ends as `typing-agent.mjs`, with the text of that file unsent in its input box. A launch with `--resume <id>` acts like the program: the hook of the
  * new session writes its last-seen line. A launch whose marker has a file `record-term-<marker>` in the folder records the signal TERM in
  * `termed-<marker>` and ends with the code 143. A hang-up ends it too, but records nothing. A launch whose marker has a file
  * `trust-question-<marker>` in the folder prints a folder trust question and never runs the hook, as a session that waits on the
@@ -120,6 +121,9 @@ const fakeClaude = (dir: string): string =>
     '  exit 0',
     'fi',
     'echo launched >> "$dir/launches-$FACTORY_SESSION"',
+    'if [ -e "$dir/draft-$FACTORY_SESSION" ]; then',
+    `  FACTORY_TEST_OUT="$dir" FACTORY_TEST_DRAFT="$(cat "$dir/draft-$FACTORY_SESSION")" exec "$node" ${shellWord(TYPING_AGENT)}`,
+    'fi',
     'exec sleep 300',
     '',
   ].join('\n');

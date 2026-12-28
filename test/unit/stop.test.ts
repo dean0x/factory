@@ -14,6 +14,7 @@ import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } f
 import { seedListedNode } from '../helpers/listed-node.js';
 import { psPanes } from '../helpers/ps-fake.js';
 import { seedOwnHooks } from '../helpers/role-delivery.js';
+import { draftScreen } from '../helpers/screens.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { launchWordsOf } from '../helpers/worker-launch-words.js';
@@ -81,7 +82,7 @@ const make = (setup: Setup = {}): Made => {
     run: (call: RunCall) => {
       if (call.command === 'ps') return psPanes(setup.startOf)(call);
       if (call.command !== 'tmux') return missingProgram(call.command);
-      events.push(`tmux ${call.args[0]}`);
+      events.push(`tmux ${call.args.includes('capture-pane') ? 'capture-pane' : call.args[0]}`);
       if (call.args[0] === 'display-message' && setup.paneGoneAtRead === true) {
         handler({ command: 'tmux', args: ['kill-pane', '-t', PANE], cwd: undefined });
       }
@@ -755,5 +756,54 @@ describe('the result type of a stop', () => {
     await seed(made.deps);
     const result: CliResult<StopOutcome> = await run(made);
     expect(result.ok).toBe(true);
+  });
+});
+
+describe('worker stop: a draft in the input box of the pane', () => {
+  const screen = draftScreen('half a thought');
+  const line = `Deleted the draft in the input box of ${PANE}: half a thought`;
+  const cli = async (setup: Setup, ...more: readonly string[]) => {
+    const made = make({ env: { XDG_STATE_HOME: '/state' }, panes: [alphaPane({ screen })], ...setup });
+    await seed(made.deps);
+    seedListedNode(made.deps, HOME);
+    const sink = captureSink();
+    const code = await runCli(['worker', 'stop', 'alpha', '--home', HOME, ...more], made.deps, sink);
+    return { made, code, out: sink.out.join(''), said: `${sink.out.join('')}${sink.errors.join('')}${made.deps.warned.join('\n')}` };
+  };
+
+  it.each([[[] as readonly string[]], [['--quiet']]])('names the pane and the text %j', async (more) => {
+    const { code, out } = await cli({}, ...more);
+    expect(code).toBe(0);
+    expect(out.split('\n').filter((text) => text.includes('draft'))).toEqual([line]);
+  });
+
+  it('gives the draft in its JSON document', async () => {
+    const { out } = await cli({}, '--json');
+    expect((JSON.parse(out) as { drafts: unknown }).drafts).toEqual([{ pane: PANE, text: 'half a thought', deleted: true }]);
+  });
+
+  it.each<[string, Setup]>([
+    ['an empty box', { panes: [alphaPane({ screen: draftScreen('') })] }],
+    ['a dim hint', { panes: [alphaPane({ screen: draftScreen('\u001b[2mTry "fix a bug"') })] }],
+    ['a read that fails', { tmux: { failing: 'capture-pane' } }],
+    ['a pane in a mode of tmux', { tmux: { panesInMode: [PANE] } }],
+    ['an ended pane', { panes: [alphaPane({ screen, dead: true })] }],
+  ])('says nothing about a draft for %s, and the stop is the same', async (_case, setup) => {
+    const { made, code, said } = await cli(setup);
+    expect(code).toBe(0);
+    expect(said).not.toContain('draft');
+    expect(made.tmux.panes().map(({ id }) => id)).not.toContain(PANE);
+  });
+
+  it('says nothing about a draft when the process does not end, because the box stays', async () => {
+    const { code, said } = await cli({ terminateFails: 'not permitted' });
+    expect(code).toBe(1);
+    expect(said).not.toContain('draft');
+  });
+
+  it('warns of the draft when the process ended and the pane does not close', async () => {
+    const { made, code } = await cli({ tmux: { failing: 'kill-pane' } });
+    expect(code).toBe(1);
+    expect(made.deps.warned).toEqual([line]);
   });
 });

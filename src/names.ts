@@ -1078,6 +1078,8 @@ export const typing = {
   lines: { clear: '/clear', compact: '/compact' },
   keys: { clearLine: 'C-u', enter: 'Enter' },
   maxTextChars: 4_000,
+  /** The time limit of the read of an input box before its session ends. */
+  draftReadMs: 1_000,
   choicePointer: /^[ ─-╿]*[❯>] *[0-9]+\./u,
   inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u },
   dialogFooter: { pattern: /\benter\b.*\besc\b|\besc\b.*\benter\b|\besc to (?:cancel|close|dismiss|exit|go back)\b/iu, lines: 3, addedFolder: /^ *Adding: /u },
