@@ -1,6 +1,6 @@
 {
   "name": "@dean0x/factory",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "The most efficient way to run a team of Claude Code sessions. One conversation, one coordinator, many workers, each on its own branch.",
   "license": "MIT",
   "repository": {

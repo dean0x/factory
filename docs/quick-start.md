@@ -221,9 +221,13 @@ factory item list
 
 The command `item add` needs a `board` block in `factory.yaml`. The package holds a sample with that block, `examples/factory.board.yaml`, in the folder of the installed package. Copy the block into your `factory.yaml`. No command needs python3, jq or glow. See [Use the local board](https://github.com/dean0x/factory/blob/main/docs/commands.md#use-the-local-board).
 
+To give the worker a task from a file, run `factory send alpha --file - < task.md`.
+Run `factory watch alpha` in the background to get a report when the worker has an answer or needs you.
+If a pull request is open, run `factory pr merge PR --wait` in the background. Replace `PR` with its number.
+
 ## 10. Dismiss a worker
 
-Dismiss a worker when its work is done and pushed. Place: the factory folder, or ask the coordinator.
+Dismiss a worker when its work is done. Run the command from the factory folder, or ask the coordinator.
 
 ```sh
 factory dismiss alpha
@@ -232,7 +236,7 @@ factory dismiss alpha --yes
 
 The first command is a dry run. It prints the steps and changes nothing. Read it.
 
-The second command frees the worker. It ends the pane, removes the work copy and deletes the record. The inbox, notes and other worker files move to a reviews folder. The output names the destination and any files that stay in the worker folder. The branch `worker/alpha` stays.
+The second command frees the worker. It ends the pane, removes the work copy and deletes the record. The inbox, notes and other worker files move to a reviews folder. The output names the destination and any files that stay in the worker folder. The branch `worker/alpha` stays. If your watch reports `ended` after the dismiss, that is normal.
 
 A changed or untracked file in the work copy gives `STUCK:`. So does a detached HEAD that no branch holds. The command does not show older loose commits. The command does not look for work that is not pushed.
 

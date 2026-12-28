@@ -77,8 +77,8 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 | `plugin` (test) | FAC-M11 |
 | `tracker set artifact`, `tracker set plugin:<package>` | FAC-M11 |
 | `decide read <D-n>` for the `local` board | Built in this version |
-| `decide read` for the `artifact` board; `watch` for the `local` and `artifact` boards; `start` window `ops` for every kind of board; `doctor` (the check of each board CLI) | FAC-M11 |
-| `tracker`, `state` (remote, push, pull), `decide read` and `watch` for the `github` board, `item import` | FAC-M3 |
+| `decide read` for the `artifact` board; the board watcher for the `local` and `artifact` boards; `start` window `ops` for every kind of board; `doctor` (the check of each board CLI) | FAC-M11 |
+| `tracker`, `state` (remote, push, pull), `decide read` and the board watcher for the `github` board, `item import` | FAC-M3 |
 
 ### FAC-M2: Names, home, roles and schema 2
 
@@ -135,8 +135,8 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 **Scope.** `worker new|list|stop|resume|summon`, `watch`, `send`, `shutdown`, `restart`, `reboot`, `status`, `dismiss`, `layout` and `machine`. The workers and view windows. The last-seen hook and the status line wrapper. Messages between sessions. The recovery after a machine restart in `start`. The idle setting `limits.idle_after`. The agent setting `session.agent`.
 
 **Messages between sessions.** `factory send` and files carry the work:
-- factory starts each session with a name: the coordinator `<node id>`, a worker `<node id>_<worker id>`. The coordinator sends a task with `factory send`. A long task is a file in the assignment folder of the worker, and the message names it.
-- One module types into a pane (design §4.12). It uses short keys for reset lines and a private paste buffer for free text.
+- Factory starts sessions by name: the node ID for a coordinator and `<node ID>_<worker ID>` for a worker. `factory send` pastes a short plain line or sends a task file path. A bound worker gets the file in its inbox. For other targets, the file goes in the user state folder.
+- One module types into a pane (design §4.12). It uses short keys for `/clear` and `/compact`, and a private paste buffer for free text.
 - `factory watch [ID...]` reports when a session is done, needs an answer or ends. Run it in the background.
 - To point a worker to a closed request, use `factory send`. The worker reads the answer from the board.
 
@@ -171,7 +171,7 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 - [x] `factory send "$TMUX_PANE" --compact` queues a compact in this pane.
 - [x] `factory watch [ID...]` checks live sessions every 20 seconds, for up to 24 hours.
 - [x] `doctor` warns on a Claude Code version below 2.1.224 and on a version that it cannot read (tests).
-- [x] Static test: only `src/comms/` holds a tmux input verb, in an argument list or a shell text. A typed text with more than 4,000 characters or with a control character is exit 2 (unit tests).
+- [x] Only `src/comms/` holds a tmux input verb (static test). Direct paste takes one plain line of up to 4,000 characters. Other text goes to a task file (unit tests).
 - [x] The assignment file and the resume file stay after `factory send ID --clear "text"` and after `restart`.
 - [x] `worker list` marks a worker at or above `context_prepare_pct` as `PREPARE` and above `context_max_pct` as `MAX`, with fake last-seen values at 29, 30, 40 and 41 percent (no mark, `PREPARE`, `PREPARE`, `MAX`).
 - [x] `session.agent: claude` loads. Any other value fails and names the key. A static test finds no start of an agent program except through `session.agent`.
@@ -181,7 +181,7 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 
 ### FAC-M5: Local board and check commands
 
-**Goal.** The board, the requests and the decisions work with the `local` board. The merge check and the merge are one command each, with a short verdict. The report of one node exists, so `status` works before FAC-M7.
+**Goal.** The board, the requests and the decisions work with the `local` board. The merge check and merge each give a verdict. Use `pr merge PR --wait` to wait for checks and merge in one call. The report of one node exists, so `status` works before FAC-M7.
 
 **Scope.**
 1. **Local board.** The `local` connector (files in `.factory/`; also the test double of later connectors), on the operations that FAC-M11 makes the one connector contract (design §4.10). The commands `item`, `request`, and `decide <D-n> <option>` (for `local`; FAC-M3 adds `github`). The decision log and the decision profile tools. Every write of a board file is one commit in the state repo, through the board commit helper.
@@ -415,7 +415,7 @@ In this version, a hosted kind has no connector. Every command uses the local fi
    - an unlink edits the link comment that factory wrote, and no other comment.
 
    The check of item text from FAC-M11 runs before each write to a public items store.
-2. The commands `decide read` and `watch`, and `decide <D-n> <option>` for the `github` board (design §4.10). With `github`, `request add --option KEY=TEXT` asks a decision on the board. With `github`, `decide <D-n> <option>` also adds a comment to the item that names the CLI. `start` starts `watch` in the window `ops` for the `github` board. FAC-M11 does the same for the other kinds of board.
+2. The commands `decide read` and the board watcher, and `decide <D-n> <option>` for the `github` board (design §4.10). With `github`, `request add --option KEY=TEXT` asks a decision on the board. With `github`, `decide <D-n> <option>` also adds a comment to the item that names the CLI. `start` starts the board watcher in the window `ops` for the `github` board. FAC-M11 does the same for the other kinds of board.
 3. The choice of the board: `init --tracker --items --decisions`, the question in a terminal window, `tracker set`, `tracker status`, and the per-project override (design §4.10).
 4. `item import` from the `local` files into a team board, and the move of this workspace's items into GitHub issues with a private decision store. The retirement of the old render and board scripts. The review page stays.
 5. The state remote: `state remote|push|pull`, `init --state-from`, and the rule that `state pull` and `upgrade` move by fast-forward only (firstmate idea 8).
@@ -426,14 +426,14 @@ In this version, a hosted kind has no connector. Every command uses the local fi
 - [ ] Board-first test with a fake `gh`. `item add` makes the issue and then the cache entry. With a `gh` that fails, `item add` fails and changes no cache file. With no answer before the time cap, the result is "unknown" and the cache is unchanged.
 - [ ] GitHub map test with a fake `gh`. A track is written as a field of the Projects board, and a note as a comment on the issue. An unlink edits the link comment that factory wrote, and it changes no other comment.
 - [ ] Item text check with a fake `gh` that says the items repo is public. `item add` with a title that holds a value that looks like a password or a token is refused, and no write call goes to `gh`. The output names the item and never the value.
-- [ ] `factory watch` with `github` reads the board through a fake `gh`. With `local`, it reads the local change feed of FAC-M11 and makes no call to `gh`.
+- [ ] the board watcher with `github` reads the board through a fake `gh`. With `local`, it reads the local change feed of FAC-M11 and makes no call to `gh`.
 - [ ] `decide read` shows an answer `/choose B` or a label `choose:B`, with its author and link, from any account. A board comment or label only wakes the coordinator and shows the answer. The owner enters the decision with `factory decide`. A comment or a label records nothing. Tests cover a comment, a label, and two accounts.
 - [ ] `decide <D-n> <option>` with `github`. Test with a fake `gh`: the row in the decision log and the profile record come first, and then the item gets one comment that names the CLI. A failed comment is a warning, and the record stays.
 - [ ] `doctor` fails on a public decision store and warns on an unset one (fake `gh` responses).
-- [ ] `watch` stops after its read bound, and wakes only on a new answer or mention (unit tests with a fake clock).
+- [ ] the board watcher stops after its read bound, and wakes only on a new answer or mention (unit tests with a fake clock).
 - [ ] Wake test on a separate tmux server with a fake `gh`. A comment `/choose B`, a label change, an assignee change and an issue close each cause one record and one constant wake line in the coordinator pane, whatever account wrote the event. A board comment or label only wakes the coordinator and shows the answer; it records no decision. A fake `claude` on PATH records no call during `watch`.
-- [ ] watch does not wake the coordinator for an event that factory itself wrote (it marks its own comments), and a test shows that a coordinator comment causes no wake loop.
-- [ ] `start --dry-run` with `github` lists the window `ops` with `factory watch`, as it does for every other kind of board (FAC-M11).
+- [ ] The board watcher does not wake the coordinator for an event that factory itself wrote (it marks its own comments), and a test shows that a coordinator comment causes no wake loop.
+- [ ] `start --dry-run` with `github` lists the window `ops` with the board watcher, as it does for every other kind of board (FAC-M11).
 - [ ] Board choice, tests with a fake `gh`: `init --tracker github --items acme/web --decisions acme/decisions --yes` makes a node, and `factory doctor` exits 0. When the fake says that the decision repo is public, `init` exits 1 and writes no file, and `doctor` fails on such a config. `tracker status` prints `github`.
 - [ ] Override test: a node with the default `github` and a project with `kind: local`. `item add --project P` goes to the `local` files, and an item with no project goes to the fake `gh`. `tracker status` prints both.
 - [ ] `item import` moves the `local` files (fixture `board.json` and `waiting.json`) into `github` items. It follows the first-copy rule of FAC-M11: a map from local ids to GitHub ids, batches, and a resume after a stop. A fake `gh` that fails in the middle of a batch leaves some items copied, the next run copies only the rest, and a second full run creates no duplicates.
@@ -492,7 +492,7 @@ The design v3 PR comes after the FAC-M2 merge and before FAC-M4. It brings the e
 
 There is one checkbox for each of the eight points of Dean's request, in the same order:
 
-- [x] Point 1, plain words. `docs/glossary.md` and `test/helpers/plain-words.ts` hold the plain-words table, and the glossary teaches the new words (worker, request, assignment, session reset, queue, check, release check and the others). An old word shows there only in the mark `(was: old word)`. The docs scan finds none of the eight old words (the words of the setup of today, design §7) and no scanned jargon word in the design, this roadmap, the token budget and the glossary, outside code, the mapping tables, the `(was: old word)` mark and a named list of allowed lines. In the code PR, `src/names.ts` and `src/glossary.ts` rename the program words to the new words, and then the glossary test compares the program text with `docs/glossary.md` again. Also in the code PR, `src/names.ts` holds no user value for an old word, it has one worker role key, no two role values and no two term values are equal, and the pane option is `@worker`. The names test and the glossary test pass.
+- [x] Point 1, plain words. `docs/glossary.md` and `test/helpers/plain-words.ts` hold the plain-words table, and the glossary teaches the new words (worker, request, assignment, check, release check and the others). An old word shows there only in the mark `(was: old word)`. The docs scan finds none of the eight old words (the words of the setup of today, design §7) and no scanned jargon word in the design, this roadmap, the token budget and the glossary, outside code, the mapping tables, the `(was: old word)` mark and a named list of allowed lines. In the code PR, `src/names.ts` and `src/glossary.ts` rename the program words to the new words, and then the glossary test compares the program text with `docs/glossary.md` again. Also in the code PR, `src/names.ts` holds no user value for an old word, it has one worker role key, no two role values and no two term values are equal, and the pane option is `@worker`. The names test and the glossary test pass.
 - [x] Point 2, a shared factory travels. The factory folder is one git repo with `factory.yaml`, the setup (`setup/coordinator.md` and the worker role text `setup/roles/worker.md`, both built in the code PR) and a share list. The personal and one-machine keys are in the ignored file `factory.local.yaml`. `init` puts a received factory in the factory list. The test that a received factory starts after one `init` is a FAC-M4 criterion, and it extends the first test of the code PR. Before early access (2026-11-06), another developer could not install the factory program, so the received-factory test uses the program from the repo. A move of the work state to a second machine is in FAC-M3 (`init --state-from`). The reason for FAC-M4: `init` writes the hook, and FAC-M4 builds the hook. The code PR has the first test, without the hook.
 - [x] Point 3, recipe words stay in the recipe. Docs check 10 reads the core parts of the design and of the glossary: the summary, §4.1, the core commands of §4.2, the table "Rules for every factory" in §6, and the part "Words of every factory" of the glossary. They hold no word of the software recipe: merge, pull request, release, CI log, PR, CI, git and tmux. The summary, §4.1 and the glossary part may use such a word in a line that starts with `Software recipe:` or `Engineering note:`. §4.2 and §6 have no such line. In the code PR, the software recipe lists the request points `merge` and `release` and owns its words.
 - [x] Point 4, core and setup. Design has the headings "Core and setup" and "Extension points" (docs check 9). The table lists priorities, lifecycle, review rules, role texts and scripts as setup, and the package text as core. The code PR builds `setup/coordinator.md` and `setup/roles/worker.md` in the same step.
@@ -527,7 +527,7 @@ There is one checkbox for each of the eight points of Dean's request, in the sam
 - Before FAC-M3: how the `github` connector holds an epic (design §4.10, "Epics").
 - `factory watch [ID...]` waits for up to 24 hours.
 - Answered (FAC-M5): `pr watch` makes up to 60 PR reads per set, 60 seconds apart. With `--retry`, each rerun attempt starts a new set. See design §4.9.
-- Before the milestone that builds each of the other watch commands (FAC-M11 for `factory watch` with `local` and `artifact`, FAC-M3 for `factory watch` with `github`): the bound of each command. The design gives no value for the number of reads per run of `factory watch` for each connector. It also gives no result when the bound ends. Each value is a named number in `src/names.ts`.
+- Before the milestone that builds each of the other watch commands (FAC-M11 for the board watcher with `local` and `artifact`, FAC-M3 for the board watcher with `github`): the bound of each command. The design gives no value for the number of reads per run of the board watcher for each connector. It also gives no result when the bound ends. Each value is a named number in `src/names.ts`.
 - The usage view reads all token and limit data from tokenmeter. Factory collects nothing for the usage view. The worker agent setting for an agent other than `claude` stays a separate decision.
 - Before FAC-M10: the old local paths in the git history. The owner decides; the history is not rewritten.
 - The first publish (0.2.0): the owner sets the npm trusted publisher, then the release tag publishes. The repo is public.

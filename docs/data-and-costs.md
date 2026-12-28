@@ -16,7 +16,7 @@ This page tells you what Factory costs, what it writes, what it sends to other c
 | --- | --- |
 | The factory folder | The config files, the setup text, `coordinator/`, the clones, `work-copies/` and the state in `.factory/`. See [The factory folder](commands.md#the-factory-folder). |
 | `.claude/settings.local.json` in `coordinator/`, in each work copy and in a folder of yours that runs a worker | The hooks of Factory, its status line and the idle compaction value. |
-| `~/.local/state/factory/`, or `$XDG_STATE_HOME/factory/` | The factory list and the lock of the heavy test runs. |
+| `~/.local/state/factory/`, or `$XDG_STATE_HOME/factory/` | The factory list, the heavy test lock, caller marks for `watch`, and task files for sessions outside a bound worker pane. |
 
 - `init`, `start`, `worker new` and `upgrade` write the Claude Code settings with no question. `init`, `start` and `worker new` print the change first. `upgrade` names each file that it changed. Your other settings stay.
 - If you had another status line, the wrapper of Factory replaces it. Factory first saves the old settings file in `.factory/backups/`.

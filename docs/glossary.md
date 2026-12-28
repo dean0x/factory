@@ -48,6 +48,8 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **digest**: A digest is a short summary of a node: its workers, their work items and the requests that wait for the owner.
 - **proxy**: A proxy is a server that passes the model calls on. Factory uses one only when the config names it and it answers.
 
+See [Watch live sessions](commands.md#watch-live-sessions) for session reports. See [Send text to a session](commands.md#send-text-to-a-session) for task files and compact receipts.
+
 ## Words of the software recipe
 
 - **software project**: In the software recipe, a project is one git repo, and a work copy is a git work tree of it.

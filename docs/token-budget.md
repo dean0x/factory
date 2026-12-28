@@ -6,14 +6,14 @@ Rules:
 - The default output of a job command has at most 20 lines, and the verdict is on the first line (roadmap rules). `--json` gives the full facts.
 - The column "Budget" is the upper bound of the figure "After", in tokens. A row with no figure in design §3 gets the budget 1000, which the 20-line rule allows.
 - The column "Measured" is the size of the default output on the fixture of the job. The size in tokens is the number of characters divided by 4, rounded up. The text is the plain text that a person sees on a terminal without color. A unit test of each built job checks the entry against the output on the fixture of that test. The entry shows `-` until the milestone that builds the job.
-- Row 1 measures the `READY` and `MERGED AND RECORDED` results on the same fixture.
+- Row 1 measures the plain forms of `factory check` and `factory pr merge` on the same fixture. There is no measurement for `factory pr merge PR --wait`.
 - Row 13 measures `factory pr watch` without `--retry`. The fixture reads an open pull request with two passed checks, once. The output has 3 lines on this fixture and at most 4 lines without the flag. With the flag, the output has at most 5 lines.
 - Rows 7, 14 and 17 have no figure for the current commands.
 - `scripts/budget-check.sh` (FAC-M5b) fails when a measured value is more than twice its budget. It passes for the jobs built so far.
 
 | # | Job (design §3) | Command | Built in | After (design §3) | Budget | Measured |
 |---|---|---|---|---|---|---|
-| 1 | Merge check and merge | `factory check <pr>`, `factory pr merge <pr>` | This version | 2 calls, 3–6k | 6000 | 24 |
+| 1 | Plain merge check and merge | `factory check <pr>`, `factory pr merge <pr>` | This version | 2 calls, 3–6k | 6000 | 24 |
 | 2 | Status round | `factory status` | FAC-M4 | 1–2 calls, 3–5k | 5000 | 42 |
 | 3 | Restart of all workers | `factory reboot` | FAC-M4 | 2 calls, 3–5k | 5000 | 37 |
 | 4 | Worker creation | `factory worker new` | FAC-M4 | 1 call, 1–2k | 2000 | 75 |
