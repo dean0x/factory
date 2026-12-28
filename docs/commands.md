@@ -64,8 +64,6 @@ A node is a folder with a config file, a layer and an owner. A node on layer 1 o
 
 Run `factory <command> --help` to see the flags of one command. All commands take `--json`, `--quiet` and `--no-color`. Text output shows a control character as an escape. In `--json` output, each string has its full value, and no string is cut to a width.
 
-A removed command gives exit code 2 and names its replacement. With `--json`, `factory.error/v1` gives the replacement in `error.hint`.
-
 No command needs python3, jq or glow.
 
 ### Status line
