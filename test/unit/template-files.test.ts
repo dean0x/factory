@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { changeStateIndex, requireStateRepoCommit, stateBlobId } from '../../src/core/git.js';
@@ -20,6 +20,7 @@ const pins = {
   'profile-format': [
     '2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577',
     '183bf29150ce30b4563aa6d4d0a06fd1274eb7c92050303e7def3b6eda12d414',
+    'f4c28e2e6639a0719e25b13f6cededade2013fa62678b87d8b1657e7c86bead7',
   ],
   'roadmaps-readme': [
     '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',
@@ -167,15 +168,43 @@ const oldProfile = fixture(profile);
 const earlyProfile = oldProfile.replace('These are merges, releases and priorities.',
   'These are the approval points of the recipe that the owner did not delegate, and priorities.');
 
+const profileFormat = (): { readonly file: TemplateFile; readonly released: string } => {
+  const file = templateFiles.find((item) => item.name === profile.name);
+  const released = file?.bases[1];
+  if (file === undefined || released === undefined) throw new Error('No version 2 profile format');
+  // Only version 2 has both of these texts.
+  expect(released).toContain('## Update procedure');
+  expect(released).toContain('decided_by: name ');
+  return { file, released };
+};
+
+it('gives a profile format of version 2 with no edit the text of version 3', async () => {
+  const { file, released } = profileFormat();
+  const { file: update } = await plan(released, file, { records: { 'profile-format': 2 } });
+  expect(update).toMatchObject({ action: 'replace', original: released, text: file.text, template: { version: 3 } });
+  expect(file.text).not.toContain('Update procedure');
+});
+
+it('keeps an owner note when it updates a profile format of version 2', async () => {
+  const { file, released } = profileFormat();
+  const note = '- **parked**: a principle that the owner does not use now.\n';
+  const original = released.replace('### Scope\n', `${note}\n### Scope\n`);
+  expect(original).not.toBe(released);
+  const { file: update } = await plan(original, file, { records: { 'profile-format': 2 } });
+  expect(update).toMatchObject({ action: 'merge', template: { version: 3 } });
+  const merged = file.text.replace('### Scope\n', `${note}\n### Scope\n`);
+  expect(update).toHaveProperty('text', merged);
+});
+
 it.each([
-  ['the first roadmaps README', roadmaps.name, fixture(roadmaps)],
-  ['the first profile format', profile.name, oldProfile],
-  ['the next profile format', profile.name, earlyProfile],
-])('replaces %s when there is no record', async (_label, name, original) => {
+  ['the first roadmaps README', roadmaps.name, 2, fixture(roadmaps)],
+  ['the first profile format', profile.name, 3, oldProfile],
+  ['the next profile format', profile.name, 3, earlyProfile],
+])('replaces %s when there is no record', async (_label, name, version, original) => {
   const file = templateFiles.find((item) => item.name === name);
   if (file === undefined) throw new Error(`No release list for ${name}`);
   expect((await plan(original, file)).file).toMatchObject({
-    action: 'replace', original, template: { name, version: 2 },
+    action: 'replace', original, template: { name, version },
   });
 });
 
@@ -209,13 +238,11 @@ it.each([
 });
 
 it.each([
-  ['linked file', { [path]: '/target' }, false, edited, /README-format\.md is a link.*Replace the link/],
-  ['linked folder', { [dirname(path)]: '/target' }, false, edited, /decision-profile is a link.*Replace the link/],
-  ['bad UTF-8', {}, true, edited, /not valid UTF-8.*plain UTF-8/],
-  ['oversize file', {}, false, 'x'.repeat(maxFileBytes + 1), /larger than 1048576 bytes.*try again/i],
-] as const)('does not overwrite a file with a %s', async (_label, links, invalidUtf8, original, message) => {
+  ['bad UTF-8', true, edited, /not valid UTF-8.*plain UTF-8/],
+  ['oversize file', false, 'x'.repeat(maxFileBytes + 1), /larger than 1048576 bytes.*try again/i],
+] as const)('does not overwrite a file with a %s', async (_label, invalidUtf8, original, message) => {
   expect((await plan(original.slice(0, maxFileBytes), second, overwrite)).file).toMatchObject({ action: 'replace' });
-  const deps = createFakeDeps({ links });
+  const deps = createFakeDeps();
   deps.seed(path, original);
   if (invalidUtf8) deps.invalidUtf8.add(path);
   const sibling = { ...second, ...roadmaps };
@@ -226,6 +253,16 @@ it.each([
     { action: 'replace', template: sibling, original: first, text: latest },
   ]);
   expect(result.plans[0]).toMatchObject({ line: { text: expect.stringContaining('.factory/decision-profile/README-format.md') } });
+});
+
+it.each([
+  ['file', { [path]: '/target' }, '/target'],
+  ['folder', { [dirname(path)]: '/target' }, join('/target', basename(path))],
+])('updates a file behind a linked %s as any other file', async (_label, links, target) => {
+  const deps = createFakeDeps({ links });
+  deps.seed(target, first);
+  const result = await planTemplateFiles(deps, layout, [second], local);
+  expect(result.plans).toEqual([{ action: 'replace', template: second, original: first, text: latest }]);
 });
 
 it('skips even with overwrite when the needed base is absent', async () => {
@@ -350,8 +387,9 @@ it('writes file versions even when no managed block changes', () => {
 
 const repo = "/node's folder/.factory";
 const git = "git -C '/node'\\''s folder/.factory' --work-tree=.";
-const commit = `Run "${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
-const add = `Run "${git} add -f -- decision-profile/README-format.md && ${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
+const unmark = `${git} update-index --no-skip-worktree -- decision-profile/README-format.md`;
+const commit = `Run "${unmark} && ${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
+const add = `Run "${unmark} && ${git} add -f -- decision-profile/README-format.md && ${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
 const diff = `Review the staged edit with "${git} diff --cached -- decision-profile/README-format.md". Commit or remove the staged edit first.`;
 const again = ' Then run "factory upgrade" again.';
 
@@ -360,8 +398,8 @@ it.each([
   ['a removed file', null, null, `${commit}.${again}`],
   ['an edit with another staged edit', 'edit\n', 'staged\n', `${diff}${again}`],
   ['a staged edit', 'edit\n', 'edit\n', `${add}.${again}`],
-  ['an edit in a folder with a hidden character', 'edit\n', null,
-    `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\uFE0F/.factory'],
+  ['an edit in a folder with a control character', 'edit\n', null,
+    `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\u0007/.factory'],
 ] as const)('names the step that keeps %s', async (_name, disk, staged, hint, stateDir: string = repo) => {
   const saved = 'committed\n';
   const fixture = gitHandler({ saves: { [stateDir]: { files: { [profile.path]: saved } } } });

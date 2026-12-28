@@ -7,7 +7,6 @@ import {
   blockNames,
   retiredBlockNames,
   boardKeys,
-  boardTextLimits,
   checkIds,
   claudeSettings,
   commandLines,
@@ -26,12 +25,10 @@ import {
   itemCommands,
   itemWords,
   keys,
-  lessonLimits,
   lockLine,
   lockWords,
   machineNames,
   marker,
-  markLimits,
   maxFileBytes,
   maxSetupTextBytes,
   maxTrackLines,
@@ -39,12 +36,10 @@ import {
   messageHeader,
   messageHeaderLines,
   nodeCommands,
-  nodeInbox,
   nodeSendReasons,
   powerKeys,
   powerSources,
   program,
-  queueWords,
   refreshRunPath,
   refreshText,
   refreshWait,
@@ -342,11 +337,10 @@ describe('the names of tree checks', () => {
   });
 
   it('names the states of the rows', () => {
-    expect(Object.values(actionTreeStates)).toEqual(['ok', 'warn', 'fail', 'refused', 'not reached', 'changed', 'unchanged']);
+    expect(Object.values(actionTreeStates)).toEqual(['ok', 'warn', 'fail', 'not reached', 'changed', 'unchanged']);
   });
 
   it('uses fixed one-line reasons within the report text cap', () => {
-    expect(treeReasons.unregistered).toBe('The node has no entry in the factory list. Run "factory upgrade --home <path>" in a terminal window.');
     for (const reason of Object.values(treeReasons)) {
       expect(reason).toMatch(/^[ -~]+$/);
       expect(reason.length).toBeLessThanOrEqual(reportLimits.maxTextChars);
@@ -527,7 +521,6 @@ describe('words of the old names', () => {
       ownerName: 'Test Owner',
       ownerGithub: undefined,
       projects: [],
-      yes: true,
       recipe: undefined,
       layer: undefined,
     });
@@ -1166,7 +1159,6 @@ describe('the request points of a recipe', () => {
 describe('the writers of the per-user files', () => {
   const PRIVATE_FILE = join(SRC, 'core', 'private-file.ts');
   const HOME_INDEX = join(SRC, 'core', 'home-index.ts');
-  const APPLY_RECORD = join(SRC, 'core', 'apply-record.ts');
 
   const rel = (paths: readonly string[]): string[] => paths.map((path) => relative(SRC, path)).sort();
   const textOf = (path: string): string => stripComments(readFileSync(path, 'utf8'));
@@ -1225,9 +1217,9 @@ describe('the writers of the per-user files', () => {
     }
   });
 
-  it('has the private file writer in the two modules that own a store and the private file module, and in no other module', () => {
+  it('has the private file writer in the module that owns the factory list and the private file module, and in no other module', () => {
     expect(rel(withText(/\bchangePrivateFile\b/))).toEqual(
-      rel([APPLY_RECORD, HOME_INDEX, PRIVATE_FILE]),
+      rel([HOME_INDEX, PRIVATE_FILE]),
     );
   });
 
@@ -1245,8 +1237,8 @@ describe('the writers of the per-user files', () => {
     expect(rel(withText(/\bfiles\.setupAcceptances\b/))).toEqual(['core/claude-settings.ts']);
   });
 
-  it('limits the apply record store name to its writer and own file rules', () => {
-    expect(rel(withText(/\bfiles\.applyRecords\b/))).toEqual(['core/apply-record.ts', 'core/claude-settings.ts']);
+  it('names the apply record store of an older version for the old rules only', () => {
+    expect(rel(withText(/\bfiles\.applyRecords\b/))).toEqual(['core/claude-settings.ts']);
   });
 
 });
@@ -1369,9 +1361,8 @@ describe('the instruction files', () => {
     }
   });
 
-  it('refuses the first part of each name of the list as the path of a project', () => {
-    for (const name of instructionFiles) {
-      const first = name.split('/')[0] ?? '';
+  it('refuses each name of the list with no folder as the path of a project', () => {
+    for (const first of instructionFiles.filter((name) => !name.includes('/'))) {
       expect({ first, issue: projectPathIssue(first) }).not.toEqual({ first, issue: null });
     }
   });
@@ -1390,16 +1381,16 @@ describe('the instruction files', () => {
     expect(withText(/\bhomedir\b|\buserInfo\b/)).toEqual([]);
   });
 
-  it('keeps the readers from resolving links on the user Claude folder: root-content.ts, private-file.ts and git.ts call neither realPathOf nor isSameOrInsideFolder', () => {
+  it('keeps the readers from resolving links on the user Claude folder: root-content.ts, private-file.ts and git.ts do not call realPathOf', () => {
     const readers = ['commands/root-content.ts', 'core/private-file.ts', 'core/git.ts'];
-    expect(withText(/\brealPathOf\b|\bisSameOrInsideFolder\b/).filter((path) => readers.includes(path))).toEqual([]);
+    expect(withText(/\brealPathOf\b/).filter((path) => readers.includes(path))).toEqual([]);
   });
 
   it('every use of the Claude folder name in src is on the allow list, and no template holds a user Claude path', () => {
     // dirs.claude is the only place of the folder name outside names.ts (see the test of the names above), so a path
     // below the user home and the Claude folder needs both words in one module. Another module with both is a new
     // reader of that folder, and this test makes a person look at it first.
-    const joinsUserHome = ['core/paths.ts', 'core/private-file.ts'];
+    const joinsUserHome = ['core/paths.ts'];
     // These modules join the name with a folder that the command gives them: a session folder or a root. They never take
     // the home of the user, so the settings writer can not reach the user folder by a join.
     const joinsGivenFolder = ['core/claude-settings.ts', 'core/root-paths.ts'];
@@ -1425,10 +1416,9 @@ describe('the root checks', () => {
       .sort();
 
   it('has one check id for each root check, and no two ids are equal', () => {
-    expect([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths]).toEqual([
+    expect([checkIds.rootRepo, checkIds.rootFiles]).toEqual([
       'root-repo',
       'root-files',
-      'project-paths',
     ]);
     expect(new Set(Object.values(checkIds)).size).toBe(Object.values(checkIds).length);
   });
@@ -1613,13 +1603,8 @@ describe('the names and limits of refresh', () => {
 });
 
 describe('the heavy lock policy and the lock words', () => {
-  it('waits 5 s between 1,080 tries, so a priority file counts for 90 minutes at most', () => {
-    expect(heavyLock).toMatchObject({ waitMs: 5_000, attempts: 1_080, priorityMaxAgeMs: 5_400_000, mode: 0o600, maxPriorityBytes: 256 });
-    expect(heavyLock.priorityMaxAgeMs).toBe(heavyLock.waitMs * heavyLock.attempts);
-  });
-
-  it('holds the child for 3 hours at most, and gives TERM 10 s before KILL, longer than the group stop of other runs', () => {
-    expect(heavyLock).toMatchObject({ maxHoldMs: 10_800_000, killGraceMs: 10_000, startToleranceMs: 3_000, claimStaleMs: 60_000 });
+  it('waits 5 s between two tries, and reads a small private file', () => {
+    expect(heavyLock).toMatchObject({ waitMs: 5_000, mode: 0o600, maxPriorityBytes: 256, startToleranceMs: 3_000, claimStaleMs: 60_000 });
   });
 
   it('starts every line with the command and the fixed word, and has no word twice', () => {
@@ -1652,10 +1637,6 @@ describe('the names of node send', () => {
     expect(messageHeader.targetId).toContain(roles.node);
   });
 
-  it('caps the inbox of a child at 100 files and 8 MiB', () => {
-    expect(nodeInbox).toEqual({ maxFiles: 100, maxBytes: 8 * 1_048_576 });
-  });
-
   it('names the parts of a message file: a separator, a suffix and a count of random bytes', () => {
     expect(messageFile.separator).toMatch(/^[a-z0-9-]$/);
     expect(messageFile.suffix).toMatch(/^\.[a-z]+$/);
@@ -1665,7 +1646,7 @@ describe('the names of node send', () => {
   it('has a fixed reason for each failure, with no placeholder and no line break', () => {
     const reasons = Object.values(nodeSendReasons);
     expect(Object.keys(nodeSendReasons).sort()).toEqual(
-      ['full', 'io', 'mismatch', 'notAnswering', 'notChild', 'removeFailed'],
+      ['io', 'mismatch', 'notAnswering', 'notChild', 'removeFailed'],
     );
     for (const reason of reasons) {
       expect(reason.trim()).toBe(reason);
@@ -1694,18 +1675,13 @@ describe('the names of the board records', () => {
     expect(Object.values(requestCommands)).toEqual(['add', 'list', 'close', 'log', 'doc', 'update', 'rank']);
   });
 
-  it('names request context and its write limits', () => {
+  it('names request context', () => {
     expect([flags.kind, flags.why, flags.doc]).toEqual(['kind', 'why', 'doc']);
     expect(commandLines.requestDoc).toBe('request doc');
     expect([decisionKeys.kind, decisionKeys.fields, decisionKeys.docs, optionKeys.why]).toEqual(['kind', 'fields', 'docs', 'why']);
     expect(requestFieldKeys).toEqual({ label: 'label', text: 'text' });
     expect(requestKinds).toEqual({ decision: 'decision', command: 'command', information: 'information' });
     expect(requestWords.kind).toBe('request kind');
-    expect(boardTextLimits).toMatchObject({
-      maxRequestDocs: 10, maxRequestFields: 12, maxRequestBytes: 49152,
-      maxFieldLabelChars: 60, maxFieldTextChars: 500, maxOptionChars: 500, maxWhyChars: 500,
-      maxDecisionChars: 2000, maxDecisionLines: 40,
-    });
   });
 
   it('lists the item subcommands in the order shown to the user', () => {
@@ -1727,11 +1703,9 @@ describe('the names of the board records', () => {
     expect(itemWords.reason).toBe('reason');
   });
 
-  it('names the item note keys and caps the list at 30', () => {
+  it('names the item note keys', () => {
     expect(boardKeys.notes).toBe('notes');
     expect(boardKeys.noteAt).toBe('at');
-    expect(boardTextLimits.maxItemNotes).toBe(30);
-    expect(boardTextLimits.maxNoteChars).toBe(500);
   });
 
   it('names the flags of a request link', () => {
@@ -1746,19 +1720,14 @@ describe('the names of the board records', () => {
     expect(duplicatesOf(reservedFieldNames)).toEqual([]);
   });
 
-  it('caps the list of former workers of an item at 30', () => {
-    expect(markLimits.maxFormerWorkers).toBe(30);
-  });
-
   it('gives the gh time limit that init and the record check of the software recipe share', () => {
     expect(ghTimeoutMs).toBe(10_000);
   });
 });
 
 describe('the names of the board data for an outside review page', () => {
-  it('names the flag of the epic of an item and the flag of the release group of a queue row', () => {
+  it('names the flag of the epic of an item', () => {
     expect(flags.epic).toBe('epic');
-    expect(flags.releaseGroup).toBe('release-group');
   });
 
   it('names the keys of the epic, of the stage copy and of the release group', () => {
@@ -1771,17 +1740,6 @@ describe('the names of the board data for an outside review page', () => {
     expect(reservedFieldNames).not.toContain('release');
     expect(reservedFieldNames).not.toContain('kind');
   });
-
-  it('caps an epic and a release group at 60 characters and the docs of one item at 10', () => {
-    expect(boardTextLimits.maxEpicChars).toBe(60);
-    expect(boardTextLimits.maxReleaseGroupChars).toBe(60);
-    expect(boardTextLimits.maxItemDocs).toBe(10);
-  });
-
-  it('gives the grouped queue view a word for the heading of a group and a word for the rows with no group', () => {
-    expect(queueWords.groupHeading).toBe('group');
-    expect(queueWords.ungroupedHeading).toBe('no group');
-  });
 });
 
 describe('the lessons file of the coordinator', () => {
@@ -1793,14 +1751,6 @@ describe('the lessons file of the coordinator', () => {
 
   it('gives the file a name that no other file of the state folder has', () => {
     expect(Object.values(files).filter((name) => name === files.lessons)).toHaveLength(1);
-  });
-
-  it('holds at most 40 entries', () => {
-    expect(lessonLimits.maxEntries).toBe(40);
-  });
-
-  it('holds at most 32768 bytes', () => {
-    expect(lessonLimits.maxBytes).toBe(32_768);
   });
 });
 
@@ -1896,16 +1846,16 @@ describe('the names of the role text delivery', () => {
     expect(maxSetupTextBytes).toBe(65_536);
   });
 
-  it('has a source line of one line that names the package rules and the setup file, and says nothing about a yes of the owner', () => {
+  it('has a source line of one line that names the package text and the setup file, and says nothing about a yes of the owner', () => {
     expect(roleText.sourceLine).not.toMatch(/[\r\n]/);
-    expect(roleText.sourceLine).toContain('rules of the factory package');
+    expect(roleText.sourceLine).toContain('worker text of the factory package');
     expect(roleText.sourceLine).toContain('setup/roles/worker.md');
     expect(roleText.sourceLine).not.toContain('accept');
   });
 
   it('has one reason of one line for each fault of a setup file, and no two are the same', () => {
     const reasons = Object.values(setupFaults);
-    expect(Object.keys(setupFaults).sort()).toEqual(['blockMarker', 'claudeFolder', 'notUtf8', 'readFailed', 'tooLarge']);
+    expect(Object.keys(setupFaults).sort()).toEqual(['blockMarker', 'notUtf8', 'readFailed', 'tooLarge']);
     expect(new Set(reasons).size).toBe(reasons.length);
     for (const reason of reasons) expect(reason).toMatch(/^[^\r\n]+$/);
   });

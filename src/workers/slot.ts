@@ -1,4 +1,4 @@
-import { failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { failure, notReady, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
@@ -18,8 +18,8 @@ import {
   type SummonMark,
 } from '../launch/tmux.js';
 import { requireSession, tmuxCall, tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, program, roles, summonLimits, tmuxNames } from '../names.js';
-import { clearMarkText, closePane, readPanes, requireBoundPane, type BoundPane } from './panes.js';
+import { commandLines, commands, commandText, roles, summonLimits, tmuxNames } from '../names.js';
+import { closePane, readPanes, requireBoundPane, type BoundPane } from './panes.js';
 
 /**
  * The slot of the view window (design 4.11). The window `view` holds the coordinator and one slot. The slot shows the board, or
@@ -28,14 +28,13 @@ import { clearMarkText, closePane, readPanes, requireBoundPane, type BoundPane }
  * back only while the mark still holds its token, so a newer summon, or `layout`, makes an older timer do nothing.
  *
  * While a pane is summoned, the board pane sits in the window `workers`, and it keeps its board mark and its summon mark. The
- * marks are pane options, and a program in a pane can set them: a reader checks every mark, and a mark that factory did not
- * write is a stop.
+ * marks are pane options.
  */
 
 /** What the slot marks of the session say. */
 export interface SlotState {
   readonly rows: readonly SlotRow[];
-  /** The one pane that carries the board mark, or null for none. */
+  /** The first pane that carries the board mark, or null for none. */
   readonly board: SlotRow | null;
   /** The summon mark of the board pane, or null for none. */
   readonly summon: SummonMark | null;
@@ -57,28 +56,10 @@ export const readSlotRows = async (deps: Deps, session: string): Promise<CliResu
   return rows.ok ? ok(rows.value) : failure(`cannot read the slot marks: ${rows.error}`);
 };
 
-/**
- * What the slot marks of the panes say. More than one pane with the board mark, and a summon mark that is not a pane id with a
- * token, are stops (exit 4): factory writes the board mark on one pane, and the summon mark only as a pair.
- */
-export const slotStateOf = (rows: readonly SlotRow[]): CliResult<SlotState> => {
-  const boards = rows.filter((row) => row.board);
-  const [board] = boards;
-  if (board === undefined) return ok({ rows, board: null, summon: null });
-  if (boards.length > 1) {
-    return safetyRefusal(
-      `${boards.length} panes carry the board mark: ${boards.map((row) => row.paneId).join(', ')}`,
-      `Keep one board pane. For each other pane, run "${clearMarkText('PANE', tmuxNames.optionSlot)}" with the id of the pane. Then run "${layoutLine()}" to check the marks.`,
-    );
-  }
-  const summon = parseSummonMark(board.summonText);
-  if (!summon.ok) {
-    return safetyRefusal(
-      `the summon mark of the board pane ${board.paneId} is not a mark that ${program} wrote`,
-      `Run "${clearMarkText(board.paneId, tmuxNames.optionSummon)}" to clear it. Then run "${layoutLine()}" to check the marks.`,
-    );
-  }
-  return ok({ rows, board, summon: summon.value });
+/** What the slot marks of the panes say. */
+export const slotStateOf = (rows: readonly SlotRow[]): SlotState => {
+  const board = rows.find((row) => row.board) ?? null;
+  return { rows, board, summon: board === null ? null : parseSummonMark(board.summonText) };
 };
 
 const inView = (row: SlotRow): boolean => row.window === tmuxNames.windowView;
@@ -98,7 +79,7 @@ export interface WorkerPanesRequest {
   readonly panes?: readonly PaneRow[];
 }
 
-/** The panes that belong to a worker: each one carries its mark, and the launch of the worker made it. */
+/** The panes that belong to a worker: each one carries its mark. */
 export interface WorkerPanes {
   readonly live: readonly BoundPane[];
   /** Panes whose program ended. */
@@ -106,39 +87,8 @@ export interface WorkerPanes {
 }
 
 /**
- * The window `view` holds the coordinator and the slot. A pane of a worker may be there only while a summon holds it in the slot,
- * and the summon mark of the board pane names it. Any other pane of a worker in that window is a stop (exit 4). Slot marks that
- * factory did not write are a stop too: no pane is trusted on marks that can not be trusted.
- */
-const requireSummoned = async (
-  deps: Deps,
-  session: string,
-  panes: readonly BoundPane[],
-  workerId: string,
-  again: string,
-): Promise<CliResult<void>> => {
-  const shown = panes.filter((pane) => pane.inView);
-  if (shown.length === 0) return ok(undefined);
-  const rows = await readSlotRows(deps, session);
-  if (!rows.ok) return rows;
-  const state = slotStateOf(rows.value);
-  if (!state.ok) return state;
-  for (const pane of shown) {
-    if (state.value.summon?.pane !== pane.paneId) {
-      return safetyRefusal(
-        `the pane ${pane.paneId} carries the mark of the ${roles.worker} ${workerId} and is in the window ${tmuxNames.windowView}, but no summon put it there`,
-        `Look at the pane in tmux. When it is not a pane of the ${roles.worker} ${workerId}, run "${clearMarkText(pane.paneId, tmuxNames.optionWorker)}" to clear its mark. Then run "${commandText(again)}" again.`,
-      );
-    }
-  }
-  return ok(undefined);
-};
-
-/**
- * The panes of the worker, each one read from tmux and bound to the worker (`requireBoundPane`). Every pane that carries the mark
- * of the worker is checked, live or ended, before any count: a pane that was not made by the launch of the worker is a stop
- * (exit 4), and it is never taken for a second pane of the worker (exit 2). A pane that a summon holds in the window `view` is
- * the only pane of a worker that may be in that window. A session that does not run has no panes.
+ * The panes of the worker. Each one is read again by its id and must still have the mark (`requireBoundPane`). A session that does
+ * not run has no panes.
  */
 export const readWorkerPanes = async (deps: Deps, request: WorkerPanesRequest): Promise<CliResult<WorkerPanes>> => {
   const { home, session, workerId, again, panes } = request;
@@ -147,12 +97,10 @@ export const readWorkerPanes = async (deps: Deps, request: WorkerPanesRequest): 
   const ids = new Set((listed.value ?? []).filter((row) => row.worker === workerId).map((row) => row.paneId));
   const bound: BoundPane[] = [];
   for (const paneId of ids) {
-    const pane = await requireBoundPane(deps, { home, paneId, workerId, again });
+    const pane = await requireBoundPane(deps, { paneId, workerId, again });
     if (!pane.ok) return pane;
     bound.push(pane.value);
   }
-  const placed = await requireSummoned(deps, session, bound, workerId, again);
-  if (!placed.ok) return placed;
   return ok({ live: bound.filter((pane) => !pane.dead), dead: bound.filter((pane) => pane.dead) });
 };
 
@@ -182,31 +130,23 @@ export interface SummonOutcome {
 const SECONDS_PER_MINUTE = 60;
 const MS_PER_SECOND = 1000;
 
-/** The pane that holds the slot now: the board pane, or the pane that the summon mark names. Anything else is an error that names the fix. */
-const holderOf = (rows: readonly SlotRow[], board: SlotRow, summon: SummonMark | null, workerId: string): CliResult<SlotRow> => {
-  if (summon === null) {
-    return inView(board)
-      ? ok(board)
-      : failure(
-          `the board pane ${board.paneId} is not in the window ${tmuxNames.windowView}, and no pane is summoned`,
-          `Join the pane ${board.paneId} to the window ${tmuxNames.windowView} with the tmux command join-pane. Then run "${summonLine(workerId)}" again.`,
-        );
-  }
-  const holder = rows.find((row) => row.paneId === summon.pane);
-  return holder !== undefined && inView(holder)
-    ? ok(holder)
+/** The pane that holds the slot now: the summoned pane while it is in the view window, else the board pane, which must be there. */
+const holderOf = ({ rows, summon }: SlotState, board: SlotRow, workerId: string): CliResult<SlotRow> => {
+  const summoned = rows.find((row) => row.paneId === summon?.pane && inView(row));
+  if (summoned !== undefined) return ok(summoned);
+  return inView(board)
+    ? ok(board)
     : failure(
-        `the summoned pane ${summon.pane} that the board pane ${board.paneId} records is not in the window ${tmuxNames.windowView}`,
-        `Run "${layoutLine()}" to clear the record. Then join the board pane ${board.paneId} to the window ${tmuxNames.windowView} with the tmux command join-pane.`,
+        `the board pane ${board.paneId} is not in the window ${tmuxNames.windowView}`,
+        `Join the pane ${board.paneId} to the window ${tmuxNames.windowView} with the tmux command join-pane. Then run "${summonLine(workerId)}" again.`,
       );
 };
 
 /**
  * Shows the pane of a worker in the slot of the view window for `minutes`. In order:
- * 1. the tmux session of the node must run (exit 3) and belong to this factory folder (exit 4);
- * 2. each pane that carries the mark of the worker is read and bound to the worker (`readWorkerPanes`): a pane that the launch of
- *    the worker did not make is exit 4. The worker must have one live pane: none is exit 3 and names `worker resume`, and two are exit 2;
- * 3. the slot marks are read: one board pane, and a summon mark that factory wrote;
+ * 1. the tmux session of the node must run and belong to this factory folder (exit 3);
+ * 2. the worker must have one live pane (`readWorkerPanes`): none is exit 3 and names `worker resume`, and two are exit 2;
+ * 3. the slot marks are read;
  * 4. the pane of the worker is swapped with the pane that holds the slot (the board pane, or the pane of an earlier summon), unless
  *    it holds the slot already;
  * 5. a new token goes into the summon mark of the board pane, and one timer starts. A failed mark swaps the panes back. A failed
@@ -236,45 +176,33 @@ export const summonWorker = async (deps: Deps, request: SummonRequest): Promise<
   const rows = await readSlotRows(deps, session);
   if (!rows.ok) return rows;
   const state = slotStateOf(rows.value);
-  if (!state.ok) return state;
-  const { board } = state.value;
+  const { board } = state;
   if (board === null) {
     return failure(
       `no pane of the tmux session ${session} carries the board mark`,
       `The window ${tmuxNames.windowView} needs the board pane that ${commandText(commands.start)} makes. End the tmux session, then run "${commandText(commands.start)}".`,
     );
   }
-  if (board.paneId === target.paneId) {
-    return safetyRefusal(
-      `the pane ${board.paneId} carries the board mark and the mark of the ${roles.worker} ${workerId}`,
-      `Clear one mark with "${clearMarkText(board.paneId, tmuxNames.optionWorker)}" or "${clearMarkText(board.paneId, tmuxNames.optionSlot)}". Then run "${summonLine(workerId)}" again.`,
-    );
-  }
-  const holder = holderOf(state.value.rows, board, state.value.summon, workerId);
+  const holder = holderOf(state, board, workerId);
   if (!holder.ok) return holder;
 
   const token = deps.randomHex(summonLimits.tokenBytes);
   if (!token.ok) return token;
-  const mark = summonMarkText(target.paneId, token.value);
   const swap = swapPaneArgs(target.paneId, holder.value.paneId);
-  const set = mark.ok ? setPaneOptionArgs(board.paneId, tmuxNames.optionSummon, mark.value) : mark;
   const seconds = minutes * SECONDS_PER_MINUTE;
-  const timer = summonTimerArgs({ seconds, board: board.paneId, pane: target.paneId, token: token.value });
-  if (!swap.ok) return failure(swap.error);
-  if (!set.ok) return failure(set.error);
-  if (!timer.ok) return failure(timer.error);
 
   const swapped = holder.value.paneId !== target.paneId;
   if (swapped) {
-    const done = await tmuxStep(deps, swap.value);
+    const done = await tmuxStep(deps, swap);
     if (!done.ok) return done;
   }
-  const marked = await tmuxStep(deps, set.value);
+  const mark = summonMarkText(target.paneId, token.value);
+  const marked = await tmuxStep(deps, setPaneOptionArgs(board.paneId, tmuxNames.optionSummon, mark));
   if (!marked.ok) {
-    if (swapped) await tmuxCall(deps, swap.value);
+    if (swapped) await tmuxCall(deps, swap);
     return marked;
   }
-  const started = await tmuxStep(deps, timer.value);
+  const started = await tmuxStep(deps, summonTimerArgs({ seconds, board: board.paneId, pane: target.paneId, token: token.value }));
   if (!started.ok) {
     return failure(
       `the timer of the summon did not start: ${started.error.message}`,
@@ -315,18 +243,15 @@ export const restoreSlot = async (deps: Deps, state: SlotState): Promise<CliResu
   const { board, summon, rows } = state;
   if (board === null || summon === null) return ok({ kind: 'none' });
   const unset = unsetPaneOptionArgs(board.paneId, tmuxNames.optionSummon);
-  if (!unset.ok) return failure(unset.error);
   const held = rows.find((row) => row.paneId === summon.pane);
   if (held === undefined || !inView(held) || inView(board)) {
-    const cleared = await tmuxStep(deps, unset.value);
+    const cleared = await tmuxStep(deps, unset);
     if (!cleared.ok) return cleared;
     return ok({ kind: 'cleared', board: board.paneId, pane: summon.pane, reason: notRestoredBecause(held, board) });
   }
-  const swap = swapPaneArgs(held.paneId, board.paneId);
-  if (!swap.ok) return failure(swap.error);
-  const swapped = await tmuxStep(deps, swap.value);
+  const swapped = await tmuxStep(deps, swapPaneArgs(held.paneId, board.paneId));
   if (!swapped.ok) return swapped;
-  const cleared = await tmuxStep(deps, unset.value);
+  const cleared = await tmuxStep(deps, unset);
   if (!cleared.ok) return cleared;
   return ok({ kind: 'restored', board: board.paneId, pane: held.paneId });
 };
@@ -341,23 +266,21 @@ export const boardJoinHint = (state: SlotState, outcome: RestoreOutcome): string
   const { board, rows } = state;
   const beside = rows.find(inView);
   if (board === null || beside === undefined || outcome.kind === 'restored' || inView(board)) return null;
-  const join = joinPaneArgs(board.paneId, beside.paneId);
-  if (!join.ok) return null;
-  const command = [toolNames.tmux, ...join.value].map(shellWord).join(' ');
+  const command = [toolNames.tmux, ...joinPaneArgs(board.paneId, beside.paneId)].map(shellWord).join(' ');
   return `The board pane ${board.paneId} is not in the window ${tmuxNames.windowView}, so the slot holds no board. Run "${command}" to bring it back.`;
 };
 
 /**
  * Shows the board in the slot again when a summon put this pane in the slot, before a command closes the pane. A pane that is
  * closed in the slot leaves the view window with no slot, and then no command can bring the board back. A summon mark that names
- * another pane, or no summon mark, changes nothing. Slot marks that cannot be read, or that factory did not write, change nothing
- * too: the slot is never changed on marks that factory can not trust, and `layout` and `summon` name the fault of the marks.
+ * another pane, no summon mark, and slot marks that cannot be read change nothing.
  */
 const releaseSlot = async (deps: Deps, session: string, pane: string): Promise<CliResult<void>> => {
   const rows = await readSlotRows(deps, session);
-  const state = rows.ok ? slotStateOf(rows.value) : rows;
-  if (!state.ok || state.value.summon?.pane !== pane) return ok(undefined);
-  const restored = await restoreSlot(deps, state.value);
+  if (!rows.ok) return ok(undefined);
+  const state = slotStateOf(rows.value);
+  if (state.summon?.pane !== pane) return ok(undefined);
+  const restored = await restoreSlot(deps, state);
   return restored.ok ? ok(undefined) : restored;
 };
 

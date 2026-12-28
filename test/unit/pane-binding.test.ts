@@ -17,7 +17,7 @@ const session = { effort: 'high', model: 'default', proxyBaseUrl: null, path: '/
 /** The input of the launch of the coordinator of the node `NODE` in `HOME`, with the changes of a test. */
 const coordinatorInput = (more: Partial<Parameters<typeof launchArgv>[0]> = {}): Parameters<typeof launchArgv>[0] => {
   const home = more.home ?? HOME;
-  return { ...session, home, coordinatorDir: `${home}/coordinator`, stateDir: STATE, sessionId: NODE, projects: [], ...more };
+  return { ...session, home, stateDir: STATE, sessionId: NODE, projects: [], ...more };
 };
 
 /** The start command that tmux shows for the launch of a coordinator: the argument list of the launch, as tmux renders it. */
@@ -128,7 +128,6 @@ describe('startsWorker: the start command shows that the launch of this worker m
     const coordinator = launchArgv({
       ...session,
       home: HOME,
-      coordinatorDir: `${HOME}/coordinator`,
       stateDir: `${HOME}/.factory`,
       sessionId: 'alpha',
       projects: [],

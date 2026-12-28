@@ -193,47 +193,11 @@ describe('a good source gives its text', () => {
 });
 
 describe('a fault of the file system is exit 1', () => {
-  it.each(['lstat', 'statInfo', 'readTextLimited'] as const)('gives the fault when %s fails', async (method) => {
+  it.each(['statInfo', 'readTextLimited'] as const)('gives the fault when %s fails', async (method) => {
     const { deps } = make({ files: { [`${TREE}/task.md`]: TEXT } });
     const failing: Deps = { ...deps, fs: { ...deps.fs, [method]: async () => failure('EIO: input/output error') } };
     const error = errorOf(await read(failing, `${TREE}/task.md`));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('EIO');
-  });
-});
-
-describe('the user settings folder of Claude Code', () => {
-  it.each(['/config', '/alias'])('reads no task from the configured folder %s', async (folder) => {
-    const deps = createFakeDeps({ env: { HOME: '/user', CLAUDE_CONFIG_DIR: folder }, links: { '/alias': '/config' } });
-    deps.seedDir('/alias');
-    deps.seed('/config/task.md', TEXT);
-    const opened: string[] = [];
-    const watched = withFsWatch(deps, (method, path) => void (method.startsWith('read') && opened.push(path)));
-    const error = errorOf(await read(watched, '/config/task.md'));
-    expect(error.message).toContain('settings folder of Claude Code');
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(opened).toEqual([]);
-  });
-
-  it('reads no task when the configured folder is a relative path', async () => {
-    const deps = createFakeDeps({ env: { HOME: '/user', CLAUDE_CONFIG_DIR: 'config' } });
-    deps.seed('/config/task.md', TEXT);
-    const error = errorOf(await read(deps, '/config/task.md'));
-    expect(error.message).toContain('settings folder of Claude Code');
-    expect(exitCodeOf[error.kind]).toBe(4);
-  });
-
-  it.each([
-    ['the path names it', '/user/.claude/task.md'],
-    ['a link leads there', `${TREE}/link/task.md`],
-  ])('gives exit 4 and reads no file when %s', async (_case, path) => {
-    const deps = createFakeDeps({ cwd: TREE, env: { HOME: '/user' }, links: { [`${TREE}/link`]: '/user/.claude' } });
-    deps.seedDir(HOME);
-    deps.seed('/user/.claude/task.md', TEXT);
-    deps.seed(`${TREE}/link/task.md`, TEXT);
-    const opened: string[] = [];
-    const watched = withFsWatch(deps, (method, asked) => void (method.startsWith('read') && opened.push(asked)));
-    expect(codeOf(await read(watched, path))).toBe(4);
-    expect(opened).toEqual([]);
   });
 });

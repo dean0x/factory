@@ -13,7 +13,7 @@ import {
 import { actCoordinator, actWorker, pollOnce, refreshExitCode, runRefresh } from '../../src/workers/refresh-run.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
-import { createFakeDeps, exited, missingProgram, registerRoot, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
@@ -33,7 +33,6 @@ const NEXT = '00000000-0000-4000-8000-000000000004';
 const COPY = `${HOME}/work-copies/web/alpha`;
 const CONFIG = sampleConfig();
 const WORKER_RECOVERY = 'Check the worker pane. If its process ended, run "factory worker resume alpha".';
-const COORDINATOR_RETRY = 'Check the coordinator pane. If its process ended, run "factory start".';
 const COORDINATOR_RECOVERY = 'Check the coordinator pane in the view window. If it still runs, leave the session open. ' +
   'If the coordinator pane is dead, save work and make the workers safe first. Session removal ends the workers too. ' +
   'Use a terminal outside this session. Go to the factory folder. ' +
@@ -54,17 +53,15 @@ const workerPane = (id: string, pid: number): PaneFixture & { readonly command: 
 
 interface Setup {
   readonly alphaFolder?: string;
-  /** The links of the file system. A test can add one after the run is scheduled. */
-  readonly links?: Record<string, string>;
   readonly events?: Readonly<Record<string, HookEvent>>;
   readonly tmux?: TmuxFixture;
   readonly coordinatorPane?: boolean;
   readonly skipped?: RefreshWorkerPlan['skipped'];
   readonly workerHook?: HookEvent | null;
+  readonly links?: Readonly<Record<string, string>>;
   readonly coordinatorHook?: HookEvent | null;
   readonly respawned?: 'dead' | 'same pid';
   readonly termStays?: boolean;
-  readonly newProcess?: number;
   readonly timing?: 'normal' | 'frozen';
   /** The sessions that never got a prompt: Claude Code saved no conversation for them. */
   readonly unsaved?: readonly string[];
@@ -103,7 +100,7 @@ const make = async (setup: Setup = {}) => {
       const override = await onRun(call);
       if (override !== undefined) return override;
       if (command === 'ps' && args[1] === 'lstart=') {
-        return exited(0, lstartText(Number(args[3]) === setup.newProcess ? base.now().getTime() : Date.parse('2030-01-02T03:00:00Z')));
+        return exited(0, lstartText(Date.parse('2030-01-02T03:00:00Z')));
       }
       if (command !== 'tmux') return missingProgram(command);
       if (args[0] === 'respawn-pane') {
@@ -117,10 +114,6 @@ const make = async (setup: Setup = {}) => {
           const pid = setup.respawned === 'same pid' ? coordinator.pid : 9999;
           const dead = setup.respawned === 'dead' ? 1 : 0;
           return exited(0, `${coordinator.id}|${pid}|${dead}|1|${startCommandText(respawnWords)}\n`);
-        }
-        if (base.terminated.includes(coordinator.pid)) {
-          trace.push('dead read');
-          return exited(0, `${coordinator.id}|${coordinator.pid}|1|1|${startCommandText(coordinator.command)}\n`);
         }
       }
       return reply;
@@ -187,9 +180,9 @@ const found = (call: RunCall, command: string) => call.command === 'tmux' && cal
 
 const afterMarker = (lab: Lab, effect: () => Promise<void>) => {
   const { fs } = lab.deps;
-  return { ...lab.deps, fs: { ...fs, rename: async (from: string, to: string) => {
-    const result = await fs.rename(from, to);
-    if (to === join(HOME, refreshRunPath)) await effect();
+  return { ...lab.deps, fs: { ...fs, writeTextAtomic: async (path: string, text: string, mode: number) => {
+    const result = await fs.writeTextAtomic(path, text, mode);
+    if (path === join(HOME, refreshRunPath)) await effect();
     return result;
   } } };
 };
@@ -217,6 +210,74 @@ const expectFault = (result: Awaited<ReturnType<typeof finish>>, id: string, war
 };
 
 describe('refresh runner', () => {
+  it.each(['off', 'missing busy hook', 'stale event'] as const)('skips a worker with %s and restarts the coordinator', async (problem) => {
+    const lab = await make();
+    const { UserPromptSubmit: _, ...hooks } = ownSettingsEntries.hooks;
+    const file = settingsFileOf(COPY);
+    if (problem === 'off') lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    if (problem === 'missing busy hook') lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, hooks }));
+    if (problem === 'stale event') lab.onRun(async ({ command, args }) =>
+      command === 'ps' && args[3] === String(WORKER_PID) ? exited(0, lstartText(lab.deps.now().getTime() + 1000)) : undefined);
+
+    const record = await finish(lab);
+
+    const reasons = { off: 'disableAllHooks', 'missing busy hook': 'UserPromptSubmit', 'stale event': 'not later than the start' };
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', status: 'skipped', warning: expect.stringContaining(reasons[problem]) }));
+    expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
+    expect(lab.deps.sleeps).not.toContain(refreshWait.intervalMs);
+  });
+
+  it('skips a coordinator whose settings turn every hook off', async () => {
+    const lab = await make();
+    const file = settingsFileOf(FILES.coordinatorDir);
+    lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+
+    const record = await finish(lab);
+
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ role: 'coordinator', id: NODE, status: 'skipped',
+      warning: expect.stringContaining(`disableAllHooks is true in ${file}`),
+    }));
+    expect(lab.deps.terminated).toEqual([WORKER_PID]);
+  });
+
+  it('does not stop a coordinator that turns busy before its launch words are ready', async () => {
+    const lab = await make({ events: {} });
+    const { stat } = lab.deps.fs;
+    const fs = { ...lab.deps.fs, stat: async (path: string) => {
+      if (path === join(HOME, 'web')) await hook(lab.deps, COORDINATOR, NODE, 'PreToolUse');
+      return stat(path);
+    } };
+
+    const record = value(await runRefresh({ ...lab.deps, fs }, lab.request));
+
+    expectFault(record, NODE, 'not idle', 'factory refresh');
+    expect(lab.deps.terminated).toEqual([]);
+  });
+
+  it('leaves the coordinator pending if its turn starts during the action marker write', async () => {
+    const lab = await make({ events: {} });
+    value(await claimed(lab));
+    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
+    const deps = reportAfterMarker(lab, COORDINATOR, NODE, 'UserPromptSubmit');
+
+    expect(value(await actCoordinator(deps, lab.request))).toBeNull();
+    expect(lab.deps.terminated).toEqual([]);
+    expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null });
+    expect(value(await cancelRefreshRun(lab.deps, HOME)).state).toBe('cancelled');
+  });
+
+  it('skips a worker whose hooks turn off during the action marker write', async () => {
+    const lab = await make();
+    const { panes } = await pollWorker(lab);
+    const deps = afterMarker(lab, async () => {
+      lab.deps.seed(settingsFileOf(COPY), JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    });
+
+    expect(value(await actWorker(deps, lab.request, 'alpha', panes))).toMatchObject({
+      status: 'skipped', warning: expect.stringContaining('disableAllHooks'),
+    });
+    expect(lab.deps.terminated).toEqual([]);
+  });
   it('completes a refresh and saves the final run record', async () => {
     const lab = await make({ events: {} });
     const record = await finish(lab);
@@ -250,31 +311,18 @@ describe('refresh runner', () => {
     expect(resumes(lab).map(({ args }) => args[args.indexOf('--resume') + 1])).toEqual([ALPHA, BETA, COORDINATOR]);
   });
 
-  it.each([
-    ['became a link', 'a link leads to it'],
-    ['is gone', 'is not a folder'],
-    ['lies in a factory folder', 'it is a reserved part of the factory folder /owner'],
-  ] as const)('starts no pane for a folder worker whose folder %s, and refreshes the copy worker', async (state, reason) => {
+  it('starts no pane for a folder worker whose folder is gone, and refreshes the copy worker', async () => {
     const folder = '/owner/work';
-    const links: Record<string, string> = {};
-    const lab = await make({ events: { alpha: 'Stop', beta: 'Stop' }, alphaFolder: folder, links });
-    if (state === 'became a link') {
-      lab.deps.seedDir('/owner/elsewhere');
-      links[folder] = '/owner/elsewhere';
-    }
-    if (state === 'is gone') value(await lab.deps.fs.remove(folder));
-    if (state === 'lies in a factory folder') {
-      lab.deps.seed('/owner/factory.yaml', '');
-      registerRoot(lab.deps, '/owner', 'other');
-    }
+    const lab = await make({ events: { alpha: 'Stop', beta: 'Stop' }, alphaFolder: folder });
+    value(await lab.deps.fs.remove(folder));
     const filesOfOwner = () => [...lab.deps.files].filter(([path]) => path.startsWith('/owner/'));
     const before = filesOfOwner();
     const record = await finish(lab);
     expect(refreshExitCode(record)).toBe(1);
-    expectFault(record, 'alpha', reason, 'factory refresh');
-    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', warning: expect.stringContaining('worker alpha') }));
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', status: 'skipped',
+      warning: expect.stringMatching(/The worker alpha is not restarted: .* is not a folder/),
+    }));
     expect(record.outcomes).toContainEqual({ role: 'worker', id: 'beta', status: 'resumed' });
-    expect(lab.deps.terminated).not.toContain(WORKER_PID);
     expect(resumes(lab).map(({ args }) => args[args.indexOf('--resume') + 1])).toEqual([BETA, COORDINATOR]);
     expect(filesOfOwner()).toEqual(before);
   });
@@ -381,42 +429,16 @@ describe('refresh runner', () => {
     expect(lab.deps.terminated).toContain(WORKER_PID);
   });
 
-  it.each(['compact', undefined] as const)('sends no TERM if a worker reports a session start with source %s after the poll', async (source) => {
-    const lab = await make();
-    value(await claimed(lab));
-    const poll = value(await pollOnce(lab.deps, lab.request, ['alpha']));
-    expect(poll.workers).toEqual([{ id: 'alpha', ready: true }]);
-    const deps = reportAfterMarker(lab, ALPHA, 'alpha', 'SessionStart', source);
-    const result = value(await actWorker(deps, lab.request, 'alpha', poll.panes));
-    expect(lab.deps.terminated).toEqual([]);
-    expect(result).toBeNull();
-    expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null });
-  });
-
-  it.each(['compact', undefined] as const)('leaves a coordinator pending if its final session start has source %s', async (source) => {
-    const lab = await make({ events: {} });
-    value(await claimed(lab));
-    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
-    const deps = reportAfterMarker(lab, COORDINATOR, NODE, 'SessionStart', source);
-    expect(value(await actCoordinator(deps, lab.request))).toBeNull();
-    expect(lab.deps.terminated).toEqual([]);
-    expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null });
-  });
-
   it('leaves a worker pending if it turns busy just before the idle-only stop', async () => {
     const lab = await make();
-    value(await claimed(lab));
-    const poll = value(await pollOnce(lab.deps, lab.request, ['alpha']));
-    lab.onRun(async ({ command, args }) => {
-      if (command === 'ps' && args[1] === 'lstart=' && args[3] === String(WORKER_PID)) await hook(lab.deps, ALPHA, 'alpha', 'PreToolUse');
-      return undefined;
-    });
-    expect(value(await actWorker(lab.deps, lab.request, 'alpha', poll.panes))).toBeNull();
+    const { panes } = await pollWorker(lab);
+    const deps = reportAfterMarker(lab, ALPHA, 'alpha', 'PreToolUse');
+    expect(value(await actWorker(deps, lab.request, 'alpha', panes))).toBeNull();
     expect(lab.deps.terminated).toEqual([]);
-    expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ acting: null, outcomes: [] });
+    expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null, outcomes: [] });
   });
 
-  it.each(['Notification', 'PreCompact', 'SessionStart'] as const)('leaves a worker with %s and no source alone at the shared worker cap', async (event) => {
+  it.each(['Notification', 'PreCompact'] as const)('leaves a worker with %s alone at the shared worker cap', async (event) => {
     const lab = await make({ events: { alpha: event, beta: 'Stop' } });
     const record = await finish(lab);
     expect(lab.deps.terminated).toEqual([WORKER_PID + 1, COORDINATOR_PID]);
@@ -455,7 +477,7 @@ describe('refresh runner', () => {
     });
     const record = await finish(lab);
     expect(refreshExitCode(record)).toBe(0);
-    expect(lab.trace).toEqual([`TERM ${WORKER_PID}`, `TERM ${WORKER_PID + 1}`, `TERM ${COORDINATOR_PID}`, 'dead read', 'respawn']);
+    expect(lab.trace).toEqual([`TERM ${WORKER_PID}`, `TERM ${WORKER_PID + 1}`, `TERM ${COORDINATOR_PID}`, 'respawn']);
     expect(resumes(lab).at(-1)?.args.slice(0, 5)).toEqual(['respawn-pane', '-t', lab.coordinator.id, '-c', FILES.coordinatorDir]);
     expect(lab.atStop).toMatchObject([
       { actingRole: 'worker', acting: 'alpha', outcomes: [] },
@@ -475,38 +497,35 @@ describe('refresh runner', () => {
     expect(lab.log.sessions().get('foreign')).toBe('/test/other');
   });
 
-  it.each(['marker', 'pointer'] as const)('skips a worker whose %s does not prove ownership', async (broken) => {
-    const lab = await make({ events: { alpha: 'Stop', beta: 'Stop' } });
-    if (broken === 'marker') {
-      await hook(lab.deps, NEXT, 'decoy', 'Stop');
-      value(await writeWorkerSession(lab.deps, HOME, 'alpha', NEXT));
-    } else value(await writeWorkerSession(lab.deps, HOME, 'beta', ALPHA));
-    const record = await finish(lab);
-    expectFault(record, 'alpha', 'no session id', 'factory worker resume alpha');
-    expect(lab.deps.terminated).not.toContain(WORKER_PID);
-    expect(lab.deps.terminated).toContain(COORDINATOR_PID);
-  });
-
-  it.each(['binding', 'copy', 'settings', 'role', 'proxy'] as const)('checks the worker %s before any stop', async (check) => {
+  it.each(['mark', 'proxy'] as const)('checks the worker %s before any stop', async (check) => {
     const lab = await make();
     let config = CONFIG;
-    if (check === 'binding') lab.onRun(async ({ args }) => args[0] === 'display-message' && args[4]?.includes('@worker')
-      ? exited(0, `${args[3]}|4800|0|1|0|0|0|sh\n`) : undefined);
-    if (check === 'copy') value(await lab.deps.fs.remove(COPY));
-    if (check === 'settings') lab.deps.seed(settingsFileOf(COPY), '{}');
-    if (check === 'role') seedFaultySetup(lab.deps, HOME);
+    if (check === 'mark') lab.onRun(async ({ args }) => args[0] === 'display-message' && args[4]?.includes('@worker')
+      ? exited(0, `${args[3]}|${WORKER_PID}|0|0|0|sh\n`) : undefined);
     if (check === 'proxy') config = { ...CONFIG, core: { ...CONFIG.core, workers: { alpha: { proxy: 'p' } }, proxies: [
       { id: 'p', base_url: 'http://127.0.0.1:8899', health: '/health', on_fail: 'stop' },
     ] } };
     const record = value(await runRefresh(lab.deps, { ...lab.request, config }));
-    const text = {
-      binding: ['factory did not start', 'factory refresh'], copy: ['is not a folder', 'factory worker resume alpha'],
-      settings: ['lack the events', 'factory upgrade'], role: [FAULTY_SETUP_MESSAGE, 'Correct the text of setup/roles/worker.md'],
-      proxy: ['does not answer', 'factory refresh'],
-    } as const;
-    const [warning, remedy] = text[check];
-    expectFault(record, 'alpha', warning, remedy);
+    expectFault(record, 'alpha', check === 'mark' ? 'does not have the mark of the worker alpha' : 'does not answer', 'factory refresh');
     expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
+  });
+
+  it('skips a worker whose work copy is gone, and refreshes the coordinator', async () => {
+    const lab = await make();
+    value(await lab.deps.fs.remove(COPY));
+    const record = await finish(lab);
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', status: 'skipped',
+      warning: expect.stringContaining('is not a folder'),
+    }));
+    expect(resumes(lab).map(({ args }) => args[0])).toEqual(['respawn-pane']);
+  });
+
+  it('leaves a worker with a role text fault as it is, and refreshes the coordinator', async () => {
+    const lab = await make();
+    seedFaultySetup(lab.deps, HOME);
+    const record = await finish(lab);
+    expectFault(record, 'alpha', FAULTY_SETUP_MESSAGE, 'factory worker resume alpha');
+    expect(resumes(lab).map(({ args }) => args[0])).toEqual(['respawn-pane']);
   });
 
   it('keeps the PATH of each pane instead of the caller PATH', async () => {
@@ -557,35 +576,6 @@ describe('refresh runner', () => {
     expect(lab.deps.warned).toEqual([]);
   });
 
-  it('never stops a worker whose settings turn every hook off, and names the setting and the step that works', async () => {
-    const lab = await make();
-    const file = settingsFileOf(COPY);
-    lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
-
-    const record = await finish(lab);
-
-    expect(record.outcomes).toEqual([
-      {
-        role: 'worker', id: 'alpha', status: 'fault',
-        warning: `worker alpha: cannot tell what the session does: disableAllHooks is true in ${file}, so Claude Code runs no hook`,
-        remedy: `Remove disableAllHooks from ${file}. When the worker waits at its prompt, end its pane. Then run "factory worker resume alpha".`,
-      },
-      { role: 'coordinator', id: NODE, status: 'resumed' },
-    ]);
-    expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
-    expect(JSON.parse(lab.deps.files.get(file) ?? '{}')).toMatchObject({ disableAllHooks: true });
-  });
-
-  it('requires the busy hook', async () => {
-    const lab = await make();
-    const settings = ownSettingsEntries;
-    const { UserPromptSubmit: _, ...hooks } = settings.hooks;
-    lab.deps.seed(settingsFileOf(COPY), JSON.stringify({ ...settings, hooks }));
-    const record = value(await runRefresh(lab.deps, lab.request));
-    expectFault(record, 'alpha', 'lack the events: UserPromptSubmit', 'factory upgrade');
-    expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
-  });
-
   it('rechecks the session owner after the poll', async () => {
     const lab = await make();
     value(await claimed(lab));
@@ -596,42 +586,13 @@ describe('refresh runner', () => {
     expect(lab.deps.terminated).toEqual([]);
   });
 
-  it('refuses a planned worker stop if no live pane remains after the action marker', async () => {
+  it('restarts a worker whose pane closes after the action marker, and sends no signal', async () => {
     const lab = await make();
     const { panes, paneId } = await pollWorker(lab);
-    const deps = afterMarker(lab, async () => {
-      expect(lab.tmux(['kill-pane', '-t', paneId]).exitCode).toBe(0);
-    });
+    const deps = afterMarker(lab, async () => { lab.tmux(['kill-pane', '-t', paneId]); });
 
-    expect(value(await actWorker(deps, lab.request, 'alpha', panes))).toEqual({
-      role: 'worker', id: 'alpha', status: 'fault', warning: 'worker alpha: the worker pane process changed before the stop',
-      remedy: 'Check the pane. Run "factory refresh" again.',
-    });
+    expect(value(await actWorker(deps, lab.request, 'alpha', panes))).toEqual({ role: 'worker', id: 'alpha', status: 'resumed' });
     expect(lab.deps.terminated).toEqual([]);
-    expect(resumes(lab)).toEqual([]);
-  });
-
-  it.each([
-    { change: 'a dead pane', pid: WORKER_PID, dead: 1 },
-    { change: 'a different pid', pid: WORKER_PID + 1, dead: 0 },
-  ] as const)('refuses a worker stop if the final bind shows $change', async ({ pid, dead }) => {
-    const lab = await make();
-    const { panes, paneId } = await pollWorker(lab);
-    let marked = false;
-    let binds = 0;
-    const deps = afterMarker(lab, async () => { marked = true; });
-    lab.onRun(async (call) => {
-      if (!marked || !workerBind(call, paneId)) return undefined;
-      binds += 1;
-      return binds === 2 ? bindWithProcess(lab, call, pid, dead) : undefined;
-    });
-
-    expect(value(await actWorker(deps, lab.request, 'alpha', panes))).toEqual({
-      role: 'worker', id: 'alpha', status: 'fault', warning: 'worker alpha: the worker pane process changed before the stop',
-      remedy: 'Check the pane. Run "factory refresh" again.',
-    });
-    expect(lab.deps.terminated).toEqual([]);
-    expect(resumes(lab)).toEqual([]);
   });
 
   it('gives the worker resume remedy if the pane disappears after the poll', async () => {
@@ -647,69 +608,13 @@ describe('refresh runner', () => {
     expect(resumes(lab)).toEqual([]);
   });
 
-  it('gives the worker resume remedy if the bind read shows a dead pane after the poll', async () => {
+  it('restarts a worker whose program ended after the poll, and sends no signal', async () => {
     const lab = await make();
     const { panes, paneId } = await pollWorker(lab);
     lab.onRun(async (call) => workerBind(call, paneId) ? bindWithProcess(lab, call, WORKER_PID, 1) : undefined);
 
-    expect(value(await actWorker(lab.deps, lab.request, 'alpha', panes))).toEqual({
-      role: 'worker', id: 'alpha', status: 'fault',
-      warning: 'worker alpha: the worker pane ended before the stop', remedy: WORKER_RECOVERY,
-    });
+    expect(value(await actWorker(lab.deps, lab.request, 'alpha', panes))).toEqual({ role: 'worker', id: 'alpha', status: 'resumed' });
     expect(lab.deps.terminated).toEqual([]);
-    expect(resumes(lab)).toEqual([]);
-  });
-
-  it('asks for a pane check if the process start read fails after the poll', async () => {
-    const lab = await make();
-    const { panes } = await pollWorker(lab);
-    lab.onRun(async ({ command, args }) =>
-      command === 'ps' && args[1] === 'lstart=' && args[3] === String(WORKER_PID) ? exited(1) : undefined);
-
-    expect(value(await actWorker(lab.deps, lab.request, 'alpha', panes))).toEqual({
-      role: 'worker', id: 'alpha', status: 'fault',
-      warning: 'worker alpha: cannot read when the process of the pane started',
-      remedy: 'Look at the pane in tmux. Run "factory refresh" again.',
-    });
-    expect(lab.deps.terminated).toEqual([]);
-    expect(resumes(lab)).toEqual([]);
-  });
-
-  it.each([false, true])('checks the original launch if the dead pane has no pid (changed: %s)', async (changed) => {
-    const lab = await make({ events: {} });
-    const { coordinator: pane } = lab;
-    const words = changed ? [...pane.command, '--verbose'] : pane.command;
-    lab.onRun(async (call) =>
-      found(call, 'display-message') && call.args[3]?.includes(':view.{left}') &&
-      lab.deps.terminated.includes(pane.pid) && resumes(lab).length === 0
-        ? exited(0, `${pane.id}||1|1|${startCommandText(words)}\n`)
-        : undefined);
-
-    const record = await finish(lab);
-
-    if (changed) {
-      expectFault(record, NODE, 'dead pane', COORDINATOR_RECOVERY);
-      expect(resumes(lab)).toEqual([]);
-    } else {
-      expect(record.outcomes).toMatchObject([{ id: NODE, status: 'resumed' }]);
-    }
-    expect(lab.deps.terminated).toEqual([pane.pid]);
-  });
-
-  it.each(['live', 'pane', 'pid', 'mark', 'command'] as const)('refuses to respawn a coordinator when the dead read shows %s', async (mismatch) => {
-    const lab = await make({ events: {} });
-    const { coordinator: pane } = lab;
-    lab.onRun(async (call) => {
-      if (!found(call, 'display-message') || !lab.deps.terminated.includes(pane.pid)) return undefined;
-      const fields = [mismatch === 'pane' ? '%90' : pane.id, mismatch === 'pid' ? 9000 : pane.pid,
-        mismatch === 'live' ? 0 : 1, mismatch === 'mark' ? 0 : 1,
-        mismatch === 'command' ? 'sh' : startCommandText(pane.command)];
-      return exited(0, `${fields.join('|')}\n`);
-    });
-    const record = await finish(lab);
-    expectFault(record, NODE, 'dead pane', COORDINATOR_RECOVERY);
-    expect(resumes(lab)).toEqual([]);
-    expect(lab.deps.terminated).toEqual([pane.pid]);
   });
 
   it('sends only one TERM and never respawns a coordinator that does not end', async () => {
@@ -717,120 +622,6 @@ describe('refresh runner', () => {
     expectFault(await finish(lab), NODE, 'did not end', 'factory start');
     expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
     expect(resumes(lab)).toEqual([]);
-  });
-
-  it.each([WORKER_PID, COORDINATOR_PID])('never signals process %s if it started after the run', async (pid) => {
-    const lab = await make({ newProcess: pid, coordinatorPane: true });
-    lab.onSleep(async (ms) => {
-      if (ms === refreshWait.intervalMs) await hook(lab.deps, COORDINATOR, NODE, 'Stop');
-    });
-    lab.deps.advance(1000);
-    const record = await finish(lab);
-    expectFault(record, pid === WORKER_PID ? 'alpha' : NODE, 'cannot confirm the pane process started before', 'factory refresh');
-    expect(lab.deps.terminated).not.toContain(pid);
-  });
-
-  it('does not stop a coordinator on an idle report from an earlier process', async () => {
-    const lab = await make({ events: {} });
-    lab.deps.advance(10 * 60 * 60 * 1000);
-    const coordinatorStart = lstartText(lab.deps.now().getTime() - 60_000);
-    lab.onRun(async ({ command, args }) =>
-      command === 'ps' && args[1] === 'lstart=' && args[3] === String(COORDINATOR_PID) ? exited(0, coordinatorStart) : undefined);
-    const run = value(await scheduleRefreshRun(lab.deps, HOME, { caller: 'terminal', coordinatorPane: false }));
-    const result = value(await runRefresh(lab.deps, { ...lab.request, token: run.token }));
-    expectFault(result, NODE, 'not later than the start', 'factory refresh');
-    expect(lab.deps.terminated).toEqual([]);
-  });
-
-  it('does not stop a coordinator that turns busy before its launch words are ready', async () => {
-    const lab = await make({ events: {} });
-    lab.onRun(async ({ command, args }) => {
-      if (command === 'ps' && args[1] === 'lstart=' && args[3] === String(COORDINATOR_PID)) {
-        await hook(lab.deps, COORDINATOR, NODE, 'PreToolUse');
-      }
-      return undefined;
-    });
-    expectFault(await finish(lab), NODE, 'not idle', 'factory refresh');
-    expect(lab.deps.terminated).toEqual([]);
-  });
-
-  it('leaves the coordinator pending if its turn starts during the action marker write', async () => {
-    const lab = await make({ events: {} });
-    value(await claimed(lab));
-    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
-    const deps = reportAfterMarker(lab, COORDINATOR, NODE, 'UserPromptSubmit');
-    expect(value(await actCoordinator(deps, lab.request))).toBeNull();
-    expect(lab.deps.terminated).toEqual([]);
-    expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null });
-    expect(value(await cancelRefreshRun(lab.deps, HOME)).state).toBe('cancelled');
-  });
-
-  it('stops no coordinator whose settings turn every hook off during the action marker write', async () => {
-    const lab = await make({ events: {} });
-    value(await claimed(lab));
-    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
-    const file = settingsFileOf(layoutOf(HOME).coordinatorDir);
-    const deps = afterMarker(lab, async () => { lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true })); });
-    expect(value(await actCoordinator(deps, lab.request))).toMatchObject({
-      status: 'fault', warning: expect.stringContaining(`disableAllHooks is true in ${file}`), remedy: expect.stringContaining('factory reboot'),
-    });
-    expect(lab.deps.terminated).toEqual([]);
-  });
-
-  it('refuses a coordinator stop if a worker pointer already names its session id', async () => {
-    const lab = await make();
-    value(await claimed(lab));
-    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
-    value(await writeWorkerSession(lab.deps, HOME, 'alpha', COORDINATOR));
-
-    expect(value(await actCoordinator(lab.deps, lab.request))).toEqual({
-      role: 'coordinator', id: NODE, status: 'fault',
-      warning: `coordinator ${NODE}: no owned coordinator session id: the pointer of the worker alpha names the same session`,
-      remedy: COORDINATOR_RETRY,
-    });
-    expect(lab.deps.terminated).toEqual([]);
-    expect(resumes(lab)).toEqual([]);
-  });
-
-  it('refuses a coordinator stop if the pane pid changes after the action marker', async () => {
-    const lab = await make();
-    value(await claimed(lab));
-    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
-    const { coordinator } = lab;
-    const deps = afterMarker(lab, async () => {
-      lab.onRun(async (call) => found(call, 'display-message') && call.args[3]?.includes(':view.{left}')
-        ? exited(0, `${coordinator.id}|${coordinator.pid + 1}|0|1|${startCommandText(coordinator.command)}\n`) : undefined);
-    });
-
-    expect(value(await actCoordinator(deps, lab.request))).toEqual({
-      role: 'coordinator', id: NODE, status: 'fault',
-      warning: `coordinator ${NODE}: the coordinator pane changed before the stop`, remedy: COORDINATOR_RETRY,
-    });
-    expect(lab.deps.terminated).toEqual([]);
-    expect(resumes(lab)).toEqual([]);
-  });
-
-  it('refuses a coordinator stop if a worker pointer names its session id after the action marker', async () => {
-    const lab = await make();
-    value(await claimed(lab));
-    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
-    const deps = afterMarker(lab, async () => { value(await writeWorkerSession(lab.deps, HOME, 'alpha', COORDINATOR)); });
-
-    expect(value(await actCoordinator(deps, lab.request))).toEqual({
-      role: 'coordinator', id: NODE, status: 'fault',
-      warning: `coordinator ${NODE}: the coordinator session id changed before the stop`, remedy: COORDINATOR_RETRY,
-    });
-    expect(lab.deps.terminated).toEqual([]);
-    expect(resumes(lab)).toEqual([]);
-  });
-
-  it('does not resume a coordinator id shared with a worker after TERM', async () => {
-    const lab = await make();
-    lab.onSleep(async () => {
-      if (lab.deps.terminated.includes(COORDINATOR_PID)) value(await writeWorkerSession(lab.deps, HOME, 'alpha', COORDINATOR));
-    });
-    expectFault(await finish(lab), NODE, 'no longer owns the session id', 'factory start');
-    expect(lab.trace).not.toContain('respawn');
   });
 
   it('does not create a second pane if a worker already runs at the resume step', async () => {
@@ -844,44 +635,29 @@ describe('refresh runner', () => {
     expect(resumes(lab).map(({ args }) => args[0])).toEqual(['respawn-pane']);
   });
 
-  it('does not split if the worker session pointer changes during the launch checks', async () => {
-    const lab = await make();
-    const { panes } = await pollWorker(lab);
-    await hook(lab.deps, NEXT, 'alpha', 'Stop');
-    let changed = false;
-    lab.onRun(async (call) => {
-      if (!changed && found(call, 'list-panes') && call.args.at(-1) === paneListArgs(NODE).at(-1) &&
-        lab.deps.terminated.includes(WORKER_PID)) {
-        value(await writeWorkerSession(lab.deps, HOME, 'alpha', NEXT));
-        changed = true;
-      }
-      return undefined;
+  it('reports a restarted worker with no hooks without a continue-line fault', async () => {
+    const file = settingsFileOf(COPY);
+    const outside = '/elsewhere/settings.local.json';
+    const links: Record<string, string> = {};
+    const lab = await make({ workerHook: null, links });
+    lab.deps.seed(outside, '{}');
+    lab.onSleep(async () => {
+      if (!lab.deps.terminated.includes(WORKER_PID)) return;
+      lab.deps.files.delete(file);
+      links[file] = outside;
     });
 
-    expect(value(await actWorker(lab.deps, lab.request, 'alpha', panes))).toEqual({
-      role: 'worker', id: 'alpha', status: 'fault',
-      warning: 'worker alpha: the worker no longer owns the session id for its restart', remedy: WORKER_RECOVERY,
+    const record = await finish(lab);
+    expect(record.outcomes[0]).toEqual({
+      role: 'worker', id: 'alpha', status: 'resumed',
+      notices: ['No factory hooks for worker alpha. Set the settings link to a target in the work copy. ' +
+        'If its pane is open, run "factory worker stop alpha". Run "factory worker resume alpha".'],
     });
-    expect(lab.deps.terminated).toEqual([WORKER_PID]);
-    expect(resumes(lab)).toEqual([]);
+    expect(lab.deps.files.get(outside)).toBe('{}');
+    expect(refreshExitCode(record)).toBe(0);
   });
 
-  it('does not split if a live worker appears during the launch checks', async () => {
-    const lab = await make();
-    let added = false;
-    lab.onRun(async ({ args }) => {
-      if (added || args[0] !== 'list-panes' || !args.at(-1)?.includes('#{pane_pid}') || !lab.deps.terminated.includes(WORKER_PID)) return undefined;
-      const before = lab.tmux(args);
-      const split = lab.tmux(['split-window', '-d', '-P', '-F', '#{pane_id}', '-t', `${NODE}:workers`, '--', ...launchWordsOf(HOME, 'alpha')]);
-      lab.tmux(['set-option', '-p', '-t', split.stdout.trim(), '@worker', 'alpha']);
-      added = true;
-      return exited(before.exitCode, before.stdout, before.stderr);
-    });
-    expectFault(await finish(lab), 'alpha', 'live pane', 'factory worker resume alpha');
-    expect(resumes(lab).map(({ args }) => args[0])).toEqual(['respawn-pane']);
-  });
-
-  it.each([null, 'SessionStart'] as const)('does not confirm the worker continue line on %s', async (workerHook) => {
+  it.each([null, 'SessionStart'] as const)('reports an unconfirmed continue line when hooks give %s', async (workerHook) => {
     const lab = await make({ workerHook });
     const record = await finish(lab);
     expectFault(record, 'alpha', 'not confirmed', 'factory worker resume alpha');

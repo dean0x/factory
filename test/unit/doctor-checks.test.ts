@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { checkIds, commands, dirs, files, flags, flagText } from '../../src/names.js';
-import { layoutOf } from '../../src/state/layout.js';
 import { exited } from '../helpers/fake-deps.js';
 import { gitHandler, NO_REPO_AT_MOUNT_POINT, type GitFixture } from '../helpers/git-fake.js';
 import { LISTED_HOME, listedNode } from '../helpers/listed-node.js';
@@ -14,7 +13,6 @@ interface CheckLine {
 }
 
 const HOME = LISTED_HOME;
-const LAYOUT = layoutOf(HOME);
 const NOTES = 'notes.md';
 
 /** The checks of doctor for the node, through the command line. */
@@ -40,23 +38,6 @@ const REPO_FAULTS: readonly (readonly [string, GitFixture, string])[] = [
 ];
 
 describe('the checks of doctor on a listed folder', () => {
-  it('fails a link at the backup folder in the block check', async () => {
-    const deps = listedNode({ links: { [LAYOUT.backupsDir]: '/elsewhere/backups' } });
-    deps.seed(LAYOUT.claudeMd, 'A line of the owner.\n');
-    deps.seedDir(LAYOUT.stateDir);
-    const linked = (await doctorChecksOf(deps)).filter((check) => check.text.includes('is a link'));
-    expect(linked.map((check) => [check.id, check.level])).toEqual([[checkIds.blocks, 'fail']]);
-  });
-
-  it('fails a link at a setup file in the block check', async () => {
-    const deps = listedNode({ links: { [LAYOUT.setupCoordinatorFile]: '/elsewhere/coordinator.md' } });
-    deps.seed(LAYOUT.claudeMd, 'A line of the owner.\n');
-    deps.seedDir(LAYOUT.setupDir);
-    const own: readonly string[] = [checkIds.blocks, checkIds.setupText];
-    const linked = (await doctorChecksOf(deps)).filter((check) => own.includes(check.id) && check.text.includes('setup/coordinator.md is a link'));
-    expect(linked.map((check) => [check.id, check.level])).toEqual([[checkIds.blocks, 'fail']]);
-  });
-
   it.each([
     ['git names the parent folders', undefined],
     ['git stops at a mount point', NO_REPO_AT_MOUNT_POINT],

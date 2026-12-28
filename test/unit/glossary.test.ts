@@ -73,13 +73,13 @@ describe('the glossary of the program', () => {
     expect(text).toContain('A worker gets it as a file in its assignment folder.');
   });
 
-  it.each(['worker', 'session reset', 'request', 'queue'])('does not call the built word "%s" unbuilt', (term) => {
+  it.each(['worker', 'session reset', 'request'])('does not call the built word "%s" unbuilt', (term) => {
     const text = glossary.find((word) => word.term === term)?.text ?? '';
     expect(text.length, term).toBeGreaterThan(0);
     expect(text, term).not.toContain('Not built yet');
   });
 
-  it.each(['worker', 'assignment', 'session reset', 'request', 'queue'])('holds the same text as docs/glossary.md for "%s"', (term) => {
+  it.each(['worker', 'assignment', 'session reset', 'request'])('holds the same text as docs/glossary.md for "%s"', (term) => {
     const program = glossary.find((word) => word.term === term)?.text;
     const entry = partEntries(CORE_HEADING).find((candidate) => candidate.term === term);
     expect(entry, term).toBeDefined();
@@ -92,23 +92,15 @@ describe('the glossary of the program', () => {
     expect(entries.find((entry) => entry.term === 'inbox')?.text).toContain('assignment folder of a worker');
   });
 
-  it('says that a packet holds an edit and the new text that upgrade cannot combine, and names the command for the draft', () => {
-    const text = glossary.find((word) => word.term === 'packet')?.text ?? '';
-    expect(text).toMatch(/your edit .* the new text that `factory upgrade` cannot combine/);
-    expect(text).toContain('`packet apply`');
-  });
-
   it('uses the word worker once in the sentence for a worker', () => {
     const text = glossary.find((word) => word.term === 'worker')?.text ?? '';
     expect(text.match(/\bworker\b/gi) ?? []).toHaveLength(1);
   });
 
-  it('names no software word in the sentences for a queue and a check', () => {
-    for (const term of ['queue', 'check']) {
-      const text = glossary.find((word) => word.term === term)?.text ?? '';
-      expect(text.length, term).toBeGreaterThan(0);
-      expect(text, term).not.toMatch(/\b(?:merge|merged|pull request|release|git|CI)\b/i);
-    }
+  it('names no software word in the sentence for a check', () => {
+    const text = glossary.find((word) => word.term === 'check')?.text ?? '';
+    expect(text.length).toBeGreaterThan(0);
+    expect(text).not.toMatch(/\b(?:merge|merged|pull request|release|git|CI)\b/i);
   });
 
   it('has no placeholder left in any text', () => {
@@ -249,9 +241,7 @@ describe('docs/glossary.md', () => {
       'request',
       'assignment',
       'session reset',
-      'queue',
       'check',
-      'packet',
       'track',
       'stage',
       'board',
@@ -266,8 +256,7 @@ describe('docs/glossary.md', () => {
       'received factory',
       'moved factory',
       'hash',
-      'fixed rules',
-      'security stop',
+      'package text',
       'backup file',
       'terminal window',
       'last seen',
@@ -280,16 +269,13 @@ describe('docs/glossary.md', () => {
 
   it('teaches the words of the software recipe in the second part', () => {
     const recipe = partEntries(RECIPE_HEADING).map((entry) => entry.term);
-    const words = ['release check', 'merge check', 'merge record', 'merge event file', 'pull request'];
+    const words = ['release check', 'merge check', 'merge record', 'pull request'];
     expect(words.filter((word) => !recipe.includes(word))).toEqual([]);
   });
 
-  it.each([
-    ['report file', '`.factory/outbox/report.json`'],
-    ['merge event file', '`merge-<pr>-<head>.json`'],
-  ])('names the path of the %s', (term, path) => {
-    const text = docEntries().find((entry) => entry.term === term)?.text ?? '';
-    expect(text).toContain(path);
+  it('names the path of the report file', () => {
+    const text = docEntries().find((entry) => entry.term === 'report file')?.text ?? '';
+    expect(text).toContain('`.factory/outbox/report.json`');
   });
 
   it('says that a merge record shows a merged pull request and that the item record command writes it', () => {
@@ -310,7 +296,6 @@ describe('docs/glossary.md', () => {
     expect(marks.get('request')).toBe('andon');
     expect(marks.get('assignment')).toBe('work order');
     expect(marks.get('session reset')).toBe('changeover');
-    expect(marks.get('queue')).toBe('staging');
     expect(marks.get('check')).toBe('inspect');
     expect(marks.get('release check')).toBe('ship');
     expect(marks.get('setup')).toBe('variant');

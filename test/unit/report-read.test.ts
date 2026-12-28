@@ -15,7 +15,6 @@ const ADDRESS = `file://${HOME}`;
 const LAYOUT = layoutOf(HOME);
 const NOW = new Date('2026-11-13T12:00:00.000Z');
 const AGE_SECONDS = 90;
-const OTHER_USER = 2000;
 const PATHS = [
   ['the factory folder', LAYOUT.stateDir],
   ['the outbox folder', LAYOUT.outboxDir],
@@ -119,13 +118,6 @@ describe('child report reader: no file', () => {
 });
 
 describe('child report reader: the paths of the report', () => {
-  it.each(PATHS)('reads the report when %s has another owner and others can write it', async (_name, path) => {
-    const deps = childWith();
-    deps.owners.set(path, OTHER_USER);
-    deps.modes.set(path, 0o777);
-    expect(await readChildReport(deps, ADDRESS, BIG)).toMatchObject({ state: 'read', report: REPORT, age: AGE_SECONDS });
-  });
-
   it.each(PATHS)('follows a link at %s, and names the path of the child as the source', async (_name, path) => {
     const real = LAYOUT.reportFile.replace(path, '/elsewhere');
     const deps = childWith(REPORT_TEXT, { links: { [path]: '/elsewhere' } });
@@ -241,7 +233,7 @@ describe('child report reader: one open of the report file', () => {
       fs: { ...watched.fs, openChecked: async (path, request) => (requests.push([path, request]), base.fs.openChecked(path, request)) },
     };
     expect((await readChildReport(deps, ADDRESS, BIG)).state).toBe('read');
-    expect(requests).toEqual([[LAYOUT.reportFile, { uid: null, access: 'content', maxBytes: reportLimits.maxBytes, decode: 'fatal' }]]);
+    expect(requests).toEqual([[LAYOUT.reportFile, { maxBytes: reportLimits.maxBytes, decode: 'fatal' }]]);
     expect(reads).toEqual([]);
   });
 });
@@ -272,7 +264,7 @@ describe('child report reader: the content of the file', () => {
   });
 
   it.each([
-    ['a document with a key that is not on the list', { ...REPORT, session: 'abc' }],
+    ['a document with a field left out', { ...REPORT, workers: undefined }],
     ['a document with a wrong type', { ...REPORT, workers: 'none' }],
     ['a document of version 1.5, which is not a whole number', { ...REPORT, schemaVersion: 1.5 }],
     ['a document of version 0', { ...REPORT, schemaVersion: 0 }],
@@ -289,11 +281,17 @@ describe('child report reader: the content of the file', () => {
   });
 
   it('shows no key name or value of a document that does not pass the schema', async () => {
-    const text = JSON.stringify({ ...REPORT, leakedKeyName: 'LEAKED-VALUE' });
+    const text = JSON.stringify({ ...REPORT, workers: { leakedKeyName: 'LEAKED-VALUE' } });
     const result = await readChildReport(childWith(text), ADDRESS, BIG);
     expect(unknownOf(result).reason).toBe(childReasons.reportInvalid);
     expect(JSON.stringify(result)).not.toContain('leakedKeyName');
     expect(JSON.stringify(result)).not.toContain('LEAKED-VALUE');
+  });
+
+  it('reads a document of a later program with one more field, and drops that field', async () => {
+    const result = await readChildReport(childWith(JSON.stringify({ ...REPORT, later: 'abc' })), ADDRESS, BIG);
+    if (result.state !== 'read') throw new Error('the report should read');
+    expect(result.report).not.toHaveProperty('later');
   });
 
   it('gives a report that passes the schema as the schema returns it', async () => {
@@ -326,15 +324,5 @@ describe('child report reader: where it sits', () => {
 
   it('imports no module of the report builder, and no tmux, launch or subprocess module', () => {
     expect(imports.filter((path) => /report\/|tmux|launch|child_process|recipes/.test(path))).toEqual([]);
-  });
-});
-
-describe('child report reader: the user settings folder of Claude Code', () => {
-  it('does not open a report file that a link takes from there', async () => {
-    const deps = childWith(REPORT_TEXT, { env: { HOME: '/user' }, links: { [LAYOUT.outboxDir]: '/user/.claude/outbox' } });
-    const opened: string[] = [];
-    const result = await readChildReport(withFsWatch(deps, (method, path) => void (method === 'openChecked' && opened.push(path))), ADDRESS, BIG);
-    expect(result).toMatchObject({ state: 'unknown', reason: childReasons.reportUnreadable, bytes: 0 });
-    expect(opened).toEqual([]);
   });
 });

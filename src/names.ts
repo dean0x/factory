@@ -34,7 +34,7 @@ export const roles = {
 } as const;
 
 /**
- * The plain words for the places that the root rule names (design 4.3): the folder of a node, the per-user list
+ * The plain words for the places of a node: the folder of a node, the per-user list
  * of those folders, the marker inside a folder, and a session of the tool.
  */
 export const places = {
@@ -55,7 +55,6 @@ export const commands = {
   look: 'look',
   send: 'send',
   note: 'note',
-  report: 'report',
   dismiss: 'dismiss',
   node: 'node',
   doctor: 'doctor',
@@ -68,14 +67,12 @@ export const commands = {
   epic: 'epic',
   request: 'request',
   decide: 'decide',
-  queue: 'queue',
   lock: 'lock',
   pr: 'pr',
   check: 'check',
   self: 'self',
   layout: 'layout',
   upgrade: 'upgrade',
-  packet: 'packet',
   hook: 'hook',
   state: 'state',
   version: 'version',
@@ -105,9 +102,7 @@ export const terms = [
   'request',
   'assignment',
   'session reset',
-  'queue',
   'check',
-  'packet',
   'track',
   'stage',
 ] as const;
@@ -132,7 +127,6 @@ export const workerCommands = {
   resume: 'resume',
   summon: 'summon',
   reset: 'reset',
-  relay: 'relay',
   watch: 'watch',
   mark: 'mark',
 } as const;
@@ -167,9 +161,6 @@ export const epicCommands = { add: 'add', update: 'update', list: 'list', remove
  */
 export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc', update: 'update', rank: 'rank' } as const;
 
-/** The subcommands of `queue`. */
-export const queueCommands = { set: 'set', show: 'show', remove: 'remove' } as const;
-
 /** The subcommands of `lock`. */
 export const lockCommands = { run: 'run' } as const;
 
@@ -189,11 +180,8 @@ export const stateRepair = {
   undo: 'undo',
 } as const;
 
-export const packetCommands = { apply: 'apply' } as const;
-
 /** The commands with a subcommand that a remedy line names, without the program name. */
 export const commandLines = {
-  packetApply: `${commands.packet} ${packetCommands.apply}`,
   usageRefresh: `${commands.usage} ${commands.refresh}`,
   nodeSend: `${commands.node} ${nodeCommands.send}`,
   workerNew: `${commands.worker} ${workerCommands.new}`,
@@ -202,7 +190,6 @@ export const commandLines = {
   workerResume: `${commands.worker} ${workerCommands.resume}`,
   workerSummon: `${commands.worker} ${workerCommands.summon}`,
   workerReset: `${commands.worker} ${workerCommands.reset}`,
-  workerRelay: `${commands.worker} ${workerCommands.relay}`,
   workerWatch: `${commands.worker} ${workerCommands.watch}`,
   workerMark: `${commands.worker} ${workerCommands.mark}`,
   itemAdd: `${commands.item} ${itemCommands.add}`,
@@ -230,9 +217,6 @@ export const commandLines = {
   requestDoc: `${commands.request} ${requestCommands.doc}`,
   requestUpdate: `${commands.request} ${requestCommands.update}`,
   requestRank: `${commands.request} ${requestCommands.rank}`,
-  queueSet: `${commands.queue} ${queueCommands.set}`,
-  queueShow: `${commands.queue} ${queueCommands.show}`,
-  queueRemove: `${commands.queue} ${queueCommands.remove}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
   stateRepair: `${commands.state} ${stateCommands.repair}`,
@@ -240,12 +224,10 @@ export const commandLines = {
 } as const;
 
 /** What a remedy line names as the command to run again: a command, or a command with its subcommand. */
-export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines] | PacketApplyCommand | DecideAnswerCommand;
+export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines] | DecideAnswerCommand;
 
 /** `decide` with the id of a request and the key of an option. */
 export type DecideAnswerCommand = `${typeof commands.decide} ${string}`;
-export type PacketApplyCommand = `${typeof commandLines.packetApply} ${string}`;
-export const packetApplyOf = (block: string): PacketApplyCommand => `${commandLines.packetApply} ${block}`;
 
 export const flags = {
   home: 'home',
@@ -259,7 +241,6 @@ export const flags = {
   layer: 'layer',
   yes: 'yes',
   idle: 'idle',
-  force: 'force',
   for: 'for',
   clear: 'clear',
   compact: 'compact',
@@ -297,7 +278,6 @@ export const flags = {
   item: 'item',
   note: 'note',
   reason: 'reason',
-  position: 'position',
   after: 'after',
   first: 'first',
   last: 'last',
@@ -309,7 +289,6 @@ export const flags = {
   issue: 'issue',
   remove: 'remove',
   removeIssue: 'remove-issue',
-  releaseGroup: 'release-group',
   dryRun: 'dry-run',
   result: 'result',
   resultVersion: 'result-version',
@@ -358,12 +337,8 @@ export const files = {
   refreshRun: 'refresh-run.json',
   /** The tag for this home's meter keys, in the local run-time folder. */
   homeTag: 'home-tag',
-  /** The id of this machine, in the run-time folder: made once, and never shared. */
-  machineId: 'machine-id',
   /** The exit code of the home trust step, in the run-time folder. */
   homeTrust: 'home-trust-done',
-  /** The mark of the active machine, in the state folder: the state repo tracks it, so it travels with the state. */
-  activeMachine: 'active-machine.json',
   board: 'board.json',
   waiting: 'waiting.json',
   decisionLog: 'decision-log.json',
@@ -383,13 +358,13 @@ export const files = {
   ownerDecisions: 'owner-decisions.json',
   /** A file that an older version wrote beside the factory list. No command reads it. */
   setupAcceptances: 'setup-acceptances.json',
-  /** Apply records of the user. The per-user state folder holds the file. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   applyRecords: 'apply-records.json',
   /** The lock of the heavy runs of the user (`lock run`). The per-user state folder holds the file. */
   heavyLock: 'heavy-test.lock',
   /** The mark of a heavy run that goes first (`lock run --priority`), beside the lock. The per-user state folder holds the file. */
   heavyPriority: 'heavy-test.priority',
-  /** The report of this node, in the event file folder: the file that a parent node reads. */
+  /** The report of this node, in the outbox folder: the file that a parent node reads. */
   report: 'report.json',
 } as const;
 
@@ -407,7 +382,7 @@ export const dirs = {
   inbox: 'inbox',
   /** The folder of the review results in the state folder, one place for the whole node. Git ignores it, and `start` makes it private. */
   reviews: 'reviews',
-  /** The event file folder in the state folder: it holds the report of this node for the parent node. Git ignores it. */
+  /** The outbox folder in the state folder: it holds the report of this node for the parent node. Git ignores it. */
   outbox: 'outbox',
   /** The folder of the resume notes of the coordinator in the state folder: one file for each node, named by the node id. */
   resume: 'resume',
@@ -444,9 +419,11 @@ const agentFiles = { claudeLocal: 'CLAUDE.local.md', agents: 'AGENTS.md', gemini
  * any letter case.
  */
 export const reservedRootNames = [
+  dirs.state,
   dirs.coordinator,
   dirs.workCopies,
   dirs.setup,
+  files.gitignore,
   files.config,
   files.localConfig,
   files.claudeMd,
@@ -461,12 +438,6 @@ export const configValueWarning = 'The value rewrite does not keep comments or k
 
 export const workerFileWarning = (): string =>
   `No session reads ${inState(dirs.roles, files.worker)}. Put your text in ${setupFileOf(blockNames.setupWorker)}.`;
-
-export const shareListWarning = {
-  maxLines: 5,
-  maxWidth: 80,
-  remedy: 'Put your lines after the end marker.',
-} as const;
 
 /** The settings files of Claude Code in a project: `<prefix>*<suffix>` inside the `.claude` folder. */
 export const claudeSettings = { prefix: 'settings', suffix: '.json' } as const;
@@ -529,6 +500,9 @@ export const env = {
   /** The folder of the per-user state. The home index lives below it. */
   stateHome: 'XDG_STATE_HOME',
   userHome: 'HOME',
+  /** The login name of the user. A system sets one of the two or both. */
+  loginName: 'LOGNAME',
+  userName: 'USER',
   /** The folder of the settings and of the login of Claude Code, when the user moved it. */
   claudeConfigDir: 'CLAUDE_CONFIG_DIR',
   /** The token of the heavy lock. `lock run` sets it for its child only. A run whose value equals the lock file runs inside that lock. */
@@ -571,10 +545,7 @@ export const claudeEnvStrip = {
 /** The most bytes that factory reads from one config, state or index file. A larger file is refused. */
 export const maxFileBytes = 1_048_576;
 
-/** The most bytes in a file linked as a doc. */
-export const maxDocBytes = 10_485_760;
-
-export const docFolderLimits = { maxCount: 10, name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
+export const docFolderLimits = { name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
 
 /** The share of `maxFileBytes`, in percent, at which `doctor` warns about the board, the waiting file or the decision log. */
 export const boardWarnPercent = 80;
@@ -591,16 +562,13 @@ export const assignmentSource = {
 
 /**
  * The per-user files (design 4.3), for example the factory list. Each one is in the
- * state folder of the user, outside every factory folder. The folder has mode 0700 and a file has mode 0600. A reader
- * refuses a folder or a file that another user owns or that a group or other users can write.
+ * state folder of the user, outside every factory folder. A new folder has mode 0700 and a file has mode 0600.
  */
 export const privateFile = {
   /** The default place of the state folder, below the user home, when no variable names a state folder. */
   defaultStateHome: ['.local', 'state'],
   folderMode: 0o700,
   fileMode: 0o600,
-  /** The permission bits that let a group or another user write. */
-  groupOtherWrite: 0o022,
   /** The lock file beside a file: the name of the file and this suffix. */
   lockSuffix: '.lock',
   /** The claim file beside the lock file. Only the process that holds it removes a stale lock. */
@@ -631,9 +599,6 @@ export const homeIndex = {
  * this many bytes of one of them.
  */
 export const trackedFiles = { maxCount: 2_000, maxFileBytes } as const;
-
-/** The lowest version of git that factory runs with: the read of the git config of the state folder (`--show-scope`) needs it. */
-export const minGitVersion = '2.26';
 
 /** Shared words for the checks and results of a state save. */
 export const stateSaveWords = {
@@ -670,7 +635,7 @@ export const boardKeys = {
   issues: 'issues',
   result: 'result',
   note: 'note',
-  /** The list of notes on an item. The `note` key holds one line on a queue row. */
+  /** The list of notes on an item. The `note` key belongs to a queue row. */
   notes: 'notes',
   /** The time of an item note. */
   noteAt: 'at',
@@ -688,7 +653,7 @@ export const boardKeys = {
   epic: 'epic',
   /** The copy of the stage list of the recipe, stored on an item when it is added. An item from before this key has none. */
   stages: 'stages',
-  /** The release group of a queue row: one line of text that a view groups rows by. */
+  /** The release group of a queue row. */
   releaseGroup: 'release_group',
 } as const;
 
@@ -741,32 +706,24 @@ export const decisionRecordName = {
   suffix: '.md',
 } as const;
 
-/**
- * The limits of a track. An id starts with a lowercase letter and holds lowercase letters, digits and hyphens, up to `maxIdChars`.
- * A name is one line of at most `maxNameChars` characters. A factory has at most `maxTracks` tracks.
- */
-export const trackLimits = { idPattern: /^[a-z][a-z0-9-]*$/, maxIdChars: 32, maxNameChars: 60, maxTracks: 30 } as const;
+/** A track id starts with a lowercase letter and holds lowercase letters, digits and hyphens. */
+export const trackIdPattern = /^[a-z][a-z0-9-]*$/;
 
 export const epicKeys = { project: 'project', priority: 'priority' } as const;
-export const epicLimits = { prefix: 'E-', maxNumber: 999_999, maxRecords: 100, maxTitleChars: 100, priorities: ['P0', 'P1', 'P2'] } as const;
+export const epicLimits = { prefix: 'E-', maxNumber: 999_999, priorities: ['P0', 'P1', 'P2'] } as const;
 
-export const issueLimits = {
-  pattern: /^(?:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,38}\/)?([A-Za-z0-9._-]{1,100}))?#[1-9][0-9]{0,8}$/,
-  maxIssues: 20,
-} as const;
+/** The form of an issue: `#12`, `repo#12` or `owner/repo#12`. */
+export const issuePattern = /^(?:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,38}\/)?([A-Za-z0-9._-]{1,100}))?#[1-9][0-9]{0,8}$/;
 
 export const resultKeys = { kind: 'kind', ref: 'ref', version: 'version', at: 'at', text: 'text' } as const;
 
-export const resultLimits = {
-  maxRefChars: 200, maxVersionChars: 60, maxTextChars: 500,
-  timePattern: /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,3}))?Z$/,
-} as const;
+export const resultTimePattern = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,3}))?Z$/;
 
 /**
  * The most track lines that `item list` prints. The output holds at most 20 lines (`MAX_OUTPUT_LINES` in
  * `test/helpers/short-output.ts`). Of them, one is the summary line, one is the heading line of the table (`tableLines` in
- * `src/cli/output.ts`) and one is the more-tracks line. 20 - 3 is 17. The list of the items of one track, the list of the requests
- * and the queue hold at most this many rows, by the same count.
+ * `src/cli/output.ts`) and one is the more-tracks line. 20 - 3 is 17. The list of the items of one track and the list of the requests hold
+ * at most this many rows, by the same count.
  */
 export const maxTrackLines = 17;
 
@@ -838,26 +795,6 @@ export const decideReadLabels = {
   point: 'Point', item: 'Board item', ref: 'Reference', head: 'Head',
 } as const;
 
-export const relayWords = {
-  /** The line that a relay types. It holds no text of the request. */
-  pointer: (id: string): string =>
-    `The ${requestWords.request} ${id} is closed. Read the answer: ${commandText(`${commands.decide} ${decideWords.read}`)} ${id}`,
-  useDecisionId: () => `Use an id of the form D-1 with "${commandText(commandLines.workerRelay)}".`,
-} as const;
-
-/** The words of the output of `queue`. The columns of the owner fields of a row come between the items and the note. */
-export const queueWords = {
-  queue: commands.queue,
-  row: 'row',
-  rows: 'rows',
-  columns: { position: 'NO', name: 'NAME', items: 'ITEMS', note: 'NOTE' },
-  itemSeparator: ' ',
-  maxCellChars: 60,
-  /** The word of the heading of a release group in the grouped view, and the heading of the rows that have no group. */
-  groupHeading: 'group',
-  ungroupedHeading: 'no group',
-} as const;
-
 /**
  * The most characters of one line of text output. The first line of the output of a job command holds at most 120
  * characters (`MAX_FIRST_LINE_CHARS` in `test/helpers/short-output.ts`). `displayLine` in `src/cli/output.ts` cuts to it.
@@ -868,7 +805,6 @@ export const maxDisplayWidth = 120;
 export const boardDocKeys = {
   home: 'home',
   requests: requestWords.requests,
-  queue: 'queue',
   workers: 'workers',
   workerEstimates: 'workerEstimates',
   items: 'items',
@@ -887,7 +823,7 @@ export const boardWords = {
   sectionTimeoutMs: 3_000,
   lateSection: 'Section read timed out.',
   widthPattern: /^[0-9]+$/,
-  headings: { requests: requestWords.requests, workers: 'Workers', items: 'Board', queue: 'Queue', machine: 'Machine', usage: 'Limits' },
+  headings: { requests: requestWords.requests, workers: 'Workers', items: 'Board', machine: 'Machine', usage: 'Limits' },
   requestsOpen: `── ${capitalize(requestWords.requests)} open:`,
   workerColumns: { id: 'ID', title: 'TITLE', state: 'STATE', phase: 'PHASE', tokens: 'TOKENS', project: 'PROJECT', pane: 'PANE', mark: 'MARK' },
   /** Column keys in display order. */
@@ -897,7 +833,7 @@ export const boardWords = {
     noTag: 'No usable folder tag. No token estimates match this factory folder.',
   },
   fault: 'Cannot read this section',
-  summary: `Show the ${commands.request}s, ${roles.worker}s, board, queue, machine and token usage of one ${roles.node}.`,
+  summary: `Show the ${commands.request}s, ${roles.worker}s, board, machine and token usage of one ${roles.node}.`,
   widthDescription: `Text width: a whole number from 40 to ${maxDisplayWidth}.`,
 } as const;
 
@@ -1016,49 +952,8 @@ export const requestKinds = { decision: 'decision', command: 'command', informat
 export const requestGroups = { now: 'now', later: 'later' } as const;
 
 /**
- * The limits of the text of a board write. A title, a text, a question and the text of an option are one line each, with at most
- * this many characters. A decision has at most `maxOptions` options. The note of an answer, an item note and a close reason
- * each have one line of at most `maxNoteChars` characters. A link to a file is a relative path of at most `maxDocPathChars` characters.
- */
-export const boardTextLimits = {
-  maxTitleChars: 100,
-  maxTextChars: 500,
-  maxQuestionChars: 500,
-  maxOptionChars: 500,
-  maxNoteChars: 500,
-  maxOptions: 9,
-  maxDocPathChars: 200,
-  maxDocWebChars: 300,
-  /** The most characters of the epic of an item. */
-  maxEpicChars: 60,
-  /** The most characters of the release group of a queue row. */
-  maxReleaseGroupChars: 60,
-  /** The most docs that one item holds. A write that would pass it is a usage error. */
-  maxItemDocs: 10,
-  /** The most notes that one item holds. */
-  maxItemNotes: 30,
-  maxRequestDocs: 10,
-  maxRequestFields: 12,
-  maxRequestBytes: 48 * 1024,
-  maxFieldLabelChars: 60,
-  maxFieldTextChars: 500,
-  maxWhyChars: 500,
-  maxDecisionChars: 2000,
-  maxDecisionLines: 40,
-  /** The most characters of the name of the person or session that gave an answer. */
-  maxGivenByChars: 100,
-} as const;
-
-/**
- * The limits of the queue. A row of the queue holds at most `maxRowItems` item ids, and the queue holds at most `maxRows` rows. A
- * write that would pass a limit is a usage error. A board that a person edited by hand and that passes a limit still reads.
- */
-export const queueLimits = { maxRows: 30, maxRowItems: 30, positionPattern: /^[1-9][0-9]{0,2}$/ } as const;
-
-/**
- * The names that an owner field can not take: the keys that an item, a queue row, a track or a decision record already
- * holds, and the track and stage keys. A field never replaces a key that the core owns, and never replaces a key that
- * a decision holds.
+ * The names that an owner field can not take: the keys that an item, a queue row or a track already
+ * holds, and the track and stage keys. A field never replaces a key that the core owns.
  */
 export const reservedFieldNames: readonly string[] = [
   boardKeys.id,
@@ -1068,10 +963,6 @@ export const reservedFieldNames: readonly string[] = [
   'issues',
   'docs',
   'result',
-  'by',
-  'who',
-  'decided_by',
-  'answer',
   boardKeys.name,
   boardKeys.note,
   boardKeys.notes,
@@ -1089,9 +980,6 @@ export const reservedFieldNames: readonly string[] = [
   boardKeys.releaseGroup,
 ];
 
-/** The most workers that the list of former workers of one item (`boardKeys.unassignedFrom`) holds. */
-export const markLimits = { maxFormerWorkers: 30 } as const;
-
 /** The time limit of one run of `gh`, in milliseconds. */
 export const ghTimeoutMs = 10_000;
 
@@ -1105,21 +993,15 @@ export const workLookupReasons = {
 } as const;
 
 /**
- * The limits of the `board` block of `factory.yaml`. A name, a state and a value is a token: 1 to `maxTokenChars` letters, digits,
- * dots, underscores or hyphens, and the first character is a letter or a digit. The cap is the length of the longest worker id (a
- * slug of at most 40 characters, `slug` in `src/config/primitives.ts`), so a worker field can hold any worker id. The counts are
- * the most states in the block, the most owner fields, and the most values of one field.
+ * The form of a token. A name, a state and a value of the `board` block of `factory.yaml` is a token: 1 to `maxTokenChars` letters,
+ * digits, dots, underscores or hyphens, and the first character is a letter or a digit. The cap is the length of the longest worker
+ * id (a slug of at most 40 characters, `slug` in `src/config/primitives.ts`), so a worker field can hold any worker id.
  */
 const maxTokenChars = 40;
 
 export const boardLimits = {
   maxTokenChars,
-  /** The most characters of an owner field of the kind `text`. */
-  maxTextFieldChars: 200,
   tokenPattern: new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${maxTokenChars - 1}}$`),
-  maxStates: 20,
-  maxFields: 20,
-  maxValues: 30,
 } as const;
 
 /** The first commit of the root repo, which `init` and `upgrade` make: the branch, the message and the notice of a missing identity. */
@@ -1127,6 +1009,11 @@ export const rootRepo = {
   branch: 'main',
   commitMessage: 'chore: initialize the config repo',
   noIdentity: 'No git identity: the first commit of the config repo was not made. Set user.name and user.email, then commit there.',
+  /** The notices of a folder that is a git repo already. */
+  skipped: `The ${places.folder} is a git repo already, so ${commands.init} added and committed nothing there. ` +
+    `Commit ${files.gitignore}, ${files.config} and ${dirs.setup}/ when you want them in the repo.`,
+  hidden: `The ${shareListLabel} in ${files.gitignore} hides each other new file from "git status". ` +
+    'To show a file, add a line such as "!/NAME" after the end marker.',
 } as const;
 
 /** The wrapper of the canonical text of a request: the JSON of `{ tag, version, request }`, with the whole waiting entry in `request`. */
@@ -1173,7 +1060,7 @@ export const summonLimits = { defaultFor: '15m', minMinutes: 1, maxMinutes: 120,
 
 /**
  * The typed input of one line into a pane (design 4.12). `lines` are the only lines that a command types. `keys` are the only
- * key names: one clears the input line before the text, one ends the line. A text longer than `maxChars` is refused.
+ * key names: one clears the input line before the text, one ends the line. A text longer than `maxTextChars` is refused.
  * `choicePointer` is a line that starts with a pointer sign, then digits and a dot. It allows spaces and the box-drawing signs
  * (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
  * The input box has a top rule that can show a session name and a plain bottom rule. The normal prompt sign has a no-break
@@ -1184,7 +1071,6 @@ export const summonLimits = { defaultFor: '15m', minMinutes: 1, maxMinutes: 120,
 export const typing = {
   lines: { clear: '/clear', compact: '/compact' },
   keys: { clearLine: 'C-u', enter: 'Enter' },
-  maxChars: 300,
   maxTextChars: 4_000,
   choicePointer: /^[ ─-╿]*[❯>] *[0-9]+\./u,
   inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u },
@@ -1195,7 +1081,7 @@ export const typing = {
  * The permission bits of the local config file (design 4.4). The file has mode 600. A group or other read bit gets
  * fixed with a notice. A group or other write bit, or another owner, stops the command.
  */
-export const localFileModes = { private: 0o600, groupOtherRead: 0o044, groupOtherWrite: 0o022 } as const;
+export const localFileModes = { private: 0o600 } as const;
 
 /** The keys of the config files: the shared file and the local file. */
 export const keys = {
@@ -1232,7 +1118,6 @@ export const keys = {
     proxy: 'proxy',
     statusline: 'statusline',
   },
-  state: { remote: 'remote' },
   proxy: { id: 'id', baseUrl: 'base_url', health: 'health', onFail: 'on_fail' },
   worker: { proxy: 'proxy' },
   limits: {
@@ -1299,12 +1184,8 @@ export const hookNames = {
   maxStdinBytes: maxFileBytes,
   /** The hook reads its input for at most this many milliseconds. An input that is not whole by then is an error. */
   stdinTimeoutMs: 2_000,
-  /** The status line wrapper waits this many milliseconds for the command of the owner. */
-  statuslineTimeoutMs: 2_000,
   /** The program that runs the command of the owner, as `<shell> -c <command>`. */
   shell: '/bin/sh',
-  /** The signals that stop the status line wrapper. The wrapper stops the command group of the owner, then exits 0. */
-  stopSignals: ['SIGTERM', 'SIGHUP', 'SIGINT'],
   /** The only keys that the status line wrapper reads from the input of Claude Code, besides the session id. Every other key is dropped unread. */
   statuslineKeys: {
     model: 'model',
@@ -1383,7 +1264,7 @@ export const stopWays: Readonly<Record<StopCase, StopWay | null>> = { idle: stop
 /** The way for a case that has no safe way: the prompt fallback of the table. */
 export const stopFallback: StopWay = stopWay.term;
 
-/** The cases in which `dismiss` ends a session: only a session that waits at its prompt. `shutdown` and `restart` end both cases. */
+/** The cases in which `dismiss --idle` ends a session: only a session that waits at its prompt. `dismiss ID` ends a session in each state. */
 export const dismissStopCases: readonly StopCase[] = ['idle'];
 
 /**
@@ -1434,7 +1315,6 @@ export const refreshWait = {
 export const refreshWords = {
   idle: 'idle',
   session: 'session',
-  folderOwnerOnly: 'is not writable by its owner alone',
 } as const;
 
 /** The discriminator of an outcome in the refresh run record. */
@@ -1455,12 +1335,6 @@ export const refreshText = {
  * written after the start, with the session marker of the worker. Any other launch checks the pane once, after one wait.
  */
 export const launchConfirm = { attempts: 10, intervalMs: 1_000, event: 'SessionStart' } as const;
-
-/**
- * The reads of the folder of a new pane. tmux starts the program in the folder of its server and then changes the folder, so one
- * read can come too early. A pane that shows another folder at each read did not start in its folder.
- */
-export const paneFolderCheck = { reads: 20, intervalMs: 100 } as const;
 
 /**
  * Claude Code asks about each folder the owner has not trusted: the folder of the session or a folder of `--add-dir`.
@@ -1523,13 +1397,6 @@ export const selfResetWords = { queued: 'QUEUED:', after: 'the compact runs afte
 /** The name of the file with the resume notes of the coordinator of a node, in the folder `dirs.resume` of the state folder. */
 export const coordinatorResumeFile = (nodeId: string): string => `${nodeId}.md`;
 export const coordinatorNotesFile = (nodeId: string): string => `${nodeId}.${files.sessionNotes}`;
-
-/**
- * The limits of the lessons file of the coordinator. The file holds at most `maxEntries` entries and at most `maxBytes` bytes (about
- * 800 bytes for each of 40 short entries). An entry is a line that starts with `entryMark`, and a Why line and a How line follow it.
- * The role text gives these limits and this form, and `doctor` checks the file against them.
- */
-export const lessonLimits = { maxEntries: 40, maxBytes: 32_768, entryMark: 'Rule:' } as const;
 
 /**
  * The start time of the process of a pane. The macOS `ps` has no `etimes`, and tmux has no format for the start time of a pane, so
@@ -1621,7 +1488,6 @@ export const watchWords = {
     gone: 'pane gone',
     other: 'pane is not its launch',
     lineNotValid: 'line not valid',
-    lineNotOwned: 'line not owned',
     waits: workerListWords.states.waits,
     stalled: 'stalled?',
     readyAfterBlock: 'ready',
@@ -1644,50 +1510,34 @@ export const statusWords = {
 } as const;
 
 /**
- * The most workers of a node. The worker list reads at most this many entries of the workers folder (`workerRecord.maxEntries`), and a
- * report holds at most this many worker rows (`reportLimits.maxWorkers`), so every worker that the list reads can be in the report.
- * The widest row of a worker that the builder makes takes less than 1,000 bytes in the indented file text, so this many rows take
- * less than 256,000 bytes, and the report byte cap of 262,144 bytes holds them.
+ * The most workers of a node. The worker list reads at most this many entries of the workers folder (`workerRecord.maxEntries`).
+ * The widest row of a worker that the builder of the report makes takes less than 1,000 bytes in the indented file text, so this many
+ * rows take less than 256,000 bytes, and a reader of the report takes 262,144 bytes.
  */
 const maxWorkers = 256;
 
-/** The name form and UTF-8 byte cap of one event file. */
-export const eventFile = {
-  suffix: '.json',
-  namePattern: /^[a-z0-9-]{1,96}\.json$/,
-  maxBytes: 1_024,
-  nameRemedy: `Use a new event file name with 1 to 96 lower-case letters, digits or hyphens and a .json suffix. Do not use ${files.report}.`,
-} as const;
-
 /**
- * The limits of the report of a node (design 5.4). `schemaVersion` is the number that a report holds in its version key: a reader
- * that finds a higher number reads no more of the file. A report file has at most `maxBytes` bytes. One build of the report reads at
- * most `maxBuildBytes` bytes from the report files of its children in all. The lists of the report have at most `maxWorkers`,
- * `maxChildren`, `maxRequests` and `maxItems` entries, and a list of counts (the states, or the values of one owner field) at most
- * `maxCountRows` rows. `maxCountRows` is the same number as `maxWorkers`, so the lanes of all workers fit in the values of the worker
- * field. A list of counts is never a cause of failure: when it has more different names, it keeps the rows with the highest counts and
- * gives the number of the other names beside it. A text is at most `maxTextChars` characters, a version text at most `maxVersionChars`,
- * and a count or an age (in whole seconds) at most `maxNumber`.
+ * The numbers of the report of a node (design 5.4). `schemaVersion` is the number that a report holds in its version key: a reader
+ * that finds a higher number reads no more of the file. A reader takes at most `maxBytes` bytes of a report file. One build of the
+ * report reads at most `maxBuildBytes` bytes from the report files of its children in all. A list of counts (the states, or the values
+ * of one owner field) has at most `maxCountRows` rows. That is the same number as `maxWorkers`, so the lanes of all workers fit in the
+ * values of the worker field. When a list has more different names, it keeps the rows with the highest counts and gives the number of
+ * the other names beside it. The builder cuts a text to `maxTextChars` characters and holds a percent at `maxPercent` or less, so a
+ * parent node with an older version reads the file. An age (in whole seconds) is at most `maxNumber`.
  */
 export const reportLimits = {
   schemaVersion: 1,
   maxBytes: 256 * 1_024,
   maxBuildBytes: 4 * 1_048_576,
-  maxWorkers,
-  maxChildren: 200,
-  maxRequests: 500,
-  maxItems: 500,
   maxCountRows: maxWorkers,
   maxTextChars: 200,
-  maxVersionChars: 64,
+  maxPercent: 100,
   maxNumber: maxBoardNumber,
 } as const;
 
 /**
- * The keys of the report document (design 5.4), by the part of the document that holds them. `report --json` prints the document
- * and `report` and `status` write the same document to the report file, so a parent node reads these keys from a child. The
- * report allows these keys and no other: the schema is strict, so a key that is not here can not enter the file. A key never
- * changes inside one schema version.
+ * The keys of the report document (design 5.4), by the part of the document that holds them. `status` writes the document to the
+ * report file, so a parent node reads these keys from a child. A key never changes inside one schema version.
  */
 export const reportKeys = {
   doc: {
@@ -1737,24 +1587,19 @@ export const reportKeys = {
 } as const;
 
 /**
- * The words of the report: the first word of the verdict line of `report`, the text between a node id and a request id in the
- * origin of a request, the states of a child row (the report file holds the same words), the states of a worker row (the words
- * of `status`), the words of the verdict line, and the titles of the columns of the child table. A cell that has no value shows
- * `empty`, and an age in seconds has the unit `ageUnit`.
+ * The words of the report: the first word of the verdict line of `node tree`, the words of its counts, the text between a node id and
+ * a request id in the origin of a request, the states of a child row (the report file holds the same words) and the states of a worker
+ * row (the words of `status`). An age in seconds has the unit `ageUnit`.
  */
 export const reportWords = {
   verdict: { ok: 'OK:', check: 'CHECK:' },
-  /** The words of the counts in the verdict line, and the notes after a count: a worker record that is not valid, a child that is not ok. */
   summary: {
     layer: 'layer',
     workers: 'workers',
     inProgress: 'in progress',
     requests: requestWords.requests,
     children: 'children',
-    notValid: 'not valid',
-    notOk: 'not ok',
   },
-  empty: '-',
   ageUnit: 's',
   originSeparator: '#',
   childStates: { ok: 'ok', unknown: 'unknown', mismatch: 'mismatch' },
@@ -1767,26 +1612,18 @@ export const reportWords = {
     workerListWords.states.waits,
     workerListWords.states.unknown,
   ],
-  columns: {
-    id: 'ID',
-    state: 'STATE',
-    workers: 'WORKERS',
-    items: 'ITEMS',
-    requests: requestWords.requests.toUpperCase(),
-    children: 'CHILDREN',
-    age: 'AGE',
-    reason: 'REASON',
-  },
 } as const;
 
 /**
- * A node walk goes at most `maxDepth` layers down and visits at most `maxNodes` targets. The output has at most `maxLines` lines.
+ * A node walk goes at most `maxDepth` layers down and visits at most `maxNodes` targets, with at most `maxChildren` children for each
+ * target in the count of its steps. The output has at most `maxLines` lines.
  * A report walk also reads at most `maxWalkBytes` bytes in all. That is 64 report files of the full size `reportLimits.maxBytes`.
  * One build of a report reads at most `reportLimits.maxBuildBytes` bytes of its children.
  */
 export const treeLimits = {
   maxDepth: layers.max,
   maxNodes: 1_000,
+  maxChildren: 200,
   maxLines: 2_000,
   maxWalkBytes: 16 * 1_048_576,
 } as const;
@@ -1857,44 +1694,29 @@ export const actionTreeKeys = {
 
 export const actionTreeWords = {
   doctorHelp: 'Check this node and its tree of children.',
-  upgradeHelp: 'Upgrade this node and its registered children. Ask no questions.',
+  upgradeHelp: 'Upgrade this node and its tree of children. Ask no questions.',
   readableFolder: `Choose a node folder that can be read. Run "${commandText(commands.doctor)} ${flagText(flags.home)} <path>".`,
-  unregisteredReason: 'The node has no entry in the factory list.',
-  unregisteredRemedy: `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} <path>" in a terminal window.`,
 } as const;
 
 export const actionTreeStates = {
   ok: 'ok',
   warn: 'warn',
   fail: 'fail',
-  refused: 'refused',
   notReached: 'not reached',
   changed: 'changed',
   unchanged: 'unchanged',
 } as const;
 
-const upgradeTreeFailure = `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`;
-export const removeMergeRule = `Remove that line, then run "${commandText(commands.upgrade)}" again.`;
-
-/** An upgrade may name the position of a rule, but not its text. */
-export const upgradeTreeFailureReason = (line?: number): typeof upgradeTreeFailure |
-  `Rule on line ${number} of ${typeof dirs.state}/${typeof files.gitignore} includes the ${typeof dirs.merge} folder. ${typeof removeMergeRule}` =>
-  line === undefined ? upgradeTreeFailure : `Rule on line ${line} of ${dirs.state}/${files.gitignore} includes the ${dirs.merge} folder. ${removeMergeRule}`;
-
 /** Reasons for a tree action. A reason has no text from a target. */
 export const treeReasons = {
   addressInvalid: childReasons.addressInvalid,
   realpathFailed: 'the real path of the node folder is not known',
-  rootOverlap: 'the child folder is the start folder, above it, or inside it',
   targetWrongKind: 'a path of the node is not of the kind that it must be',
   targetUnreadable: 'a path of the node could not be checked',
   configInvalid: childReasons.configInvalid,
   otherId: childReasons.otherId,
-  otherLayer: 'the child layer is not one less than the layer of the node that lists it',
-  unregistered: `${actionTreeWords.unregisteredReason} ${actionTreeWords.unregisteredRemedy}`,
-  registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
-  upgradeFailed: upgradeTreeFailureReason(),
+  upgradeFailed: `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`,
   upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',
   notReached: 'the walk could not reach the nodes below this node',
   overwriteUsage: `--${flags.overwrite} cannot be used with --${flags.tree}`,
@@ -1906,28 +1728,26 @@ export const treeReasons = {
 } as const;
 
 /**
- * The rules and the words of `dismiss` (design 4.11). The work of a worker is pushed when, after a fetch of `remote`, its head is on
- * the branch of the worker or on the default branch of that remote. A line of a reason that stops the free starts with `stuck`. A line
- * of a reason that needs the consent of the user starts with `consent`. The dry run and the free name at most `maxIgnoredShown` of the
- * ignored files and at most `maxInboxShown` of the inbox files that the removal deletes, and a reason names at most `maxFilesNamed`
- * changed files. The table of `--idle` has the columns `columns`.
+ * The rules and the words of `dismiss` (design 4.11). A line of a reason that stops the free starts with `stuck`. The dry run and the
+ * free name at most `maxIgnoredShown` of the ignored files that the removal deletes and at most `maxInboxShown` of the inbox files
+ * that move, and a reason names at most `maxFilesNamed` changed files. The table of `--idle` has the columns `columns`. The work of a
+ * worker is pushed when, after a fetch of `remote`, its head is on the branch of the worker or on the default branch of that remote:
+ * `worker reset` asks for it.
  */
 export const dismissWords = {
   remote: 'origin',
   stuck: 'STUCK:',
-  consent: 'NEEDS CONSENT:',
-  /** What a line says in the place of a commit id for a work copy with no commit. */
-  noCommit: 'no commit',
   maxIgnoredShown: 20,
   maxFilesNamed: 5,
   /** The most inbox files that a line names. The read takes one name more, to know that the inbox holds more. */
   maxInboxShown: 20,
-  columns: { id: 'ID', project: 'PROJECT', state: 'STATE', pushed: 'PUSHED', ignored: 'IGNORED' },
-  /** What the removal deletes, as the line about a list of files names it. */
-  fileKinds: { ignored: 'ignored', inbox: dirs.inbox },
-  /** The cell of the ignored count for a worker whose files are not read: its work is not pushed, so it is not freed. */
+  /** The most entries of one worker folder that a free checks for a move. */
+  maxWorkerFileEntries: 256,
+  /** The most names that a free tries for the folder that gets the files of one worker. */
+  maxKeptFolders: 100,
+  columns: { id: 'ID', project: 'PROJECT', state: 'STATE', ignored: 'IGNORED' },
+  /** The cell of the ignored count for a worker whose files can not be read. */
   noCount: '-',
-  pushed: { yes: 'yes', no: 'no' },
 } as const;
 
 /**
@@ -1954,7 +1774,7 @@ export const statuslinePrefixOf = (id: string, layer: number): string => `${id} 
 
 /** The read of the live sessions of the agent program. */
 export const agentSessionList = {
-  subcommand: 'agents', timeoutMs: 2000, maxRows: 256, maxChars: 1024 * 1024,
+  subcommand: 'agents', timeoutMs: 2000,
   states: { idle: 'idle', busy: 'busy', waiting: 'waiting', unknown: 'unknown' },
 } as const;
 
@@ -2010,8 +1830,6 @@ export const lastSeen = {
   maxBytes: 4_096,
   /** A reader refuses a worker pointer of more bytes than this. A session id and a new line are 37 bytes. */
   pointerMaxBytes: 64,
-  minPercent: 0,
-  maxPercent: 100,
 } as const;
 
 /**
@@ -2056,32 +1874,6 @@ export const workerHold = {
 } as const;
 
 /**
- * The mark of the active machine (design 4.3): `active-machine.json` in the state folder holds the id of the machine that
- * started the factory last, and the time. The state repo tracks it, so another machine that pulls the state can see it.
- * The id of a machine is a random UUID that `machine-id` in the run-time folder holds. That file is never shared.
- */
-export const activeMachine = {
-  keys: {
-    schema: 'schema',
-    machine: 'machine',
-    at: 'at',
-  },
-  /** The id of a machine: a UUID with lower case letters. */
-  idPattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-  /** The random bytes of an id. */
-  idBytes: 16,
-  /** A reader refuses a file of more bytes than this. A UUID and a new line are 37 bytes. */
-  idMaxBytes: 64,
-  /** A reader refuses a mark of more bytes than this. */
-  maxBytes: 1_024,
-  /** The permission bits of the id file and of its folder when the call makes them. */
-  idFileMode: privateFile.fileMode,
-  folderMode: privateFile.folderMode,
-  /** The commit message of a write of the mark, and of its removal. */
-  commitMessages: { set: 'chore: mark this machine as the active one', clear: 'chore: clear the mark of the active machine' },
-} as const;
-
-/**
  * The lock of the state repo: every step that changes the files of the state repo and commits them holds it from the ready check
  * to the commit, so two writers never take each other's change. The lock file is `<name><suffix>` in the locks folder of the state
  * folder. A writer tries `attempts` times and waits `waitMs` between two tries, so it waits 4.75 seconds at most, then it stops with
@@ -2106,27 +1898,17 @@ export const stateLock = {
   },
 } as const;
 
-/** The wait of a heavy run for its turn: it tries `HEAVY_ATTEMPTS` times and waits `HEAVY_WAIT_MS` between two tries. */
-const HEAVY_WAIT_MS = 5_000;
-const HEAVY_ATTEMPTS = 1_080;
-
 /**
- * The bounds of the heavy lock (`lock run`). A run waits 5 seconds between two tries and tries 1,080 times, so it waits 90 minutes at
- * most. A priority file that is older than the whole wait never blocks a waiter, because no run waits longer than that
- * (`priorityMaxAgeMs` is derived, so the two cannot differ). A run may hold the lock for 3 hours (`maxHoldMs`); then its child group
- * gets TERM, and KILL after `killGraceMs`. The lock is stale by the state of its holder (the pid and the start time, which may differ
- * by `startToleranceMs`); a file that holds no valid token is stale after `claimStaleMs`, and so is a claim file. A file of the lock,
- * the claim and the priority mark has mode `mode`, and the priority file holds at most `maxPriorityBytes` bytes. `stopSignals` are the
- * signals that end the wait, with the number of each for the exit code (128 plus the number).
+ * The values of the heavy lock (`lock run`). A run waits `waitMs` between two tries. The lock is stale by the state of its holder (the
+ * pid and the start time, which may differ by `startToleranceMs`); a file that holds no valid token is stale after `claimStaleMs`, and
+ * so is a claim file. A file of the lock, the claim and the priority mark has mode `mode`, and the priority file holds at most
+ * `maxPriorityBytes` bytes. `stopSignals` are the signals that end the wait, with the number of each for the exit code (128 plus the
+ * number).
  */
 export const heavyLock = {
-  waitMs: HEAVY_WAIT_MS,
-  attempts: HEAVY_ATTEMPTS,
-  maxHoldMs: 10_800_000,
-  priorityMaxAgeMs: HEAVY_WAIT_MS * HEAVY_ATTEMPTS,
+  waitMs: 5_000,
   startToleranceMs: 3_000,
   claimStaleMs: 60_000,
-  killGraceMs: 10_000,
   mode: privateFile.fileMode,
   takeoverSuffix: privateFile.takeoverSuffix,
   maxPriorityBytes: 256,
@@ -2221,9 +2003,6 @@ export const machineNames = {
   maxCpus: 4_096,
 } as const;
 
-/** The question of `init` about a personal value of a received factory: it asks this many times, then it stops with a usage error. */
-export const ownerQuestion = { maxAttempts: 3, maxNameChars: 80 } as const;
-
 /** The scheme of the only address that a node link accepts. */
 export const address = { scheme: 'file://' } as const;
 
@@ -2250,12 +2029,6 @@ export const messageHeaderLines = (parts: {
 ];
 
 /**
- * The bounds of the inbox of a child (`.factory/inbox/`): the most files, and the most bytes in all. `node send` stops
- * with a full inbox when a write would go past one of them.
- */
-export const nodeInbox = { maxFiles: 100, maxBytes: 8 * 1_048_576 } as const;
-
-/**
  * The parts of the name of a message file. `node send` makes the name from the time, the id of the sender and `randomBytes`
  * random bytes as hex, with `separator` between the parts and `suffix` at the end.
  */
@@ -2268,36 +2041,22 @@ export const messageFile = { separator: '-', suffix: '.md', randomBytes: 4 } as 
 export const nodeSendReasons = {
   notChild: `the id is not a child of this ${roles.node}`,
   notAnswering: 'the child does not answer',
-  mismatch: 'the child shows another id or another layer than the config lists',
-  full: 'the inbox of the child is full',
+  mismatch: 'the child shows another id than the config lists',
   io: 'the file could not be written',
   removeFailed: 'the file could not be removed',
 } as const;
-
-/**
- * The tools of the agent program that the output of `node send` names. The command writes the file only. The sender checks the
- * session of the child with `listAgents`, and sends a message that names the file with `sendMessage`.
- */
-export const sendTools = { listAgents: 'ListAgents', sendMessage: 'SendMessage' } as const;
 
 /** The ids of the checks that the doctor command runs. */
 export const checkIds = {
   config: 'config',
   configVersion: 'config-version',
-  localFile: 'local-file',
   state: 'state',
-  root: 'root',
-  tempFolder: 'temp-folder',
   index: 'index',
   /** The node id against the other entries of the factory list: two nodes with one id give their sessions the same names. */
   nodeId: 'node-id',
   blocks: 'blocks',
-  /** The packets of the edited blocks: a warning for each one, with its state and the command to run. */
-  packets: 'packets',
-  setupText: 'setup-text',
   roles: 'roles',
   tracker: 'tracker',
-  idleCompaction: 'idle-compaction',
   children: 'children',
   /** What the root repo tracks and what git ignores. */
   rootRepo: 'root-repo',
@@ -2305,11 +2064,8 @@ export const checkIds = {
   roleDelivery: 'role-delivery',
   /** The tracked text files of the root: `file` URLs and user folder paths. */
   rootFiles: 'root-files',
-  /** The folder of each project: it resolves inside the root and not into a folder that the root keeps. */
-  projectPaths: 'project-paths',
   /** The config keys that have no effect. */
   ignoredKeys: 'ignored-keys',
-  proxyEnv: 'proxy-env',
   proxy: 'proxy',
   tools: 'tools',
   /** The version of the agent program: the messages between sessions need 2.1.224 or newer. */
@@ -2317,17 +2073,12 @@ export const checkIds = {
   stateRepo: 'state-repo',
   /** The size of the board, the waiting file and the decision log against the read cap: a warning from `boardWarnPercent` on. */
   boardSize: 'board-size',
-  docFolders: 'doc-folders',
-
-  /** The lessons file of the coordinator against its limits: a plain file, at most `lessonLimits.maxBytes` bytes and `lessonLimits.maxEntries` entries. */
-  lessons: 'lessons',
   projects: 'projects',
-  projectUrls: 'project-urls',
 } as const;
 
 /** Machine check ids. Proxy check ids can also have a proxy id after a colon. */
 export const doctorMachineCheckIds: ReadonlySet<string> = new Set([
-  checkIds.index, checkIds.proxyEnv, checkIds.proxy, checkIds.tools, checkIds.agentVersion,
+  checkIds.index, checkIds.proxy, checkIds.tools, checkIds.agentVersion,
 ]);
 
 export const blockNames = {
@@ -2375,7 +2126,6 @@ export const blockMergeActions = {
   ownerText: 'owner-text',
   merge: 'merge',
   skipMerge: 'skip-merge',
-  conflict: 'conflict',
 } as const;
 
 export const mergeLimits = {
@@ -2383,27 +2133,14 @@ export const mergeLimits = {
   maxLines: 2_048,
   maxLineBytes: 4_096,
   maxEdits: 256,
-  maxReviewBytes: 32_768,
   maxPruneEntries: 256,
 } as const;
-
-export const applyRecords = {
-  schema: `${program}.apply-records/v1`,
-  atKey: 'at',
-  maxRecords: 200,
-  maxBytes: maxFileBytes,
-  idBytes: 16,
-} as const;
-
-/** The file name form of a stored packet. Its draft is a Markdown file. */
-export const packetFile = { suffix: '.json' } as const;
 
 const WORKER_SETUP_FILE = setupFileOf(blockNames.setupWorker);
 
 /** The faults of a setup file that a command can not use, as the end of a sentence that starts with the name of the file. */
 export const setupFaults = {
   readFailed: 'cannot be read',
-  claudeFolder: 'leads into the settings folder of Claude Code, or that folder is not known',
   notUtf8: 'is not UTF-8 text',
   blockMarker: 'holds a line that starts a managed block',
   tooLarge: `is larger than ${maxSetupTextBytes} bytes`,
@@ -2425,7 +2162,7 @@ export const roleText = {
   /** The text between two parts of the role text. */
   joiner: '\n\n',
   /** The first line of the role text. */
-  sourceLine: `Source: the ${roles.worker} rules of the ${program} package, and the setup text in ${WORKER_SETUP_FILE}.`,
+  sourceLine: `Source: the ${roles.worker} text of the ${program} package, and the setup text in ${WORKER_SETUP_FILE}.`,
   /** The last line of a role text whose setup text has a fault. */
   setupFault: (reason: string): string => `The setup text is missing here: ${reason}.`,
   configNotUsable: 'no role text: the config is not usable',
@@ -2454,9 +2191,6 @@ export const roleText = {
     /** A worker whose hook settings lack the own hook of these events. `place` is its work copy or its folder. */
     gap: (id: string, place: WorkerPlace, events: readonly HookEvent[]): string =>
       `${id}: the hook settings of the ${place} lack the hook of these events: ${events.join(', ')}.`,
-    /** A worker with a link at the session folder, its `.claude` folder or the hook settings file. */
-    linkGap: (id: string, place: WorkerPlace, part: 'file' | 'folder'): string =>
-      `${id}: the hook settings ${part} of the ${place} is a link, and the check does not read it.`,
     /** A worker whose hook settings the check cannot read. `reason` is the read fault. */
     unreadGap: (id: string, place: WorkerPlace, reason: string): string => `${id}: the hook settings of the ${place} are not checked (${reason}).`,
     remedies: {
@@ -2465,8 +2199,6 @@ export const roleText = {
       hooksOn: `Remove that key. The next start of the ${roles.worker} brings the text.`,
       /** A file that a start can not add the hooks to. */
       broken: (id: string, resume: string): string => `Fix the hook settings file of ${id}, or move it away. Then run "${resume}".`,
-      link: (id: string, resume: string, part: 'file' | 'folder'): string =>
-        `Replace the hook settings ${part} of ${id} with a plain ${part}. Then run "${resume}".`,
       unread: (id: string): string => `Make the hook settings of ${id} readable, then run "${commandText(commands.doctor)}" again.`,
     },
   },
@@ -2521,14 +2253,12 @@ export const schemaIds = {
   workerResume: `${program}.worker-resume/v1`,
   workerSummon: `${program}.worker-summon/v1`,
   workerReset: `${program}.worker-reset/v1`,
-  workerRelay: `${program}.worker-relay/v1`,
   workerWatch: `${program}.worker-watch/v1`,
   workerMark: `${program}.worker-mark/v1`,
   selfReset: `${program}.self-reset/v1`,
   note: `${program}.${commands.note}/v1`,
   layout: `${program}.layout/v1`,
   upgrade: `${program}.upgrade/v1`,
-  packetApply: `${program}.packet-apply/v1`,
   upgradeTree: `${program}.${commands.upgrade}-tree/v1`,
   hook: `${program}.hook/v1`,
   item: `${program}.item/v1`,
@@ -2540,15 +2270,12 @@ export const schemaIds = {
   requestList: `${program}.${commands.request}-list/v1`,
   decide: `${program}.${commands.decide}/v1`,
   decideRead: `${program}.${commands.decide}-read/v1`,
-  queue: `${program}.${commands.queue}/v1`,
-  queueShow: `${program}.${commands.queue}-show/v1`,
   stateRepair: `${program}.state-repair/v1`,
   lock: `${program}.${commands.lock}/v1`,
   version: `${program}.version/v1`,
   error: `${program}.error/v1`,
   lastSeen: `${program}.last-seen/v1`,
   workerRecord: `${program}.worker/v1`,
-  activeMachine: `${program}.active-machine/v1`,
 } as const;
 
 export function capitalize(word: string): string {
@@ -2569,10 +2296,7 @@ export const ignoredKeys = { guards: 'guards', sharedGuards: 'shared_guards', ap
  */
 export const lockWords = {
   waiting: 'WAITING',
-  waitEnded: 'WAIT ENDED',
-  holdEnded: 'HOLD ENDED',
   priorityHeld: 'PRIORITY HELD',
-  refused: 'REFUSED',
   notFound: 'NOT FOUND',
   notStarted: 'NOT STARTED',
   stopped: 'STOPPED',
@@ -2582,7 +2306,7 @@ export const lockWords = {
 /** The text of a note of `lock run` that has no fixed word, for example a warning: the command and the detail. */
 export const lockNote = (detail: string): string => `${commandText(commandLines.lockRun)}: ${detail}`;
 
-/** The text of one line of `lock run`: the command, the fixed word and the detail, for example `factory lock run: WAIT ENDED. The lock stayed busy.` */
+/** The text of one line of `lock run`: the command, the fixed word and the detail, for example `factory lock run: STOPPED. The signal SIGINT ended the wait.` */
 export const lockLine = (word: string, detail: string): string => lockNote(`${word}. ${detail}`);
 
 /**
@@ -2624,7 +2348,6 @@ const pathValues: Readonly<Record<string, string>> = {
   profileDir: `${inState(dirs.profile)}/`,
   roadmapsDir: `${inState(dirs.roadmaps)}/`,
   ordersDir: `${inState(dirs.orders)}/`,
-  workersDir: `${inState(dirs.workers)}/`,
   resumeDir: `${inState(dirs.resume)}/`,
   nodeInboxDir: `${inState(dirs.inbox)}/`,
   reviewsDir: `${inState(dirs.reviews)}/`,
@@ -2669,13 +2392,11 @@ export const templateValues: Readonly<Record<string, string>> = {
   itemNoteCommand: `${commandText(commandLines.itemNote)} ID TEXT`,
   itemCloseWithReasonCommand: `${commandText(commandLines.itemClose)} ID ${flagText(flags.reason)} TEXT`,
   requestLogCommand: `${commandText(commandLines.requestLog)} ${flagText(flags.madeBy)} NAME ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT`,
-  upgradeCommand: commandText(commands.upgrade),
-  mergedPrHeadKey: boardKeys.mergedPrHead,
-  unassignedFromKey: boardKeys.unassignedFrom,
   madeByFlag: flagText(flags.madeBy),
   clearFlag: flagText(flags.clear),
   compactFlag: flagText(flags.compact),
   yesFlag: flagText(flags.yes),
+  fileFlag: flagText(flags.file),
   jsonFlag: flagText(flags.json),
   requestWord: requestWords.request,
   readyFlag: flagText(flags.ready),

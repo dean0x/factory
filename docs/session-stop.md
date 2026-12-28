@@ -55,7 +55,7 @@ Idle means that no tool, no agent and no prompt is in flight. Busy means that a 
 | `agent view delete` | idle | no: the view has no row for a pane session, so no delete ran | open | open | open | not safe | V3 |
 | `agent view delete` | busy | no: the view has no row for a pane session, so no delete ran | open | open | open | not safe | I2 |
 
-Fact 4 in the table was tested with background shell tasks only. No run used a cron or a background subagent. So a `yes` for fact 4 in a busy row says that a background shell task is recorded, and it says nothing about a cron or a background subagent. The stop code cannot see a cron or a background subagent either: it knows only the last hook event of the session. See "Not tested".
+Fact 4 in the table was tested with background shell tasks only. No run used a cron or a background subagent. So a `yes` for fact 4 in a busy row says that a background shell task is recorded, and it says nothing about a cron or a background subagent. The stop code cannot see a cron or a background subagent either. See "Not tested".
 
 ## The safe way for each case
 
@@ -124,7 +124,7 @@ The cost is the field `total_cost_usd` of the result line of the run. The print 
 - **The launch environment.** A session that inherits the marker of a child session saves no transcript, so `--resume` has nothing to read. The TUI shows the warning "Transcript saving is off". A worker that the factory starts from a command that itself runs inside a Claude session inherits those markers, and the same holds for the messaging socket and token of that session. The launch path of the workers must remove them.
 - **Hook events: idle.** A session at the prompt shows the hook event SessionStart (after a start, a resume or a restart) or Stop (after a turn) as its last event. About 2 seconds after Stop, the hook SubagentStop can follow. The cause is not known. It matches the prompt suggestion that the input box shows. The check for idle must skip SubagentStop.
 - **Hook events: busy.** UserPromptSubmit starts a turn. PreToolUse and PostToolUse follow it. While a foreground tool runs, the last event is PreToolUse.
-- **No Stop after an interrupt.** When the user interrupts a turn (the send-now key in the run I1), no Stop event comes. The last event stays PostToolUse. About 60 seconds later the hook Notification ran. The stop code counts this state as busy. That is the safe side.
+- **No Stop after an interrupt.** When the user interrupts a turn (the send-now key in the run I1), no Stop event comes. The last event stays PostToolUse. About 60 seconds later the hook Notification ran. Factory counts this state as busy.
 - **Stop does not prove idle.** In print mode the process stays alive after the final result while a background task runs. In the TUI, `claude agents --json` shows `status: "busy"` for a session whose prompt looks idle while a background shell runs, and `status: "idle"` when nothing runs. The plan does not use this field. It is a second signal that the hook events lack.
 - **SessionEnd runs on every way that ended a session.** `/exit`, `kill -TERM` and `kill -INT` all ran it. `/restart` did not run it. It ran SessionStart again instead.
 - **`/restart` keeps the process id.** The process starts itself again in place. The new argument list has `--resume <session id>` and has lost `--session-id` and `--name`. It also carried `--allowed-tools mcp__computer-use__*` options that the launch command did not have. The cause is not known.

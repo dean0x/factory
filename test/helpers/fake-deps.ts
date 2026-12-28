@@ -2,9 +2,8 @@ import { EventEmitter } from 'node:events';
 import { posix } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { failure, type CliResult } from '../../src/cli/errors.js';
-import { checkedFaultOf } from '../../src/core/access.js';
+import { checkedFaultOf } from '../../src/core/node-deps.js';
 import type { AttachedEnd, AttachedOptions, Deps, FetchStatus, Fs, PathKind, RunOptions, RunOutput } from '../../src/core/deps.js';
-import { isSameOrInside } from '../../src/core/paths.js';
 import { ok } from '../../src/core/result.js';
 import { dirs, env, files as fileNames, homeIndex, maxDisplayWidth, privateFile, program, stateKeys } from '../../src/names.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
@@ -54,8 +53,6 @@ export interface FakeOptions {
   readonly pid?: number;
   /** The node program and the real path of the script. Default: `FAKE_PROGRAM_ARGV`. */
   readonly programArgv?: readonly string[];
-  /** The id of the user of the process. Default: 1000. Null: a platform with no user ids. */
-  readonly uid?: number | null;
   /** A person types at the process. Default: false. */
   readonly stdinIsTTY?: boolean;
   /** A person reads the output on a terminal. Default: false. It is the start value of `stdoutIsTerminal`, and `setStdoutTerminal` changes that one. */
@@ -100,8 +97,6 @@ export interface FakeDeps extends Deps {
    * the map, and `statInfo` then gives 0o600 for a file and 0o700 for a folder.
    */
   readonly modes: Map<string, number>;
-  /** The owner of a path, by path. A path that is not in the map belongs to the user of the process. */
-  readonly owners: Map<string, number>;
   /** The time of the last write of a file, in milliseconds, by path. A file that is not in the map changed just now. */
   readonly mtimes: Map<string, number>;
   /**
@@ -143,7 +138,6 @@ export const missingProgram = (command: string): CliResult<RunOutput> =>
 export const FAKE_PROGRAM_ARGV: readonly string[] = ['/opt/fake/bin/node', '/opt/fake/lib/program/cli.js'];
 
 const DEFAULT_NOW = new Date('2030-01-02T03:04:05.678Z');
-const DEFAULT_UID = 1000;
 const DEFAULT_PARENT_PID = 500;
 const PRIVATE_FILE_MODE = 0o600;
 const PRIVATE_DIR_MODE = 0o700;
@@ -161,7 +155,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
   const fetched: string[] = [];
   const atomicWrites: string[] = [];
   const modes = new Map<string, number>();
-  const owners = new Map<string, number>();
   const mtimes = new Map<string, number>();
   const inodes = new Map<string, number>();
   let nextInode = 1;
@@ -176,7 +169,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
   /** A pid that got a TERM, with the number of checks that still find it running. A pid that ended is removed. */
   const checksLeft = new Map<number, number>();
   const ended = new Set<number>();
-  const uid = options.uid === undefined ? DEFAULT_UID : options.uid;
   let clock = (options.now ?? DEFAULT_NOW).getTime();
   const waits = new Map<() => void, number>();
   const advance = (ms: number): void => {
@@ -211,6 +203,11 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     const link = Object.entries(options.links ?? {}).find(([from]) => under(from, path));
     return link === undefined ? path : link[1] + path.slice(link[0].length);
   };
+  const isLink = (path: string): boolean => Object.hasOwn(options.links ?? {}, path);
+  /** The entry that a path leads to: the path itself when a test seeds it, else the same path behind its link. */
+  const at = (path: string): string => (kindOf(path) === null ? realOf(path) : path);
+  /** The entry that a write makes or replaces. A link that leads to nothing is replaced, as in the real write. */
+  const writeAt = (path: string): string => (isLink(path) && kindOf(at(path)) === null ? path : at(path));
   const treeKeys = (root: string): { files: string[]; dirs: string[] } => ({
     files: [...files.keys()].filter((key) => under(root, key)),
     dirs: [...dirs].filter((key) => under(root, key)),
@@ -226,7 +223,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     fetched,
     atomicWrites,
     modes,
-    owners,
     mtimes,
     invalidUtf8,
     sleeps,
@@ -279,35 +275,35 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     seedDir: (path) => addDir(path),
     fs: {
       readText: async (path) => {
-        const text = files.get(path);
+        const text = files.get(at(path));
         return text === undefined ? enoent('read', path) : ok(text);
       },
       readTextLimited: async (path, maxBytes, decode = 'lenient') => {
-        const text = files.get(path);
+        const text = files.get(at(path));
         if (text === undefined) return enoent('read', path);
         if (Buffer.byteLength(text, 'utf8') > maxBytes) return failure(`cannot read ${path}: larger than ${maxBytes} bytes`);
         // The fake keeps decoded text, so the paths in `invalidUtf8` stand for bytes that only a lenient decode can read.
-        return decode === 'fatal' && invalidUtf8.has(path) ? failure(`cannot read ${path}: the bytes are not valid UTF-8`) : ok(text);
+        return decode === 'fatal' && invalidUtf8.has(at(path)) ? failure(`cannot read ${path}: the bytes are not valid UTF-8`) : ok(text);
       },
       readTail: async (path, maxBytes) => {
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
           return failure(`cannot read ${path}: the cap ${maxBytes} is not a whole number, 0 or more`);
         }
-        const checked = await fake.fs.openChecked(path, { uid: null, access: 'content', maxBytes: null });
+        const checked = await fake.fs.openChecked(path, { maxBytes: null });
         if (!checked.ok) return checked;
         if (checked.value.state === 'absent') return ok(null);
         if (checked.value.state !== 'opened') return failure(`cannot read ${path}: ${checked.value.state}`);
-        const bytes = Buffer.from(files.get(path) ?? '');
+        const bytes = Buffer.from(files.get(at(path)) ?? '');
         const start = Math.max(0, bytes.length - maxBytes);
         return ok({ text: bytes.subarray(start).toString('utf8'), cut: start > 0 });
       },
       appendLine: async (path, line) => {
-        if (Object.hasOwn(options.links ?? {}, path)) return failure(`cannot open ${path}: ELOOP`);
-        if (!dirs.has(posix.dirname(path))) return enoent('open', path);
-        if (dirs.has(path)) return failure(`cannot open ${path}: EISDIR`);
-        const before = files.get(path);
-        setFile(path, `${before ?? ''}${line}\n`, before === undefined ? undefined : inodeOf(path));
-        if (before === undefined) modes.set(path, PRIVATE_FILE_MODE);
+        const target = at(path);
+        if (!dirs.has(posix.dirname(target))) return enoent('open', path);
+        if (dirs.has(target)) return failure(`cannot open ${path}: EISDIR`);
+        const before = files.get(target);
+        setFile(target, `${before ?? ''}${line}\n`, before === undefined ? undefined : inodeOf(target));
+        if (before === undefined) modes.set(target, PRIVATE_FILE_MODE);
         return ok(undefined);
       },
       writeText: async (path, text) => {
@@ -316,52 +312,48 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         return ok(undefined);
       },
       writeTextExclusive: async (path, text, mode) => {
-        if (!dirs.has(posix.dirname(path))) return enoent('write', path);
-        // A file, a folder and a link at the path all count as existing, and a link is not followed.
-        if (kindOf(path) !== null || Object.hasOwn(options.links ?? {}, path)) return ok(false);
-        setFile(path, text);
-        modes.set(path, mode);
+        const target = at(path);
+        // A file, a folder and a link at the path all count as existing.
+        if (kindOf(target) !== null || isLink(path)) return ok(false);
+        if (!dirs.has(posix.dirname(target))) return enoent('write', path);
+        setFile(target, text);
+        modes.set(target, mode);
         return ok(true);
       },
       syncDirectory: async (path) => {
-        if (Object.hasOwn(options.links ?? {}, path) || files.has(path)) return failure(`cannot sync ${path}: ENOTDIR`);
-        return dirs.has(path) ? ok(undefined) : enoent('sync', path);
+        if (files.has(at(path))) return failure(`cannot sync ${path}: ENOTDIR`);
+        return dirs.has(at(path)) ? ok(undefined) : enoent('sync', path);
       },
-      writeTextAtomic: async (path, text, within, mode) => {
-        // The same refusals as the real write: a link at the target, and a real path outside the folder.
-        if (Object.hasOwn(options.links ?? {}, path)) return failure(`cannot write ${path}: it is a link`);
-        if (!dirs.has(posix.dirname(path))) return enoent('write', path);
-        if (!dirs.has(within)) return enoent('resolve', within);
-        if (!isSameOrInside(realOf(within), posix.join(realOf(posix.dirname(path)), posix.basename(path)))) {
-          return failure(`cannot write ${path}: it is outside ${within}`);
-        }
+      writeTextAtomic: async (path, text, mode) => {
+        const target = writeAt(path);
+        if (!dirs.has(posix.dirname(target))) return enoent('write', path);
+        if (dirs.has(target)) return failure(`cannot write ${path}: EISDIR`);
         atomicWrites.push(path);
-        setFile(path, text);
-        if (mode !== undefined) modes.set(path, mode);
+        setFile(target, text);
+        if (mode !== undefined) modes.set(target, mode);
         return ok(undefined);
       },
-      stat: async (path) => ok(kindOf(path)),
-      lstat: async (path) => ok(Object.hasOwn(options.links ?? {}, path) ? 'link' : kindOf(path)),
-      statInfo: async (path) => {
+      stat: async (path) => ok(kindOf(at(path))),
+      lstat: async (path) => ok(isLink(path) ? 'link' : kindOf(at(path))),
+      statInfo: async (written) => {
+        const path = at(written);
         const kind = kindOf(path);
         if (kind === null) return ok(null);
         return ok({
           kind,
           dev: 1,
           ino: inodeOf(path),
-          uid: owners.get(path) ?? uid ?? DEFAULT_UID,
           mode: modes.get(path) ?? (kind === 'dir' ? PRIVATE_DIR_MODE : PRIVATE_FILE_MODE),
           mtimeMs: mtimes.get(path) ?? clock,
           size: Buffer.byteLength(files.get(path) ?? '', 'utf8'),
         });
       },
-      lstatInfo: async (path) => (Object.hasOwn(options.links ?? {}, path) ? ok({ kind: 'link' }) : fake.fs.statInfo(path)),
+      lstatInfo: async (path) => (isLink(path) ? ok({ kind: 'link' }) : fake.fs.statInfo(path)),
       openChecked: async (path, request) => {
         const { maxBytes } = request;
         if (maxBytes !== null && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
           return failure(`cannot read ${path}: the cap ${maxBytes} is not a whole number, 0 or more`);
         }
-        if (Object.hasOwn(options.links ?? {}, path)) return ok({ state: 'link' });
         const found = await fake.fs.statInfo(path);
         if (!found.ok) return found;
         const info = found.value;
@@ -370,8 +362,8 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         if (fault !== null) return ok({ state: 'refused', fault, info, bytes: 0 });
         if (maxBytes === null) return ok({ state: 'opened', info, text: null, bytes: 0 });
         // The fake keeps decoded text, so the paths in `invalidUtf8` stand for bytes that only a lenient decode can read.
-        if (request.decode === 'fatal' && invalidUtf8.has(path)) return ok({ state: 'unreadable', info, bytes: info.size });
-        return ok({ state: 'opened', info, text: files.get(path) ?? '', bytes: info.size });
+        if (request.decode === 'fatal' && invalidUtf8.has(at(path))) return ok({ state: 'unreadable', info, bytes: info.size });
+        return ok({ state: 'opened', info, text: files.get(at(path)) ?? '', bytes: info.size });
       },
       chmod: async (path, mode) => {
         if (kindOf(path) === null) return enoent('change the mode of', path);
@@ -379,24 +371,29 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         return ok(undefined);
       },
       realpath: async (path) => {
-        if (kindOf(path) === null) return enoent('resolve', path);
+        if (kindOf(at(path)) === null) return enoent('resolve', path);
         return ok(realOf(path));
       },
       mkdir: async (path, mode) => {
-        if (mode !== undefined && !dirs.has(path)) modes.set(path, mode);
-        addDir(path);
+        const target = at(path);
+        if (files.has(target)) return failure(`cannot create ${path}: EEXIST`);
+        if (ancestors(target).some((parent) => files.has(parent))) return failure(`cannot create ${path}: ENOTDIR`);
+        if (mode !== undefined && !dirs.has(target)) modes.set(target, mode);
+        addDir(target);
         return ok(undefined);
       },
       mkdirOne: async (path, mode) => {
-        if (!dirs.has(posix.dirname(path))) return enoent('create', path);
-        // A folder there is no error. A file and a link are, and a link is not followed.
-        if (Object.hasOwn(options.links ?? {}, path) || files.has(path)) return failure(`cannot create ${path}: EEXIST`);
-        if (dirs.has(path)) return ok(undefined);
-        dirs.add(path);
-        if (mode !== undefined) modes.set(path, mode);
+        const target = at(path);
+        // A folder there is no error. A file is.
+        if (dirs.has(target)) return ok(undefined);
+        if (files.has(target) || isLink(path)) return failure(`cannot create ${path}: EEXIST`);
+        if (!dirs.has(posix.dirname(target))) return enoent('create', path);
+        dirs.add(target);
+        if (mode !== undefined) modes.set(target, mode);
         return ok(undefined);
       },
-      list: async (path) => {
+      list: async (written) => {
+        const path = at(written);
         if (!dirs.has(path)) return enoent('list', path);
         const names = new Set<string>();
         for (const key of [...files.keys(), ...dirs]) {
@@ -423,7 +420,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
           addDir(to + key.slice(from.length));
         }
         // File facts follow a move, as they do in the real file system.
-        for (const facts of [modes, owners, mtimes, inodes]) {
+        for (const facts of [modes, mtimes, inodes]) {
           for (const [key, value] of [...facts.entries()].filter(([key]) => under(from, key))) {
             facts.delete(key);
             facts.set(to + key.slice(from.length), value);
@@ -455,8 +452,9 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         dirs.delete(path);
         return ok(undefined);
       },
-      copyTree: async (from, to, skip) => {
-        if (kindOf(from) === null) return enoent('copy', from);
+      copyTree: async (written, to, skip) => {
+        const from = at(written);
+        if (kindOf(from) === null) return enoent('copy', written);
         const skipped = (key: string): boolean => skip.some((root) => under(root, key));
         const tree = treeKeys(from);
         addDir(to);
@@ -496,7 +494,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     stdinIsTTY: options.stdinIsTTY ?? false,
     stdoutIsTTY: options.stdoutIsTTY ?? false,
     stdoutIsTerminal: () => stdoutTerminal,
-    promptTerminal: () => options.stdinIsTTY === true && options.stdoutIsTTY === true ? { columns: maxDisplayWidth } : null,
     stdoutColumns: () => options.stdoutIsTTY === true ? maxDisplayWidth : null,
     parentPid: () => parentPid,
     writeStdout: async (text) => {
@@ -544,7 +541,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     cwd: options.cwd ?? '/work',
     pid: options.pid ?? 4242,
     programArgv: options.programArgv ?? FAKE_PROGRAM_ARGV,
-    uid,
   };
   fake.seedDir(fake.cwd);
   return fake;
@@ -638,14 +634,19 @@ export const withFailingWrites = <T extends Deps>(
 ): T => {
   const attempts = new Map<string, number>();
   const failing =
-    (write: Fs['writeTextAtomic']): Fs['writeTextAtomic'] =>
-    async (path, text, within, mode) => {
+    <V, A extends readonly unknown[]>(write: (path: string, ...rest: A) => Promise<CliResult<V>>) =>
+    async (path: string, ...rest: A): Promise<CliResult<V>> => {
       const attempt = (attempts.get(path) ?? 0) + 1;
       attempts.set(path, attempt);
-      return fails(path, attempt) ? failure(`cannot write ${path}: ${message}`) : write(path, text, within, mode);
+      return fails(path, attempt) ? failure(`cannot write ${path}: ${message}`) : write(path, ...rest);
     };
   return {
     ...deps,
-    fs: { ...deps.fs, writeText: failing(deps.fs.writeText), writeTextAtomic: failing(deps.fs.writeTextAtomic) },
+    fs: {
+      ...deps.fs,
+      writeText: failing(deps.fs.writeText),
+      writeTextAtomic: failing(deps.fs.writeTextAtomic),
+      writeTextExclusive: failing(deps.fs.writeTextExclusive),
+    },
   };
 };

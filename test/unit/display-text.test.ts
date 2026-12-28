@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayLine, removedByDisplay, renderJson, visibleText, wrapText } from '../../src/cli/output.js';
+import { createStyle, displayLine, renderJson, renderText, visibleText, wrapText } from '../../src/cli/output.js';
 import { maxDisplayWidth } from '../../src/names.js';
 
 /** Characters that the source of this file does not hold as they are. */
@@ -8,28 +8,12 @@ const ESC = at(0x1b);
 const NUL = at(0);
 const DEL = at(0x7f);
 const NEXT_LINE = at(0x85);
-const RIGHT_TO_LEFT_OVERRIDE = at(0x202e);
-const LEFT_TO_RIGHT_ISOLATE = at(0x2066);
-const ZERO_WIDTH_SPACE = at(0x200b);
-const BYTE_ORDER_MARK = at(0xfeff);
-const LINE_SEPARATOR = at(0x2028);
-const VARIATION_SELECTOR = at(0xfe0f);
-const HANGUL_FILLER = at(0x3164);
 const E_ACUTE = at(0xe9);
 const EMOJI = at(0x1f600);
 
 describe('the display helper for a line of text', () => {
   it('removes control characters, among them the escape character of a terminal sequence', () => {
     expect(displayLine(`a${ESC}[2Jb${NUL}c${DEL}d${NEXT_LINE}e`)).toBe('a[2Jbcde');
-  });
-
-  it('removes bidi, invisible and format characters', () => {
-    const text = `a${RIGHT_TO_LEFT_OVERRIDE}b${LEFT_TO_RIGHT_ISOLATE}c${ZERO_WIDTH_SPACE}d${BYTE_ORDER_MARK}e${LINE_SEPARATOR}f`;
-    expect(displayLine(text)).toBe('abcdef');
-  });
-
-  it('removes the variation selectors and the fillers, because they show as nothing', () => {
-    expect(displayLine(`a${VARIATION_SELECTOR}b${HANGUL_FILLER}c`)).toBe('abc');
   });
 
   it('turns a newline, a carriage return and a tab into one space each', () => {
@@ -51,8 +35,8 @@ describe('the display helper for a line of text', () => {
     expect(displayLine('abcd', 4)).toBe('abcd');
   });
 
-  it('measures the width after it removed hidden characters and turned line breaks into spaces', () => {
-    expect(displayLine(`a${ZERO_WIDTH_SPACE}b\nc`, 4)).toBe('ab c');
+  it('measures the width after it removed control characters and turned line breaks into spaces', () => {
+    expect(displayLine(`a${NUL}b\nc`, 4)).toBe('ab c');
   });
 
   it('does not cut a character of two code units in half', () => {
@@ -62,17 +46,12 @@ describe('the display helper for a line of text', () => {
 });
 
 describe('the display helper for the JSON output', () => {
-  it('removes hidden characters from string values at any depth', () => {
-    const doc = {
-      schema: 'x/v1',
-      title: `a${ESC}[2Jb${RIGHT_TO_LEFT_OVERRIDE}c${ZERO_WIDTH_SPACE}d${VARIATION_SELECTOR}e`,
-      rows: [{ note: `n${NUL}o` }, `p${BYTE_ORDER_MARK}q`],
-    };
-    expect(JSON.parse(renderJson(doc))).toEqual({
-      schema: 'x/v1',
-      title: 'a[2Jbcde',
-      rows: [{ note: 'no' }, 'pq'],
-    });
+  it('writes a control character of a string value as an escape, and keeps the value', () => {
+    const doc = { schema: 'x/v1', title: `a${ESC}[2Jb`, rows: [{ note: `n${NUL}o${NEXT_LINE}p${at(0x9b)}q${at(0x7f)}` }] };
+    const text = renderJson(doc);
+    expect(text).toContain('"a\\u001b[2Jb"');
+    expect(text).toContain('"n\\u0000o\\u0085p\\u009bq\\u007f"');
+    expect(JSON.parse(text)).toEqual(doc);
   });
 
   it('keeps a line break and a tab in a string value as an escape', () => {
@@ -87,18 +66,13 @@ describe('the display helper for the JSON output', () => {
     expect(JSON.parse(text)).toEqual({ schema: 'x/v1', title: 'a\r\nb' });
   });
 
-  it('still removes a line separator from a string value that holds a carriage return', () => {
-    const text = renderJson({ schema: 'x/v1', title: `a\r${LINE_SEPARATOR}b` });
-    expect(JSON.parse(text)).toEqual({ schema: 'x/v1', title: 'a\rb' });
-  });
-
   it('cuts no string to the width', () => {
     const long = 'y'.repeat(maxDisplayWidth * 3);
     expect(JSON.parse(renderJson({ schema: 'x/v1', title: long }))).toEqual({ schema: 'x/v1', title: long });
   });
 
   it('leaves numbers, booleans, null and the keys as they are', () => {
-    const doc = { schema: 'x/v1', count: 3, idle: false, owner: null, [`key${ZERO_WIDTH_SPACE}`]: 'v' };
+    const doc = { schema: 'x/v1', count: 3, idle: false, owner: null, key: 'v' };
     expect(JSON.parse(renderJson(doc))).toEqual(doc);
   });
 
@@ -108,86 +82,26 @@ describe('the display helper for the JSON output', () => {
 });
 
 describe('the visible text keeps its escapes', () => {
-  it('keeps a newline and a tab, and shows each hidden character as an escape', () => {
-    expect(visibleText(`a${ESC}b\n\tc${RIGHT_TO_LEFT_OVERRIDE}d`)).toBe('a\\x1bb\n\tc\\u{202e}d');
+  it('keeps a newline and a tab, and shows each other control character as an escape', () => {
+    expect(visibleText(`a${ESC}b\n\tc${NEXT_LINE}d`)).toBe('a\\x1bb\n\tc\\x85d');
   });
 });
 
-/**
- * Characters that show as nothing or as a replacement mark, and that no control, format or separator class holds: the default
- * ignorable code points (assigned and unassigned) and a lone surrogate. Each has a code point, so no tool can change it.
- */
-const SILENT_CHARACTERS: readonly (readonly [string, number])[] = [
-  ['combining grapheme joiner', 0x34f],
-  ['Khmer inherent vowel aq', 0x17b4],
-  ['Khmer inherent vowel aa', 0x17b5],
-  ['unassigned code point U+2065', 0x2065],
-  ['unassigned code point U+FFF0', 0xfff0],
-  ['unassigned code point U+FFF8', 0xfff8],
-  ['unassigned code point U+E0000', 0xe0000],
-  ['unassigned code point U+E0FFF', 0xe0fff],
-  ['lone high surrogate', 0xd800],
-  ['lone low surrogate', 0xdfff],
-];
-
-/** One character of each class that the display removes, with a name for the failure message. */
-const REMOVED_CHARACTERS: readonly (readonly [string, string])[] = [
-  ...SILENT_CHARACTERS.map(([name, code]): readonly [string, string] => [name, at(code)]),
-  ['escape', ESC],
-  ['null', NUL],
-  ['delete', DEL],
-  ['next line (C1 control)', NEXT_LINE],
-  ['carriage return', at(0x0d)],
-  ['right-to-left override', RIGHT_TO_LEFT_OVERRIDE],
-  ['left-to-right isolate', LEFT_TO_RIGHT_ISOLATE],
-  ['zero width space', ZERO_WIDTH_SPACE],
-  ['byte order mark', BYTE_ORDER_MARK],
-  ['line separator', LINE_SEPARATOR],
-  ['paragraph separator', at(0x2029)],
-  ['tag character', at(0xe0041)],
-  ['variation selector', VARIATION_SELECTOR],
-  ['variation selector supplement', at(0xe0100)],
-  ['Hangul filler', HANGUL_FILLER],
-  ['Mongolian free variation selector', at(0x180b)],
-];
-
-describe('the display predicate', () => {
-  it.each(REMOVED_CHARACTERS)('is true for a text with the %s', (_name, character) => {
-    expect(removedByDisplay(`a${character}b`)).toBe(true);
+describe('one clean line from a text with terminal sequences', () => {
+  it.each([
+    ['a colour', `${ESC}[31mred${ESC}[0m`, '[31mred[0m'],
+    ['a clear of the screen', `a${ESC}[2J${ESC}[Hb`, 'a[2J[Hb'],
+    ['a window title', `${ESC}]0;title${at(0x07)}text`, ']0;titletext'],
+    ['a C1 sequence', `a${at(0x9b)}31mb`, 'a31mb'],
+    ['line breaks between sequences', `one${ESC}[1m\r\ntwo\tthree`, 'one[1m  two three'],
+  ])('shows %s as one line with no control character', (_name, text, line) => {
+    expect(displayLine(text)).toBe(line);
+    expect(displayLine(text, 3)).toBe(line.slice(0, 3));
   });
 
-  it.each(REMOVED_CHARACTERS.filter(([name]) => name !== 'carriage return'))(
-    'agrees with displayLine: the %s is a character that displayLine removes',
-    (_name, character) => {
-      expect(displayLine(`a${character}b`)).toBe('ab');
-      expect(removedByDisplay(`a${character}b`)).toBe(true);
-    },
-  );
-
-  it('is false for clean text, a newline, a tab, non-ASCII text and an emoji', () => {
-    expect(removedByDisplay('Pick the plan for the release.')).toBe(false);
-    expect(removedByDisplay('one\ntwo\tthree')).toBe(false);
-    expect(removedByDisplay(`${E_ACUTE}crire ${EMOJI}`)).toBe(false);
-    expect(removedByDisplay('')).toBe(false);
-  });
-
-  it.each(SILENT_CHARACTERS)('shows the %s as an escape in the visible text and removes it from a JSON string', (_name, code) => {
-    const character = at(code);
-    expect(visibleText(`a${character}b`)).toBe(`a\\u{${code.toString(16)}}b`);
-    expect(JSON.parse(renderJson({ schema: 'x/v1', title: `a${character}b` }))).toEqual({ schema: 'x/v1', title: 'ab' });
-  });
-
-  it('keeps a pair of surrogates that makes one character, and a combining mark that is not default ignorable', () => {
-    const pair = `${EMOJI}${at(0x301)}`;
-    expect(removedByDisplay(pair)).toBe(false);
-    expect(displayLine(pair)).toBe(pair);
-    expect(visibleText(pair)).toBe(pair);
-  });
-
-  it('gives the same answer over repeated calls, for a hidden and for a clean text', () => {
-    const hidden = `a${ZERO_WIDTH_SPACE}b`;
-    const answers = [1, 2, 3, 4].map(() => [removedByDisplay(hidden), removedByDisplay(hidden), removedByDisplay('clean')]);
-    expect(answers).toEqual(Array.from({ length: 4 }, () => [true, true, false]));
+  it('prints a row of a command with no control character', () => {
+    const output = { lines: [{ level: 'text', text: `a${ESC}[2Jb` }], json: { schema: 'x/v1' }, warnings: [], failed: false } as const;
+    expect(renderText(output, createStyle({ color: false, unicode: false }), false)).toBe('a?[2Jb\n');
   });
 });
 

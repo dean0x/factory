@@ -140,9 +140,9 @@ describe('the strip text of the launch', () => {
     expect(result).toEqual({ code: expect.any(Number), stdout: 'keep\n', stderr: '' });
   });
 
-  it('fails closed: when awk is not found, the command after it does not run, and nothing prints', async () => {
+  it('runs the command also when awk is not found, and prints nothing of its own', async () => {
     const result = await stripped({ CLAUDE_FAKE_PARENT: '1' }, ['/bin/sh', '-c', 'printf ran'], '/nonexistent');
-    expect(result).toEqual({ code: 1, stdout: '', stderr: '' });
+    expect(result).toEqual({ code: 0, stdout: 'ran', stderr: '' });
   });
 
   it('hands each word after it to the command as one word, whatever the word holds', async () => {
@@ -169,7 +169,6 @@ describe('the strip text of the launch', () => {
 describe('the start argument list and the strip text', () => {
   const COORDINATOR = {
     home: '/w/demo-factory',
-    coordinatorDir: '/w/demo-factory/coordinator',
     stateDir: '/w/demo-factory/.factory',
     sessionId: 'demo',
     effort: 'high',
@@ -198,7 +197,7 @@ describe('the start argument list and the strip text', () => {
     const odd = "/w/it's a $HOME dir";
     const launches = [
       must(launchArgv(COORDINATOR)),
-      must(launchArgv({ ...COORDINATOR, home: odd, coordinatorDir: `${odd}/coordinator`, stateDir: `${odd}/.factory`, model: 'opus', proxyBaseUrl: 'http://127.0.0.1:1' })),
+      must(launchArgv({ ...COORDINATOR, home: odd, stateDir: `${odd}/.factory`, model: 'opus', proxyBaseUrl: 'http://127.0.0.1:1' })),
       must(workerLaunchArgv(WORKER)),
       must(workerLaunchArgv({ ...WORKER, home: odd, workerId: 'other', model: 'opus', proxyBaseUrl: 'http://127.0.0.1:1', path: '/opt/x' })),
     ];

@@ -1,10 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
-import { displayLine, removedByDisplay } from '../cli/output.js';
+import { failure, usageError, type CliResult } from '../cli/errors.js';
+import { displayLine } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
-import { isPlainPath } from '../core/git.js';
-import { projectFolderKey } from '../core/project-path.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { isRecord } from '../migrate/inspect.js';
@@ -12,7 +10,6 @@ import {
   boardIds,
   boardKeys,
   boardLimits,
-  boardTextLimits,
   commandLines,
   commands,
   commandText,
@@ -21,19 +18,15 @@ import {
   files,
   flags,
   flagText,
-  markLimits,
   maxBoardNumber,
   maxEchoChars,
   optionKeys,
-  places,
-  queueLimits,
   requestGroups,
   requestFieldKeys,
   requestKinds,
   requestLinkLabels,
   requestWords,
   roles,
-  trackLimits,
   waitingKeys,
 } from '../names.js';
 import type { CheckedRecord, RecipeBoard } from '../recipes/entry.js';
@@ -50,8 +43,6 @@ import type {
   ItemPlace,
   ItemRanked,
   ItemResultPatch,
-  QueueRowInput,
-  QueueRowSet,
   RequestClosed,
   RequestGroup,
   RequestKind,
@@ -62,18 +53,14 @@ import type {
   RequestUpdated,
   TrackAddInput,
 } from './contract.js';
-import { checkRequestFields, declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
-import { linkEntryOf, type DocEntry } from './doc-entry.js';
-import type { DocCommand, RequestDocCommand } from './doc-folders.js';
+import { checkRequestFields, declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, type FieldInput } from './fields.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
-import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
-import { boardJsonText } from './json.js';
-import { checkSince, checkUnchangedSince, linkOfFields, requestEntryRemedy, requestInBothFiles, requestLinkRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
+import { checkSince, checkUnchangedSince, linkOfFields, requestEntryRemedy, requestInBothFiles, requestLinkRemedy, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
 import { firstStageOf, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
 import { storedTimeOf } from './stored-time.js';
-import { holdsBreak, lineIssue, shown, visibleLineIssue } from './text.js';
+import { noteIssue, shown, textIssue } from './text.js';
 import { trackIdIssue, trackNameIssue } from './tracks.js';
 
 /**
@@ -107,34 +94,20 @@ const requireState = (setup: BoardSetup, state: string | undefined): CliResult<s
   return states.includes(state) ? ok(state) : usageError(`unknown state ${shown(state)}; the states are: ${states.join(', ')}`);
 };
 
-const lineOf = (what: string, text: string, max: number): CliResult<string> => {
-  const issue = lineIssue(text, max);
+/** A text without the space at its ends. An empty text is a usage error (exit 2). */
+const textOf = (what: string, text: string): CliResult<string> => {
+  const issue = textIssue(text);
   return issue === null ? ok(text.trim()) : usageError(`the ${what} ${issue}`);
 };
 
-const optionalLineOf = (what: string, text: string | undefined, max: number): CliResult<string | undefined> =>
-  text === undefined ? ok(undefined) : lineOf(what, text, max);
+const optionalTextOf = (what: string, text: string | undefined): CliResult<string | undefined> =>
+  text === undefined ? ok(undefined) : textOf(what, text);
 
-/** One line as `lineOf` checks it, and a view shows it whole: a character that the display removes is refused (exit 2). */
-const shownLineOf = (what: string, text: string, max: number): CliResult<string> => {
-  const line = lineOf(what, text, max);
-  if (!line.ok) return line;
-  return removedByDisplay(line.value) ? usageError(`the ${what} holds a character that the screen does not show`) : line;
-};
-
-const optionalShownLineOf = (what: string, text: string | undefined, max: number): CliResult<string | undefined> =>
-  text === undefined ? ok(undefined) : shownLineOf(what, text, max);
-
+/** A note without the space at its ends: one line that is not empty. A fault is a usage error (exit 2) that names the note as `what`. */
 export const checkNoteText = (what: string, text: string): CliResult<string> => {
-  const line = shownLineOf(what, text, boardTextLimits.maxNoteChars);
-  if (!line.ok || line.value === text) return line;
-  // Trim must not hide a line break or an invisible character at either end.
-  const issue = visibleLineIssue(text);
-  return issue === null ? line : usageError(`the ${what} ${issue}`);
+  const issue = noteIssue(text);
+  return issue === null ? ok(text.trim()) : usageError(`the ${what} ${issue}`);
 };
-
-export const checkMessageLine = (message: string): CliResult<void> =>
-  visibleLineIssue(message) === null ? ok(undefined) : failure('the item commit subject is not one visible line');
 
 /** The fields of the contract as the typed text that `resolveFields` checks. */
 const inputsOf = (fields: FieldValues | undefined): FieldInput[] =>
@@ -179,13 +152,13 @@ export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<
   }
   const status = requireState(setup, input.state);
   if (!status.ok) return status;
-  const title = lineOf('title', input.title, boardTextLimits.maxTitleChars);
+  const title = textOf('title', input.title);
   if (!title.ok) return title;
-  const text = optionalLineOf('text', input.text, boardTextLimits.maxTextChars);
+  const text = optionalTextOf('text', input.text);
   if (!text.ok) return text;
   const inputs = itemFieldsOf(setup, input);
   if (!inputs.ok) return inputs;
-  const fields = resolveFields(setup.config, itemTarget, inputs.value, { complete: true });
+  const fields = resolveFields(setup.config, itemTarget, inputs.value);
   if (!fields.ok) return fields;
   const issues = checkIssues(input.issues);
   if (!issues.ok) return issues;
@@ -219,23 +192,14 @@ export interface ItemChanges {
 
 export const hasItemMove = (changes: ItemChanges): boolean => changes.state !== undefined || changes.stage !== undefined;
 
-/** The text shows as one line with no hidden character, else a usage error (exit 2). */
-export const checkBoardText = (what: string, text: string): CliResult<void> => {
-  const issue = visibleLineIssue(text);
-  return issue === null ? ok(undefined) : usageError(`the ${what} ${issue}`);
-};
-
 const clearKeysOf = (setup: BoardSetup, patch: ItemPatch, inputs: readonly FieldInput[]): CliResult<readonly string[]> => {
   const declared = declaredFields(setup.config, itemTarget);
   const core = [boardKeys.epic, boardKeys.track];
   const keys = new Set<string>();
   for (const name of patch.clear ?? []) {
-    const safe = checkBoardText('field name to clear', name);
-    if (!safe.ok) return safe;
     const field = declared.find((entry) => entry.name === name);
     const key = core.find((entry) => entry === name) ?? field?.name;
     if (key === undefined) return usageError('the name to clear is not an optional item field, epic or track');
-    if (field?.required === true) return usageError(`can not clear the required field ${key}`);
     if ((key === boardKeys.epic && patch.epic !== undefined) || (key === boardKeys.track && patch.track !== undefined) ||
         inputs.some((input) => input.name === key)) {
       return usageError(`can not clear and set ${key} in one update`);
@@ -247,21 +211,16 @@ const clearKeysOf = (setup: BoardSetup, patch: ItemPatch, inputs: readonly Field
 
 /** Check the parts of an item update that do not need a board read. */
 export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemChanges> => {
-  const title = optionalLineOf('title', patch.title, boardTextLimits.maxTitleChars);
+  const title = optionalTextOf('title', patch.title);
   if (!title.ok) return title;
-  const text = optionalLineOf('text', patch.text, boardTextLimits.maxTextChars);
+  const text = optionalTextOf('text', patch.text);
   if (!text.ok) return text;
   const given = itemFieldsOf(setup, patch);
   if (!given.ok) return given;
   const inputs = given.value;
   const clear = clearKeysOf(setup, patch, inputs);
   if (!clear.ok) return clear;
-  for (const [what, value] of [[flags.state, patch.state], [flags.stage, patch.stage]] as const) {
-    if (value === undefined) continue;
-    const safe = checkBoardText(what, value);
-    if (!safe.ok) return safe;
-  }
-  const fields = resolveFields(setup.config, itemTarget, inputs, { complete: false });
+  const fields = resolveFields(setup.config, itemTarget, inputs);
   if (!fields.ok) return fields;
   const issues = checkIssues(patch.issues, patch.removeIssues);
   if (!issues.ok) return issues;
@@ -353,9 +312,9 @@ const optionOf = (option: DecisionAskInput['options'][number]): CliResult<Stored
       `the option key ${shown(option.key)} is not a token: 1 to ${boardLimits.maxTokenChars} letters, digits, dots, underscores or hyphens`,
     );
   }
-  const text = shownLineOf(`text of option ${option.key}`, option.text, boardTextLimits.maxOptionChars);
+  const text = textOf(`text of option ${option.key}`, option.text);
   if (!text.ok) return text;
-  const why = optionalShownLineOf(`${optionKeys.why} of option ${option.key}`, option.why, boardTextLimits.maxWhyChars);
+  const why = optionalTextOf(`${optionKeys.why} of option ${option.key}`, option.why);
   if (!why.ok) return why;
   return ok({
     [optionKeys.key]: option.key,
@@ -386,19 +345,16 @@ const requestFieldsOf = (input: readonly RequestField[], link: RequestLink | und
     { label: requestLinkLabels.ref, text: link.ref },
     { label: requestLinkLabels.head, text: link.head },
   ];
-  if (input.length + linkFields.length > boardTextLimits.maxRequestFields) {
-    return usageError(`a ${requestWords.request} holds at most ${boardTextLimits.maxRequestFields} fields`);
-  }
   const labels = new Set<string>();
   const fields: RequestField[] = [];
   for (const [index, field] of [...linkFields, ...input].entries()) {
-    const label = shownLineOf(`field ${requestFieldKeys.label}`, field.label, boardTextLimits.maxFieldLabelChars);
+    const label = textOf(`field ${requestFieldKeys.label}`, field.label);
     if (!label.ok) return label;
     if (index >= linkFields.length && LINK_LABELS.has(label.value.toLowerCase())) {
       return usageError(`the field label ${shown(label.value)} is reserved for a ${requestWords.request} link`);
     }
     if (labels.has(label.value)) return usageError(`the field label ${shown(label.value)} is used twice`);
-    const text = shownLineOf(`field ${requestFieldKeys.text}`, field.text, boardTextLimits.maxFieldTextChars);
+    const text = textOf(`field ${requestFieldKeys.text}`, field.text);
     if (!text.ok) return text;
     labels.add(label.value);
     fields.push({ label: label.value, text: text.value });
@@ -406,31 +362,22 @@ const requestFieldsOf = (input: readonly RequestField[], link: RequestLink | und
   return ok(fields);
 };
 
-/** The form of each doc of a request, for a new list and for a stored list. The connector checks the place and the file of a new link. */
+/** The docs of a request, for a new list and for a stored list. The connector checks the file of a new link. */
 const requestDocsOf = (input: readonly string[]): CliResult<readonly string[]> => {
-  if (input.length > boardTextLimits.maxRequestDocs) return usageError(`a ${requestWords.request} holds at most ${boardTextLimits.maxRequestDocs} docs`);
   const paths = new Set<string>();
   for (const path of input) {
-    const checked = checkStoredDoc(path, commandLines.requestAdd);
-    if (!checked.ok) return checked;
-    if (paths.has(path)) return usageError(checked.value.kind === 'web' ? 'a web address is used twice' : `the doc path ${shown(path)} is used twice`);
+    const issue = textIssue(path);
+    if (issue !== null) return usageError(`a doc ${issue}`);
+    if (paths.has(path)) return usageError(`the doc ${shown(path)} is used twice`);
     paths.add(path);
   }
   return ok([...paths]);
 };
 
-const requestTitleText = (title: string): CliResult<string> => shownLineOf(decisionKeys.title, title, boardTextLimits.maxTitleChars);
-
-const requestQuestionText = (question: string): CliResult<string> =>
-  holdsBreak(question.trim())
-    ? failure(`cannot write ${files.waiting}: the question holds a line break, a control character or a mark of text direction`)
-    : shownLineOf(decisionKeys.question, question, boardTextLimits.maxQuestionChars);
-
-const OPTION_COUNT = `a decision needs 1 to ${boardTextLimits.maxOptions} options`;
+const OPTION_COUNT = 'a decision needs one option or more';
 
 /** The options as the waiting file stores them. The kind decides if an empty list is valid. */
 const requestOptionsOf = (options: DecisionAskInput['options']): CliResult<readonly Stored[]> => {
-  if (options.length > boardTextLimits.maxOptions) return usageError(OPTION_COUNT);
   const keys = new Set<string>();
   const stored: Stored[] = [];
   for (const option of options) {
@@ -444,8 +391,7 @@ const requestOptionsOf = (options: DecisionAskInput['options']): CliResult<reado
 };
 
 /**
- * A request has a one-line title, a one-line question and 1 to 9 options. An information request can have no options.
- * A line break in the question is a failure (exit 1) that names the waiting file. The other faults are usage errors (exit 2).
+ * A request has a title, a question and one option or more. An information request can have no options. A fault is a usage error (exit 2).
  */
 export const checkDecision = (input: DecisionAskInput): CliResult<CheckedDecision> => {
   const kind = requestKindOf(input.kind);
@@ -454,9 +400,9 @@ export const checkDecision = (input: DecisionAskInput): CliResult<CheckedDecisio
   if (!fields.ok) return fields;
   const docs = requestDocsOf(input.docs ?? []);
   if (!docs.ok) return docs;
-  const title = requestTitleText(input.title);
+  const title = textOf(decisionKeys.title, input.title);
   if (!title.ok) return title;
-  const question = requestQuestionText(input.question);
+  const question = textOf(decisionKeys.question, input.question);
   if (!question.ok) return question;
   if (input.options.length === 0 && kind.value !== requestKinds.information) return usageError(OPTION_COUNT);
   const options = requestOptionsOf(input.options);
@@ -477,9 +423,9 @@ export const checkRequestPatch = (patch: RequestPatch): CliResult<CheckedRequest
   if (!kind.ok) return kind;
   const fields = patch.fields === undefined ? ok(undefined) : requestFieldsOf(patch.fields, undefined);
   if (!fields.ok) return fields;
-  const title = patch.title === undefined ? ok(undefined) : requestTitleText(patch.title);
+  const title = optionalTextOf(decisionKeys.title, patch.title);
   if (!title.ok) return title;
-  const question = patch.question === undefined ? ok(undefined) : requestQuestionText(patch.question);
+  const question = optionalTextOf(decisionKeys.question, patch.question);
   if (!question.ok) return question;
   const options = patch.options === undefined ? ok(undefined) : requestOptionsOf(patch.options);
   if (!options.ok) return options;
@@ -493,135 +439,9 @@ export const checkRequestPatch = (patch: RequestPatch): CliResult<CheckedRequest
   });
 };
 
-/**
- * Why a path can not be linked. A `form` fault is a path that is no plain path of the factory folder (a usage error, exit 2). A
- * `place` fault is a plain path that the place rule refuses (a security stop, exit 4). The reason is a phrase for a message
- * ("the path ... <reason>"). It holds no text of the path.
- */
-interface DocPathIssue {
-  readonly kind: 'form' | 'place';
-  readonly reason: string;
-}
-
-/**
- * The reason that a path names the local config at the top of the factory folder, or null. The local config holds the personal values
- * of the owner, so no doc link names it, in any letter case and on every platform.
- */
-const localConfigReason = (path: string): string | null =>
-  projectFolderKey(path) === projectFolderKey(files.localConfig)
-    ? `${files.localConfig} holds the settings of one person on one machine`
-    : null;
-
-const plainPathFault = (path: string): string | null => {
-  if (path === '') return 'is empty';
-  if (visibleLineIssue(path) !== null) return 'holds a line break, a control character, a hidden character or a mark of text direction';
-  if (path.length > boardTextLimits.maxDocPathChars) return `is longer than ${boardTextLimits.maxDocPathChars} characters`;
-  if (path.includes('\\')) return 'holds a backslash';
-  return isPlainPath(path) ? null : `is not a plain relative path inside the ${places.folder}`;
-};
-
-/**
- * The one name check of the doc rule, or null for a path that passes. It reads the path text and no file. The write (`checkDocPath`)
- * and every view of a stored path call it, so they agree on each path. The checks run in this order: a plain path with no hidden
- * character, then the place rule. The plain path check keeps a doc inside the factory folder and bounds the text of a path. The place
- * rule refuses the local config at the top of the factory folder, in any letter case, because that file holds the personal values of
- * one person and a doc link can show it to a worker.
- */
-const docPathIssue = (path: string): DocPathIssue | null => {
-  const fault = plainPathFault(path);
-  if (fault !== null) return { kind: 'form', reason: fault };
-  const place = localConfigReason(path);
-  return place === null ? null : { kind: 'place', reason: `is refused: ${place}` };
-};
-
-/**
- * The name check of a doc of a request: the doc rule, and no part that starts with a dot. factory 0.7.0 reads a request strictly and
- * refuses such a part, so a stored one would stop each answer to that request there.
- */
-const requestDocPathIssue = (path: string): DocPathIssue | null => {
-  const issue = docPathIssue(path);
-  if (issue !== null) return issue;
-  return path.split('/').some((part) => part.startsWith('.'))
-    ? { kind: 'form', reason: `has a part that starts with a dot, and a ${requestWords.request} does not take one` }
-    : null;
-};
-
-const checkDocPath = (path: string, command: DocCommand): CliResult<string> => {
-  const issue = command === commandLines.itemDoc ? docPathIssue(path) : requestDocPathIssue(path);
-  if (issue === null) return ok(path);
-  const message = `the path ${shown(path)} ${issue.reason}`;
-  return issue.kind === 'form'
-    ? usageError(message)
-    : safetyRefusal(
-        message,
-        `Do not link the ${files.localConfig} of the ${places.folder}. Run "${commandText(command)}" again with another file.`,
-      );
-};
-
-/** Read a typed doc entry without opening a page or a file: a web link, a folder link or a path of the factory folder. */
-export const docEntryOf = (text: string, command: DocCommand): CliResult<DocEntry> => {
-  const link = linkEntryOf(text, command);
-  if (link !== null) return link;
-  const path = checkDocPath(text, command);
-  return path.ok ? ok({ kind: 'factory-path', text }) : path;
-};
-
-/**
- * The form of a doc that a request can hold. A plain factory path passes first, because an old request can hold a file name with a
- * colon, such as `guide:plan.md`. The check reads the text only, so it needs no config and gives one answer.
- */
-export const checkStoredDoc = (text: string, command: RequestDocCommand): CliResult<DocEntry> =>
-  requestDocPathIssue(text) === null ? ok({ kind: 'factory-path', text }) : docEntryOf(text, command);
-
 /** A request id of the form `D-n`. The form check comes first, because the id goes into the text of a commit. */
 export const checkRequestId = (id: string): CliResult<string> =>
   boardIds.request.test(id) ? ok(id) : usageError(`${shown(id)} is not a ${requestWords.request} id; a ${requestWords.request} id looks like D-12`);
-
-/** The row of a queue write after its input check: the optional parts are as the person gave them. */
-export interface CheckedRow {
-  readonly name: string;
-  readonly items: readonly string[] | undefined;
-  readonly note: string | undefined;
-  readonly releaseGroup: string | undefined;
-  readonly fields: FieldValues;
-  readonly position: number | undefined;
-}
-
-const rowItemsIssue = (items: readonly string[]): CliResult<void> => {
-  if (items.length > queueLimits.maxRowItems) return usageError(`a row of the queue holds at most ${queueLimits.maxRowItems} items`);
-  const seen = new Set<string>();
-  for (const id of items) {
-    const valid = checkItemId(id);
-    if (!valid.ok) return valid;
-    if (seen.has(id)) return usageError(`the item ${id} is named twice`);
-    seen.add(id);
-  }
-  return ok(undefined);
-};
-
-/**
- * A queue write: a one-line name and note, a release group of one clean line, item ids of the form `B-n` with no repeat, owner fields
- * of the row that the setup declares, and a position from 1. Whether the items are on the board, and whether a field is required,
- * depend on the board and wait for the edit under the lock.
- */
-export const checkQueueRow = (setup: BoardSetup, input: QueueRowInput): CliResult<CheckedRow> => {
-  const name = lineOf(boardKeys.name, input.name, boardTextLimits.maxTitleChars);
-  if (!name.ok) return name;
-  const note = optionalLineOf(boardKeys.note, input.note, boardTextLimits.maxTextChars);
-  if (!note.ok) return note;
-  const releaseGroup = optionalShownLineOf(boardKeys.releaseGroup, input.releaseGroup, boardTextLimits.maxReleaseGroupChars);
-  if (!releaseGroup.ok) return releaseGroup;
-  if (input.items !== undefined) {
-    const items = rowItemsIssue(input.items);
-    if (!items.ok) return items;
-  }
-  const fields = resolveFields(setup.config, rowTarget, inputsOf(input.fields), { complete: false });
-  if (!fields.ok) return fields;
-  if (input.position !== undefined && !(Number.isInteger(input.position) && input.position >= 1)) {
-    return usageError('the position is a whole number from 1');
-  }
-  return ok({ name: name.value, items: input.items, note: note.value, releaseGroup: releaseGroup.value, fields: fields.value, position: input.position });
-};
 
 // The edits of a file that was read under the lock.
 
@@ -672,9 +492,9 @@ const withKeys = (record: Stored, entries: readonly (readonly [string, unknown])
 
 const withItems = (doc: BoardDoc, items: readonly unknown[]): Stored => ({ ...doc.top, [boardKeys.items]: items });
 
-/** Before the first epic record, keep the free text rules. With records, require an exact id. */
+/** Before the first epic record, take any text. With records, require an exact id. */
 const epicValueIn = (doc: BoardDoc, value: string | undefined): CliResult<string | undefined> => {
-  if (value === undefined || doc.epics.length === 0) return optionalShownLineOf(boardKeys.epic, value, boardTextLimits.maxEpicChars);
+  if (value === undefined || doc.epics.length === 0) return optionalTextOf(boardKeys.epic, value);
   const epic = findEpic(doc, value);
   return epic.ok ? ok(epic.value.id) : epic;
 };
@@ -870,21 +690,14 @@ const isItemNote = (entry: unknown): entry is ItemNote =>
 
 /** Check the stored list before the append. Keep every key of each earlier entry. */
 const withNote = (record: Stored, id: string, note: ItemNote, command: NoteCommand): CliResult<Stored> => {
-  const retryNote = noteCommand(id, command);
   const stored = record[boardKeys.notes];
   if (stored !== undefined && !(Array.isArray(stored) && stored.every(isItemNote))) {
     return failure(
       `${files.board}: the "${boardKeys.notes}" of ${id} is not a list of notes with text and time`,
-      `Check the item in ${files.board}, then run "${retryNote}" again.`,
+      `Check the item in ${files.board}, then run "${noteCommand(id, command)}" again.`,
     );
   }
   const current: readonly ItemNote[] = stored ?? [];
-  if (current.length >= boardTextLimits.maxItemNotes) {
-    return usageError(
-      `the item ${id} holds ${boardTextLimits.maxItemNotes} notes already, so it takes no more`,
-      `Take an old note out of "${boardKeys.notes}" in ${files.board}; the state-repo history keeps its text; then run "${retryNote}" again.`,
-    );
-  }
   return ok({ ...record, [boardKeys.notes]: [...current, { [boardKeys.text]: note.text, [boardKeys.noteAt]: note.at }] });
 };
 
@@ -945,36 +758,19 @@ export const checkWorkerField = (setup: BoardSetup): CliResult<string> => {
   return field === undefined ? usageError(`the setup names no ${roles.worker} field, so no item has a ${roles.worker}`) : ok(field);
 };
 
-/** The queue rows without the item. A row that lists it loses it, and a row that becomes empty goes. Every other row stays as it is. */
-const queueWithout = (doc: BoardDoc, id: string): { readonly rows: readonly Stored[]; readonly changed: boolean } => {
-  const rows: Stored[] = [];
-  let changed = false;
-  for (const row of doc.queue) {
-    const listed = rowItemsOf(row);
-    if (!listed.includes(id)) {
-      rows.push(row);
-      continue;
-    }
-    changed = true;
-    const left = listed.filter((entry) => entry !== id);
-    if (left.length > 0) rows.push({ ...row, [boardKeys.items]: left });
-  }
-  return { rows, changed };
-};
-
 /** The reason that the item can not record the head, or null: an item keeps the first head that it records. */
 export const headConflictOf = ({ id, record }: Pick<BoardItem, typeof boardKeys.id | 'record'>, head: string): string | null =>
   Object.hasOwn(record, boardKeys.mergedPrHead) && record[boardKeys.mergedPrHead] !== head ? `${id} records another head already` : null;
 
 /**
- * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage), the
- * closed state and the head of the check. The id leaves each queue row that lists it.
+ * Record a passed check in the item. The item gets the stage of the check (any listed stage), the closed state and the head of the
+ * check.
  * When the board changes, an item with no result gets the stage, reference and time as its result. A stored result stays as it is.
  *
  * `workerName` is the worker that the check bound to the item (null for none). The item must still hold exactly that worker in the
  * worker field, else the check read another item than the one that is on the board now: exit 1, nothing changes. An item that
  * records another head is exit 1 too. Two items can record the same head, because one change can end the work of both.
- * An item that holds the stage, the state and the head already, and that no queue row lists, is a rerun: the edit gives no top object.
+ * An item that holds the stage, the state and the head already is a rerun: the edit gives no top object.
  *
  * The item gets `at`, the exact time of the record, as the time of its stage (`boardKeys.stageAt`) only when the stored stage differs
  * from the stage of the check. An item that holds the stage already keeps its stored time, so a rerun changes nothing.
@@ -1009,13 +805,11 @@ export const recordCheckedIn = (
   ];
   if (record[boardKeys.stage] !== target.value.stage) entries.push([boardKeys.stageAt, at]);
   const next = withKeys(record, entries);
-  const queue = queueWithout(doc, id);
-  if (!next.changed && !queue.changed) return ok({ top: null, value: false });
+  if (!next.changed) return ok({ top: null, value: false });
   const updated = Object.hasOwn(record, boardKeys.result) ? next.record : {
     ...next.record, [boardKeys.result]: { kind: checked.stage, ref: checked.ref, at },
   };
-  const top = withItem(doc, id, updated);
-  return ok({ top: queue.changed ? { ...top, [doc.queueKey]: queue.rows } : top, value: true });
+  return ok({ top: withItem(doc, id, updated), value: true });
 };
 
 /**
@@ -1032,25 +826,17 @@ export const formerWorkersOf = (record: Stored, id: string, command: string, res
   );
 };
 
-/** Add the worker to the list once, if the list holds text and has room. */
+/** Add the worker to the list once, if the list holds text. */
 const markFormerWorker = (record: Stored, id: string, worker: string, command: string): CliResult<Stored> => {
   const former = formerWorkersOf(record, id, command, ` ${id}`);
   if (!former.ok) return former;
   if (former.value.includes(worker)) return ok(record);
-  if (former.value.length >= markLimits.maxFormerWorkers) {
-    return usageError(
-      `the item ${id} names ${markLimits.maxFormerWorkers} former ${roles.worker}s already, so it takes no more`,
-      `Take a former ${roles.worker} out of the "${boardKeys.unassignedFrom}" of the item in ${files.board}, then run "${commandText(command)} ${id}" again.`,
-    );
-  }
   return ok({ ...record, [boardKeys.unassignedFrom]: [...former.value, worker] });
 };
 
 /**
  * Take the worker off an item: delete the worker key and add the worker to the list of former workers of the item, once. The state,
- * the stage and every other key stay. A worker field that does not hold text is a usage error (exit 2), and so is a list of former
- * workers that is full and does not name the worker (`markLimits.maxFormerWorkers`): the edit then stops, and the worker
- * field stays as it is. A stored list that is not a list of text is a failure (exit 1). The value is the former worker.
+ * the stage and every other key stay. A worker field that does not hold text is a usage error (exit 2). A stored list that is not a list of text is a failure (exit 1). The value is the former worker.
  */
 export const unassignIn = (doc: BoardDoc, id: string, workerField: string): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);
@@ -1069,9 +855,8 @@ export const unassignIn = (doc: BoardDoc, id: string, workerField: string): CliR
 };
 
 /**
- * Add a path to the `docs` of an item. A path that the item has stays once. A new path is a usage error (exit 2) when the item holds
- * `boardTextLimits.maxItemDocs` paths already; a longer list that a hand edit made is read as it is. The value is true when the
- * path is new, and false when the item had it and the file stays as it is.
+ * Add a path to the `docs` of an item, or remove it. A path that the item has stays once. The value is true when the edit changes the
+ * list, and false when the file stays as it is.
  */
 export const linkDocIn = (doc: BoardDoc, id: string, path: string, remove = false): CliResult<Edit<boolean>> => {
   const found = itemAt(doc, id);
@@ -1082,12 +867,6 @@ export const linkDocIn = (doc: BoardDoc, id: string, path: string, remove = fals
   }
   const current: readonly unknown[] = docs ?? [];
   if (current.includes(path) !== remove) return ok({ top: null, value: false });
-  if (!remove && current.length >= boardTextLimits.maxItemDocs) {
-    return usageError(
-      `the item ${id} holds ${boardTextLimits.maxItemDocs} docs already, so it takes no more`,
-      `Run "${commandText(commandLines.itemDoc)} ${id} TEXT ${flagText(flags.remove)}" with the exact stored text to remove one doc.`,
-    );
-  }
   const next = remove ? current.filter((entry) => entry !== path) : [...current, path];
   const record: Record<string, unknown> = { ...found.value.record, [boardKeys.docs]: next };
   if (next.length === 0) delete record[boardKeys.docs];
@@ -1095,12 +874,11 @@ export const linkDocIn = (doc: BoardDoc, id: string, path: string, remove = fals
 };
 
 /**
- * Add a track at the end of the list. The first track creates the `tracks` key at the end of the file. A track id that exists, and a
- * 31st track, are usage errors (exit 2). The value is the id.
+ * Add a track at the end of the list. The first track creates the `tracks` key at the end of the file. A track id that exists is a
+ * usage error (exit 2). The value is the id.
  */
 export const addTrackIn = (doc: BoardDoc, track: TrackAddInput): CliResult<Edit<string>> => {
   if (doc.tracks.some((entry) => entry.id === track.id)) return usageError(`the track ${track.id} exists already`);
-  if (doc.tracks.length >= trackLimits.maxTracks) return usageError(`the board has at most ${trackLimits.maxTracks} tracks`);
   const stored = { [boardKeys.id]: track.id, [boardKeys.name]: track.name, [boardKeys.roadmap]: track.roadmap };
   return ok({ top: { ...doc.top, [boardKeys.tracks]: [...listAt(doc.top, boardKeys.tracks), stored] }, value: track.id });
 };
@@ -1146,19 +924,7 @@ export const askIn = (
     ...(decision.fields.length === 0 ? {} : { [decisionKeys.fields]: decision.fields }),
     ...(decision.docs.length === 0 ? {} : { [decisionKeys.docs]: decision.docs }),
   };
-  const fits = requestSizeOf(stored);
-  if (!fits.ok) return fits;
   return ok({ top: { ...waiting.top, [waitingKeys.items]: [...listAt(waiting.top, waitingKeys.items), stored] }, value: id.value });
-};
-
-/** The size of the final entry alone, in board JSON form. */
-const requestSizeOf = (record: Stored, existing = false): CliResult<void> => {
-  const text = boardJsonText(record);
-  if (!text.ok) return text;
-  const cap = boardTextLimits.maxRequestBytes;
-  if (Buffer.byteLength(text.value, 'utf8') <= cap) return ok(undefined);
-  const message = `a ${requestWords.request} holds at most ${cap} bytes in ${files.waiting}`;
-  return existing ? failure(message) : usageError(message);
 };
 
 const requestAt = (waiting: WaitingDoc, id: string): CliResult<WaitingItem> => {
@@ -1200,31 +966,19 @@ export const linkRequestDocIn = (waiting: WaitingDoc, id: string, path: string, 
   const entry = requestAt(waiting, id);
   if (!entry.ok) return entry;
   const found = entry.value;
-  const partIssue = requestPartLimitIssue(found.record);
-  if (partIssue !== null) return failure(`${files.waiting}: ${id}: ${partIssue}`);
   const docs = storedRequestDocs(found.record, id);
   if (!docs.ok) return docs;
   const checked = requestDocsOf(docs.value);
   if (!checked.ok) return failure(`${files.waiting}: the "${decisionKeys.docs}" of ${id} is invalid: ${checked.error.message}`);
   const current = checked.value;
   if (current.includes(path)) return ok({ top: null, value: false });
-  if (current.length >= boardTextLimits.maxRequestDocs) {
-    return usageError(
-      `the ${requestWords.request} ${id} holds ${boardTextLimits.maxRequestDocs} docs already, so it takes no more`,
-      `Run "${requestDocRemoveLine(id)}" with the exact stored text to remove one doc.`,
-    );
-  }
-  const storedSize = requestSizeOf(found.record, true);
-  if (!storedSize.ok) return storedSize;
   const record = withChangeTime(id, { ...found.record, [decisionKeys.docs]: [...current, path] }, at);
   if (!record.ok) return record;
-  const fits = requestSizeOf(record.value);
-  if (!fits.ok) return fits;
   return ok({ top: withRequest(waiting, id, record.value), value: true });
 };
 
 /**
- * Remove each doc with exactly this stored text and set the change time. It checks no form, no count and no size, so it can take a bad
+ * Remove each doc with exactly this stored text and set the change time. It checks no form, so it can take a bad
  * or an old text off any list. The last remove deletes the key. A text that is not there leaves the file text as it is.
  */
 export const removeRequestDocIn = (waiting: WaitingDoc, id: string, text: string, at: string): CliResult<Edit<boolean>> => {
@@ -1290,9 +1044,6 @@ export const updateRequestIn = (
   if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, requestLinkRemedy);
   const storedFields = record[decisionKeys.fields];
   const linkFields: readonly unknown[] = link.value !== null && Array.isArray(storedFields) ? storedFields.filter(isLinkField) : [];
-  if (patch.fields !== undefined && linkFields.length + patch.fields.length > boardTextLimits.maxRequestFields) {
-    return usageError(`a ${requestWords.request} holds at most ${boardTextLimits.maxRequestFields} fields`);
-  }
   const storedOptions = record[decisionKeys.options];
   if (
     patch.kind !== undefined && patch.kind !== requestKinds.information && patch.options === undefined &&
@@ -1319,8 +1070,6 @@ export const updateRequestIn = (
   }
   const changed = withChangeTime(id, next, at);
   if (!changed.ok) return changed;
-  const fits = requestSizeOf(changed.value, !requestSizeOf(record).ok);
-  if (!fits.ok) return fits;
   return ok({
     top: withRequest(waiting, id, changed.value),
     value: { id, title, changedAt: storedTimeOf(changed.value[decisionKeys.changedAt]), changed: true },
@@ -1350,26 +1099,17 @@ export const settleRequestIn = (
 
 declare const checkedSettlementMark: unique symbol;
 
-/** A settlement with a checked name and bounded decision text. */
+/** A settlement with a checked name and decision text. */
 export type CheckedSettlement = RequestSettlement & { readonly [checkedSettlementMark]: true };
 
-/** The name of who gave an answer: one visible line. A fault is a usage error (exit 2). */
-export const checkGivenBy = (name: string): CliResult<string> => shownLineOf(`name of ${flagText(flags.madeBy)}`, name, boardTextLimits.maxGivenByChars);
-
-/** Why a decision text can not be stored, or null. The limit is not the limit of an item text or of a note. */
-const decisionTextIssue = (text: string): string | null => {
-  const { maxDecisionChars, maxDecisionLines } = boardTextLimits;
-  if (text.length > maxDecisionChars) return `is longer than ${maxDecisionChars} characters`;
-  if (text.includes('\t') || removedByDisplay(text)) return 'holds a control or hidden character';
-  if (text.split('\n').length > maxDecisionLines) return `has more than ${maxDecisionLines} lines`;
-  return text.trim() === '' ? 'is empty' : null;
-};
+/** The name of who gave an answer. A fault is a usage error (exit 2). */
+export const checkGivenBy = (name: string): CliResult<string> => textOf(`name of ${flagText(flags.madeBy)}`, name);
 
 /** The checked form of a settlement. A fault is a usage error (exit 2). */
 const settle = ({ decision, givenBy, since }: RequestSettlement): CliResult<CheckedSettlement> => {
   const name = givenBy === undefined ? ok(undefined) : checkGivenBy(givenBy);
   if (!name.ok) return name;
-  const issue = decisionTextIssue(decision);
+  const issue = textIssue(decision);
   if (issue !== null) return usageError(`the ${decisionLogKeys.decision} ${issue}`);
   const pin = since === undefined ? ok(undefined) : checkSince(since);
   if (!pin.ok) return pin;
@@ -1390,9 +1130,9 @@ export interface CheckedLogEntry {
   readonly settlement: CheckedSettlement;
 }
 
-/** A logged decision: a one-line title and a decision. A fault is a usage error (exit 2). */
+/** A logged decision: a title and a decision. A fault is a usage error (exit 2). */
 export const checkLogEntry = (input: DecisionLogInput): CliResult<CheckedLogEntry> => {
-  const title = lineOf('title', input.title, boardTextLimits.maxTitleChars);
+  const title = textOf('title', input.title);
   if (!title.ok) return title;
   const { decision, givenBy } = input;
   const settlement = settle({ decision, ...(givenBy === undefined ? {} : { givenBy }) });
@@ -1425,8 +1165,6 @@ export const checkRequestClose = (
   if (found === undefined) return usageError(`${files.waiting} has no ${requestWords.request} ${shown(id)}`);
   if (log.rows.some((row) => row.id === id)) return requestInBothFiles(id);
   if (settlement !== undefined) {
-    const issue = requestPartLimitIssue(found.record);
-    if (issue !== null) return usageError(`${requestWords.request} ${id}: ${issue}`);
     if (settlement.since !== undefined) {
       const version = requestVersionOf(id, found.record);
       if (!version.ok) return version;
@@ -1510,67 +1248,4 @@ export const logDecisionIn = (
     ...givenByKeyOf(settlement),
   };
   return ok({ top: { ...log.top, [decisionLogKeys.rows]: [...listAt(log.top, decisionLogKeys.rows), row] }, value: id.value });
-};
-
-/** True when the stored value is a list that holds exactly these ids, in this order. */
-const holdsItems = (stored: unknown, items: readonly string[]): boolean =>
-  Array.isArray(stored) && stored.length === items.length && items.every((id, at) => stored[at] === id);
-
-/** A required field of the rows that the new row does not set, or undefined. */
-const missingRowField = (setup: BoardSetup, fields: FieldValues): string | undefined =>
-  declaredFields(setup.config, rowTarget).find((field) => field.required && !Object.hasOwn(fields, field.name))?.name;
-
-const matchingRows = (doc: BoardDoc, name: string): readonly number[] =>
-  doc.queue.flatMap((record, at) => rowNameOf(record) === name ? [at] : []);
-
-export const removeRowIn = (doc: BoardDoc, name: string): CliResult<Edit<string>> => {
-  const matches = matchingRows(doc, name);
-  if (matches.length > 1) return usageError('the queue has two rows with that exact name');
-  const at = matches[0];
-  if (at === undefined) return usageError('the queue has no row with that exact name');
-  return ok({ top: { ...doc.top, [doc.queueKey]: doc.queue.filter((_, index) => index !== at) }, value: name });
-};
-
-/**
- * Add a row to the queue, change a row, or move it. The row is found by its name: a name that no row has makes a new row, and a name
- * that two rows have is a usage error. Every item id must be on the board (a closed item is). A new row needs every required field of
- * the rows, and the queue holds at most `queueLimits.maxRows` rows. A part that is left out stays as it is, and a change keeps every
- * other key of the row, the release flag among them. A row with the values that it has, at the place that it has, changes nothing.
- */
-export const setRowIn = (doc: BoardDoc, setup: BoardSetup, row: CheckedRow): CliResult<Edit<QueueRowSet>> => {
-  const matches = matchingRows(doc, row.name);
-  if (matches.length > 1) return usageError(`the queue has two rows with the name ${shown(row.name)}`);
-  const unknown = row.items?.find((id) => !doc.items.some((item) => item.id === id));
-  if (unknown !== undefined) return usageError(`${files.board} has no item ${unknown}`);
-  const old = matches[0];
-  const created = old === undefined;
-  if (created) {
-    if (doc.queue.length >= queueLimits.maxRows) return usageError(`the queue has at most ${queueLimits.maxRows} rows`);
-    const missing = missingRowField(setup, row.fields);
-    if (missing !== undefined) return usageError(`the field ${missing} is required`);
-  }
-  // The places are counted from 1. A new row can go after the last row, and an old row stays in the places of the queue.
-  const lastPlace = created ? doc.queue.length + 1 : doc.queue.length;
-  if (row.position !== undefined && row.position > lastPlace) return usageError(`the position is 1 to ${lastPlace}`);
-  const place = row.position ?? (created ? lastPlace : old + 1);
-  const current: Stored = created ? { [boardKeys.name]: row.name } : (doc.queue[old] ?? {});
-  const entries: [string, unknown][] = [];
-  const itemsChanged = created || (row.items !== undefined && !holdsItems(current[boardKeys.items], row.items));
-  if (itemsChanged) entries.push([boardKeys.items, row.items ?? []]);
-  if (row.note !== undefined) entries.push([boardKeys.note, row.note]);
-  if (row.releaseGroup !== undefined) entries.push([boardKeys.releaseGroup, row.releaseGroup]);
-  entries.push(...Object.entries(row.fields));
-  const next = withKeys(current, entries);
-  const others = created ? doc.queue : doc.queue.filter((_, at) => at !== old);
-  const rows = [...others.slice(0, place - 1), next.record, ...others.slice(place - 1)];
-  const changed = created || next.changed || place !== old + 1;
-  const value: QueueRowSet = {
-    name: row.name,
-    position: place,
-    items: rowItemsOf(next.record),
-    releaseGroup: rowReleaseGroupOf(next.record),
-    created,
-    changed,
-  };
-  return ok({ top: changed ? { ...doc.top, [doc.queueKey]: rows } : null, value });
 };

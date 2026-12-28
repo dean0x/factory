@@ -53,8 +53,6 @@ export interface TmuxFixture {
    * remain-on-exit for the window. With remain-on-exit the session stays, and its coordinator counts as ended.
    */
   readonly programEndsAtOnce?: boolean;
-  /** Every new pane starts in this folder and not in the folder of `-c`, as tmux does when it can not use that one. */
-  readonly startsElsewhere?: string;
   /** The program of each pane that `split-window` makes ends at once. The pane stays, as a dead pane. */
   readonly newPanesEndAtOnce?: boolean;
   /** The text that `capture-pane -p` prints for each pane that `split-window` makes (see `PaneFixture.screen`). Default: empty. */
@@ -78,8 +76,6 @@ export interface TmuxFixture {
    * prints `1` for the format `pane_in_mode`, and every other pane prints `0`. Default: none.
    */
   readonly panesInMode?: readonly string[];
-  /** Pane ids for which tmux shares input with other panes. */
-  readonly synchronizedPanes?: readonly string[];
   /** Panes that have ended and print an empty `pane_pid`, by pane id. */
   readonly deadPanesWithoutPid?: readonly string[];
 }
@@ -202,9 +198,6 @@ type PaneMore = Omit<PaneFixture, 'session' | 'window'>;
  */
 const startFolderOf = (command: readonly string[], session: string): string =>
   after(command, '-c').replace(/##(?!\[)|#S/g, (found) => (found === '#S' ? session : '#'));
-
-/** The words of a tmux call with no global flag. `-u` says that the client reads UTF-8, so it changes no command. */
-const withoutGlobalFlags = (args: readonly string[]): readonly string[] => (args[0] === '-u' ? args.slice(1) : args);
 
 /** The words after `--`: the program of a new pane. */
 const programOf = (command: readonly string[]): readonly string[] =>
@@ -520,10 +513,6 @@ export const tmuxHandler = (
         return activeIn(pane.session, pane.window) === pane ? '1' : '0';
       case 'pane_in_mode':
         return modeScreens.has(pane.id) ? '1' : '0';
-      case 'pane_synchronized':
-        return fixture.synchronizedPanes?.includes(pane.id) ? '1' : '0';
-      case 'pane_current_path':
-        return pane.cwd ?? '';
       case 'pane_index':
         return String(panesOfWindow(pane.session, pane.window).indexOf(pane));
       case 'session_name':
@@ -581,7 +570,7 @@ export const tmuxHandler = (
         if (sessions.has(name)) return exited(1, '', 'duplicate session\n');
         sessions.set(name, null);
         addPane(name, after(rest, '-n') || '0', {
-          cwd: fixture.startsElsewhere ?? startFolderOf(rest, name), command: programOf(rest),
+          cwd: startFolderOf(rest, name), command: programOf(rest),
           ...(fixture.coordinatorScreen === undefined ? {} : { screen: fixture.coordinatorScreen }),
         });
         return exited(0);
@@ -590,7 +579,7 @@ export const tmuxHandler = (
         const session = targetSession(command);
         const name = after(rest, '-n') || String((windows.get(session) ?? []).length);
         if ((windows.get(session) ?? []).includes(name)) return exited(1, '', `duplicate window: ${name}\n`);
-        const cwd = fixture.startsElsewhere ?? startFolderOf(rest, session);
+        const cwd = startFolderOf(rest, session);
         return printed(command, addPane(session, name, { cwd, command: programOf(rest) }));
       }
       case 'split-window': {
@@ -602,7 +591,7 @@ export const tmuxHandler = (
         }
         splitsSinceTile.set(`${where.session}:${where.window}`, splits + 1);
         const pane = addPane(where.session, where.window, {
-          cwd: fixture.startsElsewhere ?? startFolderOf(rest, where.session),
+          cwd: startFolderOf(rest, where.session),
           command: programOf(rest),
           dead: fixture.newPanesEndAtOnce === true,
           ...(fixture.newPaneScreen === undefined ? {} : { screen: fixture.newPaneScreen }),
@@ -754,7 +743,7 @@ export const tmuxHandler = (
   const handler: RunHandler = (call) => {
     calls.push(call);
     if (call.command !== 'tmux' || version === null) return missingProgram(call.command);
-    const chain = chainOf(withoutGlobalFlags(call.args));
+    const chain = chainOf(call.args);
     let result = exited(0);
     for (const command of chain) {
       result = execute(command, call.input);

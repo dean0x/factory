@@ -1,14 +1,14 @@
 import { join } from 'node:path';
 import { parseBlocks, sha256Hex } from '../blocks/managed.js';
 import { isAddedAsNewBlock, renamedFromOf, type BlockStatus } from '../blocks/status.js';
+import { openQueueRowsOf } from '../board/queue.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
-import { localFileAccess, requireInit } from '../config/load.js';
+import { hasLocalFile, requireInit } from '../config/load.js';
 import { mixConfigValue, SPLIT_SCHEMA_VERSION } from '../config/schema.js';
 import { GIT_ENTRY } from '../core/git.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { stepsBetween, type FileStep, type RootMove } from '../migrate/files.js';
 import { readFileState, refuse } from '../migrate/inspect.js';
 import { planMigrations, runMigrations, type Migration } from '../migrate/runner.js';
@@ -22,23 +22,20 @@ import {
   maxFileBytes,
   mergeBlockNames,
   overwriteCommand,
-  removeMergeRule,
   places,
   program,
   roles,
   setupBlockNames,
   setupFileOf,
   workerFileWarning,
-  packetApplyOf,
   type CommandName,
 } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
-import { locateShareList, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
-import { rootGitignoreOf, shareDropWarning, stateGitignoreOf } from '../state/gitignore.js';
+import { locateShareList } from '../state/files.js';
+import { rootGitignoreOf, stateGitignoreOf } from '../state/gitignore.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
-import type { MergePacket } from './packet-data.js';
 import type { BlockSet, UpgradeFile, UpgradeSpec } from './spec.js';
 import type { TemplateFilePlan } from './template-files.js';
 
@@ -79,9 +76,7 @@ export interface BlockPlan {
   readonly from: number | null;
   /** The merged body, when both the owner and the package changed the block. */
   readonly merged?: string;
-  /** Private packet data. The command reports only its binding summary. */
-  readonly packet?: MergePacket;
-  /** Why the block cannot be changed. */
+  /** Why the block cannot be changed, or why the edited text stays. */
   readonly reason?: string;
 }
 
@@ -104,7 +99,7 @@ export const planFile = async (deps: Deps, path: string, file: UpgradeFile): Pro
     case 'unparsable':
     case 'invalid':
     case 'newer':
-    case 'unsafe':
+    case 'not-a-file':
       return refuse(state, file.spec.file);
     default: {
       const unreachable: never = state;
@@ -120,8 +115,7 @@ export const planFile = async (deps: Deps, path: string, file: UpgradeFile): Pro
 export type LocalPlan = FilePlan | { readonly kind: 'create' };
 
 /**
- * Plan the local file. A local file that another account owns, or that others can write, stops the upgrade (exit 4).
- * A missing local file next to a current shared file stops it too (exit 2), and nothing is written.
+ * Plan the local file. A missing local file next to a current shared file stops the upgrade (exit 2), and nothing is written.
  */
 export const planLocal = async (
   deps: Deps,
@@ -129,17 +123,17 @@ export const planLocal = async (
   config: FilePlan,
   upgrade: UpgradeSpec,
 ): Promise<CliResult<LocalPlan>> => {
-  const access = await localFileAccess(deps, layout.home);
-  if (!access.ok) return access;
+  const present = await hasLocalFile(deps, layout.home);
+  if (!present.ok) return present;
   if (config.kind === 'migrate' && config.from < SPLIT_SCHEMA_VERSION) {
-    return access.value.kind === 'absent'
+    return !present.value
       ? ok({ kind: 'create' })
       : failure(
           `${upgrade.local.spec.file} exists already, but ${upgrade.config.spec.file} has ${upgrade.config.spec.key} ${config.from}`,
           `Move ${upgrade.local.spec.file} away, then run "${commandText(commands.upgrade)}" again.`,
         );
   }
-  return access.value.kind === 'absent' ? requireInit() : planFile(deps, layout.localConfigFile, upgrade.local);
+  return present.value ? planFile(deps, layout.localConfigFile, upgrade.local) : requireInit();
 };
 
 /** The value of a file as it is after the migrations. A failing migration stops the upgrade here. */
@@ -232,7 +226,6 @@ export interface GitignorePlan {
   readonly action: GitignoreAction;
   readonly filePath: string;
   readonly original: string | null;
-  readonly dropped: readonly string[];
   /** The text to write. It is null when the file holds the current share list. */
   readonly text: string | null;
 }
@@ -258,12 +251,12 @@ const gitignoreActionOf = (original: string | null, text: string): GitignoreActi
 export const planRoot = async (deps: Deps, layout: Layout): Promise<CliResult<RootPlan>> => {
   const current = await rootGitignoreOf(deps, layout, commands.upgrade);
   if (!current.ok) return current;
-  const { original, text, dropped } = current.value;
+  const { original, text } = current.value;
   const action = gitignoreActionOf(original, text);
   const entry = await deps.fs.lstat(join(layout.home, GIT_ENTRY));
   if (!entry.ok) return entry;
   return ok({
-    gitignore: { action, filePath: layout.gitignoreFile, original, dropped, text: action === 'current' ? null : text },
+    gitignore: { action, filePath: layout.gitignoreFile, original, text: action === 'current' ? null : text },
     repo: entry.value === null,
   });
 };
@@ -281,8 +274,6 @@ export interface StateGitignorePlan {
   readonly original: string | null;
 }
 
-export const mergeIgnoreRuleLine = Symbol();
-
 const stateGitignoreActionOf = (original: string | null, text: string): StateGitignoreAction => {
   if (original === null) return 'create';
   return original === text ? 'current' : 'add';
@@ -290,29 +281,20 @@ const stateGitignoreActionOf = (original: string | null, text: string): StateGit
 
 /**
  * The plan for the `.gitignore` of the state repo. A state repo from before the registry of the workers or before the inbox
- * lacks a line: the plan adds each missing line and keeps every other line as it is. A link at the path stops the plan
- * (exit 4), and a path that is not a file stops it too (exit 1). The plan reads only.
+ * lacks a line: the plan adds each missing line and keeps every other line as it is. A path that is not a file stops the plan
+ * (exit 1). The plan reads only.
  */
 export const planStateGitignore = async (
   deps: Deps, layout: Layout, command: CommandName = commands.upgrade,
 ): Promise<CliResult<StateGitignorePlan>> => {
   const again = `then run "${commandText(command)}" again.`;
   const commit = `Commit any change in ${dirs.state}, ${again}`;
-  const plain = await requireNoLinks(deps, layout.home, [layout.stateGitignoreFile],
-    `Replace the link with a plain file. ${commit}`);
-  if (!plain.ok) return plain;
   const current = await stateGitignoreOf(deps, layout, command);
   const file = join(dirs.state, files.gitignore);
   const remedy = `Put back a plain UTF-8 file within the size limit. ${commit}`;
   if (!current.ok) return err({ ...current.error, hint: remedy });
   const { original, text, added } = current.value;
   if (original?.includes('\0')) return failure(`${file} has a NUL byte`, remedy);
-  const line = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
-  if (line !== undefined) {
-    const hint = command === commands.upgrade ? removeMergeRule : `Remove that line. Commit the change in ${dirs.state}, ${again}`;
-    return err({ kind: 'safety', message: `${file} has a rule on line ${line} that includes the merge folder`,
-      hint, [mergeIgnoreRuleLine]: line });
-  }
   const action = stateGitignoreActionOf(original, text);
   return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added, original });
 };
@@ -344,6 +326,16 @@ export const planBoardQueueKey = async (deps: Deps, layout: Layout, queueKey: st
   const renamed = renameQueueKey(text, queueKey);
   if (!renamed.ok) return renamed;
   return ok(renamed.value === null ? current : { action: 'rename', filePath, queueKey, text: renamed.value, original: text });
+};
+
+/** The open queue rows of the board after the rename of the queue key. A board that can not be read gives none. */
+export const planOpenQueueRows = async (
+  deps: Deps, layout: Layout, plan: BoardQueueKeyPlan, closed: string | undefined,
+): Promise<readonly unknown[]> => {
+  if (plan.text !== null) return openQueueRowsOf(plan.text, plan.queueKey, closed);
+  const read = await readBoardFiles(deps, layout, [files.board]);
+  const text = read.ok ? read.value.get(files.board) : null;
+  return text === null || text === undefined ? [] : openQueueRowsOf(text, plan.queueKey, closed);
 };
 
 /** Plan the file moves for this state upgrade. Skip a missing source. Stop if the target exists. */
@@ -381,7 +373,7 @@ export const planFiles = async (
  * True for a block, edited or not, whose version is above the version of its template. No package writes over a newer block. The
  * version of a block under its old name has its own numbers, so it says nothing about the new block.
  */
-export const isNewerBlock = (status: BlockStatus): boolean =>
+const isNewerBlock = (status: BlockStatus): boolean =>
   (status.kind === 'intact' || status.kind === 'edited') && status.block.version > status.template.version && renamedFromOf(status) === undefined;
 
 /**
@@ -451,19 +443,16 @@ export const refusalOf = (blocks: readonly BlockPlan[]): CliResult<void> => {
 };
 
 /** The lines for the root files. A current `.gitignore` and a root that holds a repo already give no line. */
-const rootLines = (root: RootPlan, showShareLines: boolean): OutLine[] => {
+const rootLines = (root: RootPlan): OutLine[] => {
   const ignore = files.gitignore;
   const gitignore: Readonly<Record<GitignoreAction, readonly string[]>> = {
     create: [`${ignore}: new file, with the share list`],
     add: [`${ignore}: add the share list at the top. Your lines stay below it.`],
-    render: [`${ignore}: render the share list again. Your lines stay as they are.`],
+    render: [`${ignore}: render the share list again. Your lines stay.`],
     current: [],
   };
-  const warning = shareDropWarning(root.gitignore.dropped, showShareLines);
   return [
-    ...(warning === null
-      ? gitignore[root.gitignore.action].map((text): OutLine => ({ level: 'text', text }))
-      : [{ level: 'warn' as const, text: warning }]),
+    ...gitignore[root.gitignore.action].map((text): OutLine => ({ level: 'text', text })),
     ...(root.repo ? [{ level: 'text' as const, text: `make the ${places.folder} a git repo, with a first commit of the shared files` }] : []),
   ];
 };
@@ -501,8 +490,6 @@ export const planLines = (
   root: RootPlan,
   blocks: readonly BlockPlan[],
   upgrade: UpgradeSpec,
-  showOwnerDetails: boolean,
-  dryRun: boolean,
 ): OutLine[] => {
   const currentLine = (file: UpgradeFile, version: number): OutLine =>
     ({ level: 'ok', text: `${file.spec.file}: ${file.spec.key} ${version} is current` });
@@ -578,16 +565,6 @@ export const planLines = (
             plan.template.target === 'workerFile' ? workerFileWarning() : undefined,
             `Run "${overwriteCommand(old ?? name)}" to replace it.`].filter((part) => part !== undefined).join(' '),
         };
-      case blockMergeActions.conflict:
-        return {
-          level: 'warn',
-          text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
-            dryRun
-              ? `A real run keeps a merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}.`
-              : `See the merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}. ` +
-                `Run "${commandText(packetApplyOf(name))}" to review the draft file.`]
-            .filter((part) => part !== undefined).join(' '),
-        };
       case blockMergeActions.skipMerge:
         return {
           level: 'warn',
@@ -615,7 +592,7 @@ export const planLines = (
     ...templateLines,
     ...stateGitignoreLines(stateGitignore),
     ...boardQueueKeyLines(boardKey),
-    ...rootLines(root, showOwnerDetails),
+    ...rootLines(root),
     ...blocks.map(blockLine),
   ];
 };

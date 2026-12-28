@@ -2,14 +2,9 @@ import { execFile, spawnSync } from 'node:child_process';
 import { chmod, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Deps } from '../../src/core/deps.js';
-import { createNodeDeps } from '../../src/core/node-deps.js';
-import { ok, type Result } from '../../src/core/result.js';
-import { startedElsewhere } from '../../src/launch/tmux-run.js';
+import type { Result } from '../../src/core/result.js';
 import {
-  coordinatorFolderArgs,
   newWindowArgs,
-  paneFolderArgs,
   respawnPaneArgs,
   runnerWindowArgs,
   splitWorkerPaneArgs,
@@ -35,7 +30,6 @@ let box: Sandbox;
 let root: string;
 let work: string;
 let tmuxEnv: Record<string, string>;
-let deps: Deps;
 
 /** A tmux client with no UTF-8 locale, on the server of this test only: TMUX_TMPDIR names its folder, and TMUX is not set. */
 const tmux = (args: readonly string[]): Promise<RunResult> =>
@@ -59,12 +53,16 @@ const run = async (args: TmuxArgs): Promise<string> => {
   return result.stdout.trimEnd();
 };
 
-/** The folder of the program of a pane, after tmux moved the program into it. */
 const folderOf = async (target: string): Promise<string> => run(['-u', 'display-message', '-p', '-t', target, '#{pane_current_path}']);
 
+/** tmux starts the program in the folder of its server and then moves it, so an early read can show another folder. */
 const expectStartedIn = async (paneId: string, folder: string): Promise<void> => {
-  expect(await startedElsewhere(deps, argsOf(paneFolderArgs(paneId)), folder)).toBe(false);
-  expect(await folderOf(paneId)).toBe(folder);
+  let found = await folderOf(paneId);
+  for (let step = 0; step < POLL_STEPS && found !== folder; step += 1) {
+    await sleep(POLL_STEP_MS);
+    found = await folderOf(paneId);
+  }
+  expect(found).toBe(folder);
 };
 
 const folderNamed = async (name: string): Promise<string> => {
@@ -85,13 +83,6 @@ beforeEach(async () => {
   work = join(root, 'work');
   await mkdir(work, { recursive: true });
   tmuxEnv = { ...box.env, LANG: 'C', LC_ALL: 'C', SHELL: '/bin/sh' };
-  deps = {
-    ...createNodeDeps(),
-    run: async (_command, args) => {
-      const result = await tmux(args);
-      return ok({ exitCode: result.code, stdout: result.stdout, stderr: result.stderr });
-    },
-  };
 });
 
 afterEach(async () => {
@@ -140,7 +131,6 @@ describe.skipIf(!hasTmux)('the folder of a pane in a real tmux', () => {
     const board = ['/bin/sh', '-c', 'exec sleep 300', 'board'] as const;
     const steps = argsOf(startSteps({ id: 'demo', home: join(coordinatorDir, '..'), coordinatorDir, launch: PANE_PROGRAM, program: board }));
     for (const step of steps) await run(step);
-    expect(await startedElsewhere(deps, coordinatorFolderArgs('demo'), coordinatorDir)).toBe(false);
     const panes = (await run(['list-panes', '-s', '-t', '=demo:', '-F', '#{pane_id}'])).split('\n');
     expect(panes).toHaveLength(3);
     for (const pane of panes) await expectStartedIn(pane, coordinatorDir);
@@ -157,13 +147,6 @@ describe.skipIf(!hasTmux)('the folder of a pane in a real tmux', () => {
     const raw = await folderNamed('#(touch seen)');
     await run(['split-window', '-d', '-t', '=demo:view', '-c', raw, '--', ...PANE_PROGRAM, ...wait]);
     expect(await entries()).toContain('seen');
-  });
-
-  it('sees a pane that tmux started in another folder than the asked one', async () => {
-    await startServer();
-    const folder = await folderNamed('C#Stuff');
-    const pane = await run(['split-window', '-d', '-P', '-F', '#{pane_id}', '-t', '=demo:workers', '-c', folder, '--', ...PANE_PROGRAM]);
-    expect(await startedElsewhere(deps, argsOf(paneFolderArgs(pane)), folder)).toBe(true);
   });
 });
 

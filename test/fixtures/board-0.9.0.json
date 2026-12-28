@@ -1,0 +1,111 @@
+{
+  "merge": [
+    {
+      "name": "Docs",
+      "items": [
+        "B-1",
+        "B-3"
+      ],
+      "note": "Row note",
+      "release_group": "v1",
+      "release": true
+    },
+    {
+      "name": "Later",
+      "items": []
+    },
+    {
+      "name": "Shipped",
+      "items": [
+        "B-2"
+      ]
+    }
+  ],
+  "items": [
+    {
+      "id": "B-1",
+      "title": "One",
+      "status": "open",
+      "stage": "planning",
+      "stage_at": "2030-01-02T03:04:05.678Z",
+      "stages": [
+        "ticket",
+        "planning",
+        "plan-review",
+        "plan-approved",
+        "building",
+        "review",
+        "fixes",
+        "merged",
+        "released"
+      ],
+      "track": "core",
+      "priority": "P1",
+      "notes": [
+        {
+          "text": "A note",
+          "at": "2030-01-02T03:04:05.678Z"
+        }
+      ]
+    },
+    {
+      "id": "B-2",
+      "title": "Two",
+      "status": "done",
+      "stage": "ticket",
+      "stage_at": "2030-01-02T03:04:05.678Z",
+      "stages": [
+        "ticket",
+        "planning",
+        "plan-review",
+        "plan-approved",
+        "building",
+        "review",
+        "fixes",
+        "merged",
+        "released"
+      ],
+      "track": "core",
+      "priority": "P1",
+      "notes": [
+        {
+          "text": "Not needed",
+          "at": "2030-01-02T03:04:05.678Z"
+        }
+      ]
+    },
+    {
+      "id": "B-3",
+      "title": "Three",
+      "status": "open",
+      "stage": "ticket",
+      "stage_at": "2030-01-02T03:04:05.678Z",
+      "stages": [
+        "ticket",
+        "planning",
+        "plan-review",
+        "plan-approved",
+        "building",
+        "review",
+        "fixes",
+        "merged",
+        "released"
+      ],
+      "track": "core",
+      "priority": "P1"
+    }
+  ],
+  "tracks": [
+    {
+      "id": "core",
+      "name": "Core",
+      "roadmap": false
+    }
+  ],
+  "epics": [
+    {
+      "id": "E-1",
+      "title": "Launch"
+    }
+  ]
+}

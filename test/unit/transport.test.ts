@@ -12,7 +12,6 @@ import { layoutOf } from '../../src/state/layout.js';
 
 const CHILD = '/srv/web-factory';
 const CONFIG = layoutOf(CHILD).configFile;
-const OTHER_USER = 2000;
 
 const withConfig = (
   text: string | null,
@@ -134,9 +133,8 @@ describe('file transport: ping', () => {
 });
 
 describe('file transport: ping, the config file', () => {
-  it('answers for a config that is a link, has another owner and can be written by others', async () => {
+  it('answers for a config that is a link and can be written by others', async () => {
     const { deps, transport } = withConfig(childConfig(), { links: { [CONFIG]: '/elsewhere/factory.yaml' } });
-    deps.owners.set(CONFIG, OTHER_USER);
     deps.modes.set(CONFIG, 0o666);
     expect((await transport.ping(`file://${CHILD}`)).kind).toBe('known');
   });
@@ -152,28 +150,6 @@ describe('file transport: ping, the config file', () => {
     const failing: Deps = { ...deps, fs: { ...deps.fs, [method]: async () => failure('cannot use /secret/path: EACCES') } };
     const result = await fileTransport(failing).ping(`file://${CHILD}`);
     expect(result).toEqual({ kind: 'unknown', reason: 'factory.yaml could not be read' });
-  });
-});
-
-describe('file transport: a child in the user settings folder of Claude Code', () => {
-  const inUserFolder = () => {
-    const config = childConfig((sample) => ({ ...sample, core: { ...sample.core, node: { id: 'web', layer: 1 } } }));
-    const made = withConfig(config, { env: { HOME: '/user' }, links: { [CHILD]: '/user/.claude/web' } });
-    made.deps.seed('/user/.claude/web/factory.yaml', config);
-    made.deps.seedDir('/user/.claude/web/.factory');
-    return made;
-  };
-
-  it('gives no answer to a ping', async () => {
-    expect(await inUserFolder().transport.ping(`file://${CHILD}`)).toEqual({ kind: 'unknown', reason: 'factory.yaml could not be read' });
-  });
-
-  it('gets no message file', async () => {
-    const { deps, transport } = inUserFolder();
-    const before = [...deps.files.keys()];
-    const input = { senderId: 'main', senderAddress: 'file:///w/main', targetId: 'web', targetLayer: 1, body: 'Task' };
-    expect(await transport.deliver(`file://${CHILD}`, input)).toEqual({ kind: 'notAnswering' });
-    expect([...deps.files.keys()]).toEqual(before);
   });
 });
 
@@ -224,7 +200,7 @@ describe('file transport: report', () => {
 });
 
 describe('file transport: deliver', () => {
-  const input = { senderId: 'root', senderAddress: 'file:///srv/root', targetId: 'web', targetLayer: 1, body: 'Do the task.\n' };
+  const input = { senderId: 'root', senderAddress: 'file:///srv/root', targetId: 'web', body: 'Do the task.\n' };
 
   it('writes the message file into the inbox of a child that answers with the target id and layer', async () => {
     const { deps, transport } = withConfig(

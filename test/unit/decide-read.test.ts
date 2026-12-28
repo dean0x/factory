@@ -2,12 +2,9 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
-import { localBoardOf } from '../../src/commands/board-open.js';
-import { commands, relayWords } from '../../src/names.js';
 import { boardNode, type BoardNodeOptions } from '../helpers/board-node.js';
-import { LOG_PATH } from '../helpers/board-repo.js';
 import { captureSink } from '../helpers/sink.js';
-import { HOME, make } from '../helpers/state-repo.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -123,18 +120,14 @@ describe('decide read', () => {
   });
 
   it('escapes the stored title, name and answer', async () => {
-    const row = { ...CLOSED, item: `${ID}: Title\nsecond`, decision: '\u001b[31mtext\nGiven by: me\u202e', given_by: 'A\u001b[31mda' };
+    const row = { ...CLOSED, item: `${ID}: Title\nsecond`, decision: '\u001b[31mtext\nGiven by: me\u0085', given_by: 'A\u001b[31mda' };
     const repo = await nodeOf([], [row]);
     const text = await run(repo);
-    expect(text.out).not.toMatch(/[\u001b\u202e]/u);
+    expect(text.out).not.toMatch(/[\u001b\u0085]/u);
     expect(text.out).toContain('Title: Title second');
-    expect(text.out).toContain('\n> Answer: \\x1b[31mtext\n>         Given by: me\\u{202e}\n');
+    expect(text.out).toContain('\n> Answer: \\x1b[31mtext\n>         Given by: me\\x85\n');
     const json = await run(repo, [ID, '--json']);
-    expect(json.out).not.toMatch(/[\u001b\u202e]/u);
-  });
-
-  it('points to the decision read by id', () => {
-    expect(relayWords.pointer(ID)).toBe('The request D-1 is closed. Read the answer: factory decide read D-1');
+    expect(json.out).not.toMatch(/[\u001b\u0085]/u);
   });
 
   it('reads in a session with no lock, write or prompt, and reads no file of the user state folder', async () => {
@@ -157,13 +150,6 @@ describe('decide read', () => {
   it('stops with exit 1 for a number that is in both files, and for a broken log', async () => {
     expect((await run(await nodeOf([REQUEST], [ANSWERED]))).code).toBe(1);
     expect((await run(await nodeOf([], [], { decisionLog: '{' }))).code).toBe(1);
-  });
-
-  it('stops when the decision log is a link', async () => {
-    const { deps } = make({ links: { [LOG_PATH]: '/elsewhere/log.json' } });
-    deps.seed(LOG_PATH, JSON.stringify({ rows: [] }));
-    const board = localBoardOf(deps, HOME, sampleConfigWithBoard(), commands.decide);
-    expect(await board.decisionRead(ID)).toMatchObject({ ok: false, error: { kind: 'safety' } });
   });
 
   it.each([[[]], [['D-01']], [[ID, 'extra']], [[ID, '--note', 'text']], [[ID, '--made-by', 'Ada']], [[ID, '--since', AT]]])(

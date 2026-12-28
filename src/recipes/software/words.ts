@@ -1,4 +1,4 @@
-import { commands, commandText, eventFile, flags, lockWords, program, requestWords, roles } from '../../names.js';
+import { commands, commandText, flags, lockWords, program, roles } from '../../names.js';
 import type { GlossaryEntry } from '../entry.js';
 
 /**
@@ -32,7 +32,7 @@ export const prMergeLimits = {
   maxErrorChars: 1_024,
 } as const;
 
-/** The key of the queue in `board.json`: the merge word, because the queue holds the merge order. */
+/** The key of the queue rows in `board.json`. */
 export const softwareQueueKey = 'merge';
 
 /**
@@ -53,20 +53,12 @@ export const softwareGlossary: readonly GlossaryEntry[] = [
     text: 'To merge is to add the change of a pull request to the main line of the project. `{{program}} pr merge` does it.',
   },
   {
-    term: 'merge order',
-    text: 'In the software {{recipe}}, the merge order is the queue of the pull requests that are READY, first item first.',
-  },
-  {
     term: 'merge check',
     text: 'The merge check reads a pull request and its board item. It tells if the pull request is ready to merge. Run `{{program}} check <pr>`.',
   },
   {
     term: 'merge record',
     text: 'A merge record shows that the pull request of a work item is merged. `{{program}} item record` writes it after a check on GitHub.',
-  },
-  {
-    term: 'merge event file',
-    text: `A merge event file describes one pull request merge. Its name is \`merge-<pr>-<head>${eventFile.suffix}\`.`,
   },
   {
     term: 'release',
@@ -90,19 +82,18 @@ export const prWatchCommand = commandText(`${commands.pr} ${prCommands.watch}`);
 export const prFlags = { head: flags.head, admin: 'admin', retry: flags.retry } as const;
 
 export const prMergeSchemaId = `${program}.pr-merge/v1`;
-export const mergeEventSchemaId = `${program}.merge-event/v1`;
 
 export const prMergeWords = {
   merged: 'MERGED AND RECORDED',
   'already-recorded': 'MERGED AND ALREADY RECORDED',
+  'merged-no-item': 'MERGED',
   'not-merged': 'NOT MERGED',
   'head-moved': 'HEAD MOVED',
   unknown: 'UNKNOWN',
-  'merged-not-recorded': 'MERGED NOT RECORDED',
+  'merged-not-recorded': 'MERGED NOT RECORDED. The merge is done. Only the record on the board is missing.',
   checkState: 'Check the PR state before any new merge call.',
   recordError: 'The board did not record the merge:',
-  eventWarning: 'Could not write the event file.',
-  eventStop: 'Event file stop:',
+  noItem: 'No item changed:',
 } as const;
 
 /** The id of the JSON document that `pr watch` prints. */
@@ -162,7 +153,6 @@ export const readinessKinds = {
   notReady: 'not-ready',
   headMoved: 'head-moved',
   unreadable: 'unreadable',
-  lookup: 'lookup',
 } as const;
 
 export const checkSchemaId = `${program}.${commands.check}/v1`;
@@ -174,7 +164,7 @@ export const checkWords = {
   [readinessKinds.unreadable]: prWatchWords[readinessKinds.unreadable],
 } as const;
 
-/** Only these fixed phrases can pass from the readiness read to the check output. */
+/** The reasons of the readiness read. */
 export const checkReasons = {
   closed: 'the PR is closed',
   merged: 'the PR is already merged',
@@ -192,16 +182,11 @@ export const checkReasons = {
   behindState: 'the merge state is BEHIND',
   unstable: 'the merge state is UNSTABLE',
   draftState: 'the merge state is DRAFT',
-  behindBase: 'the PR is behind its base branch',
-  invalidBase: 'the PR base branch name is invalid',
   viewUnreadable: 'could not read the PR facts',
-  compareUnreadable: 'could not read how far the PR is behind its base branch',
   noMergeTime: 'the merged PR has no merge time',
   otherProject: 'the project of the item does not match the PR project',
   unsupportedRepo: 'the project does not name a repo on github.com',
   headMoved: 'the PR head does not match the pin',
-  headConflict: 'the PR head conflicts with a board record',
-  boardUnreadable: `could not read the work item or its ${requestWords.requests}`,
   nodeUnreadable: `could not read the ${roles.node} or its project`,
 } as const;
 
@@ -211,7 +196,6 @@ export const checkRollupReason = `the PR has ${checkRollupLimit} or more check c
 
 export const checkRemedies = {
   again: 'Check the reasons. Run check again.',
-  board: `Check the board and its ${requestWords.request} links. Run check again.`,
   github: 'Check the GitHub connection. Run check again.',
   head: 'Check the new head. Run check again.',
   node: `Check the ${roles.node} and project with ${commandText(commands.doctor)}. Run check again.`,

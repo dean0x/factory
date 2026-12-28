@@ -21,6 +21,20 @@ export const patchNode = async (deps: FakeDeps, home: string, patch: (core: Core
   return next;
 };
 
+/** The links of `setupLoop`: one to the start folder and one to the branch. */
+export const ROOT_ALIAS = '/alias/root';
+const BRANCH_ALIAS = '/alias/branch';
+
+/** The tree of `setup`, where the leaf lists the start and the branch again: by their real paths, or by a link to each. */
+export const setupLoop = async (listed: 'real paths' | 'links'): Promise<FakeDeps> => {
+  const deps = await setup({ links: { [ROOT_ALIAS]: ROOT, [BRANCH_ALIAS]: BRANCH } });
+  for (const alias of [ROOT_ALIAS, BRANCH_ALIAS]) deps.seedDir(alias);
+  await patchNode(deps, LEAF, (core) => ({
+    ...core, children: listed === 'links' ? [link('root', ROOT_ALIAS), link('branch', BRANCH_ALIAS)] : [link('root', ROOT), link('branch', BRANCH)],
+  }));
+  return deps;
+};
+
 /** A registered tree with one grandchild. Apply the session environment only after init. */
 export const setup = async (options: FakeOptions = {}, fixture: GitFixture = {}): Promise<FakeDeps> => {
   const homes = [ROOT, BRANCH, LEAF, SIBLING];
@@ -38,7 +52,7 @@ export const setup = async (options: FakeOptions = {}, fixture: GitFixture = {})
   });
   const seed = async (home: string, name: string, layer: number, children: LinkConfig[]) => {
     const init = await runInit(deps, {
-      home, name, layer: String(layer), yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
+      home, name, layer: String(layer), ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
     });
     expect(init.ok).toBe(true);
     await patchNode(deps, home, (core) => ({ ...core, children }));

@@ -6,11 +6,9 @@ import { boardIds, boardKeys, epicKeys, epicLimits, files } from '../names.js';
 import type { BoardEpic, BoardItem, EpicAdded, EpicInput, EpicList, EpicPriority } from './contract.js';
 import type { Edit } from './edit.js';
 import type { BoardDoc } from './files.js';
-import { storedLineIssue } from './text.js';
+import { textIssue } from './text.js';
 
 type EpicPatch = Omit<BoardEpic, typeof boardKeys.id>;
-
-const titleIssue = (title: string): string | null => storedLineIssue(title, epicLimits.maxTitleChars);
 
 const priorityOf = (value: unknown): EpicPriority | undefined => epicLimits.priorities.find((priority) => priority === value);
 
@@ -22,7 +20,7 @@ const epicOfRecord = (entry: unknown, index: number): CliResult<BoardEpic> => {
   if (!isRecord(entry)) return failure(`${place} is not an object`);
   const { id, title, project, priority } = entry;
   if (typeof id !== 'string' || !boardIds.epic.test(id)) return failure(`${place} has a bad id`);
-  if (typeof title !== 'string' || titleIssue(title) !== null) return failure(`${place} (${id}) has a bad title`);
+  if (typeof title !== 'string' || textIssue(title) !== null) return failure(`${place} (${id}) has a bad title`);
   if (project !== undefined && (typeof project !== 'string' || !slug.safeParse(project).success)) return failure(`${place} (${id}) has a bad project`);
   const rank = priorityOf(priority);
   if (priority !== undefined && rank === undefined) return failure(`${place} (${id}) has a bad priority`);
@@ -35,7 +33,6 @@ export const epicsOf = (top: Readonly<Record<string, unknown>>): CliResult<reado
   if (!Object.hasOwn(top, boardKeys.epics)) return ok([]);
   const list = top[boardKeys.epics];
   if (!Array.isArray(list)) return failure(`${files.board}: "${boardKeys.epics}" is not a list`);
-  if (list.length > epicLimits.maxRecords) return failure(`${files.board}: the board has more than ${epicLimits.maxRecords} epics`);
   const epics: BoardEpic[] = [];
   const seen = new Set<string>();
   for (const [index, entry] of list.entries()) {
@@ -57,7 +54,7 @@ export const epicOf = (item: BoardItem): string | null => {
 export const checkEpicInput = (input: EpicInput, projects: readonly string[]): CliResult<Partial<EpicPatch>> => {
   const { title, project, priority } = input;
   if (title !== undefined) {
-    const issue = titleIssue(title);
+    const issue = textIssue(title);
     if (issue !== null) return usageError(`the epic title ${issue}`);
   }
   if (project !== undefined && !projects.includes(project)) return usageError('the epic project is not in the config');
@@ -86,7 +83,6 @@ const nextEpicId = (doc: BoardDoc): CliResult<string> => {
 };
 
 export const addEpicIn = (doc: BoardDoc, input: EpicPatch, fromLabel?: string): CliResult<Edit<EpicAdded>> => {
-  if (doc.epics.length >= epicLimits.maxRecords) return usageError(`the board has at most ${epicLimits.maxRecords} epics`);
   const id = nextEpicId(doc);
   if (!id.ok) return id;
   const epic = epicRecord(id.value, input.title, input.project, input.priority);

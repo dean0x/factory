@@ -1,9 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { failure } from '../../src/cli/errors.js';
 import { typeText } from '../../src/comms/typing.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
-import { ok } from '../../src/core/result.js';
 import { tmuxSocketOf } from './harness.js';
 import { hasTmux, TYPING_AGENT, useLab } from './lifecycle-lab.js';
 
@@ -42,29 +40,26 @@ describe.skipIf(!hasTmux)('the typing entry in a real pane', () => {
     ['text that names a tmux command', 'Keep this text as given ; kill-server'],
   ])('submits %s whole and once and leaves no buffer', async (_name, input) => {
     const { deps, pane, tmux } = await start();
-    const typed = await typeText(deps, pane, input, AGAIN, { rebind: async () => ok(undefined) });
+    const typed = await typeText(deps, pane, input, AGAIN);
     expect(typed).toMatchObject({ kind: 'typed' });
     expect((await lab.waitForFile('typed')) === `${JSON.stringify(input)}\n`).toBe(true);
     await expectNoBuffers(tmux);
   });
 
-  it('keeps the draft and the other buffer when the second check refuses', async () => {
+  it('keeps the draft and the other buffer when the pane is in a mode of tmux', async () => {
     const { deps, pane, tmux } = await start();
     expect((await tmux(['set-buffer', '-b', 'other', 'Keep this buffer'])).code).toBe(0);
     const buffers = await tmux(['list-buffers']);
     expect(buffers.code, buffers.stderr).toBe(0);
     expect(buffers.stdout).not.toBe('');
-    const draft = await tmux(['send-keys', '-t', pane, '-l', '--', 'Draft']);
-    expect(draft.code, draft.stderr).toBe(0);
-    const refused = await typeText(deps, pane, 'Do not type this', AGAIN, { rebind: async () => {
-      expect(await tmux(['list-buffers'])).toMatchObject({ code: 0, stdout: buffers.stdout });
-      return failure('target changed');
-    } });
-    const enter = await tmux(['send-keys', '-t', pane, 'Enter']);
-    expect(enter.code, enter.stderr).toBe(0);
+    expect(await tmux(['send-keys', '-t', pane, '-l', '--', 'Draft'])).toMatchObject({ code: 0 });
+    expect(await tmux(['copy-mode', '-t', pane])).toMatchObject({ code: 0 });
+    const refused = await typeText(deps, pane, 'Do not type this', AGAIN);
+    expect(refused).toMatchObject({ kind: 'not-typed', error: { message: expect.stringContaining('is in a mode of tmux') } });
+    expect(await tmux(['send-keys', '-t', pane, '-X', 'cancel'])).toMatchObject({ code: 0 });
+    expect(await tmux(['send-keys', '-t', pane, 'Enter'])).toMatchObject({ code: 0 });
     expect(await lab.waitForFile('typed')).toBe('"Draft"\n');
     expect(await tmux(['list-buffers'])).toMatchObject({ code: 0, stdout: buffers.stdout });
-    expect(refused).toMatchObject({ kind: 'not-typed', error: { message: 'target changed' } });
   });
 
   it('submits no text or Enter when the load fails', async () => {
@@ -80,7 +75,7 @@ describe.skipIf(!hasTmux)('the typing entry in a real pane', () => {
       }
       return deps.run(command, args, options);
     };
-    const typed = await typeText({ ...deps, run }, pane, 'Do not type this', AGAIN, { rebind: async () => ok(undefined) });
+    const typed = await typeText({ ...deps, run }, pane, 'Do not type this', AGAIN);
     expect(typed).toMatchObject({ kind: 'unconfirmed', error: { message: expect.stringContaining('was cleared, with any draft in it') } });
     expect(await lab.waitForFile('typed')).toBe('"Probe"\n');
     await expectNoBuffers(tmux);

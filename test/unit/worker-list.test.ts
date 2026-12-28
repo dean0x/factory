@@ -33,8 +33,6 @@ interface WorkerSeed {
   readonly line?: { readonly event?: HookEvent; readonly percent?: number };
   /** The number of the session id, so two workers have two sessions. Default: the place of the seed in the list. */
   readonly session?: number;
-  /** The session marker that the line records. Default: the id of the worker. `null`: the line records no marker. */
-  readonly marker?: string | null;
 }
 
 interface Setup {
@@ -82,9 +80,8 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     const session = sessionOf(seed.session ?? index + 1);
     const pointer = await writeWorkerSession(deps, HOME, seed.id, session);
     if (!pointer.ok) throw new Error(pointer.error.message);
-    const marker = seed.marker === undefined ? seed.id : (seed.marker ?? undefined);
-    if (seed.line.event !== undefined) await writeLastSeen(deps, HOME, session, { kind: 'event', event: seed.line.event }, marker);
-    if (seed.line.percent !== undefined) await writeLastSeen(deps, HOME, session, { kind: 'percent', percent: seed.line.percent }, marker);
+    if (seed.line.event !== undefined) await writeLastSeen(deps, HOME, session, { kind: 'event', event: seed.line.event }, seed.id);
+    if (seed.line.percent !== undefined) await writeLastSeen(deps, HOME, session, { kind: 'percent', percent: seed.line.percent }, seed.id);
   }
   return { deps, tmux: log };
 };
@@ -368,17 +365,6 @@ describe('worker mark: a hold file that is a link', () => {
     expect(removed).toEqual([hold]);
     expect(deps.files.get('/elsewhere/hold')).toBe('parked\n');
   });
-
-  it('never removes a hold file under a linked folder of the workers or of the worker', async () => {
-    for (const linked of [layoutOf(HOME).workersDir, workerPathsOf(HOME, 'alpha').dir]) {
-      const made = await linkedNode({ [linked]: '/elsewhere/folder' }, []);
-      made.deps.seed(workerPathsOf(HOME, 'alpha').holdFile, 'parked\n');
-      const result = await writeHold(made.deps, HOME, 'alpha', 'none');
-      const { removed } = made;
-      expect(result.ok ? 'removed' : result.error.kind, linked).toBe('safety');
-      expect(removed, linked).toEqual([]);
-    }
-  });
 });
 
 describe('worker list: the state from the last event', () => {
@@ -435,83 +421,44 @@ describe('worker list: the state from the last event', () => {
     expect(rowsOf(await listed(made))[0]).toMatchObject({ state: 'busy', context: '?', mark: '' });
   });
 
-  it('shows unknown, and no percent, for a line that records no session marker', async () => {
-    const made = await make({ workers: [{ id: 'alpha', marker: null, line: { event: 'Stop', percent: 99 } }] });
-    const output = await listed(made);
-    expect(rowsOf(output)[0]).toMatchObject({ state: 'unknown', context: '?', mark: '' });
-    expect(output.warnings).toEqual([]);
-  });
-
-  it('shows unknown, and no percent, for a line that records the session marker of another worker or of the coordinator', async () => {
-    const made = await make({
-      workers: [
-        { id: 'alpha', marker: 'beta', line: { event: 'Stop', percent: 99 } },
-        { id: 'beta', marker: NODE, line: { event: 'UserPromptSubmit', percent: 99 } },
-      ],
-    });
-    const output = await listed(made);
-    expect(rowsOf(output)).toMatchObject([
-      { id: 'alpha', state: 'unknown', context: '?', mark: '' },
-      { id: 'beta', state: 'unknown', context: '?', mark: '' },
-    ]);
-    expect(output.warnings).toEqual([]);
-  });
-
-  it('shows unknown for a worker whose session is the session that the pointer of another worker names', async () => {
-    const made = await make({
-      workers: [
-        { id: 'alpha', line: { event: 'Stop', percent: 40 } },
-        { id: 'beta', line: { event: 'UserPromptSubmit', percent: 5 } },
-      ],
-    });
-    await writeWorkerSession(made.deps, HOME, 'beta', sessionOf(1));
-    const output = await listed(made);
-    expect(rowsOf(output)[0]).toMatchObject({ id: 'alpha', state: 'unknown', context: '?', mark: '' });
-    expect(output.warnings).toEqual([]);
-  });
-
-  it('shows unknown for each line that stop and resume do not use, and the state of a line that they use', async () => {
+  it('shows unknown for a worker with no line for stop and resume, and the state of a line that they use', async () => {
     const made = await make({
       workers: [
         { id: 'alpha', line: { event: 'Stop', percent: 10 } },
-        { id: 'beta', marker: null, line: { event: 'Stop', percent: 10 } },
-        { id: 'gamma', marker: 'alpha', line: { event: 'Stop', percent: 10 } },
-        { id: 'delta' },
+        { id: 'beta' },
       ],
     });
     const states = await Promise.all(
-      ['alpha', 'beta', 'gamma', 'delta'].map(async (id) => {
+      ['alpha', 'beta'].map(async (id) => {
         const read = await readOwnLastSeen(made.deps, HOME, id);
         return read.ok ? read.value.state : 'fault';
       }),
     );
-    expect(states).toEqual(['valid', 'unknown', 'unknown', 'unknown']);
-    expect(rowsOf(await listed(made)).map((row) => row.context)).toEqual(['10%', '?', '?', '?']);
+    expect(states).toEqual(['valid', 'unknown']);
+    expect(rowsOf(await listed(made)).map((row) => row.context)).toEqual(['10%', '?']);
   });
 
-  it('shows unknown, and names the fault in a warning for each worker, when the file system fails on a pointer', async () => {
+  it('shows unknown, and names the fault in a warning, only for the worker whose pointer the file system fails on', async () => {
     const made = await make({
       workers: [
         { id: 'alpha', line: { event: 'Stop', percent: 5 } },
         { id: 'beta', line: { event: 'Stop', percent: 6 } },
       ],
     });
-    const lstat = made.deps.fs.lstat;
+    const { stat } = made.deps.fs;
     const broken: FakeDeps = {
       ...made.deps,
-      fs: { ...made.deps.fs, lstat: async (path) => (path.includes('alpha/last-session') ? failure('cannot stat: EIO') : lstat(path)) },
+      fs: { ...made.deps.fs, stat: async (path) => (path.includes('alpha/last-session') ? failure('cannot stat: EIO') : stat(path)) },
     };
     const result = await runWorker(broken, options());
     if (!result.ok) throw new Error(result.error.message);
-    // The ownership check of beta reads the pointer of alpha too, so the fault stops the state of both workers, as it does for stop.
     expect(rowsOf(result.value)).toMatchObject([
       { id: 'alpha', state: 'unknown', context: '?' },
-      { id: 'beta', state: 'unknown', context: '?' },
+      { id: 'beta', state: 'at prompt', context: '6%' },
     ]);
-    expect(result.value.warnings).toHaveLength(2);
+    expect(result.value.warnings).toHaveLength(1);
     expect(result.value.warnings[0]).toContain('alpha');
-    expect(result.value.warnings[1]).toContain('beta');
-    for (const warning of result.value.warnings) expect(warning).toContain('EIO');
+    expect(result.value.warnings[0]).toContain('EIO');
   });
 
   it('never takes the line of another worker', async () => {
@@ -623,7 +570,7 @@ describe('worker list: no tmux session of this factory', () => {
     const made = await make({ tmux: { sessions: { [NODE]: '/elsewhere' } }, workers: [{ id: 'alpha' }] });
     const result = await runWorker(made.deps, options());
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.kind).toBe('safety');
+    if (!result.ok) expect(result.error.kind).toBe('not-ready');
     expect(made.tmux.commands().filter((command) => command.startsWith('list-panes'))).toEqual([]);
   });
 
@@ -649,19 +596,6 @@ describe('worker list: a record that is not valid', () => {
     expect(output.warnings[0]).toContain('broken');
     expect(output.warnings[0]).toContain('not valid JSON');
     expect(jsonOf(output).invalid).toEqual([{ name: 'broken', reason: expect.stringContaining('not valid JSON') }]);
-    expect(output.failed).toBe(false);
-  });
-
-  it('names a worker whose record points to a work copy that is not its own, and lists the other workers', async () => {
-    const made = await make({ workers: [{ id: 'alpha', line: { event: 'Stop', percent: 5 } }, { id: 'beta' }] });
-    const forged = JSON.parse(made.deps.files.get('/w/node/.factory/workers/beta/worker.json') ?? 'null') as Record<string, unknown>;
-    broken(made, 'beta', `${JSON.stringify({ ...forged, work_copy: HOME })}\n`);
-    const output = await listed(made);
-    expect(rowsOf(output).map((row) => row.id)).toEqual(['alpha']);
-    expect(output.warnings).toHaveLength(1);
-    expect(output.warnings[0]).toContain('beta');
-    expect(output.warnings[0]).toContain('work copy');
-    expect(jsonOf(output).invalid).toEqual([{ name: 'beta', reason: expect.stringContaining('work copy') }]);
     expect(output.failed).toBe(false);
   });
 
@@ -817,27 +751,27 @@ describe('worker list: the board port', () => {
 });
 
 describe('worker list: the name of a folder prints clean', () => {
-  const BIDI = String.fromCodePoint(0x202e);
-  const NAME = `bad${BIDI}na\nme`;
+  const ESCAPE = String.fromCodePoint(0x1b);
+  const NAME = `bad${ESCAPE}na\nme`;
 
-  it('shows the name of a folder with a bidi mark and a line break as one clean text in the warning', async () => {
+  it('shows the name of a folder with a control character and a line break as one clean text in the warning', async () => {
     const made = await make({ workers: [{ id: 'alpha', line: { event: 'Stop', percent: 5 } }] });
     made.deps.seed(`/w/node/.factory/workers/${NAME}/worker.json`, '{}');
     const output = await listed(made);
     expect(output.warnings).toHaveLength(1);
-    expect(output.warnings[0]).toContain('"badna\\nme"');
+    expect(output.warnings[0]).toContain('"bad\\u001bna\\nme"');
     expect(output.warnings[0]).not.toMatch(/[\n\r\t]/);
-    expect(output.warnings[0]).not.toContain(BIDI);
+    expect(output.warnings[0]).not.toContain(ESCAPE);
   });
 
-  it('prints no hidden character in the JSON, for the name of a folder that has some', async () => {
+  it('prints no raw control character in the JSON, for the name of a folder that has some', async () => {
     const made = await make({ workers: [{ id: 'alpha', line: { event: 'Stop', percent: 5 } }] });
     made.deps.seed(`/w/node/.factory/workers/${NAME}/worker.json`, '{}');
     const sink = captureSink();
     expect(await runCli(['worker', 'list', '--home', HOME, '--json'], made.deps, sink)).toBe(0);
     const text = sink.out.join('');
-    expect(text).not.toContain(BIDI);
-    expect(JSON.parse(text).invalid).toEqual([{ name: '"badna\\nme"', reason: expect.any(String) }]);
+    expect(text).not.toContain(ESCAPE);
+    expect(JSON.parse(text).invalid).toEqual([{ name: '"bad\\u001bna\\nme"', reason: expect.any(String) }]);
   });
 });
 
@@ -917,12 +851,6 @@ describe('worker mark: the hold word of a worker', () => {
     expect(output.warnings[0]).not.toContain('more');
   });
 
-  it('gives null and a warning for a hold file that is a link, and does not follow it', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], links: { [holdFile('alpha')]: '/elsewhere/hold' } });
-    const output = await listed(made);
-    expect(jsonOf(output).workers[0]?.hold).toBeNull();
-    expect(output.warnings).toEqual(['cannot read the hold word of the worker alpha: the hold file is a link']);
-  });
   it('gives null and a warning for a hold file that is larger than the bound', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
     made.deps.seed(holdFile('alpha'), `parked\n${' '.repeat(64)}`);
@@ -931,15 +859,7 @@ describe('worker mark: the hold word of a worker', () => {
     expect(output.warnings).toEqual(['cannot read the hold word of the worker alpha: larger than 64 bytes']);
   });
 
-  it('stops with a security refusal for a new hold word when the hold file is a link', async () => {
-    const made = await make({ workers: [{ id: 'alpha' }], links: { [holdFile('alpha')]: '/elsewhere/hold' } });
-    const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', 'parked'] }));
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.kind).toBe('safety');
-    expect(made.deps.files.has('/elsewhere/hold')).toBe(false);
-  });
-
-  it('refuses a folder of the worker that is a link with exit 2, and writes nothing', async () => {
+  it('refuses a worker whose folder is a link to nothing with exit 2, and writes nothing', async () => {
     const dir = workerPathsOf(HOME, 'alpha').dir;
     for (const word of ['parked', 'none']) {
       const made = await make({ links: { [dir]: '/elsewhere' } });
@@ -964,11 +884,11 @@ describe('worker mark: the hold word of a worker', () => {
 
   it('echoes a word that is not a mark as one clean and short text', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
-    const bidi = String.fromCodePoint(0x202e);
-    const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', `pa${bidi}rked\n${'x'.repeat(80)}`] }));
+    const escape = String.fromCodePoint(0x1b);
+    const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', `pa${escape}rked\n${'x'.repeat(80)}`] }));
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.message).not.toContain(bidi);
+      expect(result.error.message).not.toContain(escape);
       expect(result.error.message).not.toContain('x'.repeat(41));
     }
   });

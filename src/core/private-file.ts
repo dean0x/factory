@@ -1,9 +1,8 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { safetyRefusal, type CliResult } from '../cli/errors.js';
-import { commands, commandText, dirs, env, privateFile, program } from '../names.js';
-import type { Deps, PathInfo } from './deps.js';
+import type { CliResult } from '../cli/errors.js';
+import { env, privateFile, program } from '../names.js';
+import type { Deps } from './deps.js';
 import { freeLock, holdsLock, takeLock } from './file-lock.js';
-import { isWrittenInside } from './paths.js';
 import { err, ok, type Err, type Result } from './result.js';
 import type { FolderLock } from './safe-write.js';
 
@@ -15,61 +14,13 @@ export const absoluteEnv = (environment: Environment, name: string): string | un
   return value !== undefined && value !== '' && isAbsolute(value) ? resolve(value) : undefined;
 };
 
-interface StateFilePlace {
-  readonly path: string | null;
-  readonly inside: boolean;
-}
-
-/** The per-user path and its Claude Code folder flag, without file access. The paths use the platform case rule. */
-export const userStatePlaceOf = (deps: Deps, fileName: string): StateFilePlace => {
+/** The path of a per-user file in the state folder of the user, or null when no variable names that folder. */
+export const userStatePathOf = (deps: Deps, fileName: string): string | null => {
   const userHome = absoluteEnv(deps.env, env.userHome);
   const stateHome =
     absoluteEnv(deps.env, env.stateHome) ??
     (userHome === undefined ? undefined : join(userHome, ...privateFile.defaultStateHome));
-  if (stateHome === undefined) return { path: null, inside: false };
-  const path = join(stateHome, program, fileName);
-  return { path, inside: userHome !== undefined && isWrittenInside(deps, join(userHome, dirs.claude), path) };
-};
-
-/** The per-user path, with a refusal when it lies inside the Claude Code folder. No file access occurs. */
-export const userStatePathOf = async (deps: Deps, fileName: string): Promise<CliResult<string | null>> => {
-  const place = userStatePlaceOf(deps, fileName);
-  if (place.inside) {
-    const claudeDir = join(deps.env[env.userHome] ?? '', dirs.claude);
-    return safetyRefusal(
-      `the file would be ${place.path}, inside ${claudeDir}`,
-      `Claude Code owns that folder. Set ${env.stateHome} to another absolute folder, then run "${commandText(commands.doctor)}".`,
-    );
-  }
-  return ok(place.path);
-};
-
-/**
- * Why a per-user path cannot be used. `other-user`: another user owns it. `writable`: a group or another user can write it. `io`: the file
- * system failed, or the path is no plain file, or the file is too large. A caller that must tell a refusal from a failure reads the
- * reason, and never the text of the message.
- */
-export interface PrivateFault {
-  readonly reason: 'other-user' | 'writable' | 'io';
-  readonly message: string;
-}
-
-const ioFault = (message: string): Err<PrivateFault> => err({ reason: 'io', message });
-
-/**
- * What the path is, or null when it does not exist. The path must belong to this user, and no group or other user may
- * write it, because the files decide which home a command uses. A platform with no user ids is
- * not checked.
- */
-const ownInfo = async (deps: Deps, path: string, what: string): Promise<Result<PathInfo | null, PrivateFault>> => {
-  const info = await deps.fs.statInfo(path);
-  if (!info.ok) return ioFault(info.error.message);
-  if (info.value === null || deps.uid === null) return ok(info.value);
-  if (info.value.uid !== deps.uid) return err({ reason: 'other-user', message: `the ${what} ${path} belongs to another user` });
-  if ((info.value.mode & privateFile.groupOtherWrite) !== 0) {
-    return err({ reason: 'writable', message: `the ${what} ${path} can be written by a group or by other users` });
-  }
-  return ok(info.value);
+  return stateHome === undefined ? null : join(stateHome, program, fileName);
 };
 
 /** The text of a per-user file, and the time of its last change in milliseconds since the epoch. */
@@ -79,42 +30,27 @@ export interface PrivateRead {
 }
 
 /**
- * The text of a per-user file with the time of its last change, or null when the file does not exist. A file or a folder that
- * another user owns or can write is refused, and so is a file over `maxBytes`. The error holds the reason as a code.
+ * The text of a per-user file with the time of its last change, or null when the file does not exist. The error is the reason that
+ * the file cannot be read: it is no file, it holds more than `maxBytes`, or the file system failed.
  */
-export const readPrivateFile = async (deps: Deps, path: string, maxBytes: number): Promise<Result<PrivateRead | null, PrivateFault>> => {
-  const folder = await ownInfo(deps, dirname(path), 'folder');
-  if (!folder.ok) return folder;
-  const file = await ownInfo(deps, path, 'file');
-  if (!file.ok) return file;
+export const readPrivateFile = async (deps: Deps, path: string, maxBytes: number): Promise<Result<PrivateRead | null, string>> => {
+  const file = await deps.fs.statInfo(path);
+  if (!file.ok) return err(file.error.message);
   if (file.value === null) return ok(null);
-  if (file.value.kind !== 'file') return ioFault('it is not a file');
+  if (file.value.kind !== 'file') return err('it is not a file');
   const text = await deps.fs.readTextLimited(path, maxBytes);
-  return text.ok ? ok({ text: text.value, mtimeMs: file.value.mtimeMs }) : ioFault(text.error.message);
+  return text.ok ? ok({ text: text.value, mtimeMs: file.value.mtimeMs }) : err(text.error.message);
 };
 
-/**
- * The text of a per-user file, or null when the file does not exist. A file or a folder that another user owns or can
- * write is refused, and so is a file over `maxBytes`. The error is the reason.
- */
+/** The text of a per-user file, or null when the file does not exist. The error is the reason, as for `readPrivateFile`. */
 export const readPrivateText = async (deps: Deps, path: string, maxBytes: number): Promise<Result<string | null, string>> => {
   const read = await readPrivateFile(deps, path, maxBytes);
-  return read.ok ? ok(read.value?.text ?? null) : err(read.error.message);
+  return read.ok ? ok(read.value?.text ?? null) : read;
 };
 
-/**
- * Make the folder of the file ready: a folder that another user owns or can write is refused, and the folder gets
- * mode 0700, also when it exists. The folder of the state home keeps its mode. The error holds the reason as a code.
- */
-export const preparePrivateFolder = async (deps: Deps, path: string): Promise<Result<void, PrivateFault>> => {
-  const folderPath = dirname(path);
-  const own = await ownInfo(deps, folderPath, 'folder');
-  if (!own.ok) return err({ reason: own.error.reason, message: `${path} cannot be used: ${own.error.message}` });
-  const made = await deps.fs.mkdir(folderPath, privateFile.folderMode);
-  if (!made.ok) return ioFault(made.error.message);
-  const tightened = await deps.fs.chmod(folderPath, privateFile.folderMode);
-  return tightened.ok ? ok(undefined) : ioFault(tightened.error.message);
-};
+/** Make the folder of the file and its parents. A folder that this call makes gets mode 0700. */
+export const preparePrivateFolder = (deps: Deps, path: string): Promise<CliResult<void>> =>
+  deps.fs.mkdir(dirname(path), privateFile.folderMode);
 
 /** The bounds of the lock file beside a per-user file. */
 export const userFileLock: FolderLock = {
@@ -127,7 +63,7 @@ export const userFileLock: FolderLock = {
 };
 
 /** The lock file beside a per-user file. */
-export const userFileLockPath = (path: string): string => `${path}${userFileLock.suffix}`;
+const userFileLockPath = (path: string): string => `${path}${userFileLock.suffix}`;
 
 /**
  * Take the lock file beside the file. The lock file is new, so only one process holds it. A stale lock is taken over. The
@@ -136,7 +72,6 @@ export const userFileLockPath = (path: string): string => `${path}${userFileLock
 const takeUserFileLock = async (deps: Deps, lockPath: string): Promise<Result<string, string>> => {
   const taken = await takeLock(deps, lockPath, userFileLock);
   if (!taken.ok) return taken;
-  if (taken.value.kind === 'link') return err(`the lock ${lockPath} is a link. Remove that file.`);
   if (taken.value.kind === 'held') {
     return err(`another ${program} command holds the lock ${lockPath}. Wait until that command ends, or remove that file when no such command runs.`);
   }
@@ -184,7 +119,7 @@ const writeUnderLock = async (
       return err(`another ${program} command took the lock ${held.lockPath} over, so nothing was written. Wait until that command ends, then try again.`);
     }
   }
-  const written = await deps.fs.writeTextAtomic(path, text, dirname(path), privateFile.fileMode);
+  const written = await deps.fs.writeTextAtomic(path, text, privateFile.fileMode);
   return written.ok ? ok(undefined) : err(written.error.message);
 };
 

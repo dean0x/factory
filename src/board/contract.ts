@@ -1,7 +1,7 @@
 import type { CliResult } from '../cli/errors.js';
 import type { epicLimits, flags, requestGroups, requestKinds } from '../names.js';
 import type { CheckedRecord } from '../recipes/entry.js';
-import type { DecideRequest, DecisionView, RequestState } from './decide.js';
+import type { DecideRequest, DecisionView } from './decide.js';
 
 /**
  * The board connector contract (design 4.10). Every board connector gives these operations, and the contract suite
@@ -16,7 +16,7 @@ import type { DecideRequest, DecisionView, RequestState } from './decide.js';
 /** The value of an owner field as the contract carries it: text for a `values` or `token` field, a boolean for a `flag` field. */
 export type FieldValue = string | boolean;
 
-/** The owner fields of one item or one queue row, by field name. */
+/** The owner fields of one item, by field name. */
 export type FieldValues = Readonly<Record<string, FieldValue>>;
 
 /** One item of the board, as read from the file. */
@@ -75,7 +75,7 @@ export interface ItemAddInput {
   readonly title: string;
   readonly text?: string;
   readonly track?: string;
-  /** One line of at most `boardTextLimits.maxEpicChars` characters. A view groups items by it. */
+  /** Text that is not empty. A view groups items by it. */
   readonly epic?: string;
   readonly issues?: readonly string[];
   readonly fields?: FieldValues;
@@ -311,47 +311,6 @@ export interface ItemNoted {
   readonly note: ItemNote;
 }
 
-/**
- * One row of the queue, as the board file shows it. The reader does not check the keys of a row, so a name, a note or a release group
- * that is not text reads as null, and an item list that is not a list of text reads as an empty list.
- */
-export interface QueueRow {
-  /** The place in the queue, counted from 1. */
-  readonly position: number;
-  readonly name: string | null;
-  readonly items: readonly string[];
-  readonly note: string | null;
-  /** The release group as stored, or null for a row with no group or a group that is not text. */
-  readonly releaseGroup: string | null;
-  /** The stored object of the row, with every key in the order of the file. */
-  readonly record: Readonly<Record<string, unknown>>;
-}
-
-/**
- * The input of a queue write. The row is found by its name, and a name that no row has makes a new row at the end. A part that is
- * left out stays as it is: the item ids replace the whole list of the row. A position moves the row to that place.
- */
-export interface QueueRowInput {
-  readonly name: string;
-  readonly items?: readonly string[];
-  readonly note?: string;
-  /** One line of at most `boardTextLimits.maxReleaseGroupChars` characters. */
-  readonly releaseGroup?: string;
-  readonly fields?: FieldValues;
-  readonly position?: number;
-}
-
-/** What a queue write did to the row. `changed` is false when the board stays as it is. */
-export interface QueueRowSet {
-  readonly name: string;
-  readonly position: number;
-  readonly items: readonly string[];
-  /** The release group of the row after the write, or null for a row with none. */
-  readonly releaseGroup: string | null;
-  readonly created: boolean;
-  readonly changed: boolean;
-}
-
 export interface BoardConnector {
   /** The tracker kind of the connector. */
   readonly kind: string;
@@ -408,8 +367,7 @@ export interface DecisionRecorded {
 }
 
 /**
- * The local board: the contract, and the operations for the local files only: the requests, the queue and the decisions. These
- * operations are not in the contract suite.
+ * The local board: the contract, and the operations for the local files only: the requests and the decisions. These operations are not in the contract suite.
  */
 export interface LocalBoard extends BoardConnector {
   addEpic(input: EpicAddInput): Promise<CliResult<EpicAdded>>;
@@ -418,7 +376,6 @@ export interface LocalBoard extends BoardConnector {
   listEpics(): Promise<CliResult<EpicList>>;
   updateTrack(id: string, name: string): Promise<CliResult<{ readonly track: BoardTrack; readonly changed: boolean }>>;
   removeTrack(id: string): Promise<CliResult<string>>;
-  removeQueueRow(name: string): Promise<CliResult<string>>;
   /** The requests of the waiting file, in file order. */
   listRequests(): Promise<CliResult<readonly BoardRequest[]>>;
   /**
@@ -445,7 +402,7 @@ export interface LocalBoard extends BoardConnector {
   logDecision(input: DecisionLogInput): Promise<CliResult<string>>;
   /**
    * Record a passed check of the recipe. The item must still name the worker, or name none if `worker` is null.
-   * On success, commit only the board file with the new stage, closed state and head. Remove the item from each queue row.
+   * On success, commit only the board file with the new stage, closed state and head.
    * The same record makes no change. A different head on the item gives exit 1 and makes no change.
    */
   recordChecked(id: string, checked: CheckedRecord, worker: string | null): Promise<CliResult<ItemRecorded>>;
@@ -454,10 +411,6 @@ export interface LocalBoard extends BoardConnector {
    * former workers of the item.
    */
   unassignItem(id: string): Promise<CliResult<ItemUnassigned>>;
-  /** The rows of the queue, in file order. */
-  listQueue(): Promise<CliResult<readonly QueueRow[]>>;
-  /** Add a row to the queue, change a row, or move it. */
-  setQueueRow(input: QueueRowInput): Promise<CliResult<QueueRowSet>>;
   /**
    * Read an open request for its answer, with no lock. A number that is unknown or closed, a request that fails the strict read and a
    * request with no option each stop with an error.
@@ -465,8 +418,6 @@ export interface LocalBoard extends BoardConnector {
   decisionRequest(id: string): Promise<CliResult<DecideRequest>>;
   /** Read one request, open or closed, with no lock and no write. */
   decisionRead(id: string): Promise<CliResult<DecisionView>>;
-  /** Tell where a request stands in the waiting file and the decision log: open, closed, or not there. */
-  requestState(id: string): Promise<CliResult<RequestState>>;
   /**
    * Record an answer in one commit: the request leaves the waiting file, the log gets its row, and the profile gets its record. Under the
    * lock, the request must still be open with the text that the caller read.

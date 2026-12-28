@@ -19,14 +19,14 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNodeDeps, GROUP_STOP_SIGNAL, OUTPUT_TOO_LARGE, programArgvOf } from '../../src/core/node-deps.js';
 import { hookNames } from '../../src/names.js';
-import { isOwnChildPid, killKeptGroups, pidOfReadyText, readyPid, textWhenThere } from '../helpers/own-group.js';
+import { isOwnChildPid, killKeptGroups, readyPid } from '../helpers/own-group.js';
 
 // The real `isatty` stays the default. A test sets one answer, so that the check of a live terminal can be seen.
 vi.mock('node:tty', async (importOriginal) => {
@@ -331,7 +331,7 @@ describe('node deps: run with the terminal', { timeout: ATTACHED_TEST_TIMEOUT_MS
 
   it.each([
     ['plain', undefined],
-    ['held', { held: true, maxMs: 5_000 }],
+    ['held', { held: true }],
   ] as const)('gives a spawn value, not a throw, for an empty program name (%s run)', async (_name, options) => {
     const before = ['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => process.listenerCount(signal));
     const end = await deps.runAttached('', [], options);
@@ -351,14 +351,6 @@ describe('node deps: run with the terminal, held', { timeout: ATTACHED_TEST_TIME
   const children: number[] = [];
   const quick = ['-e', 'process.exit(0)'];
 
-  const isGone = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch {
-      return true;
-    }
-  };
   /** The program of the child: it writes the file, and the child of the test ends it with its own bounded timer. */
   const script = (body: string): string[] => [
     '-e',
@@ -429,15 +421,14 @@ describe('node deps: run with the terminal, held', { timeout: ATTACHED_TEST_TIME
     expect(await running).toEqual({ kind: 'code', code: 0 });
   });
 
-  it('holds no handler of INT, TERM or HUP after a code, a signal, a limit or a spawn end', async () => {
+  it('holds no handler of INT, TERM or HUP after a code, a signal or a spawn end', async () => {
     const before = listenerCounts();
     const ends = [
-      await deps.runAttached('node', quick, { held: true, maxMs: 5000 }),
+      await deps.runAttached('node', quick, { held: true }),
       await deps.runAttached('node', ['-e', 'process.kill(process.pid, "SIGTERM")'], { held: true }),
-      await deps.runAttached('node', ['-e', 'setTimeout(() => undefined, 8000)'], { held: true, maxMs: 100, killGraceMs: 100 }),
       await deps.runAttached('factory-no-such-program', [], { held: true }),
     ];
-    expect(ends.map((end) => end.kind)).toEqual(['code', 'signal', 'limit', 'spawn']);
+    expect(ends.map((end) => end.kind)).toEqual(['code', 'signal', 'spawn']);
     expect(listenerCounts()).toEqual(before);
   });
 
@@ -446,85 +437,6 @@ describe('node deps: run with the terminal, held', { timeout: ATTACHED_TEST_TIME
     const running = deps.runAttached('node', quick);
     expect(listenerCounts()).toEqual(before);
     await running;
-  });
-
-  it('sends TERM to the group at the time limit, then KILL after the grace, and gives the limit end', async () => {
-    const log = fresh('limit');
-    // The child ignores TERM, so only the KILL ends it.
-    const stubborn = `process.on("SIGTERM", () => fs.writeFileSync(file + ".term", "1")); fs.writeFileSync(file + ".ready", String(process.pid)); setTimeout(() => undefined, 8000)`;
-    // The limit is long enough for a slow start: the child adds its TERM handler before it writes the ready file.
-    const running = deps.runAttached('node', [...script(stubborn), log], { held: true, maxMs: 1_500, killGraceMs: 300 });
-    const pid = await readyPid(children, `${log}.ready`);
-    expect(await running).toEqual({ kind: 'limit' });
-    expect(await readFile(`${log}.term`, 'utf8')).toBe('1');
-    for (let tries = 0; tries < 50 && !isGone(pid); tries += 1) await wait(20);
-    expect(isGone(pid)).toBe(true);
-  });
-
-  it('gives the limit end also when the child ends at the TERM of the limit', async () => {
-    const result = await deps.runAttached('node', ['-e', 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => undefined, 8000)'], {
-      held: true,
-      maxMs: 300,
-      killGraceMs: 100,
-    });
-    expect(result).toEqual({ kind: 'limit' });
-  });
-
-  describe('when the first process ends after the time limit', () => {
-    const KILL_GRACE_MS = 2_000;
-    // The child ends at the TERM of the limit. The process of its group ignores TERM and does not end by itself within the test.
-    const leaderWithStraggler = `process.on("SIGTERM", () => process.exit(0)); const straggler = require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM', () => undefined); setTimeout(() => undefined, 8000)"], { stdio: "ignore" }); fs.writeFileSync(file + ".straggler", String(straggler.pid)); fs.writeFileSync(file + ".ready", String(process.pid)); setInterval(() => undefined, 1000)`;
-    // The child ignores TERM, so only the KILL after the grace ends it.
-    const leaderIgnoringTerm = `process.on("SIGTERM", () => undefined); fs.writeFileSync(file + ".ready", String(process.pid)); setInterval(() => undefined, 1000)`;
-
-    /**
-     * Run the held program to its limit, then wait past the grace. The value has the end of the run, and each signal that was sent to
-     * the group of the program, with the time since the start. The stub of `process.kill` passes a signal on only to that group.
-     */
-    const signalsToGroup = async (name: string, body: string) => {
-      const log = fresh(name);
-      const sent: Array<{ pid: number; signal: string | number | undefined; at: number }> = [];
-      const realKill = process.kill.bind(process);
-      const started = Date.now();
-      const running = deps.runAttached('node', [...script(body), log], { held: true, maxMs: 1_500, killGraceMs: KILL_GRACE_MS });
-      const leader = await readyPid(children, `${log}.ready`);
-      const spy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
-        sent.push({ pid, signal, at: Date.now() - started });
-        return signal === 0 || pid === -leader ? realKill(pid, signal) : true;
-      }) as typeof process.kill);
-      try {
-        const end = await running;
-        await wait(KILL_GRACE_MS + 500);
-        return { end, toGroup: sent.filter((call) => call.pid === -leader && call.signal !== 0) };
-      } finally {
-        spy.mockRestore();
-      }
-    };
-
-    it('stops the rest of the group with KILL at once and gives the limit end, with no wait for the grace', async () => {
-      const log = fresh('straggler');
-      const started = Date.now();
-      const running = deps.runAttached('node', [...script(leaderWithStraggler), log], { held: true, maxMs: 1_500, killGraceMs: KILL_GRACE_MS });
-      await readyPid(children, `${log}.ready`);
-      const straggler = pidOfReadyText(await textWhenThere(`${log}.straggler`));
-      expect(await running).toEqual({ kind: 'limit' });
-      expect(Date.now() - started).toBeLessThan(KILL_GRACE_MS + 1_000);
-      for (let tries = 0; tries < 100 && !isGone(straggler); tries += 1) await wait(20);
-      expect(isGone(straggler)).toBe(true);
-    });
-
-    it('sends the group one KILL, when the first process ends, and no signal after the run has ended', async () => {
-      const { end, toGroup } = await signalsToGroup('one-kill', leaderWithStraggler);
-      expect(end).toEqual({ kind: 'limit' });
-      expect(toGroup.map((call) => call.signal)).toEqual(['SIGTERM', 'SIGKILL']);
-      expect(toGroup[1]?.at).toBeLessThan(KILL_GRACE_MS);
-    });
-
-    it('sends the group no second KILL when the KILL after the grace has ended the first process', async () => {
-      const { end, toGroup } = await signalsToGroup('timer-kill', leaderIgnoringTerm);
-      expect(end).toEqual({ kind: 'limit' });
-      expect(toGroup.map((call) => call.signal)).toEqual(['SIGTERM', 'SIGKILL']);
-    });
   });
 });
 
@@ -783,12 +695,12 @@ describe('node deps: fs', () => {
       expect(await deps.fs.readTail(file, 8)).toMatchObject({ ok: false });
     });
 
-    it('does not follow a link to a regular file', async () => {
+    it('reads the file that a link leads to', async () => {
       const file = fresh('tail-target.txt');
       const link = fresh('tail-link');
       await writeFile(file, 'test');
       await symlink(file, link);
-      expect(await deps.fs.readTail(link, 8)).toMatchObject({ ok: false });
+      expect(await deps.fs.readTail(link, 8)).toEqual({ ok: true, value: { text: 'test', cut: false } });
     });
 
     it('refuses a pipe without a writer', async () => {
@@ -816,13 +728,14 @@ describe('node deps: fs', () => {
       expect((await readFile(file, 'utf8')).split('\n').sort()).toEqual(['', first, second]);
     });
 
-    it('does not change the target of a link', async () => {
+    it('adds the line to the file that a link leads to, and the link stays', async () => {
       const file = fresh('note-target');
       const link = fresh('note-link');
       await writeFile(file, 'Kept text.\n');
       await symlink(file, link);
-      expect(await deps.fs.appendLine(link, 'New text.')).toMatchObject({ ok: false });
-      expect(await readFile(file, 'utf8')).toBe('Kept text.\n');
+      expect(await deps.fs.appendLine(link, 'New text.')).toEqual({ ok: true, value: undefined });
+      expect(await readFile(file, 'utf8')).toBe('Kept text.\nNew text.\n');
+      expect(await readlink(link)).toBe(file);
     });
 
     it('refuses a folder', async () => {
@@ -969,7 +882,7 @@ describe('node deps: fs', () => {
     expect(await deps.fs.readText(join(dir, 'two.txt'))).toEqual({ ok: true, value: 'one' });
   });
 
-  describe('a link as the path to copy', () => {
+  describe('a copy of a link', () => {
     it('copies the content of a link to a file as a regular file', async () => {
       const target = fresh('link-target.txt');
       await writeFile(target, 'shared text', 'utf8');
@@ -984,42 +897,47 @@ describe('node deps: fs', () => {
       expect((await lstat(link)).isSymbolicLink()).toBe(true);
     });
 
-    it('fails for a link whose target does not exist', async () => {
+    it('copies a link whose target does not exist as a link to the same path', async () => {
+      const target = fresh('no-target.txt');
       const link = fresh('dangling.txt');
-      await symlink(fresh('no-target.txt'), link);
+      await symlink(target, link);
       const copy = fresh('dangling-copy.txt');
 
-      const result = await deps.fs.copyTree(link, copy, []);
+      expect((await deps.fs.copyTree(link, copy, [])).ok).toBe(true);
 
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.message).toContain('ENOENT');
-      expect(await deps.fs.stat(copy)).toEqual({ ok: true, value: null });
+      expect(await readlink(copy)).toBe(target);
     });
 
-    it('fails for a link to a folder', async () => {
+    it('copies the folder that a link leads to', async () => {
       const folder = fresh('link-folder');
       await deps.fs.mkdir(folder);
       await deps.fs.writeText(join(folder, 'a.txt'), 'a');
       const link = fresh('link-to-folder');
       await symlink(folder, link);
 
-      const result = await deps.fs.copyTree(link, fresh('link-folder-copy'), []);
+      const copy = fresh('link-folder-copy');
 
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.message).toContain('ENOTSUP');
+      expect((await deps.fs.copyTree(link, copy, [])).ok).toBe(true);
+
+      expect((await lstat(copy)).isDirectory()).toBe(true);
+      expect(await readFile(join(copy, 'a.txt'), 'utf8')).toBe('a');
     });
 
-    it('fails for a link inside the tree', async () => {
+    it('copies the text of a linked file in the tree, and keeps a linked folder as a link to the same folder', async () => {
       const source = fresh('tree-with-link');
       await deps.fs.mkdir(source);
       const target = fresh('inner-target.txt');
       await writeFile(target, 'x', 'utf8');
       await symlink(target, join(source, 'inner.txt'));
+      // A link to the tree itself: a copy that goes into it would have no end.
+      await symlink('.', join(source, 'self'));
+      const copy = fresh('tree-with-link-copy');
 
-      const result = await deps.fs.copyTree(source, fresh('tree-with-link-copy'), []);
+      expect((await deps.fs.copyTree(source, copy, [])).ok).toBe(true);
 
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.message).toContain('ENOTSUP');
+      expect((await lstat(join(copy, 'inner.txt'))).isFile()).toBe(true);
+      expect(await readFile(join(copy, 'inner.txt'), 'utf8')).toBe('x');
+      expect(await readlink(join(copy, 'self'))).toBe(source);
     });
   });
 
@@ -1083,18 +1001,17 @@ describe('node deps: lstat', () => {
   });
 });
 
-describe('node deps: owner and mode', () => {
-  it('tells the kind, the owner and the permission bits of a file and of a folder', async () => {
+describe('node deps: facts and mode', () => {
+  it('tells the kind and the permission bits of a file and of a folder', async () => {
     const file = fresh('info.txt');
     await writeFile(file, 'x', 'utf8');
     await chmod(file, 0o640);
-    const uid = process.getuid?.() ?? null;
     expect(await deps.fs.statInfo(file)).toEqual({
       ok: true,
-      value: { kind: 'file', uid, mode: 0o640, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 1 },
+      value: { kind: 'file', mode: 0o640, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 1 },
     });
     await chmod(dir, 0o700);
-    expect(await deps.fs.statInfo(dir)).toMatchObject({ ok: true, value: { kind: 'dir', uid, mode: 0o700 } });
+    expect(await deps.fs.statInfo(dir)).toMatchObject({ ok: true, value: { kind: 'dir', mode: 0o700 } });
   });
 
   it('tells the size of a file in bytes', async () => {
@@ -1115,10 +1032,6 @@ describe('node deps: owner and mode', () => {
 
   it('gives null for a path that does not exist', async () => {
     expect(await deps.fs.statInfo(fresh('none'))).toEqual({ ok: true, value: null });
-  });
-
-  it('knows the user id of the process', () => {
-    expect(deps.uid).toBe(process.getuid?.() ?? null);
   });
 
   it('sets the permission bits of a file and of a folder', async () => {
@@ -1144,9 +1057,8 @@ describe('node deps: lstatInfo', () => {
     const file = fresh('lstat-info-file.txt');
     await writeFile(file, 'abc', 'utf8');
     await chmod(file, 0o640);
-    const uid = process.getuid?.() ?? null;
-    expect(await deps.fs.lstatInfo(file)).toEqual({ ok: true, value: { kind: 'file', uid, mode: 0o640, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 3 } });
-    expect(await deps.fs.lstatInfo(dir)).toMatchObject({ ok: true, value: { kind: 'dir', uid } });
+    expect(await deps.fs.lstatInfo(file)).toEqual({ ok: true, value: { kind: 'file', mode: 0o640, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 3 } });
+    expect(await deps.fs.lstatInfo(dir)).toMatchObject({ ok: true, value: { kind: 'dir' } });
     expect(await deps.fs.lstatInfo(fresh('lstat-info-none'))).toEqual({ ok: true, value: null });
     expect(await deps.fs.lstatInfo(join(file, 'below'))).toEqual({ ok: true, value: null });
   });
@@ -1167,12 +1079,7 @@ describe('node deps: lstatInfo', () => {
 });
 
 describe('node deps: a checked open', () => {
-  const uid = process.getuid?.() ?? null;
-  const request = (maxBytes: number | null, parts: { uid?: number | null; decode?: 'lenient' | 'fatal' } = {}) => ({
-    uid: parts.uid === undefined ? uid : parts.uid,
-    maxBytes,
-    ...(parts.decode === undefined ? {} : { decode: parts.decode }),
-  });
+  const request = (maxBytes: number | null, parts: { decode?: 'lenient' | 'fatal' } = {}) => ({ maxBytes, ...parts });
   const fileWith = async (name: string, content: string | Buffer, mode = 0o600): Promise<string> => {
     const file = fresh(name);
     await writeFile(file, content);
@@ -1185,7 +1092,7 @@ describe('node deps: a checked open', () => {
     const result = await deps.fs.openChecked(file, request(100));
     expect(result).toEqual({
       ok: true,
-      value: { state: 'opened', text: 'abcé', bytes: 5, info: { kind: 'file', uid, mode: 0o600, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 5 } },
+      value: { state: 'opened', text: 'abcé', bytes: 5, info: { kind: 'file', mode: 0o600, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 5 } },
     });
   });
 
@@ -1194,32 +1101,9 @@ describe('node deps: a checked open', () => {
     expect(await deps.fs.openChecked(file, request(null))).toMatchObject({ ok: true, value: { state: 'opened', text: null, bytes: 0, info: { size: 3 } } });
   });
 
-  it('accepts a file that others can read but not write', async () => {
-    const file = await fileWith('open-readable.txt', 'abc', 0o644);
+  it('reads a file that others can read and write', async () => {
+    const file = await fileWith('open-readable.txt', 'abc', 0o666);
     expect(await deps.fs.openChecked(file, request(100))).toMatchObject({ ok: true, value: { state: 'opened', text: 'abc' } });
-  });
-
-  it.each([
-    ['a group', 0o664],
-    ['other users', 0o646],
-  ])('refuses a file that %s can write, and reads no byte of it', async (_who, mode) => {
-    const file = await fileWith(`open-writable-${mode}.txt`, 'abc', mode);
-    expect(await deps.fs.openChecked(file, request(100))).toMatchObject({ ok: true, value: { state: 'refused', fault: 'writableByOthers', bytes: 0 } });
-    expect(await deps.fs.openChecked(file, request(null))).toMatchObject({ ok: true, value: { state: 'refused', fault: 'writableByOthers', bytes: 0 } });
-  });
-
-  it('reads untrusted file content without an access check and keeps the byte cap', async () => {
-    const file = await fileWith('open-content.txt', 'abc', 0o664);
-    const content = { uid: null, maxBytes: 3, access: 'content' } as const;
-    expect(await deps.fs.openChecked(file, content)).toMatchObject({ ok: true, value: { state: 'opened', text: 'abc', bytes: 3 } });
-    expect(await deps.fs.openChecked(file, { ...content, maxBytes: 2 })).toMatchObject({ ok: true, value: { state: 'refused', fault: 'size', bytes: 0 } });
-  });
-
-  it.runIf(uid !== null)('refuses a file of another account, and skips the owner check when the request has no user', async () => {
-    const file = await fileWith('open-owner.txt', 'abc');
-    const other = (uid ?? 0) + 1;
-    expect(await deps.fs.openChecked(file, request(100, { uid: other }))).toMatchObject({ ok: true, value: { state: 'refused', fault: 'otherOwner', bytes: 0 } });
-    expect(await deps.fs.openChecked(file, request(100, { uid: null }))).toMatchObject({ ok: true, value: { state: 'opened', text: 'abc' } });
   });
 
   it('refuses a file larger than the cap with no byte read, and reads a file that is as large as the cap', async () => {
@@ -1234,15 +1118,14 @@ describe('node deps: a checked open', () => {
     expect(result).toMatchObject({ ok: true, value: { state: 'refused', fault: 'size', bytes: 11 } });
   });
 
-  it('gives a link as a link, also when it has no target, and reads nothing of the target', async () => {
-    const target = await fileWith('open-link-target.txt', 'secret');
+  it('reads the file that a link leads to, and gives absent for a link with no target', async () => {
+    const target = await fileWith('open-link-target.txt', 'linked');
     const toFile = fresh('open-link');
     const dangling = fresh('open-dangling');
     await symlink(target, toFile);
     await symlink(join(dir, 'open-no-target'), dangling);
-    expect(await deps.fs.openChecked(toFile, request(100))).toEqual({ ok: true, value: { state: 'link' } });
-    expect(await deps.fs.openChecked(dangling, request(100))).toEqual({ ok: true, value: { state: 'link' } });
-    expect(await deps.fs.openChecked(toFile, request(null))).toEqual({ ok: true, value: { state: 'link' } });
+    expect(await deps.fs.openChecked(toFile, request(100))).toMatchObject({ ok: true, value: { state: 'opened', text: 'linked' } });
+    expect(await deps.fs.openChecked(dangling, request(100))).toEqual({ ok: true, value: { state: 'absent' } });
   });
 
   it('gives absent for a path that does not exist, and for a path below a file', async () => {
@@ -1287,11 +1170,11 @@ describe('node deps: a checked open', () => {
 
   it('closes the file on every path: many calls hit no limit of open files', async () => {
     const good = await fileWith('open-close-good.txt', 'abc');
-    const wide = await fileWith('open-close-wide.txt', 'abc', 0o666);
+    const large = await fileWith('open-close-large.txt', 'x'.repeat(101));
     const binary = await fileWith('open-close-binary.bin', Buffer.from([0xff]));
     for (let at = 0; at < 600; at += 1) {
       expect((await deps.fs.openChecked(good, request(100))).ok).toBe(true);
-      expect((await deps.fs.openChecked(wide, request(100))).ok).toBe(true);
+      expect((await deps.fs.openChecked(large, request(100))).ok).toBe(true);
       expect((await deps.fs.openChecked(binary, request(100, { decode: 'fatal' }))).ok).toBe(true);
       expect((await deps.fs.openChecked(dir, request(100))).ok).toBe(true);
     }
@@ -1306,7 +1189,7 @@ describe('node deps: a checked open', () => {
     try {
       const result = await deps.fs.openChecked(file, request(100));
       // A user that is root can open the file anyway.
-      if (uid !== 0) {
+      if (process.getuid?.() !== 0) {
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.error.message).toContain('EACCES');
       }
@@ -1624,7 +1507,7 @@ describe('node deps: atomic write', () => {
     await deps.fs.mkdir(folder);
     const file = join(folder, 'CLAUDE.md');
     await writeFile(file, 'old text', 'utf8');
-    expect((await deps.fs.writeTextAtomic(file, 'new text', folder)).ok).toBe(true);
+    expect((await deps.fs.writeTextAtomic(file, 'new text')).ok).toBe(true);
     expect(await readFile(file, 'utf8')).toBe('new text');
     expect(await deps.fs.list(folder)).toEqual({ ok: true, value: ['CLAUDE.md'] });
   });
@@ -1633,7 +1516,7 @@ describe('node deps: atomic write', () => {
     const folder = fresh('create');
     await deps.fs.mkdir(folder);
     const file = join(folder, 'factory.yaml');
-    expect((await deps.fs.writeTextAtomic(file, 'schema: 1\n', folder)).ok).toBe(true);
+    expect((await deps.fs.writeTextAtomic(file, 'schema: 1\n')).ok).toBe(true);
     expect(await readFile(file, 'utf8')).toBe('schema: 1\n');
   });
 
@@ -1643,7 +1526,7 @@ describe('node deps: atomic write', () => {
     const file = join(folder, 'CLAUDE.md');
     await writeFile(file, 'old text', 'utf8');
     await chmod(file, 0o600);
-    expect((await deps.fs.writeTextAtomic(file, 'new text', folder)).ok).toBe(true);
+    expect((await deps.fs.writeTextAtomic(file, 'new text')).ok).toBe(true);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
   });
 
@@ -1651,13 +1534,13 @@ describe('node deps: atomic write', () => {
     const folder = fresh('given-mode');
     await deps.fs.mkdir(folder);
     const created = join(folder, 'new.json');
-    expect((await deps.fs.writeTextAtomic(created, '{}', folder, 0o600)).ok).toBe(true);
+    expect((await deps.fs.writeTextAtomic(created, '{}', 0o600)).ok).toBe(true);
     expect((await stat(created)).mode & 0o777).toBe(0o600);
 
     const old = join(folder, 'old.json');
     await writeFile(old, '{}', 'utf8');
     await chmod(old, 0o644);
-    expect((await deps.fs.writeTextAtomic(old, '{"a":1}', folder, 0o600)).ok).toBe(true);
+    expect((await deps.fs.writeTextAtomic(old, '{"a":1}', 0o600)).ok).toBe(true);
     expect((await stat(old)).mode & 0o777).toBe(0o600);
   });
 
@@ -1667,73 +1550,48 @@ describe('node deps: atomic write', () => {
     expect((await stat(folder)).mode & 0o777).toBe(0o700);
   });
 
-  it('refuses a link at the target, also a link to a file in the folder, and changes nothing', async () => {
+  it('changes the linked file when the path is a link, and the link stays', async () => {
     const folder = fresh('link');
+    const outside = fresh('link-outside');
     await deps.fs.mkdir(folder);
-    const target = join(folder, 'real.md');
+    await deps.fs.mkdir(outside);
+    const target = join(outside, 'real.md');
     const link = join(folder, 'CLAUDE.md');
     await writeFile(target, 'old text', 'utf8');
+    await chmod(target, 0o640);
     await symlink(target, link);
-    const result = await deps.fs.writeTextAtomic(link, 'new text', folder);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toContain('is a link');
+    expect((await deps.fs.writeTextAtomic(link, 'new text')).ok).toBe(true);
     expect(await readlink(link)).toBe(target);
-    expect(await readFile(target, 'utf8')).toBe('old text');
-    expect(await deps.fs.list(folder)).toEqual({ ok: true, value: ['CLAUDE.md', 'real.md'] });
+    expect(await readFile(target, 'utf8')).toBe('new text');
+    expect((await stat(target)).mode & 0o777).toBe(0o640);
+    expect(await deps.fs.list(folder)).toEqual({ ok: true, value: ['CLAUDE.md'] });
+    expect(await deps.fs.list(outside)).toEqual({ ok: true, value: ['real.md'] });
   });
 
-  it('refuses a link at the target when the target of the link does not exist, and makes no file there', async () => {
+  it('puts the file in the place of a link whose target does not exist', async () => {
     const folder = fresh('dangling');
-    const outside = fresh('dangling-outside');
     await deps.fs.mkdir(folder);
-    await deps.fs.mkdir(outside);
-    const missing = join(outside, 'made-by-the-write.md');
     const link = join(folder, 'CLAUDE.md');
-    await symlink(missing, link);
-    const result = await deps.fs.writeTextAtomic(link, 'new text', folder);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toContain('is a link');
-    expect(await deps.fs.list(outside)).toEqual({ ok: true, value: [] });
-    expect(await readlink(link)).toBe(missing);
+    await symlink(join(folder, 'missing.md'), link);
+    expect((await deps.fs.writeTextAtomic(link, 'new text')).ok).toBe(true);
+    expect((await lstat(link)).isFile()).toBe(true);
+    expect(await readFile(link, 'utf8')).toBe('new text');
+    expect(await deps.fs.list(folder)).toEqual({ ok: true, value: ['CLAUDE.md'] });
   });
 
-  it('refuses a path that resolves outside the folder because a part of the path is a link', async () => {
-    const folder = fresh('through-link');
-    const outside = fresh('through-link-outside');
-    await deps.fs.mkdir(folder);
-    await deps.fs.mkdir(outside);
-    await symlink(outside, join(folder, 'inner'));
-    const result = await deps.fs.writeTextAtomic(join(folder, 'inner', 'x.md'), 'new text', folder);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toContain('is outside');
-    expect(await deps.fs.list(outside)).toEqual({ ok: true, value: [] });
-  });
-
-  it('refuses a path that leaves the folder by a parent part, and a folder next to it with a longer name', async () => {
-    const folder = fresh('leaves');
-    const sibling = `${folder}-more`;
-    await deps.fs.mkdir(join(folder, 'inner'));
-    await deps.fs.mkdir(sibling);
-    const up = await deps.fs.writeTextAtomic(`${folder}/inner/../../${basename(sibling)}/x.md`, 'new text', folder);
-    expect(up.ok).toBe(false);
-    const next = await deps.fs.writeTextAtomic(join(sibling, 'x.md'), 'new text', folder);
-    expect(next.ok).toBe(false);
-    expect(await deps.fs.list(sibling)).toEqual({ ok: true, value: [] });
-  });
-
-  it('writes in a folder below the folder that the caller names, also when the caller names a link to the folder', async () => {
+  it('writes in a folder that is reached through a link', async () => {
     const real = fresh('real-folder');
     const named = fresh('named-link');
     await deps.fs.mkdir(join(real, 'inner'));
     await symlink(real, named);
     const file = join(named, 'inner', 'x.md');
-    expect((await deps.fs.writeTextAtomic(file, 'new text', named)).ok).toBe(true);
+    expect((await deps.fs.writeTextAtomic(file, 'new text')).ok).toBe(true);
     expect(await readFile(join(real, 'inner', 'x.md'), 'utf8')).toBe('new text');
   });
 
   it('fails and leaves no temporary file when the folder does not exist', async () => {
     const folder = fresh('missing');
-    const result = await deps.fs.writeTextAtomic(join(folder, 'CLAUDE.md'), 'text', folder);
+    const result = await deps.fs.writeTextAtomic(join(folder, 'CLAUDE.md'), 'text');
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.message).toContain('ENOENT');
     expect(await deps.fs.stat(folder)).toEqual({ ok: true, value: null });
@@ -1746,7 +1604,7 @@ describe('node deps: atomic write', () => {
     const target = join(folder, 'homes.json');
     await writeFile(victim, 'victim text', 'utf8');
     await symlink(victim, `${target}.tmp-${process.pid}`);
-    expect((await deps.fs.writeTextAtomic(target, 'new text', folder, 0o600)).ok).toBe(true);
+    expect((await deps.fs.writeTextAtomic(target, 'new text', 0o600)).ok).toBe(true);
     expect(await readFile(victim, 'utf8')).toBe('victim text');
     expect(await readFile(target, 'utf8')).toBe('new text');
     expect(await readlink(`${target}.tmp-${process.pid}`)).toBe(victim);
@@ -1758,7 +1616,7 @@ describe('node deps: atomic write', () => {
     const target = join(folder, 'homes.json');
     const planted = `${target}.tmp-${process.pid}`;
     await writeFile(planted, 'planted text', 'utf8');
-    expect((await deps.fs.writeTextAtomic(target, 'new text', folder, 0o600)).ok).toBe(true);
+    expect((await deps.fs.writeTextAtomic(target, 'new text', 0o600)).ok).toBe(true);
     expect(await readFile(planted, 'utf8')).toBe('planted text');
     expect(await deps.fs.list(folder)).toEqual({ ok: true, value: ['homes.json', `homes.json.tmp-${process.pid}`] });
   });
@@ -1767,7 +1625,7 @@ describe('node deps: atomic write', () => {
     const folder = fresh('blocked');
     const target = join(folder, 'CLAUDE.md');
     await deps.fs.mkdir(target);
-    const result = await deps.fs.writeTextAtomic(target, 'text', folder);
+    const result = await deps.fs.writeTextAtomic(target, 'text');
     expect(result.ok).toBe(false);
     expect(await deps.fs.list(folder)).toEqual({ ok: true, value: ['CLAUDE.md'] });
   });
@@ -1866,14 +1724,12 @@ describe('node deps: create one folder', () => {
     if (!result.ok) expect(result.error.message).toContain('EEXIST');
   });
 
-  it('fails for a link to a folder, and does not follow it', async () => {
+  it('is no error for a link to a folder, and the link stays', async () => {
     const target = fresh('target');
     const link = fresh('link');
     await deps.fs.mkdir(target);
     await symlink(target, link);
-    const result = await deps.fs.mkdirOne(link);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toContain('EEXIST');
+    expect((await deps.fs.mkdirOne(link)).ok).toBe(true);
     expect(await lstat(link).then((info) => info.isSymbolicLink())).toBe(true);
   });
 });

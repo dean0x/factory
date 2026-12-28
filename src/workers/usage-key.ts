@@ -60,7 +60,7 @@ export const writeHomeTag = async (deps: Deps, home: string): Promise<CliResult<
   if (!found.ok) return found;
   if (found.value !== null) return ok(found.value);
   const target = {
-    parent: layout.stateDir, folder: layout.runtimeDir, name: files.homeTag,
+    folder: layout.runtimeDir, name: files.homeTag,
     mode: privateFile.fileMode, folderMode: privateFile.folderMode,
   };
   return withFolderLock(deps, target, userFileLock, async () => {
@@ -71,7 +71,7 @@ export const writeHomeTag = async (deps: Deps, home: string): Promise<CliResult<
     if (!random.ok) return random;
     const tag = parseHomeTag(random.value);
     if (!tag.ok) return failure('Cannot make a local meter tag.');
-    const saved = await deps.fs.writeTextAtomic(homeTagFileOf(layout), `${tag.value}\n`, layout.runtimeDir, privateFile.fileMode);
+    const saved = await deps.fs.writeTextAtomic(homeTagFileOf(layout), `${tag.value}\n`, privateFile.fileMode);
     return saved.ok ? tag : saved;
   });
 };

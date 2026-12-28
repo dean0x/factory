@@ -4,24 +4,21 @@ import { dirs, files, reservedRootNames } from '../../src/names.js';
 
 describe('the project path rule (design 4.3)', () => {
   it('accepts one folder name', () => {
-    for (const name of ['web', 'web-app', 'web_app', 'web.app', 'Web2', 'a', 'odd;', 'we b']) {
+    for (const name of ['web', 'web-app', 'web_app', 'web.app', 'Web2', 'a', 'odd;', 'we b', '.github', '.dotfiles', '_name', '-x']) {
       expect({ name, issue: projectPathIssue(name) }).toEqual({ name, issue: null });
     }
   });
 
-  it.each(['', 'a/b', '/abs', '../web', './web', 'web/', 'a\\b', '..\\web', 'we\u0000b', 'we\u001bb', 'we\nb', 'we\u007fb'])(
+  it.each(['', '.', '..', 'a/b', '/abs', '../web', './web', 'web/', 'a\\b', '..\\web', 'we\u0000b', 'we\u001bb', 'we\nb', 'we\u007fb'])(
     'refuses %j as a path that is not one folder name',
     (name) => {
       expect(projectPathIssue(name)).toBe('not-one-name');
     },
   );
 
-  it.each(['.', '..', '.git', '.factory', '.gitignore', '.claude', '.factory.tmp-77', '.hidden'])(
-    'refuses %s, which starts with a dot',
-    (name) => {
-      expect(projectPathIssue(name)).toBe('leading-dot');
-    },
-  );
+  it.each(['.git', '.factory', '.gitignore', 'coordinator', 'work-copies', 'setup', 'factory.yaml'])('refuses %s, which the root keeps', (name) => {
+    expect(projectPathIssue(name)).toBe('reserved');
+  });
 
   it('keeps the names of the root for itself: the folders, the config files and the instruction files', () => {
     expect(reservedRootNames).toEqual(
@@ -53,7 +50,6 @@ describe('the project path rule (design 4.3)', () => {
 
   it('gives a reason for each kind of refusal, with no name in it', () => {
     expect(describeProjectPathIssue('not-one-name')).toContain('one folder name');
-    expect(describeProjectPathIssue('leading-dot')).toContain('dot');
     expect(describeProjectPathIssue('reserved')).toContain('keeps for itself');
   });
 

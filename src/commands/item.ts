@@ -11,7 +11,6 @@ import type {
   ItemRanked,
   ItemResultPatch,
 } from '../board/contract.js';
-import { docEntryOf } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
 import { epicOf } from '../board/epics.js';
@@ -38,7 +37,6 @@ import {
   schemaIds,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hideTokenKey } from '../safety/secrets.js';
 import { layoutOf } from '../state/layout.js';
 import { resolveUsageTarget, type UsageTargetOptions } from '../workers/usage-target.js';
 import { openBoard, type OpenBoard } from './board-open.js';
@@ -331,13 +329,11 @@ const stageCopyOf = (item: BoardItem): readonly string[] | null => {
 };
 
 /**
- * The docs of an item, in the stored order. Only a stored entry that is text and passes the doc name check is kept. This repeats the
- * name check of the write only: the checks of the file itself (no link, a plain file, the size limit) are
- * the job of the reader of the path. A key that is not a list gives an empty list.
+ * The docs of an item, in the stored order. Only a stored entry that is text is kept. A key that is not a list gives an empty list.
  */
 const docsOf = (item: BoardItem): readonly string[] => {
   const stored = item.record[boardKeys.docs];
-  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string' && docEntryOf(entry, commandLines.itemDoc).ok) : [];
+  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string') : [];
 };
 
 const itemJson = (action: Subcommand, item: BoardItem): JsonDoc => ({
@@ -421,7 +417,7 @@ const listAnswer = async (
     return ok({
       lines: [], json: {
         schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows,
-        epic: query.epic === undefined ? null : hideTokenKey(query.epic), parent: query.parent ?? null,
+        epic: query.epic ?? null, parent: query.parent ?? null,
       }, warnings: [], failed: false,
     });
   }

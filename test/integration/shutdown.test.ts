@@ -8,30 +8,25 @@ if (!hasTmux) console.warn('shutdown.test.ts is skipped: tmux 3.0 or newer is no
 
 const lab = useLab();
 
-const MARK_FILE = 'active-machine.json';
-const CLEAR_COMMIT = 'chore: clear the mark of the active machine';
-
 describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)', () => {
-  it('stops each worker, also one whose session works, clears the mark, ends the session by its name, and leaves a session of another user and its program running', async () => {
+  it('stops each worker, also one whose session works, ends the session by its name, makes no commit, and leaves a session of another user and its program running', async () => {
     await lab.node();
     expect((await lab.event('alpha', 'UserPromptSubmit')).code).toBe(0);
     const bystander = await lab.bystander();
     const pids = (await lab.workerPanes()).map((fact) => fact.pid);
     expect(pids).toHaveLength(2);
-    expect((await lab.box.git(lab.stateOf(), ['ls-files', '--', MARK_FILE])).stdout.trim()).toBe(MARK_FILE);
+    const log = (await lab.box.git(lab.stateOf(), ['log', '--format=%H'])).stdout;
 
     const result = await lab.factory('shutdown');
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toContain('Stopped the workers: alpha, beta.');
-    expect(result.stdout).toContain('Cleared the mark of the active machine.');
     expect(result.stdout).toContain('Ended the tmux session demo.');
 
     expect(await lab.hasSession('demo')).toBe(false);
     for (const pid of pids) expect(await waitUntilEnded(pid), loadNote()).toBe(true);
     expect(await lab.hasSession('bystander')).toBe(true);
     expect(isAlive(bystander)).toBe(true);
-    expect((await lab.box.git(lab.stateOf(), ['ls-files', '--', MARK_FILE])).stdout.trim()).toBe('');
-    expect((await lab.box.git(lab.stateOf(), ['log', '-1', '--format=%s'])).stdout.trim()).toBe(CLEAR_COMMIT);
+    expect((await lab.box.git(lab.stateOf(), ['log', '--format=%H'])).stdout).toBe(log);
   }, LIFECYCLE_CASE_MS);
 
   it('ends the program of the coordinator pane with TERM before it ends the session', async () => {
@@ -53,28 +48,45 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     expect(again.stdout).toContain('Nothing runs: the tmux session demo does not run.');
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 3 and stops nothing when one worker is in an unknown state', async () => {
+  it('stops a worker whose state is not known too', async () => {
     await lab.node({ sessions: ['beta', 'demo'] });
     const before = await lab.workerPanes();
     expect(before).toHaveLength(2);
 
     const result = await lab.factory('shutdown');
-    expect(result.code, result.stderr).toBe(3);
-    expect(result.stderr).toContain('alpha');
-    expect(await lab.hasSession('demo')).toBe(true);
-    expect(await lab.workerPanes()).toEqual(before);
-    for (const fact of before) expect(isAlive(fact.pid)).toBe(true);
-    expect((await lab.box.git(lab.stateOf(), ['ls-files', '--', MARK_FILE])).stdout.trim()).toBe(MARK_FILE);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Stopped the workers: alpha, beta.');
+    expect(await lab.hasSession('demo')).toBe(false);
+    for (const { pid } of before) expect(await waitUntilEnded(pid), loadNote()).toBe(true);
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 and keeps a session of the same name that has no home option', async () => {
+  it('leaves a factory with a similar name alone, with its own session and also when its own session does not run', async () => {
+    await lab.node();
+    const made = await lab.tmux(['new-session', '-d', '-s', 'demo-2', '-P', '-F', '#{pane_pid}', 'sleep 300']);
+    expect(made.code, made.stderr).toBe(0);
+    const pid = Number(made.stdout.trim());
+    const other = join(lab.box.root, 'other-node');
+    expect((await lab.tmux(['set-option', '-t', '=demo-2:', '@factory_home', other])).code).toBe(0);
+    expect((await lab.tmux(['set-option', '-p', '-t', '=demo-2:', '@worker', 'alpha'])).code).toBe(0);
+
+    for (const text of ['Ended the tmux session demo.', 'Nothing runs: the tmux session demo does not run.']) {
+      const result = await lab.factory('shutdown');
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain(text);
+      expect(await lab.hasSession('demo')).toBe(false);
+      expect(await lab.hasSession('demo-2')).toBe(true);
+      expect(isAlive(pid)).toBe(true);
+    }
+  }, LIFECYCLE_CASE_MS);
+
+  it('exits 3 and keeps a session of the same name that has no home option', async () => {
     await lab.init();
     const made = await lab.tmux(['new-session', '-d', '-s', 'demo', '-P', '-F', '#{pane_pid}', 'sleep 300']);
     expect(made.code, made.stderr).toBe(0);
     const pid = Number(made.stdout.trim());
 
     const result = await lab.factory('shutdown');
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(3);
     expect(await lab.hasSession('demo')).toBe(true);
     expect(isAlive(pid)).toBe(true);
   }, LIFECYCLE_CASE_MS);

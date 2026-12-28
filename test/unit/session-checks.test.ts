@@ -190,21 +190,6 @@ describe('the resume file', () => {
     expect(codeOf(await requireResumeFile(make(), request))).toBe(3);
   });
 
-  it('a file that is a link is exit 4, and the refusal names the file', async () => {
-    const deps = make({ links: { [FILE]: '/elsewhere/notes.md' } });
-    deps.seedDir(FOLDER);
-    deps.seed('/elsewhere/notes.md', 'notes');
-    const error = errorOf(await requireResumeFile(deps, request));
-    expect(error.kind).toBe('safety');
-    expect(`${error.message} ${error.hint ?? ''}`).toContain(FILE);
-  });
-
-  it('a folder of the chain that is a link is exit 4', async () => {
-    const deps = make({ links: { [FOLDER]: '/elsewhere' } });
-    deps.seed(FILE, 'notes');
-    expect(codeOf(await requireResumeFile(deps, request))).toBe(4);
-  });
-
   it.each([
     ['empty', ''],
     ['only spaces and new lines', '  \n\t\n'],
@@ -309,13 +294,6 @@ describe('the hook settings of a session folder', () => {
     expect(codeOf(await requireOwnHooks(make(), request))).toBe(3);
   });
 
-  it('a settings file that is a link is exit 4', async () => {
-    const deps = make({ links: { [FILE]: '/elsewhere/settings.json' } });
-    deps.seedDir(join(FOLDER, dirs.claude));
-    deps.seed('/elsewhere/settings.json', JSON.stringify(ownSettingsEntries));
-    expect(codeOf(await requireOwnHooks(deps, request))).toBe(4);
-  });
-
   it('a settings file above 1 MiB is exit 3', async () => {
     const deps = make();
     deps.seed(FILE, ' '.repeat(maxFileBytes + 1));
@@ -360,19 +338,5 @@ describe('the hook settings of a session folder', () => {
 
   it('reads an absent file as plain with no own hook', async () => {
     expect(valueOf(await readHookSettings(make(), FOLDER))).toMatchObject({ state: 'plain', idleCompaction: null, hasOwnHook: false });
-  });
-
-  it.each([
-    [FOLDER, 'folder'],
-    [join(FOLDER, dirs.claude), 'folder'],
-    [FILE, 'file'],
-  ])('does not read through a link at %s and names a plain %s in the remedy', async (path, kind) => {
-    const deps = make({ links: { [path]: '/elsewhere/settings' } });
-    deps.seed(FILE, JSON.stringify(ownSettingsEntries));
-    const readHookDeps = { ...deps, fs: { ...deps.fs, readTextLimited: async () => failure('unexpected read') } };
-    expect(valueOf(await readHookSettings(readHookDeps, FOLDER))).toMatchObject({ state: 'link', part: kind });
-    const refusal = errorOf(await requireOwnHooks(readHookDeps, request));
-    expect(exitCodeOf[refusal.kind]).toBe(4);
-    expect(refusal.hint).toBe(`Replace the link with a plain ${kind}. Run "factory upgrade", then "factory restart alpha".`);
   });
 });

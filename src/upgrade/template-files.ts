@@ -147,15 +147,17 @@ export const planTemplateFiles = async (
 
 export type TemplateFileChange = Extract<TemplateFilePlan, { readonly original: string | null }>;
 
-const templateEditHint = (stateDir: string, path: string, absent: boolean, staged: boolean): string => {
+/** Git skips a file with the index mark `skip-worktree`, so the step clears it. Only a file in the index can have the mark. */
+const templateEditHint = (stateDir: string, path: string, absent: boolean, staged: boolean, indexed: boolean): string => {
   const absolute = pathSurvivesDisplay(stateDir);
   const git = `git -C ${shellWord(absolute ? stateDir : dirs.state)} --work-tree=.`;
   const file = shellWord(path);
   const commit = `${git} commit -m 'Keep my edit' -- ${file}`;
+  const unmark = indexed ? `${git} update-index --no-skip-worktree -- ${file} && ` : '';
   const add = absent ? '' : `${git} add -f -- ${file} && `;
   return (absolute ? '' : `${GO_TO_FOLDER} `) + (staged
     ? `Review the staged edit with "${git} diff --cached -- ${file}". Commit or remove the staged edit first.`
-    : `Run "${add}${commit}".`);
+    : `Run "${unmark}${add}${commit}".`);
 };
 
 const tryUpgradeAgain = (overwrite: readonly string[]): string =>
@@ -185,7 +187,7 @@ export const checkTemplateFileBytes = async (
     openEdits.push({
       message: `${pathOf(template)} has uncommitted changes`,
       step: templateEditHint(layout.stateDir, template.path, id.value === null,
-        !sameEntry(staged, old) && (staged?.id ?? null) !== id.value),
+        !sameEntry(staged, old) && (staged?.id ?? null) !== id.value, staged !== undefined),
     });
   }
   const [first, ...others] = openEdits;

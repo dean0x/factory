@@ -41,8 +41,6 @@ interface Setup {
   readonly commands?: Readonly<Record<string, readonly string[]>>;
   /** The panes that are ended at the start. */
   readonly dead?: readonly string[];
-  /** A record with a work copy that the program did not write. */
-  readonly foreignRecords?: readonly string[];
   /** The list of the panes fails. */
   readonly listFails?: boolean;
   /**
@@ -104,7 +102,6 @@ const coordinatorWords = (): readonly string[] => {
     path: '/bin',
     agent: 'claude',
     home: HOME,
-    coordinatorDir: `${HOME}/coordinator`,
     stateDir: layoutOf(HOME).stateDir,
     sessionId: NODE,
     projects: [],
@@ -163,10 +160,6 @@ const lineText = (
     ...fields,
   })}\n`;
 
-/** The text of a line for alpha with the marker of another session. */
-const foreignLineText = (deps: FakeDeps): string =>
-  lineText(ALPHA, 'Stop', deps.now().toISOString(), { session_marker: BETA });
-
 const writesLiteralLine = async (deps: FakeDeps, id: string, event: HookEvent, eventAt: string, finishedAt?: string): Promise<void> => {
   const sessionId = await writesPointer(deps, id);
   deps.seed(lineFile(sessionId), lineText(id, event, eventAt, finishedAt === undefined ? {} : { finished_at: finishedAt }));
@@ -220,8 +213,7 @@ const make = async (setup: Setup = {}): Promise<World> => {
   const deps = createFakeDeps({ cwd: '/w', os: 'darwin', env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...callerEnv }, run });
   const paneStartMs = deps.now().getTime() + (setup.paneStartsAfterLineMs ?? -DAY);
   for (const id of ids) {
-    const workCopy = (setup.foreignRecords ?? []).includes(id) ? `${HOME}/elsewhere/${id}` : workCopyOf(HOME, 'web', id);
-    const written = await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy, branch: branchOf(id) });
+    const written = await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: workCopyOf(HOME, 'web', id), branch: branchOf(id) });
     if (!written.ok) throw new Error(written.error.message);
     const event = setup.events === undefined || !(id in setup.events) ? 'Stop' : setup.events[id];
     if (event !== null && event !== undefined) await writesEvent(deps, id, event);
@@ -241,8 +233,8 @@ const make = async (setup: Setup = {}): Promise<World> => {
         if (markerReadsBroken && path === MARKER_FILE) return failure(`cannot read ${path}: EIO`);
         return deps.fs.readTextLimited(path, maxBytes);
       },
-      writeTextExclusive: async (path, text, mode) =>
-        setup.markerWriteFails === true && path.startsWith(MARKER_FILE) ? failure(`cannot write ${path}: ENOSPC`) : deps.fs.writeTextExclusive(path, text, mode),
+      writeTextAtomic: async (path, text, mode) =>
+        setup.markerWriteFails === true && path === MARKER_FILE ? failure(`cannot write ${path}: ENOSPC`) : deps.fs.writeTextAtomic(path, text, mode),
     },
   };
   const watchFrom = (
@@ -344,7 +336,6 @@ describe('the checks of the watch', () => {
     ['the pane is gone', 'gone', (world) => world.kill(PANE_OF[ALPHA] ?? '')],
     ['the pane runs another program', 'other', (world) => world.foreign(PANE_OF[ALPHA] ?? '')],
     ['the line is not valid', 'lineNotValid', (world) => void world.deps.seed(lineFile(SESSION_OF[ALPHA] ?? ''), 'not json')],
-    ['the line belongs to another session', 'lineNotOwned', (world) => void world.deps.seed(lineFile(SESSION_OF[ALPHA] ?? ''), foreignLineText(world.deps))],
     ['a dialog waits', 'waits', (world) => writesEvent(world.deps, ALPHA, 'Notification')],
   ])('%s, and the watch ends at that check with the kind %s', async (_name, kind, change) => {
     const world = await make();
@@ -412,15 +403,6 @@ describe('the baseline of the watch', () => {
     const world = await make(setup);
     const outcome = changedOf(valueOf(await world.watch()));
     expect(outcome.changes).toEqual([{ workerId: ALPHA, kind }]);
-    expect(outcome.checks).toBe(0);
-    expect(world.deps.sleeps).toEqual([]);
-  });
-
-  it('a line of another session at the baseline is a change at once, with no grace', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION_OF[ALPHA] ?? ''), foreignLineText(world.deps));
-    const outcome = changedOf(valueOf(await world.watch()));
-    expect(outcome.changes).toEqual([{ workerId: ALPHA, kind: 'lineNotOwned' }]);
     expect(outcome.checks).toBe(0);
     expect(world.deps.sleeps).toEqual([]);
   });
@@ -515,13 +497,6 @@ describe('a worker of --ready waits out its block', () => {
     const world = await make({ events: { [ALPHA]: null } });
     const outcome = changedOf(valueOf(await world.watch([], atWait(2, () => world.end(PANE_OF[ALPHA] ?? '')), [ALPHA])));
     expect(outcome.changes).toEqual([{ workerId: ALPHA, kind: 'ended' }]);
-  });
-
-  it('a line of another session stays a change for a worker of --ready', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION_OF[ALPHA] ?? ''), foreignLineText(world.deps));
-    const outcome = changedOf(valueOf(await world.watch([], undefined, [ALPHA])));
-    expect(outcome.changes).toEqual([{ workerId: ALPHA, kind: 'lineNotOwned' }]);
   });
 
   it('the other workers keep their rules while one worker waits to be ready', async () => {
@@ -886,7 +861,6 @@ describe('one watch runs for each node', () => {
   it.each<[string, Setup, readonly string[], number]>([
     ['a worker with no record', {}, ['ghost'], 2],
     ['an id that is not a slug', {}, ['../alpha'], 2],
-    ['a record that the program did not write', { foreignRecords: [ALPHA] }, [ALPHA], 4],
     ['no tmux session', { sessionHome: null }, [], 3],
   ])('%s ends the watch before the marker is written', async (_name, setup, ids, code) => {
     const world = await make({ ...setup, caller: 'coordinator' });
@@ -1053,9 +1027,9 @@ describe('the exits of the watch', () => {
     expect(world.deps.sleeps).toEqual([]);
   });
 
-  it('a tmux session of another factory folder is exit 4', async () => {
+  it('a tmux session of another factory folder is exit 3', async () => {
     const world = await make({ sessionHome: '/w/other' });
-    expect(codeOf(errorOf(await world.watch()))).toBe(4);
+    expect(codeOf(errorOf(await world.watch()))).toBe(3);
   });
 
   it('a list of panes that tmux does not give is exit 1', async () => {
@@ -1085,13 +1059,6 @@ describe('the exits of the watch', () => {
     const error = errorOf(await world.watch([ALPHA, id]));
     expect(codeOf(error)).toBe(2);
     expect(textOf(error)).toContain('factory worker list');
-    expect(world.deps.sleeps).toEqual([]);
-  });
-
-  it('a record that the program did not write is exit 4', async () => {
-    const world = await make({ foreignRecords: [ALPHA] });
-    const error = errorOf(await world.watch([ALPHA]));
-    expect(codeOf(error)).toBe(4);
     expect(world.deps.sleeps).toEqual([]);
   });
 

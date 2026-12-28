@@ -1,20 +1,19 @@
-import { failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { inspectSharedConfig, loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import { inspectSharedConfig, loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
-import { hasStateIdentity, requireGitAccepts, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
-import { entryProblemOf, markerReadOf, reasonOf, rootRefusalOf } from '../core/home.js';
-import { recordNode } from '../core/home-index.js';
+import type { Deps } from '../core/deps.js';
+import { hasStateIdentity, requireGitAccepts, requireStateRepoReady } from '../core/git.js';
+import { entryOfHome, recordNode } from '../core/home-index.js';
 import { err, ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
 import { runHomeTrust } from '../launch/home-trust.js';
+import { readFileState, refuse } from '../migrate/inspect.js';
 import {
   commands,
   commandText,
   dirs,
-  files,
   flags,
   flagText,
   places,
@@ -23,22 +22,20 @@ import {
   schemaIds,
 } from '../names.js';
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
-import { parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import { stagingDirOf, stateRel, type Layout } from '../state/layout.js';
-import { STATE_LABEL } from '../state/load.js';
+import { parseJsonText, STATE_LABEL, STATE_SPEC } from '../state/load.js';
 import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type SaveJournal } from '../state/save.js';
 import { readSetupTexts } from '../state/setup-text.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import { stateFilesOf, workerTextOf, type InitOptions, type StateFile } from './init.js';
-import { checkHomeOutsideRoots, leftoverTempFolders, nodeExists, tempFolderWarning } from './init-home.js';
+import { nodeExists, readFactoryList } from './init-home.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import {
   checkReceivedRoot,
   sameIdWarnings,
   valueFlagsOf,
-  withFirstQuestion,
   type ReceivedRoot,
 } from './init-received.js';
 import { keepNewState, makeStateFolder } from './init-state.js';
@@ -49,7 +46,7 @@ import { keepNewState, makeStateFolder } from './init-state.js';
  * are warnings.
  *
  * The registration has three states. `registered`: the factory list has the entry with the same node id. `moved`: the list has
- * no entry; `other-id`: the entry has another node id. Both ask the owner to register the folder. The state folder has three
+ * no entry; `other-id`: the entry has another node id. `init` writes the entry of each. The state folder has three
  * states too: it is right, its marker is missing or broken (the marker is written again and committed), or the folder is absent
  * (`init` makes it, as in a received factory). The two states are independent.
  */
@@ -57,12 +54,6 @@ import { keepNewState, makeStateFolder } from './init-state.js';
 const MARKER_COMMIT_MESSAGE = `chore: restore the ${places.marker}`;
 
 type Registration = 'registered' | 'moved' | 'other-id';
-
-interface Standing {
-  readonly registration: Registration;
-  /** Why the factory list does not count the folder, or null for a registered folder. */
-  readonly reason: string | null;
-}
 
 /** How the state folder stands: nothing to do, a marker to write again, or a folder to make. */
 type Repair =
@@ -74,24 +65,17 @@ type Repair =
 interface Checked {
   readonly root: ReceivedRoot;
   readonly config: FactoryConfig;
-  readonly standing: Standing;
+  readonly registration: Registration;
   readonly repair: Repair;
   readonly warnings: readonly string[];
 }
 
-const standingOf = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<Standing>> => {
-  const problem = await entryProblemOf(deps, home, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry));
-  if (!problem.ok) return problem;
-  const found = problem.value;
-  if (found === null) return ok({ registration: 'registered', reason: null });
-  switch (found.kind) {
-    case 'no-entry':
-      return ok({ registration: 'moved', reason: reasonOf(home, found) });
-    case 'other-id':
-      return ok({ registration: 'other-id', reason: reasonOf(home, found) });
-    default:
-      return rootRefusalOf(home, found);
-  }
+const registrationOf = async (deps: Deps, indexPath: string, home: string, id: string): Promise<CliResult<Registration>> => {
+  const entries = await readFactoryList(deps, indexPath);
+  if (!entries.ok) return entries;
+  const entry = await entryOfHome(deps, entries.value, home);
+  if (entry === null) return ok('moved');
+  return ok(entry.id === id ? 'registered' : 'other-id');
 };
 
 const markerRepoReady = (deps: Deps, layout: Layout) =>
@@ -99,34 +83,30 @@ const markerRepoReady = (deps: Deps, layout: Layout) =>
 
 /** The marker path is a file or it is absent, and the marker is not from a newer version. */
 const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> => {
-  const state = await deps.fs.lstat(layout.stateDir);
+  const state = await deps.fs.stat(layout.stateDir);
   if (!state.ok) return state;
   if (state.value === null) return ok({ kind: 'folder' });
-  const marker = await deps.fs.lstat(layout.nodeJson);
+  const marker = await deps.fs.stat(layout.nodeJson);
   if (!marker.ok) return marker;
   if (marker.value !== null && marker.value !== 'file') {
-    return safetyRefusal(
+    return failure(
       `${layout.nodeJson} is not a plain file, so ${program} does not write it`,
       `Move ${layout.nodeJson} away, then run "${commandText(commands.init)}" again.`,
     );
   }
-  const read = await markerReadOf(deps, layout.home);
-  if (!read.ok) return read;
-  const { problem, text } = read.value;
-  if (problem === null) return ok({ kind: 'none' });
-  if (problem.kind !== 'marker') return rootRefusalOf(layout.home, problem);
-  if ((marker.value === null) !== (text === null) || (text === null && problem.reason !== 'is missing')) {
-    return failure(`Cannot read the checked text of ${STATE_LABEL}.`);
+  const { state: found, text } = await readFileState(deps, layout.nodeJson, parseJsonText, STATE_SPEC);
+  if (found.kind === 'valid' || found.kind === 'older') return ok({ kind: 'none' });
+  if (found.kind === 'newer') {
+    return failure(`${STATE_LABEL} is from a newer version`, `Upgrade ${program}, then run "${commandText(commands.init)}" again.`);
   }
+  if (found.kind !== 'missing' && text === null) return refuse(found, STATE_LABEL);
   const accepted = await requireGitAccepts(deps, layout.stateDir, commands.init);
   if (!accepted.ok) return accepted;
-  const top = await requireWorkTreeTop(deps, layout.stateDir, dirs.state);
-  if (!top.ok) return top;
   const ready = await markerRepoReady(deps, layout);
   return ready.ok ? ok({ kind: 'marker', previous: text }) : ready;
 };
 
-/** Every check that needs no answer and writes nothing. */
+/** Every check. It writes nothing. */
 const checkExisting = async (
   deps: Deps,
   options: InitOptions,
@@ -153,60 +133,20 @@ const checkExisting = async (
       `Run "${commandText(commands.init)}" again without ${given.length === 1 ? 'this flag' : 'these flags'}.`,
     );
   }
-  const outside = await checkHomeOutsideRoots(deps, indexPath, home);
-  if (!outside.ok) return outside;
-  const leftover = await leftoverTempFolders(deps, home);
-  if (!leftover.ok) return leftover;
-  const standing = await standingOf(deps, home, registry);
-  if (!standing.ok) return standing;
+  const registration = await registrationOf(deps, indexPath, home, config.value.core.node.id);
+  if (!registration.ok) return registration;
   const repair = await repairOf(deps, root.value.layout);
   if (!repair.ok) return repair;
   return ok({
     root: root.value,
     config: config.value,
-    standing: standing.value,
+    registration: registration.value,
     repair: repair.value,
     warnings: [
       ...root.value.warnings,
       ...(await sameIdWarnings(deps, indexPath, home, config.value.core.node.id)),
-      ...leftover.value.map(tempFolderWarning),
     ],
   });
-};
-
-/** The proxy that the session of the local file uses: its id, host and port, or none. Nothing else of the URL. */
-const proxyLineOf = (config: FactoryConfig): string => {
-  const wanted = config.core.session.proxy;
-  const proxy = config.core.proxies.find((candidate) => candidate.id === wanted);
-  const base = proxy === undefined ? null : parseProxyUrl(proxy.base_url);
-  return `Proxy: ${proxy !== undefined && base?.ok === true ? proxyLabel(proxy.id, base.value) : wanted}`;
-};
-
-/** The lines that the owner reads before the question to register the folder. */
-const listingOf = (home: string, id: string, standing: Standing, config: FactoryConfig): readonly string[] => [
-  `Folder: ${home}`,
-  `${roles.node} id: ${id}`,
-  `Reason: ${standing.reason ?? ''}`,
-  proxyLineOf(config),
-];
-
-/** The owner agrees to register a folder that the factory list does not count. The yes flag agrees without a question. */
-const askRegistration = async (asking: Deps, options: InitOptions, home: string): Promise<CliResult<void>> => {
-  if (options.yes) return ok(undefined);
-  if (!(asking.stdinIsTTY && asking.stdoutIsTTY)) {
-    return usageError(
-      `the ${places.folder} ${home} is not in the ${places.list}, and no terminal window can ask to register it`,
-      `Run "${commandText(commands.init)}" in a terminal window, or pass ${flagText(flags.yes)}.`,
-    );
-  }
-  const answer = await asking.prompt(`Register this ${places.folder} in the ${places.list}? [y/N] `);
-  if (!answer.ok) return answer;
-  return ACCEPT_ANSWER.test(answer.value.trim())
-    ? ok(undefined)
-    : usageError(
-        `the ${places.folder} ${home} was not registered`,
-        `Nothing was changed. Run "${commandText(commands.init)}" again to register it.`,
-      );
 };
 
 /** The state files for a folder or marker repair. A marker repair records no template file version. */
@@ -245,7 +185,6 @@ const planOf = (checked: Checked, setup: SetupTexts): CliResult<Plan> => {
   }
   return ok({ stateFiles, marker });
 };
-
 
 /** What the writes of `init` up to the marker commit made: whether the state repo holds a commit of it, and the warnings. */
 interface Written {
@@ -300,9 +239,6 @@ const applyWrites = async (
     if (!ready.ok) return ready;
   }
 
-  const modeNotes = await settleLocalMode(deps, layout.home, true);
-  if (!modeNotes.ok) return modeNotes;
-
   const undoMarker = async (cause: CliError): Promise<CliResult<never>> => {
     const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, checkLock });
     return err(back.error);
@@ -314,7 +250,7 @@ const applyWrites = async (
   }
 
   let committed = false;
-  const warnings: string[] = [...modeNotes.value];
+  const warnings: string[] = [];
   if (repair.kind === 'folder') {
     const staging = stagingDirOf(layout.home, deps.pid);
     undo.push(() => deps.fs.remove(staging));
@@ -358,7 +294,6 @@ const applyWrites = async (
       if (back.kind !== 'stays' || !back.headMoved || back.lockLost) {
         return err(withErrorFacts(back.error, [
           `The entry in the ${places.list} ${shownPath(indexPath)} stays.`,
-          ...(modeNotes.value.length > 0 ? [`${files.localConfig} stays.`] : []),
         ]));
       }
       warnings.push(`${back.error.message} ${back.error.hint ?? ''}`.trim());
@@ -386,15 +321,14 @@ const applyExisting = async (
 const writtenNames = (repair: Repair): readonly string[] =>
   ({ none: [], marker: [STATE_LABEL], folder: [`${dirs.state}/`] })[repair.kind];
 
-const existingOf = (standing: Standing, repair: Repair): string => {
-  if (standing.registration !== 'registered') return standing.registration;
+const existingOf = (registration: Registration, repair: Repair): string => {
+  if (registration !== 'registered') return registration;
   return repair.kind === 'none' ? 'registered' : repair.kind;
 };
 
 /**
- * `init` for a folder that holds both config files. Every check comes before the first question, and every question comes
- * before the first write. The run changes nothing else than what the state of the folder needs: it never writes
- * `factory.yaml`, the root `.gitignore`, the setup texts or the blocks of the coordinator text.
+ * `init` for a folder that holds both config files. Every check comes before the first write. The run changes nothing else
+ * than what the state of the folder needs: it never writes `factory.yaml`, the root `.gitignore`, the setup texts or the blocks of the coordinator text.
  */
 export const runExisting = async (
   deps: Deps,
@@ -405,17 +339,12 @@ export const runExisting = async (
 ): Promise<CliResult<CommandOutput>> => {
   const checked = await checkExisting(deps, options, indexPath, home, registry);
   if (!checked.ok) return checked;
-  const { config, root, standing } = checked.value;
+  const { config, root, registration } = checked.value;
   const id = config.core.node.id;
-  const registered = standing.registration === 'registered';
+  const registered = registration === 'registered';
 
   const setup = await readSetupTexts(deps, root.layout, commands.init);
   if (!setup.ok) return setup;
-  const listing = registered ? [] : listingOf(home, id, standing, config);
-  if (!registered) {
-    const agreed = await askRegistration(withFirstQuestion(deps, listing.join('\n')), options, home);
-    if (!agreed.ok) return agreed;
-  }
   // The hook settings come after the last write. The check of their target comes before the first write.
   const idleCompaction = config.core.session.idle_compaction;
   const target = await checkHookTarget(deps, home, idleCompaction);
@@ -442,7 +371,6 @@ export const runExisting = async (
     : `Registered the ${roles.node} "${id}" in ${home}.`;
   const lines: readonly OutLine[] = [
     { level: 'text', text: headline },
-    ...listing.map((line): OutLine => ({ level: 'text', text: line })),
     ...written.map((name): OutLine => ({ level: 'text', text: `  ${name}` })),
     { level: 'text', text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${home}".` },
   ];
@@ -452,7 +380,7 @@ export const runExisting = async (
       schema: schemaIds.init,
       home,
       nodeId: id,
-      existing: existingOf(standing, checked.value.repair),
+      existing: existingOf(registration, checked.value.repair),
       files: written,
       committed: applied.value.committed,
       rootCommitted: false,

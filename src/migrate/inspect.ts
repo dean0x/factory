@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok, type Err, type Result } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
@@ -22,7 +22,7 @@ export type DocState<T> =
       readonly file?: string;
     }
   | { readonly kind: 'invalid'; readonly raw: unknown; readonly message: string; readonly file?: string }
-  | { readonly kind: 'unsafe'; readonly message: string; readonly hint: string; readonly file?: string };
+  | { readonly kind: 'not-a-file'; readonly message: string; readonly hint: string; readonly file?: string };
 
 /** What a versioned file needs from its schema: the value, or an error with the key paths. A Zod schema fits. */
 export interface SchemaParser<T> {
@@ -120,8 +120,8 @@ export const refuse = (state: Exclude<DocState<unknown>, { kind: 'valid' }>, fil
     case 'older':
     case 'newer':
       return failure(state.message);
-    case 'unsafe':
-      return safetyRefusal(state.message, state.hint);
+    case 'not-a-file':
+      return failure(state.message, state.hint);
     default: {
       const unreachable: never = state;
       return unreachable;

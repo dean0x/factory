@@ -19,7 +19,6 @@ import {
   files,
   flags,
   itemCommands,
-  queueCommands,
   requestCommands,
   selfCommands,
   trackCommands,
@@ -62,6 +61,16 @@ describe('runCli', () => {
     const result = await run(['help', 'version']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('Usage: factory version');
+  });
+
+  it('names no gone command and no gone option in the help', async () => {
+    const pages = await Promise.all([[], ...commandTable.map(({ name }) => [name])].map((argv) => run(['help', ...argv])));
+    expect(pages.length).toBeGreaterThan(20);
+    for (const { code, out } of pages) {
+      expect(code).toBe(0);
+      expect(out).not.toMatch(/\bfactory (?:packet|queue|report|worker relay)\b|^ +(?:packet|queue|report) |--force\b|\brelay\b/m);
+      expect(out).not.toMatch(/\b(?:guards?|polic(?:y|ies)|approvals?)\b/i);
+    }
   });
 
   it('prints the version for "version" and "--version"', async () => {
@@ -109,15 +118,15 @@ describe('the forms of dismiss', () => {
   it('shows the two forms in the help', async () => {
     const result = await run(['dismiss', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory dismiss ID [--home DIR] [--yes [--force]]');
+    expect(result.out).toContain('factory dismiss ID [--home DIR] [--yes]');
     expect(result.out).toContain('factory dismiss --idle [--home DIR]');
-    expect(result.out).not.toMatch(/--closed|--ask-owner|owner/);
+    expect(result.out).not.toMatch(/--closed|--ask-owner|owner|--force/);
   });
 
   it.each([
     [['alpha', '--closed'], '--closed'],
     [['alpha', '--ask-owner'], '--ask-owner'],
-    [['--idle', '--force'], '--idle takes no --force'],
+    [['alpha', '--yes', '--force'], '--force'],
   ])('refuses %j before any read', async (argv, message) => {
     const calls: string[] = [];
     const deps = withFsWatch(createFakeDeps(), (method) => calls.push(method));
@@ -399,9 +408,9 @@ describe('the folder of a factory in the help text', () => {
     }
   });
 
-  it('names the proposed folder of --yes with the plain word', async () => {
+  it('says that --yes of init has no effect', async () => {
     const result = await run(['init', '--help']);
-    expect(result.out).toContain('Use the proposed factory folder, and register a factory folder that is there already.');
+    expect(result.out).toMatch(/--yes +No effect\. The command asks no question\./);
   });
 });
 
@@ -479,11 +488,10 @@ describe('control characters in text output', () => {
     expect(renderWarnings(['bad \u001b[31m value\u0085'])).toBe('warning: bad ?[31m value?\n');
   });
 
-  it('removes hidden characters from the string values of the JSON document', () => {
-    const doc = { schema: 'x/v1', path: 'a\u001bb', note: 'c‮d' };
-    expect(JSON.parse(renderJson(doc))).toEqual({ schema: 'x/v1', path: 'ab', note: 'cd' });
-    expect(renderJson(doc)).not.toContain('\u001b');
-    expect(renderJson(doc)).not.toContain('‮');
+  it('writes a control character of a JSON value as an escape, and keeps the value', () => {
+    const doc = { schema: 'x/v1', path: 'a\u001bb', note: 'c\u009bd' };
+    expect(JSON.parse(renderJson(doc))).toEqual(doc);
+    expect(renderJson(doc)).not.toMatch(/[\u001b\u009b]/);
   });
 });
 
@@ -559,20 +567,6 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(names).toEqual(Object.values(commands).filter((name) => name !== commands.help).sort());
   });
 
-  it('shows report with its flag --since in the help, and exits 2 with a remedy that names the command for a use of the flag', async () => {
-    const { deps } = made();
-    const list = await runOn(deps, ['--help']);
-    expect(list.out).toMatch(/^ {2}report {4}\S/m);
-    const help = await runOn(deps, ['report', '--help']);
-    expect(help.code).toBe(0);
-    expect(help.out).toContain('factory report [--home DIR] [--since CURSOR]');
-    expect(help.out).toMatch(/--since CURSOR\s+\S/);
-    const since = await runOn(deps, ['report', '--since', 'cursor-1', '--home', HOME]);
-    expect(since.code).toBe(2);
-    expect(since.err).toContain('"factory report"');
-    expect(since.out).toBe('');
-  });
-
   it('shows refresh and its forms in the command help', async () => {
     const { deps } = made();
     const list = await runOn(deps, ['--help']);
@@ -606,41 +600,6 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(result.out).toMatch(/--compact\s+With reset: compact the session of the worker/);
   });
 
-  it('shows the worker relay usage and its decision flag in worker help', async () => {
-    const result = await run(['worker', '--help']);
-    expect(result.code).toBe(0);
-    expect(result.out).toContain('factory worker relay ID --decision D-n [--home DIR]');
-    expect(result.out).toMatch(/--decision D-n\s+With relay: the closed request that the worker must read/);
-  });
-
-  it.each([
-    ['new', 'alpha', '--project', 'web'], ['list'], ['stop', 'alpha'], ['resume', 'alpha'], ['summon', 'alpha'],
-    ['reset', 'alpha', '--clear'], ['watch'], ['mark', 'alpha', 'none'],
-  ])('exits 2 for worker %s with --decision and runs no program', async (...words) => {
-    const { deps } = made();
-    const result = await runOn(deps, ['worker', ...words, '--decision', 'D-1', '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('--decision belongs to relay only');
-    expect(result.err).toContain('factory worker --help');
-    expect(deps.calls).toEqual([]);
-  });
-
-  it.each([
-    ['no decision', ['alpha'], 'needs --decision D-n'],
-    ['no worker id', ['--decision', 'D-1'], 'takes one argument'],
-    ['an invalid worker id', ['not a slug', '--decision', 'D-1'], 'worker id is not a slug'],
-    ['two worker ids', ['alpha', 'beta', '--decision', 'D-1'], 'takes one argument'],
-    ['a noncanonical decision id', ['alpha', '--decision', 'd-1'], 'needs a canonical decision id'],
-  ])('exits 2 for worker relay with %s before any file read or program call', async (_name, words, message) => {
-    const fsCalls: string[] = [];
-    const deps = withFsWatch(made().deps, (method) => fsCalls.push(method));
-    const result = await runOn(deps, ['worker', 'relay', ...words, '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain(message);
-    expect(fsCalls).toEqual([]);
-    expect(deps.calls).toEqual([]);
-  });
-
   it('shows the assignment flag in the usage of worker new and in the flag list of worker', async () => {
     const result = await run(['worker', '--help']);
     expect(result.code).toBe(0);
@@ -665,11 +624,10 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(flag).toContain('Files: profile-format (.factory/decision-profile/README-format.md), roadmaps-readme (.factory/roadmaps/README.md).');
   });
 
-  it('says in the help of upgrade that the yes flag agrees only to the registration of a factory folder', async () => {
+  it('says in the help of upgrade that the yes flag has no effect', async () => {
     const result = await run(['upgrade', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toMatch(/--yes\s+Agree with no question to the registration of a factory folder/);
-    expect(result.out).not.toContain('Claude Code settings');
+    expect(result.out).toMatch(/--yes\s+No effect\. The command asks no question\./);
   });
 
   it.each([
@@ -925,7 +883,7 @@ describe('the item and track commands in the command line', () => {
     expect(result.out).toContain('factory item note ID TEXT [--home DIR]');
     expect(result.out).toContain('factory item close ID [--reason TEXT] [--home DIR]');
     expect(result.out).toContain('add a note to an item');
-    expect(result.out).toMatch(/--reason TEXT\s+With close: one line of at most 500 characters\. The board also stores it as a note\./);
+    expect(result.out).toMatch(/--reason TEXT\s+With close: the reason, as one line\. The board also stores it as a note\./);
     expect(result.out).toMatch(/--text TEXT\s+With add and update: the text of the item\./);
   });
 
@@ -1013,14 +971,15 @@ describe('the item and track commands in the command line', () => {
       expect(result.err).toContain('factory item --help');
     });
 
-    it('removes hidden characters from JSON values and escapes a line break', async () => {
-      const hidden = String.fromCodePoint(0x1b, 0x85, 0x202e, 0x2028, 0x200b, 0xd800);
+    it('keeps each JSON value as it is, with a control character and a line break as an escape', async () => {
+      const hidden = String.fromCodePoint(0x1b, 0x85, 0x202e, 0x200b);
       const board = boardText([itemRecord('B-1', { title: `A${hidden}B\nC`, priority: `D${hidden}E\nF` })]);
       const result = await runListJson(board);
       expect(result.code, result.err).toBe(0);
-      expect(JSON.parse(result.out)).toMatchObject({ items: [{ title: 'AB\nC', fields: { priority: 'DE\nF' } }] });
-      expect(result.out).toContain('"AB\\nC"');
-      expect(result.out).toContain('"DE\\nF"');
+      expect(JSON.parse(result.out)).toMatchObject({ items: [{ title: `A${hidden}B\nC`, fields: { priority: `D${hidden}E\nF` } }] });
+      expect(result.out).toContain('\\u001b\\u0085');
+      expect(result.out).toContain('B\\nC"');
+      expect(result.out).not.toMatch(/[\u001b\u0085]/);
     });
   });
 
@@ -1121,36 +1080,25 @@ describe('the item and track commands in the command line', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('shows one usage line for each subcommand of request and of queue', () => {
+  it('shows one usage line for each subcommand of request', () => {
     for (const subcommand of Object.values(requestCommands)) {
       expect(usageOf(commands.request), subcommand).toContain(`factory ${commands.request} ${subcommand} `);
     }
-    for (const subcommand of Object.values(queueCommands)) {
-      expect(usageOf(commands.queue), subcommand).toContain(`factory ${commands.queue} ${subcommand} `);
-    }
   });
 
-  it('lists request and queue in the help, and shows their usage and flags in their own help', async () => {
+  it('lists request in the help, and shows its usage and flags in its own help', async () => {
     const listed = await run(['help']);
     expect(listed.out).toMatch(/\n {2}request {2,}\S/);
-    expect(listed.out).toMatch(/\n {2}queue {2,}\S/);
     const asked = await run(['request', '--help']);
     expect(asked.code).toBe(0);
     expect(asked.out).toContain('factory request add --title TEXT --question TEXT [--option KEY=TEXT]... [--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc DOC]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
     expect(asked.out).toMatch(/An information request can have no options\./);
     expect(asked.out).toContain('factory request close ID [--decision TEXT [--made-by NAME] [--since TIME]] [--home DIR]');
     expect(asked.out).toMatch(/--option KEY=TEXT\s+With add and update: one answer that the owner can give/);
-    const queue = await run(['queue', '--help']);
-    expect(queue.code).toBe(0);
-    expect(queue.out).toContain('factory queue set NAME [--item ID]... [--note TEXT] [--release-group TEXT] [--field NAME=VALUE]... [--position N] [--home DIR]');
-    expect(queue.out).toMatch(/--position N\s+With set: the place of the row in the queue/);
-    expect(queue.out).toMatch(/--release-group TEXT\s+With set: the group of the row/);
   });
 
-  it('names no decide command in the help of request or of queue', async () => {
-    for (const argv of [['request', '--help'], ['queue', '--help']]) {
-      expect((await run(argv)).out.toLowerCase(), argv.join(' ')).not.toContain('decide');
-    }
+  it('names no decide command in the help of request', async () => {
+    expect((await run(['request', '--help'])).out.toLowerCase()).not.toContain('decide');
   });
 
   it('lists decide in the help and shows its usage and its flags in its own help', async () => {
@@ -1189,7 +1137,7 @@ describe('the item and track commands in the command line', () => {
     expect(repo.commits).toHaveLength(2);
   });
 
-  it('runs request add, request list, request close, queue set and queue show from the command line, with the flags in any place', async () => {
+  it('runs request add, request list and request close from the command line, with the flags in any place', async () => {
     const repo = await boardNode({ board: boardText([itemRecord('B-1')], []) });
     const runBoard = async (argv: readonly string[]) => {
       const sink = captureSink();
@@ -1199,24 +1147,8 @@ describe('the item and track commands in the command line', () => {
     const added = await runBoard(['request', 'add', '--option', 'a=Plan A', '--title', 'Pick', '--option', 'b=Plan B', '--question', 'Which?', '--recommend', 'a']);
     expect(added.out).toBe('Added D-1: Pick\n');
     expect((await runBoard(['request', 'list'])).out).toMatch(/D-1\s+Pick\s+a,b/);
-    expect((await runBoard(['queue', 'set', 'Docs', '--item', 'B-1', '--field', 'release=true', '--position', '1'])).out).toBe('Added row 1 to the queue: Docs\n');
-    expect((await runBoard(['queue', 'show'])).out).toMatch(/1\s+Docs\s+B-1\s+true/);
     expect((await runBoard(['request', 'close', 'D-1'])).out).toBe('Closed D-1: Pick\n');
-    expect(repo.commits).toHaveLength(3);
-  });
-
-  it('passes the release group flag of queue set to the command, shows the group heading, and refuses the flag on queue show', async () => {
-    const repo = await boardNode({ board: boardText([itemRecord('B-1')], []) });
-    const runBoard = async (argv: readonly string[]) => {
-      const sink = captureSink();
-      const code = await runCli([...argv, '--home', BOARD_HOME], repo.deps, sink);
-      return { code, out: sink.out.join(''), err: sink.errors.join('') };
-    };
-    expect((await runBoard(['queue', 'set', 'Docs', '--release-group', 'Release 2'])).out).toBe('Added row 1 to the queue: Docs\n');
-    expect((await runBoard(['queue', 'show'])).out).toMatch(/\ngroup: Release 2\n1\s+Docs/);
-    const refused = await runBoard(['queue', 'show', '--release-group', 'Release 2']);
-    expect(refused.code).toBe(2);
-    expect(refused.err).toContain('--release-group is not for');
+    expect(repo.commits).toHaveLength(2);
   });
 
   it('passes the later flag of request add to the command, lists the group in the JSON document, and refuses the flag on request list', async () => {
@@ -1279,19 +1211,12 @@ describe('the item and track commands in the command line', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('prints the document of request add and of queue set for the JSON flag', async () => {
+  it('prints the document of request add for the JSON flag', async () => {
     const repo = await boardNode({ board: boardText([itemRecord('B-1')], []) });
     const sink = captureSink();
     const code = await runCli(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes', '--json', '--home', BOARD_HOME], repo.deps, sink);
     expect(code).toBe(0);
     expect(JSON.parse(sink.out.join(''))).toEqual({ schema: 'factory.request/v1', action: 'add', id: 'D-1', title: 'Pick' });
-    const queueSink = captureSink();
-    await runCli(['queue', 'set', 'Docs', '--item', 'B-1', '--json', '--home', BOARD_HOME], repo.deps, queueSink);
-    expect(JSON.parse(queueSink.out.join(''))).toEqual({
-      schema: 'factory.queue/v1',
-      action: 'set',
-      row: { name: 'Docs', position: 1, items: ['B-1'], releaseGroup: null, created: true, changed: true },
-    });
   });
 
   it('moves an item to plan-review and keeps its stored stage list', async () => {

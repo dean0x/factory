@@ -53,7 +53,7 @@ describe('board layout and joined usage', () => {
     expect(result).toMatchObject({ code: 0, stderr: '' });
     const markers = result.stdout.split('\n').filter((line) => line.startsWith('┌─ ') || line.startsWith('── Requests open:'));
     expect(markers.map((line) => line.replace(/─+┐$/, '').trimEnd())).toEqual([
-      '┌─ Limits', requestsMarker, '┌─ Workers', '┌─ Requests', '┌─ Queue', '┌─ Machine', '┌─ Board',
+      '┌─ Limits', requestsMarker, '┌─ Workers', '┌─ Requests', '┌─ Machine', '┌─ Board',
     ]);
     const limits = boxOf(result.stdout, limitsMarker);
     expect(limits.slice(1, -1).every((line) => line.startsWith('│ ') && line.slice(2, -2).trim() !== '')).toBe(true);

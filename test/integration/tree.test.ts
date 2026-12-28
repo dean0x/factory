@@ -65,24 +65,13 @@ describe('read-only tree commands (built binary)', () => {
     for (const command of ['doctor', 'upgrade']) {
       const result = await box.run([command, '--tree', '--home', root, '--json']);
       expect(result.stderr).toBe('');
-      expect(result.code).toBe(4);
+      expect(result.code).toBe(1);
       expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [
-        { state: 'refused', reason: treeReasons.addressInvalid, exitCode: 4, result: null },
+        { state: 'fail', reason: treeReasons.addressInvalid, exitCode: 1, result: null },
         { state: 'not reached', reason: treeReasons.notReached },
       ] });
     }
     expect(await snapshot()).toEqual(before);
-  });
-
-  it('reports a local mode change in the preview and in one upgrade only', async () => {
-    const local = layoutOf(child).localConfigFile;
-    await chmod(local, 0o640);
-    for (const [args, state, mode] of [[['--dry-run'], 'changed', 0o640], [[], 'changed', 0o600], [[], 'unchanged', 0o600]] as const) {
-      const result = await box.run(['upgrade', '--tree', '--home', root, '--json', ...args]);
-      expect(result.code, result.stderr).toBe(0);
-      expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [{ id: 'parent' }, { id: 'child', state }] });
-      expect((await lstat(local)).mode & 0o777).toBe(mode);
-    }
   });
 
   it('upgrades a child behind a link whose owner has another name', async () => {
@@ -99,6 +88,26 @@ describe('read-only tree commands (built binary)', () => {
     expect(result.code, result.stdout).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [{ id: 'parent' }, { id: 'child', home: child, state: 'changed', reason: null }] });
     expect(await readFile(layoutOf(child).stateGitignoreFile, 'utf8')).toContain('inbox/\n');
+  });
+
+  it('takes the start folder one time when a child lists it by a link', async () => {
+    const alias = join(box.root, 'alias');
+    await symlink(root, alias);
+    const added = await box.run(['node', 'add-child', root, '--home', child]);
+    expect(added.code, added.stderr).toBe(0);
+    const local = layoutOf(child).localConfigFile;
+    const text = await readFile(local, 'utf8');
+    expect(text).toContain(`file://${root}`);
+    await writeFile(local, text.replace(`file://${root}`, `file://${alias}`));
+    for (const command of ['doctor', 'upgrade']) {
+      const result = await box.run([command, '--tree', '--home', alias, '--json']);
+      expect(result.code, result.stdout).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [
+        { id: 'parent', home: root, exitCode: 0 }, { id: 'child', home: child, exitCode: 0 },
+        { id: 'parent', state: 'fail', reason: treeReasons.cycle, exitCode: 1, result: null },
+        { id: 'parent', state: 'not reached', reason: treeReasons.notReached },
+      ] });
+    }
   });
 
   it('leaves both old nodes and the factory list intact during a dry run', async () => {

@@ -1,6 +1,5 @@
-import { asSentence, failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
-import { holdsOwnHook } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commands, commandText, roles } from '../names.js';
@@ -46,7 +45,7 @@ const targetsOf = async (deps: Deps, home: string, idleCompaction: boolean): Pro
 const checkFolder = (deps: Deps, target: SessionSettings): Promise<CliResult<void>> =>
   target.folderRecord === undefined
     ? Promise.resolve(ok(undefined))
-    : requireWorkerFolder(deps, target.home, target.folderRecord, target.command);
+    : requireWorkerFolder(deps, target.folderRecord, target.command);
 
 const warnFolder = (deps: Deps, target: SessionSettings, error: CliError): void => {
   const skipped = asSentence(`Skipped the hook settings of the ${roles.worker} ${target.workerId}: ${error.message}`);
@@ -56,16 +55,13 @@ const warnFolder = (deps: Deps, target: SessionSettings, error: CliError): void 
 const planTarget = async (deps: Deps, target: SessionSettings): Promise<CliResult<HookChange | null>> => {
   const folder = await checkFolder(deps, target);
   if (!folder.ok) return folder;
-  const holds = await holdsOwnHook(deps, target);
-  if (!holds.ok) return holds;
-  if (!holds.value) return ok(null);
-  const outcome = await ensureSessionSettings(deps, target, true);
+  const outcome = await ensureSessionSettings(deps, target, true, true);
   if (!outcome.ok) return outcome;
   return ok(outcome.value.kind === 'would-write' ? { ...target, file: outcome.value.file, change: outcome.value.change } : null);
 };
 
 /**
- * The settings files that need a change, each file one time. The call writes nothing. A check of a target that stops (a link, a file
+ * The settings files that need a change, each file one time. The call writes nothing. A check of a target that stops (a file
  * that is no object) stops the plan with that error. For a folder of the user, it gives a warning and the plan goes on. The value
  * is empty when all files are current. `idleCompaction` is the value of `session.idle_compaction` in the config that the run migrates.
  */
@@ -97,17 +93,18 @@ export const hookPlanLines = (changes: readonly HookChange[]): readonly OutLine[
 /** The line about an old text that the step kept. */
 export const keptSettingsLine = ({ line }: KeptSettings): OutLine => ({ level: 'ok', text: line });
 
-/** The stop of a write: the error of the write, and the files that this step changed before it. A stop for safety stays one. */
+/** The stop of a write: the error of the write, and the files that this step changed before it. */
 const stoppedBy = (error: CliError, changed: readonly string[]): CliResult<never> => {
   const done = `Hook settings changed before the stop: ${changed.length === 0 ? 'none' : changed.join(', ')}.`;
-  const message = `${error.message}. ${done}`;
-  const remedy = error.hint ?? `Run "${commandText(commands.upgrade)}" again: it changes the hook settings that are left.`;
-  return error.kind === 'safety' ? safetyRefusal(message, remedy) : failure(message, remedy);
+  return failure(
+    `${error.message}. ${done}`,
+    error.hint ?? `Run "${commandText(commands.upgrade)}" again: it changes the hook settings that are left.`,
+  );
 };
 
 /**
- * Write the planned changes, one file after the other. An error stops the step (exit 1, or exit 4 for a safety stop) and names the
- * files changed so far.
+ * Write the planned changes, one file after the other. An error stops the step (exit 1) and names the files changed
+ * so far.
  */
 export const applyHookSettings = async (
   deps: Deps, changes: readonly HookChange[], onWrite?: (file: string, kept: KeptSettings | null) => void,

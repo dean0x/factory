@@ -6,7 +6,6 @@ import { runCli } from '../../src/cli/run.js';
 import { requireCoordinatorFolder } from '../../src/commands/launch-checks.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { ok } from '../../src/core/result.js';
 import { blockNames, maxFileBytes, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE, SHARE_LIST_PART, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
@@ -15,8 +14,8 @@ import { writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { noSetupTexts } from '../helpers/blocks.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
-import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
-import { runReboot, runRestart, runStart, runUpgrade, runWorker } from '../helpers/package-registry.js';
+import { gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
+import { runReboot, runRestart, runStart, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { psPanes } from '../helpers/ps-fake.js';
@@ -58,7 +57,6 @@ const make = async (config = sampleConfig(), running = true) => {
     run: (call) => {
       if (call.command === 'ps') return psPanes()(call);
       if (call.command !== 'git') return handler(call);
-      if (call.args[0] === '--version') return exited(0, DEFAULT_GIT_VERSION);
       const command = withoutStateWords(call.args).slice(2).join(' ');
       if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
       if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
@@ -115,7 +113,7 @@ const makeOutOfDate = (deps: FakeDeps, config: FactoryConfig, names: readonly st
 const expectRefusal = (result: CliResult<CommandOutput>, remedy: string): void => {
   expect(result.ok).toBe(false);
   if (result.ok) return;
-  expect(exitCodeFor(result.error)).toBe(4);
+  expect(exitCodeFor(result.error)).toBe(1);
   expect(`${result.error.message} ${result.error.hint}`).toContain(remedy);
 };
 const fileSnapshot = (deps: FakeDeps) => [deps.files.get(layoutOf(HOME).claudeMd), deps.files.get(layoutOf(HOME).workerMd)];
@@ -179,7 +177,7 @@ describe('start coordinator render limits', () => {
     const before = fileSnapshot(deps);
 
     expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
-      kind: 'safety',
+      kind: 'failure',
       message: `the block coordinator in coordinator/CLAUDE.md can not be read: cannot read ${layout.claudeMd}: ${reason}`,
       hint: `Make coordinator/CLAUDE.md a UTF-8 text file of at most ${maxFileBytes} bytes, then run "factory doctor".`,
     } });
@@ -258,19 +256,6 @@ describe('start without the merge ignore rule', () => {
 });
 
 describe('launch checks of the role files', () => {
-  for (const command of launches) {
-    it(`${command} refuses a linked worker role file without a read`, async () => {
-      const { deps, tmux } = await make();
-      const counted = countReadsOf(deps, layoutOf(HOME).workerMd);
-      const linked = { ...counted.deps, fs: { ...counted.deps.fs,
-        lstat: async (path: string) => path === layoutOf(HOME).workerMd
-          ? ok('link' as const) : counted.deps.fs.lstat(path),
-      } };
-      expectRefusal(await launch(linked, command), 'link');
-      expect(counted.count()).toBe(0);
-      expect(paneStarts(tmux)).toEqual([]);
-    });
-  }
   for (const command of ['start', 'reboot'] as const) {
     it(`${command} renders intact role blocks that are out of date`, async () => {
       const { deps, config } = await make(sampleConfig(), false);
@@ -328,24 +313,15 @@ describe('launch checks of the role files', () => {
     expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([ignoreNotice]);
   });
 
-  it.each(['negation', 'link', 'large', 'invalid UTF-8', 'lock'] as const)(
+  it.each(['large', 'invalid UTF-8', 'lock'] as const)(
     'start leaves every file unchanged after a %s refusal', async (fault) => {
       const { deps, tmux } = await makeOldNode();
       const ignore = layout.stateGitignoreFile;
       const lock = `${layout.locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
-      const lstat = deps.fs.lstat;
-      const checked = { ...deps, fs: { ...deps.fs, lstat: (path: string) =>
-        fault === 'link' && path === ignore ? Promise.resolve(ok('link' as const)) : lstat(path),
-      } };
-      if (fault === 'negation') deps.seed(ignore, `!/merge/\n${oldIgnore}`);
       if (fault === 'large') deps.seed(ignore, 'x'.repeat(maxFileBytes + 1));
       if (fault === 'invalid UTF-8') deps.invalidUtf8.add(ignore);
       if (fault === 'lock') deps.seed(lock, 'busy');
       const expected = {
-        negation: ['safety', '.factory/.gitignore has a rule on line 1 that includes the merge folder',
-          'Remove that line. Commit the change in .factory, then run "factory start" again.'],
-        link: ['safety', '.factory/.gitignore is a link, so factory does not use it',
-          'Replace the link with a plain file. Commit any change in .factory, then run "factory start" again.'],
         large: ['failure', `cannot read ${ignore}: larger than ${maxFileBytes} bytes`,
           'Put back a plain UTF-8 file within the size limit. Commit any change in .factory, then run "factory start" again.'],
         'invalid UTF-8': ['failure', `cannot read ${ignore}: the bytes are not valid UTF-8`,
@@ -354,7 +330,7 @@ describe('launch checks of the role files', () => {
           'Wait for the other process to finish, then run "factory start" again.'],
       }[fault];
       const before = new Map(deps.files);
-      expect(await launch(checked, 'start')).toMatchObject({ ok: false, error: {
+      expect(await launch(deps, 'start')).toMatchObject({ ok: false, error: {
         kind: expected[0], message: expected[1], hint: expected[2],
       } });
       expect(deps.files).toEqual(before);
@@ -389,32 +365,6 @@ describe('launch checks of the role files', () => {
     expect(must(await launch(counted.deps, 'start')).failed).toBe(false);
     expect(deps.files.get(layoutOf(HOME).claudeMd)).toContain(must(renderBlock(role)));
     expect(counted.count()).toBe(0);
-  });
-
-  it('start runs after upgrade repairs the base mode', async () => {
-    const { deps, config, tmux } = await make(sampleConfig(), false);
-    makeOutOfDate(deps, config, [blockNames.coordinator]);
-    const { mergeBasesDir } = layoutOf(HOME);
-    const role = templateOf(config, blockNames.coordinator);
-    const path = `${mergeBasesDir}/${sha256Hex(role.body)}`;
-    deps.seed(path, role.body);
-    deps.modes.set(path, 0o644);
-    const counted = countReadsOf(deps, path);
-
-    const first = await launch(counted.deps, 'start');
-    expect(first).toMatchObject({ ok: false, error: { kind: 'safety', hint: 'Run "factory upgrade" to check the merge store.' } });
-    expect(counted.count()).toBe(0);
-    expect(paneStarts(tmux)).toEqual([]);
-    const { stateDir } = layoutOf(HOME);
-    const git = gitHandler({ repos: { [HOME]: {}, [stateDir]: {} },
-      saves: { [stateDir]: {} } });
-    const repair = { ...deps, run: async (command: string, args: readonly string[], options: Parameters<typeof deps.run>[2]) =>
-      command === 'git' ? git.handler({ command, args, ...options, cwd: options?.cwd }) : deps.run(command, args, options) };
-    must(await runUpgrade(repair, { home: HOME, dryRun: false, overwrite: [], yes: true }));
-    expect(deps.modes.get(path)).toBe(0o600);
-    expect(deps.files.get(path)).toBe(role.body);
-    expect(must(await launch(deps, 'start')).failed).toBe(false);
-    expect(paneStarts(tmux)).not.toEqual([]);
   });
 
   for (const command of launches) {
@@ -521,14 +471,15 @@ describe('launch checks of the role files', () => {
     expect(fileSnapshot(deps)).toEqual(before);
     expect(deps.warned).toContain('The block coordinator stays. Run "factory upgrade" to update it.');
   });
-  it('worker resume refuses a record whose work copy is not the folder of its worker', async () => {
+  it('worker resume starts in the work copy of the project and the id, whatever path the record holds', async () => {
     const { deps, tmux } = await make();
     const other = `${HOME}/work-copies/web/gamma`;
     deps.seed(`${other}/.claude/settings.local.json`, JSON.stringify(ownSettingsEntries));
     deps.files.delete(workerPathsOf(HOME, 'alpha').recordFile);
     must(await writeWorkerRecord(deps, HOME, { id: 'alpha', project: 'web', workCopy: other, branch: 'worker/alpha' }));
-    expectRefusal(await launch(deps, 'worker resume'), 'is not the record that factory wrote');
-    expect(paneStarts(tmux)).toEqual([]);
+    must(await launch(deps, 'worker resume'));
+    expect(paneStarts(tmux)).toHaveLength(1);
+    expect(tmux.panes().at(-1)).toMatchObject({ cwd: COPY });
   });
   it.each([undefined, JSON.stringify({ hooks: {} })])('worker resume writes the hooks into a work copy that has the settings %s', async (text) => {
     const { deps, tmux } = await make();
@@ -555,6 +506,6 @@ describe('the coordinator folder of a session', () => {
 
   it('is refused below a folder with two hash signs before [, so a reboot stops before it ends a session', async () => {
     const result = await checkOf('/w/a##[b');
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('the session would start in another folder') } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('the session would start in another folder') } });
   });
 });

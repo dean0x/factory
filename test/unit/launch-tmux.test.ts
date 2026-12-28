@@ -19,14 +19,12 @@ import {
   parsePaneBind,
   parseAgentPanes,
   parsePaneList,
-  parsePaneMode,
-  parsePaneListSoft,
+  isInMode,
   parseSlotList,
   parseSummonMark,
   respawnPaneArgs,
   runnerWindowArgs,
   runnerWindowExitArgs,
-  runShellBackgroundArgs,
   setPaneOptionArgs,
   slotListArgs,
   splitWorkerPaneArgs,
@@ -153,7 +151,7 @@ describe('the tmux call that lists the panes', () => {
 
 describe('the tmux call that reads one pane', () => {
   it('prints the line of the pane, in the format of the list, for the pane id only', () => {
-    expect(argvOf(paneReadArgs('%12'))).toEqual([
+    expect(paneReadArgs('%12')).toEqual([
       'display-message',
       '-p',
       '-t',
@@ -161,16 +159,12 @@ describe('the tmux call that reads one pane', () => {
       '#{pane_id}|#{pane_pid}|#{pane_dead}|#{@worker}',
     ]);
   });
-
-  it.each(badPaneIds)('refuses the target %j', (target) => {
-    expect(paneReadArgs(target).ok).toBe(false);
-  });
 });
 
 describe('the answer of tmux for a pane that does not exist', () => {
   it('is the format with every field empty: the pane id is empty', () => {
     expect(paneAbsent('|||\n')).toBe(true);
-    expect(paneAbsent('|||0|0|0|0|\n')).toBe(true);
+    expect(paneAbsent('|||0|0|\n')).toBe(true);
   });
 
   it('is not the answer for the line of a pane, also when its worker option is empty', () => {
@@ -186,68 +180,57 @@ describe('the answer of tmux for a pane that does not exist', () => {
 });
 
 describe('the tmux call that reads one pane to bind it to a worker', () => {
-  it('prints the id, the pid, the end flag, four flags that tmux computes, and the start command last', () => {
-    expect(argvOf(paneBindArgs('%12', 'alpha'))).toEqual([
+  it('prints the id, the pid, the end flag, two flags that tmux computes, and the start command last', () => {
+    expect(paneBindArgs('%12', 'alpha')).toEqual([
       'display-message',
       '-p',
       '-t',
       '%12',
-      '#{pane_id}|#{pane_pid}|#{pane_dead}|#{==:#{@worker},alpha}|#{!=:#{@node},}|#{==:#{@slot},board}|#{==:#{window_name},view}|#{pane_start_command}',
+      '#{pane_id}|#{pane_pid}|#{pane_dead}|#{==:#{@worker},alpha}|#{==:#{window_name},view}|#{pane_start_command}',
     ]);
   });
 
   it('never reads the text of a mark that a program in a pane can set: tmux compares it', () => {
-    const format = argvOf(paneBindArgs('%12', 'alpha')).at(-1) ?? '';
+    const format = paneBindArgs('%12', 'alpha').at(-1) ?? '';
     expect(format).not.toMatch(/(^|\|)#\{@(worker|node|slot)\}(\||$)/);
-  });
-
-  it.each(badPaneIds)('refuses the target %j', (target) => {
-    expect(paneBindArgs(target, 'alpha').ok).toBe(false);
-  });
-
-  it.each(['', 'a|b', 'a,b', 'a}b', 'a#b', 'a b', 'a\nb', '-x'])('refuses the worker id %j', (workerId) => {
-    expect(paneBindArgs('%12', workerId).ok).toBe(false);
   });
 });
 
 describe('the pane that the read for the binding gives', () => {
   const START = 'env FACTORY_SESSION=alpha claude --permission-mode auto';
-  const line = (flags = '1|0|0|0', start = START, head = '%3|4777|0'): string => `${head}|${flags}|${start}\n`;
+  const line = (flags = '1|0', start = START, head = '%3|4777|0'): string => `${head}|${flags}|${start}\n`;
 
   it('gives the pane with its flags and its start command', () => {
     expect(parsePaneBind(line())).toEqual({
       ok: true,
-      value: { paneId: '%3', pid: 4777, dead: false, marked: true, node: false, board: false, view: false, startCommand: START },
+      value: { paneId: '%3', pid: 4777, dead: false, marked: true, view: false, startCommand: START },
     });
   });
 
   it('reads each flag from its own place', () => {
-    expect(parsePaneBind(line('0|1|0|0'))).toMatchObject({ ok: true, value: { marked: false, node: true, board: false, view: false } });
-    expect(parsePaneBind(line('0|0|1|0'))).toMatchObject({ ok: true, value: { marked: false, node: false, board: true, view: false } });
-    expect(parsePaneBind(line('0|0|0|1'))).toMatchObject({ ok: true, value: { view: true } });
-    expect(parsePaneBind(line('1|0|0|0', START, '%3|4777|1'))).toMatchObject({ ok: true, value: { dead: true } });
+    expect(parsePaneBind(line('0|1'))).toMatchObject({ ok: true, value: { marked: false, view: true } });
+    expect(parsePaneBind(line('1|0', START, '%3|4777|1'))).toMatchObject({ ok: true, value: { dead: true } });
   });
 
-  it('keeps the separator inside the start command: the start command is all that comes after the seventh separator', () => {
-    expect(parsePaneBind(line('1|0|0|0', 'a|b|c'))).toMatchObject({ ok: true, value: { startCommand: 'a|b|c' } });
+  it('keeps the separator inside the start command: the start command is all that comes after the fifth separator', () => {
+    expect(parsePaneBind(line('1|0', 'a|b|c'))).toMatchObject({ ok: true, value: { startCommand: 'a|b|c' } });
   });
 
   it('gives an empty start command for a pane that runs the shell', () => {
-    expect(parsePaneBind(line('1|0|0|0', ''))).toMatchObject({ ok: true, value: { startCommand: '' } });
+    expect(parsePaneBind(line('1|0', ''))).toMatchObject({ ok: true, value: { startCommand: '' } });
   });
 
   it.each([
     ['no text', ''],
-    ['a pane id that is not one', `x3|4777|0|1|0|0|0|${'a'}\n`],
-    ['a pid of 0', '%3|0|0|1|0|0|0|a\n'],
-    ['a pid with a leading zero', '%3|0477|0|1|0|0|0|a\n'],
-    ['a dead pane without a pid', line('1|0|0|0', START, '%3||1')],
-    ['an end flag that is not 0 or 1', '%3|4777|2|1|0|0|0|a\n'],
-    ['a mark flag that is not 0 or 1', '%3|4777|0|x|0|0|0|a\n'],
-    ['a node flag that is not 0 or 1', '%3|4777|0|1|2|0|0|a\n'],
-    ['a board flag that is not 0 or 1', '%3|4777|0|1|0|y|0|a\n'],
-    ['a view flag that is not 0 or 1', '%3|4777|0|1|0|0|z|a\n'],
-    ['too few fields', '%3|4777|0|1|0|0|0\n'],
+    ['a pane id that is not one', 'x3|4777|0|1|0|a\n'],
+    ['a pid of 0', '%3|0|0|1|0|a\n'],
+    ['a pid below 0', '%3|-1|0|1|0|a\n'],
+    ['a pid with a leading zero', '%3|0477|0|1|0|a\n'],
+    ['a dead pane without a pid', line('1|0', START, '%3||1')],
+    ['an end flag that is not 0 or 1', '%3|4777|2|1|0|a\n'],
+    ['a mark flag that is not 0 or 1', '%3|4777|0|x|0|a\n'],
+    ['a view flag that is not 0 or 1', '%3|4777|0|1|z|a\n'],
+    ['too few fields', '%3|4777|0|1|0\n'],
     ['two lines', `${line()}${line()}`],
     ['text after an empty line', `${line()}\n`],
     ['text that is not a pane line', 'no such pane\n'],
@@ -256,7 +239,7 @@ describe('the pane that the read for the binding gives', () => {
   });
 
   it('does not repeat the text of the read in the reason', () => {
-    const result = parsePaneBind('%3|4777|0|1|0|0|0|a\nSECRET-TEXT\n');
+    const result = parsePaneBind('%3|4777|0|1|0|a\nSECRET-TEXT\n');
     if (result.ok) throw new Error('the read should have been refused');
     expect(result.error).not.toContain('SECRET-TEXT');
   });
@@ -359,11 +342,7 @@ describe('the coordinator pane that the read gives', () => {
 
 describe('the tmux call that ends a pane', () => {
   it('names the pane by its id', () => {
-    expect(argvOf(killPaneArgs('%12'))).toEqual(['kill-pane', '-t', '%12']);
-  });
-
-  it.each(badPaneIds)('refuses the target %j', (target) => {
-    expect(killPaneArgs(target).ok).toBe(false);
+    expect(killPaneArgs('%12')).toEqual(['kill-pane', '-t', '%12']);
   });
 });
 
@@ -375,20 +354,6 @@ describe('the tmux call that respawns a pane', () => {
     expect(argvOf(respawnPaneArgs('%12', cwd, words))).toEqual([
       'respawn-pane', '-t', '%12', '-c', '/w/node dir\\;', '--', 'env', 'claude', '--resume', 'owned-id', 'Continue here\\;',
     ]);
-  });
-
-  it.each([{ words: [] }, { words: ['claude'] }, { words: ['', 'arg'] }])(
-    'refuses words that cannot start a program directly: $words', ({ words }) => {
-      expect(respawnPaneArgs('%12', cwd, words)).toEqual({
-        ok: false, error: 'the tmux call refuses a respawn without a program and at least one argument',
-      });
-    },
-  );
-
-  it.each(badPaneIds)('refuses a target that is not a pane id: %j', (target) => {
-    expect(respawnPaneArgs(target, cwd, words)).toEqual({
-      ok: false, error: 'the tmux call refuses a pane id that is not a percent sign and digits',
-    });
   });
 });
 
@@ -420,88 +385,34 @@ describe('the tmux call that starts a worker pane', () => {
     expect(argv.at(-1)).toBe('/w/b\\;');
     expect(argv).not.toContain(';');
   });
-
-  it('refuses an empty command, because tmux would start a shell and no worker', () => {
-    expect(splitWorkerPaneArgs({ id: 'demo', cwd: '/w/a', command: [] }).ok).toBe(false);
-  });
 });
 
 describe('the tmux call that sets a pane option', () => {
   it('sets the option on the pane by its id', () => {
-    expect(argvOf(setPaneOptionArgs('%7', '@worker', 'alpha'))).toEqual(['set-option', '-p', '-t', '%7', '@worker', 'alpha']);
+    expect(setPaneOptionArgs('%7', '@worker', 'alpha')).toEqual(['set-option', '-p', '-t', '%7', '@worker', 'alpha']);
   });
 
   it('keeps a value that ends in a semicolon as one word, and a value that starts with a dash as a value', () => {
-    expect(argvOf(setPaneOptionArgs('%7', '@slot', 'a;')).at(-1)).toBe('a\\;');
-    expect(argvOf(setPaneOptionArgs('%7', '@slot', '-x')).slice(-2)).toEqual(['@slot', '-x']);
-  });
-
-  it.each(badPaneIds)('refuses the target %j', (target) => {
-    expect(setPaneOptionArgs(target, '@worker', 'alpha').ok).toBe(false);
-  });
-
-  it.each(['remain-on-exit', '-g', '@', '@Worker', '@a b', '@a;', '', '@1x'])('refuses the option name %j', (name) => {
-    expect(setPaneOptionArgs('%7', name, 'on').ok).toBe(false);
+    expect(setPaneOptionArgs('%7', '@slot', 'a;').at(-1)).toBe('a\\;');
+    expect(setPaneOptionArgs('%7', '@slot', '-x').slice(-2)).toEqual(['@slot', '-x']);
   });
 });
 
 describe('the tmux call that unsets a pane option', () => {
   it('unsets the option of the pane by its id', () => {
-    expect(argvOf(unsetPaneOptionArgs('%7', '@slot_summon'))).toEqual(['set-option', '-p', '-u', '-t', '%7', '@slot_summon']);
-  });
-
-  it.each(badPaneIds)('refuses the target %j', (target) => {
-    expect(unsetPaneOptionArgs(target, '@slot_summon').ok).toBe(false);
-  });
-
-  it.each(['remain-on-exit', '-g', '@', '@Worker', '@a b', '', '@1x'])('refuses the option name %j', (name) => {
-    expect(unsetPaneOptionArgs('%7', name).ok).toBe(false);
+    expect(unsetPaneOptionArgs('%7', '@slot_summon')).toEqual(['set-option', '-p', '-u', '-t', '%7', '@slot_summon']);
   });
 });
 
 describe('the tmux call that swaps two panes', () => {
   it('names both panes by their ids, and keeps the focus where it is (-d)', () => {
-    expect(argvOf(swapPaneArgs('%3', '%9'))).toEqual(['swap-pane', '-d', '-s', '%3', '-t', '%9']);
-  });
-
-  it.each(badPaneIds)('refuses the source %j', (source) => {
-    expect(swapPaneArgs(source, '%9').ok).toBe(false);
-  });
-
-  it.each(badPaneIds)('refuses the target %j', (target) => {
-    expect(swapPaneArgs('%3', target).ok).toBe(false);
+    expect(swapPaneArgs('%3', '%9')).toEqual(['swap-pane', '-d', '-s', '%3', '-t', '%9']);
   });
 });
 
 describe('the tmux call that joins a pane next to another pane', () => {
   it('names both panes by their ids, puts the pane to the right, and keeps the focus where it is', () => {
-    expect(argvOf(joinPaneArgs('%1', '%0'))).toEqual(['join-pane', '-d', '-h', '-s', '%1', '-t', '%0']);
-  });
-
-  it.each(badPaneIds)('refuses the pane %j', (pane) => {
-    expect(joinPaneArgs(pane, '%0').ok).toBe(false);
-  });
-
-  it.each(badPaneIds)('refuses the pane to join to %j', (beside) => {
-    expect(joinPaneArgs('%1', beside).ok).toBe(false);
-  });
-});
-
-describe('the tmux call that runs a command in the background', () => {
-  it('gives the text as one word', () => {
-    expect(argvOf(runShellBackgroundArgs('sleep 900 && tmux swap-pane -s %3 -t %9'))).toEqual([
-      'run-shell',
-      '-b',
-      'sleep 900 && tmux swap-pane -s %3 -t %9',
-    ]);
-  });
-
-  it('keeps a text that ends in a semicolon as one word', () => {
-    expect(argvOf(runShellBackgroundArgs('sleep 1;')).at(-1)).toBe('sleep 1\\;');
-  });
-
-  it.each(['', 'a\nb', 'a\u0000b', 'a\rb', 'x'.repeat(1025)])('refuses the text %j', (text) => {
-    expect(runShellBackgroundArgs(text).ok).toBe(false);
+    expect(joinPaneArgs('%1', '%0')).toEqual(['join-pane', '-d', '-h', '-s', '%1', '-t', '%0']);
   });
 });
 
@@ -524,31 +435,21 @@ describe('the tmux calls that are joined into one chain', () => {
 
 describe('the tmux call that prints the screen of a pane', () => {
   it('prints the visible text of the pane, to the standard output', () => {
-    expect(argvOf(capturePaneArgs('%7'))).toEqual(['capture-pane', '-p', '-t', '%7']);
-  });
-
-  it.each(badPaneIds)('refuses the target %j, which is not a pane id', (text) => {
-    expect(capturePaneArgs(text).ok).toBe(false);
+    expect(capturePaneArgs('%7')).toEqual(['capture-pane', '-p', '-t', '%7']);
   });
 });
 
 describe('the tmux call that asks if a pane is in a mode', () => {
   it('prints the mode flag of the pane, to the standard output', () => {
-    expect(argvOf(paneModeArgs('%7'))).toEqual(['display-message', '-p', '-t', '%7', '#{pane_in_mode}']);
-  });
-
-  it.each(badPaneIds)('refuses the target %j, which is not a pane id', (text) => {
-    expect(paneModeArgs(text).ok).toBe(false);
+    expect(paneModeArgs('%7')).toEqual(['display-message', '-p', '-t', '%7', '#{pane_in_mode}']);
   });
 
   it.each([
-    ['0\n', 'none'],
-    ['1\n', 'active'],
-    ['2\n', 'unknown'],
-    ['\n', 'absent'],
-    ['', 'absent'],
-  ] as const)('reads the answer %j as %s', (text, mode) => {
-    expect(parsePaneMode(text)).toBe(mode);
+    ['0\n', false],
+    ['1\n', true],
+    ['2\n', true],
+  ])('reads the answer %j, the count of open modes, as %s', (text, open) => {
+    expect(isInMode(text)).toBe(open);
   });
 });
 
@@ -596,14 +497,6 @@ describe('the tmux calls for the refresh runner window', () => {
     expect(log.panes().at(-1)).toMatchObject({ id: '%6', session: 'demo', window: 'refresh', cwd: request.cwd, command: request.command });
   });
 
-  it.each([{ command: [] }, { command: ['factory refresh'] }, { command: ['', 'refresh'] }])(
-    'refuses a command that cannot start a runner directly: $command', ({ command }) => {
-      expect(runnerWindowArgs({ ...request, command })).toEqual({
-        ok: false, error: 'the tmux call refuses a runner window without a program and at least one argument',
-      });
-    },
-  );
-
   it.each(['\n', '\u0000', '\t', '\u007f', '\u0085'])('refuses a PATH with the control character %j', (character) => {
     expect(runnerWindowArgs({ ...request, path: `${request.path}${character}` })).toEqual({
       ok: false, error: 'the tmux call refuses a runner PATH with a control character',
@@ -611,13 +504,7 @@ describe('the tmux calls for the refresh runner window', () => {
   });
 
   it('turns off remain-on-exit only in the window of the printed pane id', () => {
-    expect(argvOf(runnerWindowExitArgs('%6'))).toEqual(['set-option', '-w', '-t', '%6', 'remain-on-exit', 'off']);
-  });
-
-  it('refuses a window name in place of a pane id for the option', () => {
-    expect(runnerWindowExitArgs('=demo:refresh')).toEqual({
-      ok: false, error: 'the tmux call refuses a pane id that is not a percent sign and digits',
-    });
+    expect(runnerWindowExitArgs('%6')).toEqual(['set-option', '-w', '-t', '%6', 'remain-on-exit', 'off']);
   });
 });
 
@@ -634,13 +521,6 @@ describe('the coordinator launch words', () => {
     if (result.ok) expect(result.value.slice(result.value.indexOf('--resume'))).toEqual([
       '--resume', resumeId, '--name', 'demo', refreshText.continue, '--add-dir', `${home}/.factory`, '--add-dir', `${home}/web`,
     ]);
-  });
-
-  it('refuses a prompt that reads as a flag', async () => {
-    const deps = createFakeDeps();
-    deps.seedDir(`${home}/web`);
-    const result = await coordinatorLaunchWords(deps, { home, config, proxyBaseUrl: null, resumeId, prompt: '--flag' });
-    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('refuses a prompt') } });
   });
 });
 
@@ -754,29 +634,18 @@ describe('the slot list', () => {
 
 describe('the summon mark', () => {
   it('is the pane id, a colon and the token', () => {
-    expect(summonMarkText('%3', TOKEN)).toEqual({ ok: true, value: `%3:${TOKEN}` });
+    expect(summonMarkText('%3', TOKEN)).toBe(`%3:${TOKEN}`);
   });
-
-  it.each(badPaneIds)('refuses the pane %j', (pane) => {
-    expect(summonMarkText(pane, TOKEN).ok).toBe(false);
-  });
-
-  it.each(['', 'abc', TOKEN.toUpperCase(), `${TOKEN}0`, TOKEN.slice(1), `${TOKEN.slice(1)}g`, `${TOKEN.slice(1)};`, ` ${TOKEN.slice(1)}`])(
-    'refuses the token %j',
-    (token) => {
-      expect(summonMarkText('%3', token).ok).toBe(false);
-    },
-  );
 
   it('reads the mark back, and reads an empty text as no mark', () => {
-    expect(parseSummonMark(`%3:${TOKEN}`)).toEqual({ ok: true, value: { pane: '%3', token: TOKEN } });
-    expect(parseSummonMark('')).toEqual({ ok: true, value: null });
+    expect(parseSummonMark(`%3:${TOKEN}`)).toEqual({ pane: '%3', token: TOKEN });
+    expect(parseSummonMark('')).toBeNull();
   });
 
   it.each(['%3', `3:${TOKEN}`, `%3:${TOKEN.toUpperCase()}`, `%3:${TOKEN}\n`, `%3:${TOKEN}:%4`, `%3: ${TOKEN}`, 'board'])(
-    'refuses to read the text %j',
+    'reads the text %j as no mark',
     (text) => {
-      expect(parseSummonMark(text).ok).toBe(false);
+      expect(parseSummonMark(text)).toBeNull();
     },
   );
 });
@@ -788,22 +657,22 @@ describe('the tmux call that swaps the pane back after a time', () => {
     `'swap-pane -d -s %3 -t %5 ; set-option -p -u -t %5 @slot_summon'; true`;
 
   it('runs one shell text in the background: the wait, then a tmux command that checks the token', () => {
-    expect(argvOf(summonTimerArgs(input))).toEqual(['run-shell', '-b', TEXT]);
+    expect(summonTimerArgs(input)).toEqual(['run-shell', '-b', TEXT]);
   });
 
   it('ends the shell text with true, so that a failed tmux call shows no error screen in the pane of the caller', () => {
-    expect(argvOf(summonTimerArgs(input)).at(-1)?.endsWith("'; true")).toBe(true);
+    expect(summonTimerArgs(input).at(-1)?.endsWith("'; true")).toBe(true);
   });
 
   it('escapes every hash sign, because run-shell expands the formats of its text before the shell runs it', () => {
-    const text = argvOf(summonTimerArgs(input)).at(-1) ?? '';
+    const text = summonTimerArgs(input).at(-1) ?? '';
     // Every hash sign is one half of the pair `##`, which run-shell turns into one hash sign. So no format is expanded at the
     // start of the timer, and if-shell reads the summon mark of the board pane at the end of the wait.
     expect(text.replaceAll('##', '')).not.toContain('#');
   });
 
   it('holds only digits, the token, pane ids and the fixed words of the restore', () => {
-    const text = argvOf(summonTimerArgs(input)).at(-1) ?? '';
+    const text = summonTimerArgs(input).at(-1) ?? '';
     expect(text).toMatch(/^[A-Za-z0-9 %#{}=:,@;'_-]+$/);
     // Take out every variable part: the digits of the wait, the token and the pane ids. Only the fixed words stay.
     const fixed = text.replace(TOKEN, 'TOKEN').replace(/%[0-9]+/g, 'PANE').replace(/^sleep [0-9]+/, 'sleep SECONDS');
@@ -813,109 +682,28 @@ describe('the tmux call that swaps the pane back after a time', () => {
   });
 
   it('takes the wait in seconds at the bounds of a summon, 1 second to 2 hours', () => {
-    expect(argvOf(summonTimerArgs({ ...input, seconds: 1 })).at(-1)).toContain('sleep 1;');
-    expect(argvOf(summonTimerArgs({ ...input, seconds: 7200 })).at(-1)).toContain('sleep 7200;');
+    expect(summonTimerArgs({ ...input, seconds: 1 }).at(-1)).toContain('sleep 1;');
+    expect(summonTimerArgs({ ...input, seconds: 7200 }).at(-1)).toContain('sleep 7200;');
   });
-
-  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 7201, 86_400])('refuses the wait %s', (seconds) => {
-    expect(summonTimerArgs({ ...input, seconds }).ok).toBe(false);
-  });
-
-  it.each(badPaneIds)('refuses the board pane %j', (board) => {
-    expect(summonTimerArgs({ ...input, board }).ok).toBe(false);
-  });
-
-  it.each(badPaneIds)('refuses the summoned pane %j', (pane) => {
-    expect(summonTimerArgs({ ...input, pane }).ok).toBe(false);
-  });
-
-  it.each(['', TOKEN.toUpperCase(), `${TOKEN}0`, `${TOKEN.slice(1)}'`, `${TOKEN.slice(2)}; id`, `${TOKEN.slice(2)}$(`])(
-    'refuses the token %j',
-    (token) => {
-      expect(summonTimerArgs({ ...input, token }).ok).toBe(false);
-    },
-  );
 
   it('gives a text with another token for another token', () => {
-    expect(argvOf(summonTimerArgs({ ...input, token: OTHER_TOKEN })).at(-1)).toContain(`%3:${OTHER_TOKEN}`);
+    expect(summonTimerArgs({ ...input, token: OTHER_TOKEN }).at(-1)).toContain(`%3:${OTHER_TOKEN}`);
   });
 });
 
 describe('the pane list', () => {
-  it('reads one row for each line', () => {
-    const rows = parsePaneList('%0|4101|0|\n%1|4102|0|\n%5|4210|1|alpha\n');
-    expect(rows).toEqual({
-      ok: true,
-      value: [
-        { paneId: '%0', pid: 4101, dead: false, worker: null },
-        { paneId: '%1', pid: 4102, dead: false, worker: null },
-        { paneId: '%5', pid: 4210, dead: true, worker: 'alpha' },
-      ],
-    });
-  });
-
-  it.each([parsePaneList, parsePaneListSoft])('keeps a dead board without a pid beside a live worker (%s)', (parse) => {
-    expect(parse('%1||1|\n%5|4210|0|alpha\n')).toEqual({
-      ok: true,
-      value: [
-        { paneId: '%1', pid: null, dead: true, worker: null },
-        { paneId: '%5', pid: 4210, dead: false, worker: 'alpha' },
-      ],
-    });
+  it('reads one row for each line, also a dead pane with no pid', () => {
+    expect(parsePaneList('%0|4101|0|\n%1||1|\n%5|4210|1|alpha\n%6|4211|0|a-1.b_2\n')).toEqual([
+      { paneId: '%0', pid: 4101, dead: false, worker: null },
+      { paneId: '%1', pid: null, dead: true, worker: null },
+      { paneId: '%5', pid: 4210, dead: true, worker: 'alpha' },
+      { paneId: '%6', pid: 4211, dead: false, worker: 'a-1.b_2' },
+    ]);
   });
 
   it('reads a list with no final newline, and an empty list', () => {
-    expect(parsePaneList('%5|4210|0|a-1.b_2')).toEqual({
-      ok: true,
-      value: [{ paneId: '%5', pid: 4210, dead: false, worker: 'a-1.b_2' }],
-    });
-    expect(parsePaneList('')).toEqual({ ok: true, value: [] });
-  });
-
-  it.each([
-    ['too few fields', '%0|4101|0'],
-    ['too many fields', '%0|4101|0|a|b'],
-    ['no pane id', '|4101|0|a'],
-    ['a pane id with no percent sign', '0|4101|0|a'],
-    ['a pane id with a letter', '%x|4101|0|a'],
-    ['a pid with a letter', '%0|41a1|0|a'],
-    ['a negative pid', '%0|-5|0|a'],
-    ['an empty pid', '%0||0|a'],
-    ['a pid of 0, which names a process group', '%0|0|0|a'],
-    ['a pid with a leading zero', '%0|0412|0|a'],
-    ['a pid that is too long', '%0|12345678901|0|a'],
-    ['a dead flag of 2', '%0|4101|2|a'],
-    ['an empty dead flag', '%0|4101||a'],
-    ['a worker with a space', '%0|4101|0|a b'],
-    ['a worker that starts with a dash', '%0|4101|0|-a'],
-    ['a worker that is too long', `%0|4101|0|${'a'.repeat(101)}`],
-    ['a carriage return', '%0|4101|0|a\r'],
-    ['a worker with a shell character', '%0|4101|0|a$(x)'],
-  ])('refuses %s', (_name, line) => {
-    expect(parsePaneList(line).ok).toBe(false);
-  });
-
-  it('refuses the whole list when one line is malformed, and names the line number but not the text', () => {
-    const result = parsePaneList('%0|4101|0|\n%1|4102|0|secret value\n%2|4103|0|\n');
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toContain('line 2');
-      expect(result.error).not.toContain('secret');
-    }
-  });
-
-  it('refuses an empty line inside the list', () => {
-    const result = parsePaneList('%0|4101|0|\n\n%1|4102|0|\n');
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain('line 2');
-  });
-});
-
-describe('the pane list with a soft check of the worker mark', () => {
-  it('reads the same rows as the strict reader for a list of valid lines', () => {
-    const text = '%0|4101|0|\n%1|4102|0|\n%5|4210|1|alpha\n';
-    expect(parsePaneListSoft(text)).toEqual(parsePaneList(text));
-    expect(parsePaneListSoft('')).toEqual({ ok: true, value: [] });
+    expect(parsePaneList('%5|4210|0|alpha')).toEqual([{ paneId: '%5', pid: 4210, dead: false, worker: 'alpha' }]);
+    expect(parsePaneList('')).toEqual([]);
   });
 
   it.each([
@@ -926,41 +714,33 @@ describe('the pane list with a soft check of the worker mark', () => {
     ['a trailing separator', 'a|'],
     ['too many characters', 'a'.repeat(101)],
     ['a carriage return', 'a\r'],
-  ])('keeps the row of a pane whose worker mark has %s, and treats the pane as no worker', (_name, mark) => {
-    expect(parsePaneListSoft(`%0|4101|0|\n%5|4210|0|${mark}\n%6|4211|1|beta\n`)).toEqual({
-      ok: true,
-      value: [
-        { paneId: '%0', pid: 4101, dead: false, worker: null },
-        { paneId: '%5', pid: 4210, dead: false, worker: null },
-        { paneId: '%6', pid: 4211, dead: true, worker: 'beta' },
-      ],
-    });
-    expect(parsePaneList(`%5|4210|0|${mark}`).ok).toBe(false);
+  ])('keeps the row of a pane whose worker mark has %s, and reads the pane as no worker', (_name, mark) => {
+    expect(parsePaneList(`%0|4101|0|\n%5|4210|0|${mark}\n%6|4211|1|beta\n`)).toEqual([
+      { paneId: '%0', pid: 4101, dead: false, worker: null },
+      { paneId: '%5', pid: 4210, dead: false, worker: null },
+      { paneId: '%6', pid: 4211, dead: true, worker: 'beta' },
+    ]);
   });
 
   it.each([
     ['too few fields', '%0|4101|0'],
     ['no pane id', '|4101|0|a'],
+    ['a pane id with no percent sign', '0|4101|0|a'],
     ['a pane id with a letter', '%x|4101|0|a'],
     ['a pid with a letter', '%0|41a1|0|a'],
+    ['a negative pid', '%0|-5|0|a'],
     ['a live pane without a pid', '%0||0|a'],
     ['a dead pane with a pid of 0', '%0|0|1|a'],
     ['a pid of 0, which names a process group', '%0|0|0|a'],
     ['a pid with a leading zero', '%0|0412|0|a'],
+    ['a pid that is too long', '%0|12345678901|0|a'],
     ['a dead flag of 2', '%0|4101|2|a'],
     ['an empty dead flag', '%0|4101||a'],
-  ])('still refuses the whole list for %s', (_name, line) => {
-    const result = parsePaneListSoft(`%1|4102|0|\n${line}\n`);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain('line 2');
-  });
-
-  it('refuses an empty line inside the list, and names the line number but not the text', () => {
-    const result = parsePaneListSoft('%0|4101|0|\n\n%1|4102|0|secret value\n');
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toContain('line 2');
-      expect(result.error).not.toContain('secret');
-    }
+    ['no text', ''],
+  ])('skips a line with %s and keeps the other lines', (_name, line) => {
+    expect(parsePaneList(`%1|4102|0|\n${line}\n%2|4103|0|beta\n`)).toEqual([
+      { paneId: '%1', pid: 4102, dead: false, worker: null },
+      { paneId: '%2', pid: 4103, dead: false, worker: 'beta' },
+    ]);
   });
 });

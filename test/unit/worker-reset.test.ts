@@ -5,7 +5,6 @@ import { runCli } from '../../src/cli/run.js';
 import { selfReset } from '../../src/commands/self.js';
 import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
-import { ok } from '../../src/core/result.js';
 import { launchArgv } from '../../src/launch/argv.js';
 import { maxFileBytes, resetConfirm, roleText, schemaIds, type HookEvent, type ResetKind } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
@@ -58,7 +57,6 @@ const coordinatorWords = (): readonly string[] => {
   const argv = launchArgv({
     ...session,
     home: HOME,
-    coordinatorDir: `${HOME}/coordinator`,
     stateDir: layoutOf(HOME).stateDir,
     sessionId: NODE,
     projects: [],
@@ -291,9 +289,9 @@ describe('the caller and the tmux session (refusals 2 to 4)', () => {
     expect(codeOf(error)).toBe(3);
   });
 
-  it('a tmux session of another factory folder is exit 4, and the remedy names the shutdown command', async () => {
+  it('a tmux session of another factory folder is exit 3, and the remedy names the shutdown command', async () => {
     const world = await make({ tmux: { sessions: { [NODE]: '/other/node' } }, panes: [] });
-    expect(codeOf(await refused(world, 'factory shutdown'))).toBe(4);
+    expect(codeOf(await refused(world, 'factory shutdown'))).toBe(3);
   });
 });
 
@@ -333,15 +331,6 @@ describe('the worker, its record and its pane (refusals 5 to 8)', () => {
     expect(codeOf(error)).toBe(2);
     expect(error.message).toContain('is not valid');
     expect(error.hint).toContain('factory worker reset ID --clear');
-  });
-
-  it('a record that names another work copy is exit 4, and the remedy runs the reset again with its flag', async () => {
-    const world = await make();
-    const file = workerPathsOf(HOME, WORKER).recordFile;
-    world.deps.seed(file, (world.deps.files.get(file) ?? '').replace(COPY, '/elsewhere/copy'));
-    const error = await refused(world, 'Check who changed the file');
-    expect(codeOf(error)).toBe(4);
-    expect(error.hint).toContain(`run "${AGAIN_CLEAR}" again.`);
   });
 
   it('a record that is not valid gives the flag of a compact reset when the kind is compact', async () => {
@@ -496,34 +485,30 @@ describe('the refusals of the path checks speak the words of reset', () => {
     expect(error.hint).toContain(AGAIN);
   };
 
-  it('a .git entry that does not name the folder of the clone is exit 4, and says worker reset', async () => {
+  it('a .git entry that does not name the folder of the clone is exit 1, and says worker reset', async () => {
     const world = await make();
     world.deps.seed(`${COPY}/.git`, 'not a link to a git folder\n');
     const error = await refused(world, 'Check the file .git in the work copy');
-    expect(codeOf(error)).toBe(4);
+    expect(codeOf(error)).toBe(1);
     expect(error.message).toContain('so worker reset runs no git command there');
     expect(error.hint).toBe(`Check the file .git in the work copy. ${AGAIN}`);
     expectResetWords(error);
   });
 
-  it('a clone that lies inside the work copy is exit 4, and says worker reset', async () => {
+  it('a clone that lies inside the work copy is exit 1, and says worker reset', async () => {
     const world = await make({ links: { [CLONE]: COPY } });
     const error = await refused(world, 'Check the path of the project in the config');
-    expect(codeOf(error)).toBe(4);
+    expect(codeOf(error)).toBe(1);
     expect(error.message).toContain('so worker reset does not use it');
     expect(error.hint).toBe(`Check the path of the project in the config. ${AGAIN}`);
     expectResetWords(error);
   });
 
-  it('a work copy whose real path leaves work-copies/ is exit 4, and says worker reset', async () => {
+  it('a work copy whose real path leaves work-copies/ is exit 1, and says worker reset', async () => {
     const world = await make({ links: { [`${HOME}/work-copies/web`]: '/elsewhere/web' } });
     world.deps.seedDir('/elsewhere/web/alpha');
-    const hidden: FakeDeps = {
-      ...world.deps,
-      fs: { ...world.deps.fs, lstat: async (path) => (path === `${HOME}/work-copies/web` ? ok('dir' as const) : world.deps.fs.lstat(path)) },
-    };
-    const error = errorOf(await world.reset('clear', hidden));
-    expect(codeOf(error)).toBe(4);
+    const error = errorOf(await world.reset('clear'));
+    expect(codeOf(error)).toBe(1);
     expect(error.message).toContain('so worker reset does not use it');
     expect(error.hint).toBe(`Check the folder and the links in its path. ${AGAIN}`);
     expectResetWords(error);
@@ -558,22 +543,6 @@ describe('the resume file (refusal 13)', () => {
     expect(textOf(error)).toContain(RESUME_FILE);
   });
 
-  it('a resume file that is a link is exit 4, and the remedy is to replace the link', async () => {
-    const world = await make({ links: { [RESUME_FILE]: '/elsewhere/notes.md' } });
-    world.deps.seed('/elsewhere/notes.md', 'notes');
-    const error = await refused(world, 'Replace the link');
-    expect(codeOf(error)).toBe(4);
-    expect(textOf(error)).toContain(RESUME_FILE);
-  });
-
-  it('an inbox folder that is a link is exit 4, and the remedy is to replace the link', async () => {
-    const world = await make({ links: { [INBOX]: '/elsewhere' } });
-    world.deps.seed('/elsewhere/resume.md', 'notes');
-    const error = await refused(world, 'Replace the link');
-    expect(codeOf(error)).toBe(4);
-    expect(textOf(error)).toContain(INBOX);
-  });
-
   it.each([
     ['empty', ''],
     ['only white space', '  \n\t\n'],
@@ -588,18 +557,12 @@ describe('the resume file (refusal 13)', () => {
 });
 
 describe('the bind right before the keys, and the line of the session (refusals 14 to 17)', () => {
-  const BIND_REMEDY = `run "tmux set-option -p -u -t ${PANE} @worker" to clear its mark`;
   const LOOK_AT_PANE = `Look at the pane ${PANE} in tmux`;
   const WAIT_FOR_LINE = 'Wait until the session reports';
 
-  it('a pane that loses the mark of the worker after the checks is exit 4, and the remedy clears the mark', async () => {
+  it('a pane that loses the mark of the worker after the checks is exit 1, and the remedy is to look at the pane', async () => {
     const world = await make({ atPs: (made) => made.serverCall(['set-option', '-p', '-u', '-t', PANE, '@worker']) });
-    expect(codeOf(await refused(world, BIND_REMEDY))).toBe(4);
-  });
-
-  it('a pane whose start command changes after the checks is exit 4, and the remedy clears the mark', async () => {
-    const world = await make({ rewriteBind: (nth, stdout) => (nth === 1 ? stdout : withStartCommand(stdout, 'sleep 300')) });
-    expect(codeOf(await refused(world, BIND_REMEDY))).toBe(4);
+    expect(codeOf(await refused(world, 'Look at the pane in tmux'))).toBe(1);
   });
 
   it('a pane whose process id changes after the checks is exit 3', async () => {
@@ -613,20 +576,6 @@ describe('the bind right before the keys, and the line of the session (refusals 
     const world = await make({ rewriteBind: (nth, stdout) => (nth === 1 ? stdout : withPid(stdout, 4778)) });
     world.deps.seed(lineFile(SESSION), lineText('UserPromptSubmit', NOW));
     expect(codeOf(await refused(world, LOOK_AT_PANE))).toBe(3);
-  });
-
-  it('a line of another session marker is not owned: exit 3, and the remedy is to wait for the session', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, 'beta'));
-    const error = await refused(world, WAIT_FOR_LINE);
-    expect(codeOf(error)).toBe(3);
-    expect(error.message).toContain('last-seen line');
-  });
-
-  it('a line with no session marker is not owned: exit 3, and the remedy is to wait for the session', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, null));
-    expect(codeOf(await refused(world, WAIT_FOR_LINE))).toBe(3);
   });
 
   it('a worker with no pointer has no line: exit 3, and the remedy is to wait for the session', async () => {
@@ -783,7 +732,6 @@ describe('the state of the pane and the notes', () => {
   });
 
   it.each([
-    ['a pane whose start command changes after the checks', 4, (nth: number, stdout: string) => (nth === 1 ? stdout : withStartCommand(stdout, 'sleep 300'))],
     ['a pane whose process id changes after the checks', 3, (nth: number, stdout: string) => (nth === 1 ? stdout : withPid(stdout, 4778))],
   ] as const)('refuses %s', async (_name, code, rewriteBind) => {
     const world = await make({ rewriteBind });
@@ -791,12 +739,6 @@ describe('the state of the pane and the notes', () => {
     expectNothingTyped(world);
   });
 
-  it('refuses a line of another session marker', async () => {
-    const world = await make();
-    world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, 'beta'));
-    expect(codeOf(errorOf(await compact(world)))).toBe(3);
-    expectNothingTyped(world);
-  });
 });
 
 describe('worker reset: a pane in a mode of tmux', () => {
@@ -820,7 +762,7 @@ describe('the order of the checks', () => {
     world.setPs(exited(1, '', 'no such process\n'));
     world.deps.seed(SETTINGS_FILE, JSON.stringify({ hooks: noEvent }));
     world.deps.files.delete(RESUME_FILE);
-    world.deps.seed(lineFile(SESSION), lineText('Stop', NOW - MINUTE, SESSION, 'beta'));
+    world.deps.seed(lineFile(SESSION), lineText(null, NOW - MINUTE));
 
     const next = async (): Promise<string> => {
       const error = errorOf(await world.reset());
@@ -960,16 +902,13 @@ describe('the output of a reset', () => {
     expect(text).toContain('Cleared the session of the worker alpha');
     expect(text).toContain(PANE);
     expect(text).toContain('5 minutes');
-    expect(text).toContain('SendMessage');
-    expect(text).toContain('ListAgents');
-    expect(text).toContain('factory restart alpha');
+    expect(text).toContain('The session has the name demo_alpha. "factory send alpha TEXT" gives it the next task.');
   });
 
-  it('a compact says compacted, and it does not tell the person to look for the name of the session', () => {
+  it('a compact says compacted, and gives the same next step', () => {
     const text = resetOutput({ ...outcome, kind: 'compact' }).lines.map((line) => line.text).join('\n');
     expect(text).toContain('Compacted the session of the worker alpha');
-    expect(text).toContain('SendMessage');
-    expect(text).not.toContain('factory restart');
+    expect(text).toContain('"factory send alpha TEXT" gives it the next task.');
   });
 
   it.each([

@@ -167,16 +167,16 @@ describe('a board command in a state repo with changes of the owner', () => {
 });
 
 describe('item notes in the state repo', () => {
-  it('refuses leading line breaks and commits a valid note in one line', async () => {
+  it('refuses a line break inside a note, drops line breaks around it, and commits one line', async () => {
     await mustRun(['item', 'add', '--title', 'First']);
     const before = await commitCount();
 
-    const refused = await factory(['item', 'note', 'B-1', '\n\nWork started']);
+    const refused = await factory(['item', 'note', 'B-1', 'Work\nstarted']);
     expect(refused.code, refused.stderr).toBe(2);
     expect(refused.stderr).toContain('the note is not one line');
     expect(await commitCount()).toBe(before);
 
-    const noted = await mustRun(['item', 'note', 'B-1', '  Work started  ']);
+    const noted = await mustRun(['item', 'note', 'B-1', '\n\n  Work started  \n']);
     expect(noted.stdout).toBe('Noted B-1: First\n');
     expect(await commitCount()).toBe(before + 1);
     expect(await filesOfLastCommits(1)).toEqual([files.board]);
@@ -232,7 +232,7 @@ describe('the board commands that run at the same time', () => {
         { name: 'a lock wait that ends with a good run', resultOf: (call) => (call < 3 ? lockHeld : { code: 0, stdout: '', stderr: '' }), calls: 3, code: 0 },
         { name: 'a good run', resultOf: () => ({ code: 0, stdout: '', stderr: '' }), calls: 1, code: 0 },
         { name: 'exit 1 with another message', resultOf: () => ({ code: 1, stdout: '', stderr: 'cannot write board.json: no space\n' }), calls: 1, code: 1 },
-        { name: 'another exit code with the lock text', resultOf: () => ({ ...lockHeld, code: 4 }), calls: 1, code: 4 },
+        { name: 'another exit code with the lock text', resultOf: () => ({ ...lockHeld, code: 3 }), calls: 1, code: 3 },
         { name: 'a run that did not start', resultOf: () => ({ ...lockHeld, code: -1 }), calls: 1, code: -1 },
       ];
       for (const { name, resultOf, calls, code } of cases) {

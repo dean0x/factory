@@ -1,21 +1,17 @@
-import { join } from 'node:path';
-import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { join, resolve } from 'node:path';
+import { failure, usageError, type CliResult } from '../cli/errors.js';
 import type { BoardConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { LINK_REMEDY, maxPathParts, requireNoLinks } from '../core/root-paths.js';
 import {
   commandLines,
   commands,
   commandText,
-  decisionKeys,
   dirs,
-  epicLimits,
   files,
   flags,
   flagText,
   itemWords,
-  maxDocBytes,
   maxFileBytes,
   places,
   program,
@@ -26,7 +22,7 @@ import {
 } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
 import { addEpicIn, checkEpicInput, epicOf, findEpic, listEpicsIn, removeEpicIn, updateEpicIn } from './epics.js';
-import { shown, visibleLineIssue } from './text.js';
+import { shown } from './text.js';
 import { commitBoardChange, readBoardFiles, type BoardTexts } from '../state/board-commit.js';
 import { stateRel, type Layout } from '../state/layout.js';
 import type {
@@ -35,7 +31,6 @@ import type {
   ChangesRead,
   DecisionRecordCall,
   DocLinked,
-  EpicInput,
   ItemMoved,
   ItemNote,
   ItemNoted,
@@ -43,32 +38,28 @@ import type {
   ItemRecorded,
   ItemUnassigned,
   LocalBoard,
-  QueueRowSet,
 } from './contract.js';
 import {
   decideLogRow, decisionViewOf, recheckRequest, requestStateOf, requireLogRoom, requireOpen, strictRequestOf,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
-import type { LinkEntry } from './doc-entry.js';
-import { DOC_FOLDER_REMEDY, docFolderLinkRemedy, docFolderOf, docLinkLine, factoryDocExists, type DocCommand } from './doc-folders.js';
+import { docEntryOf, type DocEntry } from './doc-entry.js';
+import { DOC_FOLDER_REMEDY, docFolderOf, docLinkLine, factoryDocExists, type DocCommand } from './doc-folders.js';
 
 import {
   addItemIn,
   addTrackIn,
   askIn,
   changeItemIn,
-  checkBoardText,
   checkClose,
   checkDecision,
   checkItemId,
   checkLogEntry,
-  checkMessageLine,
   checkMove,
   checkNewItem,
   checkNewTrack,
   checkNoteText,
   checkPatch,
-  checkQueueRow,
   checkRankPlace,
   checkTrackName,
   checkRequestId,
@@ -79,7 +70,6 @@ import {
   checkWorkerField,
   closeItemIn,
   closeRequestIn,
-  docEntryOf,
   hasItemMove,
   itemAt,
   linkDocIn,
@@ -93,20 +83,17 @@ import {
   recordMessage,
   removeRequestDocIn,
   requireTrack,
-  removeRowIn,
   removeTrackIn,
   updateTrackIn,
-  setRowIn,
   settleRequestIn,
   unassignIn,
   updateRequestIn,
   type BoardSetup,
   type Edit,
 } from './edit.js';
-import { checkRequestFields, itemTarget, parentFieldOf, parentIdOf, requestTarget, rowTarget, textFieldNames } from './fields.js';
+import { checkRequestFields, parentFieldOf, parentIdOf } from './fields.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
-import { queueRowsOf } from './queue.js';
 import { hasNoInformationOptions, requestsOf, type RequestLinkRules } from './requests.js';
 import { checkResultPatch } from './item-data.js';
 import { trackTaskWindows } from './task-windows.js';
@@ -116,8 +103,8 @@ import { trackTaskWindows } from './task-windows.js';
  * the callback reads the files that the helper gives it, builds the new text and returns it. The helper checks the size of
  * the text, writes the files and makes one state commit. A read takes no lock.
  *
- * The local board has the operations of the contract and more: the list and the close of the requests, the list and the write of the
- * queue, the decision log, the record of a passed check and the removal of a worker from an item. They are not in the contract suite.
+ * The local board has the operations of the contract and more: the list and the close of the requests,
+ * the decision log, the record of a passed check and the removal of a worker from an item. They are not in the contract suite.
  *
  * The local files are the board for each tracker kind (design 4.10). This version has no provider, so no read and no write of a hosted
  * kind (`github`, `jira` or `linear`) reaches one. The doctor warns about such a kind.
@@ -160,7 +147,6 @@ const commitMessages = {
   logDecision: 'chore: log a decision',
   closeDecision: (id: string): string => `chore: close decision ${id}`,
   recordDecision: (id: string): string => `chore: record decision ${id}`,
-  setQueueRow: 'chore: change the queue',
 } as const;
 
 /** The files that tell where a request stands. */
@@ -200,32 +186,20 @@ interface BoardEdited<T> {
   readonly doc: BoardDoc;
 }
 
-/** The errors of the file calls hold the path of the machine. A link refusal names only a path below the root, so it stays. */
-const withoutMachinePath = <T>(result: CliResult<T>, path: string, command: DocCommand): CliResult<T> =>
-  result.ok || result.error.kind === 'safety'
-    ? result
-    : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(command)}" again.`);
+/** The error of a file call holds the path of the machine, so a read fault has a text of its own. */
+const readFault = (path: string, command: DocCommand): CliResult<never> =>
+  failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(command)}" again.`);
 
-/**
- * Each file link needs a plain file below the chosen root. Refuse a link on the way (exit 4) or a file over `maxDocBytes`
- * (exit 2). The check does not open the file.
- */
+/** A file link needs a file. The check does not open the file. */
 const requireDocFile = async (deps: Deps, root: string, path: string, command: DocCommand, folderName?: string): Promise<CliResult<void>> => {
-  const remedy = folderName === undefined ? LINK_REMEDY : docFolderLinkRemedy(command);
-  if (path.split('/').length > maxPathParts) return usageError(`the doc path has more than ${maxPathParts} parts`);
-  const full = join(root, path);
-  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path, command);
-  if (!linked.ok) return linked;
-  const info = await deps.fs.lstatInfo(full);
-  if (!info.ok) return withoutMachinePath(info, path, command);
-  const shownPath = shown(path);
+  const info = await deps.fs.statInfo(resolve(root, path));
+  if (!info.ok) return readFault(path, command);
   const place = folderName === undefined ? `the ${places.folder}` : `doc folder ${folderName}`;
-  if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of ${place}`);
-  return info.value.size > maxDocBytes ? usageError(`${shownPath} is larger than ${maxDocBytes} bytes`) : ok(undefined);
+  return info.value?.kind === 'file' ? ok(undefined) : usageError(`${shown(path)} is not a file of ${place}`);
 };
 
 const checkFolderDoc = async (
-  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<LinkEntry, { kind: 'folder' }>,
+  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<DocEntry, { kind: 'folder' }>,
   command: DocCommand,
 ): Promise<CliResult<string>> => {
   const legacy = await factoryDocExists(deps, factory, entry.text);
@@ -237,30 +211,24 @@ const checkFolderDoc = async (
     return usageError(reason, `Rename the ${program} file. Then run "${docLinkLine(command, 'PATH')}" with the new path.`);
   }
   if (declared === undefined) return usageError(`folder ${entry.name} is not set here`);
-  const folder = await docFolderOf(deps, factory, entry.name, declared);
+  const folder = await docFolderOf(deps, entry.name, declared);
   if (!folder.ok) return folder;
-  if (folder.value.kind === 'missing') return safetyRefusal(`folder ${entry.name} is missing`, DOC_FOLDER_REMEDY);
+  if (folder.value.kind === 'missing') return usageError(`folder ${entry.name} is missing`, DOC_FOLDER_REMEDY);
   const { real } = folder.value;
   const file = await requireDocFile(deps, real, entry.path, command, entry.name);
-  if (!file.ok) return file;
-  // The link walk starts below the root. A new link at the root must also stop this edit.
-  const after = await docFolderOf(deps, factory, entry.name, declared);
-  if (!after.ok) return after;
-  if (after.value.kind !== 'resolved' || after.value.real !== real) return safetyRefusal(`folder ${entry.name} changed`, DOC_FOLDER_REMEDY);
-  return ok(join(real, entry.path));
+  return file.ok ? ok(join(real, entry.path)) : file;
 };
 
 /**
- * The one check of a new doc link, for an item and for a request. It checks the form, the place and the file. The value is the real
+ * The one check of a new doc link, for an item and for a request. It looks for the file of the link. The value is the real
  * file name of a folder link, for the text output only.
  */
 const checkDocLink = async (
   deps: Deps, factory: string, folders: Readonly<Record<string, string>>, text: string, command: DocCommand,
 ): Promise<CliResult<string | undefined>> => {
-  const entry = docEntryOf(text, command);
-  if (!entry.ok) return entry;
-  if (entry.value.kind === 'folder') return checkFolderDoc(deps, factory, folders, entry.value, command);
-  if (entry.value.kind === 'web') return ok(undefined);
+  const entry = docEntryOf(text);
+  if (entry.kind === 'folder') return checkFolderDoc(deps, factory, folders, entry, command);
+  if (entry.kind === 'web') return ok(undefined);
   const file = await requireDocFile(deps, factory, text, command);
   return file.ok ? ok(undefined) : file;
 };
@@ -375,11 +343,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       return read.ok ? waitingChange(texts, edit(read.value.waiting)) : read;
     });
 
-  /** The folder must be a folder and not a link, as `lstat` sees it. A link is a security stop (exit 4). */
   const requireFolder = async (path: string, what: string): Promise<CliResult<void>> => {
-    const kind = await deps.fs.lstat(path);
+    const kind = await deps.fs.stat(path);
     if (!kind.ok) return kind;
-    if (kind.value === 'link') return safetyRefusal(`${what} is a link, so ${program} does not use it`, LINK_REMEDY);
     return kind.value === 'dir' ? ok(undefined) : failure(`${what} is not a folder`);
   };
 
@@ -468,51 +434,14 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     message: string, edit: (doc: BoardDoc) => CliResult<Edit<string>>, taskChange: TaskChange,
   ): Promise<CliResult<BoardItem>> => boardWrite({ message, edit, resultOf: itemIn, taskChange });
 
-  /** The checks of new text on each given field of the kind `text`. `resolveFields` and `checkRequestFields` check the length. */
-  const checkTextFields = (target: Parameters<typeof textFieldNames>[1], given: readonly (readonly [string, unknown])[]): CliResult<void> => {
-    const names = textFieldNames(setup.config, target);
-    for (const [name, text] of given) {
-      if (!names.includes(name) || typeof text !== 'string') continue;
-      const safe = checkBoardText(`text of the field ${name}`, text);
-      if (!safe.ok) return safe;
-    }
-    return ok(undefined);
-  };
-
-  const checkParentText = (
-    input: { readonly parent?: string | undefined; readonly fields?: Readonly<Record<string, unknown>> },
-  ): CliResult<void> => {
-    const field = parentIdOf(setup.config, input.fields);
-    for (const text of [input.parent, field]) {
-      if (text === undefined) continue;
-      const checked = checkBoardText('parent ID', text);
-      if (!checked.ok) return checked;
-    }
-    return ok(undefined);
-  };
-
-  const checkedEpic = (input: EpicInput) => {
-    for (const [what, text] of [['epic title', input.title], ['epic project', input.project], ['epic priority', input.priority]] as const) {
-      if (text === undefined) continue;
-      const safe = checkBoardText(what, text);
-      if (!safe.ok) return safe;
-    }
-    return checkEpicInput(input, options.projects ?? []);
-  };
-
   return {
     kind: options.tracker,
 
     async addEpic(input) {
       const { fromLabel, project, priority } = input;
-      if (input.title === undefined && fromLabel !== undefined && fromLabel.length > epicLimits.maxTitleChars) {
-        return usageError(`the label is longer than ${epicLimits.maxTitleChars} characters; use ${flagText(flags.title)} TEXT`);
-      }
-      const labelIssue = input.title === undefined && fromLabel !== undefined ? visibleLineIssue(fromLabel) : null;
-      if (labelIssue !== null) return usageError(`the label ${labelIssue}; use ${flagText(flags.title)} TEXT`);
       const title = input.title ?? fromLabel;
       if (title === undefined) return usageError(`epic add needs ${flagText(flags.title)} TEXT`);
-      const patch = checkedEpic({ title, ...(project === undefined ? {} : { project }), ...(priority === undefined ? {} : { priority }) });
+      const patch = checkEpicInput({ title, ...(project === undefined ? {} : { project }), ...(priority === undefined ? {} : { priority }) }, options.projects ?? []);
       if (!patch.ok) return patch;
       return boardWrite({
         message: 'chore: add an epic',
@@ -523,7 +452,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
 
     async updateEpic(id, input) {
       if (input.title === undefined && input.project === undefined && input.priority === undefined) return usageError('epic update needs a title, project or priority');
-      const patch = checkedEpic(input);
+      const patch = checkEpicInput(input, options.projects ?? []);
       if (!patch.ok) return patch;
       return boardWrite({
         message: 'chore: update an epic',
@@ -549,15 +478,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     },
 
     async addItem(input) {
-      const parent = checkParentText(input);
-      if (!parent.ok) return parent;
-      for (const [what, text] of [['item ID', input.id], [flags.state, input.state]] as const) {
-        if (text === undefined) continue;
-        const safe = checkBoardText(what, text);
-        if (!safe.ok) return safe;
-      }
-      const own = checkTextFields(itemTarget, Object.entries(input.fields ?? {}));
-      if (!own.ok) return own;
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
       return itemWrite(commitMessages.addItem, (doc) => addItemIn(doc, checked.value, deps.now().toISOString()), 'task-edit');
@@ -566,10 +486,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async updateItem(id, patch) {
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
-      const parent = checkParentText(patch);
-      if (!parent.ok) return parent;
-      const own = checkTextFields(itemTarget, Object.entries(patch.fields ?? {}));
-      if (!own.ok) return own;
       const changes = checkPatch(setup, patch);
       if (!changes.ok) return changes;
       const taskChange = hasItemMove(changes.value) ? 'task-edit' : 'worker-edit';
@@ -637,11 +553,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       const checked = checkNoteText(itemWords.note, text);
       if (!checked.ok) return checked;
-      const message = commitMessages.noteItem(id, checked.value);
-      const line = checkMessageLine(message);
-      if (!line.ok) return line;
       return boardWrite<ItemNote, ItemNoted>({
-        message,
+        message: commitMessages.noteItem(id, checked.value),
         edit: (doc) => noteItemIn(doc, id, { text: checked.value, at: deps.now().toISOString() }),
         resultOf: (doc, note) => {
           const item = itemIn(doc, id);
@@ -661,8 +574,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const patch = hasResult ? checkResultPatch(result) : ok(undefined);
       if (!patch.ok) return patch;
       const message = commitMessages.closeItem(id, patch.value === undefined ? note.value : undefined);
-      const line = checkMessageLine(message);
-      if (!line.ok) return line;
       return itemWrite(message, (doc) => closeItemIn(doc, id, {
         closed: closed.value, reason: note.value, result: patch.value, at: deps.now().toISOString(),
       }), 'task-edit');
@@ -681,8 +592,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       }
       if (query.parent !== undefined) {
         if (parentFieldOf(setup.config) === undefined) return usageError('the setup declares no parent field');
-        const safe = checkParentText(query);
-        if (!safe.ok) return safe;
         const parent = itemAt(doc.value, query.parent);
         if (!parent.ok) return parent;
       }
@@ -709,8 +618,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     },
 
     async updateTrack(id, name) {
-      const safe = checkBoardText('track name', name);
-      if (!safe.ok) return safe;
       const checked = checkTrackName(name);
       if (!checked.ok) return checked;
       return boardWrite({
@@ -738,9 +645,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!checked.ok) return checked;
       const own = checkRequestFields(setup.config, checked.value.fields);
       if (!own.ok) return own;
-      const typed = (input.fields ?? []).map(({ label, text }) => [label.trim(), text] as const);
-      const texts = checkTextFields(requestTarget, typed);
-      if (!texts.ok) return texts;
       for (const text of checked.value.docs) {
         const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, text, commandLines.requestAdd);
         if (!link.ok) return link;
@@ -772,17 +676,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async updateRequest(id, patch) {
       const valid = checkRequestId(id);
       if (!valid.ok) return valid;
-      const texts: readonly (readonly [string, string | undefined])[] = [
-        [decisionKeys.title, patch.title],
-        [decisionKeys.question, patch.question],
-        ...(patch.options ?? []).flatMap(({ key, text, why }) => [['option key', key], ['option text', text], ['option reason', why]] as const),
-        ...(patch.fields ?? []).flatMap(({ label, text }) => [['field label', label], ['field text', text]] as const),
-      ];
-      for (const [what, text] of texts) {
-        if (text === undefined) continue;
-        const safe = checkBoardText(what, text);
-        if (!safe.ok) return safe;
-      }
       const checked = checkRequestPatch(patch);
       if (!checked.ok) return checked;
       return changeRequest(commitMessages.updateRequest(id), (waiting) =>
@@ -851,31 +744,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       });
     },
 
-    async listQueue() {
-      const doc = await readBoard(deps, layout, queueKey);
-      return doc.ok ? ok(queueRowsOf(doc.value)) : doc;
-    },
-
-    async removeQueueRow(name) {
-      return boardWrite({
-        message: 'chore: remove a queue row',
-        edit: (doc) => removeRowIn(doc, name),
-        resultOf: (_doc, removed) => ok(removed),
-      });
-    },
-
-    async setQueueRow(input) {
-      const own = checkTextFields(rowTarget, Object.entries(input.fields ?? {}));
-      if (!own.ok) return own;
-      const checked = checkQueueRow(setup, input);
-      if (!checked.ok) return checked;
-      return boardWrite<QueueRowSet, QueueRowSet>({
-        message: commitMessages.setQueueRow,
-        edit: (doc) => setRowIn(doc, setup, checked.value),
-        resultOf: (_doc, set) => ok(set),
-      });
-    },
-
     async linkDoc(input) {
       const valid = checkItemId(input.id);
       if (!valid.ok) return valid;
@@ -922,15 +790,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!read.ok) return read;
       const docs = requestDocsOf(read.value);
       return docs.ok ? decisionViewOf(docs.value.waiting, docs.value.log, id, options.requestLinkRules) : docs;
-    },
-
-    async requestState(id) {
-      const valid = checkRequestId(id);
-      if (!valid.ok) return valid;
-      const read = await readBoardFiles(deps, layout, requestFiles);
-      if (!read.ok) return read;
-      const docs = requestDocsOf(read.value);
-      return docs.ok ? requestStateOf(docs.value.waiting, docs.value.log, id) : docs;
     },
 
     async recordDecision(input) {

@@ -18,7 +18,6 @@ const coordinatorWords = (): readonly string[] => {
     path: '/bin',
     agent: 'claude',
     home: HOME,
-    coordinatorDir: LAYOUT.coordinatorDir,
     stateDir: LAYOUT.stateDir,
     sessionId: NODE,
     projects: [],

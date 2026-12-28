@@ -74,23 +74,16 @@ export interface GitFixture {
   readonly ancestors?: Readonly<Record<string, readonly string[]>>;
   /** The count of entries of the stash, by folder. A folder with no entry has an empty stash. */
   readonly stashes?: Readonly<Record<string, number>>;
+  /** The folders with a commit or stash entry that no remote branch or tag holds. */
+  readonly ownCommits?: readonly string[];
+  /** The folders with a tag that holds a commit that no remote branch holds. */
+  readonly taggedCommits?: readonly string[];
   /** The files that git ignores and that exist, by folder. `git status --ignored` lists them as `!!` entries. */
   readonly ignoredFiles?: Readonly<Record<string, readonly string[]>>;
   /** The text of the error of the read of the ignored files (`git status --ignored`), by folder. The read then fails with exit code 128. */
   readonly ignoredReadFails?: Readonly<Record<string, string>>;
   /** The text of the error of `git worktree remove`, by the folder that git runs in. The command then fails with exit code 128. */
   readonly worktreeRemoveFails?: Readonly<Record<string, string>>;
-  /**
-   * What `git config --list --show-scope --includes -z` prints, by folder: a scope, a NUL, the key, a line break, the value and a
-   * NUL for each setting. A folder with no entry has one plain local setting.
-   */
-  readonly configList?: Readonly<Record<string, string>>;
-  /** The exit code of `git config --list --show-scope`. Default: 0. A code other than 0 is what git below 2.26 gives. */
-  readonly configListExit?: number;
-  /** What `git --version` prints. Default: a git that is new enough. */
-  readonly version?: string;
-  /** The exit code of `git --version`. Default: 0. */
-  readonly versionExit?: number;
   /** The value of `core.hooksPath` in the config file of a folder. A folder with no entry has none, and git exits with 1. */
   readonly hooksPath?: Readonly<Record<string, string>>;
   /** What `git rev-parse --absolute-git-dir` prints, by folder. Default: the folder `.git` inside the folder. */
@@ -120,26 +113,11 @@ const PIN_WORDS = 6;
 /** The setting that turns the file monitor off: an empty value, which git before 2.36 reads as "no program" and git 2.36 and later reads as "off". */
 export const FILE_MONITOR_OFF_WORD = 'core.fsmonitor=';
 
-/** The repo and work tree of a state config read. The hook path stays as set. */
-export const STATE_READ_WORDS: readonly string[] = ['-c', FILE_MONITOR_OFF_WORD, '-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
+/** The setting that makes git look for untracked files before it removes a work copy, whatever the config of the user says. */
+const SHOW_UNTRACKED_WORDS: readonly string[] = ['-c', 'status.showUntrackedFiles=all'];
 
-/** The words that turn off the hook files of a repo and the hooks that its config names. */
-const NO_HOOKS_WORDS: readonly string[] = [
-  '-c', 'core.hooksPath=/dev/null',
-  '-c', 'hook.post-index-change.enabled=false',
-  '-c', 'hook.pre-commit.enabled=false',
-  '-c', 'hook.prepare-commit-msg.enabled=false',
-  '-c', 'hook.commit-msg.enabled=false',
-  '-c', 'hook.post-commit.enabled=false',
-  '-c', 'hook.reference-transaction.enabled=false',
-  '-c', 'hook.pre-auto-gc.enabled=false',
-];
-
-/** The same words as one text, for the commit of a command line. */
-export const NO_HOOKS = NO_HOOKS_WORDS.join(' ');
-
-/** The words that pin a state Git step and turn off hooks. */
-export const STATE_GIT_WORDS: readonly string[] = [...NO_HOOKS_WORDS, ...STATE_READ_WORDS];
+/** The words that pin the repo and the work tree of a state Git step. */
+export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
 
 /** The same words as one text, for the pin of a command line. */
 export const STATE_GIT = STATE_GIT_WORDS.join(' ');
@@ -148,23 +126,24 @@ const wordsAt = (args: readonly string[], at: number, words: readonly string[]):
   words.every((word, index) => args[at + index] === word);
 
 /**
- * The argument list of a git call without the words of a step in a state folder (`STATE_GIT_WORDS`, `STATE_READ_WORDS`). A test that
- * reads what a step does uses this and leaves the check of the words to the tests of the git module. Any other list stays as it is.
+ * The argument list of a git call without the words of a step in a state folder (`STATE_GIT_WORDS`). A test that reads what a step
+ * does uses this and leaves the check of the words to the tests of the git module. Any other list stays as it is.
  */
-export const withoutStateWords = (args: readonly string[]): readonly string[] => {
-  if (wordsAt(args, 2, STATE_GIT_WORDS)) return [...args.slice(0, 2), ...args.slice(2 + STATE_GIT_WORDS.length)];
-  if (wordsAt(args, 2, STATE_READ_WORDS)) return [...args.slice(0, 2), ...args.slice(2 + STATE_READ_WORDS.length)];
-  return args;
-};
+export const withoutStateWords = (args: readonly string[]): readonly string[] =>
+  wordsAt(args, 2, STATE_GIT_WORDS) ? [...args.slice(0, 2), ...args.slice(2 + STATE_GIT_WORDS.length)] : args;
 
 /**
- * The argument list of a git call without the words of a pinned read (`-c core.fsmonitor= --git-dir X --work-tree Y`) or of a step
- * in a state folder, so the call gets the same answer as the same call without them. Any other list stays as it is.
+ * Remove the words that pin the repo or set config, so the fake gives the same answer to the same Git command.
  */
-const unpinned = (args: readonly string[]): readonly string[] =>
-  args[2] === '-c' && args[3] === FILE_MONITOR_OFF_WORD && args[4] === '--git-dir' && args[6] === '--work-tree'
-    ? [...args.slice(0, 2), ...args.slice(2 + PIN_WORDS)]
-    : withoutStateWords(args);
+const unpinned = (args: readonly string[]): readonly string[] => {
+  let command = withoutStateWords(args);
+  if (args[2] === '-c' && args[3] === FILE_MONITOR_OFF_WORD) {
+    const count = args[4] === '--git-dir' && args[6] === '--work-tree' ? PIN_WORDS : 2;
+    command = [...args.slice(0, 2), ...args.slice(2 + count)];
+  }
+  return wordsAt(command, 2, SHOW_UNTRACKED_WORDS)
+    ? [...command.slice(0, 2), ...command.slice(2 + SHOW_UNTRACKED_WORDS.length)] : command;
+};
 
 /** Count overlapping Git calls as one step with the largest limit. */
 export const traceGitLimits = (run: Deps['run'], underLock: () => boolean = () => true) => {
@@ -183,12 +162,6 @@ export const traceGitLimits = (run: Deps['run'], underLock: () => boolean = () =
   };
   return { run: traced, steps };
 };
-
-/** What `git --version` prints for a git that is new enough. */
-export const DEFAULT_GIT_VERSION = 'git version 2.45.1\n';
-
-/** What `git config --list --show-scope --includes -z` prints for a folder with one plain local setting. */
-const PLAIN_CONFIG_LIST = 'local\0core.bare\nfalse\0';
 
 /** The answer to `check-attr` for paths without filter attributes. */
 export const noGitFilters = (input = '') => exited(0, input.split('\0').filter(Boolean).map((path) => `${path}\0filter\0unspecified\0`).join(''));
@@ -241,10 +214,6 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       cloned.set(target, { origin: from, ...(source?.originHead === undefined ? {} : { originHead: source.originHead }) });
       return exited(0);
     }
-    if (call.command === 'git' && call.args.length === 1 && call.args[0] === '--version') {
-      const code = fixture.versionExit ?? 0;
-      return code === 0 ? exited(0, fixture.version ?? DEFAULT_GIT_VERSION) : exited(code, '', 'git: broken');
-    }
     if (call.command !== 'git' || call.args[0] !== '-C') return missingProgram(call.command);
     // A read of a work copy names its git folder and turns the file monitor off: the answer is the same as without these words.
     const args = unpinned(call.args);
@@ -261,11 +230,6 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
         if (/\/\.factory\.tmp-\d+$/.test(dir)) saves.set(dir, saveTranscript(fixture.saves?.[dir]?.files));
       }
       return exited(0);
-    }
-    if (rest === 'config --list --show-scope --includes -z') {
-      const code = fixture.configListExit ?? 0;
-      if (code !== 0) return exited(code, '', "error: unknown option `show-scope'");
-      return exited(0, fixture.configList?.[dir] ?? PLAIN_CONFIG_LIST);
     }
     if (rest === 'config --unset core.hooksPath') {
       const present = hooksPathOf(dir) !== undefined;
@@ -321,11 +285,16 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       const [descendant = '', ancestor = ''] = (args[4] ?? '').split('..');
       return ancestor === descendant || fixture.ancestors?.[descendant]?.includes(ancestor) === true ? exited(0, '0\n') : exited(0, '1\n');
     }
+    if (rest === 'rev-list --max-count=1 --all --not --remotes' || rest === 'rev-list --max-count=1 --all --not --remotes --tags') {
+      const own = fixture.ownCommits?.includes(dir) === true;
+      const tagged = !args.includes('--tags') && fixture.taggedCommits?.includes(dir) === true;
+      return exited(0, own || tagged ? `${COMMIT_ID}\n` : '');
+    }
     if (rest === 'stash list --format=%gd') {
       const count = fixture.stashes?.[dir] ?? 0;
       return exited(0, Array.from({ length: count }, (_, index) => `stash@{${index}}\n`).join(''));
     }
-    if (rest === 'status --porcelain -z --ignored') {
+    if (rest === 'status --porcelain -z --ignored --untracked-files=normal') {
       const refused = fixture.ignoredReadFails?.[dir];
       if (refused !== undefined) return exited(128, '', `${refused}\n`);
       const ignored = (fixture.ignoredFiles?.[dir] ?? []).map((path) => `!! ${path}\0`).join('');
@@ -452,13 +421,6 @@ const saveTranscript = (files: Readonly<Record<string, string>> | undefined) => 
     }
     if (command === 'ls-files' && first === '--stage' && second === '-z' && target !== undefined) {
       return exited(0, [...target].filter(([path]) => contains(path)).map(([path, { mode, id }]) => `${mode} ${id} 0\t${path}\0`).join(''));
-    }
-    if (command === 'ls-files' && first === '-v' && second === '-z' && target !== undefined) {
-      const roots = afterDash.map((spec) => spec.replace(':(icase,literal)', '').toLowerCase());
-      const below = (path: string) => roots.some((root) => path.toLowerCase() === root || path.toLowerCase().startsWith(`${root}/`));
-      const last = words.some((word) => word.startsWith('--with-tree=')) ? commits.get(head ?? '') ?? emptyTree : emptyTree;
-      return exited(0, [...new Set([...target.keys(), ...last.keys()])].filter(below)
-        .map((path) => `${target.has(path) ? 'H' : 'M'} ${path}\0`).join(''));
     }
     if (command === 'ls-tree' && words.includes('-z') && words.includes('-l')) {
       const rev = words.find((word, i) => i > 0 && !word.startsWith('-'));

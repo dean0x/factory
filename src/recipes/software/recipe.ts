@@ -15,7 +15,7 @@ type RoleName = typeof blockNames.worker | typeof blockNames.coordinator | typeo
  */
 const workerFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.worker,
-  version: 10,
+  version: 11,
   target: 'workerFile',
   body: fillTemplate(WORKER_LINES, workerValuesFor(input)),
 });
@@ -23,7 +23,7 @@ const workerFor = (input: BlockInput): BlockTemplate => ({
 /** The manager block lives in the coordinator folder, so its paths are written from that folder. */
 const managerFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.manager,
-  version: 6,
+  version: 7,
   target: 'claudeFile',
   body: fillTemplate(MANAGER_LINES, coordinatorValuesFor(input)),
 });
@@ -31,7 +31,7 @@ const managerFor = (input: BlockInput): BlockTemplate => ({
 /** The coordinator block lives in the coordinator folder, so its paths are written from that folder. */
 const coordinatorFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.coordinator,
-  version: 14,
+  version: 15,
   target: 'claudeFile',
   body: fillTemplate(COORDINATOR_LINES, coordinatorValuesFor(input)),
 });

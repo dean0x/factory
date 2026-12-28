@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames, roleText, type HookEvent } from '../../src/names.js';
 import { DIST, makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
-import { loadNote, scaled } from './load.js';
+import { scaled } from './load.js';
 
 let box: Sandbox;
 let home: string;
@@ -47,39 +47,8 @@ const exists = (path: string): Promise<boolean> =>
     () => false,
   );
 
-const WAIT_STEP_MS = 25;
-/** The wait for the start of the owner command in a signal test. A loaded runner can stall the built binary and its shell for more than 15 s. */
-const SIGNAL_START_WAIT_MS = scaled(60_000);
-/** The wait for the end of the command group after the signal. The binary is up then, so the stop needs little time. */
-const SIGNAL_WAIT_MS = scaled(15_000);
-/** The time limit of a signal test: the two waits of the test, plus 15 s for the end of the run. */
-const SIGNAL_TEST_TIMEOUT_MS = SIGNAL_START_WAIT_MS + SIGNAL_WAIT_MS + scaled(15_000);
-/** The wait after the end of a run for the write of a process that the stop did not reach: twice the 1 s that it needs. */
-const LATE_WRITE_WAIT_MS = 2_000;
-/** The upper bound of a run that must end soon, times the wait factor. It stays below the `sleep 30` of the owner command, so a run that waits for that command still fails. */
-const CHECK_END_MS = Math.min(scaled(15_000), 25_000);
-
-/** The first value that `probe` gives, tried every few milliseconds for at most `maxMs`. A test fails when none comes. */
-const waitFor = async <T>(probe: () => Promise<T | undefined>, maxMs: number): Promise<T> => {
-  const steps = Math.ceil(maxMs / WAIT_STEP_MS);
-  for (let step = 0; step < steps; step += 1) {
-    const found = await probe();
-    if (found !== undefined) return found;
-    await new Promise((resolve) => setTimeout(resolve, WAIT_STEP_MS));
-  }
-  throw new Error(`no value after ${maxMs} ms ${loadNote()}`);
-};
-
-/** True while any process is left in the process group. A group with no process gives ESRCH. */
-const groupExists = (group: number): boolean => {
-  if (group <= 0) return false;
-  try {
-    process.kill(-group, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
+/** The upper bound of a run that must end soon, times the wait factor. */
+const CHECK_END_MS = scaled(15_000);
 
 describe('factory hook (built binary)', () => {
   it('writes the last-seen line for one event from the input of a hook', async () => {
@@ -125,7 +94,7 @@ describe('factory hook (built binary)', () => {
     expect(text).not.toContain('placeholder');
   });
 
-  it('exits 0 with an empty stdout and stderr, and writes nothing, outside a factory session', async () => {
+  it('exits 0 with no output and writes nothing outside a factory session', async () => {
     const result = await box.run(['hook', 'Stop'], { cwd: home, input: JSON.stringify(FIXTURE.hooks.Stop) });
     expect(result).toEqual({ code: 0, stdout: '', stderr: '' });
     expect(await exists(join(home, '.factory', 'state', 'heartbeat'))).toBe(false);
@@ -145,8 +114,8 @@ describe('factory hook (built binary)', () => {
     expect(await exists(join(home, '.factory', 'state', 'heartbeat'))).toBe(false);
   });
 
-  it('writes nothing for a session that is not the node', async () => {
-    const result = await hook('Stop', JSON.stringify(FIXTURE.hooks.Stop), { FACTORY_SESSION: 'another' });
+  it('writes nothing for a session marker that is not an id', async () => {
+    const result = await hook('Stop', JSON.stringify(FIXTURE.hooks.Stop), { FACTORY_SESSION: 'Not An Id' });
     expect(result.code).toBe(0);
     expect(result.stdout).toBe('');
     expect(result.stderr).toContain('FACTORY_SESSION');
@@ -226,27 +195,10 @@ describe('factory hook (built binary)', () => {
       expect(context).not.toContain('A rule.');
     });
 
-    it('prints nothing to stdout for the SessionStart of a worker that has no record', async () => {
-      const result = await startOfWorker();
-      expect(result.code).toBe(0);
-      expect(result.stdout).toBe('');
-    });
-
-    it('writes nothing for an id that has no record, and says why on one line of stderr', async () => {
+    it('writes the last-seen line of a worker that has no record', async () => {
       const result = await hook('Stop', JSON.stringify(FIXTURE.hooks.Stop), { FACTORY_SESSION: WORKER_ID });
-      expect(result.code).toBe(0);
-      expect(result.stdout).toBe('');
-      expect(result.stderr).toMatch(/^factory hook: [^\n]+\n$/);
-      expect(result.stderr).toContain('FACTORY_SESSION');
-      expect(await exists(join(home, '.factory', 'state', 'heartbeat'))).toBe(false);
-    });
-
-    it('writes nothing for the id of another worker than the one that has a record', async () => {
-      await writeRecord(WORKER_ID);
-      const result = await hook('Stop', JSON.stringify(FIXTURE.hooks.Stop), { FACTORY_SESSION: 'other-worker' });
-      expect(result.code).toBe(0);
-      expect(result.stdout).toBe('');
-      expect(await exists(join(home, '.factory', 'state', 'heartbeat'))).toBe(false);
+      expect(result).toEqual({ code: 0, stdout: '', stderr: '' });
+      expect(JSON.parse(await readFile(lastSeenFile(), 'utf8'))).toMatchObject({ event: 'Stop', session_marker: WORKER_ID });
     });
   });
 
@@ -351,13 +303,13 @@ describe('factory hook (built binary): a pipe that Claude Code closed early', ()
 
   it('exits 0 when neither the text nor the note of the status line can be written', async () => {
     const result = await runWithClosedPipes(['hook', hookNames.statusline], STATUS_INPUT, ['stdout', 'stderr'], {
-      FACTORY_SESSION: 'another',
+      FACTORY_SESSION: 'Not An Id',
     });
     expect(result.code).toBe(0);
   });
 
   it('still prints the status line text on an open pipe when only stderr is closed', async () => {
-    const result = await runWithClosedPipes(['hook', hookNames.statusline], STATUS_INPUT, ['stderr'], { FACTORY_SESSION: 'another' });
+    const result = await runWithClosedPipes(['hook', hookNames.statusline], STATUS_INPUT, ['stderr'], { FACTORY_SESSION: 'Not An Id' });
     expect(result.code).toBe(0);
     expect(result.stdout).toBe('context 8%');
   });
@@ -411,58 +363,20 @@ describe('factory hook statusline (built binary)', () => {
     expect(result.stderr).toMatch(/^factory hook: [^\n]*code 3\n$/);
   });
 
-  it('prints the fallback line and exits 0 when the command does not end in time', async () => {
-    await setOwnerCommand('exec sleep 30');
-    const started = Date.now();
+  it('waits for a command that needs more than two seconds', async () => {
+    await setOwnerCommand('sleep 3; echo late');
+    expect(await statusline(STATUS_INPUT)).toEqual({ code: 0, stdout: `${STATUS_PREFIX}late\n`, stderr: '' });
+  });
+
+  it('runs no command from a file that git tracks', async () => {
+    const marker = join(box.root, 'owner-ran');
+    await setOwnerCommand(`echo ran > '${marker}'; echo owner`);
+    expect((await box.git(home, ['add', '-f', 'factory.local.yaml'])).code).toBe(0);
     const result = await statusline(STATUS_INPUT);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toBe(`${STATUS_PREFIX}context 8%`);
+    expect(result).toMatchObject({ code: 0, stdout: `${STATUS_PREFIX}context 8%` });
     expect(result.stderr).toMatch(/^factory hook: [^\n]+\n$/);
-    expect(Date.now() - started).toBeLessThan(CHECK_END_MS);
+    expect(await exists(marker)).toBe(false);
   });
-
-  it('stops every process of a command with a pipe at the time limit, so none of them runs on', async () => {
-    const late = join(box.root, 'late');
-    await setOwnerCommand(`(sleep 3; echo late > '${late}') | cat`);
-    const started = Date.now();
-    const result = await statusline(STATUS_INPUT);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toBe(`${STATUS_PREFIX}context 8%`);
-    expect(Date.now() - started).toBeLessThan(CHECK_END_MS);
-    // The wait starts at the end of the run, not before the start of the binary: the late write comes 3 s after the command
-    // starts, and the run ends 2 s after that, so a group that was not stopped writes within 1 s of this point.
-    await new Promise((resolve) => setTimeout(resolve, LATE_WRITE_WAIT_MS));
-    expect(await exists(late)).toBe(false);
-  });
-
-  it.each(hookNames.stopSignals)('stops the command group of the owner and exits 0 when it gets %s', async (name) => {
-    const marker = join(box.root, 'owner-group');
-    // `$$` is the id of the shell, which leads the group of the command. A later command of the list joins the group.
-    await setOwnerCommand(`echo $$ > '${marker}'; sleep 30`);
-    const child = spawn('node', [DIST, 'hook', hookNames.statusline], {
-      cwd: home,
-      env: { ...box.env, FACTORY_HOME: home, FACTORY_SESSION: NODE_ID },
-    });
-    child.stdin.end(STATUS_INPUT);
-    // The pipes are read, so that the program can end.
-    child.stdout.resume();
-    child.stderr.resume();
-    const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
-    let group = 0;
-    try {
-      group = await waitFor(async () => {
-        const text = await readFile(marker, 'utf8').catch(() => '');
-        return Number(text.trim()) || undefined;
-      }, SIGNAL_START_WAIT_MS);
-      child.kill(name);
-      expect(await exited).toBe(0);
-      await waitFor(async () => (groupExists(group) ? undefined : true), SIGNAL_WAIT_MS);
-    } finally {
-      if (groupExists(group)) process.kill(-group, 'SIGKILL');
-      child.kill('SIGKILL');
-    }
-    expect(groupExists(group)).toBe(false);
-  }, SIGNAL_TEST_TIMEOUT_MS);
 
   it('prints the line and writes nothing outside a factory session', async () => {
     await setOwnerCommand('echo owner');
@@ -471,9 +385,9 @@ describe('factory hook statusline (built binary)', () => {
     expect(await exists(join(home, '.factory', 'state', 'heartbeat'))).toBe(false);
   });
 
-  it('prints the line, runs no command and writes nothing for a session that is not the node', async () => {
+  it('prints the line, runs no command and writes nothing for a session marker that is not an id', async () => {
     await setOwnerCommand('echo owner');
-    const result = await statusline(STATUS_INPUT, { FACTORY_SESSION: 'another' });
+    const result = await statusline(STATUS_INPUT, { FACTORY_SESSION: 'Not An Id' });
     expect(result.code).toBe(0);
     expect(result.stdout).toBe('context 8%');
     expect(result.stderr).toContain('FACTORY_SESSION');

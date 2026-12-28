@@ -1,20 +1,19 @@
 import type { BoardItem, BoardRequest, LocalBoard } from '../board/contract.js';
 import { declaredFields, itemTarget, textFieldNames } from '../board/fields.js';
-import { failure, type CliResult } from '../cli/errors.js';
+import type { CliResult } from '../cli/errors.js';
 import { displayLine, renderJson } from '../cli/output.js';
 import { MAX_ADDRESS_LENGTH } from '../comms/address.js';
 import { probeChildren, type ChildRow } from '../comms/children.js';
 import { isOverCallCap } from '../comms/report-read.js';
-import {
-  parseReport,
-  type NodeReport,
-  type ReportBoard,
-  type ReportChild,
-  type ReportCounts,
-  type ReportItem,
-  type ReportRequest,
-  type ReportWorker,
-  type ReportWorkItem,
+import type {
+  NodeReport,
+  ReportBoard,
+  ReportChild,
+  ReportCounts,
+  ReportItem,
+  ReportRequest,
+  ReportWorker,
+  ReportWorkItem,
 } from '../comms/report-schema.js';
 import type { Transport } from '../comms/transport.js';
 import type { BoardConfig, FactoryConfig } from '../config/schema.js';
@@ -22,13 +21,9 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import {
   childReasons,
-  commands,
-  commandText,
-  places,
   reportKeys,
   reportLimits,
   reportWords,
-  requestWords,
   schemaIds,
 } from '../names.js';
 import { FACTORY_VERSION } from '../version.js';
@@ -37,10 +32,9 @@ import { shownStateOf, type WorkerStatus } from '../workers/status.js';
 import type { WorkItem, WorkItemPort } from '../workers/work-items.js';
 
 /**
- * The one builder of the report of a node (design 5.4). `status` and `report` both read the facts with `readNodeFacts` and make the
- * document with `reportDocOf`, so there is one code path. The document holds only the fields that the schema of the report lists:
- * `reportDocOf` copies each field by name, and the schema check refuses any other key. Every text from a file goes through
- * `displayLine` first, so a line break or a hidden character of a stored text never reaches the document.
+ * The builder of the report of a node (design 5.4). `status` reads the facts with `readNodeFacts` and makes the document with
+ * `reportDocOf`. The document holds only the fields that the schema of the report lists: `reportDocOf` copies each field by name.
+ * Every text from a file goes through `displayLine` first, so each stored text is one clean line in the document.
  *
  * This module reads files and asks the ping of the transport. It also reads the report file of each child that answers the ping,
  * through the transport. It knows no recipe: the caller gives the board connector, the work item port and the transport.
@@ -183,11 +177,15 @@ const workItemOf = (workItem: WorkItem): ReportWorkItem =>
     ? { [workItemKeys.state]: workItemStates.known, [workItemKeys.item]: lineOrNull(workItem.item) }
     : { [workItemKeys.state]: workItemStates.unknown };
 
+/** A percent inside the range that a parent node with an older version reads. */
+const percentOf = (percent: number | null): number | null =>
+  percent === null ? null : Math.min(reportLimits.maxPercent, Math.max(0, percent));
+
 const workerOf = (entry: WorkerStatus): ReportWorker => ({
   [workerKeys.id]: entry.id,
   [workerKeys.project]: lineOf('folder' in entry ? '-' : entry.project),
   [workerKeys.state]: shownStateOf(entry),
-  [workerKeys.contextPct]: entry.contextPct,
+  [workerKeys.contextPct]: percentOf(entry.contextPct),
   [workerKeys.activityAt]: entry.activityAt,
   [workerKeys.workItem]: workItemOf(entry.workItem),
   [workerKeys.idle]: entry.idle,
@@ -277,36 +275,8 @@ const childOf = ({ row, counts, age }: ChildFacts): ReportChild => ({
   [childKeys.age]: age,
 });
 
-/**
- * The text of a report: the text of `report --json`, and the text of the report file. Both are the same text, so the file holds
- * the same document that the command prints.
- */
+/** The text of the report file. */
 export const reportTextOf = (report: NodeReport): string => renderJson(report);
-
-/**
- * Check a document before it leaves the node, for the command and for the file: it must pass the schema, which is the list of the
- * allowed fields with a cap for every text and every list, and its text must fit in `reportLimits.maxBytes`. The schema does not
- * count bytes, so this step does. A document over a cap is a failure (exit 1): the report is never cut, because a cut report would
- * give a wrong picture to a reader.
- */
-export const checkReport = (input: unknown): CliResult<NodeReport> => {
-  const again = `run "${commandText(commands.report)}" again`;
-  const parsed = parseReport(input);
-  if (!parsed.ok) {
-    return failure(
-      `the report is not valid: ${parsed.error}`,
-      `If a list is over its cap, move items out of the state in progress, or answer the ${requestWords.requests} that wait. Else run "${commandText(commands.doctor)}" to check the ${places.folder}. Then ${again}.`,
-    );
-  }
-  const bytes = Buffer.byteLength(reportTextOf(parsed.value), 'utf8');
-  if (bytes > reportLimits.maxBytes) {
-    return failure(
-      `the report has ${bytes} bytes, more than the limit of ${reportLimits.maxBytes} bytes`,
-      `Close the items that are done and remove the children that you do not use, then ${again}.`,
-    );
-  }
-  return ok(parsed.value);
-};
 
 /**
  * The report document of the facts. A board that could not be read gives its error and no document: the report never shows an empty
@@ -315,7 +285,7 @@ export const checkReport = (input: unknown): CliResult<NodeReport> => {
 export const reportDocOf = (facts: NodeFacts): CliResult<NodeReport> => {
   if (!facts.board.ok) return facts.board;
   const { items, requests } = facts.board.value;
-  const report: NodeReport = {
+  return ok({
     [doc.schema]: schemaIds.report,
     [doc.schemaVersion]: reportLimits.schemaVersion,
     [doc.id]: facts.id,
@@ -328,6 +298,5 @@ export const reportDocOf = (facts: NodeFacts): CliResult<NodeReport> => {
     [doc.requests]: requestsOf(facts.id, requests),
     [doc.events]: [],
     [doc.children]: facts.children.map(childOf),
-  };
-  return checkReport(report);
+  });
 };

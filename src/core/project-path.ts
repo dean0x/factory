@@ -1,7 +1,8 @@
 import { places, reservedRootNames } from '../names.js';
+import { GIT_ENTRY } from './git.js';
 
-/** Why a value is not a project path: it is not one folder name, it starts with a dot, or the root keeps the name. */
-export type ProjectPathIssue = 'not-one-name' | 'leading-dot' | 'reserved';
+/** Why a value is not a project path: it is not one folder name, or the root keeps the name. */
+export type ProjectPathIssue = 'not-one-name' | 'reserved';
 
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
@@ -12,22 +13,20 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
  */
 export const projectFolderKey = (name: string): string => name.normalize('NFKC').toLowerCase();
 
-const RESERVED = new Set(reservedRootNames.map(projectFolderKey));
+const RESERVED = new Set([GIT_ENTRY, ...reservedRootNames].map(projectFolderKey));
 
 /**
  * Check a project path. A project path is one folder name inside the root: no slash, no backslash, no control
- * character, no leading dot (so not `.` or `..`, and not `.git` or `.factory`), and not a reserved root name in any
- * letter case. The result is null when the path is good.
+ * character, not `.` or `..`, and not a reserved root name in any letter case. The result is null when the path is good.
  */
 export const projectPathIssue = (path: string): ProjectPathIssue | null => {
   if (path === '' || path.includes('/') || path.includes('\\') || CONTROL_CHARACTER.test(path)) return 'not-one-name';
-  if (path.startsWith('.')) return 'leading-dot';
+  if (path === '.' || path === '..') return 'not-one-name';
   return RESERVED.has(projectFolderKey(path)) ? 'reserved' : null;
 };
 
 const reasons: Readonly<Record<ProjectPathIssue, string>> = {
   'not-one-name': `must be one folder name inside the ${places.folder}, with no slash`,
-  'leading-dot': 'must not start with a dot',
   reserved: `is a name that the ${places.folder} keeps for itself`,
 };
 

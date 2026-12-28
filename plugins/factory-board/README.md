@@ -1,7 +1,7 @@
 # Pulse: the factory board mod
 
 Pulse shows the factory board beside the chat. The header shows the session context percent, session limits and the UTC time of the last successful read.
-The pane shows Limits, the open request count, Workers and the source queue line. The Requests, Queue, Machine and Board boxes follow.
+The pane shows Limits, the open request count, Workers and the source queue line. The Requests, Machine and Board boxes follow.
 The Workers box shows item titles, time in phase and the Tokens column when space permits.
 
 The desktop widget shows the header, the Limits lines and the open request count. It reads the `┌─ Limits ` start, the `└…┘` end of that box and the next `── Requests open: <n>` line.

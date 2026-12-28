@@ -65,8 +65,6 @@ export const TYPING_AGENT = fileURLToPath(new URL('./typing-agent.mjs', import.m
  * answer of the owner. An exact continue argument makes the fake send the prompt and stop hooks in order. With no resume, the fake then
  * makes a new session id.
  * The file `refresh-events` records each of those calls. The file `proxy-<marker>` comes before any other launch file.
- * A file `relay-input-<marker>` gives the session id for a launch that reads terminal input. Each submit is a JSON string in
- * `typed-<marker>` and starts a turn.
  */
 const fakeClaude = (dir: string): string =>
   [
@@ -99,12 +97,6 @@ const fakeClaude = (dir: string): string =>
     '    printf \'{"session_id":"%s","hook_event_name":"%s"}\' "$session" "$1" | "$node" "$factory" hook "$1"',
     '  fi',
     '}',
-    'relay_input="$dir/relay-input-$FACTORY_SESSION"',
-    'if [ -f "$relay_input" ]; then',
-    '  IFS= read -r session < "$relay_input" || exit 1',
-    '  hook SessionStart startup || exit 1',
-    `  FACTORY_TEST_OUT="$dir" exec "$node" ${shellWord(TYPING_AGENT)} "$FACTORY_SESSION" "$factory" "$session"`,
-    'fi',
     'source=resume',
     'if [ -z "$session" ] && [ "$continue" = yes ]; then',
     '  session=$("$node" -p "crypto.randomUUID()")',

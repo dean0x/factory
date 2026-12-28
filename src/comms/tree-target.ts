@@ -1,19 +1,15 @@
 import { resolve } from 'node:path';
-import type { CoreConfig, LinkConfig } from '../config/schema.js';
+import { exitCodeOf } from '../cli/errors.js';
+import type { LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { comparable, isInUserClaudeFolder, isSameOrInside } from '../core/paths.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
-import { actionTreeKeys, keys, treeReasons } from '../names.js';
+import { actionTreeKeys, treeReasons } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { checkFileAddress } from './address.js';
 
-type TreeRefusal = { readonly reason: (typeof treeReasons)[keyof typeof treeReasons]; readonly exitCode: 4 };
-interface TreeLister {
-  readonly layer: number;
-  readonly listedId: string;
-}
+type TreeRefusal = { readonly reason: (typeof treeReasons)[keyof typeof treeReasons]; readonly exitCode: number };
 
-const refused = (reason: TreeRefusal[typeof actionTreeKeys.node.reason]): Err<TreeRefusal> => err({ reason, exitCode: 4 });
+const refused = (reason: TreeRefusal[typeof actionTreeKeys.node.reason]): Err<TreeRefusal> => err({ reason, exitCode: exitCodeOf.failure });
 
 /** The path must exist and have the kind. A link is followed. */
 const requireTargetPath = async (
@@ -25,22 +21,19 @@ const requireTargetPath = async (
   return found.value === kind ? ok(undefined) : refused(treeReasons.targetWrongKind);
 };
 
-/** Find the real home of a child and check its paths without a text read. Registration and config agreement are separate checks. */
-export const locateTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: string): Promise<Result<string, TreeRefusal>> => {
+/**
+ * Find the real home of a child and check its paths without a text read. Config agreement is a separate check. The folder can be
+ * the start folder, above it or inside it: the walk takes each real folder one time.
+ */
+export const locateTreeTarget = async (deps: Deps, entry: LinkConfig): Promise<Result<string, TreeRefusal>> => {
   const address = checkFileAddress(entry.address);
   if (!address.ok) return refused(treeReasons.addressInvalid);
 
   const path = resolve(address.value);
-  if (isInUserClaudeFolder(deps, path)) return refused(treeReasons.registrationRefused);
-  const seen = await deps.fs.lstat(path);
+  const seen = await deps.fs.stat(path);
   if (!seen.ok || seen.value === null) return refused(treeReasons.targetUnreadable);
-  // The real path comes before the first call that follows a link, so no call goes to the user folder of Claude Code.
   const real = await deps.fs.realpath(path);
   if (!real.ok) return refused(treeReasons.realpathFailed);
-  if (isInUserClaudeFolder(deps, real.value)) return refused(treeReasons.registrationRefused);
-  const childKey = comparable(deps, real.value);
-  const rootKey = comparable(deps, rootReal);
-  if (isSameOrInside(rootKey, childKey) || isSameOrInside(childKey, rootKey)) return refused(treeReasons.rootOverlap);
 
   const layout = layoutOf(real.value);
   const folder = await requireTargetPath(deps, real.value, 'dir');
@@ -54,8 +47,6 @@ export const locateTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: 
   return state.ok ? ok(real.value) : state;
 };
 
-/** Check the identity of a child from its parsed config before it can give the walk more targets. */
-export const agreeWithLister = (child: Pick<CoreConfig, typeof keys.root.node>, lister: TreeLister): Result<void, TreeRefusal> => {
-  if (child.node.id !== lister.listedId) return refused(treeReasons.otherId);
-  return child.node.layer === lister.layer - 1 ? ok(undefined) : refused(treeReasons.otherLayer);
-};
+/** Check that a child has the id that its parent lists, before it can give the walk more targets. The start folder has no lister. */
+export const agreeWithLister = (id: string, lister: { readonly listedId: string } | null): Result<void, TreeRefusal> =>
+  lister === null || id === lister.listedId ? ok(undefined) : refused(treeReasons.otherId);

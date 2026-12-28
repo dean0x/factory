@@ -121,28 +121,10 @@ export const tableLines = (title: readonly string[], rows: readonly (readonly st
 export const renderWarnings = (warnings: readonly string[]): string =>
   warnings.map((warning) => `warning: ${printable(warning)}\n`).join('');
 
-/**
- * Every control character, apart from the characters in `kept` (a regex class body), every character that only formats text,
- * every line or paragraph separator, every default ignorable code point (the fillers, the combining grapheme joiner and the code
- * points that Unicode reserves to be ignored, assigned or not) and every lone surrogate, which the screen shows as nothing or as a
- * replacement mark.
- */
-const hiddenCharactersExcept = (kept: string): RegExp =>
-  new RegExp(`(?![${kept}])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}]`, 'gu');
-
-/** For terminal text: the newline and the tab stay. A raw carriage return never reaches the screen. */
-const HIDDEN_CHARACTERS = hiddenCharactersExcept('\\n\\t');
-
-/** For JSON text: a carriage return stays too, because JSON writes it as an escape and a string value keeps its line breaks. */
-const HIDDEN_CHARACTERS_IN_JSON = hiddenCharactersExcept('\\n\\t\\r');
-
-const escapeOf = (character: string): string => {
-  const code = character.codePointAt(0) ?? 0;
-  return code <= 0xff ? `\\x${code.toString(16).padStart(2, '0')}` : `\\u{${code.toString(16)}}`;
-};
+const escapeOf = (character: string): string => `\\x${(character.codePointAt(0) ?? 0).toString(16).padStart(2, '0')}`;
 
 /** The text with each control character shown as an escape, so that the screen shows the text of the bytes. */
-export const visibleText = (value: string): string => value.replace(HIDDEN_CHARACTERS, escapeOf);
+export const visibleText = (value: string): string => value.replace(CONTROL_CHARACTERS, escapeOf);
 
 /** Show a value on one line without treating its tabs or line breaks as layout. */
 export const visibleLine = (value: string): string => visibleText(value).replaceAll('\n', '\\n').replaceAll('\t', '\\t');
@@ -150,28 +132,14 @@ export const visibleLine = (value: string): string => visibleText(value).replace
 const LINE_BREAKS_AND_TABS = /[\n\r\t]/g;
 
 /**
- * Stored text as one clean line of text output: a line break, a carriage return and a tab each become one space, the hidden
- * characters (control, bidi, format, invisible and lone surrogate) are removed, and the line is cut to `width` characters. A pair of code
- * units that make one character is never cut in half.
+ * Stored text as one clean line of text output: a line break, a carriage return and a tab each become one space, each other control
+ * character is removed, and the line is cut to `width` characters. A pair of code units that make one character is never cut in half.
  */
 export const displayLine = (text: string, width: number = maxDisplayWidth): string => {
-  const clean = text.replace(LINE_BREAKS_AND_TABS, ' ').replace(HIDDEN_CHARACTERS, '');
+  const clean = text.replace(LINE_BREAKS_AND_TABS, ' ').replace(CONTROL_CHARACTERS, '');
   const cut = clean.slice(0, Math.max(0, width));
   return cut.length < clean.length && /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
 };
-
-/**
- * The same rule as HIDDEN_CHARACTERS, as a copy with no global flag. A global regex keeps `lastIndex` between two calls of `.test`,
- * so a repeated call can give another answer. The copy has the same source, so the display rule has one owner.
- */
-const HIDDEN_CHARACTER = new RegExp(HIDDEN_CHARACTERS.source, 'u');
-
-/**
- * True when the text holds a character that the display removes: a control character other than the newline and the tab, a
- * format, line or paragraph separator character, a default ignorable code point, or a lone surrogate. A caller that must show
- * exactly the text that it hashes refuses such a text.
- */
-export const removedByDisplay = (text: string): boolean => HIDDEN_CHARACTER.test(text);
 
 /**
  * The text as lines of at most `width` code units (at least one), with no character dropped: the lines joined give the text. A
@@ -199,8 +167,9 @@ export const wrapText = (
   return [...lines, line];
 };
 
-/** In JSON, the hidden characters leave the string values. A line break and a carriage return stay as escapes and no string is cut. */
-const withoutHidden = (_key: string, value: unknown): unknown =>
-  typeof value === 'string' ? value.replace(HIDDEN_CHARACTERS_IN_JSON, '') : value;
+/** The control characters that `JSON.stringify` keeps as they are: DEL and the C1 controls. */
+const RAW_JSON_CONTROLS = /[\u007f-\u009f]/g;
 
-export const renderJson = (doc: JsonDoc): string => `${JSON.stringify(doc, withoutHidden, 2)}\n`;
+/** The document as JSON text. Each control character of a value is an escape, so a reader gets the value as it is. */
+export const renderJson = (doc: JsonDoc): string =>
+  `${JSON.stringify(doc, null, 2).replace(RAW_JSON_CONTROLS, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)}\n`;

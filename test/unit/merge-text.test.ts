@@ -100,15 +100,12 @@ describe('diffText', () => {
     expect(diffText('', owner.join('\n'))).toEqual({ ok: true, value: owner.map((line) => ({ kind: 'insert', line })) });
   });
 
-  it('uses only ordered removals and insertions past the edit limit', () => {
+  it('refuses a text past the edit limit', () => {
     const owner = Array.from({ length: mergeLimits.maxEdits / 2 }, (_, index) => `owner ${index}`);
     const incoming = Array.from({ length: mergeLimits.maxEdits / 2 + 1 }, (_, index) => `new ${index}`);
     const ownerText = owner.join('\n');
     const incomingText = incoming.join('\n');
-    const refused = { ok: false, error: { kind: 'over-work', fullDiff: [
-      ...owner.map((line) => ({ kind: 'remove', line })),
-      ...incoming.map((line) => ({ kind: 'insert', line })),
-    ] } };
+    const refused = { ok: false, error: { kind: 'over-work' } };
     expect(diffText(ownerText, incomingText)).toEqual(refused);
     expect(mergeText(ownerText, ownerText, incomingText)).toEqual(refused);
   });

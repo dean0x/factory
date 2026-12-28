@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { asSentence, failure, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import {
   applySettingsReturn,
   hookSettingsPlaceOf,
@@ -10,31 +10,39 @@ import {
   type ReturnRequest,
 } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
-import { err, ok } from '../core/result.js';
-import type { PaneRow } from '../launch/tmux.js';
-import { commands, commandText, dismissStopCases, flags, flagText, program, roles } from '../names.js';
+import { ok } from '../core/result.js';
+import { commands, commandText, program, roles } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { readSettingsBackup, recordSettings } from '../state/session-settings.js';
-import { withStateLock } from '../state/state-lock.js';
-import { dismissLine, stoppedStep } from './dismiss.js';
+import {
+  dismissLine,
+  dismissYesLine,
+  endAndFree,
+  movedStep,
+  moveStep,
+  recordStep,
+  removeLineAndRecord,
+  type FreeRequest,
+  type Progress,
+} from './dismiss.js';
 import { requireWorkerFolder } from './folder.js';
-import { removeLastSeen } from './last-seen.js';
 import {
   listWorkerRecords,
-  removeWorkerRecord,
   requireRecord,
   workersInFolder,
   type FolderWorkerRecord,
   type InvalidWorker,
   type SettingsFacts,
+  type WorkerRemainder,
 } from './registry.js';
-import { stopWorker, type StopOutcome } from './stop.js';
+import type { StopOutcome } from './stop.js';
+import { moveWorkerFiles, type KeptFiles } from './worker-files.js';
 
 /**
  * The dismiss of a worker with a folder of the user. Factory did not make that folder, so this path removes nothing there that
  * factory did not make, moves and empties nothing, and runs no git command there. It ends the pane, takes factory out of the
- * settings file when no other worker can use the folder, and removes the record of the worker. With another worker in the folder,
- * that worker gets the facts of the settings file, so the last dismiss gives the file back.
+ * settings file when no other worker can use the folder, moves the files of the worker away, and removes the record of the worker.
+ * With another worker in the folder, that worker gets the facts of the settings file, so the last dismiss gives the file back.
  */
 
 /** What the dismiss does with the settings file of the folder. */
@@ -93,11 +101,11 @@ const settingsReturnOf = async (deps: Deps, home: string, record: FolderWorkerRe
     return { kind: 'none', reason: `${program} recorded no write of the settings file for the ${roles.worker} ${record.id}` };
   }
   const untouched = (error: CliError): SettingsReturn => ({ kind: 'untouched', reason: error.message });
-  const checked = await requireWorkerFolder(deps, home, record, dismissLine(record.id));
+  const checked = await requireWorkerFolder(deps, record, dismissLine(record.id));
   if (!checked.ok) return untouched(checked.error);
   const before = await beforeFactoryOf(deps, home, facts);
   if (!before.ok) return untouched(before.error);
-  const request: ReturnRequest = { home, folder: record.folder, command: `${dismissLine(record.id)} ${flagText(flags.yes)}` };
+  const request: ReturnRequest = { home, folder: record.folder, command: dismissYesLine(record.id) };
   const plan = await planSettingsReturn(deps, request, before.value, facts);
   return plan.ok ? { kind: 'return', plan: plan.value, request } : untouched(plan.error);
 };
@@ -142,19 +150,6 @@ export const planFolderDismiss = async (deps: Deps, home: string, record: Folder
   });
 };
 
-export interface FolderFreeRequest {
-  readonly home: string;
-  /** The tmux session of the node: the id of the node. */
-  readonly session: string;
-  readonly workerId: string;
-  /** The list of the panes of the session that the command read once, or null when no session runs. */
-  readonly panes: readonly PaneRow[] | null;
-  /** The session whose last-seen line this worker owns, or null when no line is known to be its own. */
-  readonly lineSession: string | null;
-  /** The check that runs under the state lock, after the pane ended and before the first change. The check takes no lock. */
-  readonly beforeRemoval: () => Promise<CliResult<void>>;
-}
-
 export interface FreedFolderWorker {
   readonly stopped: StopOutcome;
   /** The plan that the free used: read under the state lock. */
@@ -163,16 +158,11 @@ export interface FreedFolderWorker {
   readonly copy: string | null;
   /** What happened with the folder `.claude`, or null when the free did not touch the folder. */
   readonly returned: ReturnDone | null;
+  readonly kept: KeptFiles | null;
+  readonly remaining: WorkerRemainder | null;
   /** Why a backup that is spent stays, or null. */
   readonly backupFault: string | null;
 }
-
-/** The same error with what is done and what is left. A second run does the steps that are left. */
-const withStepsLeft = (error: CliError, workerId: string, done: readonly string[], left: readonly string[]): CliError => ({
-  ...error,
-  message: `${asSentence(error.message)} ${done.length === 0 ? 'Nothing was done' : `Done before this fault: ${done.join(', ')}`}. Left: ${left.join(', and ')}.`,
-  hint: error.hint ?? `Run "${commandText(`${dismissLine(workerId)} ${flagText(flags.yes)}`)}" again.`,
-});
 
 /** The step that a return of the settings file has done, or none when it changed nothing. */
 const returnedStep = ({ write, remove, givenBack }: ReturnPlan): readonly string[] => {
@@ -181,42 +171,30 @@ const returnedStep = ({ write, remove, givenBack }: ReturnPlan): readonly string
 };
 
 /**
- * Frees a worker with a folder after every check passed. In order: the pane ends (`stopWorker`). Then, under the state lock, so
- * that no launch writes the settings of a folder between the steps: the check of the request; another worker of the folder gets
- * the facts and a copy of the backup; factory goes out of the settings file; the last-seen line and the record folder are
- * deleted; a spent backup is removed. A step that fails stops the free, and the record stays. A backup that stays is a warning.
+ * Frees a worker with a folder. In order: the pane ends. Then, under the state lock, so that no launch writes the settings of a
+ * folder between the steps: another worker of the folder gets the facts and a copy of the backup; factory goes out of the settings
+ * file; the files move away; the last-seen line and the record are deleted; a spent backup is removed. A step
+ * that fails stops the free, and the record stays. A backup that stays is a warning.
  */
-export const freeFolderWorker = async (deps: Deps, request: FolderFreeRequest): Promise<CliResult<FreedFolderWorker>> => {
-  const { home, session, workerId, panes, lineSession, beforeRemoval } = request;
-  const giveBackStep = 'give back the settings file';
-  const recordStep = `delete the record of the ${roles.worker} ${workerId}`;
-  const done: string[] = [];
-  const stopped: CliResult<StopOutcome> =
-    panes === null
-      ? ok({ kind: 'no-pane' })
-      : await stopWorker(deps, {
-          home, session, workerId, panes, allowed: dismissStopCases, again: dismissLine(workerId),
-        });
-  if (!stopped.ok) return err(withStepsLeft(stopped.error, workerId, done, ['end the pane', giveBackStep, recordStep]));
-  done.push(...stoppedStep(stopped.value));
-  let left = [giveBackStep, recordStep];
-  const steps = async (): Promise<CliResult<Omit<FreedFolderWorker, 'stopped'>>> => {
-    const checked = await beforeRemoval();
-    if (!checked.ok) return checked;
+export const freeFolderWorker = async (deps: Deps, request: FreeRequest): Promise<CliResult<FreedFolderWorker>> => {
+  const { home, workerId } = request;
+  const last = recordStep(workerId);
+  const steps = async (progress: Progress): Promise<CliResult<Omit<FreedFolderWorker, 'stopped'>>> => {
     const current = await requireRecord(deps, home, workerId, commandText(commands.dismiss));
     if (!current.ok) return current;
     const record = current.value;
     if (record.folder === undefined) return failure(`the record of the ${roles.worker} ${workerId} changed`);
     const planned = await planFolderDismiss(deps, home, record);
     if (!planned.ok) return planned;
-    const { heir, settings, backup, backupSpent } = planned.value;
+    const { heir, settings, backup } = planned.value;
+    let plan = planned.value;
     let copy: string | null = null;
     if (heir !== null) {
       const facts = heir.text === null ? heir.facts : { ...heir.facts, before: { text: heir.text } };
-      const kept = await recordSettings(deps, home, heir.worker, facts, `${dismissLine(workerId)} ${flagText(flags.yes)}`);
-      if (!kept.ok) return kept;
-      copy = kept.value;
-      done.push(copy === null
+      const given = await recordSettings(deps, home, heir.worker, facts, dismissYesLine(workerId));
+      if (!given.ok) return given;
+      copy = given.value;
+      progress.done.push(copy === null
         ? `gave the facts of the settings file to the ${roles.worker} ${heir.worker.id}`
         : `put a copy of the backup in ${copy} for the ${roles.worker} ${heir.worker.id}`);
     }
@@ -225,21 +203,19 @@ export const freeFolderWorker = async (deps: Deps, request: FolderFreeRequest): 
       const applied = await applySettingsReturn(deps, settings.request, settings.plan);
       if (!applied.ok) return applied;
       returned = applied.value;
-      done.push(...returnedStep(settings.plan));
+      plan = { ...plan, settings: { ...settings, plan: returned.plan }, backupSpent: backup !== null && usesBackup(returned.plan) };
+      progress.done.push(...returnedStep(returned.plan));
     }
-    left = [recordStep];
-    if (lineSession !== null) {
-      const line = await removeLastSeen(deps, home, lineSession);
-      if (!line.ok) return line;
-      done.push('deleted the last-seen line');
-    }
-    const removed = await removeWorkerRecord(deps, home, workerId);
+    progress.left = [moveStep, last];
+    const moved = await moveWorkerFiles(deps, home, workerId);
+    if (!moved.ok) return moved;
+    progress.done.push(...movedStep(moved.value));
+    progress.left = [last];
+    const removed = await removeLineAndRecord(deps, home, workerId, progress);
     if (!removed.ok) return removed;
-    const gone = backup === null || !backupSpent ? ok(undefined) : await deps.fs.removeFile(backup);
-    return ok({ plan: planned.value, copy, returned, backupFault: gone.ok ? null : gone.error.message });
+    const gone = backup === null || !plan.backupSpent ? ok(undefined) : await deps.fs.removeFile(backup);
+    return ok({ plan, copy, returned, kept: moved.value, remaining: removed.value, backupFault: gone.ok ? null : gone.error.message });
   };
-  const result = await withStateLock(deps, layoutOf(home), steps);
-  return result.ok
-    ? ok({ stopped: stopped.value, ...result.value })
-    : err(withStepsLeft(result.error, workerId, done, left));
+  const freed = await endAndFree(deps, request, ['give back the settings file', moveStep, last], steps);
+  return freed.ok ? ok({ stopped: freed.value.stopped, ...freed.value.value }) : freed;
 };

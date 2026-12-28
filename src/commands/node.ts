@@ -6,11 +6,10 @@ import type { DeliverResult } from '../comms/deliver.js';
 import type { ReportCounts } from '../comms/report-schema.js';
 import { fileTransport } from '../comms/transport.js';
 import { addChildText, removeChildText } from '../config/edit.js';
-import { loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
-import { COORDINATOR_LAYER, type FactoryConfig } from '../config/schema.js';
+import { loadConfig, parseConfigTexts } from '../config/load.js';
+import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
-import { isSameOrInside, realPathOf } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import {
@@ -26,12 +25,9 @@ import {
   maxFileBytes,
   nodeCommands,
   nodeSendReasons,
-  places,
-  program,
   reportWords,
   roles,
   schemaIds,
-  sendTools,
   sessionNames,
   treeKeys,
   treeLimits,
@@ -41,7 +37,6 @@ import type { RecipeRegistry } from '../recipes/index.js';
 import { walkTree, type TreeRow, type TreeWalk } from '../report/tree.js';
 import { layoutOf } from '../state/layout.js';
 import { readAssignment } from '../workers/assignment.js';
-import { workerHasId } from '../workers/registry.js';
 
 export interface NodeOptions {
   readonly home: string | undefined;
@@ -59,7 +54,6 @@ interface OpenNode {
   readonly localText: string;
   readonly config: FactoryConfig;
   /** Notes about the files, for example a local file that others could read. */
-  readonly notes: readonly string[];
 }
 
 type Change = { readonly action: 'add' | 'remove'; readonly id: string };
@@ -77,19 +71,12 @@ const openNode = async (
   homeFlag: string | undefined,
   registry: RecipeRegistry,
 ): Promise<CliResult<OpenNode>> => {
-  const located = await locateHomeFolder(
-    deps,
-    homeFlag,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.node,
-  );
+  const located = await locateHomeFolder(deps, homeFlag, commands.node);
   if (!located.ok) return located;
-  const home = located.value.home;
-  // The loader checks the owner and the mode of the local file, and a missing local file is a usage error.
+  const home = located.value;
+  // A missing local file is a usage error.
   const config = await loadConfig(deps, home, registry);
   if (!config.ok) return config;
-  const notes = await settleLocalMode(deps, home, true);
-  if (!notes.ok) return notes;
   const layout = layoutOf(home);
   const sharedText = await deps.fs.readTextLimited(layout.configFile, maxFileBytes);
   if (!sharedText.ok) return sharedText;
@@ -101,7 +88,6 @@ const openNode = async (
     localFile: layout.localConfigFile,
     localText: localText.value,
     config: config.value,
-    notes: notes.value,
   });
 };
 
@@ -130,7 +116,7 @@ const rowLines = (rows: readonly ChildRow[]): OutLine[] => {
 
 const childrenOutput = async (
   deps: Deps,
-  node: { readonly home: string; readonly config: FactoryConfig; readonly notes: readonly string[] },
+  node: { readonly home: string; readonly config: FactoryConfig },
   registry: RecipeRegistry,
   intro: readonly OutLine[],
   change?: Change,
@@ -145,7 +131,7 @@ const childrenOutput = async (
       ...(change === undefined ? {} : { change }),
       children: rows,
     },
-    warnings: node.notes,
+    warnings: [],
     failed: false,
   };
 };
@@ -208,7 +194,7 @@ const treeNode = (row: TreeRow): Record<string, unknown> => {
  * command does not fail for it.
  */
 export const treeOutput = (
-  node: { readonly home: string; readonly config: FactoryConfig; readonly notes: readonly string[] },
+  node: { readonly home: string; readonly config: FactoryConfig },
   walk: TreeWalk,
 ): CommandOutput => {
   const { id, layer } = node.config.core.node;
@@ -243,7 +229,7 @@ export const treeOutput = (
       [doc.omitted]: walk.omitted,
       [doc.nodes]: walk.rows.map(treeNode),
     },
-    warnings: node.notes,
+    warnings: [],
     failed: false,
   };
 };
@@ -261,28 +247,8 @@ const writeEdited = async (
   if (!edited.ok) return failure(edited.error);
   const checked = parseConfigTexts(node.sharedText, edited.value, registry);
   if (!checked.ok) return err({ ...checked.error, message: `${checked.error.message}. Nothing was changed.` });
-  const written = await deps.fs.writeTextAtomic(node.localFile, edited.value, node.home);
+  const written = await deps.fs.writeTextAtomic(node.localFile, edited.value);
   return written.ok ? ok(checked.value) : written;
-};
-
-/** The child home is not this home, not inside it, and not above it. The paths are compared after their links are resolved. */
-const requireApart = async (deps: Deps, home: string, child: string): Promise<CliResult<void>> => {
-  const [realHome, realChild] = [await realPathOf(deps, home), await realPathOf(deps, child)];
-  if (!realHome.ok) return realHome;
-  if (!realChild.ok) return realChild;
-  if (isSameOrInside(realHome.value, realChild.value)) {
-    return failure(
-      `the child folder ${child} is this ${places.folder}, or inside it`,
-      `Name a folder outside this ${places.folder}. ${ADD_AGAIN}`,
-    );
-  }
-  if (isSameOrInside(realChild.value, realHome.value)) {
-    return failure(
-      `the child folder ${child} holds this ${places.folder}`,
-      `Name a folder that does not hold this ${places.folder}. ${ADD_AGAIN}`,
-    );
-  }
-  return ok(undefined);
 };
 
 const runChildren = async (
@@ -322,40 +288,16 @@ const runAddChild = async (
   const node = await openNode(deps, options.home, registry);
   if (!node.ok) return node;
   const { home, config } = node.value;
-  const layer = config.core.node.layer;
-  if (layer === COORDINATOR_LAYER) {
-    return usageError(
-      `this ${roles.node} is on layer ${COORDINATOR_LAYER}: its children are ${roles.worker}s`,
-      `A ${roles.worker} is not a ${places.folder}. ${program} adds ${roles.worker}s with a later version. Run "${commandText(commands.node)} ${nodeCommands.children}" to see the children.`,
-    );
-  }
-
   const target = childTarget(deps.cwd, argument);
   if (!target.ok) return usageError(target.error);
-  const apart = await requireApart(deps, home, target.value.path);
-  if (!apart.ok) return apart;
 
   const answer = await fileTransport(deps, registry).ping(target.value.address);
   if (answer.kind === 'unknown') {
     return failure(`cannot add the child: ${answer.reason}`, `Start the child. ${ADD_AGAIN}`);
   }
-  if (answer.layer !== layer - 1) {
-    return failure(
-      `the child is on layer ${answer.layer}, but a ${roles.node} on layer ${layer} takes children on layer ${layer - 1}`,
-      `Add a ${roles.node} on layer ${layer - 1}, or change the layer of the child. ${ADD_AGAIN}`,
-    );
-  }
   if (answer.id === config.core.node.id) {
     return failure(
       `the child has the id ${answer.id}, which is the id of this ${roles.node}`,
-      `Change the id in the ${files.config} of the child. ${ADD_AGAIN}`,
-    );
-  }
-  const taken = await workerHasId(deps, home, config, answer.id);
-  if (!taken.ok) return taken;
-  if (taken.value) {
-    return failure(
-      `the child has the id ${answer.id}, which is the id of a ${roles.worker} of this ${roles.node}`,
       `Change the id in the ${files.config} of the child. ${ADD_AGAIN}`,
     );
   }
@@ -364,7 +306,7 @@ const runAddChild = async (
     const intro: OutLine[] = [
       { level: 'warn', text: `${answer.id} is a child of this ${roles.node} already. Nothing changed.` },
     ];
-    return ok(await childrenOutput(deps, { home, config, notes: node.value.notes }, registry, intro));
+    return ok(await childrenOutput(deps, { home, config }, registry, intro));
   }
   if (known !== undefined) {
     return failure(
@@ -378,7 +320,7 @@ const runAddChild = async (
   if (!written.ok) return written;
   const intro: OutLine[] = [{ level: 'text', text: `Added the child ${answer.id} (layer ${answer.layer}).` }];
   return ok(
-    await childrenOutput(deps, { home, config: written.value, notes: node.value.notes }, registry, intro, {
+    await childrenOutput(deps, { home, config: written.value }, registry, intro, {
       action: 'add',
       id: answer.id,
     }),
@@ -406,7 +348,7 @@ const runRemoveChild = async (
   return ok(
     await childrenOutput(
       deps,
-      { home: node.value.home, config: written.value, notes: node.value.notes },
+      { home: node.value.home, config: written.value },
       registry,
       intro,
       { action: 'remove', id },
@@ -421,7 +363,7 @@ const sendAgain = (id: string): string => `${commandLines.nodeSend} ${id} ${flag
 const stopped = (id: string, reason: string): string => `cannot send to ${id}: ${reason}`;
 
 /**
- * The error for a delivery that did not write. A child that does not answer and a full inbox are exit 3. A mismatch and a fault of
+ * The error for a delivery that did not write. A child that does not answer is exit 3. A mismatch and a fault of
  * the file system are exit 1. Each error shows a fixed reason and a remedy that names a command, and never a reason of the ping or any
  * text of the child.
  */
@@ -431,13 +373,11 @@ const refuseDelivery = (result: Exclude<DeliverResult, { readonly kind: 'written
   switch (result.kind) {
     case 'notAnswering':
       return notReady(stopped(id, nodeSendReasons.notAnswering), `Start the child. Run "${children}" to see its state. ${again}`);
-    case 'full':
-      return notReady(stopped(id, nodeSendReasons.full), `Ask the child to deal with the files in its inbox folder. ${again}`);
     case 'mismatch':
       return result.stranded === null
         ? failure(
             stopped(id, nodeSendReasons.mismatch),
-            `Run "${children}". Fix the id or the layer in the child, or run "${commandText(commands.node)} ${nodeCommands.removeChild} ${id}" and add the child again.`,
+            `Run "${children}". Fix the id in the child, or run "${commandText(commands.node)} ${nodeCommands.removeChild} ${id}" and add the child again.`,
           )
         : failure(
             `${stopped(id, nodeSendReasons.mismatch)}; ${nodeSendReasons.removeFailed}: ${result.stranded}`,
@@ -446,7 +386,7 @@ const refuseDelivery = (result: Exclude<DeliverResult, { readonly kind: 'written
     case 'io':
       return failure(
         stopped(id, nodeSendReasons.io),
-        `Check that the child has the folder ${dirs.state}. This folder and its ${dirs.inbox} folder must not be links. Check the rights and the free space too. ${again}`,
+        `Check that the child has the folder ${dirs.state}. Check the rights and the free space too. ${again}`,
       );
     default: {
       const unreachable: never = result;
@@ -456,27 +396,22 @@ const refuseDelivery = (result: Exclude<DeliverResult, { readonly kind: 'written
 };
 
 const sentOutput = (node: OpenNode, id: string, session: string, file: string): CommandOutput => {
-  const listCheck = `Check with ${sendTools.listAgents} that exactly one session has the name ${session}.`;
-  const sendStep = `Then send one ${sendTools.sendMessage} to ${session} that names the file.`;
   return {
     lines: [
       { level: 'ok', text: `Wrote the task for ${id} as a new file in its inbox.` },
       { level: 'text', text: `File: ${file}` },
       { level: 'text', text: `Session: ${session}` },
-      { level: 'text', text: listCheck },
-      { level: 'text', text: sendStep },
     ],
-    json: { schema: schemaIds.nodeSend, home: node.home, id, session, file, steps: [listCheck, sendStep] },
-    warnings: node.notes,
+    json: { schema: schemaIds.nodeSend, home: node.home, id, session, file },
+    warnings: [],
     failed: false,
   };
 };
 
 /**
  * `node send ID --file FILE`: write the task of the file as a new message file in the inbox of a child. The id must be one of the
- * children of the config. The child gets the text with LF line ends. The delivery does the rest (see `deliverToHome`), and
- * the sender asks the child with the layer below its own. The command writes a message and sends nothing: it prints the name of the
- * session of the child, and the sender checks that name and sends the message with the tools of its own session.
+ * children of the config. The child gets the text with LF line ends. The delivery does the rest (see `deliverToHome`).
+ * The command writes a file and types nothing. It prints the path of the file and the name of the session of the child.
  */
 const runSend = async (
   deps: Deps,
@@ -505,7 +440,6 @@ const runSend = async (
     senderId: config.core.node.id,
     senderAddress: `${addressNames.scheme}${home}`,
     targetId: id,
-    targetLayer: config.core.node.layer - 1,
     body: text.value.replace(/\r\n/g, '\n'),
   });
   return delivered.kind === 'written' ? ok(sentOutput(node.value, id, session.value, delivered.path)) : refuseDelivery(delivered, id);

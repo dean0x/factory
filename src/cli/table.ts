@@ -15,10 +15,8 @@ import { runReboot, runRestart, runShutdown } from '../commands/lifecycle.js';
 import { runMachine } from '../commands/machine.js';
 import { runNode } from '../commands/node.js';
 import { runNote } from '../commands/note.js';
-import { runQueue } from '../commands/queue.js';
 import { runEpic } from '../commands/epic.js';
 import { runRefreshCommand } from '../commands/refresh.js';
-import { runReport } from '../commands/report.js';
 import { runRequest } from '../commands/request.js';
 import { runSelf } from '../commands/self.js';
 import { invalidSendFlags, runSend } from '../commands/send.js';
@@ -26,7 +24,6 @@ import { runStart } from '../commands/start.js';
 import { runState } from '../commands/state.js';
 import { runStatus } from '../commands/status.js';
 import { runTrack } from '../commands/track.js';
-import { runPacketApply } from '../commands/packet.js';
 import { runUpgrade } from '../commands/upgrade.js';
 import { runUsageRefresh } from '../commands/usage-refresh.js';
 import { runUsage } from '../commands/usage.js';
@@ -37,16 +34,12 @@ import { ok } from '../core/result.js';
 import {
   actionTreeWords,
   assignmentSource,
-  boardTextLimits,
   boardWords,
   commandLines,
   commands,
-  packetApplyOf,
-  packetCommands,
   commandText,
   decideWords,
   dirs,
-  files,
   flags,
   flagShorts,
   flagText,
@@ -60,8 +53,6 @@ import {
   places,
   program,
   epicLimits,
-  queueCommands,
-  queueLimits,
   requestCommands,
   requestGroups,
   requestKinds,
@@ -71,7 +62,6 @@ import {
   schemaIds,
   summonLimits,
   trackCommands,
-  trackLimits,
   typing,
   usageNames,
   workerCommands,
@@ -81,7 +71,7 @@ import { recipeIds, recipes, type RecipeRegistry } from '../recipes/index.js';
 import { templateFiles } from '../templates/index.js';
 import { FACTORY_BUILD, FACTORY_VERSION } from '../version.js';
 import { usageCallOf } from '../workers/usage.js';
-import { safetyRefusal, usageError, type CliResult } from './errors.js';
+import { usageError, type CliResult } from './errors.js';
 import { foundHomeOption } from './home-option.js';
 import type { CommandOutput } from './output.js';
 import { recipeHostFor } from './recipe-host.js';
@@ -185,7 +175,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.init,
     summary: `Create a ${roles.node} in a folder.`,
     usage:
-      `${commandText(commands.init)} [${flagText(flags.home)} DIR] [${flagText(flags.yes)}] ` +
+      `${commandText(commands.init)} [${flagText(flags.home)} DIR] ` +
       `[${flagText(flags.name)} ID] [${flagText(flags.ownerName)} NAME] [${flagText(flags.ownerGithub)} LOGIN] ` +
       `[${flagText(flags.project)} PATH|URL]... [${flagText(flags.layer)} N] [${flagText(flags.recipe)} ID]`,
     options: {
@@ -194,13 +184,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'DIR',
         description:
           `The ${places.folder}. Default: in a git work tree, a folder beside it; in a folder that holds git repos, ` +
-          'a folder inside it; in both cases after you confirm. Else the current folder.',
+          'a folder inside it. Else the current folder.',
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Use the proposed ${places.folder}, and register a ${places.folder} that is there already. Ask no question. ` +
-          `With no terminal window, each of the two needs the flag.`,
+        description: 'No effect. The command asks no question.',
       },
       [flags.name]: {
         type: 'string',
@@ -210,7 +198,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.ownerName]: {
         type: 'string',
         placeholder: 'NAME',
-        description: `The display name of the ${roles.owner}. Default: git config user.name.`,
+        description: `The display name of the ${roles.owner}. Default: git config user.name, then the login name.`,
       },
       [flags.ownerGithub]: {
         type: 'string',
@@ -223,7 +211,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'PATH|URL',
         description:
           `A git work tree to clone into the ${places.folder}, or the URL of a repo to clone into it ` +
-          '(https://, ssh:// or user@host:path). Repeat the flag for more projects.',
+          '(for example https://, ssh:// or user@host:path). Repeat the flag for more projects.',
       },
       [flags.layer]: {
         type: 'string',
@@ -247,7 +235,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           ownerName: given.string(flags.ownerName),
           ownerGithub: given.string(flags.ownerGithub),
           projects: given.strings(flags.project),
-          yes: given.bool(flags.yes),
           recipe: given.string(flags.recipe),
           layer: given.string(flags.layer),
           json: given.bool(flags.json),
@@ -392,30 +379,13 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     },
   },
   {
-    name: commands.report,
-    summary:
-      `Show the report of the ${roles.node}: its ${roles.worker}s, its board counts, its ${requestWords.requests} and its children. ` +
-      `It writes the report file that the parent ${roles.node} reads.`,
-    usage: `${commandText(commands.report)} [${flagText(flags.home)} DIR] [${flagText(flags.since)} CURSOR]`,
-    options: {
-      [flags.home]: foundHomeOption,
-      [flags.since]: {
-        type: 'string',
-        placeholder: 'CURSOR',
-        description: 'Show the events after CURSOR. Not available yet: the command exits 2.',
-      },
-    },
-    run: (given, deps) =>
-      runReport(deps, { home: given.string(flags.home), since: given.string(flags.since) }, registry, boardWorkItems(registry)),
-  },
-  {
     name: commands.dismiss,
     summary:
       `End a ${roles.worker} and free its work copy. Its branch stays. A folder of yours stays. It changes nothing until ${flagText(flags.yes)}. ` +
-      `Changed files in a work copy stop it. Work that is not pushed and an open item need your consent. ` +
+      `A changed file stops it, and so does a current commit on no branch. Its inbox, notes and other files move to a reviews folder. ` +
       `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss.`,
     usage: [
-      `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)} [${flagText(flags.force)}]]`,
+      `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)}]`,
       `${commandText(commands.dismiss)} ${flagText(flags.idle)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
@@ -427,13 +397,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Free the ${roles.worker}: end its pane, remove its work copy if it has one, and delete its record. ` +
-          `It asks one question in a terminal window when a reason needs your consent.`,
-      },
-      [flags.force]: {
-        type: 'boolean',
-        description: `With ${flagText(flags.yes)}: free the ${roles.worker} with no question, also when its work is not pushed or an item is open.`,
+        description: `Free the ${roles.worker}: end its pane, remove its work copy if it has one, and delete its record.`,
       },
     },
     run: (given, deps) =>
@@ -444,7 +408,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           words: given.positionals(),
           idle: given.bool(flags.idle),
           yes: given.bool(flags.yes),
-          force: given.bool(flags.force),
           json: given.bool(flags.json),
         },
         registry,
@@ -478,7 +441,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.worker,
-    summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Point them to a closed ${requestWords.request}.`,
+    summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}.`,
     usage: [
       `${commandText(commandLines.workerNew)} ID (${flagText(flags.project)} PROJECT | ${flagText(flags.in)} FOLDER) [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerList)} [${flagText(flags.home)} DIR]`,
@@ -486,7 +449,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.workerResume)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerSummon)} ID [${flagText(flags.for)} TIME] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerReset)} ID ${flagText(flags.clear)}|${flagText(flags.compact)} [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.workerRelay)} ID ${flagText(flags.decision)} D-n [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerWatch)} [ID]... [${flagText(flags.ready)} ID]... [${flagText(flags.since)} TIME] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerMark)} ID ${[...Object.values(workerHold.words), workerHold.none].join('|')} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
@@ -502,7 +464,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.in]: {
         type: 'string',
         placeholder: 'FOLDER',
-        description: `With ${workerCommands.new}: start in an existing folder. Use an absolute path with no links.`,
+        description: `With ${workerCommands.new}: start in an existing folder.`,
       },
       [flags.assignment]: {
         type: 'string',
@@ -550,11 +512,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `With ${workerCommands.reset}: compact the session of the ${roles.worker} (types ${typing.lines.compact} in its pane). ` +
           `The session continues with a short summary.`,
       },
-      [flags.decision]: {
-        type: 'string',
-        placeholder: 'D-n',
-        description: `With ${workerCommands.relay}: the closed ${requestWords.request} that the ${roles.worker} must read.`,
-      },
     },
     run: (given, deps) =>
       runWorker(
@@ -571,7 +528,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           assignment: given.string(flags.assignment),
           ready: given.strings(flags.ready),
           since: given.string(flags.since),
-          decision: given.string(flags.decision),
         },
         registry,
       ),
@@ -638,7 +594,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     summary: `Migrate the config and the state, and refresh the managed blocks.`,
     usage:
       `${commandText(commands.upgrade)} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}] ` +
-      `[${flagText(flags.tree)} | ${flagText(flags.overwrite)} NAME...] [${flagText(flags.yes)}]`,
+      `[${flagText(flags.tree)} | ${flagText(flags.overwrite)} NAME...]`,
     options: {
       [flags.home]: foundHomeOption,
       [flags.dryRun]: { type: 'boolean', description: 'Show what would change. Change no file.' },
@@ -654,10 +610,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Agree with no question to the registration of a ${places.folder} that the ${places.list} does not list ` +
-          `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1). ` +
-          `No effect with ${flagText(flags.tree)}.`,
+        description: 'No effect. The command asks no question.',
       },
     },
     run: (given, deps) =>
@@ -668,28 +621,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           dryRun: given.bool(flags.dryRun),
           tree: given.bool(flags.tree),
           overwrite: given.strings(flags.overwrite),
-          yes: given.bool(flags.yes),
         },
         registry,
       ),
-  },
-  {
-    name: commands.packet,
-    summary: 'Review and apply the draft of a packet.',
-    usage: `${commandText(packetApplyOf('<block>'))} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}] [${flagText(flags.yes)}]`,
-    positionals: true,
-    options: {
-      [flags.home]: foundHomeOption,
-      [flags.dryRun]: { type: 'boolean', description: 'Show what would change. Change no file.' },
-      [flags.yes]: { type: 'boolean', description: 'Apply the draft with no question. A run with no terminal window needs it.' },
-    },
-    run: async (given, deps) => {
-      const [action, block, extra] = given.positionals();
-      if (action !== packetCommands.apply || block === undefined || extra !== undefined) {
-        return usageError(`expected ${commandText(packetApplyOf('<block>'))}`);
-      }
-      return runPacketApply(deps, { block, home: given.string(flags.home), dryRun: given.bool(flags.dryRun), yes: given.bool(flags.yes), json: given.bool(flags.json) }, registry);
-    },
   },
   {
     name: commands.item,
@@ -715,17 +649,17 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.title]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${itemCommands.add} and ${itemCommands.update}: the title of the item. One line of at most ${boardTextLimits.maxTitleChars} characters.`,
+        description: `With ${itemCommands.add} and ${itemCommands.update}: the title of the item.`,
       },
       [flags.text]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${itemCommands.add} and ${itemCommands.update}: the text of the item. One line of at most ${boardTextLimits.maxTextChars} characters. With ${itemCommands.close}: the text of the result.`,
+        description: `With ${itemCommands.add} and ${itemCommands.update}: the text of the item. With ${itemCommands.close}: the text of the result.`,
       },
       [flags.reason]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${itemCommands.close}: one line of at most ${boardTextLimits.maxNoteChars} characters. The board also stores it as a note.`,
+        description: `With ${itemCommands.close}: the reason, as one line. The board also stores it as a note.`,
       },
       [flags.track]: {
         type: 'string',
@@ -739,7 +673,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'TEXT',
         description:
           `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. Use an id from ${commandText(commandLines.epicList)} when the board has epic records. ` +
-          `With no epic records, use one line of at most ${boardTextLimits.maxEpicChars} characters. With ${itemCommands.list}: show items with this exact epic value.`,
+          `With no epic records, use any text. With ${itemCommands.list}: show items with this exact epic value.`,
       },
       [flags.id]: {
         type: 'string',
@@ -750,7 +684,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         multiple: true,
         placeholder: 'NAME',
-        description: `With ${itemCommands.update}: remove an epic, a track or an optional item field. Repeat for more fields.`,
+        description: `With ${itemCommands.update}: remove an epic, a track or an item field. Repeat for more fields.`,
       },
       [flags.parent]: {
         type: 'string',
@@ -779,7 +713,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         multiple: true,
         placeholder: 'NAME=VALUE',
         description:
-          `With ${itemCommands.add} and ${itemCommands.update}: set a field of the ${roles.owner} on the item. The setup declares the fields and their values. ` +
+          `With ${itemCommands.add} and ${itemCommands.update}: set a field of the ${roles.owner} on the item. The setup declares the fields. The values that it lists are help text. ` +
           `Repeat the flag for more fields. To take the ${roles.worker} off an item, use ${itemCommands.unassign}, or ${itemCommands.update} with ${flagText(flags.clear)} and the ${roles.worker} field.`,
       },
       [flags.ref]: {
@@ -897,7 +831,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.name]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${trackCommands.add} or ${trackCommands.update}: the name of the track. One line of at most ${trackLimits.maxNameChars} characters.`,
+        description: `With ${trackCommands.add} or ${trackCommands.update}: the name of the track.`,
       },
       [flags.roadmap]: {
         type: 'boolean',
@@ -924,7 +858,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,
-      [flags.title]: { type: 'string', placeholder: 'TEXT', description: `The title of the epic. Use at most ${epicLimits.maxTitleChars} characters.` },
+      [flags.title]: { type: 'string', placeholder: 'TEXT', description: 'The title of the epic.' },
       [flags.project]: { type: 'string', placeholder: 'ID', description: 'The id of a project in the config.' },
       [flags.priority]: { type: 'string', placeholder: epicLimits.priorities.join('|'), description: 'The priority of the epic.' },
       [flags.fromLabel]: { type: 'string', placeholder: 'TEXT', description: 'Move all items with this exact epic label to the new epic.' },
@@ -956,21 +890,20 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${requestCommands.add} and ${requestCommands.update}: the title of the ${requestWords.request}. With ${requestCommands.log}: the title of the decision. Each ${requestCommands.log} call adds a new row. ` +
-          `One line of at most ${boardTextLimits.maxTitleChars} characters.`,
+          `With ${requestCommands.add} and ${requestCommands.update}: the title of the ${requestWords.request}. With ${requestCommands.log}: the title of the decision. Each ${requestCommands.log} call adds a new row.`,
       },
       [flags.question]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${requestCommands.add} and ${requestCommands.update}: the question for the ${roles.owner}. One line of at most ${boardTextLimits.maxQuestionChars} characters.`,
+        description: `With ${requestCommands.add} and ${requestCommands.update}: the question for the ${roles.owner}.`,
       },
       [flags.option]: {
         type: 'string',
         multiple: true,
         placeholder: 'KEY=TEXT',
         description:
-          `With ${requestCommands.add} and ${requestCommands.update}: one answer that the ${roles.owner} can give. The key is one word, and the text is one line of at most ${boardTextLimits.maxOptionChars} characters. ` +
-          `Repeat the flag for more answers, at most ${boardTextLimits.maxOptions}. With ${requestCommands.update}, the options that you give replace all stored options.`,
+          `With ${requestCommands.add} and ${requestCommands.update}: one answer that the ${roles.owner} can give. The key is one word. ` +
+          `Repeat the flag for more answers. With ${requestCommands.update}, the options that you give replace all stored options.`,
       },
       [flags.recommend]: {
         type: 'string',
@@ -982,18 +915,16 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'KIND',
         description:
           `With ${requestCommands.add} and ${requestCommands.update}: ${Object.values(requestKinds).join('|')}. The default of ${requestCommands.add} is ${requestKinds.decision}. ` +
-          `Use 1 to ${boardTextLimits.maxOptions} options. An information ${requestWords.request} can have no options.`,
+          `Use one option or more. An information ${requestWords.request} can have no options.`,
       },
       [flags.field]: {
         type: 'string',
         multiple: true,
         placeholder: 'LABEL=TEXT',
         description:
-          `With ${requestCommands.add} and ${requestCommands.update}: a label and its text. If the setup declares a field of this name for a ${requestWords.request}, its rule checks the text. Another label is a free label. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: a label and its text. If the setup declares a field of this name for a ${requestWords.request}, the text must have the form of that field. Another label is a free label. ` +
           `With ${requestCommands.update}, the fields that you give replace all stored free fields. The fields of a link stay. ` +
-          `Use no repeated label or reserved link label. A ${requestWords.request} has at most ${boardTextLimits.maxRequestFields} fields, and a link uses four. ` +
-          `The label has 1 to ${boardTextLimits.maxFieldLabelChars} characters; the text has 1 to ${boardTextLimits.maxFieldTextChars}. ` +
-          `Use one line with no hidden character. Split at the first equals sign.`,
+          `Use no repeated label or reserved link label. Split at the first equals sign.`,
       },
       [flags.why]: {
         type: 'string',
@@ -1002,16 +933,15 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         description:
           `With ${requestCommands.add} and ${requestCommands.update}: the asker's reason for the option with this key. ` +
           `Each key must name an ${flagText(flags.option)} and can appear only once. ` +
-          `Use one line of 1 to ${boardTextLimits.maxWhyChars} characters with no hidden character. Split at the first equals sign.`,
+          'Split at the first equals sign.',
       },
       [flags.doc]: {
         type: 'string',
         multiple: true,
         placeholder: 'DOC',
         description:
-          `With ${requestCommands.add}: link a doc, not its text. Repeat at most ${boardTextLimits.maxRequestDocs} times with no repeated doc. ` +
-          `Use a relative path inside the ${program} folder, NAME:PATH for a file of a folder in ${keys.root.docFolders}, or an https address. ` +
-          `Use no dot part, no link and no ${files.localConfig}. ` +
+          `With ${requestCommands.add}: link a doc, not its text. Repeat the flag for more docs, with no repeated doc. ` +
+          `Use a path from the ${program} folder, NAME:PATH for a file of a folder in ${keys.root.docFolders}, or a web address. ` +
           `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID DOC. A repeated ${requestCommands.doc} action makes no commit.`,
       },
       [flags.remove]: {
@@ -1050,14 +980,13 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'NAME',
         description:
           `With ${requestCommands.close} and ${requestCommands.log}: who gave the answer. ` +
-          `One line of at most ${boardTextLimits.maxGivenByChars} characters. Without it, the row says nothing about who gave the answer.`,
+          `Without it, the row says nothing about who gave the answer.`,
       },
       [flags.decision]: {
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${requestCommands.close} and ${requestCommands.log}: ` +
-          `the decision. Use at most ${boardTextLimits.maxDecisionChars} characters and ${boardTextLimits.maxDecisionLines} lines.`,
+          `With ${requestCommands.close} and ${requestCommands.log}: the decision.`,
       },
       [flags.since]: {
         type: 'string',
@@ -1124,13 +1053,13 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.note]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `The reason for the answer. One line of 1 to ${boardTextLimits.maxNoteChars} characters.`,
+        description: `The reason for the answer, as one line.`,
       },
       [flags.madeBy]: {
         type: 'string',
         placeholder: 'NAME',
         description:
-          `Who gave the answer. One line of at most ${boardTextLimits.maxGivenByChars} characters. ` +
+          'Who gave the answer. ' +
           `Without it, the row says nothing about who gave the answer.`,
       },
       [flags.since]: {
@@ -1151,66 +1080,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       }
       return runDecide(deps, { home, words, givenBy, note, since }, registry);
     },
-  },
-  {
-    name: commands.queue,
-    summary: 'Add, change, remove or show the rows of the queue. The queue is the order of finished work that waits for its next step.',
-    usage: [
-      `${commandText(commandLines.queueSet)} NAME [${flagText(flags.item)} ID]... [${flagText(flags.note)} TEXT] [${flagText(flags.releaseGroup)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.position)} N] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.queueShow)} [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.queueRemove)} NAME [${flagText(flags.home)} DIR]`,
-    ].join(`\n${' '.repeat('Usage: '.length)}`),
-    positionals: true,
-    options: {
-      [flags.home]: foundHomeOption,
-      [flags.item]: {
-        type: 'string',
-        multiple: true,
-        placeholder: 'ID',
-        description:
-          `With ${queueCommands.set}: an item of the row. The flag sets the whole list of the row, so repeat it for each item. ` +
-          `A row holds at most ${queueLimits.maxRowItems} items.`,
-      },
-      [flags.note]: {
-        type: 'string',
-        placeholder: 'TEXT',
-        description: `With ${queueCommands.set}: a note for the row. One line of at most ${boardTextLimits.maxTextChars} characters.`,
-      },
-      [flags.releaseGroup]: {
-        type: 'string',
-        placeholder: 'TEXT',
-        description:
-          `With ${queueCommands.set}: the group of the row. ${commandText(commandLines.queueShow)} lists the rows under one heading for each group. ` +
-          `One line of at most ${boardTextLimits.maxReleaseGroupChars} characters. A new text replaces the old one. The group can not be cleared.`,
-      },
-      [flags.field]: {
-        type: 'string',
-        multiple: true,
-        placeholder: 'NAME=VALUE',
-        description:
-          `With ${queueCommands.set}: set a field of the ${roles.owner} on the row. The setup declares the fields and their values. ` +
-          'Repeat the flag for more fields.',
-      },
-      [flags.position]: {
-        type: 'string',
-        placeholder: 'N',
-        description: `With ${queueCommands.set}: the place of the row in the queue, counted from 1. A new row goes to the end when the flag is absent.`,
-      },
-    },
-    run: (given, deps) =>
-      runQueue(
-        deps,
-        {
-          home: given.string(flags.home),
-          words: given.positionals(),
-          items: given.strings(flags.item),
-          note: given.string(flags.note),
-          releaseGroup: given.string(flags.releaseGroup),
-          fields: given.strings(flags.field),
-          position: given.string(flags.position),
-        },
-        registry,
-      ),
   },
   {
     name: commands.lock,
@@ -1309,7 +1178,7 @@ export const parseFlags = (
   );
   const runnerFlag = flagText(flags.runner);
   const runnerForm = Object.hasOwn(options, flags.runner) && args.some((arg) => arg === runnerFlag || arg.startsWith(`${runnerFlag}=`));
-  const refuseRunner = () => safetyRefusal(
+  const refuseRunner = () => usageError(
     `the refresh runner takes only ${runnerFlag} TOKEN and ${flagText(flags.home)} DIR. Run "${commandText(`${commands.refresh} ${flagText(flags.result)}`)}" for the result.`,
     `Run "${commandText(commands.refresh)} ${flagText(flags.help)}".`,
   );

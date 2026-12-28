@@ -6,7 +6,7 @@ import type { CoreConfig, FactoryConfig, LinkConfig } from '../config/schema.js'
 import type { Deps } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
 import { isRecord, type DocState } from '../migrate/inspect.js';
-import { actionTreeKeys, actionTreeStates as states, actionTreeWords, files, keys, maxDisplayWidth, reportLimits, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
+import { actionTreeKeys, actionTreeStates as states, files, keys, maxDisplayWidth, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
 import { walkActionTree, type TreeVisit } from '../report/tree.js';
 
 type TreeState = (typeof states)[keyof typeof states];
@@ -26,7 +26,7 @@ export interface TreeRoot {
 
 export interface TreeTarget {
   readonly home: string;
-  readonly lister: { readonly home: string; readonly layer: number; readonly listedId: string } | null;
+  readonly lister: { readonly listedId: string } | null;
 }
 
 export interface TreeNodeResult<T> {
@@ -88,13 +88,6 @@ export const withoutTreePrompt = (deps: Deps, warn: Deps['warn'] = () => undefin
 /** Keep the exit code of the error, not its text. */
 export const treeFaultOf = (error: CliError, reason: Reason): TreeFault => ({ reason, exitCode: exitCodeFor(error) });
 
-export const registrationFault = (error: CliError): TreeFault => {
-  const { message } = error;
-  if (message === actionTreeWords.unregisteredReason) return treeFaultOf(error, treeReasons.unregistered);
-  if (message === treeReasons.configInvalid) return treeFaultOf(error, message);
-  return treeFaultOf(error, treeReasons.registrationRefused);
-};
-
 const unexpected: TreeFault = { reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure };
 
 const badAddress = (link: unknown): boolean => {
@@ -107,8 +100,8 @@ const badAddress = (link: unknown): boolean => {
 export const treeConfigFault = (state: Exclude<DocState<FactoryConfig>, { kind: 'valid' }>): TreeFault => {
   if (state.kind === 'invalid' && state.file === files.localConfig && isRecord(state.raw)) {
     const children = state.raw[keys.root.children];
-    if (Array.isArray(children) && children.length <= reportLimits.maxChildren && children.some(badAddress)) {
-      return { reason: treeReasons.addressInvalid, exitCode: exitCodeOf.safety };
+    if (Array.isArray(children) && children.length <= treeLimits.maxChildren && children.some(badAddress)) {
+      return { reason: treeReasons.addressInvalid, exitCode: exitCodeOf.failure };
     }
   }
   const problem = configResult(state);
@@ -150,12 +143,12 @@ const textOf = <T>(verdict: OutLine, machine: readonly MachineCheck[], rows: rea
 
 const walkNodes = async <T>(deps: Deps, action: TreeAction<T>, onRow: (row: RowOutput<T>) => void) => {
   const { root } = action;
+  /** With `subtree`, the walk stopped at this node, and a row below it says that its nodes are not reached. */
   const faultRow = (node: TreeVisit<Entry>, fault: TreeFault, home: string | null = null, subtree = true): RowOutput<T> => {
     const { reason, exitCode, lines = [] } = fault;
     const id = node.entry.kind === 'root' ? root.node?.id ?? null : node.entry.id;
-    const layer = node.entry.kind === 'root' ? root.node?.layer ?? null : node.entry.lister.layer - 1;
-    let state: TreeState = states.notReached;
-    if (subtree) state = exitCode === exitCodeOf.safety ? states.refused : states.fail;
+    const layer = node.entry.kind === 'root' ? root.node?.layer ?? null : null;
+    const state = subtree ? states.fail : states.notReached;
     return { row: { id, layer, home, depth: node.depth, state, reason, exitCode, result: null }, counts: '', lines, subtree };
   };
   await walkActionTree<Entry, TreeTarget, RowOutput<T>>(deps, {
@@ -177,26 +170,18 @@ const walkNodes = async <T>(deps: Deps, action: TreeAction<T>, onRow: (row: RowO
           return null;
         }
         const { node: identity, state, result, counts, lines, children, reason, exitCode } = outcome.value;
-        const layer = identity.layer;
-        if (layer === null && children !== null && children.length > 0) {
-          emit(faultRow(node, unexpected, target.home));
-          return null;
-        }
         emit({
           row: { ...identity, home: target.home, depth: node.depth, state, exitCode, reason: reason ?? null, result },
           counts, lines, subtree: children === null,
         });
         // A stopped subtree still has a confirmed node id. Reserve it for the rest of the walk.
-        if (children === null || layer === null) return [];
-        return children.map((link) => ({
-          kind: 'child', id: link.id, link, lister: { home: target.home, layer, listedId: link.id },
-        }));
+        return (children ?? []).map((link) => ({ kind: 'child', id: link.id, link, lister: { listedId: link.id } }));
       } catch {
         emit(faultRow(node, unexpected, target.home));
         return null;
       }
     },
-    blockedRow: (node, block) => faultRow(node, block, null, block.exitCode === exitCodeOf.safety),
+    blockedRow: (node, { reason, reached }) => faultRow(node, { reason, exitCode: exitCodeOf.failure }, null, reached),
     onRow,
   });
 };
@@ -212,7 +197,7 @@ const collectRows = async <T>(deps: Deps, action: TreeAction<T>) => {
     const { state } = output.row;
     exitCode = Math.max(exitCode, output.row.exitCode);
     if (state === states.notReached) summary.notReached += 1;
-    else if (state === states.fail || state === states.refused) summary.fail += 1;
+    else if (state === states.fail) summary.fail += 1;
     else if (state === states.warn) summary.warn += 1;
     else summary.ok += 1;
     if (rows.length < treeLimits.maxLines) rows.push(output);

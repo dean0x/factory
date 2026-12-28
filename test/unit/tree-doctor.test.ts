@@ -3,13 +3,12 @@ import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { runActionTree, type TreeAction } from '../../src/commands/tree-run.js';
 import type { CoreConfig } from '../../src/config/schema.js';
-import { readHomeIndex } from '../../src/core/home-index.js';
 import { ok } from '../../src/core/result.js';
 import { checkIds, env, maxDisplayWidth, treeLimits, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps, registerRoot, withFsWatch } from '../helpers/fake-deps.js';
-import { runDoctor } from '../helpers/package-registry.js';
-import { BRANCH, DECOY, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
+import { runDoctor, runInit } from '../helpers/package-registry.js';
+import { BRANCH, DECOY, LEAF, ROOT, ROOT_ALIAS, SIBLING, link, patchNode, setup, setupLoop } from '../helpers/tree.js';
 
 const treeLimitOverride = vi.hoisted((): { maxLines?: number } => ({}));
 vi.mock('../../src/names.js', async (importOriginal) => {
@@ -46,21 +45,19 @@ interface NodeRow {
   readonly state: string;
   readonly result: null | { readonly checks: readonly DoctorCheck[] };
 }
-const documentOf = async (deps: Parameters<typeof cli>[0]) => {
-  const output = await cli(deps, '--json');
+const documentOf = async (deps: Parameters<typeof cli>[0], ...args: readonly string[]) => {
+  const output = await cli(deps, '--json', ...args);
   expect(output.stderr).toBe('');
   expect(output.stdout).not.toBe('');
   return { ...output, doc: JSON.parse(output.stdout) as { readonly nodes: readonly NodeRow[]; readonly machine: readonly DoctorCheck[] } };
 };
 
-const machineId = (id: string): boolean => /^(index|tools|agent-version|proxy-env|proxy)(:|$)/.test(id);
+const machineId = (id: string): boolean => /^(index|tools|agent-version|proxy)(:|$)/.test(id);
 const withProxy = (core: CoreConfig): CoreConfig => ({
   ...core,
   session: { ...core.session, proxy: 'local' },
   proxies: [{ id: 'local', base_url: 'http://127.0.0.1:8787/v1', health: '/health', on_fail: 'stop' }],
 });
-
-const readsText = (method: string): boolean => ['readText', 'readTextLimited'].includes(method);
 
 describe('doctor --tree', () => {
   it('walks config links depth first in config order, even without a child report', async () => {
@@ -80,7 +77,7 @@ describe('doctor --tree', () => {
     const { doc, exitCode } = await documentOf(deps);
     expect(exitCode).toBe(0);
     expect(doc).toMatchObject({ ok: true, summary: { fail: 0, notReached: 0 } });
-    expect(doc.machine.map(({ id }) => id)).toEqual(['index', 'proxy-env', 'proxy', 'tools', 'agent-version']);
+    expect(doc.machine.map(({ id }) => id)).toEqual(['index', 'proxy', 'tools', 'agent-version']);
     for (const row of doc.nodes) {
       const single = await runDoctor(deps, { home: row.home });
       if (!single.ok) throw new Error(single.error.message);
@@ -154,7 +151,7 @@ describe('doctor --tree', () => {
     const { doc, exitCode } = await documentOf({ ...deps, fs: { ...deps.fs, realpath } });
     const root = doc.nodes.find(({ id }) => id === 'root');
     expect(root?.result?.checks.find(({ id }) => id === checkIds.children)).toMatchObject({
-      level: 'ok', text: '2 children answer, all on layer 2',
+      level: 'ok', text: '2 children answer',
     });
     expect.soft(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ home: BRANCH, exitCode: 0 });
     expect(resolveAlias).toHaveBeenCalledTimes(1);
@@ -172,7 +169,7 @@ describe('doctor --tree', () => {
     const { doc, exitCode } = await documentOf(deps);
     expect(fetch.mock.calls).toEqual([['http://127.0.0.1:8787/v1/health']]);
     expect(doc.machine.filter((check) => check.id === 'proxy:local')).toMatchObject([{ level: 'fail' }]);
-    for (const id of ['index', 'tools', 'agent-version', 'proxy-env']) {
+    for (const id of ['index', 'tools', 'agent-version']) {
       expect(doc.machine.filter((check) => check.id === id)).toHaveLength(1);
     }
     expect(doc.nodes.find((row) => row.id === 'branch')?.state).toBe('warn');
@@ -198,50 +195,32 @@ describe('doctor --tree', () => {
     expect(exitCode).toBe(1);
   });
 
-  it('refuses an unregistered child before a local read, skips its subtree, and checks its sibling', async () => {
-    const deps = await setup({ fetch: () => ok({ status: 200 }) });
-    await patchNode(deps, BRANCH, withProxy);
-    const index = '/state/factory/homes.json';
-    const list = JSON.parse(deps.files.get(index) ?? '{}') as { homes: { home: string }[] };
-    deps.seed(index, JSON.stringify({ ...list, homes: list.homes.filter((entry) => entry.home !== BRANCH) }));
-    const reads: string[] = [];
-    const { doc, exitCode } = await documentOf(withFsWatch(deps, (method, path) => { if (readsText(method)) reads.push(path); }));
-    expect(doc.nodes).toMatchObject([
-      { id: 'root' },
-      { id: 'branch', state: 'refused', exitCode: 4, result: null, reason: treeReasons.unregistered },
-      { id: 'branch', state: 'not reached', exitCode: 1, result: null, reason: treeReasons.notReached },
-      { id: 'sibling' },
-    ]);
-    expect(exitCode).toBe(4);
-    expect(reads).not.toContain(layoutOf(BRANCH).localConfigFile);
-    expect(reads).not.toContain(layoutOf(LEAF).configFile);
-    expect(deps.fetched).toEqual([]);
+  it('checks a child with no entry in the factory list, or an entry with another id', async () => {
+    for (const change of [() => [], (entry: { home: string }) => [{ ...entry, id: 'other' }]]) {
+      const deps = await setup();
+      const index = '/state/factory/homes.json';
+      const list = JSON.parse(deps.files.get(index) ?? '{}') as { homes: { home: string }[] };
+      deps.seed(index, JSON.stringify({ ...list, homes: list.homes.flatMap((entry) => entry.home === BRANCH ? change(entry) : [entry]) }));
+      const { doc, exitCode } = await documentOf(deps);
+      expect(doc.nodes.find((row) => row.id === 'branch')).toMatchObject({ exitCode: 0, reason: null });
+      expect(exitCode).toBe(0);
+    }
   });
 
-  it.each(['list entry has another id', 'marker is missing'] as const)(
-    'refuses a child before a local read when its %s',
-    async (fault) => {
-      const deps = await setup();
-      const branch = layoutOf(BRANCH);
-      if (fault === 'list entry has another id') {
-        const index = '/state/factory/homes.json';
-        const entries = await readHomeIndex(deps, index);
-        if (!entries.ok) throw new Error(entries.error);
-        const homes = entries.value.map((entry) => entry.home === BRANCH ? { ...entry, id: 'other' } : entry);
-        deps.seed(index, JSON.stringify({ schema: 1, homes }));
-      } else {
-        deps.files.delete(branch.nodeJson);
-      }
-      const reads: string[] = [];
+  it('fails a child with no state file, and names a state file from a newer version', async () => {
+    const missing = await setup();
+    missing.files.delete(layoutOf(BRANCH).nodeJson);
+    const first = (await documentOf(missing)).doc.nodes.find((row) => row.id === 'branch');
+    expect(first).toMatchObject({ state: 'fail', exitCode: 1 });
+    expect(first?.result?.checks).toContainEqual(expect.objectContaining({ id: 'state', level: 'fail', text: '.factory/node.json not found' }));
 
-      const { doc, exitCode } = await documentOf(withFsWatch(deps, (method, path) => { if (readsText(method)) reads.push(path); }));
-      expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({
-        state: 'refused', exitCode: 4, reason: treeReasons.registrationRefused, result: null,
-      });
-      expect(exitCode).toBe(4);
-      expect(reads).not.toContain(branch.localConfigFile);
-    },
-  );
+    const newer = await setup();
+    newer.seed(layoutOf(BRANCH).nodeJson, '{"schema_version": 99}');
+    const second = (await documentOf(newer)).doc.nodes.find((row) => row.id === 'branch');
+    expect(second?.result?.checks).toContainEqual(expect.objectContaining({
+      id: 'state', level: 'fail', text: expect.stringContaining('Upgrade factory.'),
+    }));
+  });
 
   it('takes the higher exit code of a failed node and a node with no local file', async () => {
     const deps = await setup();
@@ -266,6 +245,14 @@ describe('doctor --tree', () => {
     expect(doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({ exitCode: 2, reason: treeReasons.configInvalid });
   });
 
+  it.each([1, 3, 16])('walks a child on layer %i and the node below it', async (layer) => {
+    const deps = await setup();
+    await patchNode(deps, BRANCH, (core) => ({ ...core, node: { ...core.node, layer } }));
+    const { doc, exitCode } = await documentOf(deps);
+    expect(doc.nodes).toMatchObject([{ id: 'root' }, { id: 'branch', layer, reason: null }, { id: 'leaf', depth: 2 }, { id: 'sibling' }]);
+    expect(exitCode).toBe(0);
+  });
+
   it('checks a child with another owner name and a state folder that a group can write, and the node below it', async () => {
     const deps = await setup();
     deps.modes.set(layoutOf(BRANCH).stateDir, 0o770);
@@ -273,6 +260,36 @@ describe('doctor --tree', () => {
     const { doc, exitCode } = await documentOf(deps);
     expect(doc.nodes.map(({ id }) => id)).toEqual(['root', 'branch', 'leaf', 'sibling']);
     expect(exitCode).toBe(0);
+  });
+
+  it.each([
+    { listed: 'real paths', start: 'its real path', home: ROOT }, { listed: 'real paths', start: 'a link', home: ROOT_ALIAS },
+    { listed: 'links', start: 'its real path', home: ROOT }, { listed: 'links', start: 'a link', home: ROOT_ALIAS },
+  ] as const)(
+    'checks each folder one time when a node lists taken folders by $listed and the start is given by $start', async ({ listed, home }) => {
+      const { doc, exitCode } = await documentOf(await setupLoop(listed), '--home', home);
+      expect(exitCode).toBe(1);
+      expect(doc.nodes).toMatchObject([
+        { id: 'root', home: ROOT }, { id: 'branch', home: BRANCH }, { id: 'leaf', home: LEAF },
+        ...['root', 'branch'].flatMap((id) => [
+          { id, depth: 3, state: 'fail', exitCode: 1, reason: treeReasons.cycle, result: null },
+          { id, depth: 4, state: 'not reached', exitCode: 1, reason: treeReasons.notReached, result: null },
+        ]),
+        { id: 'sibling' },
+      ]);
+      expect(doc.nodes.filter(({ result }) => result !== null)).toHaveLength(4);
+    },
+  );
+
+  it.each([['inside', `${ROOT}/web`], ['above', '/nodes']])('checks a child %s the start folder', async (_name, home) => {
+    const deps = await setup();
+    expect((await runInit(deps, {
+      home, name: 'near', layer: '1', ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
+    })).ok).toBe(true);
+    await patchNode(deps, ROOT, (core) => ({ ...core, children: [link('near', home)] }));
+    const { doc, exitCode } = await documentOf(deps);
+    expect(exitCode).toBe(0);
+    expect(doc.nodes).toMatchObject([{ id: 'root', home: ROOT, result: { ok: true } }, { id: 'near', home, result: { ok: true } }]);
   });
 
   it('caps the displayed lines and includes a cut line in the cap', async () => {
@@ -295,23 +312,42 @@ describe('doctor --tree', () => {
     const links = Array.from({ length: treeLimits.maxLines }, (_, index) => link(`child-${index}`, BRANCH));
     const output = await runActionTree(createFakeDeps(), {
       schema: 'factory.doctor-tree/v1', root: { home: ROOT, node },
-      locate: async () => ({ ok: false, error: { reason: treeReasons.targetUnreadable, exitCode: 4 } }),
+      locate: async () => ({ ok: false, error: { reason: treeReasons.targetUnreadable, exitCode: 1 } }),
       run: async () => ok({ node, children: links, state: 'ok', exitCode: 0, result: {}, counts: '', lines: [] }),
     });
     const rows = 1 + 2 * links.length;
     expect(output.json['omitted']).toBe(rows - treeLimits.maxLines);
     expect(output.lines).toHaveLength(treeLimits.maxLines);
     expect(output.lines.at(-1)?.text).toContain(`${rows + 2 - treeLimits.maxLines} rows are not shown`);
-    expect(output.exitCode).toBe(4);
+    expect(output.exitCode).toBe(1);
+  });
+
+  it('gives one row "not reached" with exit 1 for a node below the depth cap, and no row below it', async () => {
+    const output = await runActionTree(createFakeDeps(), {
+      schema: 'factory.doctor-tree/v1', root: { home: '/chain/0', node: { id: 'n0', layer: 1 } },
+      locate: async ({ address }) => ok(address.replace('file://', '')),
+      run: async ({ home }) => {
+        const next = Number(home.split('/').at(-1)) + 1;
+        return ok({
+          node: { id: `n${next - 1}`, layer: 1 }, children: [link(`n${next}`, `/chain/${next}`)],
+          state: 'ok', exitCode: 0, result: {}, counts: '', lines: [],
+        });
+      },
+    });
+    const nodes = output.json['nodes'] as readonly NodeRow[];
+    expect(nodes.filter(({ state }) => state !== 'ok')).toMatchObject([{ state: 'not reached', exitCode: 1, reason: treeReasons.depthCap, result: null }]);
+    expect(output.json['summary']).toEqual({ ok: treeLimits.maxDepth + 1, warn: 0, fail: 0, notReached: 1 });
+    expect(output.exitCode).toBe(1);
   });
 
   it('cleans a child check to one line within the width cap, including the status symbol', async () => {
     const deps = await setup();
-    const list = async (path: string) => path === BRANCH ? failure(`first\nsecond ${'Z'.repeat(maxDisplayWidth)}`) : deps.fs.list(path);
-    const { stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, list } });
+    const board = `${BRANCH}/.factory/board.json`;
+    const statInfo = async (path: string) => path === board ? failure(`first\nsecond ${'Z'.repeat(maxDisplayWidth)}`) : deps.fs.statInfo(path);
+    const { stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, statInfo } });
     expect(stderr).toBe('');
     const lines = stdout.split('\n');
-    expect(lines.some((line) => line.includes('temp-folder') && line.includes('first second'))).toBe(true);
+    expect(lines.some((line) => line.includes('board-size') && line.includes('first second'))).toBe(true);
     expect(lines.every((line) => [...line].length <= maxDisplayWidth)).toBe(true);
   });
 
@@ -319,7 +355,7 @@ describe('doctor --tree', () => {
     const deps = await setup();
     const message = `fault\n${'Z'.repeat(maxDisplayWidth * 2)}`;
     const noisy = withFsWatch(deps, (method, path) => {
-      if (method === 'list' && path === BRANCH) throw new Error(message);
+      if (method === 'statInfo' && path === `${BRANCH}/.factory/board.json`) throw new Error(message);
     });
     const { doc, exitCode, stdout } = await documentOf(noisy);
     expect(doc.nodes.find((row) => row.id === 'branch')?.state).toBe('fail');

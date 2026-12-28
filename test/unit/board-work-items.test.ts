@@ -13,7 +13,7 @@ import { recipes } from '../../src/recipes/index.js';
 import type { WorkItem, WorkItemDisplay } from '../../src/workers/work-items.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { BOARD_PATH, LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
-import { HOME, linkAt } from '../helpers/state-repo.js';
+import { HOME } from '../helpers/state-repo.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { stripComments } from '../helpers/source-scan.js';
@@ -135,13 +135,6 @@ describe('the work item port of the board: no declaration, a missing board or a 
       expect(result.error.message).toContain(files.board);
       expect(exitCodeOf[result.error.kind]).toBe(1);
     }
-  });
-
-  it('fails the read for a board file that is a link, with a security stop', async () => {
-    const repo = await nodeWith([owned('B-1', 'alpha', 'doing')]);
-    const result = await boardWorkItems(recipes).itemsOf(linkAt(repo.deps, BOARD_PATH), HOME, ['alpha']);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(exitCodeOf[result.error.kind]).toBe(4);
   });
 
   it('fails the read when the config is not there', async () => {

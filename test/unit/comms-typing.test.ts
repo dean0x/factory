@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
-import { checkFreeText, relayLineOf, typeLine, typeRelayLine, typeText, type TypedLine } from '../../src/comms/typing.js';
+import { checkFreeText, typeAtNormalPrompt, typeLine, typeText } from '../../src/comms/typing.js';
 import type { Deps } from '../../src/core/deps.js';
 import { typing } from '../../src/names.js';
 import { createFakeDeps, exited, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
@@ -11,9 +11,6 @@ const PANE = '%7';
 
 /** The clause that a caller passes to end the remedy of an exit 3. */
 const AGAIN = 'Then run "factory demo" again.';
-
-/** A line that is not one of the fixed lines. The type blocks it at compile time, so a test needs the cast to try it. */
-const notFixed = (line: string): TypedLine => line as TypedLine;
 
 /** Makes a handler that answers some calls itself and passes the others to the fake. */
 type Wrap = (handler: RunHandler) => RunHandler;
@@ -77,53 +74,6 @@ describe('the typing builder makes one tmux run', () => {
     expect(log.typed()).toEqual([]);
   });
 
-  it.each(['demo', '0', '=demo:view.0', '%', '%7;', '%7 ', ' %7', '%7\n', '%a'])(
-    'refuses the target %j, which is not a pane id, with exit 1 and no tmux call',
-    async (target) => {
-      const { deps } = setup();
-      const error = errorOf(await typeLine(deps, target, typing.lines.clear, AGAIN));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(deps.calls).toEqual([]);
-    },
-  );
-
-  it.each([
-    ['a leading control sign', `\u0001${typing.lines.clear}`, 'not a printable ASCII sign'],
-    ['a new line', '/clear\n'],
-    ['a new line in the middle', '/clear\n/compact'],
-    ['a carriage return', '/clear\r'],
-    ['the escape sign', '/clear\u001b'],
-    ['a tab', '/clear\t'],
-    ['the delete sign', '/clear\u007f'],
-    ['a sign outside ASCII', '/clear é'],
-    ['301 signs', 'a'.repeat(typing.maxChars + 1)],
-    ['a final semicolon', '/clear;'],
-    ['a final semicolon after a space', '/clear ;'],
-    ['no text', ''],
-  ])('refuses a line with %s, with exit 1 and no tmux call', async (_what, line, reason = 'refused') => {
-    const { deps } = setup();
-    const error = errorOf(await typeLine(deps, PANE, notFixed(line), AGAIN));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(reason);
-    expect(deps.calls).toEqual([]);
-  });
-
-  it.each([
-    ['300 signs', 'a'.repeat(typing.maxChars)],
-    ['a semicolon inside the text', 'a;b'],
-    ['a leading hyphen', '-x'],
-    ['a leading space', ` ${typing.lines.clear}`],
-    ['spaces', '/compact  keep the plan'],
-    ['text that starts like a fixed line', '/clear now'],
-    ['a fixed line in other case', '/CLEAR'],
-  ])('refuses a printable line with %s that is not one of the fixed lines, with exit 1 and no tmux call', async (_what, line) => {
-    const { deps } = setup();
-    const error = errorOf(await typeLine(deps, PANE, notFixed(line), AGAIN));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toBe('the line to type is refused: it is not one of the fixed lines');
-    expect(deps.calls).toEqual([]);
-  });
-
   it.each(Object.values(typing.lines))('types the fixed line %s as one word of the second call', async (line) => {
     const { deps, log, sent } = setup();
     expect((await typeLine(deps, PANE, line, AGAIN)).ok).toBe(true);
@@ -132,7 +82,6 @@ describe('the typing builder makes one tmux run', () => {
   });
 });
 
-const passBind = async () => ({ ok: true, value: undefined }) as const;
 const SAMPLE_TEXT = 'Text that must stay out of errors; kill-server';
 const PASTE_BUFFER = /^factory-input-[a-f0-9]{32}$/;
 const FOR_NOW = 'not-typed';
@@ -154,7 +103,7 @@ describe('free text input', () => {
     const world = setup();
     const checked = checkFreeText(input);
     expect(checked.ok).toBe(false);
-    const outcome = await typeText(world.deps, 'not a pane', input, AGAIN, { rebind: passBind });
+    const outcome = await typeText(world.deps, PANE, input, AGAIN);
     expect(outcome).toEqual({ kind: 'bad-input', error: errorOf(checked) });
     expect(JSON.stringify(outcome)).not.toContain(JSON.stringify(input));
     expect(world.deps.calls).toEqual([]);
@@ -166,24 +115,18 @@ describe('free text input', () => {
     expect(result.ok && result.value === input).toBe(true);
   });
 
-  it('checks single input, mode and screen, then binds, dates and loads from stdin in the submit run', async () => {
+  it('checks mode and screen, then dates and loads from stdin in the submit run', async () => {
     const order: (string | undefined)[] = [];
     const { deps, log, sent } = setup(undefined, (handler) => (call) => {
       order.push(call.args[0] === 'display-message' ? call.args.at(-1) : call.args[0]);
       return handler(call);
     });
-    const afterBind = new Date(deps.now().getTime() + 10);
-    const outcome = await typeText({ ...deps, now: () => { order.push('clock'); return deps.now(); } },
-      PANE, ` ${SAMPLE_TEXT} `, AGAIN, { timeoutMs: 300, rebind: () => {
-        order.push('bind');
-        deps.advance(10);
-        return passBind();
-      } });
-    expect(outcome).toEqual({ kind: 'typed', typedAt: afterBind });
-    expect(order).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane', 'bind', 'clock', 'load-buffer']);
-    const name = deps.calls[3]?.args[2];
+    const outcome = await typeText({ ...deps, now: () => { order.push('clock'); return deps.now(); } }, PANE, ` ${SAMPLE_TEXT} `, AGAIN, 300);
+    expect(outcome).toEqual({ kind: 'typed', typedAt: deps.now() });
+    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', 'clock', 'load-buffer']);
+    const name = deps.calls[2]?.args[2];
     expect(name).toMatch(PASTE_BUFFER);
-    expect(deps.calls[3]?.input).toBe(SAMPLE_TEXT);
+    expect(deps.calls[2]?.input).toBe(SAMPLE_TEXT);
     expect(deps.calls.every(({ args, timeoutMs }) => !args.join(' ').includes(SAMPLE_TEXT) && timeoutMs === 300)).toBe(true);
     expect(sent().map(({ args }) => args)).toEqual([[
       'load-buffer', '-b', name, '-', ';',
@@ -196,19 +139,21 @@ describe('free text input', () => {
 
   it('uses a new buffer name for every call', async () => {
     const world = setup();
-    for (const input of ['first', 'second']) await typeText(world.deps, PANE, input, AGAIN, { rebind: passBind });
+    for (const input of ['first', 'second']) await typeText(world.deps, PANE, input, AGAIN);
     const names = world.deps.calls.filter(({ args }) => args[0] === 'load-buffer').map(({ args }) => args[2]);
     expect(new Set(names).size).toBe(2);
   });
 
   it.each([
-    ['#{pane_synchronized}', exited(0, '1'), 'single-pane input', ['#{pane_synchronized}']],
-    ['#{pane_in_mode}', exited(0, '1'), 'mode of tmux', ['#{pane_synchronized}', '#{pane_in_mode}']],
-    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
-    ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
+    ['#{pane_in_mode}', exited(0, '1'), 'mode of tmux', ['#{pane_in_mode}']],
+    ['#{pane_in_mode}', exited(0, '2'), 'mode of tmux', ['#{pane_in_mode}']],
+    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(0, recorded('shell-mode')), 'not at its normal prompt', ['#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(0, '$ '), 'no input box', ['#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['#{pane_in_mode}', 'capture-pane']],
   ] as const)('types nothing when %s does not pass with %j', async (command, answer, reason, calls) => {
     const world = setup(undefined, (handler) => (call) => call.args.includes(command) ? answer : handler(call));
-    const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { rebind: passBind });
+    const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN);
     expectNoKeys(world);
     expect(callOrder(world)).toEqual(calls);
     expect(outcome).toMatchObject({ kind: FOR_NOW, error: { message: expect.stringContaining(reason) } });
@@ -218,29 +163,10 @@ describe('free text input', () => {
   it.each([['one\\', 'one\\ '], ['one\\\\', 'one\\\\ '], ['one\\ two', 'one\\ two']])(
     'puts a space after a final backslash, so that Enter submits (%j)', async (input, loaded) => {
       const world = setup();
-      expect((await typeText(world.deps, PANE, input, AGAIN, { rebind: passBind })).kind).toBe('typed');
+      expect((await typeText(world.deps, PANE, input, AGAIN)).kind).toBe('typed');
       expect(world.deps.calls.find(({ args }) => args[0] === 'load-buffer')?.input).toBe(loaded);
     },
   );
-
-  it('rejects a malformed pane id before any tmux call', async () => {
-    const world = setup();
-    expect(await typeText(world.deps, 'demo', SAMPLE_TEXT, AGAIN, { rebind: passBind })).toMatchObject({ kind: FOR_NOW });
-    expect(world.deps.calls).toEqual([]);
-    expectNoKeys(world);
-  });
-
-  it('keeps the second check error and neither loads nor types text', async () => {
-    const world = setup();
-    const refused = failure('the target process changed');
-    const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { rebind: async () => {
-      expect(callOrder(world)).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']);
-      return refused;
-    } });
-    expectNoKeys(world);
-    expect(world.deps.calls).toHaveLength(3);
-    expect(outcome.kind === FOR_NOW && outcome.error === refused.error).toBe(true);
-  });
 
   it.each([
     ['nonzero exit', exited(1, '', SAMPLE_TEXT), null, 'load-buffer failed'],
@@ -255,10 +181,10 @@ describe('free text input', () => {
       if (call.args[0] === failCleanup) return exited(1, '', SAMPLE_TEXT);
       return handler(call);
     });
-    const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { timeoutMs: 300, rebind: passBind });
+    const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, 300);
     expect(outcome).toMatchObject({ kind: 'unconfirmed', error: { message: expect.stringContaining(reason) } });
-    const name = world.deps.calls[3]?.args[2];
-    expect(world.deps.calls.slice(4).map(({ args }) => args)).toEqual([['delete-buffer', '-b', name], ['send-keys', '-t', PANE, 'C-u']]);
+    const name = world.deps.calls[2]?.args[2];
+    expect(world.deps.calls.slice(3).map(({ args }) => args)).toEqual([['delete-buffer', '-b', name], ['send-keys', '-t', PANE, 'C-u']]);
     expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 300)).toBe(true);
     const result = JSON.stringify(outcome);
     expect(result).not.toContain(SAMPLE_TEXT);
@@ -267,125 +193,14 @@ describe('free text input', () => {
   });
 });
 
-describe('fixed text with a second check', () => {
-  it('checks single input, mode and screen, then types with the short key chain', async () => {
+describe('a fixed line at the normal prompt', () => {
+  it('checks mode and screen, then types with the short key chain', async () => {
     const world = setup();
-    const beforeKeys = ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane'];
-    const outcome = await typeLine(world.deps, PANE, typing.lines.clear, AGAIN, { timeoutMs: 100, rebind: () => {
-      expect(callOrder(world)).toEqual(beforeKeys);
-      return passBind();
-    } });
+    const outcome = await typeAtNormalPrompt(world.deps, PANE, typing.lines.clear, AGAIN, 100);
     expect(outcome).toEqual({ kind: 'typed', typedAt: world.deps.now() });
-    expect(callOrder(world)).toEqual([...beforeKeys, 'send-keys']);
+    expect(callOrder(world)).toEqual(['#{pane_in_mode}', 'capture-pane', 'send-keys']);
     expect(world.log.typed()).toEqual([KEY_CLEAR, text('/clear'), KEY_ENTER]);
     expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 100)).toBe(true);
-  });
-
-  it('types no clear when the second check refuses', async () => {
-    const world = setup();
-    const refused = failure('the target session changed');
-    const outcome = await typeLine(world.deps, PANE, typing.lines.clear, AGAIN, { rebind: async () => refused });
-    expectNoKeys(world);
-    expect(outcome.kind === FOR_NOW && outcome.error === refused.error).toBe(true);
-    expect(callOrder(world)).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']);
-  });
-
-  it('does not bind or type clear when input is shared', async () => {
-    const world = setup(undefined, (handler) => (call) => call.args.includes('#{pane_synchronized}') ? exited(0, '1') : handler(call));
-    const outcome = await typeLine(world.deps, PANE, typing.lines.clear, AGAIN, { rebind: () => {
-      throw new Error('a refused target cannot reach the second check');
-    } });
-    expectNoKeys(world);
-    expect(outcome).toMatchObject({ kind: FOR_NOW, error: { message: expect.stringContaining('single-pane input') } });
-    expect(callOrder(world)).toEqual(['#{pane_synchronized}']);
-  });
-});
-
-describe('the relay types the line that points to a closed request', () => {
-  const built = relayLineOf('D-3');
-  if (!built.ok) throw new Error(built.error.message);
-  const line = built.value;
-  const bound = async () => ({ ok: true, value: undefined }) as const;
-
-  it('builds the exact pointer line', () => {
-    expect(line).toBe('The request D-3 is closed. Read the answer: factory decide read D-3');
-  });
-
-  it.each(['d-3', 'D-03', 'D-0', '', 'D-3\n', 'D-3; ls'])('builds no line for the id %j', (id) => {
-    const error = errorOf(relayLineOf(id));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('canonical decision id');
-    expect(error.hint).toContain('D-1');
-  });
-
-  it('pastes one line in one run and dates it after the final bind', async () => {
-    const order: string[] = [];
-    const { deps, log, sent } = setup(undefined, (handler) => (call) => {
-      const [verb = ''] = call.args;
-      order.push(verb === 'display-message' ? call.args.at(-1) ?? verb : verb);
-      return handler(call);
-    });
-    const afterBind = new Date(deps.now().getTime() + 10);
-    const rebind = () => {
-      order.push('bind');
-      deps.advance(10);
-      return bound();
-    };
-    const result = await typeRelayLine({ ...deps, now: () => { order.push('clock'); return deps.now(); } }, PANE, line, AGAIN, rebind);
-    expect(result).toEqual({ ok: true, value: afterBind });
-    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', '#{pane_synchronized}', 'bind', 'clock', 'load-buffer']);
-    expect(log.typed()).toEqual([KEY_CLEAR, text(line), KEY_ENTER]);
-    const name = deps.calls[3]?.args[2];
-    expect(name).toMatch(PASTE_BUFFER);
-    expect(sent()[0]).toMatchObject({ input: line, timeoutMs: 15_000, args: [
-      'load-buffer', '-b', name, '-', ';',
-      'send-keys', '-t', PANE, 'C-u', ';',
-      'paste-buffer', '-p', '-d', '-b', name, '-t', PANE, ';',
-      'send-keys', '-t', PANE, 'Enter',
-    ] });
-  });
-
-  it('refuses a target that is not a pane id before any tmux call', async () => {
-    const { deps } = setup();
-    const error = errorOf(await typeRelayLine(deps, 'demo', line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'failure', message: 'the target of the typed line is not a pane id' });
-    expect(deps.calls).toEqual([]);
-  });
-
-  it('refuses the pane mode before it reads the screen', async () => {
-    const { deps } = setup(undefined, undefined, true);
-    const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'not-ready', message: expect.stringContaining('mode of tmux'), hint: expect.stringContaining(AGAIN) });
-    expect(deps.calls.map((call) => call.args[0])).toEqual(['display-message']);
-  });
-
-  it('refuses a choice list', async () => {
-    const { deps, sent } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n');
-    const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'not-ready', message: expect.stringContaining('shows a dialog'), hint: expect.stringContaining(AGAIN) });
-    expect(sent()).toEqual([]);
-  });
-
-  it.each([
-    ['on', exited(0, '1\n')], ['absent', exited(0, '')], ['unknown', exited(0, 'unknown')],
-    ['failed', exited(1, '0\n')], ['unavailable', failure('cannot read the flag')],
-  ] as const)('sends no keys when the single-pane check is %s', async (_case, result) => {
-    const { deps, sent } = setup(undefined, (handler) => (call) =>
-      call.args.includes('#{pane_synchronized}') ? result : handler(call),
-    );
-    const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'safety', message: expect.stringContaining('single-pane input'), hint: expect.stringContaining('synchronize-panes is off') });
-    expect(sent()).toEqual([]);
-  });
-
-  it('clears the input line once if the relay key run fails', async () => {
-    const { deps, log, sent } = setup(undefined, (handler) => (call) =>
-      call.args.includes('paste-buffer') ? exited(1, '', `cannot type: ${line}`) : handler(call),
-    );
-    const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'failure', message: expect.stringContaining('load-buffer') });
-    expect(sent()).toHaveLength(2);
-    expect(log.typed()).toEqual([KEY_CLEAR]);
   });
 });
 
@@ -439,17 +254,14 @@ describe('the capture refuses a dialog list', () => {
 });
 
 describe('the dialog check before each typed line', () => {
-  const relayLine = relayLineOf('D-3');
-  if (!relayLine.ok) throw new Error('no relay line');
-  /** Each entry that types: free text, a clear with a second check, a reset line and the relay line. */
+  /** Each entry that types: free text, a clear at the normal prompt and a reset line. */
   const sendEntries = [
-    ['free text', (deps: Deps) => typeText(deps, PANE, 'text', AGAIN, { rebind: passBind })],
-    ['clear with a second check', (deps: Deps) => typeLine(deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind })],
+    ['free text', (deps: Deps) => typeText(deps, PANE, 'text', AGAIN)],
+    ['clear at the normal prompt', (deps: Deps) => typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN)],
   ] as const;
   const entries = [
     ...sendEntries,
     ['reset', (deps: Deps) => typeLine(deps, PANE, typing.lines.compact, AGAIN)],
-    ['relay', (deps: Deps) => typeRelayLine(deps, PANE, relayLine.value, AGAIN, passBind)],
   ] as const;
   const expectNoInput = (world: ReturnType<typeof setup>) => {
     expectNoKeys(world);
@@ -542,8 +354,8 @@ describe('the pane mode check', () => {
     expect(error.hint).toBe(`Press q in pane ${PANE} to leave the mode. ${AGAIN}`);
   });
 
-  it.each(['2\n', 'copy-mode\n'])('exits 3 for the answer %j, because only the text 0 means that the pane is in no mode', async (answer) => {
-    const { deps, sent } = setup(undefined, (handler) => (call) => (call.args.includes('#{pane_in_mode}') ? exited(0, answer) : handler(call)));
+  it('exits 3 for a pane with two open modes', async () => {
+    const { deps, sent } = setup(undefined, (handler) => (call) => (call.args.includes('#{pane_in_mode}') ? exited(0, '2\n') : handler(call)));
     expect(exitCodeOf[errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(3);
     expect(sent()).toEqual([]);
   });
@@ -563,14 +375,6 @@ describe('the pane mode check', () => {
       call.args.includes('#{pane_in_mode}') ? failure('cannot run tmux: timed out') : handler(call),
     );
     expect(exitCodeOf[errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(1);
-    expect(sent()).toEqual([]);
-  });
-
-  it('exits 1, not 3, when tmux prints nothing for the mode, because the pane is gone', async () => {
-    const { deps, sent } = setup(undefined, (handler) => (call) => (call.args.includes('#{pane_in_mode}') ? exited(0, '\n') : handler(call)));
-    const error = errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(PANE);
     expect(sent()).toEqual([]);
   });
 

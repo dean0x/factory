@@ -1,6 +1,6 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { constants, createReadStream, fstatSync, realpathSync, type Stats } from 'node:fs';
+import { constants, createReadStream, realpathSync, type Stats } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -10,30 +10,31 @@ import {
   opendir,
   readdir,
   readFile,
+  readlink,
   realpath,
   rename,
   rm,
   rmdir,
   stat,
+  symlink,
   writeFile,
   type FileHandle,
 } from 'node:fs/promises';
 import { constants as osConstants } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { failure, type CliResult } from '../cli/errors.js';
 import { renderWarnings } from '../cli/output.js';
-import { hookNames, maxDisplayWidth } from '../names.js';
-import { checkedFaultOf } from './access.js';
-import { isSameOrInside } from './paths.js';
+import { hookNames } from '../names.js';
 import { ok } from './result.js';
 import {
   MAX_ANSWER_CHARS,
   type AttachedEnd,
   type AttachedOptions,
+  type CheckedFault,
   type CheckedOpen,
   type CheckedOpenRequest,
   type Deps,
@@ -144,24 +145,26 @@ const MAX_COPY_DEPTH = 64;
 
 const unsupported = (code: string): Error => Object.assign(new Error(code), { code });
 
-/** A file, or the root of the copy when it is a link to a file. A link inside a tree is not followed. */
-const isCopyableFile = async (from: string, info: Stats, depth: number): Promise<boolean> =>
-  info.isFile() || (depth === 0 && info.isSymbolicLink() && (await stat(from)).isFile());
+/** The absolute path that a link names, so a copy of the link leads to the same place from another folder. */
+const linkTargetOf = async (path: string): Promise<string> => resolve(dirname(path), await readlink(path));
 
 /**
- * Copy a file or a folder tree. The target may be inside the source: the paths in `skip`
- * are left out, and fs.cp would refuse this case. The tree must hold only files and folders.
- * A link to a file as the root is copied as a regular file with the content of its target.
+ * Copy a file or a folder tree. The target may be inside the source: the paths in `skip` are left out, and fs.cp would refuse this
+ * case. The root of the copy can be a link: its target is copied. Below the root, a link to a file is copied as a regular file with
+ * the content of its target, and any other link is copied as a link, so the copy never goes in a circle.
  */
 const copyEntry = async (from: string, to: string, skip: readonly string[], depth: number): Promise<void> => {
   if (skip.includes(from)) return;
   if (depth > MAX_COPY_DEPTH) throw unsupported('ETOODEEP');
-  const info = await lstat(from);
-  if (info.isDirectory()) {
+  const own = await lstat(from);
+  const info = own.isSymbolicLink() ? await stat(from).catch(() => own) : own;
+  if (info.isDirectory() && (depth === 0 || !own.isSymbolicLink())) {
     await mkdir(to, { recursive: true });
     for (const name of await readdir(from)) await copyEntry(join(from, name), join(to, name), skip, depth + 1);
-  } else if (await isCopyableFile(from, info, depth)) {
+  } else if (info.isFile()) {
     await copyFile(from, to, constants.COPYFILE_EXCL);
+  } else if (own.isSymbolicLink()) {
+    await symlink(await linkTargetOf(from), to);
   } else {
     throw unsupported('ENOTSUP');
   }
@@ -178,22 +181,21 @@ const infoOf = (info: Stats): PathInfo => ({
   kind: pathKindOf(info),
   dev: info.dev,
   ino: info.ino,
-  uid: info.uid,
   mode: info.mode & PERMISSION_BITS,
   mtimeMs: info.mtimeMs,
   size: info.size,
 });
 
+/** A path that does not exist, or that has a file where a folder should be, has no kind. */
+const MISSING_CODES: readonly string[] = ['ENOENT', 'ENOTDIR'];
+
 const statInfo = async (path: string): Promise<CliResult<PathInfo | null>> => {
   try {
     return ok(infoOf(await stat(path)));
   } catch (cause) {
-    return errorCode(cause) === 'ENOENT' ? ok(null) : failure(`cannot stat ${path}: ${errorCode(cause)}`);
+    return MISSING_CODES.includes(errorCode(cause)) ? ok(null) : failure(`cannot stat ${path}: ${errorCode(cause)}`);
   }
 };
-
-/** A path that does not exist, or that has a file where a folder should be, has no kind. */
-const MISSING_CODES: readonly string[] = ['ENOENT', 'ENOTDIR'];
 
 const lstatInfo = async (path: string): Promise<CliResult<LinkInfo | null>> => {
   try {
@@ -204,15 +206,9 @@ const lstatInfo = async (path: string): Promise<CliResult<LinkInfo | null>> => {
   }
 };
 
-/**
- * The flags of the open of a file that is checked: read only, no link at the last part of the path (the error is ELOOP), and no wait
- * for a pipe that has no writer. The bytes of a regular file are not changed by the last flag.
- */
-const NO_LINK_OR_WAIT = constants.O_NOFOLLOW | constants.O_NONBLOCK;
-const CHECKED_OPEN_FLAGS = constants.O_RDONLY | NO_LINK_OR_WAIT;
-const APPEND_OPEN_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | NO_LINK_OR_WAIT;
-/** The error code of an open that found a link at the last part of the path. */
-const LINK_CODE = 'ELOOP';
+/** The flags of the open of a file that is checked: read only, and no wait for a pipe that has no writer. */
+const CHECKED_OPEN_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK;
+const APPEND_OPEN_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NONBLOCK;
 const READ_CHUNK_BYTES = 65_536;
 
 /** What a read of the open file got: the chunks, the count of their bytes, and whether a read failed. */
@@ -241,6 +237,12 @@ const readHandleBounded = async (handle: FileHandle, limit: number, start: numbe
   } catch {
     return { chunks, size, failed: true };
   }
+};
+
+/** The first fault of an open file: its kind, then its size. The facts come from the open handle. */
+export const checkedFaultOf = (request: CheckedOpenRequest, info: PathInfo): CheckedFault | null => {
+  if (info.kind !== 'file') return 'wrong-kind';
+  return request.maxBytes !== null && info.size > request.maxBytes ? 'size' : null;
 };
 
 /** Check the open file by its own facts, and read it when it passes and the request has a cap. The handle stays open for the caller. */
@@ -272,7 +274,6 @@ const openCheckedFile = async (path: string, request: CheckedOpenRequest, tail: 
     handle = await open(path, CHECKED_OPEN_FLAGS);
   } catch (cause) {
     const code = errorCode(cause);
-    if (code === LINK_CODE) return ok({ state: 'link' });
     return MISSING_CODES.includes(code) ? ok({ state: 'absent' }) : failure(`cannot open ${path}: ${code}`);
   }
   try {
@@ -285,7 +286,7 @@ const openCheckedFile = async (path: string, request: CheckedOpenRequest, tail: 
 };
 
 const readTail: Fs['readTail'] = async (path, maxBytes) => {
-  const read = await openCheckedFile(path, { uid: null, access: 'content', maxBytes }, true);
+  const read = await openCheckedFile(path, { maxBytes }, true);
   if (!read.ok) return read;
   const file = read.value;
   if (file.state === 'absent') return ok(null);
@@ -298,7 +299,6 @@ const appendLine: Fs['appendLine'] = async (path, line) => {
   if (!opened.ok) return opened;
   const handle = opened.value;
   try {
-    if (!(await handle.stat()).isFile()) return failure(`cannot append to ${path}: it is not a regular file`);
     const bytes = Buffer.from(`${line}\n`, 'utf8');
     const { bytesWritten } = await handle.write(bytes);
     return bytesWritten === bytes.length ? ok(undefined) : failure(`cannot append the full line to ${path}`);
@@ -318,52 +318,38 @@ const linkKind = async (path: string): Promise<CliResult<LinkKind | null>> => {
   }
 };
 
-/** The path with its links resolved. */
-const resolved = (path: string): Promise<CliResult<string>> => attempt('resolve', path, () => realpath(path));
-
-/** The path in the form that is compared: macOS has a file system that ignores the case of letters. */
-const comparablePath = (path: string): string => (process.platform === 'darwin' ? path.toLowerCase() : path);
-
 /**
- * The path that an atomic write changes: the real folder of the path with the last name. The write is refused when the
- * last part of the path is a link, also a link whose target does not exist, or when that path is not inside the real
- * path of `within`. The write uses the path that this check returns.
+ * The file that an atomic write replaces: the file that the path leads to, so a link at the path stays. When nothing is there, also
+ * behind a link, it is the path itself in its real folder.
  */
-const checkedTarget = async (path: string, within: string): Promise<CliResult<string>> => {
-  const kind = await linkKind(path);
-  if (!kind.ok) return kind;
-  if (kind.value === 'link') return failure(`cannot write ${path}: it is a link`);
-  const [folder, parent] = [await resolved(within), await resolved(dirname(path))];
-  if (!folder.ok) return folder;
-  if (!parent.ok) return parent;
-  const target = join(parent.value, basename(path));
-  if (!isSameOrInside(comparablePath(folder.value), comparablePath(target))) {
-    return failure(`cannot write ${path}: it is outside ${within}`);
+const writeTargetOf = async (path: string): Promise<string> => {
+  try {
+    return await realpath(path);
+  } catch (cause) {
+    if (errorCode(cause) !== 'ENOENT') throw cause;
+    return join(await realpath(dirname(path)), basename(path));
   }
-  return ok(target);
 };
 
 /**
- * Write beside the target, then rename. The target is never a link, and it is inside the folder that the caller names.
+ * Write beside the target, then rename. The real path is found one time, and the write uses only that path.
  * The temporary file is new, has a name that others cannot guess, and has its final mode from the start.
  */
-const writeAtomic = async (path: string, text: string, within: string, mode: number | undefined): Promise<CliResult<void>> => {
-  const target = await checkedTarget(path, within);
-  if (!target.ok) return target;
-  return attempt('write', path, async () => {
-    const temporary = `${target.value}.tmp-${process.pid}-${randomBytes(TEMPORARY_SUFFIX_BYTES).toString('hex')}`;
+const writeAtomic = (path: string, text: string, mode: number | undefined): Promise<CliResult<void>> =>
+  attempt('write', path, async () => {
+    const target = await writeTargetOf(path);
+    const temporary = `${target}.tmp-${process.pid}-${randomBytes(TEMPORARY_SUFFIX_BYTES).toString('hex')}`;
     try {
-      const info = await stat(target.value).catch(() => null);
+      const info = await stat(target).catch(() => null);
       const finalMode = mode ?? (info?.isFile() === true ? info.mode & 0o777 : undefined);
       await writeFile(temporary, text, { encoding: 'utf8', flag: 'wx', mode: finalMode ?? DEFAULT_FILE_MODE });
       if (finalMode !== undefined) await chmod(temporary, finalMode);
-      await rename(temporary, target.value);
+      await rename(temporary, target);
     } catch (cause) {
       await rm(temporary, { force: true }).catch(() => undefined);
       throw cause;
     }
   });
-};
 
 /**
  * Remove the file at `path` after a failed write, but only when the path still holds the file that the write created
@@ -405,7 +391,7 @@ const createExclusive = async (path: string, text: string, mode: number, sync?: 
 
 /** Some file systems reject directory sync. An open error or a failed sync for any other reason is still an error. */
 const syncDirectory = async (path: string): Promise<void> => {
-  const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     await handle.sync();
   } catch (cause) {
@@ -434,13 +420,13 @@ const readNames = async (path: string, limit: number): Promise<string[]> => {
 
 /**
  * Create the folder, and no parent. A folder that is there already is no error. Another process can make it between the check of
- * the caller and this call. Anything else at the path, a link included, keeps the error of the system.
+ * the caller and this call. Anything else at the path keeps the error of the system.
  */
 const makeOneFolder = async (path: string, mode: number | undefined): Promise<void> => {
   try {
     await mkdir(path, mode === undefined ? undefined : { mode });
   } catch (cause) {
-    if (errorCode(cause) !== 'EEXIST' || !(await lstat(path)).isDirectory()) throw cause;
+    if (errorCode(cause) !== 'EEXIST' || !(await stat(path)).isDirectory()) throw cause;
   }
 };
 
@@ -455,7 +441,7 @@ const nodeFs: Fs = {
   writeText: (path, text) => attempt('write', path, () => writeFile(path, text, 'utf8')),
   writeTextExclusive: (path, text, mode, sync) => attempt('write', path, () => createExclusive(path, text, mode, sync)),
   syncDirectory: (path) => attempt('sync', path, () => syncDirectory(path)),
-  writeTextAtomic: (path, text, within, mode) => writeAtomic(path, text, within, mode),
+  writeTextAtomic: writeAtomic,
   stat: async (path) => {
     const info = await statInfo(path);
     return info.ok ? ok(info.value?.kind ?? null) : info;
@@ -467,7 +453,7 @@ const nodeFs: Fs = {
   appendLine,
   lstat: linkKind,
   chmod: (path, mode) => attempt('change the mode of', path, () => chmod(path, mode)),
-  realpath: resolved,
+  realpath: (path) => attempt('resolve', path, () => realpath(path)),
   mkdir: (path, mode) =>
     attempt('create', path, async () => void (await mkdir(path, mode === undefined ? { recursive: true } : { recursive: true, mode }))),
   mkdirOne: (path, mode) => attempt('create', path, () => makeOneFolder(path, mode)),
@@ -638,9 +624,7 @@ const attachedEndOf = (code: number | null, signal: NodeJS.Signals | null): Atta
 /**
  * Run the program with the terminal of this process (`Deps.runAttached`). A held run starts the program as the leader of a new
  * process group with no standard input. While it runs, INT, TERM and HUP go on to that group only, and the handlers are removed at
- * every end. At `maxMs` the group gets TERM, then KILL after `killGraceMs`; the run ends `GROUP_STOP_GRACE_MS` after the KILL, also
- * when the first process has not ended. When the first process ends after `maxMs`, the group gets KILL once at that moment, the
- * timers end, and the run ends at once. A run that is not held has no group, no handler and no limit.
+ * every end. A run that is not held has no group and no handler.
  */
 const runAttachedProgram = (command: string, args: readonly string[], options: AttachedOptions = {}): Promise<AttachedEnd> =>
   new Promise((resolve) => {
@@ -659,9 +643,6 @@ const runAttachedProgram = (command: string, args: readonly string[], options: A
       resolve({ kind: 'spawn', code: errorCode(error) });
       return;
     }
-    const timers: { limit?: NodeJS.Timeout; kill?: NodeJS.Timeout; end?: NodeJS.Timeout } = {};
-    let limited = false;
-    let killSent = false;
     let settled = false;
 
     const toGroup = (signal: NodeJS.Signals): void => {
@@ -677,39 +658,13 @@ const runAttachedProgram = (command: string, args: readonly string[], options: A
     const settle = (end: AttachedEnd): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timers.limit);
-      clearTimeout(timers.kill);
-      clearTimeout(timers.end);
       for (const { signal, handler } of forwarders) process.off(signal, handler);
-      child.off('close', onClose);
-      // After the limit the first process may still run. Then the run does not wait for it.
-      child.unref();
       resolve(end);
-    };
-    const onClose = (code: number | null, signal: NodeJS.Signals | null): void => {
-      if (!limited) {
-        settle(attachedEndOf(code, signal));
-        return;
-      }
-      // The first process has ended after the limit. The group number is still ours now, so one KILL stops what is left of the group.
-      // The timers end here, so no later KILL can reach a group that has taken the number.
-      if (!killSent) toGroup('SIGKILL');
-      settle({ kind: 'limit' });
-    };
-    const stopAtLimit = (): void => {
-      limited = true;
-      toGroup('SIGTERM');
-      timers.kill = setTimeout(() => {
-        killSent = true;
-        toGroup('SIGKILL');
-        timers.end = setTimeout(() => settle({ kind: 'limit' }), GROUP_STOP_GRACE_MS);
-      }, options.killGraceMs ?? GROUP_STOP_GRACE_MS);
     };
 
     for (const { signal, handler } of forwarders) process.on(signal, handler);
-    if (held && options.maxMs !== undefined) timers.limit = setTimeout(stopAtLimit, options.maxMs);
     child.once('error', (error) => settle({ kind: 'spawn', code: errorCode(error) }));
-    child.on('close', onClose);
+    child.on('close', (code, signal) => settle(attachedEndOf(code, signal)));
   });
 
 /** The largest pid of a 32-bit pid_t. A pid of 0 or 1, or a negative pid, names a process group or every process. */
@@ -792,20 +747,7 @@ export const programArgvOf = (execPath: string, script: string | undefined): rea
   }
 };
 
-const STDIN_FD = 0;
 const STDOUT_FD = 1;
-const STDERR_FD = 2;
-
-const promptTerminal = (): ReturnType<Deps['promptTerminal']> => {
-  if (!isatty(STDIN_FD) || !isatty(STDERR_FD)) return null;
-  try {
-    if (fstatSync(STDIN_FD, { bigint: true }).rdev !== fstatSync(STDERR_FD, { bigint: true }).rdev) return null;
-    const columns = process.stderr.columns;
-    return { columns: columns > 0 ? columns : maxDisplayWidth };
-  } catch {
-    return null;
-  }
-};
 
 /**
  * Write the text to stdout and wait for the write. A failed write gives the callback an error, and then the stream emits it too: a
@@ -838,7 +780,6 @@ export const createNodeDeps = (): Deps => ({
   stdinIsTTY: stdinIsTerminal(),
   stdoutIsTTY: process.stdout.isTTY === true,
   stdoutIsTerminal: () => isatty(STDOUT_FD),
-  promptTerminal,
   stdoutColumns: () => isatty(STDOUT_FD) && process.stdout.columns > 0 ? process.stdout.columns : null,
   parentPid: () => process.ppid,
   writeStdout: writeStdoutText,
@@ -866,7 +807,7 @@ export const createNodeDeps = (): Deps => ({
   randomHex: randomHexText,
   fetch: async (url, timeoutMs) => {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
       await response.body?.cancel();
       return ok({ status: response.status });
     } catch {
@@ -885,5 +826,4 @@ export const createNodeDeps = (): Deps => ({
   cwd: process.cwd(),
   pid: process.pid,
   programArgv: programArgvOf(process.execPath, process.argv[1]),
-  uid: typeof process.getuid === 'function' ? process.getuid() : null,
 });

@@ -54,7 +54,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
   },
   { term: 'root rule', plain: 'registration check', scan: 'scanned', note: '' },
   { term: 'allow list', plain: 'share list', scan: 'scanned', note: 'the factory part of the root `.gitignore`' },
-  { term: 'core block', plain: 'fixed rules', scan: 'scanned', note: 'the role text of the package' },
+  { term: 'core block', plain: 'package text', scan: 'scanned', note: 'the role text of the package' },
   { term: 'trust step', plain: '(not in user text)', scan: 'scanned', note: '' },
   { term: 'tracker', plain: 'board', scan: 'by hand', note: 'the key `tracker` stays' },
   {
@@ -99,19 +99,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     scan: 'scanned',
     note: '',
   },
-  {
-    term: 'link rule',
-    plain: '(not in user text)',
-    scan: '-',
-    note: 'user text says "symbolic link" and "replace the link with a plain file"',
-  },
   { term: 'remedy line', plain: '(not in user text)', scan: '-', note: 'user text is the remedy command itself' },
-  {
-    term: 'security stop',
-    plain: 'stays',
-    scan: '-',
-    note: 'glossary entry: a check that stops the command (exit 4) to keep files and private data safe, and names the next step',
-  },
   {
     term: 'block backup',
     plain: 'backup file',
@@ -134,7 +122,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     term: 'TTY',
     plain: 'terminal window',
     scan: 'by hand',
-    note: 'user text says "in a terminal window"; the remedy line says "run factory init in a terminal window"',
+    note: 'user text says "in a terminal window"',
   },
   {
     term: 'proxy',

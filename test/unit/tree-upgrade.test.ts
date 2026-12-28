@@ -13,7 +13,7 @@ import { gitHandler } from '../helpers/git-fake.js';
 import { currentSpec, inspectConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { OLD_ROADMAPS_README, schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
-import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
+import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, ROOT_ALIAS, SIBLING, link, patchNode, setup, setupLoop } from '../helpers/tree.js';
 
 const INDEX = '/state/factory/homes.json';
 const SETTINGS = '/.claude/settings.local.json';
@@ -21,7 +21,7 @@ const SETTINGS = '/.claude/settings.local.json';
 /** The hook setting that an earlier version wrote in the state repo of the branch and of the leaf. */
 const OLD_HOOKS = { hooksPath: Object.fromEntries([BRANCH, LEAF].map((home) => [`${home}/.factory`, `${home}/.factory/.git/factory-guard`])) };
 
-/** The deps whose first read of the shared config of the home fails. The registration check of a command reads the node id there. */
+/** The deps whose first read of the shared config of the home fails. The command reads the node id there. */
 const withFirstConfigReadFault = (deps: FakeDeps, home: string): FakeDeps => {
   const path = `${home}/${files.config}`;
   let reads = 0;
@@ -62,7 +62,6 @@ const withoutEntry = (deps: FakeDeps, home: string) => {
   const index = JSON.parse(deps.files.get(INDEX) ?? '') as { homes: { home: string }[] };
   deps.seed(INDEX, JSON.stringify({ ...index, homes: index.homes.filter((entry) => entry.home !== home) }));
 };
-const readsText = (method: string) => ['readText', 'readTextLimited'].includes(method);
 const oldSettings = (deps: FakeDeps, path: string) => deps.seed(path, JSON.stringify({ hooks: { SessionStart: ownSettingsEntries.hooks.SessionStart } }));
 
 const seedOld = (deps: FakeDeps, home: string, id: string, display = 'Alex') => {
@@ -105,7 +104,7 @@ const setupLongLeaf = async () => {
   const deps = await setup();
   withoutEntry(deps, LEAF);
   expect((await runInit(deps, {
-    home: LONG_LEAF, name: 'leaf', layer: '1', yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
+    home: LONG_LEAF, name: 'leaf', layer: '1', ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
   })).ok).toBe(true);
   await patchNode(deps, BRANCH, (core) => ({ ...core, children: [link('leaf', LONG_LEAF)] }));
   return deps;
@@ -137,14 +136,14 @@ describe('upgrade --tree', () => {
     if (edit === 'late edit') {
       expect(deps.files.get(path)).toBe('Late edit.\n');
       expect(stdout).not.toContain('changed during the run');
-      expect(stdout).toContain('leaf  layer 1  fail  Run "factory upgrade --home <path>" to check the upgrade failure.\n      leaf  layer 1  not reached');
+      expect(stdout).toContain('leaf  -  fail  Run "factory upgrade --home <path>" to check the upgrade failure.\n      leaf  -  not reached');
       return;
     }
     expect(snapshot(deps, LONG_LEAF)).toEqual(before);
-    const leaf = kept ? stdout : stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));
+    const leaf = kept ? stdout : stdout.slice(stdout.indexOf('leaf  -  fail'), stdout.indexOf('sibling  layer 2'));
     const gitPrefix = `git -C ${LONG_LEAF}/.factory --work-tree=.`;
     const command = kept ? `factory upgrade --home ${LONG_LEAF}`
-      : `${gitPrefix} add -f -- roadmaps/README.md && ${gitPrefix} commit -m 'Keep my edit' -- roadmaps/README.md`;
+      : `${gitPrefix} update-index --no-skip-worktree -- roadmaps/README.md && ${gitPrefix} add -f -- roadmaps/README.md && ${gitPrefix} commit -m 'Keep my edit' -- roadmaps/README.md`;
     expect(leaf.split('\n').find((line) => line.includes('roadmaps/README.md'))).toContain(`Run "${command}"`);
   });
 
@@ -167,7 +166,7 @@ describe('upgrade --tree', () => {
       Object.hasOwn(saves, args[1] ?? '') && command === 'git' ? git.handler({ command, args, cwd: options?.cwd, ...options }) : deps.run(command, args, options) };
     const spec = (version: number, text: string, bases: string[]) => ({ ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) =>
       file.name === 'roadmaps-readme' ? { ...file, version, text, bases } : file) });
-    const options = { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true };
+    const options = { home: ROOT, tree: true, dryRun: false, overwrite: [] };
     const later = spec(3, next, [base, base]);
     const tree = await runUpgrade(tracked, options, later);
     if (!tree.ok) throw new Error(tree.error.message);
@@ -186,26 +185,15 @@ describe('upgrade --tree', () => {
     expect(deps.files.get(leaf)).toBe(`${next}Owner note.\n`);
   });
 
-  it('names the state ignore file and line without its text', async () => {
-    const deps = await setup();
-    const file = layoutOf(ROOT).stateGitignoreFile;
-    deps.seed(file, 'state/\r\nmerge/\r\n!merge/local-only\r\n');
-    const reason = 'Rule on line 3 of .factory/.gitignore includes the merge folder. Remove that line, then run "factory upgrade" again.';
-    const json = await documentOf(deps, '--dry-run');
-    expect(json.doc.nodes[0]).toMatchObject({ state: 'refused', reason });
-    const text = await cli(deps, '--dry-run');
-    expect(text.stdout.split('\n')).toContain(reason);
-    expect(deps.files.get(file)).toBe('state/\r\nmerge/\r\n!merge/local-only\r\n');
-  });
   it('returns one tree document and a fixed refusal with no result for a child with no config', async () => {
     const deps = await setup();
     deps.files.delete(layoutOf(BRANCH).configFile);
     const { doc, exitCode } = await documentOf(deps);
-    expect(exitCode).toBe(4);
+    expect(exitCode).toBe(1);
     expect(doc).toMatchObject({ schema: 'factory.upgrade-tree/v1', home: ROOT, ok: false, machine: [], omitted: 0 });
     expect(doc.nodes).toMatchObject([
       { id: 'root', layer: 3, home: ROOT, depth: 0, exitCode: 0, reason: null, result: { schema: 'factory.upgrade/v1' } },
-      { id: 'branch', layer: 2, home: null, depth: 1, exitCode: 4, state: 'refused', result: null, reason: treeReasons.targetUnreadable },
+      { id: 'branch', layer: null, home: null, depth: 1, exitCode: 1, state: 'fail', result: null, reason: treeReasons.targetUnreadable },
       { id: 'branch', depth: 2, state: 'not reached', reason: treeReasons.notReached },
       { id: 'sibling', result: { schema: 'factory.upgrade/v1' } },
     ]);
@@ -216,13 +204,46 @@ describe('upgrade --tree', () => {
     await patchNode(deps, BRANCH, (core) => ({ ...core, children: [LEAF_LINK, link('root', ROOT)] }));
     await patchNode(deps, LEAF, (core) => ({ ...core, children: [link('branch', BRANCH)] }));
     const { doc, exitCode } = await documentOf(deps, '--dry-run');
-    expect(exitCode).toBe(4);
+    expect(exitCode).toBe(1);
     expect(doc.nodes).toMatchObject([
       { id: 'root', state: 'unchanged' }, { id: 'branch', state: 'unchanged' }, { id: 'leaf', state: 'unchanged' },
-      { id: 'branch', depth: 3, state: 'refused', reason: treeReasons.cycle }, { id: 'branch', state: 'not reached' },
-      { id: 'root', depth: 2, state: 'refused', reason: treeReasons.rootOverlap }, { id: 'root', state: 'not reached' },
+      { id: 'branch', depth: 3, state: 'fail', exitCode: 1, reason: treeReasons.cycle }, { id: 'branch', depth: 4, state: 'not reached' },
+      { id: 'root', depth: 2, state: 'fail', exitCode: 1, reason: treeReasons.cycle }, { id: 'root', depth: 3, state: 'not reached' },
       { id: 'sibling', state: 'unchanged' },
     ]);
+  });
+
+  it.each([
+    { listed: 'real paths', start: 'its real path', home: ROOT }, { listed: 'real paths', start: 'a link', home: ROOT_ALIAS },
+    { listed: 'links', start: 'its real path', home: ROOT }, { listed: 'links', start: 'a link', home: ROOT_ALIAS },
+  ] as const)(
+    'upgrades each folder one time when a node lists taken folders by $listed and the start is given by $start', async ({ listed, home }) => {
+      const deps = await setupLoop(listed);
+      for (const node of [ROOT, BRANCH]) stateOld(deps, node);
+      const { doc, exitCode } = await documentOf(deps, '--yes', '--home', home);
+      expect(exitCode).toBe(1);
+      expect(doc.nodes).toMatchObject([
+        { id: 'root', home: ROOT, state: 'changed' }, { id: 'branch', home: BRANCH, state: 'changed' }, { id: 'leaf', home: LEAF },
+        ...['root', 'branch'].flatMap((id) => [
+          { id, depth: 3, state: 'fail', exitCode: 1, reason: treeReasons.cycle, result: null },
+          { id, depth: 4, state: 'not reached', exitCode: 1, reason: treeReasons.notReached, result: null },
+        ]),
+        { id: 'sibling' },
+      ]);
+      expect(doc.nodes.filter(({ result }) => result !== null)).toHaveLength(4);
+    },
+  );
+
+  it.each([['inside', `${ROOT}/web`], ['above', '/nodes']])('upgrades a child %s the start folder', async (_name, home) => {
+    const deps = await setup({}, { saves: { [`${home}/.factory`]: { files: {} } } });
+    expect((await runInit(deps, {
+      home, name: 'near', layer: '1', ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
+    })).ok).toBe(true);
+    stateOld(deps, home);
+    await patchNode(deps, ROOT, (core) => ({ ...core, children: [link('near', home)] }));
+    const { doc, exitCode } = await documentOf(deps, '--yes');
+    expect(exitCode).toBe(0);
+    expect(doc.nodes).toMatchObject([{ id: 'root', home: ROOT }, { id: 'near', home, state: 'changed' }]);
   });
 
   it('never selects a node listed only in a child report', async () => {
@@ -251,20 +272,20 @@ describe('upgrade --tree', () => {
 
   it('keeps a refused child intact and upgrades its sibling', async () => {
     const deps = await setup();
-    await patchNode(deps, BRANCH, (core) => ({ ...core, node: { ...core.node, layer: 1 } }));
+    await patchNode(deps, BRANCH, (core) => ({ ...core, node: { ...core.node, id: 'other' } }));
     stateOld(deps, BRANCH);
     stateOld(deps, SIBLING);
     const before = snapshot(deps, BRANCH);
     const { doc, exitCode } = await documentOf(deps, '--yes');
-    expect(exitCode).toBe(4);
+    expect(exitCode).toBe(1);
     expect(doc.nodes).toMatchObject([
-      { id: 'root' }, { id: 'branch', state: 'refused', reason: treeReasons.otherLayer },
+      { id: 'root' }, { id: 'branch', state: 'fail', reason: treeReasons.otherId },
       { id: 'branch', state: 'not reached' }, { id: 'sibling', state: 'changed' },
     ]);
     expect(snapshot(deps, BRANCH)).toEqual(before);
   });
 
-  it('stops at a failed id read during registration, even if the next read would work', async () => {
+  it('stops at a failed id read, even if the next read would work', async () => {
     const deps = await setup();
     stateOld(deps, BRANCH);
     const before = snapshot(deps, BRANCH);
@@ -277,29 +298,14 @@ describe('upgrade --tree', () => {
     expect(snapshot(deps, BRANCH)).toEqual(before);
   });
 
-  it('does not register a schema 1 child or read its local file with yes', async () => {
-    const deps = await setup();
-    seedOld(deps, BRANCH, 'branch');
-    withoutEntry(deps, BRANCH);
-    const before = deps.files.get(INDEX);
-    const reads: string[] = [];
-    const { doc, exitCode } = await documentOf(withFsWatch(deps, (method, path) => { if (readsText(method)) reads.push(path); }), '--yes');
-    expect(exitCode).toBe(4);
-    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'refused', reason: expect.stringContaining('factory upgrade --home <path>') });
-    expect(deps.files.get(INDEX)).toBe(before);
-    expect(reads).not.toContain(layoutOf(BRANCH).localConfigFile);
-    const { stdout } = await cli(deps, '--yes');
-    expect(stdout).toContain(treeReasons.unregistered);
-  });
-
-  it('does not register a schema 1 root named by the home flag with yes', async () => {
+  it('upgrades and registers a child and a root with no entry in the factory list', async () => {
     const deps = legacyTree();
     withoutEntry(deps, ROOT);
-    const before = snapshot(deps);
-    const { exitCode, stderr } = await cli(deps, '--home', ROOT, '--yes');
-    expect(exitCode).toBe(4);
-    expect(stderr).toContain('factory upgrade --home <path>');
-    expect(snapshot(deps)).toEqual(before);
+    withoutEntry(deps, LEAF);
+    const result = await runUpgrade(deps, { home: ROOT, tree: true, dryRun: false, overwrite: [] }, specWithMigratedChild());
+    expect(result.ok && result.value.json).toMatchObject({ nodes: [{ id: 'root' }, { id: 'leaf', state: 'changed' }, { id: 'descendant' }] });
+    expect(deps.files.get(INDEX)).toContain(`"home": "${ROOT}"`);
+    expect(deps.files.get(INDEX)).toContain(`"home": "${LEAF}"`);
   });
 
   it('upgrades the old parent before using the links from its new config', async () => {
@@ -307,9 +313,9 @@ describe('upgrade --tree', () => {
     const configs = [ROOT, LEAF, DECOY].map((home) => layoutOf(home).configFile);
     const writes: string[] = [];
     const watched = withFsWatch(deps, (method, path) => { if (method.startsWith('writeText') && configs.includes(path)) writes.push(path); });
-    const check = await runUpgrade(watched, { home: ROOT, dryRun: true, overwrite: [], yes: true }, specWithMigratedChild());
+    const check = await runUpgrade(watched, { home: ROOT, dryRun: true, overwrite: [] }, specWithMigratedChild());
     expect(check.ok, JSON.stringify(check.ok ? null : check.error)).toBe(true);
-    const result = await runUpgrade(watched, { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true }, specWithMigratedChild());
+    const result = await runUpgrade(watched, { home: ROOT, tree: true, dryRun: false, overwrite: [] }, specWithMigratedChild());
     expect(result.ok && result.value.json, JSON.stringify(result.ok ? result.value.json : result.error)).toMatchObject({
       nodes: [{ id: 'root', state: 'changed' }, { id: 'leaf', state: 'changed' }, { id: 'descendant', state: 'changed' }],
     });
@@ -318,7 +324,7 @@ describe('upgrade --tree', () => {
 
   it('upgrades an old child whose owner has another name', async () => {
     const deps = legacyTree('Other owner');
-    const result = await runUpgrade(deps, { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true }, specWithMigratedChild());
+    const result = await runUpgrade(deps, { home: ROOT, tree: true, dryRun: false, overwrite: [] }, specWithMigratedChild());
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.json).toMatchObject({
       ok: true, nodes: [{ id: 'root', state: 'changed' }, { id: 'leaf', state: 'changed' }, { id: 'descendant', state: 'changed' }],
@@ -424,8 +430,9 @@ describe('upgrade --tree', () => {
     oldSettings(deps, first);
     oldSettings(deps, last);
     stateOld(deps, LEAF);
-    const rename: FakeDeps['fs']['rename'] = async (from, to) => to === last ? failure('disk full') : deps.fs.rename(from, to);
-    const { exitCode, doc } = await documentOf({ ...deps, fs: { ...deps.fs, rename } }, '--yes');
+    const writeTextAtomic: FakeDeps['fs']['writeTextAtomic'] = async (path, text, mode) =>
+      path === last ? failure('disk full') : deps.fs.writeTextAtomic(path, text, mode);
+    const { exitCode, doc } = await documentOf({ ...deps, fs: { ...deps.fs, writeTextAtomic } }, '--yes');
     expect(exitCode).toBe(1);
     expect(doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({
       state: 'fail', reason: treeReasons.upgradeFailed, result: { hookSettings: [first], backup: expect.stringMatching(/^\.factory\/backups\//) },
@@ -442,8 +449,9 @@ describe('upgrade --tree', () => {
       const claude = deps.files.get(layout.claudeMd) ?? '';
       deps.seed(layout.claudeMd, claude.replace('Write your own text', 'Edited setup block'));
     }
-    const rename: FakeDeps['fs']['rename'] = async (from, to) => to === file ? failure('disk full') : deps.fs.rename(from, to);
-    const { exitCode, stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, rename } }, '--yes');
+    const writeTextAtomic: FakeDeps['fs']['writeTextAtomic'] = async (path, text, mode) =>
+      path === file ? failure('disk full') : deps.fs.writeTextAtomic(path, text, mode);
+    const { exitCode, stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, writeTextAtomic } }, '--yes');
     expect(exitCode).toBe(1);
     expect(stderr).toBe('');
     const leaf = stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));
@@ -456,17 +464,6 @@ describe('upgrade --tree', () => {
     } else {
       expect(leaf).not.toContain('The state upgrade is done');
     }
-  });
-
-  it('does not put back an entry removed while an upgrade is in progress', async () => {
-    const deps = await setup();
-    stateOld(deps, BRANCH);
-    const watched = withFsWatch(deps, (method, path) => {
-      if (method.startsWith('writeText') && path === layoutOf(BRANCH).stateGitignoreFile) withoutEntry(deps, BRANCH);
-    });
-    const { doc } = await documentOf(watched, '--yes');
-    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'changed' });
-    expect(deps.files.get(INDEX)).not.toContain(BRANCH);
   });
 
   it.each([

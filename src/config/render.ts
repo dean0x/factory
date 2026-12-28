@@ -1,4 +1,4 @@
-import { address, capitalize, files, keys, program, roles, values } from '../names.js';
+import { address, files, keys, roles, values } from '../names.js';
 import { withIgnoredValues } from './edit.js';
 import type { RecipeConfig, RecipeEntry, RecipeProject } from '../recipes/index.js';
 import {
@@ -156,7 +156,7 @@ export const renderSharedConfig = (shared: SharedConfig): string => {
   const { core, recipe, entry: recipeEntry } = shared;
   const lines: string[] = [
     `# ${files.config}: the shared configuration of this ${roles.node}. Git tracks it, and it goes to every machine.`,
-    `# Do not put keys, tokens or passwords here. What is personal or true for one machine only is in ${files.localConfig}.`,
+    `# What is personal or true for one machine only is in ${files.localConfig}.`,
     entry(0, keys.root.schema, CONFIG_SCHEMA_VERSION),
     '',
     `${keys.root.node}:`,
@@ -164,13 +164,10 @@ export const renderSharedConfig = (shared: SharedConfig): string => {
     entry(1, keys.node.layer, core.node.layer, `the layer sets the role: layer 1 is the ${roles.coordinator} of the ${roles.worker}s`),
     '',
     `${keys.root.session}:`,
-    entry(1, keys.session.permissionMode, core.session.permission_mode, 'the only accepted value'),
-    entry(1, keys.session.agent, scalar(core.session.agent), 'the only accepted value'),
+    entry(1, keys.session.permissionMode, values.permissionMode),
+    entry(1, keys.session.agent, scalar(core.session.agent)),
     entry(1, keys.session.effort, core.session.effort),
     entry(1, keys.session.model, scalar(core.session.model)),
-    `${pad(1)}# The idle rule of Claude Code: about one hour with no turn, at a large context. It is not ${keys.root.limits}.${keys.limits.idleAfter}.`,
-    `${pad(1)}# false keeps the full context, so the first turn after a long wait rebuilds the prompt cache.`,
-    `${pad(1)}# A change applies at the next session start.`,
     entry(1, keys.session.idleCompaction, String(core.session.idle_compaction)),
     '',
     `${keys.root.limits}:`,
@@ -204,7 +201,7 @@ export const renderLocalConfig = (local: LocalConfig): string => {
   const workers = Object.entries(local.workers);
   const lines: string[] = [
     `# ${files.localConfig}: the configuration of one person on this machine. Git ignores it.`,
-    '# People edit this file. Do not put keys, tokens or passwords here.',
+    '# People edit this file.',
     entry(0, keys.root.schema, LOCAL_SCHEMA_VERSION),
     '',
     `${keys.root.owner}:`,
@@ -225,7 +222,6 @@ export const renderLocalConfig = (local: LocalConfig): string => {
       `the command of your own status line, or null`,
     ),
     '',
-    `# A session uses a proxy only when the config names it. ${capitalize(program)} checks the proxy before each launch.`,
     ...section(0, keys.root.proxies, local.proxies.map(proxyLines)),
     '',
     `# Overrides for single ${roles.worker}s: <${roles.worker} id>: { ${keys.worker.proxy}: ${values.noProxy} }`,

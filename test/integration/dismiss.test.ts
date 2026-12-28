@@ -15,12 +15,6 @@ const cloneOf = (): string => join(lab.box.node, 'web');
 const recordDirOf = (id: string): string => join(lab.box.node, '.factory', 'workers', id);
 const lineOf = (marker: Marker): string => join(lab.box.node, '.factory', 'state', 'heartbeat', SESSIONS[marker]);
 
-/** Pushes the branch of a worker to the origin of its clone: the work is then on the remote branch. */
-const push = async (id: string): Promise<void> => {
-  const pushed = await lab.box.git(copyOf(id), ['push', '-q', 'origin', `worker/${id}`]);
-  expect(pushed.code, pushed.stderr).toBe(0);
-};
-
 /** Nothing of the worker changed: its work copy, its record, its last-seen line and its live pane are there. */
 const expectIntact = async (id: Marker): Promise<void> => {
   expect(existsSync(copyOf(id))).toBe(true);
@@ -31,16 +25,31 @@ const expectIntact = async (id: Marker): Promise<void> => {
   expect(isAlive(pane?.pid ?? 0)).toBe(true);
 };
 
-/** Commits in the work copy of a worker, so that its branch holds work that no remote branch holds. */
+/** Commits in the work copy of a worker, so that its branch holds a commit that the remote does not hold. */
 const commitWork = async (id: string): Promise<void> => {
   const committed = await lab.box.git(copyOf(id), ['commit', '--allow-empty', '-q', '-m', 'work of the worker']);
   expect(committed.code, committed.stderr).toBe(0);
 };
 
+/** Puts a git in front of the real one that writes `file` right before a removal of a work copy: the look of factory did not see it. */
+const writeBeforeRemoval = async (file: string): Promise<void> => {
+  const bin = join(lab.box.root, 'bin');
+  const script = [
+    '#!/bin/sh',
+    'PATH="${PATH#*:}"',
+    'case "$*" in',
+    `  *" worktree remove "*) printf 'after the look\\n' > '${file}' ;;`,
+    'esac',
+    'exec git "$@"',
+    '',
+  ].join('\n');
+  await writeFile(join(bin, 'git'), script);
+  await chmod(join(bin, 'git'), 0o755);
+};
+
 describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (built binary, separate tmux server)', () => {
-  it('prints the dry run of a pushed worker, names the ignored settings file that the removal deletes, and changes nothing', async () => {
+  it('prints the dry run, names the ignored settings file that the removal deletes, and changes nothing', async () => {
     await lab.node();
-    await push('alpha');
     const before = await lab.workerPanes();
 
     const result = await lab.factory('dismiss', ['alpha']);
@@ -56,7 +65,6 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
 
   it('ends the pane, removes the work copy that holds the excluded settings file, deletes the record and the line, keeps the branch and the primary clone, and leaves the other worker alone', async () => {
     await lab.node();
-    await push('alpha');
     const pane = await lab.livePaneOf('alpha');
     expect(pane).toBeDefined();
     expect(existsSync(join(copyOf('alpha'), '.claude', 'settings.local.json'))).toBe(true);
@@ -65,7 +73,8 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toContain('Removed the work copy');
     expect(result.stdout).toMatch(/The removal deleted \d+ ignored files?: .*\.claude/);
-    expect(result.stdout).toContain('branch -D worker/alpha');
+    expect(result.stdout).toMatch(/The branch worker\/alpha stays at the commit [0-9a-f]{40}\./);
+    expect(result.stdout).not.toMatch(/force|branch -D/);
 
     expect(await waitUntilEnded(pane?.pid ?? 0), loadNote()).toBe(true);
     expect(await lab.livePaneOf('alpha')).toBeUndefined();
@@ -81,44 +90,8 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     expect(status.stdout).toMatch(/\bbeta\b/);
   }, LIFECYCLE_CASE_MS);
 
-  it('frees a worker that has no commit of its own and was never pushed, because its head is on the default branch of the remote', async () => {
-    await lab.node();
-    const pane = await lab.livePaneOf('beta');
-    expect(pane).toBeDefined();
-
-    const result = await lab.factory('dismiss', ['beta', '--yes']);
-    expect(result.code, result.stderr).toBe(0);
-    expect(await waitUntilEnded(pane?.pid ?? 0), loadNote()).toBe(true);
-    expect(existsSync(copyOf('beta'))).toBe(false);
-    expect(existsSync(recordDirOf('beta'))).toBe(false);
-    await expectIntact('alpha');
-  }, LIFECYCLE_CASE_MS);
-
-  it('prints STUCK and frees nothing for a branch that is not on the remote and holds a commit of its own', async () => {
-    await lab.node();
-    await commitWork('beta');
-
-    const result = await lab.factory('dismiss', ['beta', '--yes']);
-    expect(result.code, result.stderr).toBe(1);
-    expect(result.stdout).toMatch(/^\[FAIL\] STUCK: .*is not on the remote origin/m);
-    await expectIntact('beta');
-    await expectIntact('alpha');
-  }, LIFECYCLE_CASE_MS);
-
-  it('prints STUCK and frees nothing for a head that is ahead of the remote branch', async () => {
-    await lab.node();
-    await push('alpha');
-    await commitWork('alpha');
-
-    const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stderr).toBe(1);
-    expect(result.stdout).toMatch(/^\[FAIL\] STUCK: .*has commits that origin\/worker\/alpha does not hold/m);
-    await expectIntact('alpha');
-  }, LIFECYCLE_CASE_MS);
-
   it('prints STUCK and keeps the file when the work copy has an untracked file', async () => {
     await lab.node();
-    await push('alpha');
     await writeFile(join(copyOf('alpha'), 'notes.txt'), 'not committed\n');
 
     const result = await lab.factory('dismiss', ['alpha', '--yes']);
@@ -128,18 +101,13 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     await expectIntact('alpha');
   }, LIFECYCLE_CASE_MS);
 
-  it('frees the worker with --yes --force when its commit is not pushed, and the commit stays on its branch in the clone', async () => {
+  it('frees a worker whose commit is not on the remote, and the commit stays on its branch in the clone', async () => {
     await lab.node();
     await commitWork('alpha');
     const head = (await lab.box.git(copyOf('alpha'), ['rev-parse', 'HEAD'])).stdout.trim();
     expect(head).toMatch(/^[0-9a-f]{40}$/);
 
-    const dry = await lab.factory('dismiss', ['alpha', '--force']);
-    expect(dry.code, dry.stderr).toBe(0);
-    expect(dry.stdout).toContain('Run "factory dismiss alpha --yes --force" to do it.');
-    await expectIntact('alpha');
-
-    const result = await lab.factory('dismiss', ['alpha', '--yes', '--force']);
+    const result = await lab.factory('dismiss', ['alpha', '--yes']);
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toContain(`The branch worker/alpha stays at the commit ${head}.`);
     expect(existsSync(copyOf('alpha'))).toBe(false);
@@ -151,14 +119,58 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     await expectIntact('beta');
   }, LIFECYCLE_CASE_MS);
 
-  it('stops with --yes --force for a commit on no branch, and frees the worker after the named step', async () => {
+  it('moves the inbox and the notes to a free folder of the reviews', async () => {
+    await lab.node();
+    const reviews = join(lab.box.node, '.factory', 'reviews');
+    await mkdir(join(reviews, 'alpha'), { recursive: true });
+    await writeFile(join(reviews, 'alpha', 'notes.md'), 'earlier notes\n');
+    await mkdir(join(recordDirOf('alpha'), 'inbox'), { recursive: true });
+    await writeFile(join(recordDirOf('alpha'), 'inbox', 'review.md'), 'a review\n');
+    await writeFile(join(recordDirOf('alpha'), 'notes.md'), 'new notes\n');
+
+    const result = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/Moved \d+ inbox files? to .*\/reviews\/alpha-2: .*review\.md/);
+    expect(await readFile(join(reviews, 'alpha', 'notes.md'), 'utf8')).toBe('earlier notes\n');
+    expect(await readFile(join(reviews, 'alpha-2', 'inbox', 'review.md'), 'utf8')).toBe('a review\n');
+    expect(await readFile(join(reviews, 'alpha-2', 'notes.md'), 'utf8')).toBe('new notes\n');
+    expect(existsSync(recordDirOf('alpha'))).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
+  it('keeps an untracked file that git hides in its status, in the look and in the removal', async () => {
+    await lab.node();
+    const notes = join(recordDirOf('alpha'), 'notes.md');
+    await writeFile(notes, 'new notes\n');
+    const config = await lab.box.git(cloneOf(), ['config', 'status.showUntrackedFiles', 'no']);
+    expect(config.code, config.stderr).toBe(0);
+    const early = join(copyOf('alpha'), 'early.txt');
+    await writeFile(early, 'before the look\n');
+    const stopped = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(stopped.code, stopped.stderr).toBe(1);
+    expect(stopped.stdout).toMatch(/^\[FAIL\] STUCK: .*early\.txt/m);
+    await expectIntact('alpha');
+    await rename(early, join(lab.box.root, 'early.txt'));
+
+    const late = join(copyOf('alpha'), 'late.txt');
+    await writeBeforeRemoval(late);
+    const refused = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(refused.code, refused.stdout).toBe(1);
+    expect(refused.stderr).toContain('contains modified or untracked files');
+    expect(refused.stderr).not.toContain('force');
+    expect(refused.stderr).toContain('dismiss alpha --yes');
+    expect(await readFile(late, 'utf8')).toBe('after the look\n');
+    expect(await readFile(notes, 'utf8')).toBe('new notes\n');
+    expect(existsSync(join(lab.box.node, '.factory', 'reviews', 'alpha'))).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
+  it('stops for a commit on no branch, and frees the worker after the named step', async () => {
     await lab.node();
     const detached = await lab.box.git(copyOf('alpha'), ['switch', '-q', '--detach']);
     expect(detached.code, detached.stderr).toBe(0);
     await commitWork('alpha');
     const head = (await lab.box.git(copyOf('alpha'), ['rev-parse', 'HEAD'])).stdout.trim();
 
-    const stopped = await lab.factory('dismiss', ['alpha', '--yes', '--force']);
+    const stopped = await lab.factory('dismiss', ['alpha', '--yes']);
     expect(stopped.code, stopped.stderr).toBe(1);
     expect(stopped.stdout).toContain(`the commit ${head.slice(0, 12)} is on no branch`);
     expect(stopped.stdout).toContain('switch -c NAME');
@@ -166,7 +178,7 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
 
     const named = await lab.box.git(copyOf('alpha'), ['switch', '-q', '-c', 'kept']);
     expect(named.code, named.stderr).toBe(0);
-    const freed = await lab.factory('dismiss', ['alpha', '--yes', '--force']);
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
     expect(freed.code, freed.stderr).toBe(0);
     expect(freed.stdout).toContain(`The branch kept stays at the commit ${head}.`);
     const kept = await lab.box.git(cloneOf(), ['rev-parse', '--verify', 'refs/heads/kept']);
@@ -175,7 +187,6 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
 
   it('warns about an entry of the stash, frees the worker, and keeps the entry', async () => {
     await lab.node();
-    await push('alpha');
     await writeFile(join(copyOf('alpha'), 'saved.txt'), 'in the stash\n');
     const stashed = await lab.box.git(copyOf('alpha'), ['stash', 'push', '-q', '-u', '-m', 'saved']);
     expect(stashed.code, stashed.stderr).toBe(0);
@@ -188,24 +199,8 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     expect(stash.stdout).toContain('saved');
   }, LIFECYCLE_CASE_MS);
 
-  it('prunes a stale remote reference with its fetch, so a branch that the remote dropped is not pushed', async () => {
+  it('removes the work copy of the worker, and not the folder that a changed record names', async () => {
     await lab.node();
-    await commitWork('alpha');
-    await push('alpha');
-    const stale = await lab.box.git(cloneOf(), ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/worker/alpha']);
-    expect(stale.code, stale.stderr).toBe(0);
-    const dropped = await lab.box.git(join(lab.box.root, 'web'), ['branch', '-D', 'worker/alpha']);
-    expect(dropped.code, dropped.stderr).toBe(0);
-
-    const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stderr).toBe(1);
-    expect(result.stdout).toMatch(/^\[FAIL\] STUCK: .*is not on the remote origin/m);
-    await expectIntact('alpha');
-  }, LIFECYCLE_CASE_MS);
-
-  it('stops with exit 4 for a record whose work copy is outside work-copies/, and touches neither that folder nor the clone', async () => {
-    await lab.node();
-    await push('alpha');
     const outside = join(lab.box.root, 'elsewhere');
     await mkdir(outside, { recursive: true });
     await writeFile(join(outside, 'keep.txt'), 'mine\n');
@@ -216,44 +211,33 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     await writeFile(file, changed);
 
     const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(0);
     expect(await readFile(join(outside, 'keep.txt'), 'utf8')).toBe('mine\n');
     expect(existsSync(join(cloneOf(), '.git'))).toBe(true);
-    expect(existsSync(copyOf('alpha'))).toBe(true);
-    expect(await lab.livePaneOf('alpha')).toBeDefined();
-  }, LIFECYCLE_CASE_MS);
-
-  it('stops with exit 4 and runs no program of the work copy when its .git file names another git folder, in the dry run and with --yes', async () => {
-    await lab.node();
-    await push('alpha');
-    const marker = join(lab.box.root, 'ran-in-the-work-copy');
-    const other = join(copyOf('alpha'), 'other-git');
-    await mkdir(join(other, 'objects'), { recursive: true });
-    await writeFile(join(other, 'HEAD'), 'ref: refs/heads/main\n');
-    await writeFile(join(other, 'config'), `[core]\n\trepositoryformatversion = 0\n\tfsmonitor = touch ${marker}\n`);
-    await writeFile(join(copyOf('alpha'), '.git'), `gitdir: ${other}\n`);
-
-    for (const args of [['alpha'], ['alpha', '--yes']]) {
-      const result = await lab.factory('dismiss', args);
-      expect(result.code, result.stderr).toBe(4);
-    }
-    expect(existsSync(marker)).toBe(false);
-    expect(existsSync(copyOf('alpha'))).toBe(true);
-    expect(await lab.livePaneOf('alpha')).toBeDefined();
+    expect(existsSync(copyOf('alpha'))).toBe(false);
+    expect(await lab.livePaneOf('alpha')).toBeUndefined();
   }, LIFECYCLE_CASE_MS);
 });
 
-describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and runs in a session (built binary, separate tmux server)', () => {
-  it('refuses a worker whose session works with exit 1 and a remedy, and ends nothing', async () => {
+describe.skipIf(!hasTmux)('factory dismiss ends a busy worker, and runs in a session (built binary, separate tmux server)', () => {
+  it('ends a worker whose session works, and says so in the dry run', async () => {
     await lab.node();
-    await push('alpha');
     expect((await lab.event('alpha', 'UserPromptSubmit')).code).toBe(0);
 
-    const result = await lab.factory('dismiss', ['alpha', '--yes', '--force']);
-    expect(result.code, result.stderr).toBe(1);
-    expect(result.stdout).toMatch(/^\[FAIL\] STUCK: .*busy/m);
-    expect(result.stdout).toContain('dismiss alpha');
+    const pane = await lab.livePaneOf('alpha');
+    expect(pane).toBeDefined();
+
+    const dry = await lab.factory('dismiss', ['alpha']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain('now: busy. The dismiss ends it.');
     await expectIntact('alpha');
+
+    const result = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(await waitUntilEnded(pane?.pid ?? 0), loadNote()).toBe(true);
+    expect(existsSync(copyOf('alpha'))).toBe(false);
+    expect(existsSync(recordDirOf('alpha'))).toBe(false);
+    await expectIntact('beta');
   }, LIFECYCLE_CASE_MS);
 
   it('lists no idle worker while the work item port knows no work item, and changes nothing', async () => {
@@ -270,7 +254,6 @@ describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and runs in a 
 
   it('frees a worker for a caller in a factory session', async () => {
     await lab.node();
-    await push('alpha');
 
     const freed = await lab.factory('dismiss', ['alpha', '--yes'], { FACTORY_SESSION: 'demo' });
     expect(freed.code, freed.stderr).toBe(0);
@@ -278,14 +261,13 @@ describe.skipIf(!hasTmux)('factory dismiss refuses a busy worker, and runs in a 
     await expectIntact('beta');
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 and ends nothing when a session of the same name has another home option, so it keeps running', async () => {
+  it('exits 3 and ends nothing when a session of the same name has another home option, so it keeps running', async () => {
     await lab.node();
-    await push('alpha');
     const other = join(lab.box.root, 'other-home');
     expect((await lab.tmux(['set-option', '-t', '=demo:', '@factory_home', other])).code).toBe(0);
 
     const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(3);
     await expectIntact('alpha');
     await expectIntact('beta');
     expect(await lab.hasSession('demo')).toBe(true);
@@ -400,21 +382,21 @@ describe.skipIf(!hasTmux)('factory dismiss of a worker with a folder leaves the 
     expect(await snapshotOf(folder)).toEqual(before);
   }, LIFECYCLE_CASE_MS);
 
-  it('ends the worker of a folder with no git repository that became a link, and writes nothing there', async () => {
+  it('ends the worker of a folder with no git repository that became a link, and gives its settings back', async () => {
     await lab.node();
     const root = await realpath(lab.box.root);
     const folder = join(root, 'plain');
     const moved = join(root, 'plain-moved');
     await userSettings(folder);
-    await folderWorker(folder);
     await writeFile(join(folder, 'notes.txt'), 'notes\n');
+    const before = await snapshotOf(folder);
+    await folderWorker(folder);
     await rename(folder, moved);
     await symlink(moved, folder);
-    const before = await snapshotOf(moved);
 
     const result = await lab.factory('dismiss', ['gamma', '--yes']);
     expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain('No value is given back, and factory writes nothing in');
+    expect(result.stdout).toContain('is back as it was');
     expect(await snapshotOf(moved)).toEqual(before);
     expect((await lstat(folder)).isSymbolicLink()).toBe(true);
     expect(await lab.livePaneOf('gamma')).toBeUndefined();

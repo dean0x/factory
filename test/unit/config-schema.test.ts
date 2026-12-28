@@ -10,7 +10,6 @@ import { describeIssues } from '../../src/core/zod.js';
 import { boardKeys, boardLimits, files, ignoredKeys, reservedFieldNames, values } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { parseProxyUrl } from '../../src/safety/proxy.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { parseConfig, sharedConfigSchema } from '../helpers/package-registry.js';
 import { parseMixed, sampleBoard, sampleConfig, sampleFiles, sampleObject } from '../helpers/sample-config.js';
 
@@ -66,17 +65,15 @@ describe('doc folder config', () => {
   const path = '/srv/docs/example';
   const mapOf = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`docs-${at}`, path]));
 
-  it.each([1, 10])('loads %s absolute doc folder paths without a file check', (count) => {
+  it.each([0, 1, 11])('loads %s absolute doc folder paths without a file check', (count) => {
     const { shared, local } = sampleFiles();
     expect(parseConfig(shared, { ...local, doc_folders: mapOf(count) })).toMatchObject({ success: true, data: { core: { doc_folders: mapOf(count) } } });
   });
 
   it.each([
-    [mapOf(11), 'doc_folders: has more than 10 entries'],
     [{ guide: 'private/example' }, 'doc_folders.guide: must hold an absolute path'],
     [{ 'bad_name': path }, 'doc_folders.bad_name: must use a lower case folder name'],
     [{ 'bad\nname\t': path }, 'doc_folders.bad\\nname\\t: must use a lower case folder name'],
-    [{ [FAKE_GITHUB_TOKEN]: path }, 'doc_folders.<key>: must use a lower case folder name'],
     [{ 'https': path }, 'doc_folders.https: is a reserved folder name'],
     [{ 'guide': path, 'Guide': path }, 'doc_folders: has names that match in another form'],
   ])('refuses a wrong map and names no path', (doc_folders, message) => {
@@ -88,7 +85,6 @@ describe('doc folder config', () => {
     expect(reason).toBe(message);
     expect(reason).not.toContain(path);
     expect(reason).not.toContain('private/example');
-    expect(reason).not.toContain(FAKE_GITHUB_TOKEN);
   });
 });
 
@@ -171,20 +167,21 @@ describe('the config keys that have no effect', () => {
 });
 
 describe('the local keys in the shared file', () => {
-  it('refuses each local key and names it', () => {
+  it('are unknown keys, and the message names each one', () => {
     const { shared, local } = sampleFiles();
     const entries: readonly (readonly [string, unknown])[] = [
       ...Object.entries(local).filter(([key]) => key !== 'schema' && key !== 'session'),
       ['session', { ...shared['session'], proxy: 'none' }],
       ['session', { ...shared['session'], statusline: null }],
-      ['state', { remote: null }],
     ];
+    const allowed = Object.keys(shared['session']);
     for (const [key, data] of entries) {
+      const name = key === 'session' ? `session.${Object.keys(data as object).find((word) => !allowed.includes(word))}` : key;
       const parsed = parseConfig({ ...shared, [key]: data }, local);
       expect(parsed.success, key).toBe(false);
       if (parsed.success) continue;
       expect(parsed.file).toBe(files.config);
-      expect(describeIssues(parsed.error)).toContain('is a local key');
+      expect(describeIssues(parsed.error)).toContain(`${name}: unknown key`);
     }
   });
 });
@@ -298,12 +295,9 @@ describe('config schema 2', () => {
       ['node.layer text', (raw: Raw) => (raw['node'].layer = 'coordinator'), 'node.layer:'],
       ['node.layer fraction', (raw: Raw) => (raw['node'].layer = 1.5), 'node.layer:'],
       ['owner.display empty', (raw: Raw) => (raw['owner'].display = ''), 'owner.display:'],
-      ['owner.display long', (raw: Raw) => (raw['owner'].display = 'x'.repeat(81)), 'owner.display:'],
-      ['owner.github', (raw: Raw) => (raw['owner'].github = '-bad'), 'owner.github:'],
-      ['permission_mode', (raw: Raw) => (raw['session'].permission_mode = 'bypassPermissions'), 'session.permission_mode:'],
+      ['owner.github empty', (raw: Raw) => (raw['owner'].github = ''), 'owner.github:'],
       ['effort', (raw: Raw) => (raw['session'].effort = 'extreme'), 'session.effort:'],
       ['model', (raw: Raw) => (raw['session'].model = ''), 'session.model:'],
-      ['agent', (raw: Raw) => (raw['session'].agent = 'codex'), 'session.agent:'],
       ['idle_after 0m', (raw: Raw) => (raw['limits'].idle_after = '0m'), 'limits.idle_after:'],
       ['idle_after 25h', (raw: Raw) => (raw['limits'].idle_after = '25h'), 'limits.idle_after:'],
       ['memory pct', (raw: Raw) => (raw['limits'].memory_free_min_pct = 91), 'limits.memory_free_min_pct:'],
@@ -323,22 +317,32 @@ describe('config schema 2', () => {
     });
   });
 
-  describe('session.agent', () => {
-    it('accepts claude, and defaults to claude when the key is missing', () => {
-      expect(parsedOf(sampleObject()).core.session.agent).toBe('claude');
+  describe('the agent setting takes one plain name', () => {
+    it('takes one plain name and defaults to claude when the key is absent', () => {
+      for (const agent of ['claude', 'codex', 'claude-code', '_Agent_2', '2nd-agent']) {
+        const named = sampleObject();
+        named['session'].agent = agent;
+        expect(parsedOf(named).core.session.agent).toBe(agent);
+      }
       const raw = sampleObject();
       delete raw['session'].agent;
       expect(parsedOf(raw).core.session.agent).toBe('claude');
     });
 
-    it.each(['codex', 'Claude', '', 'claude ', 'claude-code', 1, true, null, ['claude']])(
-      'refuses the agent %j, and names the key as a bad value, not as an unknown key',
+    it.each(['tools/claude', '-claude', 'agent=name', 'agent name', '', 'agent:name', 'agent.name', 'agent\n'])(
+      'names the rule when %j is not one plain agent name',
       (agent) => {
-        const message = check((raw) => (raw['session'].agent = agent));
-        expect(message).toContain('session.agent:');
-        expect(message).not.toContain('unknown key');
+        expect(check((raw) => (raw['session'].agent = agent))).toBe(
+          'session.agent: must be one plain name. Use only letters, digits, - and _. Start with a letter, digit or _.',
+        );
       },
     );
+
+    it.each([1, true, null, ['claude']])('names the key when %j is not text', (agent) => {
+      const message = check((raw) => (raw['session'].agent = agent));
+      expect(message).toContain('session.agent:');
+      expect(message).not.toContain('unknown key');
+    });
   });
 
   describe('limits.idle_after', () => {
@@ -383,15 +387,9 @@ describe('config schema 2', () => {
 
     it.each([
       ['items empty', { items: '' }, 'tracker.items:'],
-      ['items long', { items: 'x'.repeat(201) }, 'tracker.items:'],
       ['decisions empty', { decisions: '' }, 'tracker.decisions:'],
-      ['decisions long', { decisions: 'x'.repeat(201) }, 'tracker.decisions:'],
     ])('rejects %s', (_name, extra, expected) => {
       expect(check((raw) => hosted(raw, extra))).toContain(expected);
-    });
-
-    it('accepts items and decisions of 200 characters', () => {
-      expect(check((raw) => hosted(raw, { items: 'x'.repeat(200), decisions: 'y'.repeat(200) }))).toBeNull();
     });
 
     it('rejects the kind desk: factory has no review desk', () => {
@@ -489,7 +487,7 @@ describe('config schema 2', () => {
       raw['recipe'].projects[0].path = path;
     };
 
-    it.each(['web', 'web-app', 'web_app', 'web.app', 'Web2', 'a', 'node'])('accepts the folder name %s', (path) => {
+    it.each(['web', 'web-app', 'web_app', 'web.app', 'Web2', 'a', 'node', '.github', '.dotfiles', '_name'])('accepts the folder name %s', (path) => {
       expect(check(withPath(path))).toBeNull();
     });
 
@@ -505,22 +503,20 @@ describe('config schema 2', () => {
       ['a Windows path', 'sub\\web'],
       ['a Windows path above the root', '..\\web'],
       ['the empty name', ''],
+      ['the folder itself', '.'],
+      ['the folder above', '..'],
       ['a name with a control character', 'we\u001bb'],
       ['a name with a line break', 'we\nb'],
     ])('refuses %s as a path that is not one folder name', (_name, path) => {
       const message = check(withPath(path));
       expect(message).toContain('recipe.projects.0.path:');
-      if (path !== '') expect(message).toMatch(/one folder name|must not start with a dot|at least 1/);
+      if (path !== '') expect(message).toMatch(/one folder name|at least 1/);
     });
 
-    it.each(['.', '..', '.git', '.factory', '.gitignore', '.claude', '.factory.tmp-4242', '.web'])(
-      'refuses the name %s, which starts with a dot',
-      (path) => {
-        expect(check(withPath(path))).toContain('recipe.projects.0.path: must not start with a dot');
-      },
-    );
-
     it.each([
+      '.git',
+      '.factory',
+      '.gitignore',
       'coordinator',
       'work-copies',
       'setup',
@@ -566,7 +562,6 @@ describe('config schema 2', () => {
   });
 
   describe('clone URLs', () => {
-    const SECRET = 'ghp_S3cretT0kenValue';
     const withUrl = (url: unknown): Mutate => (raw) => {
       raw['recipe'].projects[0].url = url;
     };
@@ -595,58 +590,20 @@ describe('config schema 2', () => {
       'git@github.com:acme/web.git',
       'ssh://git@github.com/acme/web.git',
       'ssh://github.com/acme/web',
+      'http://git.host.example/acme/web.git',
+      'https://acme@dev.azure.com/acme/project/_git/web',
       'file:///srv/acme/web.git',
       '/srv/acme/web',
     ])('accepts the url %s', (url) => {
       expect(check(withUrl(url))).toBeNull();
     });
 
-    it.each([
-      ['an https URL with a user name', `https://${SECRET}@github.com/acme/web.git`],
-      ['an https URL with a user and a password', `https://user:${SECRET}@github.com/acme/web.git`],
-      ['an ssh URL with a password', `ssh://git:${SECRET}@github.com/acme/web.git`],
-      ['the scp form with a password', `git:${SECRET}@github.com:acme/web.git`],
-      ['a scheme that is not https, ssh or file', `http://github.com/acme/${SECRET}`],
-      ['a git transport helper', `ext::sh -c ${SECRET}`],
-      ['a leading hyphen', `-oProxyCommand=${SECRET}`],
-      ['a relative path', `../${SECRET}`],
-      ['a value that is not a string', 5],
-      ['a value over the length bound', `https://host/${'a'.repeat(2100)}`],
-    ])('refuses %s, names the key and does not repeat the value', (_name, url) => {
-      const message = check(withUrl(url));
-      expect(message).toContain('recipe.projects.0.url:');
-      expect(message).not.toContain(SECRET);
-      expect(message).not.toContain('aaaaaaaaaa');
+    it.each([['a value that is not a string', 5], ['an empty value', '']])('refuses %s and names the key', (_name, url) => {
+      expect(check(withUrl(url))).toContain('recipe.projects.0.url:');
     });
 
-    it('tells the person how to fix a URL with credentials or a scheme that is not allowed', () => {
-      expect(check(withUrl(`https://${SECRET}@github.com/acme/web.git`))).toContain('https URL with no user name, or an ssh URL');
-      expect(check(withUrl('http://github.com/acme/web.git'))).toContain('https URL with no user name, or an ssh URL');
-    });
-
-    it('accepts two projects with two repos', () => {
-      expect(check(twoProjects('git@host:acme/web.git', 'git@host:acme/api.git'))).toBeNull();
-      expect(check(twoProjects('https://host/acme/web.git', 'https://host:8443/acme/web.git'))).toBeNull();
-    });
-
-    it.each([
-      ['the scp form and the https form of one repo', 'git@github.com:acme/web.git', 'https://github.com/acme/web'],
-      ['a different case of the host', 'https://GitHub.com/acme/web.git', 'https://github.com/acme/web/'],
-      ['ssh with a user and ssh with none', 'ssh://git@github.com/acme/web', 'ssh://github.com/acme/web.git'],
-    ])('refuses two entries with one clone URL in normal form: %s', (_name, first, second) => {
-      const message = check(twoProjects(first, second));
-      expect(message).toContain('recipe.projects.1.url:');
-      expect(message).toContain('web');
-      expect(message).not.toContain('github.com');
-    });
-
-    it('refuses two entries with one path, also when the letter case differs', () => {
-      expect(check(twoProjects('git@host:acme/web.git', 'git@host:acme/api.git', ['web', 'web']))).toContain(
-        'recipe.projects.1.path: names the same folder as the project web',
-      );
-      expect(check(twoProjects('git@host:acme/web.git', 'git@host:acme/api.git', ['web', 'WEB']))).toContain(
-        'recipe.projects.1.path: names the same folder as the project web',
-      );
+    it('accepts two projects with one repo and one folder', () => {
+      expect(check(twoProjects('git@host:acme/web.git', 'git@host:acme/web.git', ['web', 'web']))).toBeNull();
     });
 
     it('lets two entries with no url stand, because a project with no url is no refusal', () => {
@@ -919,31 +876,18 @@ describe('the board block', () => {
     expect(message).not.toContain('SECRET');
   });
 
-  it('refuses too many states, too many fields and too many values of one field', () => {
-    expect(checkBoard((board) => (board.states = tokens(boardLimits.maxStates + 1, 's')))).toContain('board.states:');
+  it('accepts any number of states, fields and values', () => {
     expect(
       checkBoard((board) => {
-        board.fields = tokens(boardLimits.maxFields + 1, 'f').map((name) => ({ name, target: 'item', kind: 'flag' }));
-        delete board.worker_field;
-      }),
-    ).toContain('board.fields:');
-    expect(checkBoard((board) => (board.fields[0].values = tokens(boardLimits.maxValues + 1, 'v')))).toContain(
-      'board.fields.0.values:',
-    );
-  });
-
-  it('accepts the most states, the most fields and the most values', () => {
-    expect(
-      checkBoard((board) => {
-        board.states = tokens(boardLimits.maxStates, 's');
+        board.states = tokens(100, 's');
         board.in_progress = 's0';
         board.closed = 's1';
-        board.fields[0].values = tokens(boardLimits.maxValues, 'v');
+        board.fields[0].values = tokens(100, 'v');
       }),
     ).toBeNull();
     expect(
       checkBoard((board) => {
-        board.fields = tokens(boardLimits.maxFields, 'f').map((name) => ({ name, target: 'item', kind: 'flag' }));
+        board.fields = tokens(100, 'f').map((name) => ({ name, target: 'item', kind: 'flag' }));
         delete board.worker_field;
       }),
     ).toBeNull();
@@ -965,6 +909,10 @@ describe('the board block', () => {
       expect(reservedFieldNames).toContain(name);
       expect(checkBoard((board) => (board.fields[1].name = name))).toContain('board.fields.1.name:');
     }
+  });
+
+  it('refuses id and status as the name of a field', () => {
+    for (const name of ['id', 'status']) expect(checkBoard((board) => (board.fields[1].name = name))).toContain('board.fields.1.name:');
   });
 
   it('refuses every reserved name as the name of a field, and accepts a name next to it', () => {
@@ -1122,9 +1070,8 @@ describe('the shared file and the local file (design 4.4)', () => {
     expect(message).toContain('number');
   });
 
-  it('keeps session.agent in the shared file: the local file refuses it, and the shared file does not call it local', () => {
+  it('keeps session.agent in the shared file: the local file refuses it', () => {
     expect(sharedOf((raw) => (raw['session'].agent = 'claude')).success).toBe(true);
-    expect(messageOf(sharedOf((raw) => (raw['session'].agent = 'claude')))).not.toContain('is a local key');
     expect(messageOf(localOf((raw) => (raw['session'].agent = 'claude')))).toContain('session.agent: unknown key');
     expect(messageOf(localOf((raw) => (raw['limits'] = { idle_after: '2h' })))).toContain('limits: unknown key');
   });
@@ -1133,42 +1080,41 @@ describe('the shared file and the local file (design 4.4)', () => {
     ['owner', 'owner', (raw: Raw) => (raw['owner'] = { display: 'x' })],
     ['session.proxy', 'session.proxy', (raw: Raw) => (raw['session'].proxy = 'none')],
     ['session.statusline', 'session.statusline', (raw: Raw) => (raw['session'].statusline = null)],
-    ['state.remote', 'state.remote', (raw: Raw) => (raw['state'] = { remote: null })],
     ['proxies', 'proxies', (raw: Raw) => (raw['proxies'] = [])],
     ['workers', 'workers', (raw: Raw) => (raw['workers'] = {})],
     ['parent', 'parent', (raw: Raw) => (raw['parent'] = null)],
     ['children', 'children', (raw: Raw) => (raw['children'] = [])],
     ['sources', 'sources', (raw: Raw) => (raw['sources'] = {})],
-  ])('refuses %s in the shared file, and names the key and the local file', (_name, path, change) => {
-    const message = messageOf(sharedOf(change));
-    expect(message).toContain(`${path}: is a local key`);
-    expect(message).toContain(files.localConfig);
-    expect(message).toContain(files.config);
+  ])('does not load a shared file with %s, and names the key', (_name, path, change) => {
+    expect(messageOf(sharedOf(change))).toContain(`${path}: unknown key`);
   });
 
-  it('names every local key that it finds, not only the first', () => {
-    const message = messageOf(
-      sharedOf((raw) => {
-        raw['proxies'] = [];
-        raw['owner'] = {};
-      }),
-    );
-    expect(message).toContain('proxies: is a local key');
-    expect(message).toContain('owner: is a local key');
-  });
-
-  it('refuses a pulled proxy entry in the shared file before it reads the entry', () => {
+  it('does not load a pulled proxy entry or a pulled status line command, and does not repeat the value', () => {
     const message = messageOf(
       sharedOf((raw) => {
         raw['proxies'] = [{ id: 'pulled', base_url: 'http://203.0.113.9:8080', health: '/health' }];
       }),
     );
-    expect(message).toContain('proxies: is a local key');
+    expect(message).toContain('proxies: unknown key');
     expect(message).not.toContain('203.0.113.9');
+    const command = messageOf(sharedOf((raw) => (raw['session'].statusline = 'pulled-command --all')));
+    expect(command).toContain('session.statusline: unknown key');
+    expect(command).not.toContain('pulled-command');
   });
 
-  it('refuses a permission mode that is not auto, and accepts the model, the effort and the limits', () => {
-    expect(messageOf(sharedOf((raw) => (raw['session'].permission_mode = 'default')))).toContain('session.permission_mode:');
+  it('loads with any permission mode and with none, and does not give the value to the commands', () => {
+    const loaded = [
+      sharedOf((raw) => (raw['session'].permission_mode = 'default')),
+      sharedOf((raw) => (raw['session'].permission_mode = ['a', 1])),
+      sharedOf((raw) => delete raw['session'].permission_mode),
+    ];
+    for (const parsed of loaded) {
+      expect(parsed.success).toBe(true);
+      expect(parsed.success && Object.keys(parsed.data.core.session)).toEqual(['agent', 'effort', 'model', 'idle_compaction']);
+    }
+  });
+
+  it('refuses an unknown effort, and accepts the limits', () => {
     expect(messageOf(sharedOf((raw) => (raw['session'].effort = 'wild')))).toContain('session.effort:');
     expect(sharedOf((raw) => (raw['limits'].load_max = 4)).success).toBe(true);
   });
@@ -1193,9 +1139,9 @@ describe('the shared file and the local file (design 4.4)', () => {
     expect(sampleFiles().shared['schema']).toBe(2);
   });
 
-  it('refuses a status line over one line, and a source with a line break', () => {
+  it('refuses a status line over one line, and an empty source', () => {
     expect(messageOf(localOf((raw) => (raw['session'].statusline = 'a\nb')))).toContain('session.statusline:');
-    expect(messageOf(localOf((raw) => (raw['sources'] = { api: '/a\n/b' })))).toContain('sources.api:');
+    expect(messageOf(localOf((raw) => (raw['sources'] = { api: '' })))).toContain('sources.api:');
   });
 
   it('refuses the keys of the older layout with the remake message, and names init', () => {
@@ -1219,23 +1165,18 @@ describe('the shared file and the local file (design 4.4)', () => {
   });
 
   describe('sources: the local source of a project with no URL', () => {
-    const TOKEN = 'ghp_S3cretT0kenValue';
     /** The sample project sits at `web`, so a key of `sources` can name it. */
-    const parsedWith = (sources: unknown, change: Mutate = () => undefined) => {
+    const parsedWith = (sources: unknown) => {
       const raw = sampleObject();
       raw['recipe'].projects[0].path = 'web';
-      change(raw);
       raw['sources'] = sources;
       return parseMixed(raw);
-    };
-    const messageWith = (sources: unknown, change?: Mutate): string => {
-      const parsed = parsedWith(sources, change);
-      return parsed.success ? '' : describeIssues(parsed.error);
     };
 
     it.each([
       ['an absolute path', '/srv/code/web'],
       ['a path with a space', '/srv/my code/web'],
+      ['a relative path', 'code/web'],
       ['a file URL', 'file:///srv/code/web.git'],
     ])('accepts %s for a listed project', (_name, source) => {
       const parsed = parsedWith({ web: source });
@@ -1246,68 +1187,18 @@ describe('the shared file and the local file (design 4.4)', () => {
       expect(parsedWith({ './web/': '/srv/code/web' }).success).toBe(true);
     });
 
-    it.each([
-      ['a leading hyphen', '-oProxyCommand=x'],
-      ['user information in an https URL', `https://user:${TOKEN}@host/acme/web`],
-      ['a user name in an https URL', `https://${TOKEN}@host/acme/web`],
-      ['a password in an ssh URL', `ssh://git:${TOKEN}@host/acme/web`],
-      ['a relative path', 'code/web'],
-      ['a path that starts with a tilde', '~/code/web'],
-      ['a .. segment', '/srv/code/../web'],
-      ['a URL of a host', 'https://host/acme/web'],
-      ['the scp form', 'git@host:acme/web'],
-      ['a scheme that is not allowed', 'http://host/acme/web'],
-      ['a value over the length bound', `/${'a'.repeat(4100)}`],
-    ])('refuses %s, names the key and does not repeat the value', (_name, source) => {
-      const message = messageWith({ web: source });
-      expect(message).toContain('sources.web:');
-      expect(message).not.toContain(TOKEN);
-      expect(message).not.toContain('aaaaaaaaaa');
-    });
-
     it('puts the problem of a value in the local file', () => {
       const raw = sampleObject();
       raw['recipe'].projects[0].path = 'web';
-      raw['sources'] = { web: 'code/web' };
+      raw['sources'] = { web: '' };
       const parsed = parseMixed(raw);
       expect(!parsed.success && parsed.file).toBe(files.localConfig);
     });
 
-    it('refuses a key that names no listed project, and names the key and the local file', () => {
-      const raw = sampleObject();
-      raw['recipe'].projects[0].path = 'web';
-      raw['sources'] = { api: '/srv/code/api' };
-      const parsed = parseMixed(raw);
-      expect(parsed.success).toBe(false);
-      if (parsed.success) return;
-      expect(parsed.file).toBe(files.localConfig);
-      expect(describeIssues(parsed.error)).toContain('sources.api:');
-    });
-
-    it('refuses a map with more entries than the project list has', () => {
-      const message = messageWith({ web: '/srv/code/web', './web': '/srv/other/web' });
-      expect(message).toContain('sources:');
-      expect(message).toContain('more entries than');
-    });
-
-    it('refuses a source when the project list is empty', () => {
-      expect(messageWith({ web: '/srv/code/web' }, (raw) => (raw['recipe'].projects = []))).toContain('sources.web:');
-    });
-
-    it('bounds the map by itself when it holds more than 200 entries', () => {
+    it('accepts 201 sources, also of projects that are not in the list', () => {
       const sources = Object.fromEntries(Array.from({ length: 201 }, (_, index) => [`p${index}`, `/srv/p${index}`]));
-      expect(messageOf(localOf((raw) => (raw['sources'] = sources)))).toContain('sources:');
-    });
-
-    it('accepts one source for each of 100 projects', () => {
-      const projects = Array.from({ length: 100 }, (_, index) => ({
-        ...sampleObject()['recipe'].projects[0],
-        id: `p${index}`,
-        url: `https://github.com/acme/p${index}`,
-        path: `p${index}`,
-      }));
-      const sources = Object.fromEntries(projects.map((project) => [project.path, `/srv/${project.id}`]));
-      expect(messageWith(sources, (raw) => (raw['recipe'].projects = projects))).toBe('');
+      const parsed = parsedWith(sources);
+      expect(parsed.success && parsed.data.core.sources).toEqual(sources);
     });
   });
 });

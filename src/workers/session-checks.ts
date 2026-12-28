@@ -1,4 +1,4 @@
-import { notReady, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { notReady, type CliResult } from '../cli/errors.js';
 import { holdsAnyOwnCommand, hookSettingsPlaceOf, missingHookEvents, turnsHooksOff } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { processStartSecondOf } from '../core/process-start.js';
@@ -6,14 +6,15 @@ import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { isRecord } from '../migrate/inspect.js';
 import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
+import { layoutOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
-import type { OwnSessionRead } from './last-seen.js';
+import { promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
 import { requireWorkerFolder } from './folder.js';
 import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath, type WorkerRecord } from './registry.js';
 
 /**
  * The checks that `worker reset` and `self reset` share before they type a line into a session pane. Each check stands alone and
- * returns a `CliResult`: a session that is not ready is exit 3, and a link where a plain file must be is exit 4. A command that
+ * returns a `CliResult`: a session that is not ready is exit 3. A command that
  * names `again` gets it back in the remedy line, as the command to run again after the fix (without the program name).
  */
 
@@ -62,14 +63,11 @@ export const isLineAfterStart = (eventAt: string, start: number, boundary: 'stri
 };
 
 /**
- * Compare the last-seen time with the process start. Reset and watch use a strict bound on the elapsed-time estimate.
- * Refresh, stop and status use the first millisecond of the start second from `ps`. A report in that second counts, but an earlier
- * second does not. Refuse an invalid timestamp in either case (exit 3).
+ * Compare the last-seen time with the elapsed-time estimate of the process start, for reset and watch. An event that is not later,
+ * and an invalid timestamp, are exit 3.
  */
-export const requireLineAfterStart = (
-  eventAt: string, start: number, again: string, boundary: 'strict' | 'inclusive' = 'strict',
-): CliResult<void> => {
-  if (isLineAfterStart(eventAt, start, boundary)) return ok(undefined);
+export const requireLineAfterStart = (eventAt: string, start: number, again: string): CliResult<void> => {
+  if (isLineAfterStart(eventAt, start, 'strict')) return ok(undefined);
   return notReady(
     LINE_NOT_LATER,
     `Wait until the session reports, or look at the pane in tmux. Then run "${commandText(again)}" again.`,
@@ -77,7 +75,7 @@ export const requireLineAfterStart = (
 };
 
 export interface ResumeFileRequest {
-  /** The folders above the file, from the top down. Each one is checked: a link is exit 4. */
+  /** The folders above the file, from the top down. */
   readonly folders: readonly NamedPath[];
   readonly file: NamedPath;
   readonly again: string;
@@ -89,9 +87,9 @@ export interface ResumeFile {
 }
 
 /**
- * The resume notes file must be a plain file with text. It is read through `readCheckedFile`, so no link is followed and no more
- * than `maxFileBytes` are read. A file that is missing, empty (also only white space), above the limit or of the wrong kind is
- * exit 3, and the refusal names the file. A link, in the file or in a folder above it, is exit 4. The text is not repeated.
+ * The resume notes file must be a file with text. It is read through `readCheckedFile`, so no more than `maxFileBytes` are read. A
+ * file that is missing, empty (also only white space), above the limit or of the wrong kind is exit 3, and the refusal names the
+ * file. The text is not repeated.
  */
 export const requireResumeFile = async (deps: Deps, request: ResumeFileRequest): Promise<CliResult<ResumeFile>> => {
   const { folders, file, again } = request;
@@ -100,14 +98,7 @@ export const requireResumeFile = async (deps: Deps, request: ResumeFileRequest):
   if (!read.ok) return read;
   const found = read.value;
   if (found.state === 'absent') return notReady(`${file.what} is missing: ${file.path}`, write);
-  if (found.state === 'invalid') {
-    return found.cause === 'link'
-      ? safetyRefusal(
-          `cannot use ${file.path}: ${found.reason}`,
-          `Replace the link with a plain file that holds the notes. Then run "${commandText(again)}" again.`,
-        )
-      : notReady(`cannot use ${file.path}: ${found.reason}`, write);
-  }
+  if (found.state === 'invalid') return notReady(`cannot use ${file.path}: ${found.reason}`, write);
   if (found.text.trim() === '') return notReady(`${file.what} is empty: ${file.path}`, write);
   const info = await deps.fs.statInfo(file.path);
   if (!info.ok) return info;
@@ -137,7 +128,6 @@ const settingsPartsOf = (folder: string): { readonly folders: readonly NamedPath
  * The hook events that lack the own command, the idle value, and the key that turns every hook off, of a parsed settings file.
  * An absent file has no own hook.
  * A file that does not parse, exceeds the limit or has the wrong kind has its own state.
- * A link at the session folder, its `.claude` folder or the file stops the read. Parent folders are not checked.
  */
 export type HookSettingsRead =
   | {
@@ -148,20 +138,17 @@ export type HookSettingsRead =
       readonly hasOwnHook: boolean;
       readonly hooksOff: boolean;
     }
-  | { readonly state: 'not-parsed'; readonly file: string }
-  | { readonly state: 'link'; readonly file: string; readonly reason: string; readonly part: 'file' | 'folder' };
+  | { readonly state: 'not-parsed'; readonly file: string };
 
 /**
  * Read the hook settings file of the session folder and name the events that lack the own command, with the own matcher where an
- * event needs one (`missingHookEvents`). Refuse a link at the session folder, its `.claude` folder or the file.
- * Parent folders are not checked. The read changes nothing.
+ * event needs one (`missingHookEvents`). The read changes nothing.
  */
 export const readHookSettings = async (deps: Deps, folder: string): Promise<CliResult<HookSettingsRead>> => {
   const { folders, file } = settingsPartsOf(folder);
   const read = await readCheckedFile(deps, folders, file, maxFileBytes);
   if (!read.ok) return read;
   const found = read.value;
-  if (found.state === 'invalid' && found.cause === 'link') return ok({ state: 'link', file: file.path, reason: found.reason, part: found.part });
   if (found.state === 'invalid') return ok({ state: 'not-parsed', file: file.path });
   if (found.state === 'absent') {
     return ok({ state: 'plain', file: file.path, missing: hookNames.events, idleCompaction: null, hasOwnHook: false, hooksOff: false });
@@ -185,9 +172,9 @@ export const readHookSettings = async (deps: Deps, folder: string): Promise<CliR
 };
 
 /** Read the hook settings of a recorded worker. Check a folder of the user before access. */
-export const readWorkerHookSettings = async (deps: Deps, home: string, worker: WorkerRecord): Promise<CliResult<HookSettingsRead>> => {
+export const readWorkerHookSettings = async (deps: Deps, worker: WorkerRecord): Promise<CliResult<HookSettingsRead>> => {
   if (worker.folder !== undefined) {
-    const checked = await requireWorkerFolder(deps, home, worker);
+    const checked = await requireWorkerFolder(deps, worker);
     if (!checked.ok) return checked;
   }
   return readHookSettings(deps, workerFolderOf(worker));
@@ -199,7 +186,7 @@ export const hooksOffReason = (file: string): string =>
 
 /**
  * The settings file of the session folder that turns every hook off, or null. The failure is a fault of the file system only. A
- * folder that is gone, a link, or not fit for a launch does not keep its session: a stop and a dismiss can still end it.
+ * folder that is gone, or not fit for a launch does not keep its session: a stop and a dismiss can still end it.
  */
 export const hooksOffFileOf = async (deps: Deps, worker: WorkerRecord): Promise<CliResult<string | null>> => {
   const read = await readHookSettings(deps, workerFolderOf(worker));
@@ -207,56 +194,65 @@ export const hooksOffFileOf = async (deps: Deps, worker: WorkerRecord): Promise<
   return ok(read.value.state === 'plain' && read.value.hooksOff ? read.value.file : null);
 };
 
-/** What the last-seen line says about the program that runs now in the pane of a worker. */
-export type LiveSessionRead =
-  | OwnSessionRead
-  /** The event is not from the process of the pane, or the start of that process is not known. */
-  | { readonly state: 'unknown'; readonly why: 'not-current'; readonly reason: string }
-  /** The settings file turns every hook off, so the last event says nothing about the work after it. */
-  | { readonly state: 'unknown'; readonly why: 'hooks-off'; readonly reason: string; readonly file: string };
-
 export interface LiveSessionRequest {
   readonly home: string;
   readonly workerId: string;
   /** The process of the live pane of the worker. */
   readonly pid: number;
-  /** The first millisecond of the start second of the process, when the caller read it. */
-  readonly startMs?: number;
+  readonly again: string;
 }
 
-/**
- * The last-seen line of a worker with a live pane, as a fact about the session that runs now. The state is unknown when the settings
- * of its folder turn every hook off, and when the event is older than the start second of the process. A worker with no valid
- * record has no known folder, so only the time counts. The failure is a fault of the file system only.
- */
-export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<LiveSessionRead>> => {
-  const record = await readWorkerRecord(deps, request.home, request.workerId);
+type ReportedSession = Extract<OwnSessionRead, { state: 'valid' }>;
+type UnknownSession = Extract<OwnSessionRead, { state: 'unknown' }>;
+
+/** Read the event after the process check so a turn that starts during that check is visible. */
+const readCurrentSession = async <T extends ReportedSession>(
+  deps: Deps, pid: number, read: () => Promise<CliResult<T | UnknownSession>>,
+): Promise<CliResult<T | UnknownSession>> => {
+  const start = await processStartSecondOf(deps, pid);
+  if (!start.ok) return ok({ state: 'unknown', reason: start.error });
+  const seen = await read();
+  if (!seen.ok || seen.value.state === 'unknown') return seen;
+  const eventAt = seen.value.line[lastSeen.keys.eventAt];
+  if (eventAt === null || promptStateOf(seen.value.line, 'required') === null) {
+    return ok({ state: 'unknown', reason: 'the last-seen line does not show its state' });
+  }
+  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen.value : { state: 'unknown', reason: LINE_NOT_LATER });
+};
+
+export const readLiveCoordinator = async (deps: Deps, home: string, pid: number) => {
+  const hooks = await requireOwnHooks(deps, { folder: layoutOf(home).coordinatorDir, then: commands.refresh });
+  if (!hooks.ok) return ok({ state: 'unknown', reason: hooks.error.message } as const);
+  return readCurrentSession(deps, pid, async () => {
+    const seen = await readOwnCoordinatorSession(deps, home);
+    if (!seen.ok) return seen;
+    if (seen.value.state === 'valid') return ok(seen.value);
+    return ok({ state: 'unknown', reason: seen.value.state === 'absent' ? 'the session pointer is absent' : seen.value.reason });
+  });
+};
+
+/** Read the hooks before the final event read. The event must belong to the process that runs now. */
+export const readLiveSession = async (deps: Deps, request: LiveSessionRequest): Promise<CliResult<OwnSessionRead>> => {
+  const { home, workerId, pid, again } = request;
+  const record = await readWorkerRecord(deps, home, workerId);
   if (!record.ok) return record;
-  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, record.value.record) : ok(null);
-  if (!file.ok) return file;
-  if (file.value !== null) return ok({ state: 'unknown', why: 'hooks-off', reason: hooksOffReason(file.value), file: file.value });
-  const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;
-  if (eventAt === null) return ok(seen);
-  const start = request.startMs === undefined ? await processStartSecondOf(deps, request.pid) : ok(request.startMs);
-  if (!start.ok) return ok({ state: 'unknown', why: 'not-current', reason: start.error });
-  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen : { state: 'unknown', why: 'not-current', reason: LINE_NOT_LATER });
+  if (record.value.state !== 'valid') return ok({ state: 'unknown', reason: `the ${roles.worker} has no valid record` });
+  const folder = await requireWorkerFolder(deps, record.value.record, again);
+  if (!folder.ok) return folder;
+  const hooks = await requireOwnHooks(deps, { folder: workerFolderOf(record.value.record), then: again, worker: workerId });
+  if (!hooks.ok) return ok({ state: 'unknown', reason: hooks.error.message });
+  return readCurrentSession(deps, pid, () => readOwnLastSeen(deps, home, workerId));
 };
 
 /**
  * The hook settings file of the session folder must hold the own command of every hook event of the fixed list, and must not turn
  * every hook off (`readHookSettings`). The caller sees what the session does through these events. A missing event, the key that
- * turns every hook off, a file that is not there and a file that does not parse are exit 3. A link is exit 4.
+ * turns every hook off, a file that is not there and a file that does not parse are exit 3.
  */
 export const requireOwnHooks = async (deps: Deps, request: SettingsRequest): Promise<CliResult<void>> => {
   const settings = await readHookSettings(deps, request.folder);
   if (!settings.ok) return settings;
   const found = settings.value;
-  if (found.state === 'link') {
-    return safetyRefusal(
-      `cannot use ${found.file}: ${found.reason}`,
-      `Replace the link with a plain ${found.part}. Run "${commandText(commands.upgrade)}", then "${commandText(request.then)}".`,
-    );
-  }
   if (found.state === 'plain' && found.hooksOff) {
     const start = request.worker === undefined
       ? `Then run "${commandText(commands.reboot)}" outside the tmux session.`

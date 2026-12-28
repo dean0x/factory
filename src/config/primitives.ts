@@ -1,4 +1,4 @@
-import { isAbsolute, posix } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 
 const MAX_PATH_CHARS = 4096;
@@ -8,6 +8,7 @@ const MAX_SLUG_LENGTH = 40;
 const BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 
+/** True for the form of a login of GitHub. `init` takes a detected login only in this form. */
 export const isGithubLogin = (text: string): boolean => GITHUB_LOGIN_PATTERN.test(text);
 
 export const isSlug = (text: string): boolean => SLUG_PATTERN.test(text);
@@ -30,9 +31,6 @@ export const durationMinutes = (text: string, min: number, max: number): number 
   return minutes >= min && minutes <= max ? minutes : null;
 };
 
-/** A folder path without its `.` segments and its slashes at the end, so two ways to write one path give one key. */
-export const folderKey = (path: string): string => posix.normalize(path).replace(/\/+$/, '');
-
 /** Make a slug from free text, or null when nothing is left. */
 export const slugify = (text: string): string | null => {
   const slug = text
@@ -52,8 +50,6 @@ export const pathText = z.string().min(1).max(MAX_PATH_CHARS);
 
 /** An absolute path of at most 4096 characters, as a per-user file holds it. */
 export const absolutePath = pathText.refine((path) => isAbsolute(path), 'must be an absolute path');
-
-export const githubLogin =z.string().regex(GITHUB_LOGIN_PATTERN, 'must be a GitHub login');
 
 export const branchName = z.string().regex(BRANCH_PATTERN, 'must be a branch name');
 

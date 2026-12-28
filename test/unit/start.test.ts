@@ -11,7 +11,7 @@ import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
 import { coordinatorReadArgs } from '../../src/launch/tmux.js';
 import {
-  activeMachine, commands, env, files, hookNames, schemaIds, stateLock, tmuxNames,
+  commands, env, hookNames, tmuxNames,
   trackedFiles,
 } from '../../src/names.js';
 import { SHARE_LIST_PART, STATE_GITIGNORE } from '../../src/state/files.js';
@@ -32,7 +32,7 @@ import {
   type RunCall,
 } from '../helpers/fake-deps.js';
 import { CLAUDE_ENV, lastEventOf, seedConversations } from '../helpers/conversation.js';
-import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
+import { gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { recordedScreen } from '../helpers/screens.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
@@ -53,10 +53,7 @@ const STATE_DIR = '/w/node/.factory';
 const GIT_DIR = '/w/node/.factory/.git';
 const GITIGNORE = '/w/node/.gitignore';
 const RUNTIME_DIR = '/w/node/.factory/state';
-const MACHINE_ID_FILE = '/w/node/.factory/state/machine-id';
-const MARK_FILE = '/w/node/.factory/active-machine.json';
 const PROXY_URL = 'http://127.0.0.1:8080/secret-path';
-const REMOVE_PROXY_VARIABLE = 'set-environment -t =demo -r ANTHROPIC_BASE_URL';
 const SET_SESSION_MARKER = `set-environment -t =demo ${env.session} demo`;
 const KEEP_PANE = 'set-option -w -t =demo:view remain-on-exit on';
 const LAUNCH_BASE = [
@@ -99,7 +96,6 @@ interface Setup {
   /** The current folder. Default: /w. */
   readonly cwd?: string;
   /** False: the factory list has no entry for the home. Default: true. */
-  readonly registered?: boolean;
   /** False: the home has no coordinator folder. Default: true. */
   readonly coordinatorFolder?: boolean;
   /** The text of coordinator/CLAUDE.md. Default: the blocks as the package renders them for the config. False: no file. */
@@ -126,28 +122,20 @@ interface Setup {
    * The state folder is a git repo of its own. It answers the status, the identity, the staging and the commit.
    * `status` is the porcelain text of `git status` (default: no change). `commitExit` is the exit code of the commit.
    */
-  readonly stateRepo?: { readonly status?: string; readonly commitExit?: number; readonly configListExit?: number; readonly mark?: string };
-  /** What `git --version` prints. Default: a git that is new enough. */
-  readonly gitVersion?: string;
+  readonly stateRepo?: { readonly status?: string; readonly commitExit?: number };
 }
 
 /**
  * A fake of git. It knows the top folder of the work tree, and for the home it answers the questions of the root checks:
  * the top of the work tree, the tracked paths and the ignore rules. The tmux log does not record its calls.
  */
-const gitAnswer = (setup: Setup, mark = setup.stateRepo?.mark, { handler } = gitHandler({
-  saves: { [STATE_DIR]: mark === undefined ? {} : { files: { [files.activeMachine]: mark } } },
-})) => (call: RunCall) => {
-  if (call.args.length === 1 && call.args[0] === '--version') return exited(0, setup.gitVersion ?? DEFAULT_GIT_VERSION);
+const gitAnswer = (setup: Setup, { handler } = gitHandler({ saves: { [STATE_DIR]: {} } })) => (call: RunCall) => {
   const command = withoutStateWords(call.args).slice(2).join(' ');
   if (setup.stateRepo !== undefined && call.args[1] === STATE_DIR) {
     if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
     if (command === '--no-optional-locks status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.stateRepo.status ?? '');
     if (command === 'config user.name' || command === 'config user.email') return exited(0, 'Git User\n');
     if (command === 'rev-parse --absolute-git-dir') return exited(0, `${GIT_DIR}\n`);
-    if (command.startsWith('config --list --show-scope') && setup.stateRepo.configListExit !== undefined) {
-      return exited(setup.stateRepo.configListExit, '', "error: unknown option `show-scope'\n");
-    }
     const exit = setup.stateRepo.commitExit ?? 0;
     if (command.includes(' commit ') || (exit !== 0 && command.startsWith('update-ref '))) return exited(exit);
     if (/^(add|rm|reset)\b/.test(command)) return exited(0);
@@ -181,7 +169,7 @@ const withProxy = (onFail: 'stop' | 'direct'): FactoryConfig => {
 
 const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
   const { handler, log } = tmuxHandler(setup.tmux);
-  // The state folder is a git repo of its own, as `init` makes it, so the mark of the active machine can be committed.
+  // The state folder is a git repo of its own, as `init` makes it.
   const git = gitAnswer({ ...setup, stateRepo: setup.stateRepo ?? {} });
   const tty = setup.tty ?? false;
   const deps = createFakeDeps({
@@ -214,7 +202,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
     deps.seedDir(`${HOME}/${path}`);
   }
   for (const path of setup.tracked ?? []) if (!deps.files.has(`${HOME}/${path}`)) deps.seed(`${HOME}/${path}`, 'text\n');
-  if (setup.registered !== false) registerRoot(deps, HOME, config.core.node.id);
+  registerRoot(deps, HOME, config.core.node.id);
   return { deps, tmux: log };
 };
 
@@ -240,7 +228,6 @@ describe('start:a new session', () => {
       '-V',
       'has-session -t =demo',
       `new-session -d -s demo -n view -c ${COORDINATOR} -- ${[...LAUNCH_BASE, ...LAUNCH_DIRS].join(' ')} ; ${KEEP_PANE}`,
-      REMOVE_PROXY_VARIABLE,
       SET_SESSION_MARKER,
       'set-option -p -t =demo:view.{left} @node demo',
       'set-option -t =demo: @factory_home /w/node',
@@ -317,22 +304,6 @@ describe('start:a new session', () => {
     expect(launch.indexOf('PATH=/opt/claude/bin:/bin')).toBeLessThan(launch.indexOf('claude'));
   });
 
-  it('removes the proxy variable from the environment of the session only, before any other window or pane exists', async () => {
-    const { deps, tmux } = make();
-    await succeeded(deps);
-    const commands = tmux.commands();
-    const removal = commands.indexOf(REMOVE_PROXY_VARIABLE);
-    expect(removal).toBe(commands.findIndex((line) => line.startsWith('new-session')) + 1);
-    expect(removal).toBeLessThan(commands.findIndex((line) => line.startsWith('split-window')));
-    expect(removal).toBeLessThan(commands.findIndex((line) => line.startsWith('new-window')));
-    const environmentCalls = tmux.calls.filter((call) => call.args[0] === 'set-environment' || call.args[0] === 'setenv');
-    expect(environmentCalls.map((call) => call.args)).toEqual([
-      ['set-environment', '-t', '=demo', '-r', 'ANTHROPIC_BASE_URL'],
-      ['set-environment', '-t', '=demo', env.session, 'demo'],
-    ]);
-    expect(tmux.calls.some((call) => call.args.includes('-g'))).toBe(false);
-  });
-
   it('puts the session marker in the environment of the session only, before any other window or pane exists', async () => {
     const { deps, tmux } = make();
     await succeeded(deps);
@@ -344,13 +315,12 @@ describe('start:a new session', () => {
     expect(tmux.calls.some((call) => call.args.includes(env.session) && call.args.includes('-g'))).toBe(false);
   });
 
-  it('removes the variable from the session also when the config names a proxy, and never sets it there', async () => {
+  it('puts no proxy in the environment of the session when the config names a proxy', async () => {
     const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers });
     await succeeded(deps);
-    expect(tmux.commands()).toContain(REMOVE_PROXY_VARIABLE);
-    const environmentCalls = tmux.calls.filter((call) => call.args[0] === 'set-environment');
-    expect(environmentCalls).toHaveLength(2);
-    expect(JSON.stringify(environmentCalls)).not.toContain('127.0.0.1');
+    expect(tmux.calls.filter((call) => call.args[0] === 'set-environment').map((call) => call.args)).toEqual([
+      ['set-environment', '-t', '=demo', env.session, 'demo'],
+    ]);
   });
 
   it('runs every tmux call with the environment of the process, so the panes get the locale of the person', async () => {
@@ -475,35 +445,13 @@ describe('start:the reviews folder', () => {
     expect(deps.modes.get(REVIEWS)).toBe(0o700);
   });
 
-  it('keeps the files of a folder that is there, and sets its mode to 0700', async () => {
+  it('keeps the files and the mode of a folder that is there', async () => {
     const { deps } = make();
     deps.seed(`${REVIEWS}/item-1.md`, 'Looks fine.\n');
     deps.modes.set(REVIEWS, 0o755);
     await succeeded(deps);
     expect(deps.files.get(`${REVIEWS}/item-1.md`)).toBe('Looks fine.\n');
-    expect(deps.modes.get(REVIEWS)).toBe(0o700);
-  });
-
-  it.each([
-    ['a folder that another user owns', (deps: FakeDeps) => deps.owners.set(REVIEWS, (deps.uid ?? 0) + 1)],
-    ['a folder that a group can write', (deps: FakeDeps) => deps.modes.set(REVIEWS, 0o770)],
-  ])('is a security stop, and starts no session, for %s', async (_name, change) => {
-    const { deps, tmux } = make();
-    deps.seedDir(REVIEWS);
-    change(deps);
-    const result = await startFactory(deps);
-    expect(!result.ok && exitCodeOf[result.error.kind]).toBe(4);
-    expect(!result.ok && result.error.message).toContain(REVIEWS);
-    expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
-  });
-
-  it('is a security stop for a link, and starts no session', async () => {
-    const links: Record<string, string> = {};
-    const { deps, tmux } = make({ links });
-    links[REVIEWS] = '/elsewhere';
-    const result = await startFactory(deps);
-    expect(!result.ok && exitCodeOf[result.error.kind]).toBe(4);
-    expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
+    expect(deps.modes.get(REVIEWS)).toBe(0o755);
   });
 
   it('is a failure for a file in the place of the folder, and starts no session', async () => {
@@ -720,10 +668,10 @@ describe('start:a session that runs already', () => {
   it.each([
     ['another home', { demo: '/w/other-factory' }],
     ['no home option', { demo: null }],
-  ])('refuses with exit kind safety for a session with %s, and the remedy names factory shutdown', async (_name, sessions) => {
+  ])('refuses with exit 3 for a session with %s, and the remedy names factory shutdown', async (_name, sessions) => {
     const { deps, tmux } = make({ tmux: { sessions } });
     const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'not-ready' } });
     if (!result.ok) {
       expect(result.error.message).toBe('a tmux session demo belongs to another factory folder');
       expect(result.error.hint).toContain('Run "factory shutdown" in the factory folder that owns the session, or end that session by hand.');
@@ -813,50 +761,6 @@ describe('start:the tools', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.message).toContain('cannot read the version of tmux');
   });
-
-  describe('the version of git', () => {
-    it.each([
-      ['git version 2.25.1\n', 'git 2.25 is older than 2.26'],
-      ['git version 1.8.3.1\n', 'git 1.8 is older than 2.26'],
-      ['', 'cannot read the version of git'],
-      ['git master\n', 'cannot read the version of git'],
-    ])('refuses %j with exit 1, the remedy, and no session', async (gitVersion, shown) => {
-      const { deps, tmux } = make({ gitVersion });
-      const result = await startFactory(deps);
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(shown) } });
-      if (!result.ok) {
-        expect(exitCodeOf[result.error.kind]).toBe(1);
-        expect(result.error.hint).toContain('factory doctor');
-      }
-      expect(tmux.commands()).toEqual(['-V']);
-      expect(tmux.sessions().size).toBe(0);
-    });
-
-    it('names git with the other problems of the tools', async () => {
-      const { deps } = make({ tools: ['tmux'], gitVersion: 'git version 2.25.1\n' });
-      const result = await startFactory(deps);
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.error.message).toContain('claude is not on PATH');
-        expect(result.error.message).toContain('git 2.25 is older than 2.26');
-      }
-    });
-
-    it('goes on for git 2.26', async () => {
-      const { deps } = make({ gitVersion: 'git version 2.26.0\n' });
-      expect((await startFactory(deps)).ok).toBe(true);
-    });
-
-    it('names the problem in a dry run, says that a real run stops, and starts nothing', async () => {
-      const { deps, tmux } = make({ gitVersion: 'git version 2.25.1\n' });
-      const output = await succeeded(deps, { dryRun: true });
-      expect(output.failed).toBe(false);
-      expect(output.lines.filter((line) => line.level === 'warn').map((line) => line.text)).toEqual([
-        'git 2.25 is older than 2.26 (factory needs git 2.26 or later; update git). A real run stops here.',
-      ]);
-      expect(tmux.calls.filter((call) => call.args[0] === 'new-session')).toEqual([]);
-    });
-  });
 });
 
 describe('start:a step that fails', () => {
@@ -871,7 +775,7 @@ describe('start:a step that fails', () => {
     expect(tmux.sessions().has('demo')).toBe(false);
   });
 
-  it('removes the session when the removal of the proxy variable fails, before any other window exists', async () => {
+  it('removes the session when the session marker can not be set, before any other window exists', async () => {
     const { deps, tmux } = make({ tmux: { failing: 'set-environment' } });
     const result = await startFactory(deps);
     expect(result.ok).toBe(false);
@@ -941,15 +845,6 @@ describe('start:--dry-run', () => {
     const output = await succeeded(deps, { dryRun: true });
     const text = output.lines.map((line) => line.text).join('\n');
     expect(text).toContain(`tmux split-window -d -h -t =demo:view -c ${COORDINATOR} -- ${BOARD_WORDS.map(shellWord).join(' ')}`);
-  });
-
-  it('shows the removal of the proxy variable from the session, right after the new session', async () => {
-    const { deps } = make();
-    const output = await succeeded(deps, { dryRun: true });
-    const calls = output.json['calls'];
-    expect(Array.isArray(calls)).toBe(true);
-    expect((calls as readonly string[])[0]).toContain('tmux new-session');
-    expect((calls as readonly string[])[1]).toBe(`tmux ${REMOVE_PROXY_VARIABLE}`);
   });
 
   it('works without tmux and without claude, and says that a real run stops', async () => {
@@ -1060,33 +955,11 @@ describe('start: a factory folder whose name holds a hash sign', () => {
     const { deps, tmux } = movedTo(home);
     const before = new Map(deps.files);
     const result = await startOf(deps, home);
-    expect(result.code, result.err).toBe(4);
+    expect(result.code, result.err).toBe(1);
     expect(result.err).toContain('the session would start in another folder');
     expect(result.err).toContain('factory start');
     expect(new Map(deps.files)).toEqual(before);
     expect(tmux.commands().filter((line) => line.startsWith('new-session'))).toEqual([]);
-  });
-});
-
-describe('start: a coordinator that does not start in its folder', () => {
-  it('ends the session that this run made, says so, and stops with exit 4', async () => {
-    const { deps, tmux } = make({ tmux: { startsElsewhere: '/person' } });
-    const sink = captureSink();
-    const code = await runCli([commands.start, '--home', HOME], deps, sink);
-    const error = sink.errors.join('');
-    expect(code, error).toBe(4);
-    expect(error).toContain(`the coordinator did not start in ${COORDINATOR}. The session demo was removed.`);
-    expect(error).toContain('Then run "factory start" again.');
-    expect(tmux.commands()).toContain('kill-session -t =demo');
-    expect(tmux.sessions().size).toBe(0);
-  });
-
-  it('reads the folder of the left pane of the view window once for a good start', async () => {
-    const { deps, tmux } = make();
-    await succeeded(deps);
-    expect(tmux.commands().filter((line) => line.startsWith('-u '))).toEqual([
-      '-u display-message -p -t =demo:view.{left} #{pane_id}|#{pane_dead}|#{pane_current_path}',
-    ]);
   });
 });
 
@@ -1102,36 +975,16 @@ describe('start: a proxy that does not answer', () => {
   });
 });
 
-describe('start: the path checks of the write of the Claude Code settings', () => {
-  const startOf = async (deps: Parameters<typeof runCli>[1]) => {
-    const sink = captureSink();
-    const code = await runCli([commands.start, '--yes', '--home', HOME], deps, sink);
-    return { code, err: sink.errors.join('') };
-  };
-
-  it('stops at a settings file in the user folder of Claude Code', async () => {
-    const { deps } = make({ hookSettings: false, env: { [env.userHome]: COORDINATOR } });
-    const result = await startOf(deps);
-    expect(result.code, result.err).toBe(4);
-    expect(result.err).toContain('settings folder of Claude Code');
-    expect(deps.files.has(SETTINGS_FILE)).toBe(false);
-  });
-});
-
 describe('start: the hook settings of the coordinator', () => {
   const noFile = { hookSettings: false } as const;
   const WRITE_CALLS = ['writeText', 'writeTextExclusive', 'writeTextAtomic', 'rename', 'remove', 'mkdir', 'chmod', 'copyTree', 'removeEmptyDir'];
   const settingsOf = (deps: FakeDeps): unknown => JSON.parse(deps.files.get(SETTINGS_FILE) ?? 'null');
   const launched = (tmux: TmuxLog): boolean => tmux.commands().some((command) => command.startsWith('new-session'));
   const backupsOf = (deps: FakeDeps): readonly string[] => [...deps.files.keys()].filter((path) => path.startsWith(`${layoutOf(HOME).backupsDir}/`));
-  /**
-   * The files that the start writes after it made the session are the id of the machine and its mark: the hook writer writes neither.
-   * The locks folder is left out too: the write of the mark makes it.
-   */
+  /** Each file and folder, without the settings file and the reviews folder: `start` makes this folder. */
   const otherFiles = (deps: FakeDeps): string =>
-    JSON.stringify(
-      [...deps.files.entries()].filter(([path]) => path !== SETTINGS_FILE && path !== MACHINE_ID_FILE && path !== MARK_FILE).sort(),
-    ) + [...deps.dirs].filter((path) => path !== layoutOf(HOME).locksDir && path !== layoutOf(HOME).reviewsDir).sort().join(',');
+    JSON.stringify([...deps.files.entries()].filter(([path]) => path !== SETTINGS_FILE).sort()) +
+    [...deps.dirs].filter((path) => path !== layoutOf(HOME).reviewsDir).sort().join(',');
   const failed = async (deps: FakeDeps, options: Partial<StartOptions> = {}) => {
     const result = await startFactory(deps, options);
     if (result.ok) throw new Error('start should have stopped');
@@ -1278,13 +1131,13 @@ describe('start: the hook settings of the coordinator', () => {
       expect(launched(tmux)).toBe(false);
     });
 
-    it('stops with exit 4 for a .claude folder that is a link, and starts nothing', async () => {
+    it('writes into a .claude folder that is a link, and starts', async () => {
       const { deps, tmux } = make({ ...noFile, links: { [`${COORDINATOR}/.claude`]: '/outside' } });
       deps.seedDir('/outside');
-      const error = await failed(deps);
-      expect(error.kind).toBe('safety');
-      expect(launched(tmux)).toBe(false);
-      expect(deps.files.has('/outside/settings.local.json')).toBe(false);
+      await succeeded(deps);
+      expect(launched(tmux)).toBe(true);
+      expect(deps.files.has('/outside/settings.local.json')).toBe(true);
+      expect(await deps.fs.lstat(`${COORDINATOR}/.claude`)).toEqual({ ok: true, value: 'link' });
     });
   });
 
@@ -1310,7 +1163,7 @@ describe('start: the hook settings of the coordinator', () => {
   });
 });
 
-describe('start:the recovery after a kill of the server and the mark of the active machine', () => {
+describe('start:the recovery after a kill of the server', () => {
   const COPIES = `${HOME}/work-copies/web`;
   const IDS = ['alpha', 'beta', 'gamma'] as const;
   const SESSION = {
@@ -1319,9 +1172,6 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     gamma: 'c5b3e4f6-3d4e-4f70-8b12-34567890bcde',
   } as const;
   const COORDINATOR_SESSION = '0b6c1f9e-2d3a-4b5c-8d7e-9f0a1b2c3d4e';
-  const OWN_MACHINE = '00000000-0000-4000-8000-000000000001';
-  const OTHER_MACHINE = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-  const OTHER_AT = '2029-12-31T10:00:00.000Z';
   const byResume: Readonly<Record<string, string>> = Object.fromEntries(IDS.map((id) => [SESSION[id], id]));
 
   /** Every resume starts its session, except the resume of this session: its pane ends at once. */
@@ -1345,16 +1195,12 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     readonly workers?: readonly string[];
     /** The text of the pointer of a worker. Null: no pointer. Default: the session of the worker. */
     readonly pointers?: Readonly<Record<string, string | null>>;
-    /** The session marker of the line of a worker. Null: the line has none. Default: the id of the worker. */
-    readonly markers?: Readonly<Record<string, string | null>>;
     /** The text of the settings file of the work copy of a worker. */
     readonly settings?: Readonly<Record<string, string>>;
     /** The pointer of the coordinator. Default: none. */
-    readonly coordinator?: 'none' | 'owned' | 'junk' | 'line-of-a-worker';
+    readonly coordinator?: 'none' | 'owned' | 'junk';
     /** The sessions whose conversation is not on disk. Default: each known session has one. */
     readonly unsaved?: readonly string[];
-    /** The text of the file of the mark. Default: no file. */
-    readonly mark?: string;
     /** What the program of a new pane does. Default: each resume starts the session of its worker. */
     readonly program?: Program;
   }
@@ -1392,20 +1238,9 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       .map((call) => withoutStateWords(call.args).slice(2).join(' '))
       .filter((call) => /^(add|rm|reset|update-index|update-ref)\b/.test(call) || call.includes(' commit '));
 
-  const markText = (machine: string): string =>
-    `${JSON.stringify({
-      [activeMachine.keys.schema]: schemaIds.activeMachine,
-      [activeMachine.keys.machine]: machine,
-      [activeMachine.keys.at]: OTHER_AT,
-    })}\n`;
-
-  const markedMachine = (deps: FakeDeps): unknown =>
-    (JSON.parse(deps.files.get(MARK_FILE) ?? 'null') as Record<string, unknown> | null)?.[activeMachine.keys.machine];
-
   /** A home whose state folder holds the records, the pointers and the lines of the seed. No pane of a worker exists. */
   const seeded = async (seed: Seed = {}): Promise<Made> => {
-    const { deps, tmux } = make({ ...seed, stateRepo: { ...seed.stateRepo, ...(seed.mark === undefined ? {} : { mark: seed.mark }) } });
-    const lines = new Set<string>();
+    const { deps, tmux } = make(seed);
     for (const id of seed.workers ?? IDS) {
       must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
       deps.seedDir(`${COPIES}/${id}`);
@@ -1414,21 +1249,15 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       const pointer = seed.pointers !== undefined && id in seed.pointers ? seed.pointers[id] : own === undefined ? null : SESSION[own];
       if (pointer === null || pointer === undefined) continue;
       deps.seed(workerPathsOf(HOME, id).lastSessionFile, `${pointer}\n`);
-      const marker = seed.markers !== undefined && id in seed.markers ? seed.markers[id] : id;
-      if (pointer in byResume && !lines.has(pointer)) {
-        lines.add(pointer);
-        must(await writeLastSeen(deps, HOME, pointer, lastEventOf(seed.unsaved?.includes(pointer) !== true), marker === null ? undefined : marker));
-      }
+      if (pointer in byResume) must(await writeLastSeen(deps, HOME, pointer, lastEventOf(seed.unsaved?.includes(pointer) !== true), id));
     }
     for (const [id, text] of Object.entries(seed.settings ?? {})) deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, text);
     if (seed.coordinator === 'junk') deps.seed(layoutOf(HOME).coordinatorLastSessionFile, 'junk\n');
-    if (seed.coordinator === 'owned' || seed.coordinator === 'line-of-a-worker') {
+    if (seed.coordinator === 'owned') {
       must(await writeCoordinatorSession(deps, HOME, COORDINATOR_SESSION));
-      const marker = seed.coordinator === 'owned' ? 'demo' : 'alpha';
-      must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(seed.unsaved?.includes(COORDINATOR_SESSION) !== true), marker));
+      must(await writeLastSeen(deps, HOME, COORDINATOR_SESSION, lastEventOf(seed.unsaved?.includes(COORDINATOR_SESSION) !== true), 'demo'));
     }
     seedConversations(deps, ...[...Object.values(SESSION), COORDINATOR_SESSION].filter((id) => seed.unsaved?.includes(id) !== true));
-    if (seed.mark !== undefined) deps.seed(MARK_FILE, seed.mark);
     deps.warned.splice(0);
     return { deps: withProgram(deps, tmux, seed.program ?? startsSessions(HOME, byResume)), tmux };
   };
@@ -1468,13 +1297,11 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(made.deps.warned).toEqual([]);
     });
 
-    it('resumes nothing and writes no mark when the session does not start', async () => {
+    it('resumes nothing when the session does not start', async () => {
       const made = await seeded({ tmux: { failing: 'new-session' } });
       const result = await startFactory(made.deps);
       expect(result.ok).toBe(false);
       expect(workerPanes(made.tmux)).toEqual([]);
-      expect(made.deps.files.has(MARK_FILE)).toBe(false);
-      expect(made.deps.files.has(MACHINE_ID_FILE)).toBe(false);
     });
 
     it('resumes no worker for a session that runs already', async () => {
@@ -1490,8 +1317,22 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       const output = await succeeded(made.deps, { dryRun: true });
       expect(output.lines.map((line) => line.text).join('\n')).toContain(`--resume ${COORDINATOR_SESSION}`);
       expect(made.tmux.commands()).toEqual(['has-session -t =demo']);
-      expect(made.deps.files.has(MARK_FILE)).toBe(false);
-      expect(made.deps.files.has(MACHINE_ID_FILE)).toBe(false);
+      expect(stateWrites(made.deps)).toEqual([]);
+    });
+
+    it.each<[string, Seed]>([
+      ['a new session', {}],
+      ['a session that runs already', { workers: [], tmux: { sessions: { demo: HOME } } }],
+    ])('leaves an old active machine file as it is, and makes no file and no commit, with %s', async (_name, seed) => {
+      const file = `${STATE_DIR}/active-machine.json`;
+      const old = '{"schema":"factory.active-machine/v1","machine":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","at":"2029-12-31T10:00:00.000Z"}\n';
+      const made = await seeded(seed);
+      made.deps.seed(file, old);
+      const output = await succeeded(made.deps);
+      expect(output.failed).toBe(false);
+      expect(made.deps.warned).toEqual([]);
+      expect(made.deps.files.get(file)).toBe(old);
+      expect(made.deps.files.has(`${RUNTIME_DIR}/machine-id`)).toBe(false);
       expect(stateWrites(made.deps)).toEqual([]);
     });
   });
@@ -1546,50 +1387,13 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(output.json).not.toHaveProperty('workersWithoutPane');
     });
 
-    it('claims the mark when there is none, with no warning', async () => {
-      const made = await seeded({ workers: [], tmux: { sessions: RUNNING } });
-      await succeeded(made.deps);
-      const id = (made.deps.files.get(MACHINE_ID_FILE) ?? '').trim();
-      expect(id).toMatch(activeMachine.idPattern);
-      expect(markedMachine(made.deps)).toBe(id);
-      expect(stateWrites(made.deps)).toHaveLength(2);
-      expect(made.deps.warned).toEqual([]);
-    });
-
-    it('claims the mark that names another machine, and warns only about the workers', async () => {
-      const made = await seeded({ workers: ['alpha'], mark: markText(OTHER_MACHINE), tmux: { sessions: RUNNING } });
-      const result = await startFactory(made.deps);
-      expect(result).toMatchObject({ ok: true, value: { failed: false } });
-      expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain('"factory worker resume alpha"');
-      expect(markedMachine(made.deps)).toBe((made.deps.files.get(MACHINE_ID_FILE) ?? '').trim());
-      expect(workerPanes(made.tmux)).toEqual([]);
-    });
-
-    it('writes nothing in the state repo when the mark names this machine', async () => {
-      const made = await seeded({ workers: [], mark: markText(OWN_MACHINE), tmux: { sessions: RUNNING } });
-      made.deps.seed(MACHINE_ID_FILE, `${OWN_MACHINE}\n`);
-      await succeeded(made.deps);
-      expect(stateWrites(made.deps)).toEqual([]);
-      expect(markedMachine(made.deps)).toBe(OWN_MACHINE);
-      expect(made.deps.warned).toEqual([]);
-    });
-
-    it('warns about the mark and about the workers, and exits 0, when the mark can not be committed', async () => {
-      const made = await seeded({ workers: ['alpha'], stateRepo: { commitExit: 1 }, tmux: { sessions: RUNNING } });
-      const result = await startFactory(made.deps);
-      expect(result).toMatchObject({ ok: true, value: { failed: false } });
-      expect(made.deps.warned).toHaveLength(2);
-      expect(made.deps.warned[0]).toContain('cannot advance the state commit');
-      expect(made.deps.warned[1]).toContain('"factory worker resume alpha"');
-    });
-
     it('warns once, and exits 0, when the workers can not be listed', async () => {
-      const made = await seeded({ workers: [], links: { [layoutOf(HOME).workersDir]: '/elsewhere/workers' }, tmux: { sessions: RUNNING } });
+      const made = await seeded({ workers: [], tmux: { sessions: RUNNING } });
+      made.deps.seed(layoutOf(HOME).workersDir, 'not a folder');
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: true, value: { failed: false } });
       expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain('it is a link');
+      expect(made.deps.warned[0]).toContain(layoutOf(HOME).workersDir);
       if (result.ok) expect(result.value.json).not.toHaveProperty('workersWithoutPane');
     });
 
@@ -1623,7 +1427,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(at).toBeLessThan(start.indexOf('--add-dir'));
       expect(output.json).toMatchObject({ coordinatorResumed: true });
       expect(output.lines.map((line) => line.text)).toContain(
-        'The coordinator resumes its earlier conversation. It must follow the current rules of the coordinator block.',
+        'The coordinator resumes its earlier conversation.',
       );
       expect(output.warnings).toEqual([]);
     });
@@ -1643,11 +1447,8 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(made.deps.warned).toEqual([]);
     });
 
-    it.each<[string, NonNullable<Seed['coordinator']>]>([
-      ['a pointer that holds no session id', 'junk'],
-      ['a line that belongs to a worker', 'line-of-a-worker'],
-    ])('starts a new conversation, with one warning that names the pointer file, for %s', async (_name, coordinator) => {
-      const made = await seeded({ coordinator, workers: [] });
+    it('starts a new conversation, with one warning that names the pointer file, for a pointer that holds no session id', async () => {
+      const made = await seeded({ coordinator: 'junk', workers: [] });
       const output = await succeeded(made.deps);
       expect(startArgs(made.tmux)).not.toContain('--resume');
       expect(output.json).toMatchObject({ started: true, coordinatorResumed: false });
@@ -1671,8 +1472,6 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     it.each<[string, Seed]>([
       ['no pointer', { pointers: { beta: null } }],
       ['a pointer that holds no session id', { pointers: { beta: 'junk' } }],
-      ['a line of the coordinator', { markers: { beta: 'demo' } }],
-      ['a line with no session marker', { markers: { beta: null } }],
     ])('skips the worker with one warning, resumes the others and exits 0, for %s', async (_name, seed) => {
       const made = await seeded(seed);
       const result = await startFactory(made.deps);
@@ -1739,133 +1538,6 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(resumesOf(made.tmux)).toEqual(SESSION);
     });
   });
-
-  describe('the mark of the active machine', () => {
-    it('writes the machine id once and commits the mark that names it, with no other file', async () => {
-      const made = await seeded();
-      await succeeded(made.deps);
-      const id = (made.deps.files.get(MACHINE_ID_FILE) ?? '').trim();
-      expect(id).toMatch(activeMachine.idPattern);
-      expect(markedMachine(made.deps)).toBe(id);
-      expect(JSON.parse(made.deps.files.get(MARK_FILE) ?? 'null')).toMatchObject({ [activeMachine.keys.schema]: schemaIds.activeMachine });
-      const writes = stateWrites(made.deps);
-      expect(writes).toHaveLength(2);
-      expect(writes[0]).toBe('update-index -z --index-info');
-      expect(writes[1]).toContain(`update-ref -m ${activeMachine.commitMessages.set}`);
-      expect(made.deps.warned).toEqual([]);
-    });
-
-    it('does not warn when the mark names this machine', async () => {
-      const made = await seeded({ mark: markText(OWN_MACHINE) });
-      made.deps.seed(MACHINE_ID_FILE, `${OWN_MACHINE}\n`);
-      await succeeded(made.deps);
-      expect(made.deps.warned).toEqual([]);
-      expect(markedMachine(made.deps)).toBe(OWN_MACHINE);
-    });
-
-    it('takes the mark of another machine with no warning, resumes the workers and exits 0', async () => {
-      const made = await seeded({ mark: markText(OTHER_MACHINE) });
-      const result = await startFactory(made.deps);
-      expect(result).toMatchObject({ ok: true, value: { failed: false } });
-      expect(made.deps.warned).toEqual([]);
-      expect(splitsOf(made.deps)).toBe(1 + IDS.length);
-      expect(resumesOf(made.tmux)).toEqual(SESSION);
-      expect(markedMachine(made.deps)).not.toBe(OTHER_MACHINE);
-      expect(markedMachine(made.deps)).toBe((made.deps.files.get(MACHINE_ID_FILE) ?? '').trim());
-    });
-
-    it('warns, and still resumes the workers and exits 0, when the mark can not be committed', async () => {
-      const made = await seeded({ stateRepo: { commitExit: 1 } });
-      const result = await startFactory(made.deps);
-      expect(result).toMatchObject({ ok: true, value: { failed: false } });
-      expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain('cannot advance the state commit');
-      expect(resumesOf(made.tmux)).toEqual(SESSION);
-    });
-
-    it.each(['D ', ' D'])('writes a new mark when the owner removed the file, with status %s', async (removed) => {
-      const stateRepo = { status: `${removed} ${files.activeMachine}\0`, mark: markText(OTHER_MACHINE) };
-      const made = await seeded({ stateRepo });
-      const sink = captureSink();
-      expect(await runCli([commands.start, '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
-      expect(made.deps.warned).toEqual([]);
-      expect(markedMachine(made.deps)).toBe((made.deps.files.get(MACHINE_ID_FILE) ?? '').trim());
-      expect(stateWrites(made.deps).some((call) => call.startsWith('update-ref'))).toBe(true);
-    });
-
-    describe('git that can not list the config scopes', () => {
-      /** The exit code of a git that does not know the option `--show-scope`. */
-      const UNKNOWN_OPTION = 129;
-
-      it('stops with exit 1 and names git 2.26 before any session starts, and writes no mark and no commit', async () => {
-        const made = await seeded({ stateRepo: { configListExit: UNKNOWN_OPTION } });
-        const result = await startFactory(made.deps);
-        expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('git 2.26') } });
-        if (!result.ok) expect(exitCodeOf[result.error.kind]).toBe(1);
-        expect(made.deps.warned).toEqual([]);
-        expect(made.deps.files.has(MARK_FILE)).toBe(false);
-        expect(stateWrites(made.deps)).toEqual([]);
-        // No tmux call made a session or a pane, so a second start finds nothing to stop on.
-        expect(made.tmux.calls.filter((call) => call.args[0] === 'new-session')).toEqual([]);
-        expect(made.tmux.sessions().size).toBe(0);
-        expect(splitsOf(made.deps)).toBe(0);
-        expect(workerPanes(made.tmux)).toEqual([]);
-      });
-
-      it('only warns, and goes on with exit 0, when the config list fails for another reason than an unknown option', async () => {
-        const made = await seeded({ stateRepo: { configListExit: 128 } });
-        const result = await startFactory(made.deps);
-        expect(result).toMatchObject({ ok: true, value: { failed: false } });
-        expect(made.deps.warned).toHaveLength(1);
-        expect(made.deps.warned[0]).toContain('git exited with 128');
-        expect(made.deps.warned[0]).not.toContain('git 2.26');
-        expect(made.deps.files.has(MARK_FILE)).toBe(false);
-        expect(resumesOf(made.tmux)).toEqual(SESSION);
-      });
-
-      it('stops the same way for a session that runs already, before it looks at the session and before the attach', async () => {
-        const made = await seeded({
-          workers: [],
-          tty: true,
-          stateRepo: { configListExit: UNKNOWN_OPTION },
-          tmux: { sessions: { demo: HOME } },
-        });
-        const result = await startFactory(made.deps);
-        expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('git 2.26') } });
-        expect(made.deps.warned).toEqual([]);
-        expect(made.deps.files.has(MARK_FILE)).toBe(false);
-        expect(stateWrites(made.deps)).toEqual([]);
-        expect(made.tmux.commands().filter((command) => command !== '-V')).toEqual([]);
-        expect(made.deps.attached).toEqual([]);
-      });
-
-      it('names git 2.26 once, with no second stop text, in a dry run that a real run would stop', async () => {
-        const made = await seeded({ stateRepo: { configListExit: UNKNOWN_OPTION } });
-        const output = await succeeded(made.deps, { dryRun: true });
-        const stops = output.lines.filter((line) => line.text.includes('git 2.26'));
-        expect(stops).toHaveLength(1);
-        expect(stops[0]).toMatchObject({ level: 'warn' });
-        expect(stops[0]?.text).toContain('A real run stops here.');
-        expect(made.tmux.calls.filter((call) => call.args[0] === 'new-session')).toEqual([]);
-      });
-    });
-
-    describe('the state lock stays held to the bound', () => {
-      const LOCK_FILE = `${layoutOf(HOME).locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
-
-      it('prints one warning line with the lock path, exits 0, and writes no mark and no commit', async () => {
-        const made = await seeded();
-        made.deps.seed(LOCK_FILE, '1\n');
-        const result = await startFactory(made.deps);
-        expect(result).toMatchObject({ ok: true, value: { failed: false } });
-        expect(made.deps.warned).toHaveLength(1);
-        expect(made.deps.warned[0]).toContain(LOCK_FILE);
-        expect(made.deps.files.has(MARK_FILE)).toBe(false);
-        expect(stateWrites(made.deps)).toEqual([]);
-        expect(made.deps.files.get(LOCK_FILE)).toBe('1\n');
-      });
-    });
-  });
 });
 
 describe('start:the home and the config', () => {
@@ -1897,64 +1569,14 @@ describe('start:the home and the config', () => {
   });
 });
 
-describe('start:the registration check', () => {
-  it.each([false, true])(
-    'exits 4 for a home that the factory list does not list, with no proxy check and no tmux call (dry run: %s)',
-    async (dryRun) => {
-      const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers, registered: false });
-      const result = await startFactory(deps, { dryRun });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety', hint: `Run "factory init" in the factory folder ${HOME}.` } });
-      if (!result.ok) expect(result.error.message).toContain(`${HOME}/factory.yaml`);
-      expect(deps.fetched).toEqual([]);
-      expect(tmux.calls).toEqual([]);
-    },
-  );
-
-  it.each([
-    ['FACTORY_HOME', { env: { FACTORY_HOME: HOME } }, undefined],
-    ['the home flag', {}, HOME],
-    ['a parent folder', { cwd: `${HOME}/deep` }, undefined],
-  ])('applies to a home from %s', async (_name, setup, home) => {
-    const { deps, tmux } = make({ ...setup, registered: false });
-    deps.seedDir(deps.cwd);
-    const result = await runStart(deps, { home, dryRun: true });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it('exits 4 when the entry of the factory list has another node id', async () => {
+describe('start:a folder with a config file', () => {
+  it('starts a factory with no entry in the factory list', async () => {
     const { deps } = make();
-    registerRoot(deps, HOME, 'another');
-    expect(await startFactory(deps, { dryRun: true })).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    deps.files.delete('/state/factory/homes.json');
+    expect(await startFactory(deps, { dryRun: true })).toMatchObject({ ok: true });
   });
 
-  it('exits 4 when the factory marker is missing', async () => {
-    const { deps } = make();
-    deps.files.delete(`${HOME}/.factory/node.json`);
-    const result = await startFactory(deps, { dryRun: true });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    if (!result.ok) expect(result.error.message).toContain('factory marker');
-  });
-
-  it.each([false, true])(
-    'exits 4 from a clone that holds its own config file with a proxy, and sends no proxy check and no launch (dry run: %s)',
-    async (dryRun) => {
-      const { deps, tmux } = make({ cwd: `${HOME}/web/src`, fetch: answers });
-      registerRoot(deps, HOME, 'demo', [`${HOME}/web`]);
-      seedConfig(deps, `${HOME}/web`, withProxy('stop'));
-      deps.seedDir(`${HOME}/web/src`);
-      const result = await runStart(deps, { home: undefined, dryRun });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!result.ok) {
-        expect(result.error.message).toContain(`${HOME}/web/factory.yaml`);
-        expect(result.error.hint).toBe(`Go to the factory folder ${HOME}, or name it with --home ${HOME}. Then run "factory doctor".`);
-      }
-      expect(deps.fetched).toEqual([]);
-      expect(tmux.calls).toEqual([]);
-    },
-  );
-
-  it('keeps two registered roots apart: each resolves its own config', async () => {
+  it('keeps two roots apart: each resolves its own config', async () => {
     const { deps } = make({ cwd: `${HOME}/deep` });
     const other = { ...sampleConfig(), core: { ...sampleConfig().core, node: { id: 'other', layer: 1 } } };
     seedConfig(deps, '/w/other', other);
@@ -1995,75 +1617,11 @@ describe('start:the two config files', () => {
     const result = await startFactory(deps);
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) {
-      expect(result.error.message).toContain('proxies');
-      expect(result.error.message).toContain('factory.local.yaml');
+      expect(result.error.message).toContain('proxies: unknown key');
     }
     expect(tmux.calls).toEqual([]);
     expect(deps.fetched).toEqual([]);
   });
-
-  it('sets a local file that others can read back to mode 600, prints a notice, and goes on', async () => {
-    const { deps } = make();
-    deps.modes.set(LOCAL, 0o644);
-    const output = await succeeded(deps);
-    expect(deps.modes.get(LOCAL)).toBe(0o600);
-    expect(output.warnings.join(' ')).toContain('factory.local.yaml');
-    expect(output.warnings.join(' ')).toContain('644');
-    expect(output.json['started']).toBe(true);
-  });
-
-  it('warns and names the chmod command, and changes no mode, in a dry run', async () => {
-    const { deps } = make();
-    deps.modes.set(LOCAL, 0o640);
-    const output = await succeeded(deps, { dryRun: true });
-    expect(deps.modes.get(LOCAL)).toBe(0o640);
-    expect(output.warnings.join(' ')).toContain('chmod 600 factory.local.yaml');
-  });
-
-  it.each([
-    ['a group write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o660)],
-    ['an other write bit', (deps: FakeDeps) => deps.modes.set(LOCAL, 0o602)],
-    ['another owner', (deps: FakeDeps) => deps.owners.set(LOCAL, 0)],
-  ])('exits 4 with one remedy line, changes no mode and starts nothing for %s', async (_name, change) => {
-    const { deps, tmux } = make({ fetch: answers });
-    change(deps);
-    const before = deps.modes.get(LOCAL);
-    const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    if (!result.ok) {
-      expect(result.error.message).toContain('factory.local.yaml');
-      expect(result.error.hint).toContain('chmod 600 factory.local.yaml');
-    }
-    expect(deps.modes.get(LOCAL)).toBe(before);
-    expect(tmux.calls).toEqual([]);
-    expect(deps.fetched).toEqual([]);
-  });
-
-  it('exits 4 also in a dry run for a local file that others can write', async () => {
-    const { deps } = make();
-    deps.modes.set(LOCAL, 0o666);
-    expect(await startFactory(deps, { dryRun: true })).toMatchObject({ ok: false, error: { kind: 'safety' } });
-  });
-
-  it.each([false, true])(
-    'exits 4 with one remedy line for a local file that is a link, before the owner check, and changes no mode (dry run: %s)',
-    async (dryRun) => {
-      const { deps, tmux } = make({ links: { [LOCAL]: '/outside/factory.local.yaml' }, fetch: answers });
-      deps.modes.set(LOCAL, 0o644);
-      deps.owners.set(LOCAL, 0);
-      const files = new Map(deps.files);
-      const result = await startFactory(deps, { dryRun });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      if (!result.ok) {
-        expect(result.error.message).toBe('factory.local.yaml is a link, so factory does not use it');
-        expect(result.error.hint).toBe('Move factory.local.yaml away, then run "factory init" to write a new one.');
-      }
-      expect(deps.modes.get(LOCAL)).toBe(0o644);
-      expect(deps.files).toEqual(files);
-      expect(tmux.calls).toEqual([]);
-      expect(deps.fetched).toEqual([]);
-    },
-  );
 
   it('takes the proxy of the session from the local file only', async () => {
     const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers });
@@ -2138,13 +1696,12 @@ describe('start: the root checks', () => {
     expect(deps.prompts).toEqual([]);
   });
 
-  it('stops for a project folder that is a link to a folder outside the root', async () => {
-    const { deps, tmux } = make({ links: { [`${HOME}/web`]: '/elsewhere/web' } });
+  it('starts with a project folder that is a link to a folder outside the root', async () => {
+    const { deps } = make({ links: { [`${HOME}/web`]: '/elsewhere/web' } });
     deps.seedDir('/elsewhere/web');
-    const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('project web') } });
-    if (!result.ok) expect(result.error.message).toContain('outside');
-    expect(tmux.calls).toEqual([]);
+    const output = await succeeded(deps);
+    expect(output.json).toMatchObject({ started: true });
+    expect(deps.warned).toEqual([]);
   });
 
   it('goes on, with a warning, for a file URL in a tracked file', async () => {
@@ -2317,16 +1874,6 @@ describe('start: the setup text', () => {
     expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
     expect(made.deps.files.get(CLAUDE_FILE)).toContain('Second rules.');
     expect(made.deps.files.get(store)).toBe(text);
-  });
-
-  it('writes nothing through a link at the coordinator file', async () => {
-    const made = changed({ links: { [CLAUDE_FILE]: '/elsewhere/CLAUDE.md' } });
-    const before = made.deps.files.get(CLAUDE_FILE);
-    expect(await startFactory(made.deps)).toMatchObject({
-      ok: false, error: { kind: 'safety', message: 'coordinator/CLAUDE.md is a link, so factory does not use it' },
-    });
-    expect(made.deps.files.get(CLAUDE_FILE)).toBe(before);
-    expect(made.deps.files.has('/elsewhere/CLAUDE.md')).toBe(false);
   });
 
   it('warns about a worker text above the cap, and goes on', async () => {
@@ -2586,10 +2133,10 @@ describe('start: a setup file with no text', () => {
 });
 
 describe('start: the coordinator folder', () => {
-  it.each([false, true])('exits 4 and starts no session when the folder is missing, with dry run set to %s', async (dryRun) => {
+  it.each([false, true])('exits 3 and starts no session when the folder is missing, with dry run set to %s', async (dryRun) => {
     const { deps, tmux } = make({ coordinatorFolder: false });
     const result = await startFactory(deps, { dryRun });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: 'the folder coordinator is missing' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'not-ready', message: 'the folder coordinator is missing' } });
     expect(tmux.calls.filter((call) => call.args.includes('new-session'))).toEqual([]);
   });
 });
@@ -2609,13 +2156,13 @@ describe('start: the managed blocks', () => {
   };
   const edited = withRole('My instructions.', version, sha256Hex(OLD));
 
-  /** The result of a run that stops at the blocks: exit 4, one remedy line, and nothing started. */
+  /** The result of a run that stops at the blocks: exit 1, one remedy line, and nothing started. */
   const stopOf = async (setup: Setup, options: Partial<StartOptions> = {}) => {
     const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers, ...setup });
     const before = new Map(deps.files);
     const result = await startFactory(deps, options);
     if (result.ok) throw new Error('expected a stop');
-    expect(result.error.kind).toBe('safety');
+    expect(result.error.kind).toBe('failure');
     expect(result.error.hint).not.toContain('\n');
     expect(deps.fetched).toEqual([]);
     expect(tmux.calls).toEqual([]);
@@ -2628,8 +2175,7 @@ describe('start: the managed blocks', () => {
     const output = await succeeded(deps);
     expect(output.json).toMatchObject({ started: true });
     expect(deps.files.get(CLAUDE_FILE)).toBe(rendered);
-    // The only write is the mark of the active machine, which the start writes after it made the session.
-    expect(deps.atomicWrites).toEqual([MARK_FILE]);
+    expect(deps.atomicWrites).toEqual([]);
     expect(deps.warned.join(' ')).not.toContain('block');
   });
 
@@ -2669,7 +2215,7 @@ describe('start: the managed blocks', () => {
     expect(deps.files.has(CLAUDE_FILE)).toBe(false);
   });
 
-  it('exits 4 when the markers of the file do not parse, and names the file to fix', async () => {
+  it('exits 1 when the markers of the file do not parse, and names the file to fix', async () => {
     const error = await stopOf({ claudeFile: '<!-- factory:begin coordinator v2 sha256=zz -->\n' });
     expect(error.message).toContain('the block coordinator in coordinator/CLAUDE.md can not be read');
     expect(error.hint).toBe('Fix the marker lines in coordinator/CLAUDE.md, then run "factory doctor".');
@@ -2682,21 +2228,10 @@ describe('start: the managed blocks', () => {
     expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(false);
   });
 
-  it('exits 4 for a link at coordinator/CLAUDE.md, and reads nothing through it', async () => {
-    const error = await stopOf({ links: { [CLAUDE_FILE]: '/outside/CLAUDE.md' } });
-    expect(error.message).toBe('coordinator/CLAUDE.md is a link, so factory does not use it');
-    expect(error.hint).toContain('Replace the link with a plain file');
-  });
-
-  it('exits 4 for a link at the coordinator folder', async () => {
-    const error = await stopOf({ links: { [COORDINATOR]: '/outside' } });
-    expect(error.message).toBe('coordinator is a link, so factory does not use it');
-  });
-
-  it('does not write through a link when the text differs', async () => {
+  it('writes through a link when the text differs, and the link stays', async () => {
     const { deps } = make({ claudeFile: withRole(OLD), links: { [CLAUDE_FILE]: '/outside/CLAUDE.md' } });
-    const result = await startFactory(deps);
-    expect(result.ok).toBe(false);
-    expect(deps.files.has('/outside/CLAUDE.md')).toBe(false);
+    await succeeded(deps);
+    expect(await deps.fs.readTextLimited(CLAUDE_FILE, 1_000_000)).toEqual({ ok: true, value: rendered });
+    expect(await deps.fs.lstat(CLAUDE_FILE)).toEqual({ ok: true, value: 'link' });
   });
 });

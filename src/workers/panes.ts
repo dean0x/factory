@@ -1,4 +1,4 @@
-import { codedFailure, failure, notReady, paneNotFound, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { codedFailure, failure, notReady, paneNotFound, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
@@ -13,13 +13,13 @@ import {
   paneReadArgs,
   parseCoordinatorPane,
   parsePaneBind,
-  parsePaneListSoft,
+  parsePaneList,
   type CoordinatorPane,
   type LiveCoordinatorPane,
   type PaneRow,
 } from '../launch/tmux.js';
 import { requireOwnSession, requireSession, sessionExists, tmuxCall, tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, env, program, roles, tmuxNames } from '../names.js';
+import { commands, commandText, env, roles } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { startsCoordinator, startsWorker } from './binding.js';
 
@@ -30,13 +30,12 @@ import { startsCoordinator, startsWorker } from './binding.js';
 export const listPanes = async (deps: Deps, id: string): Promise<CliResult<readonly PaneRow[]>> => {
   const listed = await tmuxStep(deps, paneListArgs(id));
   if (!listed.ok) return listed;
-  const rows = parsePaneListSoft(listed.value);
-  return rows.ok ? ok(rows.value) : failure(`cannot read the list of panes: ${rows.error}`);
+  return ok(parsePaneList(listed.value));
 };
 
 /**
  * The panes of the tmux session of the node, from one list call, or null when no session of this factory runs. A session of
- * the same name that belongs to another factory folder is a stop (exit 4). A pane with a bad worker mark is a pane with no
+ * the same name that belongs to another factory folder is a stop (exit 3). A pane with a bad worker mark is a pane with no
  * worker, and the list stays whole. `again` is the command line to run again after the fix of a session of another folder.
  */
 export const readPanes = async (
@@ -51,22 +50,17 @@ export const readPanes = async (
   return listPanes(deps, id);
 };
 
-/** The tmux command that a person runs to clear a mark that a program set on a pane. */
-export const clearMarkText = (pane: string, option: string): string => `${toolNames.tmux} set-option -p -u -t ${pane} ${option}`;
-
 /** What a read of a pane that must belong to a worker finds. */
 export interface BoundPane {
   readonly paneId: string;
   /** The pid that tmux gave in this read. */
   readonly pid: number;
   readonly dead: boolean;
-  /** True when the pane is in the window `view`: only a summon puts a pane of a worker there. */
+  /** True when the pane is in the window `view`, as after a summon. */
   readonly inView: boolean;
 }
 
 export interface BindRequest {
-  /** The node home, the root of the config repo: an absolute path. */
-  readonly home: string;
   readonly paneId: string;
   readonly workerId: string;
   /** The command that a person runs again after a fix, without the program name (`commandText` adds it): for the end of the remedy. */
@@ -74,40 +68,26 @@ export interface BindRequest {
 }
 
 /**
- * Reads one pane right before a command acts on it, and requires that the pane is a pane of this worker. The worker mark is text
- * that a program in any pane can set on any pane, so the mark alone binds nothing. The pane counts only when all of these hold:
- * tmux says that the pane has the mark of the worker (tmux compares it, so no text of a mark is read); the pane is not the pane
- * of the coordinator and not the board pane; and its start command, which tmux fixes when it makes the pane and which no program
- * in the pane can change, shows the launch of this worker (`startsWorker`). A pane that fails a check is a security stop (exit 4),
- * and the command sends nothing to it. The pid of the value is the pid of this read.
+ * Reads one pane right before a command acts on it. The pane counts only while it has the mark of this worker: tmux compares the
+ * mark. A pane with no such mark is exit 1, and the command sends nothing to it. The pid of the value is the pid of this read.
  */
 export const requireBoundPane = async (
   deps: Deps, request: BindRequest,
 ): Promise<CliResult<BoundPane & { readonly startCommand: string }>> => {
-  const { home, paneId, workerId, again } = request;
-  const args = paneBindArgs(paneId, workerId);
-  if (!args.ok) return failure(args.error);
-  const read = await tmuxStep(deps, args.value);
+  const { paneId, workerId, again } = request;
+  const read = await tmuxStep(deps, paneBindArgs(paneId, workerId));
   const readRemedy = `The pane may have ended. Run "${commandText(again)}" again.`;
   if (!read.ok) return failure(`cannot read the pane ${paneId}: ${read.error.message}`, readRemedy);
   if (paneAbsent(read.value)) return codedFailure(paneNotFound, `cannot read the pane ${paneId}: tmux has no such pane`, readRemedy);
-  const remedy =
-    `Look at the pane in tmux. When it is not a pane of the ${roles.worker} ${workerId}, run "${clearMarkText(paneId, tmuxNames.optionWorker)}" ` +
-    `to clear its mark. Then run "${commandText(again)}" again.`;
-  const refuse = (why: string) =>
-    safetyRefusal(`the pane ${paneId} carries the mark of the ${roles.worker} ${workerId}, but ${why}`, remedy);
   const bind = parsePaneBind(read.value);
-  if (!bind.ok) return safetyRefusal(`the read of the pane ${paneId} gives text that is not the line of one pane`, remedy);
-  if (bind.value.paneId !== paneId) return safetyRefusal(`the read of the pane ${paneId} gives another pane`, remedy);
-  if (!bind.value.marked) {
-    return safetyRefusal(`the pane ${paneId} does not show the mark of the ${roles.worker} ${workerId} when it is read again`, remedy);
-  }
-  if (bind.value.node) return refuse(`it is the pane of the ${roles.coordinator}`);
-  if (bind.value.board) return refuse('it is the board pane');
-  if (!startsWorker(bind.value.startCommand, home, workerId)) {
-    return refuse(`${program} did not start it for that ${roles.worker}: its start command does not hold the launch of the ${roles.worker}`);
-  }
-  return ok({ paneId, pid: bind.value.pid, dead: bind.value.dead, inView: bind.value.view, startCommand: bind.value.startCommand });
+  if (!bind.ok) return failure(`cannot read the pane ${paneId}: ${bind.error}`, readRemedy);
+  const { marked, pid, dead, view, startCommand } = bind.value;
+  return marked
+    ? ok({ paneId, pid, dead, inView: view, startCommand })
+    : failure(
+        `the pane ${paneId} does not have the mark of the ${roles.worker} ${workerId} now`,
+        `Look at the pane in tmux. Then run "${commandText(again)}" again.`,
+      );
 };
 
 /**
@@ -117,17 +97,22 @@ export const requireBoundPane = async (
  */
 export type PaneLife = 'running' | 'ended' | 'gone' | 'other';
 
+export interface PaneLifeRequest {
+  /** The node home, the root of the config repo: an absolute path. */
+  readonly home: string;
+  readonly paneId: string;
+  readonly workerId: string;
+}
+
 /**
  * Reads the pane that a launch made, by its id, and tells if the program of the launch of this worker still runs in it. The pane
  * id was printed by the launch itself, so a pane that tmux can not read is `gone`: tmux removes a pane when its program ends,
  * unless the window keeps it. The mark of the pane is not read, because the question is only if the launch still runs. A call that
  * tmux does not answer, and an answer that is not the line of this pane, are failures.
  */
-export const readPaneLife = async (deps: Deps, request: Omit<BindRequest, 'again'>): Promise<CliResult<PaneLife>> => {
+export const readPaneLife = async (deps: Deps, request: PaneLifeRequest): Promise<CliResult<PaneLife>> => {
   const { home, paneId, workerId } = request;
-  const args = paneBindArgs(paneId, workerId);
-  if (!args.ok) return failure(args.error);
-  const read = await tmuxCall(deps, args.value);
+  const read = await tmuxCall(deps, paneBindArgs(paneId, workerId));
   if (!read.ok) return failure(`cannot read the pane ${paneId}: ${read.error.message}`);
   if (read.value.exitCode !== 0 || paneAbsent(read.value.stdout)) return ok('gone');
   const bind = parsePaneBind(read.value.stdout);
@@ -154,9 +139,9 @@ export const readCoordinatorPane = async (deps: Deps, session: string): Promise<
 };
 
 /**
- * The coordinator pane of this factory, read now: the session of the node runs (exit 3) and belongs to this factory folder (exit 4);
- * no such pane, or a pane that ended, is exit 3; a start command that does not hold the launch of the coordinator is a security stop
- * (exit 4). `again` is the command that a person runs again after the fix, without the program name. The value is the pane as this read found it, with its pid.
+ * The coordinator pane of this factory, read now: the session of the node runs and belongs to this factory folder (exit 3).
+ * No pane with the node mark, or a pane that ended, is exit 3. `again` is the command that a person runs again after the fix, without
+ * the program name. The value is the pane as this read found it, with its pid.
  */
 export const requireCoordinatorPane = async (
   deps: Deps,
@@ -170,16 +155,12 @@ export const requireCoordinatorPane = async (
   const read = await readCoordinatorPane(deps, nodeId);
   if (!read.ok) return read;
   const pane = read.value;
-  const startIt = `Run "${commandText(commands.start)}". Then run "${commandText(again)}" again.`;
-  if (pane === null) return notReady(`the tmux session ${nodeId} has no pane of the ${roles.coordinator}`, startIt);
-  if (pane.dead) return notReady(`the pane ${pane.paneId} of the ${roles.coordinator} ended`, startIt);
-  if (!startsCoordinator(pane.startCommand, home, nodeId, layoutOf(home).stateDir)) {
-    return safetyRefusal(
-      `the pane ${pane.paneId} is at the place of the ${roles.coordinator}, but ${program} did not start it: its start command does not hold the launch of the ${roles.coordinator}`,
-      `Look at the pane in tmux. Run "${commandText(commands.shutdown)}", then "${commandText(commands.start)}". Then run "${commandText(again)}" again.`,
-    );
-  }
-  return ok(pane);
+  return pane === null || pane.dead
+    ? notReady(
+        `the tmux session ${nodeId} has no live pane of the ${roles.coordinator}`,
+        `Run "${commandText(commands.start)}". Then run "${commandText(again)}" again.`,
+      )
+    : ok(pane);
 };
 
 /**
@@ -205,16 +186,13 @@ export const isCoordinatorCaller = async (deps: Deps, home: string, config: Fact
  */
 export const closePane = async (deps: Deps, pane: string): Promise<CliResult<'closed' | 'gone'>> => {
   const kill = killPaneArgs(pane);
-  if (!kill.ok) return failure(kill.error);
-  const closed = await tmuxCall(deps, kill.value);
+  const closed = await tmuxCall(deps, kill);
   if (!closed.ok) return closed;
   if (closed.value.exitCode === 0) return ok('closed');
   // The call failed. When tmux has no such pane any more, it is gone, and that is the result that the caller wants. tmux exits 0
   // for the read of a pane id that does not exist, so the answer must hold a pane id. Any other failure stays a failure.
-  const read = paneReadArgs(pane);
-  if (!read.ok) return failure(read.error);
-  const still = await tmuxCall(deps, read.value);
+  const still = await tmuxCall(deps, paneReadArgs(pane));
   if (!still.ok) return still;
   if (still.value.exitCode !== 0 || paneAbsent(still.value.stdout)) return ok('gone');
-  return failure(`${toolNames.tmux} ${kill.value[0]} failed for the pane ${pane} (exit code ${closed.value.exitCode})`);
+  return failure(`${toolNames.tmux} ${kill[0]} failed for the pane ${pane} (exit code ${closed.value.exitCode})`);
 };

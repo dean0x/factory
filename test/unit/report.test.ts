@@ -8,7 +8,6 @@ import { createLocalBoard } from '../../src/board/local.js';
 import { failure, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { renderJson } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
-import { reportLines, runReport } from '../../src/commands/report.js';
 import type { ChildReportRead } from '../../src/comms/report-read.js';
 import { parseReport, type NodeReport } from '../../src/comms/report-schema.js';
 import type { PingResult, Transport } from '../../src/comms/transport.js';
@@ -17,9 +16,8 @@ import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { childReasons, commands, files, reportKeys, reportLimits, schemaIds, values, workerRecord } from '../../src/names.js';
-import { recipes } from '../../src/recipes/index.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
-import { checkReport, readNodeFacts, reportDocOf, reportTextOf, type NodeFacts } from '../../src/report/build.js';
+import { readNodeFacts, reportDocOf, reportTextOf, type NodeFacts } from '../../src/report/build.js';
 import { writeReportFile } from '../../src/report/outbox.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { FACTORY_VERSION } from '../../src/version.js';
@@ -41,8 +39,6 @@ const LAYOUT = layoutOf(HOME);
 const BOARD_FILE = `${LAYOUT.stateDir}/${files.board}`;
 const WAITING_FILE = `${LAYOUT.stateDir}/${files.waiting}`;
 const SRC = join(__dirname, '..', '..', 'src');
-
-const doc = reportKeys.doc;
 
 interface Fixture {
   readonly deps: FakeDeps;
@@ -117,7 +113,7 @@ const fixtureOf = async (options: FixtureOptions = {}): Promise<Fixture> => {
     queueKey: softwareQueueKey,
     recipe: config.entry.board,
     config: config.core.board,
-    command: commands.report,
+    command: commands.status,
     tracker: config.core.tracker.kind,
     node: config.core.node.id,
   });
@@ -321,7 +317,7 @@ describe('report builder: the document', () => {
   });
 
   it('shows the item of a work item as one clean line within the text cap, and keeps the state known', async () => {
-    const item = `B-1\nline two ‮evil${'x'.repeat(reportLimits.maxTextChars)}`;
+    const item = `B-1\nline two \u001bevil${'x'.repeat(reportLimits.maxTextChars)}`;
     const fixture = await fixtureOf({ workers: [{ id: 'alpha' }] });
     const report = await reportOf(fixture, { port: portOf({ alpha: knownItem(item) }) });
     const workItem = report.workers[0]?.workItem;
@@ -397,7 +393,7 @@ describe('report builder: the document', () => {
   });
 
   it('shows each text as one clean line within the text cap', async () => {
-    const title = `Line one\nline two ‮evil${'x'.repeat(reportLimits.maxTextChars)}`;
+    const title = `Line one\nline two \u001bevil${'x'.repeat(reportLimits.maxTextChars)}`;
     const report = await reportOf(await fixtureOf({ items: [itemRecord('B-1', { status: 'doing', title })] }));
     const [item] = report.inProgress;
     expect(item?.title).toHaveLength(reportLimits.maxTextChars);
@@ -415,7 +411,7 @@ describe('report builder: the document', () => {
     const transport = transportOf(
       {
         'file:///c/api': { kind: 'known', id: 'api', layer: 1, schema: 2 },
-        'file:///c/shop': { kind: 'unknown', reason: 'it does not parse\nFAKE: a second line ‮' },
+        'file:///c/shop': { kind: 'unknown', reason: 'it does not parse\nFAKE: a second line \u001b' },
       },
       {
         'file:///c/api': readOf(
@@ -607,7 +603,6 @@ describe('report builder: the lists of counts', () => {
     const report = await reportOf(await fixtureOf({ items: open }));
     expect(lane(report)?.values).toHaveLength(cap);
     expect(lane(report)?.valuesOmitted).toBe(0);
-    expect(cap).toBeGreaterThanOrEqual(reportLimits.maxWorkers);
   });
 
   it('keeps the values with the highest counts above the cap, and gives the exact number of the values that it left out', async () => {
@@ -689,7 +684,7 @@ describe('report builder: the lists of counts', () => {
   });
 
   it('leaves out a name that is empty after the clean-up, and still gives the report', async () => {
-    const hidden = '‮';
+    const hidden = '\u001b';
     const items = [
       itemRecord('B-1', { status: hidden, lane: hidden }),
       itemRecord('B-2', { status: 'open', lane: 'alpha' }),
@@ -742,24 +737,17 @@ describe('report builder: faults', () => {
     expect(facts.status.entries.map((entry) => entry.id)).toEqual(['alpha']);
   });
 
-  it('fails when a list is over its cap, names the key, and gives a remedy that a person can do', async () => {
-    const many = Array.from({ length: reportLimits.maxItems + 1 }, (_, at) => itemRecord(`B-${at + 1}`, { status: 'doing' }));
-    const error = errorOf(reportDocOf(await factsOf(await fixtureOf({ items: many }))));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain(doc.inProgress);
-    expect(error.hint).toContain('state in progress');
+  it('gives each item in progress and each request of a large board', async () => {
+    const items = Array.from({ length: 501 }, (_, at) => itemRecord(`B-${at + 1}`, { status: 'doing' }));
+    const requests = Array.from({ length: 501 }, (_, at) => requestRecord(`D-${at + 1}`, 'Title'));
+    const report = await reportOf(await fixtureOf({ items, requests }));
+    expect(report.inProgress).toHaveLength(501);
+    expect(report.requests).toHaveLength(501);
   });
 
-  it('refuses a report over the byte cap, and says how many bytes it has', async () => {
-    const report = await reportOf(await fixtureOf());
-    const long = 'x'.repeat(reportLimits.maxTextChars);
-    const requests = Array.from({ length: reportLimits.maxRequests }, (_, at) => ({ id: `D-${at + 1}`, title: long, origin: `demo#D-${at + 1}` }));
-    const inProgress = Array.from({ length: reportLimits.maxItems }, (_, at) => ({ id: `B-${at + 1}`, title: long, state: 'doing', track: long, stage: long }));
-    const big = { ...report, requests, inProgress };
-    expect(reportTextOf(big).length).toBeGreaterThan(reportLimits.maxBytes);
-    const error = errorOf(checkReport(big));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain(String(reportLimits.maxBytes));
+  it('holds a percent above 100 at 100, so a parent node with an older version reads the file', async () => {
+    const report = await reportOf(await fixtureOf({ workers: [{ id: 'alpha', event: 'Stop', percent: 104 }] }));
+    expect(report.workers).toMatchObject([{ id: 'alpha', contextPct: 100 }]);
   });
 });
 
@@ -788,15 +776,6 @@ describe('report builder: nothing private reaches the report', () => {
       '%',
     ];
     for (const word of forbidden) expect(text, word).not.toContain(word);
-  });
-
-  it('refuses a document with a key that is not on the list of the schema', async () => {
-    const report = await reportOf(await fixtureOf());
-    for (const extra of [{ session: 'abc' }, { ownerPrefix: 'x' }, { proxy: 'p' }, { pane: '%1' }, { approval: {} }]) {
-      expect(errorOf(checkReport({ ...report, ...extra })).kind).toBe('failure');
-    }
-    const [worker] = (await reportOf(await fixtureOf({ workers: [{ id: 'alpha' }] }))).workers;
-    expect(errorOf(checkReport({ ...report, workers: [{ ...worker, session_id: SESSION }] })).kind).toBe('failure');
   });
 });
 
@@ -857,47 +836,11 @@ describe('report file writer: with the fake file system', () => {
     expect([...deps.dirs]).toEqual(folders);
   });
 
-  it.each([
-    ['the file of the report', LAYOUT.reportFile],
-    ['the outbox folder', LAYOUT.outboxDir],
-    ['the factory folder', LAYOUT.stateDir],
-  ])('stops with exit 4 when %s is a link, and leaves the target of the link as it was', async (_name, path) => {
-    const report = await reportOfNode();
-    const deps = nodeWithState({ links: { [path]: '/outside/place' } });
-    deps.seedDir(LAYOUT.outboxDir);
-    deps.seed('/outside/place', 'victim');
-    const before = [...deps.files.entries()].sort();
-    const error = errorOf(await writeReportFile(deps, HOME, report));
-    expect(error.kind).toBe('safety');
-    expect([...deps.files.entries()].sort()).toEqual(before);
-  });
-
-  it('refuses a report that is not on the list of the schema, and writes nothing', async () => {
-    const report = await reportOfNode();
-    const deps = nodeWithState();
-    const error = errorOf(await writeReportFile(deps, HOME, { ...report, session: 'abc' } as NodeReport));
-    expect(error.kind).toBe('failure');
-    expect(deps.files.size).toBe(0);
-  });
-
-  it('refuses a report over the byte cap, and writes nothing', async () => {
-    const report = await reportOfNode();
-    const long = 'x'.repeat(reportLimits.maxTextChars);
-    const big: NodeReport = {
-      ...report,
-      requests: Array.from({ length: reportLimits.maxRequests }, (_, at) => ({ id: `D-${at + 1}`, title: long, origin: `demo#D-${at + 1}` })),
-      inProgress: Array.from({ length: reportLimits.maxItems }, (_, at) => ({ id: `B-${at + 1}`, title: long, state: 'doing', track: long, stage: long })),
-    };
-    const deps = nodeWithState();
-    expect(errorOf(await writeReportFile(deps, HOME, big)).kind).toBe('failure');
-    expect(deps.files.size).toBe(0);
-  });
-
-  it('is exit 1 for a write fault that is not a link, and leaves the older file', async () => {
+  it('is exit 1 for a write fault, and leaves the older file', async () => {
     const report = await reportOfNode();
     const deps = nodeWithState();
     deps.seed(LAYOUT.reportFile, 'old text\n');
-    const denied: Deps = { ...deps, fs: { ...deps.fs, writeTextExclusive: async () => failure('cannot write: ENOSPC') } };
+    const denied: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async () => failure('cannot write: ENOSPC') } };
     const error = errorOf(await writeReportFile(denied, HOME, report));
     expect(error.kind).toBe('failure');
     expect(error.message).toContain('ENOSPC');
@@ -944,188 +887,73 @@ describe('report file writer: with the real file system', () => {
     expect(await readdir(home)).toEqual([]);
   });
 
-  it('refuses a link at the file of the report, and never writes through it', async () => {
+  it('writes the report through a link, and the link stays', async () => {
     const home = await freshHome();
     const outbox = join(home, '.factory', 'outbox');
     await mkdir(outbox);
-    const victim = join(dir, `victim-${counter}.txt`);
-    await writeFile(victim, 'victim\n');
-    await symlink(victim, join(outbox, files.report));
-    expect(errorOf(await writeReportFile(deps, home, await sampleReport())).kind).toBe('safety');
-    expect(await readFile(victim, 'utf8')).toBe('victim\n');
+    const target = join(dir, `target-${counter}.txt`);
+    await writeFile(target, 'old text\n');
+    await symlink(target, join(outbox, files.report));
+    valueOf(await writeReportFile(deps, home, await sampleReport()));
+    expect(JSON.parse(await readFile(target, 'utf8'))).toMatchObject({ schema: schemaIds.report });
+    expect((await lstat(join(outbox, files.report))).isSymbolicLink()).toBe(true);
     expect(await readdir(outbox)).toEqual([files.report]);
-  });
-
-  it('refuses a link at the outbox folder, and writes nothing into its target', async () => {
-    const home = await freshHome();
-    const target = join(dir, `target-${counter}`);
-    await mkdir(target);
-    await symlink(target, join(home, '.factory', 'outbox'));
-    expect(errorOf(await writeReportFile(deps, home, await sampleReport())).kind).toBe('safety');
-    expect(await readdir(target)).toEqual([]);
   });
 });
 
-describe('report: the command', () => {
-  const nodeConfig = (children: FactoryConfig['core']['children'] = []): FactoryConfig => {
-    const config = sampleConfigWithBoard();
-    return { ...config, core: { ...config.core, node: { id: 'mgr', layer: 2 }, children } };
-  };
-  const childConfig = (): FactoryConfig => {
-    const config = sampleConfigWithBoard();
-    return { ...config, core: { ...config.core, node: { id: 'web', layer: 1 } } };
-  };
-  const WEB = { id: 'web', address: 'file:///w/web-factory' };
-  const API = { id: 'api', address: 'file:///w/api-factory' };
-
-  const run = async (fixture: Fixture, ...words: string[]) => {
+describe('report file writer: through the command status', () => {
+  const run = async (deps: Deps, ...words: string[]) => {
     const sink = captureSink();
-    const code = await runCli(['report', '--home', HOME, ...words], fixture.deps, sink);
+    const code = await runCli(['status', '--home', HOME, ...words], deps, sink);
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
-  const fileOf = (fixture: Fixture): string | undefined => fixture.deps.files.get(LAYOUT.reportFile);
-
-  it('starts the text with the OK line when the node has no child, and prints no table', async () => {
-    const fixture = await fixtureOf({ config: nodeConfig(), workers: [{ id: 'alpha', event: 'Stop' }] });
-    const result = await run(fixture);
-    expect(result.code).toBe(0);
-    expect(result.out.split('\n')[0]).toMatch(/^OK: mgr \(layer 2\): workers 1, in progress 0, requests 0, children 0$/);
-    expect(result.out.split('\n').filter((line) => line !== '')).toHaveLength(1);
-  });
-
-  it('starts the text with the CHECK line, and notes the count, when a worker record is not valid', async () => {
-    const fixture = await fixtureOf({ config: nodeConfig(), workers: [{ id: 'alpha', event: 'Stop' }] });
-    fixture.deps.seed(`${LAYOUT.workersDir}/broken/worker.json`, 'not json');
-    const result = await run(fixture);
-    expect(result.code).toBe(0);
-    expect(result.out.split('\n')[0]).toMatch(/^CHECK: mgr \(layer 2\): workers 1 \(1 not valid\), in progress 0, requests 0, children 0$/);
-    expect(result.err).toContain('broken');
-  });
-
-  it('starts the text with the CHECK line, then one row for each child, with the counts and the age of the report of a child that answers', async () => {
+  it('writes the report of the node, with mode 600 in a folder of mode 700', async () => {
     const fixture = await fixtureOf({
-      config: nodeConfig([WEB, API]),
-      childHomes: { '/w/web-factory': childConfig() },
+      workers: [{ id: 'alpha', event: 'Stop', percent: 20 }],
+      items: [itemRecord('B-1', { status: 'doing', lane: 'alpha', priority: 'P1' })],
+      requests: [requestRecord('D-1', 'Pick one')],
     });
-    fixture.deps.seed(layoutOf('/w/web-factory').reportFile, reportTextOf(childReport('web', { workers: [STORED_WORKER] })));
-    const result = await run(fixture);
-    expect(result.code).toBe(0);
-    const lines = result.out.split('\n').filter((line) => line !== '');
-    expect(lines[0]).toMatch(/^CHECK: mgr \(layer 2\): workers 0, in progress 0, requests 0, children 2 \(1 not ok\)$/);
-    expect(lines[1]).toMatch(/^ID\s+STATE\s+WORKERS\s+ITEMS\s+REQUESTS\s+CHILDREN\s+AGE\s+REASON$/);
-    expect(lines[2]).toMatch(/^web\s+ok\s+1\s+0\s+0\s+0\s+0s\s+-$/);
-    expect(lines[3]).toMatch(/^api\s+unknown\s+-\s+-\s+-\s+-\s+-\s+\S/);
-    expect(lines).toHaveLength(4);
-  });
+    expect((await run(fixture.deps)).code).toBe(0);
 
-  it('shows a child that answers the ping but has no report file as unknown with the fixed reason, so the verdict is CHECK', async () => {
-    const fixture = await fixtureOf({
-      config: nodeConfig([WEB]),
-      childHomes: { '/w/web-factory': childConfig() },
+    const written = JSON.parse(fixture.deps.files.get(LAYOUT.reportFile) ?? 'null') as NodeReport;
+    expect(parseReport(written)).toEqual({ ok: true, value: written });
+    expect(written).toMatchObject({
+      schema: 'factory.report/v1',
+      schemaVersion: 1,
+      id: fixture.config.core.node.id,
+      cursor: null,
+      workers: [{ id: 'alpha', contextPct: 20 }],
+      inProgress: [{ id: 'B-1', state: 'doing' }],
+      requests: [{ id: 'D-1', title: 'Pick one' }],
+      events: [],
+      children: [],
     });
-    const result = await run(fixture);
-    const lines = result.out.split('\n').filter((line) => line !== '');
-    expect(lines[0]).toMatch(/^CHECK: mgr \(layer 2\): .*children 1 \(1 not ok\)$/);
-    expect(lines[2]).toMatch(new RegExp(`^web\\s+unknown\\s+-\\s+-\\s+-\\s+-\\s+-\\s+${childReasons.noReport}$`));
-  });
-
-  it('prints with the flag --json the document that the file holds, and the file has mode 600 in a folder of mode 700', async () => {
-    const fixture = await fixtureOf({ workers: [{ id: 'alpha', event: 'Stop', percent: 20 }], items: [itemRecord('B-1', { status: 'doing', lane: 'alpha', priority: 'P1' })] });
-    const result = await run(fixture, '--json');
-    expect(result.code).toBe(0);
-    const printed = JSON.parse(result.out) as NodeReport;
-    expect(printed.schema).toBe(schemaIds.report);
-    expect(printed.workers.map((worker) => worker.id)).toEqual(['alpha']);
-    expect(fileOf(fixture)).toBe(result.out);
-    expect(fileOf(fixture)).toBe(reportTextOf(printed));
     expect(fixture.deps.modes.get(LAYOUT.reportFile)).toBe(0o600);
     expect(fixture.deps.modes.get(LAYOUT.outboxDir)).toBe(0o700);
-  });
-
-  it('writes the file on each run of the text output too, and replaces the older file whole', async () => {
-    const fixture = await fixtureOf();
-    fixture.deps.seed(LAYOUT.reportFile, 'old text\n');
-    expect((await run(fixture)).code).toBe(0);
-    const written = parseReport(JSON.parse(fileOf(fixture) ?? 'null'));
-    expect(written.ok && written.value.id).toBe(fixture.config.core.node.id);
     expect([...fixture.deps.files.keys()].filter((path) => path.startsWith(LAYOUT.outboxDir))).toEqual([LAYOUT.reportFile]);
   });
 
-  it('stops with exit 4 when the outbox folder is a link, and writes nothing into its target', async () => {
-    const fixture = await fixtureOf({ links: { [LAYOUT.outboxDir]: '/outside/place' } });
-    const result = await run(fixture, '--json');
-    expect(result.code).toBe(4);
-    expect(fileOf(fixture)).toBeUndefined();
-    expect([...fixture.deps.files.keys()].filter((path) => path.startsWith('/outside'))).toEqual([]);
-  });
-
-  it('exits 1 with the error of the board, and writes no file, when the board cannot be read', async () => {
-    const fixture = await fixtureOf();
-    fixture.deps.files.delete(BOARD_FILE);
-    const result = await run(fixture);
-    expect(result.code).toBe(1);
-    expect(result.err).toContain(files.board);
-    expect(fileOf(fixture)).toBeUndefined();
-  });
-
-  it('exits 1, and keeps the older file, for a write fault that is not a link', async () => {
+  it('exits 0 with one warning, and keeps the older file, for a write fault', async () => {
     const fixture = await fixtureOf();
     fixture.deps.seed(LAYOUT.reportFile, 'old text\n');
-    const denied: Deps = { ...fixture.deps, fs: { ...fixture.deps.fs, writeTextExclusive: async () => failure('cannot write: ENOSPC') } };
-    const result = await runReport(denied, { home: HOME, since: undefined }, recipes, portOf({}));
-    expect(errorOf(result).kind).toBe('failure');
-    expect(fileOf(fixture)).toBe('old text\n');
+    const denied: Deps = { ...fixture.deps, fs: { ...fixture.deps.fs, writeTextAtomic: async () => failure('cannot write: ENOSPC') } };
+    const result = await run(denied);
+    expect(result.code).toBe(0);
+    expect(result.err).toBe('warning: the report file was not written: cannot write: ENOSPC\n');
+    expect(fixture.deps.files.get(LAYOUT.reportFile)).toBe('old text\n');
   });
 
-  it('exits 2 for the flag --since, with a remedy that names the command, and writes no file', async () => {
-    const fixture = await fixtureOf();
-    const result = await run(fixture, '--since', 'cursor-1');
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('--since');
-    expect(result.err).toContain('"factory report"');
-    expect(result.err).not.toContain('cursor-1');
-    expect(result.out).toBe('');
-    expect(fileOf(fixture)).toBeUndefined();
-  });
-
-  it('shows the report in the help, with its flag', async () => {
+  it('is no command', async () => {
     const sink = captureSink();
-    expect(await runCli(['report', '--help'], (await fixtureOf()).deps, sink)).toBe(0);
-    expect(sink.out.join('')).toContain('factory report [--home DIR] [--since CURSOR]');
-  });
-
-  it('shows the counts and the age of a child, when the child row holds them', async () => {
-    const report = await reportOf(await fixtureOf());
-    const withCounts: NodeReport = {
-      ...report,
-      children: [{ id: 'web', address: 'file:///w/web-factory', state: 'ok', reason: null, counts: { workers: 3, inProgress: 2, requests: 1, children: 0 }, age: 90 }],
-    };
-    const lines = reportLines(withCounts, { notValid: 0, hasWarnings: false }).map((line) => line.text);
-    expect(lines[0]).toMatch(/^OK: /);
-    expect(lines[2]).toMatch(/^web\s+ok\s+3\s+2\s+1\s+0\s+90s\s+-$/);
-  });
-
-  it('gives the CHECK line, and notes the count, for a worker record that is not valid alone', async () => {
-    const report = await reportOf(await fixtureOf());
-    const lines = reportLines(report, { notValid: 2, hasWarnings: false }).map((line) => line.text);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^CHECK: .*: workers 0 \(2 not valid\), in progress 0, requests 0, children 0$/);
-  });
-
-  it('gives the CHECK line, with no note on the workers, for a warning of the workers alone', async () => {
-    const report = await reportOf(await fixtureOf());
-    const lines = reportLines(report, { notValid: 0, hasWarnings: true }).map((line) => line.text);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^CHECK: .*: workers 0, in progress 0, requests 0, children 0$/);
+    expect(await runCli(['report'], (await fixtureOf()).deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('report');
   });
 });
 
-describe('report: one builder for status and report', () => {
-  const sourceOf = (name: string): string => stripComments(readFileSync(join(SRC, 'commands', name), 'utf8'));
-
-  it.each(['status.ts', 'report.ts'])('%s reads the facts with the one builder, and never calls readStatus itself', (name) => {
-    const source = sourceOf(name);
+describe('report: one builder for status', () => {
+  it('reads the facts with the one builder, and never calls readStatus itself', () => {
+    const source = stripComments(readFileSync(join(SRC, 'commands', 'status.ts'), 'utf8'));
     expect(importPathsOf(source).some((path) => /report\/build/.test(path))).toBe(true);
     expect(source).toMatch(/\breadNodeFacts\(/);
     expect(source).not.toMatch(/\breadStatus\b/);

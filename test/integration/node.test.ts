@@ -1,4 +1,4 @@
-import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MANAGER_LAYER } from '../../src/config/schema.js';
@@ -39,7 +39,7 @@ const childrenJson = async (): Promise<{ id: string; layer: number | null; statu
 };
 
 describe('factory node (built binary)', () => {
-  it('adds a child of the layer below, lists it, and removes it again, with the comments of the owner kept', async () => {
+  it('adds a child, lists it, and removes it again, with the comments of the owner kept', async () => {
     await initNode(shop, 'web', 1);
     await initNode(manager, 'mgr', 2);
     // The children of a node are in the local file. The command edits that file only.
@@ -91,21 +91,17 @@ describe('factory node (built binary)', () => {
     expect(await readFile(join(manager, 'factory.local.yaml'), 'utf8')).toBe(before);
   });
 
-  it('exits 2 for a child on layer 1 of a node on layer 1, because its children are workers', async () => {
-    await initNode(shop, 'web', 1);
-    await initNode(manager, 'mgr', 1);
-    const result = await node('add-child', shop);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('its children are workers');
-  });
-
-  it('exits 1 with a remedy for a child on another layer than the layer below', async () => {
-    await initNode(shop, 'web', 3);
-    await initNode(manager, 'mgr', 2);
-    const result = await node('add-child', shop);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain('the child is on layer 3, but a node on layer 2 takes children on layer 1');
-    expect(result.stderr).toContain('Add a node on layer 1, or change the layer of the child.');
+  it.each([[1, 1], [1, 2], [2, 3]])('adds to a node on layer %i a child on layer %i, and a message reaches it', async (own, layer) => {
+    await initNode(shop, 'web', layer);
+    await initNode(manager, 'mgr', own);
+    const added = await node('add-child', shop);
+    expect(added.code, added.stderr).toBe(0);
+    expect(added.stdout).toContain(`Added the child web (layer ${layer}).`);
+    const task = join(box.root, 'task.md');
+    await writeFile(task, 'Build the page.\n');
+    const sent = await node('send', 'web', '--file', task);
+    expect(sent.code, sent.stderr).toBe(0);
+    expect(await readdir(join(shop, '.factory', 'inbox'))).toHaveLength(1);
   });
 
   it('exits 1 with a remedy for a folder that is no node', async () => {
@@ -116,14 +112,14 @@ describe('factory node (built binary)', () => {
     expect(result.stderr).toContain('Start the child. Then run "factory node add-child" again.');
   });
 
-  it('exits 1 with a remedy for this home as a child, and for a folder above it', async () => {
+  it('exits 1 for this home as a child, and for a folder with no factory above it', async () => {
     await initNode(manager, 'mgr', 2);
     const inside = await node('add-child', manager);
     expect(inside.code).toBe(1);
-    expect(inside.stderr).toContain('Name a folder outside this factory folder');
+    expect(inside.stderr).toContain('the child has the id mgr, which is the id of this node');
     const above = await node('add-child', box.root);
     expect(above.code).toBe(1);
-    expect(above.stderr).toContain('Name a folder that does not hold this factory folder');
+    expect(above.stderr).toContain('no factory.yaml found there');
   });
 
   it('refuses an address that is not a file address with exit code 2', async () => {
@@ -140,16 +136,6 @@ describe('factory node (built binary)', () => {
     expect(result.code).toBe(2);
     expect(result.stderr).toContain('factory.local.yaml not found');
     expect(result.stderr).toContain('factory init');
-  });
-
-  it('exits 4 for a local file that others can write, and changes no mode', async () => {
-    await initNode(manager, 'mgr', 2);
-    const path = join(manager, 'factory.local.yaml');
-    await chmod(path, 0o666);
-    const result = await node('children');
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('chmod 600 factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o666);
   });
 
   it('shows a child as unknown when its config is of an older schema', async () => {
@@ -197,8 +183,7 @@ describe('factory node send (built binary)', () => {
     expect(lines[1]).toMatch(/^Sender node address: file:\/\//);
     expect(lines.slice(2)).toEqual(['Target node id: web', '', 'Build the landing page.', 'Keep it short.', '']);
     expect(result.stdout).toContain(`File: ${file}`);
-    expect(result.stdout).toContain('Session: web');
-    expect(result.stdout).toContain('Check with ListAgents that exactly one session has the name web.');
+    expect(result.stdout.trimEnd().split('\n').slice(1)).toEqual([`File: ${file}`, 'Session: web']);
     const status = await box.git(join(shop, '.factory'), ['status', '--porcelain', '--untracked-files=all']);
     expect(status.code).toBe(0);
     expect(status.stdout).not.toContain('inbox');
@@ -211,15 +196,15 @@ describe('factory node send (built binary)', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ schema: 'factory.node-send/v1', id: 'web', session: 'web' });
   });
 
-  it('exits 1 for an inbox that is a link, and writes nothing through the link', async () => {
+  it('writes the message into an inbox that is a link, and the link stays', async () => {
     const task = await readyPair();
     const elsewhere = join(box.root, 'elsewhere');
     await mkdir(elsewhere);
     await symlink(elsewhere, join(shop, '.factory', 'inbox'));
     const result = await node('send', 'web', '--file', task);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain('must not be links');
-    expect(await readdir(elsewhere)).toEqual([]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(await readdir(elsewhere)).toHaveLength(1);
+    expect((await lstat(join(shop, '.factory', 'inbox'))).isSymbolicLink()).toBe(true);
   });
 
   it('sends a task file behind a link to a child behind a link whose .gitignore does not name the inbox', async () => {
@@ -301,7 +286,7 @@ describe('factory node tree (built binary)', () => {
   };
 
   const reportIn = async (home: string): Promise<void> => {
-    const result = await box.run(['report', '--home', home]);
+    const result = await box.run(['status', '--home', home]);
     expect(result.code, result.stderr).toBe(0);
   };
 
@@ -349,9 +334,8 @@ describe('factory node tree (built binary)', () => {
     await reportIn(shop);
     await reportIn(middle);
 
-    const result = await box.run(['report', '--json', '--home', manager]);
-    expect(result.code, result.stderr).toBe(0);
-    const report = JSON.parse(result.stdout) as { children: { id: string; state: string; counts: unknown; age: number | null }[] };
+    await reportIn(manager);
+    const report = JSON.parse(await readFile(reportFileOf(manager), 'utf8')) as { children: { id: string; state: string; counts: unknown; age: number | null }[] };
     expect(report.children.map((child) => child.id)).toEqual(['mid']);
     expect(report.children[0]).toMatchObject({ state: 'ok', counts: { workers: 0, inProgress: 0, requests: 0, children: 1 } });
     expect(typeof report.children[0]?.age).toBe('number');
@@ -384,7 +368,7 @@ describe('factory node tree (built binary)', () => {
     expect(tree.nodes[0]).toMatchObject({ state: 'mismatch', report: { id: 'mid' } });
   });
 
-  it('reads a child whose config and report file are links, in node children, report and node tree', async () => {
+  it('reads a child whose config and report file are links, in node children, status and node tree', async () => {
     await threeLayers();
     await reportIn(shop);
     await reportIn(middle);
@@ -396,8 +380,8 @@ describe('factory node tree (built binary)', () => {
 
     const listed = await node('children', '--json');
     expect(JSON.parse(listed.stdout), listed.stderr).toMatchObject({ children: [{ id: 'mid', status: 'ok', reason: null }] });
-    const reported = await box.run(['report', '--json', '--home', manager]);
-    expect(JSON.parse(reported.stdout), reported.stderr).toMatchObject({ children: [{ id: 'mid', state: 'ok', counts: { children: 1 } }] });
+    await reportIn(manager);
+    expect(JSON.parse(await readFile(reportFileOf(manager), 'utf8'))).toMatchObject({ children: [{ id: 'mid', state: 'ok', counts: { children: 1 } }] });
     const tree = await treeJson();
     expect(tree.verdict).toBe('ok');
     expect(tree.nodes.map((row) => [row.report.id, row.state])).toEqual([['mid', 'ok'], ['web', 'ok']]);

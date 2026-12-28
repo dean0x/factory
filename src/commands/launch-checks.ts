@@ -1,11 +1,10 @@
 import { relative } from 'node:path';
 import { inspectBlocks, malformedStep } from '../blocks/status.js';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { loadConfig, settleLocalMode } from '../config/load.js';
+import { failure, notReady, type CliResult } from '../cli/errors.js';
+import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { shellWord } from '../core/shell-word.js';
 import { isTmuxNewEnough, MIN_TMUX, onPath, tmuxVersionOf, toolNames } from '../core/tools.js';
 import { tmuxFolderWord } from '../launch/tmux.js';
@@ -67,7 +66,7 @@ export const requireSessionPath = (home: string): CliResult<void> => {
   const folder = layoutOf(home).coordinatorDir;
   return tmuxFolderWord(folder).ok
     ? ok(undefined)
-    : safetyRefusal(
+    : failure(
         `cannot start a session in ${folder}: the session would start in another folder`,
         `Use a ${places.folder} with no "##[" in its path. Then run "${commandText(commands.start)}" again.`,
       );
@@ -81,7 +80,7 @@ export const requireCoordinatorFolder = async (deps: Deps, home: string): Promis
   if (!kind.ok) return kind;
   return kind.value === 'dir'
     ? ok(undefined)
-    : safetyRefusal(`the folder ${dirs.coordinator} is missing`, `Run "${overwriteCommand(blockNames.context)}" to make it with its text file.`);
+    : notReady(`the folder ${dirs.coordinator} is missing`, `Run "${overwriteCommand(blockNames.context)}" to make it with its text file.`);
 };
 
 /** The note for a block that a launch leaves as it is, or none when the block needs no note. */
@@ -107,8 +106,8 @@ const staysNote = ({ action, template: { name } }: BlockPlan): readonly string[]
 /**
  * The managed blocks at a launch. An intact block of the current version that differs from the text of the package is rendered again,
  * with one notice. A dry run writes nothing, and its note ends with `renderedBy`: the sentence that says which command renders the
- * block. A block that was edited, is missing or has another version stays, and a note names the command for it. A link in the path of
- * a file is a stop, and so is a file that can not be read as blocks. The value is the notes, which a real run prints as warnings.
+ * block. A block that was edited, is missing or has another version stays, and a note names the command for it. A file that can
+ * not be read as blocks is a stop. The value is the notes, which a real run prints as warnings.
  */
 export const renderRoleBlocks = async (
   deps: Deps,
@@ -117,15 +116,12 @@ export const renderRoleBlocks = async (
   dryRun: boolean,
   renderedBy: string = RENDERED_BY_REAL_RUN,
 ): Promise<CliResult<readonly string[]>> => {
-  const layout = layoutOf(home);
-  const plain = await requireNoLinks(deps, home, [layout.claudeMd, layout.workerMd]);
-  if (!plain.ok) return plain;
   const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }));
   const statuses = await inspectBlocks(deps, home, templates);
   for (const status of statuses) {
     if (status.kind !== 'malformed') continue;
     const file = relative(home, status.file);
-    return safetyRefusal(
+    return failure(
       `the block ${status.template.name} in ${file} can not be read: ${status.message}`,
       `${malformedStep(status.unread, file)}, then run "${commandText(commands.doctor)}".`,
     );
@@ -161,8 +157,7 @@ const RENDERED_BY_START =
 export const requireLaunchReady = async (
   deps: Deps, home: string, config: FactoryConfig,
 ): Promise<CliResult<readonly string[]>> => {
-  const root = reportRoot(deps, await scanRoot(deps, home, config));
-  if (!root.ok) return root;
+  reportRoot(deps, await scanRoot(deps, home, config));
   const notes = await renderRoleBlocks(deps, home, config, true, RENDERED_BY_START);
   if (!notes.ok) return notes;
   const problems = await toolProblems(deps, true);
@@ -175,28 +170,24 @@ export const requireLaunchReady = async (
   return notes;
 };
 
-/** The config of a factory folder that passed the checks before a launch, and the notes of the local file. */
+/** The config of a factory folder that passed the checks before a launch. */
 export interface Prepared {
   readonly config: FactoryConfig;
   /** Notes for a launch that does not render the blocks. A render supplies its own notices. */
   readonly launchNotes: readonly string[];
-  readonly notes: readonly string[];
 }
 
 /**
- * The checks of a command that starts a pane, up to the tmux session, in this order: the config, the local mode, the root and the
- * tools. The config that it gives names a proxy only when the local file is the own file of the user (`withOwnProxies`). A command that
+ * The checks of a command that starts a pane, up to the tmux session, in this order: the config, the root and the tools. The config that it gives names a proxy only when the local file is the own file of the user (`withOwnProxies`). A command that
  * has no session to check yet (`reboot` with no session) uses this one, and `prepareLaunch` adds the session check.
  */
 export const prepareRoot = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<Prepared>> => {
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const config = loaded.value;
-  const notes = await settleLocalMode(deps, home, true);
-  if (!notes.ok) return notes;
   const ready = await requireLaunchReady(deps, home, config);
   if (!ready.ok) return ready;
-  return ok({ config: await withOwnProxies(deps, home, config), launchNotes: ready.value, notes: notes.value });
+  return ok({ config: await withOwnProxies(deps, home, config), launchNotes: ready.value });
 };
 
 /**

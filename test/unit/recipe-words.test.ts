@@ -29,12 +29,8 @@ const coreFiles = (): string[] => allSourceFiles(SRC).filter((path) => !insideRe
 /** File names that git gives its hooks. A hook name is a git name, not a word of the software recipe. */
 const GIT_HOOK_NAMES: ReadonlySet<string> = new Set(['pre-merge-commit']);
 
-/** The name of the flag of the release group of a queue row. The owner chose this name, so it is a flag name and not a word of the recipe. */
-const QUEUE_ROW_FLAG_NAMES: ReadonlySet<string> = new Set(['release-group']);
-
 /** The core uses "merge" for the text merge of an owner edit and a package change. The recipe uses it for a pull request. */
 const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
-  [join('commands', 'packet.ts'), ['../upgrade/merge-store.js']],
   [join('commands', 'init.ts'), ['../upgrade/merge-store.js']],
   [
     join('commands', 'upgrade.ts'),
@@ -46,7 +42,7 @@ const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
 const BRANCH_MERGE = /\b(?:branch\s+merge|merge\s+(?:the|a)\s+branch)\b/i;
 
 const coreSoftwareWordsIn = (path: string, literal: string): string[] => {
-  if (GIT_HOOK_NAMES.has(literal) || QUEUE_ROW_FLAG_NAMES.has(literal)) return [];
+  if (GIT_HOOK_NAMES.has(literal)) return [];
   const allowsMerge = path.startsWith(`upgrade${sep}`)
     ? !BRANCH_MERGE.test(literal)
     : TEXT_MERGE_LITERALS.get(path)?.includes(literal) === true;

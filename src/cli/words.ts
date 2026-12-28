@@ -1,4 +1,4 @@
-import { inspectSharedConfig, readNodeIdentity } from '../config/load.js';
+import { inspectSharedConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { glossary, recipeGlossary, type Word } from '../glossary.js';
@@ -11,14 +11,9 @@ import type { CommandOutput, OutLine } from './output.js';
  * no factory, a config that is not valid and a recipe that the registry does not hold all give null.
  */
 const foundRecipe = async (deps: Deps, registry: RecipeRegistry): Promise<RecipeEntry | null> => {
-  const located = await locateHomeFolder(
-    deps,
-    undefined,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.help,
-  );
+  const located = await locateHomeFolder(deps, undefined, commands.help);
   if (!located.ok) return null;
-  const shared = await inspectSharedConfig(deps, located.value.home, registry);
+  const shared = await inspectSharedConfig(deps, located.value, registry);
   return shared.kind === 'valid' ? shared.value.entry : null;
 };
 

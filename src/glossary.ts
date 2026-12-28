@@ -23,7 +23,7 @@ const SENTENCES: Readonly<Record<(typeof terms)[number], string>> = {
   recipe:
     'A {{recipe}} is the kind of work that a {{program}} does, such as software or marketing.',
   setup:
-    'A setup is one named way to run a {{recipe}}. It adds text and scripts to the fixed rules. ' +
+    'A setup is one named way to run a {{recipe}}. It adds text to the package text. ' +
     'The config key stays `{{variantKey}}`.',
   request: 'A request is an item that waits for the {{owner}}. It can be a question to answer or an action to do.',
   assignment:
@@ -31,11 +31,7 @@ const SENTENCES: Readonly<Record<(typeof terms)[number], string>> = {
     'A {{worker}} gets it as a file in its assignment folder.',
   'session reset':
     'A session reset wipes or shortens the memory of a session between two phases. A saved handoff keeps the state.',
-  queue: 'A queue is the order of the finished work that waits for its next step, first item first.',
   check: 'A check looks at one piece of finished work. It says READY or NOT READY, with the reasons.',
-  packet:
-    'A packet holds your edit of a block and the new text that `{{upgradeCommand}}` cannot combine with it. ' +
-    '`packet apply` reviews your draft.',
   track: 'A track is a named stream of work with its own roadmap. A {{worker}} is not a track.',
   stage: 'A stage is where a work item is on the board. It is not a step of the work cycle.',
 };

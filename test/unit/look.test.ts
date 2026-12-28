@@ -182,43 +182,28 @@ it.each([
   expect(deps.calls).toEqual([]);
 });
 
-it('cleans cells and hides the whole word before the short cut, in text and JSON', async () => {
-  const token = `KEY=ghp_${'abCD'.repeat(3)}`;
-  const row = session(1, `al\u200Bpha ${token}`, 'waiting', `per\rmission ${token}`);
+it('shows each cell as one clean line and cuts the text, in text and JSON', async () => {
+  const key = `KEY=not-a-real-key-${'0'.repeat(40)}`;
+  const row = session(1, 'al\u0007pha', 'waiting', `per\rmission ${key}`);
   const deps = fixture([row]);
-  const text = 'x'.repeat(94);
-  deps.seed(pathOf(row), answer(row, `${text} ${token.replace('ghp', 'g\u200Bhp')}`, 3, 'tool_use', `Use\u0000 it? ${token}`));
+  deps.seed(pathOf(row), answer(row, `\u001b[31mUse ${key} now. ${'x'.repeat(120)}`, 3, 'tool_use', `Use\u0000 it? ${key}`));
 
-  expect((await look(['%1'], deps)).out).toBe(`alpha <key> waiting 3m 182k per mission <key> | Use it? <key> | ${text} <key>\n`);
+  const last = 'x'.repeat(100);
+  expect((await look(['%1'], deps)).out).toBe(`alpha waiting 3m 182k per mission ${key} | Use it? ${key} | ${last}\n`);
   const json = await look(['--json'], deps);
   expect(json.code).toBe(0);
   expect(JSON.parse(json.out)).toMatchObject({ schema: 'factory.look/v1', sessions: [{
-    name: 'alpha <key>', pane: '%1', state: 'waiting', age: '3m', tokens: 182000,
-    waitingFor: 'per mission <key>', question: 'Use it? <key>', text: `${text} <key>`,
+    name: 'alpha', pane: '%1', state: 'waiting', age: '3m', tokens: 182000,
+    waitingFor: `per mission ${key}`, question: `Use it? ${key}`, text: last,
   }] });
-});
-
-it.each([
-  ['a long mixed word', 'k7Qz2L'.repeat(7)],
-  ...['u', 's', 'r'].map((kind) => [`GitHub kind ${kind}`, ['gh', kind, '_', 'abZ9'.repeat(3)].join('')] as const),
-] as const)('hides %s in text and JSON', async (_name, word) => {
-  const row = session(1, 'alpha');
-  const deps = fixture([row]);
-  deps.seed(pathOf(row), answer(row, `Use KEY=${word} now.`, 3));
-
-  const text = await look([], deps);
-  const json = await look(['--json'], deps);
-
-  expect(text.code).toBe(0);
-  expect(json.code).toBe(0);
-  expect.soft(text.out === 'alpha idle 3m 182k Use <key> now.\n', 'text does not hide the whole word').toBe(true);
-  expect(JSON.parse(json.out).sessions[0].text === 'Use <key> now.', 'JSON does not hide the whole word').toBe(true);
 });
 
 it.each([
   ['a long path', '/Documents/Reports/2025/Quarter4/FinalVersion/summary.md'],
   ['a long title with hyphens', 'Design-Notes-For-The-2025-Release-Of-The-Platform'],
   ['a web address', 'https://example.test/Guides/Release2025/GettingStarted/Overview.html'],
+  ['a long mixed word', 'k7Qz2L'.repeat(7)],
+  ['a long run of zeros', `not-a-real-key-${'0'.repeat(40)}`],
 ])('keeps %s in text and JSON', async (_name, word) => {
   const row = session(1, 'alpha');
   const deps = fixture([row]);
@@ -230,20 +215,16 @@ it.each([
   expect(JSON.parse(json.out)).toMatchObject({ sessions: [{ text: `See ${word} for details.` }] });
 });
 
-it('keeps answer breaks and hides the whole word before the full cut, in text and JSON', async () => {
+it('keeps the line breaks of an answer and cuts it at 4000 characters, in text and JSON', async () => {
   const row = session(1, 'alpha', 'busy');
   const deps = fixture([row]);
-  const prefix = `First.\n${'x'.repeat(3987)}`;
-  deps.seed(pathOf(row), answer(row, `${prefix} KEY=ghp_\u2060${'abCD'.repeat(3)}\r\nDone.`, 3));
+  const start = `First.\n${'x'.repeat(3990)}`;
+  deps.seed(pathOf(row), answer(row, `${start}yyy\r\nDone.`, 3));
 
   const result = await look(['alpha', '--full'], deps);
-  expect(result.code).toBe(0);
-  expect(result.out.startsWith('alpha background 3m 182k\nFirst.\n')).toBe(true);
-  expect(result.out === `alpha background 3m 182k\n${prefix} <key>\nAnswer cut at 4000 characters.\n`, 'full text differs').toBe(true);
+  expect(result).toEqual({ code: 0, err: '', out: `alpha background 3m 182k\n${start}yyy\nAnswer cut at 4000 characters.\n` });
   const json = await look(['--full', '--json', 'alpha'], deps);
-  const doc = JSON.parse(json.out);
-  expect(doc).toMatchObject({ sessions: [{ state: 'background', cut: true }] });
-  expect(doc.sessions[0].text === `${prefix} <key>`, 'full JSON text differs').toBe(true);
+  expect(JSON.parse(json.out)).toMatchObject({ sessions: [{ state: 'background', cut: true, text: `${start}yyy` }] });
 });
 
 it('warns once for an unreadable session file and keeps the good one', async () => {

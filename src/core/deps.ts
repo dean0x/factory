@@ -11,8 +11,6 @@ export interface PathInfo {
   /** The device and inode identify the file independently of its name. */
   readonly dev: number;
   readonly ino: number;
-  /** The id of the user that owns the path. */
-  readonly uid: number;
   /** The permission bits only: 0o777 at most. */
   readonly mode: number;
   /** The time of the last change of the content, in milliseconds since the epoch. */
@@ -34,19 +32,12 @@ export type TextDecode = 'lenient' | 'fatal';
  */
 export type LinkInfo = PathInfo | { readonly kind: 'link' };
 
-/**
- * Why `openChecked` refuses a file before it reads a byte: the file is not a regular file, another account owns it, a group or other
- * users can write it, or it holds more bytes than the cap of the call.
- */
-export type CheckedFault = 'wrong-kind' | 'otherOwner' | 'writableByOthers' | 'size';
+/** Why `openChecked` refuses a file before it reads a byte: the file is not a regular file, or it holds more bytes than the cap. */
+export type CheckedFault = 'wrong-kind' | 'size';
 
 export interface CheckedOpenRequest {
-  /** The user that must own the file. Null on a platform with no user ids: then the call makes no owner check. */
-  readonly uid: number | null;
   /** The most bytes of the file. A file with more bytes is refused. Null reads no byte: the call gives the facts of the file only. */
   readonly maxBytes: number | null;
-  /** A content read checks kind and size, but does not require a specific owner or mode. */
-  readonly access?: 'content';
   /** How the bytes become text. The default is `lenient`. */
   readonly decode?: TextDecode;
 }
@@ -59,7 +50,6 @@ export interface CheckedOpenRequest {
  */
 export type CheckedOpen =
   | { readonly state: 'absent' }
-  | { readonly state: 'link' }
   | { readonly state: 'refused'; readonly fault: CheckedFault; readonly info: PathInfo; readonly bytes: number }
   | { readonly state: 'unreadable'; readonly info: PathInfo; readonly bytes: number }
   | { readonly state: 'opened'; readonly info: PathInfo; readonly text: string | null; readonly bytes: number };
@@ -73,7 +63,7 @@ export interface Fs {
   readTextLimited(path: string, maxBytes: number, decode?: TextDecode): Promise<CliResult<string>>;
   /** Read at most `maxBytes` from the end of a regular file, with a lenient decode. Null means the file does not exist. */
   readTail(path: string, maxBytes: number): Promise<CliResult<{ readonly text: string; readonly cut: boolean } | null>>;
-  /** Append the line and its LF in one write to a regular file. Follow no link at the file. Create a new file with mode 0600. */
+  /** Append the line and its LF in one write. A new file gets mode 0600. */
   appendLine(path: string, line: string): Promise<CliResult<void>>;
   writeText(path: string, text: string): Promise<CliResult<void>>;
   /**
@@ -86,14 +76,12 @@ export interface Fs {
   /** Sync a plain directory. A file system that does not support directory sync is not an error. */
   syncDirectory(path: string): Promise<CliResult<void>>;
   /**
-   * Write the text to a temporary file in the same folder, then rename it over the target.
-   * A reader sees the old text or the new text, never a part. A failure leaves the target as it was.
+   * Write the text to a temporary file beside the real file, then rename it over the real file.
+   * A reader sees the old text or the new text, never a part. A failure leaves the file as it was.
+   * A link at the path stays, and its target gets the text. A link whose target does not exist is replaced by the file.
    * The file gets `mode` when it is given. Else it keeps the mode of the file it replaces.
-   * `within` is the folder that the caller means. The write is refused, and nothing changes, when the last part of the
-   * path is a link (also a link whose target does not exist), or when the real path of the file is not inside the real
-   * path of `within`. A link in `within` itself, or above it, is no reason to refuse.
    */
-  writeTextAtomic(path: string, text: string, within: string, mode?: number): Promise<CliResult<void>>;
+  writeTextAtomic(path: string, text: string, mode?: number): Promise<CliResult<void>>;
   /** The kind of the path, or null when it does not exist. */
   stat(path: string): Promise<CliResult<PathKind | null>>;
   /**
@@ -101,7 +89,7 @@ export interface Fs {
    * its target is missing. A link in a folder above the path is followed.
    */
   lstat(path: string): Promise<CliResult<LinkKind | null>>;
-  /** The kind, the owner and the permission bits of the path, or null when it does not exist. */
+  /** The facts of the path, or null when it does not exist. */
   statInfo(path: string): Promise<CliResult<PathInfo | null>>;
   /**
    * The facts of the path itself, or null when it does not exist. A link as the last part of the path is `{ kind: 'link' }`, also when
@@ -109,12 +97,11 @@ export interface Fs {
    */
   lstatInfo(path: string): Promise<CliResult<LinkInfo | null>>;
   /**
-   * Open the file once, and check it on the open handle. The open follows no link and waits for no pipe, so a pipe at the path
-   * does not hold the call. The checks use the facts of the handle: regular file, owner and mode unless `access` is `content`,
-   * then size (`maxBytes`). A file that passes
-   * is read from the same handle, at most `maxBytes` plus one byte, and the handle is closed on every path. A path that changes
-   * after the open can change none of the checks, and none of the bytes. A link at the path is `link`, and a path that does not
-   * exist is `absent`. A failure to open the file or to look at the handle is a failure; a failure of the read is `unreadable`.
+   * Open the file once, and check it on the open handle. The open waits for no pipe, so a pipe at the path does not hold the call.
+   * The checks use the facts of the handle: regular file, then size (`maxBytes`). A file that passes is read from the same handle,
+   * at most `maxBytes` plus one byte, and the handle is closed on every path. A path that changes after the open can change none of
+   * the checks, and none of the bytes. A path that does not exist, and a link whose target does not exist, are `absent`. A failure
+   * to open the file or to look at the handle is a failure; a failure of the read is `unreadable`.
    */
   openChecked(path: string, request: CheckedOpenRequest): Promise<CliResult<CheckedOpen>>;
   /** Set the permission bits of a file or a folder that exists. */
@@ -125,7 +112,7 @@ export interface Fs {
   mkdir(path: string, mode?: number): Promise<CliResult<void>>;
   /**
    * Create one folder and no parent. A parent that is not there is an error (ENOENT). A folder that exists already is not an
-   * error, but a file or a link at the path is. The folder gets `mode` when it is given.
+   * error, but a file at the path is. The folder gets `mode` when it is given.
    */
   mkdirOne(path: string, mode?: number): Promise<CliResult<void>>;
   /** The sorted names inside a folder. */
@@ -143,8 +130,8 @@ export interface Fs {
   /** Remove a folder that holds nothing. A folder with content is an error. A missing path is not an error. */
   removeEmptyDir(path: string): Promise<CliResult<void>>;
   /**
-   * Copy a file or a folder tree. Paths in `skip` are not copied. A link to a file as `from` is copied as a regular
-   * file with the content of its target. Any other link is an error.
+   * Copy a file or a folder tree. Paths in `skip` are not copied. A link to a file is copied as a regular file with the content
+   * of its target. Any other link is copied as a link. The call never replaces a file.
    */
   copyTree(from: string, to: string, skip: readonly string[]): Promise<CliResult<void>>;
 }
@@ -199,9 +186,6 @@ export interface FetchStatus {
 /** The longest answer that `prompt` returns. A longer line is cut. */
 export const MAX_ANSWER_CHARS = 200;
 
-/** The answers that mean yes to a question of a command. Any other answer, and an empty one, means no. */
-export const ACCEPT_ANSWER = /^y(?:es)?$/i;
-
 /**
  * The signals that this process gets. A signal that has a handler no longer ends the process: the code that installs a
  * handler must remove it when it has no more need of it.
@@ -220,10 +204,6 @@ export interface AttachedOptions {
    * forwards INT, TERM and HUP to that group only (no other process gets them). The forward handlers stay until the run ends.
    */
   readonly held?: true;
-  /** With `held`: when the program runs this long, the run stops its group with TERM, then with KILL after `killGraceMs`. */
-  readonly maxMs?: number;
-  /** With `held` and `maxMs`: the wait between TERM and KILL, in milliseconds. By default a short wait of 200 ms. */
-  readonly killGraceMs?: number;
   /** Variables for the environment of the program, on top of the environment of this process. This process keeps its own. */
   readonly extraEnv?: Readonly<Record<string, string>>;
 }
@@ -231,13 +211,11 @@ export interface AttachedOptions {
 /**
  * How a run of `runAttached` ended. A caller reads the kind and the fields, and never the text of a message.
  * `code`: the program ended with this exit code. `signal`: a signal ended the program (`number` is the number of the signal).
- * `limit`: the run stopped the program at `AttachedOptions.maxMs`. `spawn`: the program did not start, and `code` is the code of
- * the error, for example ENOENT.
+ * `spawn`: the program did not start, and `code` is the code of the error, for example ENOENT.
  */
 export type AttachedEnd =
   | { readonly kind: 'code'; readonly code: number }
   | { readonly kind: 'signal'; readonly signal: NodeJS.Signals; readonly number: number }
-  | { readonly kind: 'limit' }
   | { readonly kind: 'spawn'; readonly code: string };
 
 export interface Deps {
@@ -258,8 +236,6 @@ export interface Deps {
    * its terminal goes. `stdoutIsTTY` is the value at the start and never changes.
    */
   stdoutIsTerminal(): boolean;
-  /** The width of the prompt terminal now. Null unless stdin and stderr use the same terminal. */
-  promptTerminal(): { readonly columns: number } | null;
   /** Width of the stdout terminal, or null when there is no measured width. */
   stdoutColumns(): number | null;
   /**
@@ -320,6 +296,4 @@ export interface Deps {
    * The list is empty when the path of the script is not known, and a caller that needs the program must then stop.
    */
   readonly programArgv: readonly string[];
-  /** The id of the user that runs this process, or null on a platform that has no user ids. */
-  readonly uid: number | null;
 }

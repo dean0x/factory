@@ -4,7 +4,6 @@ import { deliverToHome, type DeliverInput, type DeliverResult } from '../../src/
 import type { PingResult } from '../../src/comms/transport.js';
 import { renderConfig } from '../../src/config/render.js';
 import type { Deps, Fs } from '../../src/core/deps.js';
-import { nodeInbox } from '../../src/names.js';
 import { createFakeDeps, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
 import { fileTransport } from '../helpers/package-registry.js';
 import { sampleConfig } from '../helpers/sample-config.js';
@@ -14,7 +13,7 @@ const STATE = `${HOME}/.factory`;
 const INBOX = `${STATE}/inbox`;
 const CONFIG = `${HOME}/factory.yaml`;
 const FILE = `${INBOX}/2030-01-02T03-04-05-678Z-root-00000001.md`;
-const INPUT: DeliverInput = { senderId: 'root', senderAddress: 'file:///srv/root', targetId: 'web', targetLayer: 1, body: 'Do the task.\n' };
+const INPUT: DeliverInput = { senderId: 'root', senderAddress: 'file:///srv/root', targetId: 'web', body: 'Do the task.\n' };
 const HEADER = ['Sender node id: root', 'Sender node address: file:///srv/root', 'Target node id: web'];
 const TEXT = `${HEADER.join('\n')}\n\nDo the task.\n`;
 
@@ -54,10 +53,6 @@ const deliver = (deps: Deps, ping: Ping, input: DeliverInput = INPUT, address = 
   deliverToHome(deps, ping, address, input);
 
 const inboxFiles = (deps: FakeDeps): string[] => [...deps.files.keys()].filter((path) => path.startsWith(`${INBOX}/`));
-
-const fill = (deps: FakeDeps, count: number): void => {
-  for (let index = 0; index < count; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
-};
 
 describe('deliver: a message file for a child', () => {
   it('writes the header, a blank line and the body as a new file with mode 600, and gives its path', async () => {
@@ -110,10 +105,9 @@ describe('deliver: a message file for a child', () => {
     ['factory.yaml', CONFIG],
     ['the state folder', STATE],
     ['the inbox', INBOX],
-  ])('writes when another user owns %s and a group can write it', async (_name, path) => {
+  ])('writes when a group can write %s', async (_name, path) => {
     const deps = readyChild();
     deps.seedDir(INBOX);
-    deps.owners.set(path, 0);
     deps.modes.set(path, 0o770);
     expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'written', path: FILE });
   });
@@ -158,19 +152,21 @@ describe('deliver: a child that does not answer', () => {
   });
 });
 
-describe('deliver: the id and the layer', () => {
-  it.each([
-    ['another id', known('other')],
-    ['another layer', known('web', 2)],
-  ])('gives mismatch for %s at the first ping, and writes nothing', async (_name, answer) => {
+describe('deliver: the id of the child', () => {
+  it.each([1, 2, 3, 16])('writes the message for a child on layer %i', async (layer) => {
     const deps = readyChild();
-    expect(await deliver(deps, async () => answer)).toEqual({ kind: 'mismatch', stranded: null });
+    expect(await deliver(deps, async () => known('web', layer))).toEqual({ kind: 'written', path: FILE });
+    expect(deps.files.get(FILE)).toBe(TEXT);
+  });
+
+  it('gives mismatch for another id at the first ping, and writes nothing', async () => {
+    const deps = readyChild();
+    expect(await deliver(deps, async () => known('other'))).toEqual({ kind: 'mismatch', stranded: null });
     expect(deps.dirs.has(INBOX)).toBe(false);
   });
 
   it.each([
     ['another id', known('other')],
-    ['another layer', known('web', 2)],
     ['no answer', silent],
   ])('removes the new file and gives mismatch for %s at the second ping', async (_name, second) => {
     const deps = readyChild();
@@ -194,7 +190,7 @@ describe('deliver: the id and the layer', () => {
     // The check sees the file. The folder comes after it, before the removal.
     const checked: Deps = {
       ...deps,
-      fs: { ...deps.fs, lstat: async (path) => (path === FILE ? { ok: true, value: 'file' } : deps.fs.lstat(path)) },
+      fs: { ...deps.fs, stat: async (path) => (path === FILE ? { ok: true, value: 'file' } : deps.fs.stat(path)) },
     };
     let calls = 0;
     const ping: Ping = async () => {
@@ -213,12 +209,13 @@ describe('deliver: the folders of the child', () => {
   it.each([
     ['the state folder', STATE],
     ['the inbox', INBOX],
-  ])('gives an I/O fault when %s is a link, and writes nothing', async (_name, path) => {
+  ])('writes the message through a link at %s, and the link stays', async (_name, path) => {
     const deps = readyChild({ links: { [path]: '/elsewhere' } });
-    deps.seedDir(INBOX);
-    const files = new Map(deps.files);
-    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'io' });
-    expect(deps.files).toEqual(files);
+    if (path === STATE) deps.dirs.delete(STATE);
+    deps.seedDir(`/elsewhere${INBOX.slice(path.length)}`);
+    expect(await deliver(deps, watched(deps).ping)).toMatchObject({ kind: 'written' });
+    expect(await deps.fs.readTextLimited(FILE, 1000)).toEqual({ ok: true, value: TEXT });
+    expect(await deps.fs.lstat(path)).toEqual({ ok: true, value: 'link' });
   });
 
   it('gives an I/O fault when the inbox is a file, and keeps the file', async () => {
@@ -251,59 +248,13 @@ describe('deliver: the folders of the child', () => {
   });
 });
 
-describe('deliver: the caps of the inbox', () => {
-  it('writes when the inbox holds one file fewer than the cap, and gives full at the cap', async () => {
-    const below = readyChild();
-    fill(below, nodeInbox.maxFiles - 1);
-    expect((await deliver(below, watched(below).ping)).kind).toBe('written');
-
-    const at = readyChild();
-    fill(at, nodeInbox.maxFiles);
-    expect(await deliver(at, watched(at).ping)).toEqual({ kind: 'full' });
-    expect(inboxFiles(at)).toHaveLength(nodeInbox.maxFiles);
-  });
-
-  it('reads at most the cap of names, and checks the files of those names only', async () => {
+describe('deliver: an inbox that holds files', () => {
+  it('writes beside more than one hundred files and many bytes', async () => {
     const deps = readyChild();
-    fill(deps, nodeInbox.maxFiles * 3);
-    const limits: number[] = [];
-    const checked: string[] = [];
-    const spied: Deps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        listLimited: async (path, limit) => (limits.push(limit), deps.fs.listLimited(path, limit)),
-        lstat: async (path) => (checked.push(path), deps.fs.lstat(path)),
-      },
-    };
-    expect(await deliver(spied, watched(spied).ping)).toEqual({ kind: 'full' });
-    expect(limits).toEqual([nodeInbox.maxFiles]);
-    expect(checked.filter((path) => path.startsWith(`${INBOX}/`)).length).toBeLessThanOrEqual(nodeInbox.maxFiles);
-  });
-
-  it('counts the bytes of the files and of the new file, and gives full over the byte cap', async () => {
-    const room = Buffer.byteLength(TEXT);
-    const within = readyChild();
-    within.seed(`${INBOX}/big.md`, 'x'.repeat(nodeInbox.maxBytes - room));
-    expect((await deliver(within, watched(within).ping)).kind).toBe('written');
-
-    const over = readyChild();
-    over.seed(`${INBOX}/big.md`, 'x'.repeat(nodeInbox.maxBytes - room + 1));
-    expect(await deliver(over, watched(over).ping)).toEqual({ kind: 'full' });
-    expect(inboxFiles(over)).toEqual([`${INBOX}/big.md`]);
-  });
-
-  it('adds the bytes of regular files only: a link in the inbox adds none', async () => {
-    const deps = readyChild({ links: { [`${INBOX}/big.md`]: '/elsewhere/big.md' } });
-    deps.seed(`${INBOX}/big.md`, 'x'.repeat(nodeInbox.maxBytes));
-    expect((await deliver(deps, watched(deps).ping)).kind).toBe('written');
-  });
-
-  it('gives full for a new file that is larger than the byte cap, and makes no inbox', async () => {
-    const deps = readyChild();
-    const body = 'x'.repeat(nodeInbox.maxBytes);
-    expect(await deliver(deps, watched(deps).ping, { ...INPUT, body })).toEqual({ kind: 'full' });
-    expect(deps.dirs.has(INBOX)).toBe(false);
+    for (let index = 0; index < 150; index += 1) deps.seed(`${INBOX}/old-${index}.md`, 'x');
+    deps.seed(`${INBOX}/big.md`, 'x'.repeat(9 * 1_048_576));
+    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'written', path: FILE });
+    expect(inboxFiles(deps)).toHaveLength(152);
   });
 });
 

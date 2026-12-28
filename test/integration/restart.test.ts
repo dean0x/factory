@@ -88,7 +88,7 @@ describe.skipIf(!hasTmux)('factory restart (built binary, separate tmux server)'
     expect(await lab.workerPanes()).toEqual(before);
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 3 and stops nothing when the worker is in an unknown state', async () => {
+  it('exits 3 and stops nothing when the worker has no session id', async () => {
     await lab.node({ sessions: ['beta', 'demo'] });
     const before = await lab.workerPanes();
 
@@ -98,21 +98,23 @@ describe.skipIf(!hasTmux)('factory restart (built binary, separate tmux server)'
     for (const fact of before) expect(isAlive(fact.pid)).toBe(true);
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 1 and stops nothing when the settings file of the work copy is no JSON object', async () => {
+  it('says that the worker did not start again when the settings file of the work copy is no JSON object', async () => {
     await lab.node();
-    const before = await lab.workerPanes();
+    const alpha = await lab.livePaneOf('alpha');
+    const beta = await lab.livePaneOf('beta');
     const settings = join(lab.box.node, 'work-copies', 'web', 'alpha', '.claude', 'settings.local.json');
     await writeFile(settings, '[]\n');
 
     const result = await lab.factory('restart', ['alpha']);
     expect(result.code, result.stderr).toBe(1);
     expect(result.stderr).toContain('work-copies/web/alpha/.claude/settings.local.json');
-    expect(await lab.workerPanes()).toEqual(before);
-    for (const fact of before) expect(isAlive(fact.pid)).toBe(true);
+    expect(result.stderr).toContain('The worker alpha stopped and did not start again');
+    expect(await waitUntilEnded(alpha?.pid ?? 0), loadNote()).toBe(true);
+    expect(await lab.workerPanes()).toEqual([beta]);
     expect(await lab.launchCount('alpha')).toBe(1);
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 for a session of the same name that belongs to another home, and the remedy names factory shutdown', async () => {
+  it('exits 3 for a session of the same name that belongs to another home, and the remedy names factory shutdown', async () => {
     await lab.init();
     const made = await lab.tmux(['new-session', '-d', '-s', 'demo', '-P', '-F', '#{pane_pid}', 'sleep 300']);
     expect(made.code, made.stderr).toBe(0);
@@ -121,7 +123,7 @@ describe.skipIf(!hasTmux)('factory restart (built binary, separate tmux server)'
     expect((await lab.tmux(['set-option', '-t', '=demo:', '@factory_home', other])).code).toBe(0);
 
     const result = await lab.factory('restart', ['alpha']);
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(3);
     expect(result.stderr).toContain('factory shutdown');
     expect(await lab.hasSession('demo')).toBe(true);
     expect(isAlive(pid)).toBe(true);

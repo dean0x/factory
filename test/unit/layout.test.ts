@@ -300,30 +300,28 @@ describe('layout: the session of the node', () => {
     expect(exitCodeOf[(await failedWith(made)).kind]).toBe(3);
   });
 
-  it('exits 4 for a session of that name that belongs to another factory folder, and changes nothing', async () => {
+  it('exits 3 for a session of that name that belongs to another factory folder, and changes nothing', async () => {
     const made = await makeSlot({ tmux: { sessions: { [NODE]: '/w/other' } } });
     const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(3);
     expect(callsOf(made, 'new-window')).toEqual([]);
     expect(made.tmux.layouts()).toEqual({});
   });
 });
 
 describe('layout: the marks of the slot', () => {
-  it('exits 4 for two panes that carry the board mark, and still makes the window workers first', async () => {
+  it('uses the first pane of two that carry the board mark', async () => {
     const made = await viewOnly({ panes: [workerPane('rogue', { window: 'view', options: { '@slot': 'board' } })] });
-    const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.hint).toContain('"factory layout"');
+    const output = await laidOut(made);
+    expect(output.json).toMatchObject({ workers: 'made', slot: 'none' });
     expect(windowNames(made)).toEqual(['view', 'workers']);
   });
 
-  it('exits 4 for a summon mark that is not a pane id and a token', async () => {
+  it('has nothing to restore for a summon mark that is not a pane id and a token', async () => {
     const made = await makeSlot();
     made.serverCall(['set-option', '-p', '-t', BOARD, '@slot_summon', 'anything']);
-    const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.hint).toContain(`set-option -p -u -t ${BOARD} @slot_summon`);
+    const output = await laidOut(made);
+    expect(output.json).toMatchObject({ slot: 'none' });
   });
 
   it('makes the windows when no pane carries the board mark, and has nothing to restore', async () => {

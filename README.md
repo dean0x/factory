@@ -42,7 +42,7 @@ cd ~/work/web-factory
 factory start
 ```
 
-Factory runs on macOS, Linux and WSL, with Node.js 22, git 2.26, tmux 3.0 and [Claude Code](https://claude.ai/download) 2.1.224 or later, on a plan with auto mode. The pull request commands use [`gh`](https://cli.github.com/).
+Factory runs on macOS, Linux and WSL, with Node.js 22, git 2.28, tmux 3.0 and [Claude Code](https://claude.ai/download) 2.1.224 or later, on a plan with auto mode. The pull request commands use [`gh`](https://cli.github.com/).
 
 Your repo stays exactly as it was. The coordinator opens on the left of your terminal, with the live board on the right. Tell it what you want:
 
@@ -61,7 +61,7 @@ The [quick start](https://github.com/dean0x/factory/blob/main/docs/quick-start.m
 
 ## The whole operation on one screen
 
-`factory board` shows your workers, the open questions, the queue, your Claude and Codex limits, and the health of your machine. Two of its boxes:
+`factory board` shows your workers, the open questions, your Claude and Codex limits, and the health of your machine. Two of its boxes:
 
 ```text
 ┌─ Requests ───────────────────────────────────────────────────────────────────────────────────────┐
@@ -104,7 +104,7 @@ When a pull request looks done, one command tells your coordinator if it really 
 ```console
 $ factory check 123
 NOT READY
-the PR is behind its base branch
+the PR has failed checks
 Check the reasons. Run check again.
 ```
 

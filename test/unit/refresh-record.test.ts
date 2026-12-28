@@ -84,14 +84,14 @@ describe('refresh run record', () => {
     const { deps } = make();
     const record = value(await schedule(deps));
     const wrong = record.token.replace(/.$/, (last) => last === '0' ? '1' : '0');
-    expect(await claimRefreshRun(deps, HOME, wrong)).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(await claimRefreshRun(deps, HOME, wrong)).toMatchObject({ ok: false, error: { kind: 'failure' } });
     const [claimed, replay] = await Promise.all([
       claimRefreshRun(deps, HOME, record.token), claimRefreshRun(deps, HOME, record.token),
     ]);
     const runner = value(claimed.ok ? claimed : replay);
     expect(runner).toMatchObject({ state: 'waiting', runner: { pid: deps.pid, startMs: expect.any(Number) } });
     expect(await readOwnRefreshRun(deps, HOME, record.token)).toEqual(ok(runner));
-    expect(claimed.ok ? replay : claimed).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(claimed.ok ? replay : claimed).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });
 
   it('frees the record at the claim deadline and refuses a late claim', async () => {
@@ -100,7 +100,7 @@ describe('refresh run record', () => {
     deps.advance(CLAIM_MS - 1);
     expect(await refreshRunIsLive(deps, record)).toEqual(ok(true));
     deps.advance(1);
-    expect(await claimRefreshRun(deps, HOME, record.token)).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(await claimRefreshRun(deps, HOME, record.token)).toMatchObject({ ok: false, error: { kind: 'failure' } });
     const next = value(await schedule(deps));
     expect(next.token).not.toBe(record.token);
   });
@@ -136,7 +136,7 @@ describe('refresh run record', () => {
     const next = value(await schedule(deps));
     expect(next).toMatchObject({ state: 'scheduled', acting: null, outcomes: [], runner: null });
     expect(next.token).not.toBe(runner.token);
-    expect(await readOwnRefreshRun(deps, HOME, runner.token)).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(await readOwnRefreshRun(deps, HOME, runner.token)).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });
 
   it('refuses a new schedule when a live process start cannot be verified', async () => {
@@ -147,16 +147,18 @@ describe('refresh run record', () => {
     expect(await readRefreshRun(deps, HOME)).toEqual(ok(runner));
   });
 
-  it('refuses a record link and never changes its target', async () => {
+  it('writes the record to the file that a link leads to', async () => {
     const { deps } = make();
-    const record = value(await schedule(deps));
+    const old = value(await schedule(deps));
     const target = '/w/other/record';
     const linked = make({ [PATH]: target }).deps;
-    const text = JSON.stringify(record);
-    linked.seed(target, text);
+    linked.seed(target, JSON.stringify(old));
     linked.seedDir(LAYOUT.runtimeDir);
-    expect(await schedule(linked)).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('is a link'), hint: expect.any(String) } });
-    expect(linked.files.get(target)).toBe(text);
+    linked.advance(CLAIM_MS);
+    const record = value(await schedule(linked));
+    expect(await readRefreshRun(linked, HOME)).toEqual(ok(record));
+    expect(JSON.parse(linked.files.get(target) ?? '')).toEqual(record);
+    expect([...linked.files.keys()]).toEqual([target]);
   });
 
   it.each([
@@ -199,7 +201,7 @@ describe('refresh run record', () => {
     const { token } = await claim(deps);
     value(await updateRefreshRun(deps, HOME, token, { kind: 'acting', role: 'worker', id: 'alpha' }));
     expect(value(await cancelRefreshRun(deps, HOME))).toMatchObject({ state: 'cancelled', acting: 'alpha' });
-    expect(await readOwnRefreshRun(deps, HOME, token)).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(await readOwnRefreshRun(deps, HOME, token)).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(await schedule(deps)).toMatchObject({ ok: false, error: { message: expect.stringContaining('already live') } });
     const outcome = { role: 'worker', id: 'alpha', status: 'resumed' } as const;
     expect(value(await updateRefreshRun(deps, HOME, token, { kind: 'outcome', outcome }))).toMatchObject({ state: 'cancelled', acting: null, outcomes: [outcome] });

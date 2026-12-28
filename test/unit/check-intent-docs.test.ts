@@ -873,11 +873,13 @@ describe('scripts/check-intent-docs.sh, check 10: the lines of the core parts', 
 describe('the docs of FAC-M4 PR 3 keep the rules of the docs script', () => {
   const docsText = (name: string): string => readFileSync(join(ROOT, 'docs', name), 'utf8');
 
-  it('keeps the word self in a row of the Command map, and factory self reset in the core commands of design 4.2', () => {
+  it('lists self reset and refresh in both the Command map and the core commands of design 4.2', () => {
     const map = docsText('roadmap-v2.md').split('### Command map')[1]?.split('\n### ')[0] ?? '';
     expect(map).toMatch(/^\| .*`self`.* \| FAC-M4 \|$/m);
+    expect(map).toMatch(/^\| .*`refresh`/m);
     const core = docsText('design.md').split('**Core commands**')[1]?.split('**Software recipe commands**')[0] ?? '';
     expect(core).toMatch(/^factory self reset\b/m);
+    expect(core).toMatch(/^factory refresh\b/m);
   });
 
   it('has no command of the removed inbox in the Command map or in design 4.2', () => {
@@ -1203,7 +1205,7 @@ describe('docs of the board of each track', () => {
 
   it('tells on the commands page and in design 4.2 that --json removes only hidden characters from string values', () => {
     const sentence =
-      'In `--json` output, only control, bidi and invisible characters are removed from string values. A line break stays as an escape, and no string is cut to a width.';
+      'In `--json` output, a string value is as it is stored.';
     expect(commandsPage).toContain(sentence);
     expect(part(design, '### 4.2 Commands', '### 4.3 ')).toContain(sentence);
   });
@@ -1225,12 +1227,10 @@ describe('docs of the board of each track', () => {
   });
 
   it('keeps the count of the doctor checks the same on the commands page as in the program, and keeps the count of the released 0.2.0', () => {
-    expect(Object.values(checkIds)).toHaveLength(30);
-    expect(commandsPage).toContain('`factory doctor` has 29 standard checks and one optional check, `doc-folders`.');
+    expect(Object.values(checkIds)).toHaveLength(19);
+    expect(commandsPage).toContain('`factory doctor` has 19 checks.');
     expect(part(changelog, '## [0.2.0] - ', '\n## 0.1.0 (not released)')).toContain('`factory doctor` runs 33 checks.');
     expect(commandsPage).toContain(`- \`${checkIds.boardSize}\`:`);
-    expect(commandsPage).toContain('- `idle-compaction`:');
-    expect(commandsPage).toContain(`- \`${checkIds.packets}\`:`);
   });
 
   it('gives the return steps in order and states the limits for new requests', () => {
@@ -1324,7 +1324,7 @@ describe('docs of decide and of the read of a decision', () => {
   });
 
   it('design counts the waiting file and the decision log in the next request number', () => {
-    const requests = lineStarting(design, '- **Requests and the queue.**');
+    const requests = lineStarting(design, '- **Requests.** `request add');
     expect(requests).toContain('above the highest number in the waiting file and in the decision log');
     expect(requests).toContain('The number is never given again.');
   });

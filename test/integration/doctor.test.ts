@@ -67,10 +67,10 @@ describe('factory doctor (built binary)', () => {
     expect(document.checks.find((check) => check.id === 'config')?.level).toBe('ok');
     expect(document.checks.every((check) => check.level !== 'fail')).toBe(true);
     expect(document.checks.map((check) => check.id)).toEqual(
-      expect.arrayContaining(['root', 'temp-folder', 'tracker', 'children']),
+      expect.arrayContaining(['root-repo', 'tracker', 'children']),
     );
     expect(document.checks.map((check) => check.id)).not.toContain('home');
-    for (const id of ['root', 'temp-folder', 'tracker', 'children', 'board-size', 'role-delivery']) {
+    for (const id of ['root-repo', 'tracker', 'children', 'board-size', 'role-delivery']) {
       expect(document.checks.find((check) => check.id === id)?.level).toBe('ok');
     }
   });
@@ -155,24 +155,6 @@ describe('factory doctor (built binary)', () => {
     expect(result.stdout + result.stderr).not.toContain(secret);
   });
 
-  it('warns, and exits 0, for a temp folder of a stopped init, and removes nothing', async () => {
-    await initNode();
-    const leftover = join(box.node, '.factory.tmp-4242');
-    await mkdir(leftover);
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain(`temp folder ${leftover}, left by a stopped init`);
-    expect((await stat(leftover)).isDirectory()).toBe(true);
-  });
-
-  it('warns, and exits 0, when the share list of .gitignore is not intact', async () => {
-    await initNode();
-    await writeFile(join(box.node, '.gitignore'), 'factory.local.yaml\n.factory/\n!/notes.md\n');
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain('.gitignore has no intact share list');
-  });
-
   it('fails when the .gitignore of the root no longer makes git ignore the local file and the state folder', async () => {
     await initNode();
     await writeFile(join(box.node, '.gitignore'), '!/notes.md\n');
@@ -191,36 +173,16 @@ describe('factory doctor (built binary)', () => {
     expect(result.stdout).toContain('factory init');
   });
 
-  it('warns for a local file that others can read, names the chmod command, and changes no mode', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    await chmod(path, 0o644);
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain('chmod 600 factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o644);
-  });
-
-  it('fails for a local file that others can write', async () => {
-    await initNode();
-    const path = join(box.node, 'factory.local.yaml');
-    await chmod(path, 0o662);
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(4);
-    expect(result.stdout).toContain('chmod 600 factory.local.yaml');
-    expect((await stat(path)).mode & 0o777).toBe(0o662);
-  });
-
-  it('exits 4 for a local file that is a link, and names the remedy', async () => {
+  it('reads a local file through a link, whatever its mode', async () => {
     await initNode();
     const path = join(box.node, 'factory.local.yaml');
     const elsewhere = join(box.root, 'elsewhere.yaml');
     await rename(path, elsewhere);
+    await chmod(elsewhere, 0o644);
     await symlink(elsewhere, path);
     const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(4);
-    expect(result.stdout).toContain('factory.local.yaml is a link, so factory does not use it');
-    expect(result.stdout).toContain('factory init');
+    expect(result.code, result.stdout).toBe(0);
+    expect((await stat(elsewhere)).mode & 0o777).toBe(0o644);
     expect((await lstat(path)).isSymbolicLink()).toBe(true);
   });
 
@@ -235,14 +197,13 @@ describe('factory doctor (built binary)', () => {
     expect(result.code).toBe(2);
   });
 
-  it('warns about ANTHROPIC_BASE_URL in the shell and does not print its value', async () => {
+  it('does not print the value of ANTHROPIC_BASE_URL of the shell', async () => {
     await initNode();
     const result = await box.run(['doctor', '--home', box.node], {
       env: { ANTHROPIC_BASE_URL: 'http://user:topsecret@proxy.invalid:9' },
     });
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain('ANTHROPIC_BASE_URL');
-    expect(result.stdout).not.toContain('topsecret');
+    expect(`${result.stdout}${result.stderr}`).not.toContain('topsecret');
   });
 });
 
@@ -278,9 +239,9 @@ describe('the agent version check of factory doctor (built binary)', () => {
 });
 
 describe('the root checks of factory doctor and factory start (built binary)', () => {
-  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths'];
+  const ROOT_CHECKS = ['root-repo', 'root-files'];
 
-  it('has the three root checks, all ok, on a fresh node with a real git repo', async () => {
+  it('has the root checks, all ok, on a fresh node with a real git repo', async () => {
     await initNode();
     const result = await box.run(['doctor', '--home', box.node, '--json']);
     const document = JSON.parse(result.stdout) as { checks: { id: string; level: string; text: string }[] };
@@ -313,13 +274,12 @@ describe('the root checks of factory doctor and factory start (built binary)', (
     expect(doctor.stdout).toMatch(/root-repo\s+the git repo of the factory folder tracks tools\/deep\/\.claude\/settings\.json/);
   });
 
-  it('fails doctor for a project folder that is a link to a folder outside the root', async () => {
+  it('is ok for a project folder that is a link to a folder outside the root', async () => {
     await initNode();
     const outside = join(box.root, 'outside-web');
     await rename(join(box.node, 'web'), outside);
     await symlink(outside, join(box.node, 'web'));
     const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(1);
-    expect(doctor.stdout).toMatch(/project-paths\s+project web \(web\) resolves outside the factory folder/);
+    expect(doctor.code).toBe(0);
   });
 });

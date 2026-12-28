@@ -88,9 +88,14 @@ type Emit<Row> = (row: Row) => void;
 type TreeBlockReason = typeof childReasons.cycle | typeof childReasons.duplicateId | typeof childReasons.depthCap
   | typeof childReasons.nodeCap | typeof treeReasons.stepCap;
 
-export type ActionTreeBlock =
-  | { readonly reason: typeof treeReasons.cycle | typeof treeReasons.duplicateId; readonly exitCode: 4 }
-  | { readonly reason: typeof treeReasons.depthCap | typeof treeReasons.nodeCap | typeof treeReasons.stepCap; readonly exitCode: 1 };
+/**
+ * A node that the walk does not visit. When `reached` is true, the walk stopped at this node, and only the nodes below it are not
+ * reached. When it is false, a cap stopped the walk before this node.
+ */
+export interface ActionTreeBlock {
+  readonly reason: TreeBlockReason;
+  readonly reached: boolean;
+}
 
 /** The command checks each target before it gives the walk that target's real home. */
 export interface ActionTreeRequest<Entry extends { readonly id: string }, Target extends { readonly home: string }, Row> {
@@ -204,8 +209,7 @@ const traverseTree = async <Entry extends { readonly id: string }, Target, Row>(
   };
 
   if (source.entries.length > 0) stack.push({ entries: source.entries, depth: root === undefined ? 0 : 1, next: 0 });
-  // A checked config or report can add at most 200 children per visit.
-  const maxSteps = source.entries.length + treeLimits.maxNodes * reportLimits.maxChildren;
+  const maxSteps = source.entries.length + treeLimits.maxNodes * treeLimits.maxChildren;
   for (let step = 0; step < maxSteps; step += 1) {
     const node = takeNext(stack);
     if (node === undefined) return result();
@@ -262,10 +266,8 @@ export const walkActionTree = <Entry extends { readonly id: string }, Target ext
       const children = await request.visit(node, target, emit);
       return children === null ? { kind: 'skip' } : { kind: 'visited', children };
     },
-    blockedRow: (node, reason) => {
-      if (reason === treeReasons.cycle || reason === treeReasons.duplicateId) return request.blockedRow(node, { reason, exitCode: 4 });
-      return request.blockedRow(node, { reason, exitCode: 1 });
-    },
+    blockedRow: (node, reason) =>
+      request.blockedRow(node, { reason, reached: reason === treeReasons.cycle || reason === treeReasons.duplicateId }),
     ...(request.onRow === undefined ? {} : { onRow: request.onRow }),
   });
 

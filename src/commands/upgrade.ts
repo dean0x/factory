@@ -1,5 +1,4 @@
 import { join, relative } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import {
   fileOfTarget,
   inspectBlocks,
@@ -8,35 +7,36 @@ import {
   renamedFromOf,
   type BlockStatus,
 } from '../blocks/status.js';
+import { queueRowLine } from '../board/queue.js';
 import { asSentence, exitCodeFor, exitCodeOf, failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
-import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
-import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import type { Deps } from '../core/deps.js';
+import { inspectConfig, loadConfig, readNodeId } from '../config/load.js';
 import { ignoredKeysLine } from '../config/ignored.js';
-import type { FactoryConfig } from '../config/schema.js';
 import { GIT_ENTRY, requireStateRepoCommit, type StateRepoReady } from '../core/git.js';
-import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
+import { locateHomeFolder, locateTreeRoot } from '../core/home.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, recordNode } from '../core/home-index.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
-import { requireNoRootLinks } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
 import { blockRenamesOf } from '../migrate/files.js';
+import { stateRecordChoices } from '../migrate/state.js';
 import {
   actionTreeStates,
   blockMergeActions,
   blockNames,
+  commandLines,
   commands,
   commandText,
   configValueWarning,
   dirs,
+  files as fileNames,
   flags,
   flagText,
   keys,
   localFileModes,
-  maxFileBytes,
   places,
   program,
   roles,
@@ -45,10 +45,8 @@ import {
   stateKeys,
   stateSaveWords,
   treeReasons,
-  upgradeTreeFailureReason,
 } from '../names.js';
 import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
-import { readGitignore, shareDropWarning } from '../state/gitignore.js';
 import { pruneKeptTexts } from '../state/kept-texts.js';
 import type { KeptSettings } from '../state/session-settings.js';
 import { layoutOf, type Layout } from '../state/layout.js';
@@ -73,17 +71,11 @@ import {
   type MadeRootRepo,
   type NewFile,
 } from '../upgrade/apply.js';
-import {
-  closedPacketLine, dryPacketLines, packetSummaryOf, planMerge, planMerges, planPacketChanges, type PacketInputs,
-} from '../upgrade/merge-plan.js';
+import { planMerge, planMerges } from '../upgrade/merge-plan.js';
 import { removeOldHook } from '../upgrade/old-hook.js';
 import { fileOfRetired, keptSetupLine, planRetiredBlocks, planTextlessSetup, retiredBlockLines } from '../upgrade/retired-blocks.js';
 import { stoppedRunFiles } from '../upgrade/stopped-run.js';
-import {
-  baseFilesFor, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf,
-  packetCloseWarning, packetFileOf, packetInputsChanged, planBaseWrites, planPacketClose, preparePacketStore,
-  pruneBases, skipBaseCopies, type ClosedPacketFile, type PacketClose,
-} from '../upgrade/merge-store.js';
+import { baseFilesFor, checkBaseFolders, packetFilesOf, planBaseWrites, pruneBases, skipBaseCopies } from '../upgrade/merge-store.js';
 import {
   isChange,
   migratedFile,
@@ -94,10 +86,10 @@ import {
   planFiles,
   planLines,
   planLocal,
+  planOpenQueueRows,
   planRoot,
   planRootMoves,
   planStateGitignore,
-  mergeIgnoreRuleLine,
   refusalOf,
   settleSetupBlocks,
   type BlockPlan,
@@ -109,14 +101,12 @@ import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
 import { checkTemplateFileBytes, planTemplateFiles, type TemplateFileChange } from '../upgrade/template-files.js';
 import { workerSettingsBackupsOf } from '../workers/registry.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
-import { registrationFault, runActionTree, treeConfigFault, treeFaultOf, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
+import { runActionTree, treeConfigFault, treeFaultOf, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
 export interface UpgradeOptions {
   readonly home: string | undefined;
   readonly dryRun: boolean;
   readonly overwrite: readonly string[];
-  /** Outside a tree run: consent to the registration of an old node. A tree run accepts it with no effect. */
-  readonly yes: boolean;
   readonly tree?: boolean;
 }
 
@@ -130,11 +120,6 @@ interface UpgradeOutput extends CommandOutput {
   readonly json: UpgradeJson;
   readonly part?: boolean;
 }
-
-const upgradeHome = (deps: Deps, home: string | undefined, registry: RecipeRegistry, tree: boolean, checkedRealHome = false) => {
-  const readIdentity: NodeIdReader = (readDeps, folder) => readNodeIdentity(readDeps, folder, registry);
-  return locateHomeFolder(deps, home, readIdentity, commands.upgrade, { tree, checkedRealHome, allowUnregisteredSchema1: !tree });
-};
 
 const COMMIT_MESSAGE = 'chore: upgrade the state';
 const registrationUnchanged = `This run did not change the ${program} list.`;
@@ -151,15 +136,13 @@ const indexUpgraded = async (
   part = false,
 ): Promise<readonly OutLine[]> => {
   const warn = (texts: readonly string[]): readonly OutLine[] => texts.map((text) => ({ level: 'warn', text }));
-  const indexPath = await indexPathOf(deps);
-  if (!indexPath.ok) return warn([`The ${places.list} was not updated: ${indexPath.error.message}`]);
   const config = await loadConfig(deps, home, registry);
   if (!config.ok) return warn([`The ${places.list} was not updated: ${config.error.message}`]);
-  const recorded = await recordNode(deps, indexPath.value, {
+  const recorded = await recordNode(deps, indexPathOf(deps), {
     home,
     id: config.value.core.node.id,
     projects: config.value.recipe.projects.map((project) => project.path),
-  }, tree ? 'update-checked' : 'register');
+  });
   return recorded.ok
     ? warn(recorded.value.warning === null ? [] : [recorded.value.warning])
     : warn([tree || part ? recorded.error : `${recorded.error} Run "${commandText(commands.init)}" in the ${places.folder} ${home} to register it.`]);
@@ -167,7 +150,7 @@ const indexUpgraded = async (
 
 /**
  * The line about the earlier conversation of the coordinator. The next start resumes that conversation, and it read the old
- * text of the coordinator block, so it must follow the new rules. A change of another block gives no line.
+ * text of the coordinator block. A change of another block gives no line.
  */
 const resumeLines = (changes: readonly BlockPlan[]): readonly OutLine[] =>
   changes.some((change) => change.template.name === blockNames.coordinator)
@@ -176,7 +159,7 @@ const resumeLines = (changes: readonly BlockPlan[]): readonly OutLine[] =>
           level: 'text',
           text:
             `The next ${commandText(commands.start)} resumes the earlier ${roles.coordinator} conversation. ` +
-            `That conversation must follow the new rules of the ${blockNames.coordinator} block.`,
+            `The ${blockNames.coordinator} block has a new text.`,
         },
       ]
     : [];
@@ -193,42 +176,36 @@ interface Applied {
   readonly stateChanged: boolean;
   /** The root repo that this run made, or null. */
   readonly rootMade: MadeRootRepo | null;
-  /** One line for each packet that the run replaced or closed. */
-  readonly closedLines: readonly OutLine[];
   readonly pruneLines: readonly OutLine[];
   readonly indexed: readonly OutLine[];
 }
-
-/**
- * The owner's yes for a folder that the factory list does not list. `upgrade` registers the folder at its end, so the
- * owner must say yes first: on a terminal window after a question (the default is no), or with the yes flag. A dry run writes
- * nothing, so it asks nothing.
- */
-const requireRegistrationConsent = async (
-  deps: Deps,
-  home: string,
-  options: UpgradeOptions,
-  registry: RecipeRegistry,
-): Promise<CliResult<void>> => {
-  if (options.dryRun || options.yes) return ok(undefined);
-  const again = `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" in a terminal window, or add ${flagText(flags.yes)}.`;
-  if (!(deps.stdinIsTTY && deps.stdoutIsTTY)) {
-    return usageError(`${home} is not in the ${places.list}, and ${program} registers it only after your yes`, again);
-  }
-  const identity = await readNodeIdentity(deps, home, registry);
-  const who = identity.ok ? ` (${roles.node} id ${identity.value.id})` : '';
-  const answer = await deps.prompt(
-    printable(`The ${places.list} has no entry for ${home}${who}. Upgrade it and register it? [y/N] `),
-  );
-  if (!answer.ok) return answer;
-  return ACCEPT_ANSWER.test(answer.value.trim()) ? ok(undefined) : usageError(`${home} was not registered. Nothing changed`, again);
-};
 
 /** The line for the root repo that the run made. Git with no identity makes the repo and no commit, which is a warning. */
 const rootRepoLine = (made: MadeRootRepo): OutLine =>
   made.committed
     ? { level: 'ok', text: `Made the ${places.folder} a git repo. Its first commit holds ${made.paths.join(', ')}.` }
     : { level: 'warn', text: rootRepo.noIdentity };
+
+/** The packet files of an older version. They can hold text of the owner, so the run names each one and leaves it. */
+const packetFileLines = (paths: CliResult<readonly string[]>): readonly OutLine[] => {
+  if (!paths.ok) return [{ level: 'warn', text: `Packet files of an older version can be there: ${asSentence(paths.error.message)}` }];
+  return paths.value.length === 0 ? [] : [{
+    level: 'warn',
+    fullWidth: true,
+    text: `These packet files of an older version stay: ${paths.value.map(printable).join(', ')}. No command reads them. ` +
+      'Move the text that you need into the block. Then you can delete the files.',
+  }];
+};
+
+/** The open queue rows, one line for each row. No command shows them, so the run that changes the factory prints them. */
+const queueRowLines = (rows: readonly unknown[]): readonly OutLine[] => rows.length === 0 ? [] : [
+  {
+    level: 'warn',
+    text: `These open queue rows stay in ${join(dirs.state, fileNames.board)}. No command shows or changes them. ` +
+      `"${commandText(commandLines.itemRank)}" sets the order of the items.`,
+  },
+  ...rows.map((row): OutLine => ({ level: 'text', alwaysPrint: true, text: `queue row: ${queueRowLine(row)}` })),
+];
 
 const prunedLines = (problems: readonly string[]): readonly OutLine[] =>
   problems.length === 0 ? [] : [{ level: 'warn', text: `Old ${dirs.backups} could not be removed: ${problems.join('; ')}.` }];
@@ -247,19 +224,11 @@ const upgradeAt = async (
   options: UpgradeOptions,
   registry: RecipeRegistry,
   upgrade: UpgradeSpec,
-  { home, unregistered }: LocatedHome,
+  home: string,
   onOpenEdit?: (notice: string) => void,
 ): Promise<CliResult<UpgradeOutput>> => {
-  if (unregistered) {
-    const consent = await requireRegistrationConsent(deps, home, options, registry);
-    if (!consent.ok) return consent;
-  }
   const tree = options.tree === true;
   const layout = layoutOf(home);
-  // The link rule comes first, also in a dry run: no read or write below goes through a link.
-  const plain = await requireNoRootLinks(deps, layout);
-  if (!plain.ok) return plain;
-
   const config = await planFile(deps, layout.configFile, upgrade.config);
   if (!config.ok) return config;
   const local = await planLocal(deps, layout, config.value, upgrade);
@@ -281,8 +250,6 @@ const upgradeAt = async (
   const blockSet = planBlockSet(config.value, local.value, upgrade, setupTexts.value);
   if (!blockSet.ok) return blockSet;
   const { config: parsed } = blockSet.value;
-  const modeNotes = await settleLocalMode(deps, home, !options.dryRun);
-  if (!modeNotes.ok) return modeNotes;
 
   const known = blockSet.value.templates.map((template) => template.name);
   // A block can hold an old name from an earlier run, so the old names of every step count, not those of this run only.
@@ -308,37 +275,19 @@ const upgradeAt = async (
     sourceSchema: state.value.kind === 'current' ? state.value.version : state.value.from,
   });
   const fileChanges = templatePlans.filter((plan): plan is TemplateFileChange => 'original' in plan);
-  const blockPlansFor = async (): Promise<readonly BlockPlan[]> => settleSetupBlocks(
+  const blockPlans = settleSetupBlocks(
     (await inspectBlocks(deps, home, blockSet.value.templates, pending)).map((status) =>
       planBlock(status, named(status), isBlockRecorded(recorded, status.template.name)),
     ),
   );
-  const blockPlans = await blockPlansFor();
   const refused = refusalOf(blockPlans);
   if (!refused.ok) return refused;
   const configText = await configFileText(deps, layout.configFile, config.value, upgrade);
   if (!configText.ok) return configText;
   const localText = localFileText(config.value, local.value, upgrade);
   if (!localText.ok) return localText;
-  const packetInputsFor = (current: FactoryConfig): PacketInputs | null => {
-    const hash = inputHashOf(current);
-    return hash.ok ? { hash: hash.value, templates: blockSet.value.templates } : null;
-  };
-  // `packet apply` reads the files that this run leaves. When the run rewrites the config, a packet uses the new config.
-  const planPacketInputs = (): PacketInputs | null => {
-    if (tree || !blockPlans.some(({ action }) => action === 'skip-edited')) return null;
-    if (configText.value === null && localText.value === null) return packetInputsFor(parsed);
-    const shared = configText.value?.text ?? config.value.text;
-    const own = localText.value?.text ?? (local.value.kind === 'create' ? null : local.value.text);
-    if (shared === null || own === null) return null;
-    const next = parseConfigTexts(shared, own, registry);
-    return next.ok ? packetInputsFor(next.value) : null;
-  };
-  const packetInputs = planPacketInputs();
-  const blocks = await planMerges(deps, layout, blockPlans, packetInputs, tree);
-  const packets = tree ? ok([]) : await planPacketChanges(deps, layout, blocks);
-  if (!packets.ok) return packets;
-  const packetChanges = packets.value.filter(({ action }) => action !== 'open');
+  const blocks = await planMerges(deps, layout, blockPlans, tree);
+  const packetFiles = await packetFilesOf(deps, layout);
 
   // The board is read with no lock. A board with both keys, or one that can not be read, stops the run before any file changes.
   const boardKey = await planBoardQueueKey(deps, layout, blockSet.value.queueKey);
@@ -370,10 +319,12 @@ const upgradeAt = async (
     boardKey.value.action !== 'current' ||
     root.value.gitignore.action !== 'current' ||
     root.value.repo ||
-    changes.length > 0 || retired.length > 0 || stopped.value.length > 0 || fileChanges.length > 0 || packetChanges.length > 0;
+    changes.length > 0 || retired.length > 0 || stopped.value.length > 0 || fileChanges.length > 0;
   // The setting of the old Git hook is inside the git folder, so its removal needs no backup and no commit.
-  const otherChanges = stateChanges || hooks.value.length > 0 || (tree && modeNotes.value.length > 0);
+  const otherChanges = stateChanges || hooks.value.length > 0;
   const changed = otherChanges || oldHookDue;
+
+  const queueRows = stateChanges ? await planOpenQueueRows(deps, layout, boardKey.value, parsed.core.board?.closed) : [];
 
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
   // With a retired block, the record also gets the version of each block that a stopped run wrote before the record.
@@ -388,6 +339,10 @@ const upgradeAt = async (
     level: 'warn',
     text: `${file}: ${configValueWarning}${backupPath === undefined ? '' : ` The backup is in ${backupPath}.`}`,
   }));
+  const recordChoices = state.value.kind === 'migrate' ? stateRecordChoices(state.value.raw) : [];
+  const recordWarnings = (backupPath: string | null): string[] => recordChoices.map(({ from, to }) =>
+    `${upgrade.state.spec.file}: The record for ${to} stays instead of the record for ${from}.` +
+    (backupPath === null ? '' : ` The backup is in ${backupPath}.`));
   // A role text above the cap is a warning only: the run writes its files, and no worker starts until the text is shorter.
   const roleSizeWarning = roleTextSizeWarning(blockSet.value.templates, commandText(commands.upgrade));
   const roleSizeWarnings = roleSizeWarning === null ? [] : [roleSizeWarning];
@@ -396,14 +351,14 @@ const upgradeAt = async (
   const stoppedPaths = stopped.value.map(({ path }) => relative(home, path)).join(', ');
   const lines: OutLine[] = [
     ...planLines(config.value, local.value, state.value, files, templatePlans, stateGitignore.value, boardKey.value,
-      root.value, blocks, upgrade, !tree, options.dryRun),
+      root.value, blocks, upgrade),
     ...retiredBlockLines(retired),
     ...textless.kept.map((block): OutLine => ({ level: 'warn', text: keptSetupLine(block) })),
     ...(stoppedPaths === '' ? [] : [{ level: 'text' as const, text: `commit the files of an upgrade that stopped: ${stoppedPaths}` }]),
-    ...(options.dryRun ? dryPacketLines(packetChanges) : []),
+    ...packetFileLines(packetFiles),
+    ...queueRowLines(queueRows),
     ...resumeLines(changes),
     ...(ignored === null ? [] : [{ level: 'text' as const, text: ignored }]),
-    ...modeNotes.value.map((text): OutLine => ({ level: 'warn', text })),
     ...roleSizeWarnings.map((text): OutLine => ({ level: 'warn', text })),
   ];
   const warnings = lines.filter((line) => line.level === 'warn').map((line) => line.text);
@@ -424,9 +379,9 @@ const upgradeAt = async (
     stateGitignore: stateGitignore.value.action,
     boardQueueKey: boardKey.value.action,
     gitignore: root.value.gitignore.action,
-    ...(root.value.gitignore.dropped.length === 0 ? {} : { droppedShareLines: root.value.gitignore.dropped.length }),
     rootRepo: root.value.repo,
-    ...(packets.value.length === 0 ? {} : { packets: packets.value.map(packetSummaryOf) }),
+    ...(packetFiles.ok && packetFiles.value.length > 0 ? { packetFiles: packetFiles.value } : {}),
+    ...(queueRows.length > 0 ? { queueRows } : {}),
     blocks: [
       ...blocks.map((plan) => ({
         name: plan.template.name,
@@ -446,9 +401,12 @@ const upgradeAt = async (
     hookSettings: readonly string[] = [],
     stop?: CliError,
     changesStay = otherChanges,
-  ): CliResult<UpgradeOutput> =>
-    ok({
-      lines: tree ? [...lines.filter((line) => line.level === 'warn'), ...extra]
+  ): CliResult<UpgradeOutput> => {
+    const records = options.dryRun || (backupPath !== null && changesStay) ? recordWarnings(backupPath) : [];
+    const jsonWarnings = [...skips, ...keeps, ...templateNotes].map(({ text }) => text).concat(records);
+    return ok({
+      lines: tree ? [...lines.filter((line) => line.level === 'warn' || line.alwaysPrint), ...extra,
+        ...records.map((text): OutLine => ({ level: 'warn', text }))]
         : [...lines, ...extra].filter((line) => !skips.includes(line) && !templateNotes.includes(line)),
       json: {
         schema: schemaIds.upgrade,
@@ -456,17 +414,18 @@ const upgradeAt = async (
         dryRun: options.dryRun,
         changed: changesStay || (options.dryRun ? oldHookDue : oldHookRemoved),
         ...summary,
-        ...(skips.length + keeps.length + templateNotes.length === 0 ? {} : { warnings: [...skips, ...keeps, ...templateNotes].map(({ text }) => text) }),
+        ...(jsonWarnings.length === 0 ? {} : { warnings: jsonWarnings }),
         ...(keptSettings.length === 0 ? {} : { hookSettingsBackups: keptSettings.map(({ path }) => path) }),
         backup: backupPath,
         blockBackups: blockBackups.map((saved) => saved.path),
         committed,
         hookSettings,
       },
-      warnings: [...warnings, ...extra.filter((line) => line.level === 'warn').map((line) => line.text)],
+      warnings: [...warnings, ...extra.filter((line) => line.level === 'warn').map((line) => line.text), ...records],
       failed: stop !== undefined,
       ...(stop === undefined ? {} : { exitCode: exitCodeFor(stop), part: isPartialSave(stop) }),
     });
+  };
 
   const writtenSettings: string[] = [];
   const keptSettings: KeptSettings[] = [];
@@ -536,52 +495,15 @@ const upgradeAt = async (
     path: join(layout.stateDir, template.path), text, expected: original,
   }));
   const rootIgnore = root.value.gitignore;
-  // Private packet writes also need the lock, even when the state commit has no paths.
-  const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null ||
-    packetChanges.length > 0;
-  const verifyPackets = async (): Promise<CliResult<void>> => {
-    if (packets.value.length === 0) return ok(undefined);
-    for (const [path, expected] of [[layout.configFile, config.value.text],
-      [layout.localConfigFile, local.value.kind === 'create' ? null : local.value.text]] as const) {
-      const read = await deps.fs.openChecked(path, { uid: null, maxBytes: maxFileBytes, access: 'content', decode: 'fatal' });
-      if (!read.ok || (read.value.state === 'absent' ? expected !== null
-        : read.value.state !== 'opened' || read.value.text !== expected)) return packetInputsChanged();
-    }
-    // Both config files still match. Read the blocks and packets again under the lock.
-    const freshPlans = await blockPlansFor();
-    const allowed = refusalOf(freshPlans);
-    if (!allowed.ok) return allowed;
-    const freshBlocks = await planMerges(deps, layout, freshPlans, packetInputs, false);
-    const freshPackets = await planPacketChanges(deps, layout, freshBlocks);
-    if (!freshPackets.ok) return freshPackets;
-    return isDeepStrictEqual(freshPackets.value, packets.value) ? ok(undefined) : packetInputsChanged();
-  };
+  const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null;
   const applyChanges = async (checkLock: CheckLock = noLock): Promise<CliResult<Applied | UpgradeOutput>> => {
     const ready = await checkStateRepo(onOpenEdit);
     if (!ready.ok) return ready;
 
-    // The paths are checked once more before the first write, because a path can change while the command plans.
-    const stillPlain = await requireNoRootLinks(deps, layout);
-    if (!stillPlain.ok) return stillPlain;
-    if (rootIgnore.text !== null) {
-      const label = relative(home, rootIgnore.filePath);
-      const current = await readGitignore(deps, rootIgnore.filePath, label, commands.upgrade, 'fatal');
-      if (!current.ok) return current;
-      if (current.value !== rootIgnore.original) return failure(`${label} changed during the run. Run "${commandText(commands.upgrade)}" again`);
-    }
     // The board is read again here, inside the lock. A refusal of the board comes before the backup, so it changes no file.
     const boardText = await lockedBoardText(deps, layout, boardKey.value);
     if (!boardText.ok) return boardText;
     const ignore = stateGitignore.value;
-    if (ignore.text !== null || changes.length > 0 || packetChanges.length > 0) {
-      const current = await planStateGitignore(deps, layout);
-      if (!current.ok) return current;
-      if (current.value.original !== ignore.original) {
-        return failure(`${relative(home, ignore.filePath)} changed during the run. Run "${commandText(commands.upgrade)}" again`);
-      }
-    }
-    const verified = await verifyPackets();
-    if (!verified.ok) return verified;
     // Read move sources before the backup. Compare the same text at the destination before each write.
     const blockTexts = await blockFileTexts(deps, home, changes, files.moves, commands.upgrade, async (plan, block) => {
       const { status } = plan;
@@ -592,15 +514,6 @@ const upgradeAt = async (
     if (!blockTexts.ok) return blockTexts;
     const folders = await checkBaseFolders(deps, layout);
     if (!folders.ok) return folders;
-    const packetFolders = await checkPacketFolders(deps, layout);
-    if (!packetFolders.ok) return packetFolders;
-    const closes: PacketClose[] = [];
-    for (const change of packetChanges) {
-      if (!('old' in change)) continue;
-      const close = await planPacketClose(deps, layout, change.old);
-      if (!close.ok) return close;
-      closes.push(close.value);
-    }
     const baseWrites = await planBaseWrites(deps, layout, changes.map(({ template }) => template), commands.upgrade);
     if (!baseWrites.ok) return baseWrites;
     const newFiles: NewFile[] = [
@@ -657,25 +570,19 @@ const upgradeAt = async (
 
     let rootMade: MadeRootRepo | null = null;
     const gitPath = join(home, GIT_ENTRY);
-    const packetWrites = packetChanges.flatMap((change) => change.action === 'write' || change.action === 'replace'
-      ? [packetFileOf(layout, change.packet)] : []);
     let baseFiles: readonly NewFile[] = [];
     const repairedPaths: string[] = [];
     const holds = async (path: string, next: { readonly text: string | null } | null): Promise<boolean> => {
       const now = next === null ? null : await readSaveText(deps, home, path);
       return now?.ok === true && now.value === next?.text;
     };
-    const registerNotes = async (): Promise<readonly OutLine[]> =>
-      unregistered && await holds(layout.configFile, configText.value) && await holds(layout.localConfigFile, localText.value)
-        ? [{ level: 'warn', text: `Use "${commandText(commands.init)}" to add this folder to the ${program} list.` }] : [];
     const abort = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<UpgradeOutput>> => {
       const back = await undoSave(deps, { home, plan, journal, cause, checkLock, ...(land === undefined ? {} : { land }),
         restoredText: 'The files covered by the undo are as they were.',
-        extraFiles: [...plannedFiles, ...packetWrites, ...baseFiles].flatMap((file) =>
+        extraFiles: [...plannedFiles, ...baseFiles].flatMap((file) =>
           file.expected === undefined ? [] : [{ ...file, expected: file.expected }]),
         extraMoves: [...files.moves.filter(({ fromPath }) => !stateMoves.some(({ from }) => join(layout.stateDir, from) === fromPath))
-          .map(({ fromPath, toPath }) => ({ from: fromPath, to: toPath })),
-          ...moved.filter(({ from }) => isSameOrInside(layout.mergeDir, from))],
+          .map(({ fromPath, toPath }) => ({ from: fromPath, to: toPath }))],
         backups: [{ path: backupPath, contents: 'the files from before the upgrade' },
           ...savedBlocks.value.map(({ path, block }) => ({ path, contents: `the old text of block ${block}` }))],
         local: rootMade === null ? [] : [{ restore: async (allowed) => {
@@ -689,7 +596,7 @@ const upgradeAt = async (
       const notes: OutLine[] = repairedPaths.map((path) => ({ level: 'warn', text: `${path} stays.` }));
       const configStays = await holds(layout.configFile, configText.value);
       if (back.lockLost || (configStays && !(await checkLock()).ok)) {
-        notes.push({ level: 'warn', text: registrationUnchanged }, ...(back.kind === 'part' ? [] : await registerNotes()));
+        notes.push({ level: 'warn', text: registrationUnchanged });
       } else if (configStays) {
         notes.push(...await indexUpgraded(deps, home, registry, tree, back.kind === 'part'));
       }
@@ -709,16 +616,6 @@ const upgradeAt = async (
       const saved = await writeAll(deps, home, [{ path: ignore.filePath, text: ignore.text, expected: ignore.original }], written, commands.upgrade, checkHeld);
       if (!saved.ok) return abort(saved.error);
     }
-    const closedFiles: ClosedPacketFile[] = [];
-    if (packetChanges.length > 0) {
-      const ready = await preparePacketStore(deps, layout, closes.length > 0);
-      if (!ready.ok) return abort(ready.error);
-      for (const close of closes) {
-        const closed = await closePacket(deps, layout, close, moved, commands.upgrade, undefined, check);
-        if (!closed.ok) return abort(closed.error);
-        closedFiles.push(...closed.value);
-      }
-    }
     const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), commands.upgrade, repairedPaths);
     if (!bases.ok) return abort(bases.error);
 
@@ -726,7 +623,7 @@ const upgradeAt = async (
     const movedFiles = await applyMoves(deps, files.moves, moved, commands.upgrade, check);
     if (!movedFiles.ok) return abort(movedFiles.error);
 
-    const wrote = await writeAll(deps, home, [...packetWrites, ...baseFiles, ...plannedFiles.filter(({ path }) => path !== ignore.filePath)], written, commands.upgrade, checkHeld);
+    const wrote = await writeAll(deps, home, [...baseFiles, ...plannedFiles.filter(({ path }) => path !== ignore.filePath)], written, commands.upgrade, checkHeld);
     if (!wrote.ok) return abort(wrote.error);
 
     if (root.value.repo) {
@@ -742,9 +639,7 @@ const upgradeAt = async (
     const stateChanged = land?.committed ?? false;
     const finished = async (): Promise<CliResult<UpgradeOutput>> => failed(failure(
       `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}${registrationUnchanged} The backup is in ${backupPath}. ${stateSaveWords.waitForLock}`,
-    ).error, await registerNotes(), stateChanged);
-    if (!(await checkHeld()).ok) return finished();
-    const cleared = closedFiles.length > 0 ? await clearClosedPackets(deps, layout, closedFiles, commands.upgrade, checkHeld) : ok(undefined);
+    ).error, tree ? [] : recordWarnings(backupPath).map((text) => ({ level: 'warn', text })), stateChanged);
     if (!(await checkHeld()).ok) return finished();
     const pruned = needsLock ? await pruneBases(deps, layout) : ok(undefined);
     if (!(await checkHeld()).ok) return finished();
@@ -760,10 +655,8 @@ const upgradeAt = async (
       stateChanged,
       rootMade,
       indexed,
-      closedLines: closes.map((close) => closedPacketLine(layout, close, packetChanges, backupPath)),
       pruneLines: [
         ...(land?.warnings ?? []).map((text): OutLine => ({ level: 'warn', text })),
-        ...(cleared.ok ? [] : [{ level: 'warn' as const, text: packetCloseWarning(backupPath) }]),
         ...(pruned.ok ? [] : [{ level: 'warn' as const, text: `Old merge bases could not be removed: ${printable(pruned.error.message)}.` }]),
       ],
     });
@@ -771,13 +664,12 @@ const upgradeAt = async (
   const applied = needsLock ? await withStateLock(deps, layout, applyChanges) : await applyChanges();
   if (!applied.ok) return applied;
   if (!('backupDir' in applied.value)) return ok(applied.value);
-  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, closedLines, pruneLines, indexed } = applied.value;
+  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, pruneLines, indexed } = applied.value;
 
   const oldBackups = await pruneBackups(deps, home, backupDir);
   templateNotes = templateLines(backupPath);
   const keptLines: readonly OutLine[] = [
     ...savedBlocks.map((saved): OutLine => ({ level: 'ok', text: `Kept the old text of block ${saved.block} in ${saved.path}.` })),
-    ...closedLines,
     ...templateNotes,
   ];
   const hookLines = await oldHookLines();
@@ -790,12 +682,9 @@ const upgradeAt = async (
       facts.push(...valueLines(backupPath), ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines, ...indexed);
       return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
     }
-    // Keep counts in the error. Only the local renderer shows the affected paths and lines.
-    const drop = shareDropWarning(rootIgnore.dropped, false);
-    const details = shareDropWarning(rootIgnore.dropped, true);
-    const facts = [stateFact, ...(drop === null ? [] : [drop]),
+    const facts = [stateFact, ...recordWarnings(backupPath),
       ...[...valueLines(backupPath), ...hookLines, ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines].map(({ text }) => text)];
-    return err(withErrorFacts(hookApplied.error, facts, details === null ? [] : [details]));
+    return err(withErrorFacts(hookApplied.error, facts));
   }
   const oldTexts = await pruneKeptTexts(deps, home, [
     ...savedBlocks.map(({ path }) => path), ...keptSettings.map(({ path }) => path),
@@ -819,11 +708,7 @@ const upgradeAt = async (
   );
 };
 
-const upgradeFault = (error: CliError): TreeFault => {
-  const line = mergeIgnoreRuleLine in error ? error[mergeIgnoreRuleLine] : undefined;
-  if (typeof line === 'number') return treeFaultOf(error, upgradeTreeFailureReason(line));
-  return treeFaultOf(error, treeReasons.upgradeFailed);
-};
+const upgradeFault = (error: CliError): TreeFault => treeFaultOf(error, treeReasons.upgradeFailed);
 
 /** Keep completed writes in the row, also when a later step failed. */
 const upgradeRow = (
@@ -843,52 +728,39 @@ const upgradeRow = (
   ],
 });
 
-/** Check current children before the upgrade. For older children, check the id first, then full agreement after migration. */
+/** Upgrade one node of the tree. A child must have the id that its parent lists before anything changes. */
 const upgradeNode = async (
   deps: Deps,
   target: TreeTarget,
-  located: LocatedHome,
   options: UpgradeOptions,
   registry: RecipeRegistry,
   upgrade: UpgradeSpec,
 ) => {
   const { home, lister } = target;
-  const identity = await readNodeIdentity(deps, home, registry);
-  if (!identity.ok) return err({ reason: treeReasons.configInvalid, exitCode: exitCodeOf.failure });
-  if (lister !== null && identity.value.id !== lister.listedId) {
-    return err({ reason: treeReasons.otherId, exitCode: exitCodeOf.safety });
-  }
+  const id = await readNodeId(deps, home, registry);
+  if (!id.ok) return err({ reason: treeReasons.configInvalid, exitCode: exitCodeOf.failure });
+  const agreement = agreeWithLister(id.value, lister);
+  if (!agreement.ok) return agreement;
   const before = await inspectConfig(deps, home, registry);
   if (before.kind !== 'valid' && before.kind !== 'older') return err(treeConfigFault(before));
-  if (lister !== null && before.kind === 'valid') {
-    const agreement = agreeWithLister(before.value.core, lister);
-    if (!agreement.ok) return agreement;
-  }
 
   const notices: OutLine[] = [];
   const nodeDeps = withoutTreePrompt(deps, (text) => {
     for (const line of text.split('\n')) notices.push({ level: 'warn', text: line });
   });
-  const upgraded = await upgradeAt(nodeDeps, options, registry, upgrade, located,
+  const upgraded = await upgradeAt(nodeDeps, options, registry, upgrade, home,
     (text) => notices.push({ level: 'warn', text, fullWidth: true }));
   if (!upgraded.ok) return err({ ...upgradeFault(upgraded.error), lines: notices });
   const { exitCode } = upgraded.value;
-  const node = before.kind === 'valid' ? before.value.core.node : { id: identity.value.id, layer: null };
+  const node = before.kind === 'valid' ? before.value.core.node : { id: id.value, layer: null };
   const action = upgradeRow(upgraded.value, node, options.dryRun, notices);
-  const stopped = ({ reason, exitCode: code }: TreeFault) => ok({
-    ...action, reason, exitCode: code,
-    state: code === exitCodeOf.safety ? actionTreeStates.refused : actionTreeStates.fail,
-  });
+  const stopped = ({ reason, exitCode: code }: TreeFault) => ok({ ...action, reason, exitCode: code, state: actionTreeStates.fail });
   if (exitCode !== undefined) return stopped({ reason: upgraded.value.part === true ? treeReasons.upgradePart : treeReasons.upgradeFailed, exitCode });
   if (options.dryRun && before.kind === 'older') return ok(action);
 
   const after = await loadConfig(deps, home, registry);
   if (!after.ok) return stopped(treeFaultOf(after.error, treeReasons.configInvalid));
   const { core } = after.value;
-  if (before.kind === 'older' && lister !== null) {
-    const agreement = agreeWithLister(core, lister);
-    if (!agreement.ok) return stopped(agreement.error);
-  }
   return ok({ ...action, node: core.node, children: core.children });
 };
 
@@ -897,19 +769,15 @@ const runTreeUpgrade = async (
 ): Promise<CliResult<CommandOutput>> => {
   if (options.overwrite.length > 0) return usageError(treeReasons.overwriteUsage);
   const deps = withoutTreePrompt(base);
-  const start = await upgradeHome(deps, options.home, registry, true);
+  const start = await locateTreeRoot(deps, options.home, commands.upgrade);
   if (!start.ok) return start;
-  const { home } = start.value;
-  const identity = await readNodeIdentity(deps, home, registry).catch(() => null);
+  const home = start.value;
+  const id = await readNodeId(deps, home, registry).catch(() => null);
   return ok(await runActionTree(deps, {
     schema: schemaIds.upgradeTree,
-    root: { home, node: identity?.ok === true ? { id: identity.value.id, layer: null } : null },
-    locate: (link) => locateTreeTarget(deps, link, home),
-    run: async (target) => {
-      const found = target.lister === null ? start : await upgradeHome(deps, target.home, registry, true, true);
-      if (!found.ok) return err(registrationFault(found.error));
-      return upgradeNode(deps, target, found.value, options, registry, upgrade);
-    },
+    root: { home, node: id?.ok === true ? { id: id.value, layer: null } : null },
+    locate: (link) => locateTreeTarget(deps, link),
+    run: (target) => upgradeNode(deps, target, options, registry, upgrade),
   }));
 };
 
@@ -920,6 +788,6 @@ export const runUpgrade = async (
   upgrade: UpgradeSpec = specFor(registry),
 ): Promise<CliResult<CommandOutput>> => {
   if (options.tree === true) return runTreeUpgrade(deps, options, registry, upgrade);
-  const located = await upgradeHome(deps, options.home, registry, false);
+  const located = await locateHomeFolder(deps, options.home, commands.upgrade);
   return located.ok ? upgradeAt(deps, options, registry, upgrade, located.value) : located;
 };

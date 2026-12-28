@@ -7,15 +7,14 @@ import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { denyMatches } from '../helpers/deny-list.js';
 import { captureSink } from '../helpers/sink.js';
-import { runInTerminal, scriptGate, type Exchange } from './fake-terminal.js';
+import { runInTerminal, scriptGate } from './fake-terminal.js';
 import { DIST, FAKE_AGENT_VERSION, homeTrustWarning, makeSandbox, removeOpenSandboxes, withoutHookNotice, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 const gate = scriptGate();
 if (gate === 'skip') console.warn('The case of init.test.ts that needs a fake terminal is skipped: the program script is not installed.');
 
-/** The bounds of a run in the fake terminal: the wait for one prompt, the whole run, and the time limit of the case. */
-const PROMPT_MS = scaled(15_000);
+/** The bounds of a run in the fake terminal: the whole run, and the time limit of the case. */
 const TOTAL_MS = scaled(90_000);
 const CASE_MS = scaled(120_000);
 
@@ -38,10 +37,8 @@ const writeHeldLock = async (lock: string): Promise<void> => {
   await utimes(lock, ahead, ahead);
 };
 
-/** The built binary has no terminal window, so a run that writes the hook settings needs the yes flag. */
 const initArgs = (extra: readonly string[] = []): string[] => [
   'init',
-  '--yes',
   '--home',
   box.node,
   '--name',
@@ -50,8 +47,6 @@ const initArgs = (extra: readonly string[] = []): string[] => [
   'Test Owner',
   ...extra,
 ];
-
-const withoutYes = (args: readonly string[]): string[] => args.filter((arg) => arg !== '--yes');
 
 /** Use real dependencies and a scratch home, with one observed file or Git boundary. */
 const runWithDeps = async (args: readonly string[], stateHome: string, wrap: (deps: Deps) => Deps) => {
@@ -179,18 +174,27 @@ describe('factory init (built binary)', () => {
     expect(existsSync(join(api, '.git'))).toBe(true);
   });
 
-  it('writes the origin url of a project without its credentials, and warns', async () => {
-    const web = await box.makeProject('web', 'https://deploy:SECRET-TOKEN@github.com/acme/web.git');
-    const result = await box.run(initArgs(['--project', web]));
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('holds credentials');
-    const cloneConfig = await box.read(join(box.node, 'web', '.git', 'config'));
-    for (const text of [result.stdout, result.stderr, await box.read(join(box.node, 'factory.yaml')), cloneConfig]) {
+  it.each([
+    ['a project whose origin holds a token', true],
+    ['a URL with a token, whose clone is in the factory folder already', false],
+  ])('keeps the token out of factory.yaml and the first commit for %s', async (_name, byFolder) => {
+    const url = 'https://deploy:SECRET-TOKEN@github.com/acme/web.git';
+    const web = await box.makeProject('web', url);
+    await mkdir(box.node, { recursive: true });
+    if (!byFolder) await rename(web, join(box.node, 'web'));
+    const result = await box.run(initArgs(['--project', byFolder ? web : url]));
+    expect(result.code, result.stderr).toBe(0);
+    expect(await box.read(join(box.node, 'factory.yaml'))).toContain('url: "https://github.com/acme/web.git"');
+    expect((await box.git(box.node, ['show', 'HEAD'])).stdout).toContain('github.com/acme/web.git');
+    for (const text of [
+      await box.read(join(box.node, 'factory.yaml')),
+      await box.read(join(box.node, 'factory.local.yaml')),
+      (await box.git(box.node, ['log', '-p', '--all'])).stdout,
+    ]) {
       expect(text).not.toContain('SECRET-TOKEN');
       expect(text).not.toContain('deploy');
     }
-    expect(await box.read(join(box.node, 'factory.yaml'))).toContain('url: "https://github.com/acme/web.git"');
-    expect(await box.read(join(box.node, 'factory.local.yaml'))).not.toContain('SECRET-TOKEN');
+    expect(await box.read(join(box.node, 'web', '.git', 'config'))).toContain(url);
   });
 
   it('warns for a project with no origin, writes no url, and keeps its local source in the local file', async () => {
@@ -205,20 +209,21 @@ describe('factory init (built binary)', () => {
     expect(local).toContain('sources:');
     expect(local).toContain(`"web": "${await realpath(web)}"`);
     expect(existsSync(join(box.node, 'web', '.git'))).toBe(true);
-    const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('cannot be shared with the repo of the project web');
+    expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
   });
 
-  it('exits 2 for a project flag that holds credentials, clones nothing, and never repeats the value', async () => {
-    const result = await box.run(initArgs(['--project', 'https://deploy:SECRET-TOKEN@github.com/acme/web.git']));
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('--project');
-    expect(result.stderr).toContain('Use an https URL with no user name, or an ssh URL.');
-    expect(result.stderr).not.toContain('SECRET-TOKEN');
-    expect(result.stdout).not.toContain('SECRET-TOKEN');
-    expect(existsSync(box.node)).toBe(false);
-    expect(existsSync(join(box.root, 'web'))).toBe(false);
+  it('removes its own clone, and keeps each folder that was there, when git refuses the target of a later clone', async () => {
+    const [web, api] = [await box.makeProject('web'), await box.makeProject('api')];
+    await mkdir(join(box.node, 'web'), { recursive: true });
+    await mkdir(join(box.node, 'api'), { recursive: true });
+    await writeFile(join(box.node, 'api', 'mine.txt'), 'mine');
+    const result = await box.run(initArgs(['--project', web, '--project', api]));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('already exists and is not an empty directory');
+    expect(await readdir(join(box.node, 'web'))).toEqual([]);
+    expect(await readdir(join(box.node, 'api'))).toEqual(['mine.txt']);
+    expect(await box.read(join(box.node, 'api', 'mine.txt'))).toBe('mine');
+    expect((await readdir(box.node)).sort()).toEqual(['api', 'web']);
   });
 
   it('writes factory.local.yaml with mode 600 and keeps the personal keys out of factory.yaml', async () => {
@@ -274,10 +279,7 @@ describe('factory init (built binary)', () => {
       '# factory:end share list',
       '',
     ]);
-    const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('the factory folder is the top folder of its own git work tree and holds the share list');
-    expect(doctor.stdout).toContain('no temp folder of a stopped init in the factory folder');
+    expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
   });
 
   it('ignores the private files, the state folder, the coordinator folder, the work copies and the clones, by git check-ignore', async () => {
@@ -321,6 +323,53 @@ describe('factory init (built binary)', () => {
     expect((await box.git(box.node, ['status', '--porcelain'])).stdout).toBe('?? notes.md\n');
   });
 
+  it('makes a factory in a repo with staged files, adds and commits nothing there, and says so', async () => {
+    const repo = await box.makeProject('mine');
+    await writeFile(join(repo, 'staged.txt'), 'staged\n');
+    expect((await box.git(repo, ['add', '--', 'staged.txt'])).code).toBe(0);
+    const facts = async () => ({
+      log: (await box.git(repo, ['log', '--all', '--format=%H'])).stdout,
+      index: (await box.git(repo, ['ls-files', '-s'])).stdout,
+      config: await box.read(join(repo, '.git', 'config')),
+    });
+    const before = await facts();
+    expect(before.index).toContain('staged.txt');
+
+    const result = await box.run(['init', '--home', repo, '--owner-name', 'Test Owner']);
+
+    expect(result.code, result.stderr).toBe(0);
+    expect(await facts()).toEqual(before);
+    expect(result.stderr).toContain('is a git repo already, so init added and committed nothing there');
+    expect(result.stderr).toContain('hides each other new file from "git status"');
+    expect(await box.read(join(repo, 'staged.txt'))).toBe('staged\n');
+    expect(existsSync(join(repo, 'factory.yaml'))).toBe(true);
+  });
+
+  it('removes only its own folders after a failed run, and keeps an older git folder, clone and ignore file', async () => {
+    const [web, api] = [await box.makeProject('web', 'https://github.com/acme/web.git'), await box.makeProject('api', 'https://github.com/acme/api.git')];
+    const home = await box.makeProject('mine');
+    expect((await box.git(box.root, ['clone', '-q', web, join(home, 'web')])).code).toBe(0);
+    expect((await box.git(join(home, 'web'), ['remote', 'set-url', 'origin', 'https://github.com/acme/web.git'])).code).toBe(0);
+    await writeFile(join(home, 'web', 'own.txt'), 'own work\n');
+    await writeFile(join(home, '.gitignore'), '# mine\r\n/web/');
+    const git = { head: await box.read(join(home, '.git', 'HEAD')), config: await box.read(join(home, '.git', 'config')) };
+    const names = (await readdir(home)).sort();
+    const stateHome = join(box.root, 'held');
+    await holdFactoryList(stateHome);
+
+    const result = await box.run(['init', '--home', home, '--owner-name', 'Test Owner', '--project', web, '--project', api], {
+      env: { XDG_STATE_HOME: stateHome },
+    });
+
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain('holds the lock');
+    expect((await readdir(home)).filter((name) => name !== '.factory.kept-1').sort()).toEqual(names);
+    expect({ head: await box.read(join(home, '.git', 'HEAD')), config: await box.read(join(home, '.git', 'config')) }).toEqual(git);
+    expect(await box.read(join(home, '.gitignore'))).toBe('# mine\r\n/web/');
+    expect(await box.read(join(home, 'web', 'own.txt'))).toBe('own work\n');
+    expect((await box.git(join(home, 'web'), ['rev-parse', '--git-dir'])).stdout.trim()).toBe('.git');
+  });
+
   it('keeps the exact root .gitignore backup out of the first state commit', async () => {
     await mkdir(box.node, { recursive: true });
     const original = Buffer.from('# Café\r\n# factory:begin share list\n/own-rule\n# factory:end share list\n# Last line');
@@ -350,15 +399,15 @@ describe('factory init (built binary)', () => {
     expect(plain.stdout).toContain('is registered');
   });
 
-  it('makes a root and writes its hook settings with no terminal window and no yes flag', async () => {
-    const result = await box.run(withoutYes(initArgs()));
+  it('makes a root and writes its hook settings with no terminal window', async () => {
+    const result = await box.run(initArgs());
     expect(result.code, result.stderr).toBe(0);
     const settings = await readFile(join(box.node, 'coordinator', '.claude', 'settings.local.json'), 'utf8');
     expect(settings).toContain('hook Stop');
     expect(settings).toContain('hook statusline');
   });
 
-  it('writes the settings file of a registered root again when it is gone, with no terminal window and no yes flag', async () => {
+  it('writes the settings file of a registered root again when it is gone, with no terminal window', async () => {
     expect((await box.run(initArgs())).code).toBe(0);
     const folder = join(box.node, 'coordinator', '.claude');
     await rm(folder, { recursive: true, force: true });
@@ -367,19 +416,17 @@ describe('factory init (built binary)', () => {
     expect(await readFile(join(folder, 'settings.local.json'), 'utf8')).toContain('hook Stop');
   });
 
-  it('refuses with exit 1 a folder inside a root that the factory list holds, names a remedy and creates nothing', async () => {
+  it('accepts a root inside a root that the factory list holds', async () => {
     expect((await box.run(initArgs())).code).toBe(0);
     const inner = join(box.node, 'inner');
-    const child = await box.run(['init', '--yes', '--home', inner, '--name', 'inner', '--owner-name', 'Test Owner']);
-    expect(child.code).toBe(1);
-    expect(child.stderr).toContain('is inside the factory folder');
-    expect(child.stderr).toContain('Run "factory init" again with --home DIR to choose another folder.');
-    expect(existsSync(inner)).toBe(false);
+    const child = await box.run(['init', '--home', inner, '--name', 'inner', '--owner-name', 'Test Owner']);
+    expect(child.code).toBe(0);
+    expect((await box.run(['doctor', '--home', inner])).code).toBe(0);
   });
 
   it('accepts a root beside a root that the factory list holds', async () => {
     expect((await box.run(initArgs())).code).toBe(0);
-    const beside = await box.run(['init', '--yes', '--home', join(box.root, 'other'), '--name', 'other', '--owner-name', 'Test Owner']);
+    const beside = await box.run(['init', '--home', join(box.root, 'other'), '--name', 'other', '--owner-name', 'Test Owner']);
     expect(beside.code).toBe(0);
   });
 
@@ -444,11 +491,12 @@ describe('factory init (built binary)', () => {
     expect((await box.run(['init', '--home'])).code).toBe(2);
   });
 
-  it('exits 2 and names the flag when there is no owner name', async () => {
+  it('takes the login name when git has no user name', async () => {
     await box.git(box.root, ['config', '--file', join(box.env['HOME'] ?? '', '.gitconfig'), '--unset', 'user.name']);
-    const result = await box.run(['init', '--home', box.node, '--name', 'demo']);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('--owner-name');
+    const result = await box.run(['init', '--home', box.node, '--name', 'demo'], { env: { LOGNAME: 'dana' } });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('The owner name is the login name "dana". To change it, edit owner.display in factory.local.yaml.');
+    expect(await readFile(join(box.node, 'factory.local.yaml'), 'utf8')).toContain('display: "dana"');
   });
 
   it('writes files with none of the denied words', async () => {
@@ -487,7 +535,7 @@ describe('factory init: a workspace folder (built binary)', () => {
 
   it('makes ./<folder>-factory with the repos as projects, names the other checkout as skipped, and exits 0', async () => {
     const ws = await makeWorkspace();
-    const result = await box.run(['init', '--yes', ...ownerArgs], { cwd: ws });
+    const result = await box.run(['init', ...ownerArgs], { cwd: ws });
     expect(result.code).toBe(0);
     expect(result.stderr).toContain('keeps the work that is not pushed');
     const home = join(ws, 'ws-factory');
@@ -500,41 +548,31 @@ describe('factory init: a workspace folder (built binary)', () => {
     expect(existsSync(join(ws, 'factory.yaml'))).toBe(false);
     for (const name of ['web', 'api']) expect(existsSync(join(home, name, '.git'))).toBe(true);
     expect((await box.git(home, ['status', '--porcelain', '-uall'])).stdout).toBe('');
-    const doctor = await box.run(['doctor', '--home', home]);
-    expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('the top folder of its own git work tree');
+    expect((await box.run(['doctor', '--home', home])).code).toBe(0);
   });
 
   it('makes the workspace folder the root for --home, with the repos of the folder as plain folders and no project', async () => {
     const ws = await makeWorkspace();
-    const result = await box.run(['init', '--yes', '--home', '.', ...ownerArgs], { cwd: ws });
+    const result = await box.run(['init', '--home', '.', ...ownerArgs], { cwd: ws });
     expect(result.code).toBe(0);
     expect(existsSync(join(ws, 'factory.yaml'))).toBe(true);
     expect(await box.read(join(ws, 'factory.yaml'))).toContain('projects: []');
     expect((await box.git(ws, ['status', '--porcelain', '-uall'])).stdout).toBe('');
   });
 
-  it('prints the proposal and exits 2 without a terminal and without --yes', async () => {
-    const ws = await makeWorkspace();
-    const result = await box.run(['init', ...ownerArgs], { cwd: ws });
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('The proposed factory folder is');
-    expect(result.stderr).toContain('ws-factory');
-    expect(result.stderr).toContain('web-search');
-    expect(existsSync(join(ws, 'ws-factory'))).toBe(false);
-  });
 });
 
 describe('factory init: the home rules (built binary)', () => {
   const ownerArgs = ['--owner-name', 'Test Owner'];
 
-  it('makes the node beside the work tree for --yes, with the work tree as the first project', async () => {
+  it('makes the node beside the work tree with no terminal and no flag, prints its folder, and takes the work tree as the first project', async () => {
     const web = await box.makeProject('web', 'git@github.com:acme/web.git');
     const api = await box.makeProject('api', 'https://github.com/acme/api.git');
-    const result = await box.run(['init', '--yes', ...ownerArgs, '--project', api], { cwd: web });
+    const result = await box.run(['init', ...ownerArgs, '--project', api], { cwd: web });
     expect(result.code).toBe(0);
     expect(result.stderr).toContain('keeps the work that is not pushed');
     const home = join(box.root, 'web-factory');
+    expect(result.stdout).toContain(await realpath(home));
     const config = await box.read(join(home, 'factory.yaml'));
     expect(config).toContain('repo: "acme/web"');
     expect(config.indexOf('path: "web"')).toBeGreaterThan(0);
@@ -543,20 +581,17 @@ describe('factory init: the home rules (built binary)', () => {
     for (const name of ['web', 'api']) expect(existsSync(join(home, name, '.git'))).toBe(true);
   });
 
-  it('prints the proposal and exits 2 without a terminal and without --yes', async () => {
+  it('accepts --yes, which changes nothing', async () => {
     const web = await box.makeProject('web');
-    const result = await box.run(['init', ...ownerArgs], { cwd: web });
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('The proposed factory folder is');
-    expect(result.stderr).toContain('web-factory');
-    expect(result.stderr).toContain('--yes');
-    expect(existsSync(join(box.root, 'web-factory'))).toBe(false);
+    const result = await box.run(['init', '--yes', ...ownerArgs], { cwd: web });
+    expect(result.code, result.stderr).toBe(0);
+    expect(existsSync(join(box.root, 'web-factory', 'factory.yaml'))).toBe(true);
   });
 
   it('uses the current folder outside a work tree without an owner channel or an earlier record', async () => {
     const folder = join(box.root, 'plain');
     await mkdir(folder);
-    const result = await box.run(['init', '--yes', '--name', 'here', ...ownerArgs], { cwd: folder });
+    const result = await box.run(['init', '--name', 'here', ...ownerArgs], { cwd: folder });
     expect(result.code).toBe(0);
     expect(existsSync(join(folder, 'factory.yaml'))).toBe(true);
     expect(existsSync(join(folder, 'factory.local.yaml'))).toBe(true);
@@ -564,7 +599,7 @@ describe('factory init: the home rules (built binary)', () => {
 
   it('accepts a home inside a git work tree: the root is a git repo of its own', async () => {
     const web = await box.makeProject('web');
-    const result = await box.run(['init', '--yes', '--home', join(web, 'node'), ...ownerArgs]);
+    const result = await box.run(['init', '--home', join(web, 'node'), ...ownerArgs]);
     expect(result.code).toBe(0);
     expect((await box.git(join(web, 'node'), ['rev-parse', '--show-prefix'])).stdout).toBe('\n');
   });
@@ -572,7 +607,7 @@ describe('factory init: the home rules (built binary)', () => {
   it('takes a work tree that is a folder of the root already as a project, and clones nothing', async () => {
     const holder = join(box.root, 'holder');
     await box.makeProject('holder/app');
-    const result = await box.run(['init', '--yes', '--home', holder, ...ownerArgs, '--project', join(holder, 'app')]);
+    const result = await box.run(['init', '--home', holder, ...ownerArgs, '--project', join(holder, 'app')]);
     expect(result.code).toBe(0);
     expect(await box.read(join(holder, 'factory.yaml'))).toContain('path: "app"');
     expect(result.stderr).not.toContain('The old folder');
@@ -580,11 +615,11 @@ describe('factory init: the home rules (built binary)', () => {
   });
 
   it.each(['coordinator', 'setup', 'work-copies', 'CLAUDE.md'])(
-    'refuses with exit 4 a repo whose name the root keeps for itself (%s), clones nothing and writes nothing',
+    'refuses with exit 2 a repo whose name the root keeps for itself (%s), clones nothing and writes nothing',
     async (name) => {
       const repo = await box.makeProject(name);
       const result = await box.run(['init', '--home', box.node, ...ownerArgs, '--project', repo]);
-      expect(result.code).toBe(4);
+      expect(result.code).toBe(2);
       expect(result.stderr).toContain(`the project folder name "${name}"`);
       expect(existsSync(box.node)).toBe(false);
     },
@@ -599,7 +634,7 @@ describe('factory init: the home rules (built binary)', () => {
     expect(begin('context')).toBeGreaterThan(begin('coordinator'));
     expect(begin('setup')).toBeGreaterThan(begin('context'));
     const worker = await box.read(join(box.node, '.factory', 'roles', 'worker.md'));
-    expect(worker).toContain('factory:begin worker-context v3');
+    expect(worker).toContain('factory:begin worker-context v4');
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
     expect(doctor.stdout).toContain('6 managed blocks are intact');
@@ -679,7 +714,7 @@ describe('factory init: a received factory (built binary)', () => {
   it('clones each repo, registers the root, keeps factory.yaml byte-equal and git status clean, and doctor and start --dry-run exit 0', async () => {
     const received = await receivedFactory();
     const shared = await box.read(join(received, 'factory.yaml'));
-    const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
+    const result = await box.run(['init'], { cwd: received, env: second() });
     expect([result.code, withoutHookNotice(result.stderr)]).toEqual([0, '']);
     expect(result.stdout).toContain('Registered the received node "demo"');
     expect(await box.read(join(received, 'factory.yaml'))).toBe(shared);
@@ -704,7 +739,7 @@ describe('factory init: a received factory (built binary)', () => {
     const stateHome = join(box.root, 'state-failed');
     const env = { XDG_STATE_HOME: stateHome };
     await holdFactoryList(stateHome);
-    const failed = await box.run(received ? ['init', '--yes'] : initArgs(), { cwd: received ? home : box.root, env });
+    const failed = await box.run(received ? ['init'] : initArgs(), { cwd: received ? home : box.root, env });
     expect(failed).toMatchObject({ code: 1, stderr: expect.stringContaining('holds the lock') });
     const kept = '.factory.kept-1';
     expect(existsSync(join(home, kept, 'state', 'node.json'))).toBe(true);
@@ -725,7 +760,7 @@ describe('factory init: a received factory (built binary)', () => {
     expect(tracked.stdout).not.toContain(kept);
   });
 
-  it('renders a changed setup text of the sender with the yes flag, and writes no acceptance store', async () => {
+  it('renders a changed setup text of the sender, and writes no acceptance store', async () => {
     const web = await box.makeProject('web', 'git@github.com:acme/web.git');
     expect((await box.run(initArgs(['--project', web]))).code).toBe(0);
     await writeFile(join(box.node, 'setup', 'coordinator.md'), 'Rules of the sender.\n');
@@ -734,38 +769,27 @@ describe('factory init: a received factory (built binary)', () => {
     expect((await box.git(box.node, ['commit', '-q', '-m', 'change the setup text'])).code).toBe(0);
     const received = join(box.root, 'received');
     expect((await box.git(box.root, ['clone', '-q', box.node, received])).code).toBe(0);
-    const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
+    const result = await box.run(['init'], { cwd: received, env: second() });
     expect(result.code, result.stderr).toBe(0);
     expect(await box.read(join(received, 'coordinator', 'CLAUDE.md'))).toContain('Rules of the sender.');
     expect(existsSync(store('setup-acceptances.json'))).toBe(false);
     expect(existsSync(store('owner-records.json'))).toBe(false);
   });
 
-  /**
-   * The two prompts of `init` for a received factory, in the order that the program asks them, with the
-   * answer to each.
-   */
-  const RECEIVED_ANSWERS: readonly Exchange[] = [
-    { prompt: /Your name(?: \[[^\]]*\])?: $/, answer: 'Second Owner' },
-    { prompt: /Your GitHub login(?: \[[^\]]*\])?: $/, answer: 'second-owner' },
-  ];
-
   it.runIf(gate === 'fail')('needs the program script, because the variable CI is set', () => {
     throw new Error('the program script is not installed, and the tests run with CI set');
   });
 
   it.skipIf(gate !== 'run')(
-    'starts a received factory after one init in a fake terminal: two answers, then doctor and start --dry-run exit 0',
+    'starts a received factory after one init in a fake terminal: no question, then doctor and start --dry-run exit 0',
     async () => {
       const received = await receivedFactory();
       const realReceived = await realpath(received);
       const shared = await box.read(join(received, 'factory.yaml'));
 
-      const result = await runInTerminal(box, [process.execPath, DIST, 'init'], {
+      const result = await runInTerminal(box, [process.execPath, DIST, 'init', '--owner-name', 'Second Owner', '--owner-github', 'second-owner'], {
         cwd: received,
         env: second(),
-        exchanges: RECEIVED_ANSWERS,
-        promptMs: PROMPT_MS,
         totalMs: TOTAL_MS,
       });
 
@@ -803,25 +827,18 @@ describe('factory init: a received factory (built binary)', () => {
         shared.replace(/^( {2}model: ).*$/m, '$1opus'),
     });
     expect(await box.read(join(received, 'factory.yaml'))).toContain('model: opus');
-    expect((await box.run(['init', '--yes'], { cwd: received, env: second() })).code).toBe(0);
+    expect((await box.run(['init'], { cwd: received, env: second() })).code).toBe(0);
     const dry = await box.run(['start', '--dry-run', '--home', received], { env: second() });
     expect(dry.code).toBe(0);
     expect(dry.stdout).toContain('--model opus');
   });
 
-  it('registers in a factory session with the yes flag', async () => {
+  it('registers with no terminal window and no flag, also in a factory session', async () => {
     const received = await receivedFactory();
-    const result = await box.run(['init', '--yes'], { cwd: received, env: { ...second(), FACTORY_SESSION: 'demo' } });
+    const result = await box.run(['init'], { cwd: received, env: { ...second(), FACTORY_SESSION: 'demo' } });
     expect(result.code, result.stderr).toBe(0);
+    expect(existsSync(join(received, 'factory.local.yaml'))).toBe(true);
     expect(existsSync(store('homes.json'))).toBe(true);
-  });
-
-  it('exits 2 and writes nothing with no terminal window and no yes flag', async () => {
-    const received = await receivedFactory();
-    const result = await box.run(['init'], { cwd: received, env: second() });
-    expect(result.code).toBe(2);
-    expect(existsSync(join(received, 'factory.local.yaml'))).toBe(false);
-    expect(existsSync(store('homes.json'))).toBe(false);
   });
 
   it('registers a root that tracks a path in the coordinator folder, and warns with the path and the remedy', async () => {
@@ -832,7 +849,7 @@ describe('factory init: a received factory (built binary)', () => {
     expect((await box.git(box.node, ['commit', '-q', '-m', 'track the notes'])).code).toBe(0);
     const received = join(box.root, 'received');
     expect((await box.git(box.root, ['clone', '-q', box.node, received])).code).toBe(0);
-    const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
+    const result = await box.run(['init'], { cwd: received, env: second() });
     expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain('coordinator/notes.md');
     expect(result.stderr).toContain('git rm --cached');
@@ -848,7 +865,7 @@ describe('factory init: a received factory (built binary)', () => {
     expect((await box.git(box.node, ['commit', '-q', '-a', '-m', 'change the ignore rules'])).code).toBe(0);
     const received = join(box.root, 'received');
     expect((await box.git(box.root, ['clone', '-q', box.node, received])).code).toBe(0);
-    const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
+    const result = await box.run(['init'], { cwd: received, env: second() });
     expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain('git does not ignore factory.local.yaml and .factory/');
     expect(result.stderr).toContain('The next "factory start" adds the missing lines to .gitignore.');
@@ -859,7 +876,7 @@ describe('factory init: a received factory (built binary)', () => {
   it('registers a root with no git repo', async () => {
     const received = await receivedFactory();
     await rm(join(received, '.git'), { recursive: true });
-    const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
+    const result = await box.run(['init'], { cwd: received, env: second() });
     expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain('git cannot list the files that git tracks');
     expect(existsSync(store('homes.json'))).toBe(true);
@@ -869,15 +886,15 @@ describe('factory init: a received factory (built binary)', () => {
     const source = join(await realpath(box.root), 'web');
     const received = await receivedFactory({ edit: (shared) => shared.replace(/^( *url: ).*$/m, `$1file://${source}`) });
     expect(await box.read(join(received, 'factory.yaml'))).toContain(`file://${source}`);
-    const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
+    const result = await box.run(['init'], { cwd: received, env: second() });
     expect(result.code, result.stderr).toBe(0);
     expect(existsSync(join(received, 'web', '.git'))).toBe(true);
   });
 
-  it('shows the hook change with the yes flag, writes only the coordinator settings file, and then start --dry-run asks nothing and doctor exits 0', async () => {
+  it('shows the hook change, writes only the coordinator settings file, and then start --dry-run asks nothing and doctor exits 0', async () => {
     const received = await receivedFactory();
     const file = join(received, 'coordinator', '.claude', 'settings.local.json');
-    const init = await box.run(['init', '--yes'], { cwd: received, env: second() });
+    const init = await box.run(['init'], { cwd: received, env: second() });
     expect(init.code).toBe(0);
     expect(init.stderr).toContain(`This changes the settings of Claude Code in ${join(await realpath(received), 'coordinator', '.claude', 'settings.local.json')}:`);
     expect(init.stderr).toContain('factory hook Stop');
@@ -893,20 +910,12 @@ describe('factory init: a received factory (built binary)', () => {
     expect(doctor.code).toBe(0);
   });
 
-  it('exits 2 with no terminal window and no yes flag, and writes no settings file', async () => {
-    const received = await receivedFactory();
-    const result = await box.run(['init'], { cwd: received, env: second() });
-    expect(result.code).toBe(2);
-    expect(existsSync(join(received, 'coordinator', '.claude'))).toBe(false);
-    expect(existsSync(join(received, '.factory'))).toBe(false);
-  });
-
   it('skips the clone of a project with no URL, warns, and names the folder to fill', async () => {
     const web = await box.makeProject('web');
     expect((await box.run(initArgs(['--project', web]))).code).toBe(0);
     const received = join(box.root, 'received');
     expect((await box.git(box.root, ['clone', '-q', box.node, received])).code).toBe(0);
-    const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
+    const result = await box.run(['init'], { cwd: received, env: second() });
     expect(result.code).toBe(0);
     expect(result.stderr).toContain(join(received, 'web'));
     expect(existsSync(join(received, 'web'))).toBe(false);
@@ -940,11 +949,10 @@ describe('factory init: a folder that holds both config files (built binary)', (
   it('registers a moved factory, keeps the local file byte-equal, and doctor and start --dry-run exit 0', async () => {
     const place = await moved();
     const local = await box.read(join(place, 'factory.local.yaml'));
-    const result = await box.run(['init', '--yes'], { cwd: place });
+    const result = await box.run(['init'], { cwd: place });
     expect(result.code).toBe(0);
     expect(result.stderr).toContain('The node id demo is in the factory list for another factory folder');
     expect(result.stdout).toContain('Registered the node "demo"');
-    expect(result.stdout).toContain('has no entry');
     expect(await box.read(join(place, 'factory.local.yaml'))).toBe(local);
     expect((await box.git(place, ['status', '--porcelain', '-uall'])).stdout).toBe('');
     expect((await box.run(['doctor', '--home', place])).code).toBe(0);
@@ -954,9 +962,9 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect(entries.map((entry) => entry.id)).toEqual(['demo', 'demo']);
   });
 
-  it('registers a moved root in a factory session with the yes flag', async () => {
+  it('registers a moved root in a factory session', async () => {
     const place = await moved();
-    const result = await box.run(['init', '--yes'], { cwd: place, env: { FACTORY_SESSION: 'demo' } });
+    const result = await box.run(['init'], { cwd: place, env: { FACTORY_SESSION: 'demo' } });
     expect(result.code, result.stderr).toBe(0);
     expect((await listed()).map((entry) => entry.home)).toContain(await realpath(place));
   });
@@ -968,7 +976,7 @@ describe('factory init: a folder that holds both config files (built binary)', (
     await writeHeldLock(join(stateHome, 'factory', 'homes.json.lock'));
     const local = await box.read(join(place, 'factory.local.yaml'));
     const marker = await box.read(join(place, '.factory', 'node.json'));
-    const result = await box.run(['init', '--yes'], { cwd: place, env: { XDG_STATE_HOME: stateHome } });
+    const result = await box.run(['init'], { cwd: place, env: { XDG_STATE_HOME: stateHome } });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('holds the lock');
     expect(await box.read(join(place, 'factory.local.yaml'))).toBe(local);
@@ -982,11 +990,8 @@ describe('factory init: a folder that holds both config files (built binary)', (
     const text = await box.read(config);
     expect(text).toMatch(/^ {2}id: demo\b/m);
     await writeFile(config, text.replace(/^( {2}id: )demo\b/m, '$1other'));
-    const refused = await box.run(['doctor', '--home', box.node]);
-    expect(refused.code).toBe(4);
-    const result = await box.run(['init', '--yes'], { cwd: box.node });
+    const result = await box.run(['init'], { cwd: box.node });
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain('another id');
     const real = await realpath(box.node);
     const entries = (await listed()).filter((entry) => entry.home === real);
     expect(entries).toEqual([expect.objectContaining({ id: 'other', origin: 'own' })]);
@@ -1009,9 +1014,9 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect(objects.code).toBe(0);
     if (repair) {
       await rm(join(box.node, '.factory'), { recursive: true, force: true });
-      expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
+      expect((await box.run(['doctor', '--home', box.node])).code).toBe(1);
     }
-    const result = await box.run(repair ? ['init', '--yes', '--home', box.node] : initArgs(), { cwd: box.root, env: {
+    const result = await box.run(repair ? ['init', '--home', box.node] : initArgs(), { cwd: box.root, env: {
       GIT_DIR: gitDir, GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: join(gitDir, 'objects'),
       GIT_COMMON_DIR: gitDir, GIT_WORK_TREE: other,
     } });
@@ -1042,13 +1047,13 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect((await box.git(state, ['config', '--global', 'filter.marker.clean', 'tee ../marker-filter-ran'])).code).toBe(0);
     const statusCalls: string[][] = [];
     const stateHome = join(box.root, 'home', '.local', 'state');
-    const result = await runWithDeps(['init', '--yes', '--home', box.node], stateHome, (deps) => ({ ...deps,
+    const result = await runWithDeps(['init', '--home', box.node], stateHome, (deps) => ({ ...deps,
       run: (command, args, opts) => {
         if (command === 'git' && args[1] === state && args.includes('status')) statusCalls.push([...args]);
         return deps.run(command, args, opts);
       },
     }));
-    expect(result).toMatchObject({ code: 4, stderr: expect.stringContaining('node.json (filter: "marker")') });
+    expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining('node.json (filter: "marker")') });
     expect(result.stderr).toContain('Remove the filter attribute');
     expect(statusCalls).toEqual([]);
     expect(existsSync(ran)).toBe(false);
@@ -1065,9 +1070,9 @@ describe('factory init: a folder that holds both config files (built binary)', (
     await writeFile(marker, '{not json');
     await box.git(state, ['add', 'node.json']);
     await box.git(state, ['commit', '-m', 'break the marker']);
-    expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
+    expect((await box.run(['doctor', '--home', box.node])).code).toBe(1);
     const before = await commitCount(state);
-    const result = await box.run(['init', '--yes'], { cwd: box.node });
+    const result = await box.run(['init'], { cwd: box.node });
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('.factory/node.json');
     expect(await commitCount(state)).toBe(before + 1);
@@ -1083,8 +1088,8 @@ describe('factory init: a folder that holds both config files (built binary)', (
     const marker = join(state, 'node.json');
     const board = await box.read(join(state, 'board.json'));
     await rm(marker);
-    expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
-    const result = await box.run(['init', '--yes'], { cwd: box.node });
+    expect((await box.run(['doctor', '--home', box.node])).code).toBe(1);
+    const result = await box.run(['init'], { cwd: box.node });
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('.factory/node.json');
     expect(existsSync(marker)).toBe(true);
@@ -1100,7 +1105,7 @@ describe('factory init: a folder that holds both config files (built binary)', (
     for (const newCommits of [1, 0]) {
       const before = await commitCount(state);
       await writeFile(join(state, 'node.json'), '{not json');
-      const result = await box.run(['init', '--yes', '--json'], { cwd: box.node });
+      const result = await box.run(['init', '--json'], { cwd: box.node });
       expect(result.code).toBe(0);
       expect((JSON.parse(result.stdout) as { warnings: string[] }).warnings.join('\n')).not.toContain('not committed');
       expect(await commitCount(state)).toBe(before + newCommits);
@@ -1113,12 +1118,12 @@ describe('factory init: a folder that holds both config files (built binary)', (
     }
   });
 
-  it('exits 4 and changes nothing when .factory is a file', async () => {
+  it('exits 1 and changes nothing when .factory is a file', async () => {
     await registered();
     await rm(join(box.node, '.factory'), { recursive: true, force: true });
     await writeFile(join(box.node, '.factory'), 'not a folder');
-    const result = await box.run(['init', '--yes'], { cwd: box.node });
-    expect(result.code).toBe(4);
+    const result = await box.run(['init'], { cwd: box.node });
+    expect(result.code).toBe(1);
     expect(result.stderr).toContain('.factory');
     expect(await box.read(join(box.node, '.factory'))).toBe('not a folder');
   });

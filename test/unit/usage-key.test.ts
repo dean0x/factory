@@ -72,18 +72,6 @@ describe('writeHomeTag', () => {
     expect(await writeHomeTag(deps, deps.cwd)).toMatchObject({ ok: true });
   });
 
-  it.each(['state', 'runtime', 'file'] as const)('does not write a tag through a link at the %s path', async (part) => {
-    const home = createFakeDeps().cwd;
-    const { stateDir, runtimeDir } = layoutOf(home);
-    const paths = { state: stateDir, runtime: runtimeDir, file: tagFileOf(home) };
-    const deps = createFakeDeps({ links: { [paths[part]]: join(home, 'other') } });
-    await deps.fs.mkdir(runtimeDir);
-    expect(await writeHomeTag(deps, home)).toMatchObject({ ok: false, error: {
-      message: 'The local meter tag is invalid.', hint: 'Check the home-tag file. Then run "factory usage refresh".',
-    } });
-    expect(deps.atomicWrites).toEqual([]);
-  });
-
   it('refuses to replace an invalid existing tag', async () => {
     const deps = createFakeDeps();
     const file = tagFileOf(deps.cwd);
@@ -138,18 +126,6 @@ describe('readHomeTag', () => {
       expect(deps.atomicWrites).toEqual([]);
     },
   );
-
-  it.each(['state', 'runtime', 'file'] as const)('does not read the tag through a link at the %s path', async (part) => {
-    const home = createFakeDeps().cwd;
-    const { stateDir, runtimeDir } = layoutOf(home);
-    const file = tagFileOf(home);
-    const substitute = join(home, 'other');
-    const paths = { state: stateDir, runtime: runtimeDir, file };
-    const deps = createFakeDeps({ links: { [paths[part]]: substitute } });
-    deps.seed(file, tag);
-
-    expect(await readHomeTag(deps, home)).toBeNull();
-  });
 
   it('returns no tag if the tag file cannot be read', async () => {
     const deps = createFakeDeps();

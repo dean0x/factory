@@ -114,7 +114,7 @@ export const findConversation = async (deps: Deps, sessionId: string): Promise<S
   let fault: string | null = null;
   for (const project of listed.value) {
     const path = join(folder, project, `${sessionId}${sessionTranscript.suffix}`);
-    const file = await deps.fs.openChecked(path, { uid: null, access: 'content', maxBytes: null });
+    const file = await deps.fs.openChecked(path, { maxBytes: null });
     if (!file.ok) fault ??= file.error.message;
     else if (file.value.state === 'opened' && file.value.info.size > 0) return { state: 'found' };
     else if (file.value.state !== 'opened' && file.value.state !== 'absent') fault ??= `cannot read ${path}: ${file.value.state}`;

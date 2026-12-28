@@ -18,7 +18,7 @@ import {
   inspectSharedConfig as inspectSharedConfigOf,
   loadConfig as loadConfigOf,
   parseConfigTexts as parseConfigTextsOf,
-  readNodeIdentity as readNodeIdentityOf,
+  readNodeId as readNodeIdOf,
 } from '../../src/config/load.js';
 import { parseConfig as parseConfigOf, sharedConfigSchemaFor } from '../../src/config/schema.js';
 import { recipes, type RecipeRegistry } from '../../src/recipes/index.js';
@@ -52,7 +52,7 @@ export const fileTransport = withPackageRecipes(fileTransportOf);
 export const loadConfig = withPackageRecipes(loadConfigOf);
 export const inspectConfig = withPackageRecipes(inspectConfigOf);
 export const inspectSharedConfig = withPackageRecipes(inspectSharedConfigOf);
-export const readNodeIdentity = withPackageRecipes(readNodeIdentityOf);
+export const readNodeId = withPackageRecipes(readNodeIdOf);
 export const parseConfigTexts = withPackageRecipes(parseConfigTextsOf);
 export const parseConfig = withPackageRecipes(parseConfigOf);
 

@@ -100,12 +100,12 @@ describe('the home of a session', () => {
     expect(await requireOwnSession(deps, 'demo', HOME)).toEqual({ ok: true, value: undefined });
   });
 
-  it('refuses a session of another home with a safety stop that tells the fix', async () => {
+  it('refuses a session of another home with exit 3 and tells the fix', async () => {
     const { deps } = make({ sessions: { demo: '/w/other' } });
     const result = await requireOwnSession(deps, 'demo', HOME);
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error.kind).toBe('safety');
+      expect(result.error.kind).toBe('not-ready');
       expect(result.error.message).toContain('belongs to another');
       expect(result.error.hint).toContain('Run "factory shutdown" in the factory folder that owns the session');
       expect(result.error.hint).toContain('Then run "factory start" again.');
@@ -145,9 +145,9 @@ describe('the session that a command needs', () => {
     expect(!result.ok && result.error.kind).toBe('not-ready');
   });
 
-  it('gives a safety stop for a session of another home', async () => {
+  it('gives exit 3 for a session of another home', async () => {
     const { deps } = make({ sessions: { demo: '/w/other' } });
     const result = await requireSession(deps, 'demo', HOME, 'factory layout');
-    expect(!result.ok && result.error.kind).toBe('safety');
+    expect(!result.ok && result.error.kind).toBe('not-ready');
   });
 });

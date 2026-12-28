@@ -52,6 +52,8 @@ export interface PaneFailureRequest {
 
 export interface LaunchConfirmRequest extends PaneFailureRequest {
   readonly agent: string;
+  /** True when the launch could not add its hooks. Check the pane only. */
+  readonly noHookCheck?: true;
   /** The folder of the user where the session starts. Absent for a work copy: the remedy of a trust question then names the home. */
   readonly folder?: string;
   /** The time before the pane was made. A hook event counts only when it is after this time. */
@@ -125,9 +127,7 @@ type StartScreen = 'trust-question' | 'prompt' | 'other';
 
 /** Read the pane once. A capture that fails counts as `other`, so the caller keeps its own verdict. */
 const readStartScreen = async (deps: Deps, paneId: string): Promise<StartScreen> => {
-  const args = capturePaneArgs(paneId);
-  if (!args.ok) return 'other';
-  const screen = await tmuxStep(deps, args.value);
+  const screen = await tmuxStep(deps, capturePaneArgs(paneId));
   if (!screen.ok) return 'other';
   const state = readScreenState(screen.value);
   if (state.kind === 'prompt') return 'prompt';
@@ -196,8 +196,6 @@ interface Expected {
   readonly afterWords: string;
   /** When set, the line must belong to another session than this one: the pointer of the worker names a new session. */
   readonly newSessionOf?: string;
-  /** When set, the line must belong to this session. */
-  readonly sameSessionAs?: string;
 }
 
 /**
@@ -209,7 +207,6 @@ const confirmEvent = async (deps: Deps, home: string, workerId: string, expected
   if (!seen.ok) return err(`the last-seen line can not be read: ${seen.error.message}`);
   if (seen.value.state === 'unknown') return err(seen.value.reason);
   const { line } = seen.value;
-  if (expected.sameSessionAs !== undefined && line[keys.sessionId] !== expected.sameSessionAs) return err('another session');
   const event = line[keys.event];
   if (event === null || !expected.events.includes(event)) {
     return err(`the last event is ${event ?? 'none'}, not ${expected.events.join(' or ')}`);
@@ -233,7 +230,8 @@ const confirmEvent = async (deps: Deps, home: string, workerId: string, expected
 export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): Promise<CliResult<LaunchConfirmation | undefined>> => {
   const { home, paneId, workerId, launchedAt, resuming, prompt } = request;
   const prompted = prompt !== undefined;
-  const checks = resuming || prompted ? launchConfirm.attempts : 1;
+  const checkHooks = request.noHookCheck !== true && (resuming || prompted);
+  const checks = checkHooks ? launchConfirm.attempts : 1;
   const expected: Expected = {
     events: prompted ? PROMPT_EVENTS : [launchConfirm.event],
     after: launchedAt,
@@ -248,7 +246,7 @@ export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): 
       return failure(life.error.message, `Run "${commandText(commandLines.workerList)}" to see if the ${roles.worker} ${workerId} has a live pane.`);
     }
     if (life.value !== 'running') return paneFailure(request, life.value);
-    if (!resuming && !prompted) return ok(undefined);
+    if (!checkHooks) return ok(undefined);
     const seen = await confirmEvent(deps, home, workerId, expected);
     if (!seen.ok) {
       reason = seen.error;
@@ -265,8 +263,8 @@ export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): 
   return sawSessionStart ? ok({ lineConfirmed: false }) : notConfirmed(request, reason);
 };
 
-/** What the confirm of a typed line needs to know. */
-interface TypedLineConfirmRequest {
+/** What the confirm of a reset needs to know. */
+export interface ResetConfirmRequest {
   /** The node home, the root of the config repo: an absolute path. */
   readonly home: string;
   /** The pane that took the typed line. */
@@ -278,9 +276,6 @@ interface TypedLineConfirmRequest {
   readonly sessionBefore: string;
   /** The command that a person runs again, without the program name. */
   readonly again: string;
-}
-
-export interface ResetConfirmRequest extends TypedLineConfirmRequest {
   readonly kind: ResetKind;
 }
 
@@ -339,41 +334,4 @@ export const confirmReset = async (deps: Deps, request: ResetConfirmRequest): Pr
     reason = seen.error;
   }
   return resetNotConfirmed(request, reason);
-};
-
-interface RelayConfirmRequest extends TypedLineConfirmRequest {
-  readonly id: string;
-}
-
-const RELAY_EVENTS: readonly HookEvent[] = ['UserPromptSubmit', 'PreToolUse', 'Stop'];
-const RELAY_ENDINGS: Readonly<Record<Exclude<PaneLife, 'running'>, string>> = {
-  ended: 'ended after the relay line was typed',
-  gone: 'is gone after the relay line was typed',
-  other: ENDINGS.other,
-};
-
-/** After the keys, check for a later event from the same session. The event does not prove which text started the turn. */
-export const confirmRelay = async (deps: Deps, request: RelayConfirmRequest): Promise<CliResult<void>> => {
-  const { home, paneId, workerId, id, typedAt, sessionBefore, again } = request;
-  const expected: Expected = { events: RELAY_EVENTS, after: typedAt, afterWords: 'the typed line', sameSessionAs: sessionBefore };
-  const look = `Run "${commandFor(commandLines.workerSummon, workerId)}" to look at the pane ${paneId}.`;
-  let reason = '';
-  for (let check = 1; check <= resetConfirm.attempts; check += 1) {
-    await deps.sleep(resetConfirm.intervalMs);
-    const life = await readPaneLife(deps, { home, paneId, workerId });
-    if (!life.ok) return failure(life.error.message, look);
-    if (life.value !== 'running') {
-      return failure(
-        `the pane ${paneId} of the ${roles.worker} ${workerId} ${RELAY_ENDINGS[life.value]}`,
-        `Run "${commandFor(commandLines.workerResume, workerId)}" to start the ${roles.worker} again.`,
-      );
-    }
-    const seen = await confirmEvent(deps, home, workerId, expected);
-    if (seen.ok) return ok(undefined);
-    reason = seen.error;
-  }
-  return notReady(
-    `the line for ${id} was typed, not confirmed: no later event from the same session within ${RESET_SECONDS} seconds (${reason})`,
-    `${look} Do this before you run "${commandText(again)}" again. A second run types the line again.`,
-  );
 };

@@ -8,55 +8,6 @@ import { captureSink } from '../helpers/sink.js';
 
 const BOARD = boardText([itemRecord('B-1')]);
 
-describe('track name changes', () => {
-  const board = boardText([], [{ id: 'core', name: 'Core', roadmap: false }]);
-
-  it('refuses a track name with a hidden character without a write', async () => {
-    const name = 'Core\u200b';
-    const repo = await boardNode({ board });
-    const sink = captureSink();
-    expect(await runCli(['track', 'update', 'core', '--name', name, '--home', HOME], repo.deps, sink)).toBe(2);
-    const error = sink.errors.join('');
-    expect(error).toContain('screen does not show');
-    expect(error).not.toContain(name);
-    expect(repo.textOf('board.json')).toBe(board);
-    expect(repo.commits).toEqual([]);
-  });
-});
-
-describe('queue row removal', () => {
-  it.each([
-    ['a variation selector', 'Docs\ufe0f', 'Docs'],
-    ['a zero-width joiner', 'Docs\u200d', 'Docs'],
-    ['a zero-width space', 'Docs\u200b', 'Docs'],
-    ['a hex run', 'a1b2c3d4e5'.repeat(4), '<key>'],
-  ])('removes the exact row with %s', async (_case, name, shown) => {
-    const keep = { name: 'Docs', items: [] };
-    const repo = await boardNode({ board: boardText([], [], [keep, { name, items: [] }]) });
-    const sink = captureSink();
-    expect(await runCli(['queue', 'remove', name, '--home', HOME], repo.deps, sink)).toBe(0);
-    expect(sink.errors.join('')).toBe('');
-    expect(sink.out.join('')).toContain(`Removed the row from the queue: ${shown}`);
-    expect(sink.out.join('')).not.toMatch(/[\ufe0f\u200d\u200b]/u);
-    expect(sink.out.join('')).not.toContain('a1b2c3d4e5'.repeat(4));
-    expect(repo.textOf('board.json')).toBe(boardText([], [], [keep]));
-    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
-  });
-
-  it('hides a token-like name in JSON and in an error', async () => {
-    const name = 'a1b2c3d4e5'.repeat(4);
-    const repo = await boardNode({ board: boardText([], [], [{ name, items: [] }]) });
-    const sink = captureSink();
-    const args = ['queue', 'remove', name, '--home', HOME, '--json'];
-    expect(await runCli(args, repo.deps, sink)).toBe(0);
-    expect(JSON.parse(sink.out.join(''))).toMatchObject({ row: { name: '<key>' } });
-    const absent = captureSink();
-    expect(await runCli(args, repo.deps, absent)).toBe(2);
-    expect(absent.errors.join('')).toContain('no row with that exact name');
-    expect(absent.errors.join('')).not.toContain(name);
-  });
-});
-
 describe('parent IDs', () => {
   const setup = sampleBoard();
   const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
@@ -69,7 +20,7 @@ describe('parent IDs', () => {
     ['add', '--field', ['--title', 'New', '--field', 'priority=P1']],
   ])('checks text from item %s %s without echoing it', async (action, flag, words) => {
     for (const [text, reason] of [
-      ['B-2\u200b', 'screen does not show'],
+      ['B-2\u200b', 'the field part-of takes an item id'],
       [`ghp_${'a'.repeat(36)}`, 'the field part-of takes an item id'],
     ] as const) {
       const repo = await boardNode({ board, config });
@@ -85,7 +36,7 @@ describe('parent IDs', () => {
 
 describe('chosen item ID text', () => {
   it.each([
-    ['B-2\u200b', 2, 'screen does not show'],
+    ['B-2\u200b', 2, '--id takes B-1 to B-999999'],
     [`ghp_${'a'.repeat(36)}`, 2, '--id takes B-1 to B-999999'],
   ] as const)('refuses an unsafe ID without a write', async (text, code, reason) => {
     const repo = await boardNode({ board: BOARD });
@@ -99,21 +50,23 @@ describe('chosen item ID text', () => {
 });
 
 describe('text in an atomic item edit', () => {
+  const unknown = { state: 'unknown state', stage: 'unknown stage', clear: 'not an optional item field' } as const;
+
   it.each([
     [['add', '--title', 'New', '--field', 'priority=P1'], 'state', 'open'],
     [['update', 'B-1'], 'state', 'doing'],
     [['update', 'B-1'], 'stage', 'building'],
     [['update', 'B-1'], 'clear', 'type'],
-  ] as const)('refuses unsafe text in --%s', async (args, flag, valid) => {
+  ] as const)('refuses unknown text in --%s', async (args, flag, valid) => {
     for (const [text, code, reason] of [
-      [`${valid}\u200b`, 2, 'screen does not show'],
-      [`ghp_${'a'.repeat(36)}`, 2, { state: 'unknown state', stage: 'unknown stage', clear: 'not an optional item field' }[flag]],
+      [`${valid}\u200b`, 2, unknown[flag]],
+      [`ghp_${'a'.repeat(36)}`, 2, unknown[flag]],
     ] as const) {
       const repo = await boardNode({ board: BOARD });
       const sink = captureSink();
       expect(await runCli(['item', ...args, `--${flag}`, text, '--home', HOME], repo.deps, sink)).toBe(code);
       expect(sink.errors.join('')).toContain(reason);
-      expect(sink.errors.join('')).not.toContain(text);
+      if (flag !== 'clear') expect(sink.errors.join('')).toContain(`"${text}"`);
       expect(repo.textOf('board.json')).toBe(BOARD);
       expect(repo.commits).toEqual([]);
     }
@@ -125,14 +78,14 @@ describe('item list parent filter text', () => {
   const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
 
   it.each([
-    ['a hidden character', 'B-1\u200b', 2, 'screen does not show'],
+    ['a hidden character', 'B-1\u200b', 2, 'board.json has no item'],
     ['a token-like value', `ghp_${'a'.repeat(36)}`, 2, 'board.json has no item'],
   ] as const)('refuses a parent filter with %s', async (_case, text, code, reason) => {
     const repo = await boardNode({ board: BOARD, config });
     const sink = captureSink();
     expect(await runCli(['item', 'list', '--parent', text, '--home', HOME], repo.deps, sink)).toBe(code);
     expect(sink.errors.join('')).toContain(reason);
-    expect(sink.errors.join('')).not.toContain(text);
+    expect(sink.errors.join('')).toContain(text);
     expect(repo.textOf('board.json')).toBe(BOARD);
     expect(repo.commits).toEqual([]);
   });
@@ -157,10 +110,7 @@ describe('new issue text', () => {
 describe('result text', () => {
   it.each([
     ['result', 'the result kind must be a token'],
-    ['ref', 'holds a character that the screen does not show'],
-    ['result-version', 'holds a character that the screen does not show'],
     ['at', 'the result time must be a UTC time with Z'],
-    ['text', 'holds a character that the screen does not show'],
   ])('refuses a hidden character in --%s', async (flag, message) => {
     const text = 'shipped\u200b';
     const repo = await boardNode({ board: BOARD });
@@ -228,32 +178,6 @@ describe('doc links', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('refuses a folder path with a hidden character without echoing it', async () => {
-    const path = 'plan\u200b.md';
-    const repo = await withFolder();
-    repo.deps.seed(`/exports/guides/${path}`, '# Plan');
-    const sink = captureSink();
-    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `guides:${path}`, '--json'], repo.deps, sink)).toBe(2);
-    const shown = sink.errors.join('') + sink.out.join('');
-    expect(shown).toContain('the doc folder path must use one visible line');
-    expect(shown).not.toContain(`guides:${path}`);
-    expect(repo.textOf('board.json')).toBe(BOARD);
-    expect(repo.commits).toEqual([]);
-  });
-
-  it.each([
-    [`http://example.test/${hex}`, 'the web address must start with https://'],
-    [`${page}/guides/one\u200b`, 'the web address must use visible ASCII and no backslash'],
-  ])('refuses an address without echoing it', async (text, message) => {
-    const repo = await boardNode({ board: BOARD });
-    const sink = captureSink();
-    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', text], repo.deps, sink)).toBe(2);
-    expect(sink.errors.join('')).toContain(message);
-    expect(sink.errors.join('')).not.toContain(text);
-    expect(repo.textOf('board.json')).toBe(BOARD);
-    expect(repo.commits).toEqual([]);
-  });
-
   it.each([hex, 'a1b2c3d4'.repeat(8)])('accepts a whole commit path part and makes no second commit', async (head) => {
     const repo = await boardNode({ board: BOARD });
     const args = ['item', '--home', HOME, 'doc', 'B-1', `${page}/changes/${head}/show`];
@@ -265,14 +189,13 @@ describe('doc links', () => {
   });
 });
 
-describe('a refused value that looks like a token', () => {
-  const token = `ghp_${'a'.repeat(36)}`;
+describe('a refused value', () => {
+  const token = `not-a-real-key-${'0'.repeat(36)}`;
 
   it.each([
     ['epic', token],
     ['item', token],
     ['track', token],
-    ['queue', token],
     ['item', 'update', token, '--title', 'New'],
     ['item', 'update', 'B-1', '--track', token],
     ['item', 'update', 'B-1', '--field', token],
@@ -282,17 +205,13 @@ describe('a refused value that looks like a token', () => {
     ['item', 'doc', 'B-1', token],
     ['item', 'doc', 'B-1', `../${token}`],
     ['item', 'list', '--track', token],
-    ['epic', 'update', token, '--title', 'New'],
-    ['epic', 'remove', token],
-    ['track', 'remove', token],
-  ])('is not repeated by %s %s %s', async (...words) => {
+  ])('is shown as it is by %s %s %s', async (...words) => {
     for (const json of [[], ['--json']]) {
       const repo = await boardNode({ board: BOARD });
       const sink = captureSink();
       expect(await runCli([...words, '--home', HOME, ...json], repo.deps, sink)).not.toBe(0);
       const shown = sink.errors.join('') + sink.out.join('');
-      expect(shown).not.toBe('');
-      expect(shown).not.toContain(token.slice(0, 12));
+      expect(shown).toContain(token.slice(0, 30));
       expect(repo.textOf('board.json')).toBe(BOARD);
       expect(repo.commits).toEqual([]);
     }

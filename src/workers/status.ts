@@ -22,8 +22,8 @@ export type ShownState = WorkerState | typeof statusWords.stopped;
 const MS_PER_MINUTE = 60_000;
 
 /**
- * What a read of the last-seen line of one worker found: a line that the worker owns (`readOwnLastSeen`), no line that it may use
- * (absent, not valid or not owned: the line says nothing), or a fault of the file system with its reason.
+ * What a read of the last-seen line of one worker found: a valid line (`readOwnLastSeen`), no valid line
+ * (absent or not valid: the line says nothing), or a fault of the file system with its reason.
  */
 export type LineRead =
   | { readonly kind: 'line'; readonly line: LastSeen }
@@ -47,7 +47,7 @@ interface WorkerStatusFacts {
   /** True when the worker has a pane whose program has not ended. With no session, no worker runs. */
   readonly running: boolean;
   /**
-   * What the last event of the last-seen line says. It is `unknown` for a worker with no line that it owns, and for a live pane
+   * What the last event of the last-seen line says. It is `unknown` for a worker with no valid line, and for a live pane
    * whose last event does not say what the session does now (`SessionDoubt`).
    */
   readonly state: WorkerState;

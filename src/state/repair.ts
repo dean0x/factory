@@ -1,13 +1,13 @@
 import { join, relative } from 'node:path';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
-  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoReservedFilterNames, requireNoStateFilters,
+  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts,
   requireStateRepoReady, sameEntry, stateBlobId, stateBlobTextOf, stateEntriesForCommit, stateFileBlobId, stateFileBlobIds, stateHeadOf, stateRepairStatusOf,
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { LINK_REMEDY, requireNoLinks, shownPath } from '../core/root-paths.js';
+import { shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { commandLines, commandText, dirs, keptTexts, maxFileBytes, stateRepair } from '../names.js';
 import { workerSettingsBackupsOf } from '../workers/registry.js';
@@ -23,14 +23,11 @@ const foldersOf = (layout: Layout) => [layout.stateDir, join(layout.stateDir, GI
   join(layout.stateDir, dirs.profile), join(layout.stateDir, repairPaths.recordFolder)];
 
 const checkFolders = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
-  const folders = foldersOf(layout);
-  const plain = await requireNoLinks(deps, layout.home, folders);
-  if (!plain.ok) return plain;
-  for (const path of folders) {
-    const found = await deps.fs.lstat(path);
+  for (const path of foldersOf(layout)) {
+    const found = await deps.fs.stat(path);
     if (!found.ok) return found;
     if (found.value !== 'dir' && (found.value !== null || path === layout.stateDir || path === join(layout.stateDir, GIT_ENTRY))) {
-      return failure(`${shownPath(relative(layout.home, path))} is not a plain folder`);
+      return failure(`${shownPath(relative(layout.home, path))} is not a folder`);
     }
   }
   return ok(undefined);
@@ -48,10 +45,7 @@ interface DiskInfo {
 type DiskEntry = DiskInfo & IndexEntry;
 
 const diskInfoOf = async (deps: Deps, layout: Layout, name: string): Promise<CliResult<DiskInfo | null>> => {
-  const path = join(layout.stateDir, name);
-  const plain = await requireNoLinks(deps, layout.home, [path]);
-  if (!plain.ok) return plain;
-  const found = await deps.fs.lstatInfo(path);
+  const found = await deps.fs.statInfo(join(layout.stateDir, name));
   if (!found.ok || found.value === null) return found.ok ? ok(null) : found;
   if (found.value.kind !== 'file') return badFile(name, 'it is not a plain file');
   const { mode, size } = found.value;
@@ -101,7 +95,7 @@ interface RepairSurvey {
 const recordNames = async (deps: Deps, layout: Layout): Promise<CliResult<readonly string[]>> => {
   const dir = repairPaths.recordFolder;
   const folder = join(layout.stateDir, dir);
-  const kind = await deps.fs.lstat(folder);
+  const kind = await deps.fs.stat(folder);
   if (!kind.ok) return kind;
   if (kind.value === null) return ok([]);
   const entries = await deps.fs.listLimited(folder, stateRepair.maxRecords + 1);
@@ -117,23 +111,16 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   const dir = layout.stateDir;
   const git = await requireGitAccepts(deps, dir, commandLines.stateRepair);
   if (!git.ok) return git;
-  const filterNames = await requireNoReservedFilterNames(deps, dir, commandLines.stateRepair);
-  if (!filterNames.ok) return filterNames;
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return head;
   const tree = await stateEntriesForCommit(deps, dir, head.value, [...repairPaths.fixed, repairPaths.recordFolder]);
   if (!tree.ok) return tree;
   const records = await recordNames(deps, layout);
   if (!records.ok) return records;
-  const known = [...repairPaths.fixed, ...tree.value.keys(), ...records.value];
-  const plain = await requireNoStateFilters(deps, dir, new Set(known.filter(isRepairPath)), commandLines.stateRepair);
-  if (!plain.ok) return plain;
   const status = await stateRepairStatusOf(deps, dir);
   if (!status.ok) return status;
-  const names = [...new Set([...known, ...status.value.map(({ path }) => path)])].sort();
-  const variant = names.find((name) => !isRepairPath(name) && isRepairPath(name.toLowerCase()));
-  if (variant !== undefined) return badFile(variant, 'Git or the work tree uses another letter case');
-  const targets = names.filter(isRepairPath);
+  const names = new Set([...repairPaths.fixed, ...tree.value.keys(), ...records.value, ...status.value.map(({ path }) => path)]);
+  const targets = [...names].filter(isRepairPath).sort();
   const inIndex = await readStateIndex(deps, dir, targets);
   if (!inIndex.ok) return inIndex;
   const workTree = await diskEntriesOf(deps, layout, targets);
@@ -194,13 +181,9 @@ interface RepairText extends RepairEntry {
 }
 
 const diskTextOf = async (deps: Deps, layout: Layout, name: string): Promise<CliResult<string>> => {
-  const path = join(layout.stateDir, name);
-  const plain = await requireNoLinks(deps, layout.home, [path]);
-  if (!plain.ok) return plain;
-  const read = await deps.fs.openChecked(path, { uid: deps.uid, maxBytes: maxFileBytes, access: 'content', decode: 'fatal' });
+  const read = await deps.fs.openChecked(join(layout.stateDir, name), { maxBytes: maxFileBytes, decode: 'fatal' });
   if (!read.ok) return read;
   const found = read.value;
-  if (found.state === 'link') return safetyRefusal(`${shownPath(name)} is a link`, LINK_REMEDY);
   if (found.state === 'opened' && found.text !== null) return ok(found.text);
   if (found.state === 'refused' && found.fault === 'size') return tooLarge(name);
   return badFile(name, 'the file changed or is not readable UTF-8');
@@ -310,8 +293,6 @@ const copyAndSave = async (
     if (file.before === null || file.before === file.after) continue;
     const held = await checkLock();
     if (!held.ok) return held;
-    const plain = await requireNoLinks(deps, layout.home, [layout.backupsDir]);
-    if (!plain.ok) return plain;
     const copied = await keepText(deps, layout.home, `${keptTexts.repair}-${suffix.value}-${slot + 1}-${file.path.replaceAll('/', '_')}`,
       file.before, commandLines.stateRepairUndo, true);
     if (!copied.ok) return copied;
@@ -379,11 +360,8 @@ export const undoRepair = async (deps: Deps, layout: Layout, findLost: FindLostA
     const done = await copyAndSave(deps, layout, texts.value, ready.value, copies, held);
     const result = await finishUndo(deps, layout, survey.value, copies, done, answers);
     if (copiedAndRestored(result) && (await held()).ok) {
-      const plain = await requireNoLinks(deps, layout.home, [layout.backupsDir]);
-      if (plain.ok) {
-        const problems = await pruneKeptTexts(deps, layout.home, copies, () => workerSettingsBackupsOf(deps, layout.home));
-        for (const warning of problems) deps.warn(warning);
-      }
+      const problems = await pruneKeptTexts(deps, layout.home, copies, () => workerSettingsBackupsOf(deps, layout.home));
+      for (const warning of problems) deps.warn(warning);
     }
     return ok(result);
   }, commandLines.stateRepairUndo);

@@ -129,45 +129,17 @@ describe('lock run: the files of the lock', () => {
     expect(seen).toEqual({ paths: [`${folder}/${files.heavyLock}`], lock: 0o600, folder: 0o700 });
   });
 
-  it.each([
-    ['the lock path', LOCK, ['run', '--', 'npm']],
-    ['the priority path of a waiter', PRIORITY, ['run', '--', 'npm']],
-    ['the priority path of a priority run', PRIORITY, ['run', '--priority', '--', 'npm']],
-  ])('exits 4 and follows no link at %s', async (_name, linked, argv) => {
-    const deps = fake({ links: { [linked]: '/outside/target' } });
-    deps.seed('/outside/target', 'untouched\n');
-    deps.seedDir(STATE);
-    expectOutcome(await lock(deps, argv), 4, lockWords.refused);
-    expect(deps.attached).toEqual([]);
-    expect(deps.files.get('/outside/target')).toBe('untouched\n');
-  });
-
-  interface Damage {
-    readonly path: string;
-    readonly other?: true;
-    readonly mode?: number;
-    readonly text?: string;
-  }
-
-  it.each<[string, Damage]>([
-    ['a folder of another user', { path: STATE, other: true }],
-    ['a folder that a group can write', { path: STATE, mode: 0o770 }],
-    ['a lock file of another user', { path: LOCK, other: true, text: LIVE_HOLDER }],
-    ['a lock file that others can write', { path: LOCK, mode: 0o666, text: LIVE_HOLDER }],
-    ['a priority file of another user', { path: PRIORITY, other: true, text: LIVE_HOLDER }],
-    ['a priority file that a group can write', { path: PRIORITY, mode: 0o620, text: LIVE_HOLDER }],
-  ])('exits 4 for %s and starts no child', async (_name, { path, other, mode, text }) => {
-    for (const argv of [['run', '--', 'npm'], ['run', '--priority', '--', 'npm']]) {
+  it.each([['folder', STATE, 0o770], ['lock file', LOCK, 0o666], ['priority file', PRIORITY, 0o620]])(
+    'uses a %s of any mode', async (_name, path, mode) => {
       const deps = fake();
       deps.seedDir(STATE);
-      if (text !== undefined) deps.seed(path, text);
-      if (other === true) deps.owners.set(path, 0);
-      if (mode !== undefined) deps.modes.set(path, mode);
-      expectOutcome(await lock(deps, argv), 4, lockWords.refused);
-      expect(deps.attached).toEqual([]);
-      if (text !== undefined) expect(deps.files.get(path)).toBe(text);
-    }
-  });
+      if (path !== STATE) deps.seed(path, '');
+      deps.modes.set(path, mode);
+      deps.mtimes.set(path, 0);
+      expect((await lock(deps)).code).toBe(0);
+      expect(deps.attached).toHaveLength(1);
+    },
+  );
 
   it('exits 1 with the NOT STARTED line and a remedy line when no folder is known', async () => {
     const deps = fake({ env: {} });
@@ -178,37 +150,38 @@ describe('lock run: the files of the lock', () => {
     expect(deps.attached).toEqual([]);
   });
 
-  it('chooses the exit code by the typed reason, not by the text', async () => {
+  it('exits 1 with the NOT STARTED line when the folder cannot be made', async () => {
     const base = fake();
-    const sameWords = (message: string) => async () => failure(message);
-    const cases: readonly [string, FakeDeps][] = [
-      ['mkdir', { ...base, fs: { ...base.fs, mkdir: sameWords('cannot create: the folder belongs to another user') } }],
-      ['chmod', { ...base, fs: { ...base.fs, chmod: sameWords('cannot change: can be written by a group or by other users') } }],
-    ];
-    base.seedDir(STATE);
-    for (const [, deps] of cases) {
-      expectOutcome(await lock(deps), 1, lockWords.notStarted);
-      expect(deps.attached).toEqual([]);
-    }
+    const deps = { ...base, fs: { ...base.fs, mkdir: async () => failure('cannot create: EACCES') } };
+    expectOutcome(await lock(deps), 1, lockWords.notStarted);
+    expect(deps.attached).toEqual([]);
   });
 });
 
 describe('lock run: the wait', () => {
-  it('tries 1,080 times 5 s apart, prints one wait line, then exits 3 with the WAIT ENDED line', async () => {
-    const deps = withHeldLock();
-    const result = await lock(deps);
-    expectOutcome(result, 3, lockWords.waitEnded);
-    expect(result.err.split('\n')).toHaveLength(3);
-    expect(deps.randomTexts).toHaveLength(heavyLock.attempts);
-    expect(deps.sleeps).toEqual(Array.from({ length: heavyLock.attempts - 1 }, () => heavyLock.waitMs));
-    expect(deps.warned.filter((line) => line.includes(lockWords.waiting))).toHaveLength(1);
-    expect(deps.warned[0]).toMatch(/^factory lock run: WAITING\. /);
-    expect(deps.attached).toEqual([]);
-    expect(deps.files.get(LOCK)).toBe(LIVE_HOLDER);
-    // One read for the own start, and one for the start of the holder on each try.
-    expect(deps.calls.filter((call) => call.command === 'ps')).toHaveLength(1 + heavyLock.attempts);
-    expect(deps.terminated).toEqual([]);
-    expect(handlerCount(deps)).toBe(0);
+  it('waits longer than 3 hours for its turn, with 5 s between two tries and one wait line, then runs the child', async () => {
+    const TRIES = 2_500;
+    const base = withHeldLock();
+    const deps = onSleep(base, TRIES, () => void base.files.delete(LOCK));
+    expect(await lock(deps)).toEqual({ code: 0, out: '', err: '' });
+    expect(base.sleeps).toEqual(Array.from({ length: TRIES }, () => 5_000));
+    expect(base.warned).toHaveLength(1);
+    expect(base.warned[0]).toMatch(/^factory lock run: WAITING\. /);
+    expect(base.attached).toHaveLength(1);
+    expect(base.terminated).toEqual([]);
+    expect(base.files.size).toBe(0);
+    expect(handlerCount(base)).toBe(0);
+  });
+
+  it('takes the lock of a holder that dies during the wait', async () => {
+    const base = withHeldLock();
+    let alive = true;
+    const waiting = onSleep(base, 3, () => void (alive = false));
+    const deps: FakeDeps = { ...waiting, isRunning: (pid) => (pid === HOLDER_PID ? ok(alive) : base.isRunning(pid)) };
+    expect((await lock(deps)).code).toBe(0);
+    expect(base.sleeps).toHaveLength(3);
+    expect(base.attached).toHaveLength(1);
+    expect(base.files.size).toBe(0);
   });
 
   it('takes a stale lock in the first try: no WAITING line and no wait', async () => {
@@ -266,8 +239,6 @@ describe('lock run: the child', () => {
         args: ['test', '--json', '-h', '--priority'],
         options: {
           held: true,
-          maxMs: heavyLock.maxHoldMs,
-          killGraceMs: heavyLock.killGraceMs,
           extraEnv: { [env.heavyLockToken]: token },
         },
       },
@@ -293,12 +264,11 @@ describe('lock run: the child', () => {
   it.each([
     ['a program that is not found', { kind: 'spawn', code: 'ENOENT' }, 1, lockWords.notFound],
     ['a program that cannot start', { kind: 'spawn', code: 'EACCES' }, 1, lockWords.notStarted],
-    ['a child that runs past the max hold time', { kind: 'limit' }, 3, lockWords.holdEnded],
   ] as const)('exits with the line of the program for %s, and frees the lock', async (_name, end, code, word) => {
     const deps = fake({ runAttached: () => end });
     expectOutcome(await lock(deps), code, word);
     expect(deps.files.size).toBe(0);
-    expect(deps.attached[0]?.options).toMatchObject({ held: true, maxMs: 10_800_000, killGraceMs: 10_000 });
+    expect(deps.attached[0]?.options).toMatchObject({ held: true });
   });
 
   it('leaves a lock that another run holds now, and keeps the exit code', async () => {
@@ -347,18 +317,19 @@ describe('lock run: a stop during the wait', () => {
     expect(handlerCount(base)).toBe(0);
   });
 
-  it('exits 130 with the STOPPED line, not WAIT ENDED, when INT comes during the last try', async () => {
+  it('exits 130 with the STOPPED line when INT comes during a later try', async () => {
     const base = withHeldLock();
     let tries = 0;
     const deps: FakeDeps = {
       ...base,
       randomHex: (bytes) => {
         tries += 1;
-        if (tries === heavyLock.attempts) base.signals.emit('SIGINT');
+        if (tries === 3) base.signals.emit('SIGINT');
         return base.randomHex(bytes);
       },
     };
     expectOutcome(await lock(deps), 130, lockWords.stopped);
+    expect(base.sleeps).toHaveLength(2);
     expect(base.attached).toEqual([]);
     expect(base.files.get(LOCK)).toBe(LIVE_HOLDER);
     expect(handlerCount(base)).toBe(0);
@@ -386,51 +357,32 @@ describe('lock run: a stop during the take', () => {
 });
 
 describe('lock run: the program itself as the child', () => {
-  const [NODE, SCRIPT] = FAKE_PROGRAM_ARGV as readonly [string, string];
-
   it.each([
-    ['the program name', ['factory', 'node', 'x']],
-    ['the program name in a path', ['/usr/local/bin/factory', 'x']],
-    ['the real path of the script', [SCRIPT, 'x']],
-    ['a link to the script', ['/w/bin/fac', 'x']],
-    ['the node program and the script', [NODE, SCRIPT, 'x']],
-    ['the node name and a relative path of the script', ['node', '../opt/fake/lib/program/cli.js', 'x']],
-  ])('exits 4 and starts nothing for %s', async (_name, child) => {
-    const deps = fake({ links: { '/w/bin/fac': SCRIPT } });
-    deps.seed(SCRIPT, '');
-    deps.seed('/w/bin/fac', '');
-    expectOutcome(await lock(deps, ['run', '--', ...child]), 4, lockWords.refused);
-    expect(deps.attached).toEqual([]);
-    expect(deps.files.size).toBe(2);
-  });
-
-  it('runs another script with the node program, and a program with a path that is no script', async () => {
-    for (const child of [[NODE, '/w/other.js'], ['/w/tools/run-tests', 'x']]) {
-      const deps = fake();
-      deps.seed('/w/other.js', '');
-      deps.seed('/w/tools/run-tests', '');
-      expect((await lock(deps, ['run', '--', ...child])).code).toBe(0);
-      expect(deps.attached).toHaveLength(1);
-    }
-  });
-
-  it('exits 1 and starts nothing when the path of the running script is not known', async () => {
-    const deps = fake({ programArgv: [] });
-    expectOutcome(await lock(deps), 1, lockWords.notStarted);
-    expect(deps.attached).toEqual([]);
+    ['the program name', ['factory', 'status']],
+    ['the program name in a path', ['/usr/local/bin/factory', 'status']],
+    ['the node program and the script', [...FAKE_PROGRAM_ARGV, 'status']],
+  ])('runs %s', async (_name, child) => {
+    const deps = fake();
+    expect((await lock(deps, ['run', '--', ...child])).code).toBe(0);
+    expect(deps.attached.map((call) => [call.command, ...call.args])).toEqual([child]);
   });
 });
 
 describe('lock run: the priority file', () => {
   const LIVE_PRIORITY = holderText(OTHER_PID, HOLDER_START);
 
-  it('takes no free lock for a waiter while a live priority file of another run exists', async () => {
-    const deps = fake();
-    deps.seed(PRIORITY, LIVE_PRIORITY);
-    expectOutcome(await lock(deps), 3, lockWords.waitEnded);
-    expect(deps.attached).toEqual([]);
-    expect(deps.files.has(LOCK)).toBe(false);
-    expect(deps.files.get(PRIORITY)).toBe(LIVE_PRIORITY);
+  it('takes no free lock for a waiter while a live priority file of another run exists, whatever its age', async () => {
+    const base = fake();
+    base.seed(PRIORITY, LIVE_PRIORITY);
+    base.mtimes.set(PRIORITY, 0);
+    const deps = onSleep(base, 3, () => {
+      expect(base.files.has(LOCK)).toBe(false);
+      expect(base.attached).toEqual([]);
+      base.files.delete(PRIORITY);
+    });
+    expect((await lock(deps)).code).toBe(0);
+    expect(base.sleeps).toHaveLength(3);
+    expect(base.attached).toHaveLength(1);
   });
 
   it('lets the priority run take the lock first, and the waiter after it', async () => {
@@ -466,22 +418,11 @@ describe('lock run: the priority file', () => {
     expect(deps.files.get(PRIORITY)).toBe(LIVE_PRIORITY);
   });
 
-  it.each([
-    [
-      'a writer that is gone',
-      (deps: FakeDeps): FakeDeps => ({ ...deps, isRunning: (pid) => (pid === OTHER_PID ? ok(false) : deps.isRunning(pid)) }),
-    ],
-    [
-      'a file older than the longest wait',
-      (deps: FakeDeps): FakeDeps => {
-        deps.mtimes.set(PRIORITY, deps.now().getTime() - heavyLock.priorityMaxAgeMs);
-        return deps;
-      },
-    ],
-  ])('counts a priority file with %s as no priority, with one warning, and signals no process', async (_name, damage) => {
+  it('counts a priority file of a writer that is gone as no priority, with one warning, and signals no process', async () => {
     const base = withHeldLock();
     base.seed(PRIORITY, LIVE_PRIORITY);
-    const deps = damage(onSleep(base, 3, () => void base.files.delete(LOCK)));
+    const waiting = onSleep(base, 3, () => void base.files.delete(LOCK));
+    const deps: FakeDeps = { ...waiting, isRunning: (pid) => (pid === OTHER_PID ? ok(false) : base.isRunning(pid)) };
     expect((await lock(deps)).code).toBe(0);
     expect(base.warned.filter((line) => line.includes('priority file'))).toHaveLength(1);
     expect(base.terminated).toEqual([]);
@@ -568,7 +509,7 @@ describe('lock run: the priority file', () => {
 describe('lock run: inside a lock', () => {
   const OUTER = holderText(OWN_PID, OWN_START).trim();
 
-  it('runs the child at once when the token matches the lock file: no take, no priority file, no group, no time limit', async () => {
+  it('runs the child at once when the token matches the lock file: no take, no priority file, no group', async () => {
     const seen: { handlers?: number | undefined } = {};
     const deps: FakeDeps = fake({
       env: { HOME: '/h', [env.heavyLockToken]: OUTER },
@@ -595,9 +536,11 @@ describe('lock run: inside a lock', () => {
     ['a token that the lock file does not hold', `${OWN_PID}-${OWN_START}-ffffffffffffffff`],
     ['an empty token', ''],
   ])('waits as usual with %s', async (_name, token) => {
-    const deps = withHeldLock({ env: { HOME: '/h', [env.heavyLockToken]: token } });
-    expectOutcome(await lock(deps), 3, lockWords.waitEnded);
-    expect(deps.attached).toEqual([]);
+    const base = withHeldLock({ env: { HOME: '/h', [env.heavyLockToken]: token } });
+    const deps = onSleep(base, 2, () => void base.files.delete(LOCK));
+    expect((await lock(deps)).code).toBe(0);
+    expect(base.sleeps).toHaveLength(2);
+    expect(base.attached[0]?.options).toMatchObject({ held: true });
   });
 
   it('waits as usual when the lock file is gone', async () => {

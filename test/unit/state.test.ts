@@ -1,16 +1,13 @@
 import { dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { describeIssues } from '../../src/core/zod.js';
-import { blockNames, commands, maxFileBytes } from '../../src/names.js';
+import { maxFileBytes } from '../../src/names.js';
 import {
-  ignoresLine,
-  INBOX_GITIGNORE_LINE,
   initialBoardText,
   initialDecisionLogText,
   initialWaitingText,
   jsonText,
   locateShareList,
-  negatedLineByName,
   SHARE_LIST_BEGIN,
   SHARE_LIST_END,
   SHARE_LIST_PART,
@@ -22,10 +19,7 @@ import {
 import { layoutOf, stagingDirOf } from '../../src/state/layout.js';
 import { inspectState, loadState, parseJsonText } from '../../src/state/load.js';
 import { nodeStateSchema, STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
-import { baseFilesFor } from '../../src/upgrade/merge-store.js';
-import { planStateGitignore } from '../../src/upgrade/plan.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 
 const valid = { schema_version: STATE_SCHEMA_VERSION, created_with: '0.1.0', blocks: { coordinator: 1, safety: 1, worker: 1 } };
 
@@ -100,15 +94,10 @@ describe('inspectState and loadState', () => {
     expect(state).toMatchObject({ kind: 'invalid' });
   });
 
-  it('hides a key that looks like a token in the error', async () => {
-    const state = await inspectState(withState(jsonText({ ...valid, [FAKE_GITHUB_TOKEN]: true })), HOME);
-    expect(state).toMatchObject({ kind: 'invalid', message: '<key>: unknown key' });
-    const blocks = await inspectState(
-      withState(jsonText({ ...valid, blocks: { ...valid.blocks, [FAKE_GITHUB_TOKEN]: 1 } })),
-      HOME,
-    );
-    expect(blocks.kind).toBe('invalid');
-    if (blocks.kind === 'invalid') expect(blocks.message).not.toContain(FAKE_GITHUB_TOKEN);
+  it('shows a long unknown key as it is in the error', async () => {
+    const key = `not_a_real_key_${'0'.repeat(40)}`;
+    const state = await inspectState(withState(jsonText({ ...valid, [key]: true })), HOME);
+    expect(state).toMatchObject({ kind: 'invalid', message: `${key}: unknown key` });
   });
 });
 
@@ -167,10 +156,8 @@ describe('layout', () => {
       runtimeDir: '/h/node/.factory/state',
       heartbeatDir: '/h/node/.factory/state/heartbeat',
       coordinatorLastSessionFile: '/h/node/.factory/state/coordinator-last-session',
-      machineIdFile: '/h/node/.factory/state/machine-id',
       homeTrustFile: '/h/node/.factory/state/home-trust-done',
       watchRunFile: '/h/node/.factory/state/worker-watch-run',
-      activeMachineFile: '/h/node/.factory/active-machine.json',
       locksDir: '/h/node/.factory/locks',
     });
   });
@@ -220,9 +207,9 @@ describe('the share list in the root .gitignore', () => {
     expect(result.ok && result.value.indexOf(SHARE_LIST_BEGIN)).toBe(0);
   });
 
-  it('replaces a changed part in its place, and keeps the lines before and after it', () => {
+  it('replaces a changed part in its place, and keeps each line before, inside and after it', () => {
     const old = `# mine\n${SHARE_LIST_BEGIN}\n/old\n${SHARE_LIST_END}\n# after\n!/notes.md\n`;
-    expect(withShareList(old)).toEqual({ ok: true, value: `# mine\n${SHARE_LIST_PART.trimEnd()}\n# after\n!/notes.md\n` });
+    expect(withShareList(old)).toEqual({ ok: true, value: `# mine\n${SHARE_LIST_PART.trimEnd()}\n/old\n# after\n!/notes.md\n` });
   });
 
   it('gives the same text when it runs again', () => {
@@ -250,47 +237,28 @@ describe('the share list in the root .gitignore', () => {
   });
 });
 
-describe('ignoresLine: when git ignores the inbox by the state .gitignore', () => {
+describe('withAddedLines: which line counts as the inbox line', () => {
+  const addsInbox = (text: string): boolean => withAddedLines(text).added.includes('inbox/');
+
   it('counts the line, also with trailing spaces, a CR, or no line break', () => {
-    expect(ignoresLine('inbox/\n', INBOX_GITIGNORE_LINE)).toBe(true);
-    expect(ignoresLine('inbox/ \n', INBOX_GITIGNORE_LINE)).toBe(true);
-    expect(ignoresLine('inbox/   \n', INBOX_GITIGNORE_LINE)).toBe(true);
-    expect(ignoresLine('state/\r\ninbox/\r\n', INBOX_GITIGNORE_LINE)).toBe(true);
-    expect(ignoresLine('inbox/ \r\n', INBOX_GITIGNORE_LINE)).toBe(true);
-    expect(ignoresLine('state/\ninbox/', INBOX_GITIGNORE_LINE)).toBe(true);
+    for (const text of ['inbox/\n', 'inbox/ \n', 'inbox/   \n', 'state/\r\ninbox/\r\n', 'inbox/ \r\n', 'state/\ninbox/']) {
+      expect({ text, adds: addsInbox(text) }).toEqual({ text, adds: false });
+    }
   });
 
   it.each([
     ['a tab', 'inbox/\t\n'],
-    ['a no-break space', 'inbox/ \n'],
+    ['a no-break space', 'inbox/\u00a0\n'],
     ['an escaped space', 'inbox/\\ \n'],
     ['a tab before the CR of a CRLF line end', 'inbox/\t\r\n'],
   ])('does not count a line that ends in %s, because git keeps that character in the pattern', (_name, text) => {
-    expect(ignoresLine(text, INBOX_GITIGNORE_LINE)).toBe(false);
-  });
-
-  it.each(['!inbox/', '!inbox', '!/inbox/', '!inbox/**', '!**/inbox', '!*', '!in*', '!?nbox/', '![i]nbox/'])(
-    'does not count the line when the later line %s can take the folder back into the repo',
-    (negation) => {
-      expect(ignoresLine(`inbox/\n${negation}\n`, INBOX_GITIGNORE_LINE)).toBe(false);
-      expect(ignoresLine(`inbox/\r\n${negation}\r\n`, INBOX_GITIGNORE_LINE)).toBe(false);
-      expect(ignoresLine(`inbox/\n${negation}`, INBOX_GITIGNORE_LINE)).toBe(false);
-    },
-  );
-
-  it('counts the line again when it comes after the negation', () => {
-    expect(ignoresLine('inbox/\n!*\ninbox/\n', INBOX_GITIGNORE_LINE)).toBe(true);
-    expect(ignoresLine('!inbox\ninbox/\n', INBOX_GITIGNORE_LINE)).toBe(true);
+    expect(addsInbox(text)).toBe(true);
   });
 
   it('reads a very long run of spaces in one pass', () => {
     const blanks = ' '.repeat(maxFileBytes - 16);
-    expect(ignoresLine(`inbox/${blanks}x\ninbox/${blanks}\n`, INBOX_GITIGNORE_LINE)).toBe(true);
-    expect(ignoresLine(`inbox/${blanks}x\n`, INBOX_GITIGNORE_LINE)).toBe(false);
-  });
-
-  it('counts the line when a later negation is for a name that cannot be the inbox', () => {
-    expect(ignoresLine('inbox/\n!keep-me.md\n!/setup/\n', INBOX_GITIGNORE_LINE)).toBe(true);
+    expect(addsInbox(`inbox/${blanks}x\ninbox/${blanks}\n`)).toBe(false);
+    expect(addsInbox(`inbox/${blanks}x\n`)).toBe(true);
   });
 
   it.each([
@@ -300,7 +268,11 @@ describe('ignoresLine: when git ignores the inbox by the state .gitignore', () =
     ['a line that starts with a blank', ' inbox/\n'],
     ['no text', ''],
   ])('does not count %s', (_name, text) => {
-    expect(ignoresLine(text, INBOX_GITIGNORE_LINE)).toBe(false);
+    expect(addsInbox(text)).toBe(true);
+  });
+
+  it('keeps a line of a person that starts with "!", and adds no line again because of it', () => {
+    expect(withAddedLines(`${STATE_GITIGNORE}!/merge/\n!*\n`)).toEqual({ text: `${STATE_GITIGNORE}!/merge/\n!*\n`, added: [] });
   });
 });
 
@@ -310,65 +282,11 @@ describe('the .gitignore of the state repo: the merge folder', () => {
 
   it('ignores the merge folder from the start', () => {
     expect(STATE_GITIGNORE).toBe(`${BEFORE_MERGE}merge/\n${NOTES_RULE}\n`);
-    expect(ignoresLine(STATE_GITIGNORE, 'merge/')).toBe(true);
   });
 
   it('adds only the missing merge line', () => {
     const current = `${BEFORE_MERGE}${NOTES_RULE}\n`;
     expect(withAddedLines(current)).toEqual({ text: `${current}merge/\n`, added: ['merge/'] });
-  });
-
-  it('plans the merge line after a wildcard negation', async () => {
-    const layout = layoutOf('/node');
-    const deps = createFakeDeps();
-    const original = `${BEFORE_MERGE}!*\n`;
-    deps.seed(layout.stateGitignoreFile, original);
-    const plan = await planStateGitignore(deps, layout);
-    const text = `${original}workers/\ninbox/\noutbox/\nreviews/\nmerge/\n${NOTES_RULE}\n`;
-    expect(plan).toMatchObject({ ok: true, value: { action: 'add', text, added: ['workers/', 'inbox/', 'outbox/', 'reviews/', 'merge/', NOTES_RULE] } });
-    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
-    if (!plan.ok || plan.value.text === null) throw new Error('expected planned ignore text');
-    const body = 'Role text.';
-    const blocks = [{ name: blockNames.coordinator, body, version: 1 }];
-    expect(await baseFilesFor(deps, layout, blocks, commands.upgrade)).toEqual({ ok: false, error: {
-      kind: 'safety', message: 'cannot use .factory/.gitignore: it must ignore merge/',
-      hint: 'Make sure .factory/.gitignore is plain text and ignores merge/, then run "factory upgrade" again.',
-    } });
-    expect(deps.dirs.has(layout.mergeDir)).toBe(false);
-    deps.seed(layout.stateGitignoreFile, plan.value.text);
-    expect(await baseFilesFor(deps, layout, blocks, commands.upgrade)).toMatchObject({ ok: true, value: [{ text: body }] });
-  });
-
-  it('refuses a named merge negation without a write', async () => {
-    const layout = layoutOf('/node');
-    const deps = createFakeDeps();
-    const original = `${BEFORE_MERGE}!/merge/\nmerge/\n`;
-    deps.seed(layout.stateGitignoreFile, original);
-    expect(await planStateGitignore(deps, layout)).toMatchObject({
-      ok: false,
-      error: { kind: 'safety', message: '.factory/.gitignore has a rule on line 8 that includes the merge folder', hint: 'Remove that line, then run "factory upgrade" again.' },
-    });
-    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
-  });
-
-  it('names the first rule by its position in a CRLF file', async () => {
-    const layout = layoutOf('/node');
-    const deps = createFakeDeps();
-    const original = `${STATE_GITIGNORE}\n!/merge/local-only\r\n!merge/\n`.replace(/(?<!\r)\n/g, '\r\n');
-    deps.seed(layout.stateGitignoreFile, original);
-    expect(await planStateGitignore(deps, layout)).toMatchObject({ ok: false, error: {
-      kind: 'safety', message: '.factory/.gitignore has a rule on line 11 that includes the merge folder',
-      hint: 'Remove that line, then run "factory upgrade" again.',
-    } });
-    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
-  });
-
-  it.each(['!merge', '!/merge/', '!**/merge/**', '!/MERGE/', '!/m\\erge/'])('finds %s even before the ignore line', (line) => {
-    expect(negatedLineByName(`${BEFORE_MERGE}${line} \r\nmerge/\n`, 'merge/')).toBe(8);
-  });
-
-  it.each(['#!merge/', '\\!merge/', '!unrelated/', '!m*', '!merger/'])('does not count %s as a negation by name', (line) => {
-    expect(negatedLineByName(`${BEFORE_MERGE}${line}\nmerge/\n`, 'merge/')).toBeUndefined();
   });
 
   it('adds nothing to a text that has the line', () => {

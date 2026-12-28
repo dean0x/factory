@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
+import { runCli } from '../../src/cli/run.js';
 import { runTrack, type TrackOptions } from '../../src/commands/track.js';
-import { commands, commandText, files as fileNames, trackLimits } from '../../src/names.js';
+import { commands, commandText, files as fileNames } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/state-repo.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
+import { captureSink } from '../helpers/sink.js';
 import { plainText } from '../helpers/short-output.js';
 
 const BASE: TrackOptions = { home: HOME, words: [], name: undefined, roadmap: false };
@@ -115,13 +117,6 @@ describe('the rules of a track id and a track name', () => {
   const BAD: readonly (readonly [string, Partial<TrackOptions>])[] = [
     ['an id with a capital letter', { words: ['add', 'Core'], name: 'Core' }],
     ['an id with a bad first character', { words: ['add', '1core'], name: 'Core' }],
-    ['an id of more than the most characters', { words: ['add', `a${'b'.repeat(trackLimits.maxIdChars)}`], name: 'Core' }],
-    ['a name of more than the most characters', { words: ['add', 'core'], name: 'x'.repeat(trackLimits.maxNameChars + 1) }],
-    ['a name with a line break', { words: ['add', 'core'], name: 'Two\nlines' }],
-    ['a name with a line separator', { words: ['add', 'core'], name: `Two${String.fromCodePoint(0x2028)}lines` }],
-    ['a name with a paragraph separator', { words: ['add', 'core'], name: `Two${String.fromCodePoint(0x2029)}lines` }],
-    ['a name with a right-to-left override', { words: ['add', 'core'], name: `Two${String.fromCodePoint(0x202e)}lines` }],
-    ['a name with a direction isolate', { words: ['add', 'core'], name: `Two${String.fromCodePoint(0x2066)}lines` }],
     ['an empty name', { words: ['add', 'core'], name: ' ' }],
   ];
 
@@ -133,28 +128,14 @@ describe('the rules of a track id and a track name', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('accepts a track id of exactly the most characters, and a name of exactly the most characters', async () => {
-    const repo = await boardNode();
-    valueOf(await run(repo, { words: ['add', `a${'b'.repeat(trackLimits.maxIdChars - 1)}`], name: 'x'.repeat(trackLimits.maxNameChars) }));
+  it('saves and reads back a long id, a long name, a name with a line break and a 31st track', async () => {
+    const repo = await boardNode({ board: boardText([], Array.from({ length: 30 }, (_, at) => track(`track${at + 1}`))) });
+    const id = `a${'b'.repeat(60)}`;
+    const name = `Two\nlines ${'x'.repeat(100)}`;
+    valueOf(await run(repo, { words: ['add', id], name }));
+    const listed = valueOf(await run(repo, { words: ['list'] })).json;
+    expect(listed).toMatchObject({ tracks: expect.arrayContaining([expect.objectContaining({ id, name })]) });
     expect(repo.commits).toHaveLength(1);
-  });
-
-  it('accepts a name with an emoji sequence that holds zero-width joiners', async () => {
-    const family = [0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467].map((code) => String.fromCodePoint(code)).join('');
-    const repo = await boardNode();
-    valueOf(await run(repo, { words: ['add', 'core'], name: `Team ${family}` }));
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  it('refuses the 31st track with exit 2 and changes no file', async () => {
-    const tracks = Array.from({ length: trackLimits.maxTracks }, (_, at) => track(`track${at + 1}`));
-    const board = boardText([], tracks);
-    const repo = await boardNode({ board });
-    const error = errorOf(await run(repo, { words: ['add', 'one-more'], name: 'One more' }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(String(trackLimits.maxTracks));
-    expect(repo.textOf(fileNames.board)).toBe(board);
-    expect(repo.commits).toEqual([]);
   });
 
   it('refuses an id that exists with exit 2, and writes nothing', async () => {
@@ -202,14 +183,18 @@ describe('the words and the flags of track', () => {
 
 describe('track: a track name from the board file is one line', () => {
   it.each([
-    ['a bidi mark', 0x202e],
-    ['a line separator', 0x2028],
-  ])('stops the read of a track name that holds %s, with exit 1, and names the file', async (_name, code) => {
+    ['an escape character', 0x1b],
+    ['a next line character', 0x85],
+    ['a line break', 0x0a],
+  ])('prints a track name that holds %s in one line and without the character', async (_name, code) => {
     const mark = String.fromCodePoint(code);
     const repo = await boardNode({ board: boardText([], [track('core', `Co${mark}re`)]) });
-    const error = errorOf(await run(repo, { words: ['list'] }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(fileNames.board);
+    const sink = captureSink();
+    expect(await runCli(['track', 'list', '--home', HOME], repo.deps, sink)).toBe(0);
+    const lines = sink.out.join('').trimEnd().split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('core');
+    expect(lines[1]).not.toContain(mark);
   });
 });
 

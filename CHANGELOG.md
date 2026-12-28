@@ -2,6 +2,118 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+Commands now do their job with fewer stops and fewer questions. Four commands and exit code 4 are gone.
+
+- **Fewer stops.** A command stops only when it cannot do its job, or when work that no commit holds would be lost.
+- **Fewer questions.** `factory init` asks nothing. `factory dismiss ID --yes` ends a worker also when its work is not pushed or an item is open.
+- **The files of a worker stay.** `factory dismiss` moves its inbox, notes and other worker files to a reviews folder. The output names the destination and any files that stay in the worker folder.
+- **Shorter texts for the sessions.** The coordinator and worker texts hold only the commands and what they do.
+
+**To update**
+
+Upgrade all machines that use the same factory folder or board together. See "Two versions at the same time" below.
+
+If you come from 0.7.0 or an earlier version, read "Before you update" in the notes of 0.8.0 first.
+
+1. On each machine, install the new version: `npm install --global @dean0x/factory@latest`.
+2. In the factory folder, run `factory upgrade --dry-run`. If it names an edit, follow the Git instructions in its message. Run it again until it names none.
+3. Run `factory upgrade`. If your board has open queue rows, it prints them. Copy what you need.
+4. Save the drafts in the panes. In a terminal window outside the factory session, run `factory refresh`. It restarts the workers and the coordinator when they wait at their prompt.
+5. `refresh` does not restart the board pane. To restart that pane too, run `factory reboot`.
+
+### Removed
+
+| Gone | Use this |
+|---|---|
+| `factory packet apply BLOCK` | `factory upgrade --overwrite BLOCK` takes the new text. The old text goes to a backup. |
+| `factory queue` | `factory item rank` sets the order. `factory item move ID --stage STAGE` sets the stage. |
+| `factory report`, `--since` | `factory status` writes the report file. `factory node tree` reads the files of the child nodes. |
+| `factory worker relay ID --decision D-n` | `factory send ID "Run factory decide read D-n"` |
+| `factory dismiss --force` | `factory dismiss ID --yes` |
+| Exit code 4 | 1 for an error, 2 for a wrong use, 3 when something is not ready. A script that reads code 4 must change. |
+
+- `init --yes` and `upgrade --yes` still work and have no effect.
+- JSON errors have the kind `failure`, `usage` or `not-ready`.
+- `pr merge --json` has no `lookup` result.
+- These JSON keys are gone: `queue` in `board`, `packets` and `droppedShareLines` in `upgrade`, `mark` in `shutdown`, `event` and `stop` in `pr merge`, `steps` in `node send`, and `force`, `pushed` and `needsConsent` in `dismiss`.
+
+### Changed
+
+**Make and find a factory**
+
+- `init` needs no terminal window. It makes the proposed folder and prints what it made. With no owner name from the flag or from Git, it takes your login name and says how to change it.
+- A folder with a `factory.yaml` is enough to run a command there. The nearest `factory.yaml` counts.
+- `init` needs Git 2.28 or later.
+- Factory works with links in the factory folder and in the paths that you give.
+- The config takes one plain agent name. Use letters, digits, `-` and `_`. Start the name with a letter, digit or `_`. Config texts have no length limits. It takes at most 100 projects.
+- `doctor` has fewer rows: 19 checks.
+
+**Workers and sessions**
+
+- `worker new --in` also takes your home folder, a link and a relative path.
+- A worker and a child node can have the same id. A child node can be on each layer from 1.
+- `dismiss ID --yes` ends the session in each state. A changed or untracked file stops the free. So does a detached HEAD that no branch holds. The command does not show older loose commits. After a fault, a second run does the steps that are left.
+- `worker stop` and `shutdown` also stop a worker whose state is not known. In `worker stop --json`, `state` can be `null`.
+- `restart` and `reboot` check the settings, the folder and the proxy after the stop. If a worker does not start again, the error names the command that starts it.
+- `refresh` names and skips a worker or coordinator whose state is not known. The other sessions can restart. A skip gives exit code 1. In `refresh --dry-run --json`, each `rows[].resume` is `missing` or `owned`.
+- `look` shows the pane text as it is.
+- The status line shows a context percent over 100.
+- `lock run` has no time limits. It waits for its turn, and it ends when its command ends.
+
+**Board, merge and nodes**
+
+- Titles, notes, names, doc links and field values can have any length. `values` and `required` of a field are help text.
+- `check` and `pr merge` do not stop for the board. With no item for the pull request, the merge goes on and the output says that no item changed.
+- `check` uses the merge state from GitHub. It does not compare the head with the base branch. Set a branch rule on GitHub to require an up-to-date branch.
+- If the merge is done and the board record is missing, `pr merge` exits with code 1. Run the same command again to add the record.
+- Your own Git hooks run for a commit in the state folder.
+- `node send` has no limit on the inbox of the child.
+- `upgrade` of a factory from 0.1.0 keeps its child nodes.
+- `doctor --tree` and `upgrade --tree` take each folder one time. A folder that comes again gives a row and exit code 1. A row that was `refused` is `fail`.
+
+### Fixed
+
+- A late hook of a dismissed worker does not make its folder again.
+- A hook with no `FACTORY_HOME` reads no input and gives no output.
+- `worker new` keeps all existing bytes in `info/exclude`.
+- `status` writes the full report and warns if the parent node cannot read a report of that size.
+- `upgrade` keeps the record for the current name of a block if both names have records. It warns and names the backup.
+- Factory applies its settings change to the latest text it reads. After three changes to the file, it uses the latest text and gives a warning.
+- A work copy settings link with a target in the work copy uses that file. With no such target, Factory leaves the link as it is. The worker starts without Factory hooks, and the output names the remedy. `upgrade` skips the file.
+- Your own lines between the share list markers in `.gitignore` move below the list.
+- `dismiss` gives the settings back in a folder that became a link.
+- On failure, `init` keeps and names a new clone if it cannot confirm that the clone did not change. It also keeps one if a remote tag points to a commit on no remote branch.
+
+### Two versions at the same time
+
+A machine with 0.9.0 can fail to read what 0.10.0 writes in the same folder:
+
+- It does not read a board or a config with a value over its old limits, for example a track name with more than 60 characters. It does not read a config with a `session.agent` value other than `claude`.
+- It shows a child node with more than 500 items in progress or more than 500 open requests as `unknown`.
+- It does not read a last-seen line with a context percent over 100.
+
+### Known limits
+
+- Queue rows stay in `.factory/board.json`, but no command shows or changes them. The groups, the notes and the release groups of the rows have no replacement.
+- `dismiss ID --yes` ends a busy session at once.
+- A command that hangs in `lock run` holds the turn until you end it.
+- A session that runs keeps its old text until `factory refresh`.
+- `worker new --in ~` writes the hook settings of Factory in your own Claude Code folder. The last `dismiss` takes them out.
+- If `.factory/workers` is a link, `dismiss` deletes the worker record in the linked folder. If a work copy is a link to a work tree of the clone, Git can remove the linked work tree.
+- With synchronized panes in tmux, the text of `send` goes to each pane.
+- `send --clear` limits the number of checks, not the total time. If the command ends before the last line, run `factory look ID` before you send again.
+
+### Go back to 0.9.0
+
+1. With 0.10.0, make each value on the board and in the config shorter if it is over the old limits. Set `session.agent` to `claude`. Dismiss each worker that runs in your home folder.
+2. Move `coordinator/CLAUDE.md` and `.factory/roles/worker.md` to a safe place outside the factory folder. Then commit the move of the worker file: `git -C .factory commit -m "Move the worker file" -- roles/worker.md`.
+3. Install 0.9.0: `npm install --global @dean0x/factory@0.9.0`.
+4. In the factory folder, run `factory upgrade --overwrite coordinator --overwrite context --overwrite setup --overwrite worker --overwrite worker-context --overwrite setup-worker`. This makes the two files again.
+5. If you wrote text outside the managed blocks of a moved file, copy only that text into the new file.
+6. In a terminal window outside the factory session, run `factory reboot`.
+
 ## [0.9.0] - 2026-12-26
 
 You can now start a worker in a folder that you already have, and save short notes that a session reads after a clear or a compact.

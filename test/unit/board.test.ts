@@ -45,7 +45,6 @@ const meterFixture = async () => {
 const expected = {
   schema: 'factory.board/v1', home: BOARD_HOME,
   requests: [{ id: 'D-1', title: 'Choose the view', options: ['a'], openedAt: BOARD_TIME, group: 'later', kind: 'decision', question: 'Which view?', changedAt: null }],
-  queue: [{ position: 1, name: 'Ship the board', items: ['B-1'], note: 'Check the view', releaseGroup: 'Next', fields: { release: true } }],
   workers: [{
     id: 'alpha', project: 'web', pane: null, dead: false, state: 'unknown', contextPct: null, mark: null,
     itemId: 'B-1', itemTitle: 'Build the board', itemStatus: 'doing', stage: 'build', stageAt: BOARD_TIME,
@@ -190,10 +189,9 @@ describe('board', () => {
     deps.seed(boardPath, '{');
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result.code).toBe(0);
-    expect(result.json).toMatchObject({ requests: expected.requests, items: null, queue: null, machine: expected.machine });
+    expect(result.json).toMatchObject({ requests: expected.requests, items: null, machine: expected.machine });
     expect(result.json).toHaveProperty('faults', [
       { section: 'items', error: expect.stringContaining('board.json') },
-      { section: 'queue', error: expect.stringContaining('board.json') },
     ]);
   });
 
@@ -214,10 +212,10 @@ describe('board', () => {
       }
       return new Promise(() => {});
     };
-    const lstat = deps.fs.lstat;
+    const read = deps.fs.readTextLimited;
     const slowPaths: Readonly<Record<string, string | undefined>> = { requests: join(layoutOf(BOARD_HOME).stateDir, files.waiting), board: boardPath };
-    deps.fs.lstat = (path) => path === slowPaths[source] || (source === 'all' && Object.values(slowPaths).includes(path))
-      ? new Promise(() => {}) : lstat(path);
+    deps.fs.readTextLimited = (path, ...rest) => path === slowPaths[source] || (source === 'all' && Object.values(slowPaths).includes(path))
+      ? new Promise(() => {}) : read(path, ...rest);
     let finished = false;
     const pending = boardCommand(deps, ['board', '--json']).then((result) => { finished = true; return result; });
     await yieldTurn();
@@ -227,8 +225,8 @@ describe('board', () => {
     expect(finished).toBe(true);
     const result = await pending;
     const sections: Readonly<Record<string, readonly string[]>> = {
-      requests: ['requests'], workers: ['workers'], board: ['workers', 'items', 'queue'], machine: ['machine'], power: ['machine'],
-      usage: ['usage'], all: ['requests', 'workers', 'items', 'queue', 'machine', 'usage'],
+      requests: ['requests'], workers: ['workers'], board: ['workers', 'items'], machine: ['machine'], power: ['machine'],
+      usage: ['usage'], all: ['requests', 'workers', 'items', 'machine', 'usage'],
     };
     const hidden = sections[source] ?? [];
     expect(result.code).toBe(source === 'all' ? 1 : 0);
@@ -238,7 +236,7 @@ describe('board', () => {
       workerEstimates: hidden.includes('workers') ? null : [null],
       faults: hidden.map((section) => ({ section, error: 'Section read timed out.' })),
     });
-    expect(waits).toHaveLength(7);
+    expect(waits).toHaveLength(6);
     expect(waits.every((wait) => wait.ms === 3000 && wait.signal?.aborted)).toBe(true);
     expect(stopped).toHaveBeenCalledTimes(hidden.includes('usage') ? 1 : 0);
   });
@@ -261,7 +259,7 @@ describe('board', () => {
       },
     ]);
     expect(deps.calls.every((call) => call.timeoutMs !== undefined && call.timeoutMs <= 3000)).toBe(true);
-    expect(signals).toHaveLength(7);
+    expect(signals).toHaveLength(6);
     expect(signals.every((signal) => signal?.aborted)).toBe(true);
   });
 
@@ -273,7 +271,6 @@ describe('board', () => {
     expect(result.stdout).not.toContain('── Requests open:');
     expect(result.stdout).toMatch(/┌─ Requests .*\n│ Cannot read this section: .*waiting\.json/);
     expect(result.stdout).toContain('\n┌─ Board ');
-    expect(result.stdout).toContain('\n┌─ Queue ');
     expect(result.stdout).toContain('\n┌─ Machine ');
   });
 
@@ -323,32 +320,27 @@ describe('board', () => {
     expect(result.json).toMatchObject({ items: [{ id: 'B-3' }, { id: 'B-1' }, { id: 'B-2' }], itemsMore: 0 });
   });
 
-  it.each(['duplicate id', 'invalid UTF-8', 'link'])('does not expose items from a board with a %s', async (fault) => {
+  it.each(['duplicate id', 'invalid UTF-8'])('does not expose items from a board with a %s', async (fault) => {
     const deps = await boardFixture();
     if (fault === 'duplicate id') deps.seed(boardPath, boardText([itemRecord('B-1'), itemRecord('B-1')]));
     if (fault === 'invalid UTF-8') deps.invalidUtf8.add(boardPath);
-    if (fault === 'link') {
-      const original = deps.fs.lstat;
-      deps.fs.lstat = (path) => path === boardPath ? Promise.resolve({ ok: true, value: 'link' }) : original(path);
-    }
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result.code).toBe(0);
-    expect(result.json).toMatchObject({ items: null, queue: null });
-    expect(result.json).toHaveProperty('faults.length', 2);
+    expect(result.json).toMatchObject({ items: null });
+    expect(result.json).toHaveProperty('faults.length', 1);
   });
 
-  it.each(['requests', 'workers'] as const)('keeps other sections when the %s source is a link', async (section) => {
+  it.each(['requests', 'workers'] as const)('keeps other sections when the %s source cannot be read', async (section) => {
     const deps = await boardFixture();
     const layout = layoutOf(BOARD_HOME);
     const path = section === 'requests' ? join(layout.stateDir, files.waiting) : layout.workersDir;
-    const original = deps.fs.lstat;
-    deps.fs.lstat = (candidate) => candidate === path ? Promise.resolve({ ok: true, value: 'link' }) : original(candidate);
+    const { stat } = deps.fs;
+    deps.fs.stat = (candidate) => candidate === path ? Promise.resolve(failure(`cannot read ${candidate}: EIO`)) : stat(candidate);
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result.code).toBe(0);
     expect(result.json).toMatchObject({
       [section]: null,
       items: expected.items,
-      queue: expected.queue,
       machine: expected.machine,
       faults: [{ section, error: expect.any(String) }],
     });

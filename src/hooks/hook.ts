@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { failure, type CliResult } from '../cli/errors.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig, readNodeId } from '../config/load.js';
+import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -9,7 +10,6 @@ import { commands, env, hookNames, lastSeen, roles, roleText, type HookEvent, ty
 import type { RecipeRegistry } from '../recipes/index.js';
 import { parseJsonText } from '../state/load.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../workers/last-seen.js';
-import { readWorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultReason } from '../workers/role-text.js';
 
 /**
@@ -18,7 +18,7 @@ import { readRoleText, roleFaultReason } from '../workers/role-text.js';
  * It records a `Notification` only for a type that means a dialog waits. It records a known source for `SessionStart`.
  * Every refusal writes nothing. A person never runs it, and it never fails the session that runs it: the caller turns every
  * result into exit 0.
- * One event prints an output: the `SessionStart` of a worker that has a record. Its context is the role text of the worker. When the
+ * One event prints an output: the `SessionStart` of a worker. Its context is the role text of the worker. When the
  * setup text has a fault, the context is the package rules and one line that names the fault. When the config or the input of the hook
  * can not be used, there is no context. Each fault is a reason on stderr. A start, a resume, a clear and a compact all raise that event.
  * The session of the coordinator and every other event of a worker print nothing.
@@ -94,23 +94,10 @@ const readInput = async (deps: Deps, event: HookEvent): Promise<CliResult<HookIn
 const recordsState = (event: HookEvent, input: HookInput): boolean =>
   event !== typedEvent || hookNames.notificationTypes.some((type) => type === input.notificationType);
 
-/**
- * True when the environment names a factory folder, so the program started this session. Outside such a session a hook does
- * nothing.
- */
+/** True when the environment names a factory folder, so the program started this session. */
 export const hasFactoryHome = (deps: Deps): boolean => {
   const folder = deps.env[env.home];
   return folder !== undefined && folder !== '';
-};
-
-/**
- * True when the session marker is the id of a worker that has a valid record in the registry of the node. An id that is
- * not a slug, a missing record and an invalid or linked record are false. The failure is a fault of the file system only.
- */
-const isRegisteredWorker = async (deps: Deps, home: string, session: string | undefined): Promise<CliResult<boolean>> => {
-  if (session === undefined) return ok(false);
-  const read = await readWorkerRecord(deps, home, session);
-  return read.ok ? ok(read.value.state === 'valid') : read;
 };
 
 /** The factory folder of a session, the id that its marker holds, and the id of its worker (null for the session of the node). */
@@ -122,23 +109,19 @@ export interface SessionIdentity {
 }
 
 /**
- * The identity of the session that runs a hook. The folder must pass the registration check, and the session marker must be the
- * id of the node, or the id of a worker that the registry of the node holds. The coordinator never reads the registry. The
- * error is the reason that the hook must write nothing. The caller has checked `hasFactoryHome` first.
+ * The identity of the session that runs a hook. The session marker is the id of the node, or else the id of a worker. The error is
+ * the reason that the hook writes nothing.
  */
 export const sessionIdentityOf = async (deps: Deps, registry: RecipeRegistry): Promise<CliResult<SessionIdentity>> => {
-  const readNodeId = (readDeps: Deps, home: string) => readNodeIdentity(readDeps, home, registry);
   // The hook belongs to the session that FACTORY_HOME names, also when the current folder is inside another factory folder.
-  const located = await locateHomeFolder(deps, deps.env[env.home], readNodeId, commands.hook);
+  const located = await locateHomeFolder(deps, deps.env[env.home], commands.hook);
   if (!located.ok) return located;
-  const { home } = located.value;
-  const identity = await readNodeId(deps, home);
-  if (!identity.ok) return failure(`cannot read the id of the ${roles.node}: ${identity.error}`);
+  const home = located.value;
+  const id = await readNodeId(deps, home, registry);
+  if (!id.ok) return failure(`cannot read the id of the ${roles.node}: ${id.error}`);
   const session = deps.env[env.session];
-  if (session === identity.value.id) return ok({ home, marker: session, worker: null });
-  const registered = await isRegisteredWorker(deps, home, session);
-  if (!registered.ok) return registered;
-  if (session === undefined || !registered.value) {
+  if (session === id.value) return ok({ home, marker: session, worker: null });
+  if (session === undefined || !isSlug(session)) {
     return failure(`${env.session} is not the id of the ${roles.node} or of a ${roles.worker} of ${home}`);
   }
   return ok({ home, marker: session, worker: session });
@@ -200,10 +183,9 @@ const startOfWorker = async (
 };
 
 /**
- * Record the event as the last-seen line of the session. Outside a factory session (no factory folder in the environment) it
- * does nothing and reads nothing. Otherwise the factory folder must pass the registration check, and the session marker must
- * be the id of the node or the id of a worker in its registry. The hook also records the session as the newest session of its
- * owner after the line is written (see `recordSession`).
+ * Record the event as the last-seen line of the session. The factory folder must have a config, and the session marker names the
+ * node or a worker (`sessionIdentityOf`). The hook also records the session as the newest session of its owner after the line is
+ * written (see `recordSession`).
  * A `Notification` of a type that does not mean a dialog is a valid input that records nothing: the outcome is silent, and the
  * hook reads no file of the factory. An error is the reason that the hook wrote nothing, or that it did not write the pointer,
  * and it prints nothing to stdout. An input that the hook can not use is such an error.

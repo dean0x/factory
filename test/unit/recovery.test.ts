@@ -183,13 +183,13 @@ describe('the session that the coordinator resumes after a kill of the server', 
 
   it('gives the id of the pointer when the line of that session belongs to the node', async () => {
     const deps = await seeded();
-    expect(await coordinatorResumeOf(deps, HOME, NODE)).toEqual({ resumeId: COORDINATOR_SESSION, warning: null });
+    expect(await coordinatorResumeOf(deps, HOME)).toEqual({ resumeId: COORDINATOR_SESSION, warning: null });
   });
 
   it('starts a new conversation, with one line that names the id, when the session never got a prompt', async () => {
     const deps = await seeded(NODE, false);
     deps.files.delete(conversationFile(COORDINATOR_SESSION));
-    const choice = await coordinatorResumeOf(deps, HOME, NODE);
+    const choice = await coordinatorResumeOf(deps, HOME);
     expect(choice.resumeId).toBeNull();
     expect(choice.warning).toMatch(/^A new conversation starts for the coordinator: [^\n]*$/);
     expect(choice.warning).toContain(COORDINATOR_SESSION);
@@ -198,7 +198,7 @@ describe('the session that the coordinator resumes after a kill of the server', 
   it('keeps the id of a session that finished a turn when its conversation is not found, and names the pointer file', async () => {
     const deps = await seeded();
     deps.files.delete(conversationFile(COORDINATOR_SESSION));
-    const choice = await coordinatorResumeOf(deps, HOME, NODE);
+    const choice = await coordinatorResumeOf(deps, HOME);
     expect(choice.resumeId).toBe(COORDINATOR_SESSION);
     expect(choice.warning).toContain(`does not find the conversation ${COORDINATOR_SESSION} of the coordinator`);
     expect(choice.warning).toContain(`delete the file ${POINTER}.`);
@@ -208,13 +208,13 @@ describe('the session that the coordinator resumes after a kill of the server', 
     const deps = await seeded();
     const denied = { ...deps, fs: { ...deps.fs, openChecked: async (path: string, request: CheckedOpenRequest) =>
       path === conversationFile(COORDINATOR_SESSION) ? failure(`cannot open ${path}: EACCES`) : deps.fs.openChecked(path, request) } };
-    const choice = await coordinatorResumeOf(denied, HOME, NODE);
+    const choice = await coordinatorResumeOf(denied, HOME);
     expect(choice.resumeId).toBe(COORDINATOR_SESSION);
     expect(choice.warning).toContain(`${conversationFile(COORDINATOR_SESSION)}: EACCES`);
   });
 
   it('starts a new conversation, with no warning, when there is no pointer', async () => {
-    expect(await coordinatorResumeOf(bare(), HOME, NODE)).toEqual({ resumeId: null, warning: null });
+    expect(await coordinatorResumeOf(bare(), HOME)).toEqual({ resumeId: null, warning: null });
   });
 
   it.each([
@@ -227,21 +227,10 @@ describe('the session that the coordinator resumes after a kill of the server', 
   ])('starts a new conversation, with one warning that names the pointer file, for %s', async (_name, seed, reason) => {
     const deps = bare();
     await seed(deps);
-    const choice = await coordinatorResumeOf(deps, HOME, NODE);
+    const choice = await coordinatorResumeOf(deps, HOME);
     expect(choice.resumeId).toBeNull();
     expect(choice.warning).toContain(POINTER);
     expect(choice.warning).toContain(reason);
-    expect(choice.warning).toContain('NOT resumed');
-  });
-
-  it.each([
-    ['a line of a worker', 'alpha'],
-    ['a line with no session marker', null],
-  ])('starts a new conversation, with one warning, for %s', async (_name, marker) => {
-    const deps = await seeded(marker);
-    const choice = await coordinatorResumeOf(deps, HOME, NODE);
-    expect(choice.resumeId).toBeNull();
-    expect(choice.warning).toContain(POINTER);
     expect(choice.warning).toContain('NOT resumed');
   });
 
@@ -249,9 +238,9 @@ describe('the session that the coordinator resumes after a kill of the server', 
     const deps = await seeded();
     const failing: FakeDeps = {
       ...deps,
-      fs: { ...deps.fs, lstat: async (path) => (path === POINTER ? failure(`cannot read ${path}: EACCES`) : deps.fs.lstat(path)) },
+      fs: { ...deps.fs, stat: async (path) => (path === POINTER ? failure(`cannot read ${path}: EACCES`) : deps.fs.stat(path)) },
     };
-    const choice = await coordinatorResumeOf(failing, HOME, NODE);
+    const choice = await coordinatorResumeOf(failing, HOME);
     expect(choice.resumeId).toBeNull();
     expect(choice.warning).toContain('EACCES');
     expect(choice.warning).toContain(POINTER);
@@ -341,9 +330,6 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
   it.each([
     ['no pointer', { pointers: { beta: null } }, 'no last-seen line'],
     ['a pointer that is not a session id', { pointers: { beta: 'not-a-uuid' } }, 'does not hold a session id'],
-    ['a line of the coordinator', { markers: { beta: NODE } }, `belongs to the session of ${NODE}`],
-    ['a line of another worker', { markers: { beta: 'alpha' } }, 'belongs to the session of alpha'],
-    ['an old-hook line with no session marker', { markers: { beta: null } }, 'records no session marker'],
   ] satisfies readonly (readonly [string, Setup, string])[])(
     'skips the worker with one warning, and starts no conversation for it, for %s',
     async (_name, setup, reason) => {
@@ -360,12 +346,6 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
     },
   );
 
-  it('skips both workers whose pointers name one session', async () => {
-    const made = await make({ pointers: { beta: SESSION['alpha'] ?? '' } });
-    expect(await recovered(made)).toEqual({ resumed: ['gamma'], started: [], skipped: ['alpha', 'beta'], failed: [] });
-    expect(made.deps.warned).toHaveLength(2);
-  });
-
   it('skips a worker whose pointer can not be read, and names the fault', async () => {
     const made = await make({ workers: ['alpha'] });
     const pointer = workerPathsOf(HOME, 'alpha').lastSessionFile;
@@ -373,7 +353,7 @@ describe('the recovery of the workers: a worker with no usable id is skipped', (
       ...made,
       deps: {
         ...made.deps,
-        fs: { ...made.deps.fs, lstat: async (path) => (path === pointer ? failure(`cannot read ${path}: EACCES`) : made.deps.fs.lstat(path)) },
+        fs: { ...made.deps.fs, stat: async (path) => (path === pointer ? failure(`cannot read ${path}: EACCES`) : made.deps.fs.stat(path)) },
       },
     };
     expect(await recovered(failing)).toEqual({ resumed: [], started: [], skipped: ['alpha'], failed: [] });
@@ -536,10 +516,11 @@ describe('the recovery of the workers: the proxy is asked once for each run', ()
 });
 
 describe('the recovery of the workers: a list that can not be read', () => {
-  it('fails with a security stop when the workers folder is a link, and starts no pane', async () => {
-    const made = await make({ links: { [layoutOf(HOME).workersDir]: '/elsewhere/workers' }, workers: [] });
+  it('fails when the workers folder is a file, and starts no pane', async () => {
+    const made = await make({ workers: [] });
+    made.deps.seed(layoutOf(HOME).workersDir, 'not a folder');
     const result = await recoverWorkers(made.deps, { home: HOME, config: configWith(), proxyAnswers: newProxyAnswers() });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(splits(made)).toBe(0);
   });
 });
@@ -578,9 +559,10 @@ describe('the workers of a session that runs already: the workers with no live p
     expect(await workersWithoutPane(made.deps, HOME, NODE)).toMatchObject({ ok: false });
   });
 
-  it('fails with a security stop when the workers folder is a link', async () => {
-    const made = await make({ links: { [layoutOf(HOME).workersDir]: '/elsewhere/workers' }, workers: [] });
-    expect(await workersWithoutPane(made.deps, HOME, NODE)).toMatchObject({ ok: false, error: { kind: 'safety' } });
+  it('fails when the workers folder is a file', async () => {
+    const made = await make({ workers: [] });
+    made.deps.seed(layoutOf(HOME).workersDir, 'not a folder');
+    expect(await workersWithoutPane(made.deps, HOME, NODE)).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });
 
   it('writes one warning with each worker, the command that starts it, and the command that starts every worker', () => {

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmod, lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { env, files, lockWords } from '../../src/names.js';
@@ -120,8 +120,6 @@ describe('lock run with real processes', { timeout: TEST_TIMEOUT_MS }, () => {
 
   it.each([
     ['a program that is not found', ['lock', 'run', '--', 'factory-no-such-program'], 1, lockWords.notFound],
-    ['the program itself', ['lock', 'run', '--', 'factory', 'version'], 4, lockWords.refused],
-    ['the node program with the script of this program', ['lock', 'run', '--', process.execPath, DIST, 'version'], 4, lockWords.refused],
     ['no double dash', ['lock', 'run'], 2, lockWords.usage],
   ])('writes one line that starts with the program and the fixed word for %s, and nothing on stdout', async (_name, argv, code, word) => {
     const run = await factory(argv).done;
@@ -130,17 +128,11 @@ describe('lock run with real processes', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(run.stderr.split('\n')[0]).toMatch(new RegExp(`^error: factory lock run: ${word}\\. `));
   });
 
-  it('refuses a link at the lock path, follows it nowhere and starts no child', async () => {
-    await mkdir(stateDir(), { recursive: true, mode: 0o700 });
-    await chmod(stateDir(), 0o700);
-    await writeFile(path('target'), 'keep');
-    await symlink(path('target'), lockFile());
-    const out = path('never.json');
-    const run = await factory(lockRun(REPORT, out, lockFile(), '0')).done;
-    expect(run.code).toBe(4);
-    expect(run.stderr.split('\n')[0]).toMatch(/^error: factory lock run: REFUSED\. /);
-    expect(await textOf(path('target'))).toBe('keep');
-    expect(await exists(out)).toBe(false);
+  it('runs a command of this program as the child', async () => {
+    const run = await factory(['lock', 'run', '--', process.execPath, DIST, 'version']).done;
+    expect(run).toMatchObject({ code: 0, stderr: '' });
+    expect(run.stdout).toMatch(/\d+\.\d+\.\d+/);
+    expect(await exists(lockFile())).toBe(false);
   });
 
   it('starts the second child only after the first child has ended', async () => {

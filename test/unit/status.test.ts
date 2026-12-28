@@ -404,9 +404,9 @@ describe('status: the builder', () => {
       expect(rowOf(busyWith('B-3'))).toMatchObject({ itemId: 'B-3', itemTitle: null, itemStatus: null, stage: null, stageAt: null });
     });
 
-    it('removes the hidden characters from the title and makes it one line', () => {
-      const bidi = String.fromCodePoint(0x202e);
-      const row = rowOf(knownItem('B-1', { display: { ...DISPLAY, title: `Ship${bidi} the\nfirst\tpart` } }));
+    it('removes the control characters from the title and makes it one line', () => {
+      const escape = String.fromCodePoint(0x1b);
+      const row = rowOf(knownItem('B-1', { display: { ...DISPLAY, title: `Ship${escape} the\nfirst\tpart` } }));
       expect(row.itemTitle).toBe('Ship the first part');
     });
 
@@ -685,8 +685,8 @@ describe('status: the table', () => {
     const made = await make({ workers: threeWorkers, panes: threePanes });
     made.deps.seed(settingsFile('beta'), '{}');
     const { fs } = made.deps;
-    const lstat: typeof fs.lstat = async (path) => (path === settingsFile('beta') ? failure('EIO') : fs.lstat(path));
-    const output = await statusOf({ ...made, deps: { ...made.deps, fs: { ...fs, lstat } } }, portOf({ alpha: NONE, beta: NONE, gamma: NONE }).port);
+    const stat: typeof fs.stat = async (path) => (path === settingsFile('beta') ? failure('EIO') : fs.stat(path));
+    const output = await statusOf({ ...made, deps: { ...made.deps, fs: { ...fs, stat } } }, portOf({ alpha: NONE, beta: NONE, gamma: NONE }).port);
     expect(rowsOf(output).map(({ state }) => state)).toEqual(['at prompt', 'unknown', 'at prompt']);
     expect(output.warnings).toEqual([expect.stringContaining('cannot read the hook settings of the worker beta')]);
   });
@@ -900,7 +900,7 @@ describe('status: the panes', () => {
     const made = await make({ tmux: { sessions: { [NODE]: '/elsewhere' } }, workers: [{ id: 'alpha' }] });
     const result = await runStatus(made.deps, options(), recipes, unknownPort);
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.kind).toBe('safety');
+    if (!result.ok) expect(result.error.kind).toBe('not-ready');
     expect(listCalls(made)).toEqual([]);
   });
 
@@ -1052,11 +1052,6 @@ describe('status: the refresh run record', () => {
 
 describe('status: it changes only the report file', () => {
   const alpha: Setup = { workers: [{ id: 'alpha', line: { event: 'Stop', percent: 33 } }], panes: [pane('alpha', { id: '%7' })] };
-  const reportJsonOf = async (made: Made): Promise<string> => {
-    const sink = captureSink();
-    expect(await runCli(['report', '--home', HOME, '--json'], made.deps, sink)).toBe(0);
-    return sink.out.join('');
-  };
 
   it('writes the report file and no other file and no other folder', async () => {
     const made = await make(alpha);
@@ -1070,35 +1065,15 @@ describe('status: it changes only the report file', () => {
     expect(made.deps.modes.get(LAYOUT.outboxDir)).toBe(0o700);
   });
 
-  it('writes the same document that report prints with the flag --json', async () => {
-    const made = await make(alpha);
-    await statusOf(made, boardWorkItems(recipes));
-    const fromStatus = made.deps.files.get(LAYOUT.reportFile);
-    expect(fromStatus).toBeDefined();
-    expect(await reportJsonOf(made)).toBe(fromStatus);
-  });
-
-  it('writes no file and no folder, and keeps its exit code, when the node has no factory folder', async () => {
+  it('writes no file and no folder when the node has no state folder', async () => {
     const made = await make({ noState: true });
     const before = snapshot(made.deps);
     const sink = captureSink();
-    // The step that finds the factory folder stops the command first, so the report writer does not run here.
-    // The tests of the writer call it direct for its `skipped` result.
-    expect(await runCli(['status', '--home', HOME], made.deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toContain('marker');
-    expect(sink.out.join('')).toBe('');
+    expect(await runCli(['status', '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
     expect(snapshot(made.deps)).toBe(before);
   });
 
-  it('stops with exit 4 when the outbox folder is a link, and writes nothing into its target', async () => {
-    const made = await make({ ...alpha, links: { [LAYOUT.outboxDir]: '/outside/place' } });
-    const sink = captureSink();
-    expect(await runCli(['status', '--home', HOME], made.deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toContain('link');
-    expect([...made.deps.files.keys()].filter((path) => path.startsWith('/outside') || path === LAYOUT.reportFile)).toEqual([]);
-  });
-
-  it('gives a warning line and the same exit code and output, when the file cannot be written for a reason that is not a link', async () => {
+  it('gives a warning line and the same exit code and output, when the file cannot be written', async () => {
     const made = await make(alpha);
     made.deps.seed(LAYOUT.outboxDir, 'a file where the folder should be');
     const sink = captureSink();
@@ -1237,13 +1212,13 @@ describe('status: the work items come from the board', () => {
   });
 
   it('prints the title of the open item once, as one clean line, and no raw stored title anywhere in the JSON', async () => {
-    const bidi = String.fromCodePoint(0x202e);
-    const title = `Ship${bidi} the\nfirst\tpart`;
+    const escape = String.fromCodePoint(0x1b);
+    const title = `Ship${escape} the\nfirst\tpart`;
     const made = await withBoard(boardText([itemRecord('B-1', { status: 'doing', lane: 'alpha', title })]));
     const output = await statusOf(made, boardWorkItems(recipes));
     const text = renderJson(output.json);
     expect(jsonOf(output).workers[0]?.itemTitle).toBe('Ship the first part');
-    expect(text).not.toContain(bidi);
+    expect(text).not.toContain('u001b');
     expect(text).not.toContain('\\n');
     expect(text.split('first').length - 1).toBe(1);
   });
@@ -1326,28 +1301,28 @@ describe('status: the work items come from the board', () => {
 });
 
 describe('status: the text of a work item prints clean', () => {
-  const BIDI = String.fromCodePoint(0x202e);
+  const ESCAPE = String.fromCodePoint(0x1b);
   const LONG = `B-${'x'.repeat(300)}`;
   const WORKERS = [
     { id: 'alpha', line: { event: 'Stop', percent: 5 } },
     { id: 'beta', line: { event: 'Stop', percent: 6 } },
   ] as const;
-  const dirty = { alpha: busyWith(`B-1${BIDI}\n9`), beta: busyWith(LONG) };
+  const dirty = { alpha: busyWith(`B-1${ESCAPE}\n9`), beta: busyWith(LONG) };
   const fleet = (): Promise<Made> => make({ workers: WORKERS, panes: WORKERS.map((worker) => pane(worker.id)) });
 
-  it('prints a work item with a line break and a bidi mark as one clean cell', async () => {
+  it('prints a work item with a line break and a control character as one clean cell', async () => {
     const output = await statusOf(await fleet(), portOf(dirty).port);
     const text = plainText(output);
-    expect(text).not.toContain(BIDI);
+    expect(text).not.toContain(ESCAPE);
     expect(output.lines.every((line) => !/[\n\r\t]/.test(line.text))).toBe(true);
     expect(rowsOf(output).map((row) => row.workItem)).toEqual(['B-1 9', LONG.slice(0, 120)]);
   });
 
-  it('removes only the hidden characters from the string values of the JSON, and cuts no string', async () => {
+  it('keeps each string value of the JSON as it is', async () => {
     const output = await statusOf(await fleet(), portOf(dirty).port);
     const text = renderJson(output.json);
-    expect(text).not.toContain(BIDI);
-    expect(text).toContain('B-1\\n9');
-    expect(JSON.parse(text).workers.map((worker: JsonWorker) => worker.workItem)).toEqual([busyWith('B-1\n9'), busyWith(LONG)]);
+    expect(text).not.toContain(ESCAPE);
+    expect(text).toContain('B-1\\u001b\\n9');
+    expect(JSON.parse(text).workers.map((worker: JsonWorker) => worker.workItem)).toEqual([dirty.alpha, dirty.beta]);
   });
 });

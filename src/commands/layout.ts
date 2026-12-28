@@ -1,6 +1,6 @@
 import { failure, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -41,7 +41,7 @@ const slotOutput = (outcome: RestoreOutcome): { readonly lines: readonly OutLine
 
 /**
  * `layout`: makes the windows of the tmux session of the node again, as far as it can. In order:
- * 1. the tmux session of the node must run (exit 3) and belong to this factory folder (exit 4);
+ * 1. the tmux session of the node must run and belong to this factory folder (exit 3);
  * 2. a missing window `workers` is made, in the folder of the coordinator, and its panes are tiled. The window `view` holds the
  *    coordinator, so `start` makes it, and a session that lacks it gets a warning;
  * 3. a pane that a summon put in the slot goes back, and the board is in the slot again. The summon mark is unset, so the timer
@@ -50,14 +50,9 @@ const slotOutput = (outcome: RestoreOutcome): { readonly lines: readonly OutLine
  * It works on a session that has only the window `view`, and it writes no file.
  */
 export const runLayout = async (deps: Deps, options: LayoutOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
-  const located = await locateHomeFolder(
-    deps,
-    options.home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.layout,
-  );
+  const located = await locateHomeFolder(deps, options.home, commands.layout);
   if (!located.ok) return located;
-  const home = located.value.home;
+  const home = located.value;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const session = loaded.value.core.node.id;
@@ -77,15 +72,13 @@ export const runLayout = async (deps: Deps, options: LayoutOptions, registry: Re
   const tiled = await tmuxStep(deps, tileWorkersArgs(session));
   if (!tiled.ok) return tiled;
 
-  // The windows are made before the marks are read, so a mark that is not valid stops the command only after the windows exist.
   const state = slotStateOf(rows.value);
-  if (!state.ok) return state;
-  const restored = await restoreSlot(deps, state.value);
+  const restored = await restoreSlot(deps, state);
   if (!restored.ok) return restored;
 
   const view = hasWindow(tmuxNames.windowView) ? 'present' : 'missing';
   const slot = slotOutput(restored.value);
-  const joinHint = boardJoinHint(state.value, restored.value);
+  const joinHint = boardJoinHint(state, restored.value);
   const viewWarning =
     view === 'missing'
       ? [

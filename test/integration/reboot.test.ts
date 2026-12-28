@@ -31,7 +31,7 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     expect(result.stdout).toContain('Stopped the workers: alpha, beta.');
     expect(result.stdout).toContain('Started the session demo again.');
     expect(result.stdout).toContain(
-      'The coordinator resumes its earlier conversation. It must follow the current rules of the coordinator block.',
+      'The coordinator resumes its earlier conversation.',
     );
     expect(result.stdout).toContain('Resumed the workers: alpha, beta.');
 
@@ -128,7 +128,7 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     expect(await lab.launchCount('demo')).toBe(1);
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 and ends nothing for a session of the same name that belongs to another home', async () => {
+  it('exits 3 and ends nothing for a session of the same name that belongs to another home', async () => {
     await lab.init();
     const made = await lab.tmux(['new-session', '-d', '-s', 'demo', '-P', '-F', '#{pane_pid}', 'sleep 300']);
     expect(made.code, made.stderr).toBe(0);
@@ -137,7 +137,7 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     expect((await lab.tmux(['set-option', '-t', '=demo:', '@factory_home', other])).code).toBe(0);
 
     const result = await lab.factory('reboot');
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(3);
     expect(result.stderr).toContain('factory shutdown');
     expect(await lab.hasSession('demo')).toBe(true);
     expect(isAlive(pid)).toBe(true);

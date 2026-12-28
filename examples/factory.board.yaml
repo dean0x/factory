@@ -7,8 +7,8 @@ node:
   layer: 1    # the layer sets the role: layer 1 is the coordinator of the workers
 
 session:
-  permission_mode: auto    # the only accepted value
-  agent: claude    # the only accepted value
+  permission_mode: auto
+  agent: claude
   effort: high
   model: default
 
@@ -23,14 +23,14 @@ limits:
 tracker:
   kind: local    # the items and the decisions stay in the state folder
 
-# The board block says what an item, a queue row and a request can hold. Every key is optional.
+# The board block names the states and the fields of an item. Every key is optional.
 board:
   states: [open, doing, blocked, done]
   in_progress: doing    # a declared state
   closed: done    # a declared state
   worker_field: worker    # a declared field of an item
   fields:
-    # A field with the target item belongs to an item. A field with the target row belongs to a queue row.
+    # A field with the target item belongs to an item. The values and the required mark are help text.
     # A field with the target request checks the text of --field with its name on a request.
     - name: priority
       target: item
@@ -50,10 +50,6 @@ board:
     - name: parent
       target: item
       kind: item
-      required: false
-    - name: release
-      target: row
-      kind: flag
       required: false
 
 recipe:

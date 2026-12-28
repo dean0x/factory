@@ -306,14 +306,14 @@ describe.skipIf(!hasTmux)('factory worker new (built binary, separate tmux serve
     expect(marks.sort()).toEqual(['', ...ids]);
   }, scaled(120_000));
 
-  it('exits 2 for a taken id and starts no second pane', async () => {
+  it('exits 1 for a taken id and starts no second pane', async () => {
     await startedNode();
     expect((await workerNew('alpha', '--project', 'web', '--yes')).code).toBe(0);
     await waitForLaunches(2);
     const before = await workerPanes();
     const again = await workerNew('alpha', '--project', 'web', '--yes');
-    expect(again.code).toBe(2);
-    expect(again.stderr).toContain('has a record already');
+    expect(again.code).toBe(1);
+    expect(again.stderr).toContain('already exists');
     expect(await workerPanes()).toEqual(before);
   });
 

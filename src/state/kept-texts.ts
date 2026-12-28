@@ -1,15 +1,14 @@
 import { join, relative } from 'node:path';
-import { safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { realPathOf, requireOutsideSettings } from '../core/paths.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
 import { claudeSettings, commandText, dirs, keptTexts, localFileModes, program, roles } from '../names.js';
 import { layoutOf } from './layout.js';
 
 /** Old text of the owner that a run replaces: a new entry in the backups folder, apart from the full backup of the run. */
 
-export const timestampOf = (deps: Deps): string => deps.now().toISOString().replace(/[:.]/g, '-');
+const stampOf = (time: Date): string => time.toISOString().replace(/[:.]/g, '-');
+export const timestampOf = (deps: Deps): string => stampOf(deps.now());
 
 export const STAMP_PATTERN = '\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z';
 
@@ -40,33 +39,30 @@ const KEPT_NAMES = [
 ];
 
 const takenPath = (home: string, path: string, command: string): CliResult<never> =>
-  safetyRefusal(
-    `${relative(home, path)} exists already, or is a link, so ${program} does not write the backup there`,
+  failure(
+    `${relative(home, path)} exists already, so ${program} does not write the backup there`,
     `Move it away, then run "${commandText(command)}" again.`,
   );
 
 /**
- * Write one new file `<stamp>-<suffix>` with mode 600 and return its path. The create-only write never replaces a file and never
- * follows a link, so a file or a link at the path is a stop (exit 4).
+ * Write one new file `<stamp>-<suffix>` with mode 600 and return its path. With `nextName`, try up to ten adjacent stamps.
+ * The create-only write never replaces a file.
  */
 export const keepText = async (
-  deps: Deps, home: string, suffix: string, text: string, command: string, sync?: true,
+  deps: Deps, home: string, suffix: string, text: string, command: string, sync?: true, nextName?: true,
 ): Promise<CliResult<string>> => {
   const { backupsDir } = layoutOf(home);
-  const path = join(backupsDir, `${timestampOf(deps)}-${suffix}`);
-  const outside = await requireOutsideSettings(deps, backupsDir, command);
-  if (!outside.ok) return outside;
-  const plain = await requireNoLinks(deps, home, [backupsDir]);
-  if (!plain.ok) return plain;
-  const real = await realPathOf(deps, backupsDir);
-  if (!real.ok) return real;
-  const checked = await requireOutsideSettings(deps, real.value, command);
-  if (!checked.ok) return checked;
+  const time = deps.now().getTime();
   const folder = await deps.fs.mkdir(backupsDir);
   if (!folder.ok) return folder;
-  const created = await deps.fs.writeTextExclusive(path, text, localFileModes.private, sync);
-  if (!created.ok) return created;
-  return created.value ? ok(path) : takenPath(home, path, command);
+  const create = async (offset: number): Promise<CliResult<string>> => {
+    const path = join(backupsDir, `${stampOf(new Date(time + offset))}-${suffix}`);
+    const created = await deps.fs.writeTextExclusive(path, text, localFileModes.private, sync);
+    if (!created.ok) return created;
+    if (created.value) return ok(path);
+    return nextName === true && offset < 9 ? create(offset + 1) : takenPath(home, path, command);
+  };
+  return create(0);
 };
 
 const oldRepairCopies = (names: readonly string[], isCurrent: (name: string) => boolean): readonly string[] => {

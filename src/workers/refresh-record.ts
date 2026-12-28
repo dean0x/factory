@@ -1,16 +1,16 @@
 import { join } from 'node:path';
 import { z } from 'zod';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, type CliResult } from '../cli/errors.js';
 import { displayLine } from '../cli/output.js';
 import { slug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { readPrivateText, userFileLock } from '../core/private-file.js';
 import { processStartOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
-import { LINK_REMEDY, withFolderLock, writeInFolder, type FolderTarget } from '../core/safe-write.js';
+import { withFolderLock, type FolderTarget } from '../core/safe-write.js';
 import {
   commandText, commands, files, flags, flagText, maxFileBytes, places, privateFile, processStart,
-  refreshOutcomeKey, refreshRunPath, refreshWait, refreshWords, roles, schemaIds, tmuxNames, workerRecord,
+  refreshOutcomeKey, refreshRunPath, refreshWait, roles, schemaIds, tmuxNames, workerRecord,
 } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
@@ -32,11 +32,10 @@ const faultFields = { warning: z.string().min(1).max(FAULT_TEXT_LIMIT), remedy: 
 const faultSchema = z.strictObject(faultFields).readonly();
 const noticeFields = { notices: z.array(z.string().min(1).max(NOTICE_TEXT_LIMIT)).max(refreshNoticeLimit).readonly().optional() };
 const outcomeFields = { role: roleSchema, id: slug, ...noticeFields };
-const skippedWorkerSchema = z.strictObject({ ...outcomeFields, role: z.literal(roles.worker), [refreshOutcomeKey]: z.literal('skipped'), ...faultFields });
 const outcomeSchema = z.discriminatedUnion(refreshOutcomeKey, [
   z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.enum(['resumed', 'started']) }),
   z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.enum(['fault', 'trust-wait']), ...faultFields }),
-  skippedWorkerSchema,
+  z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.literal('skipped'), ...faultFields }),
 ]).readonly();
 
 const recordSchema = z.strictObject({
@@ -63,10 +62,14 @@ const recordSchema = z.strictObject({
   if (deadlines.coordinatorMs !== null && deadlines.workerMs === null) return false;
   const planned = new Set(record.workerIds);
   if (planned.size !== record.workerIds.length) return false;
-  for (const outcome of record.outcomes) {
-    if (outcome.status !== 'skipped') continue;
-    if (planned.has(outcome.id)) return false;
-    planned.add(outcome.id);
+  const completed = new Set<string>();
+  for (const { role, id, status } of record.outcomes) {
+    const key = `${role}:${id}`;
+    if (completed.has(key)) return false;
+    completed.add(key);
+    if (status !== 'skipped' || role !== roles.worker) continue;
+    if (runner === null && planned.has(id)) return false;
+    planned.add(id);
   }
   if (planned.size > workerRecord.maxEntries) return false;
   if (state === 'scheduled') return runner === null && acting === null;
@@ -99,6 +102,12 @@ export type RefreshRunChange =
   | { readonly kind: 'failed'; readonly fault: RefreshFault };
 
 export const refreshResultCommand = commandText(`${commands.refresh} ${flagText(flags.result)}`);
+
+export const skippedRefresh = (role: RefreshRole, id: string, error: { readonly message: string; readonly hint?: string }): Extract<RefreshOutcome, { status: 'skipped' }> => ({
+  role, id, status: 'skipped',
+  warning: displayLine(`The ${role} ${id} is not restarted: ${asSentence(error.message)}`, FAULT_TEXT_LIMIT),
+  remedy: displayLine(error.hint ?? `Check its pane. Run "${commandText(commands.refresh)}" again.`, FAULT_TEXT_LIMIT),
+});
 const CANCEL_COMMAND = commandText(`${commands.refresh} ${flagText(flags.cancel)}`);
 const RECORD_REMEDY = `Check ${files.refreshRun}. Replace or remove it only when no refresh runner is active. Then run "${refreshResultCommand}".`;
 const RESULT_REMEDY = `Run "${refreshResultCommand}" to see the last refresh run.`;
@@ -124,54 +133,14 @@ const RUN_LOCK = {
 } as const;
 
 const recordTarget = (home: string): FolderTarget => {
-  const { stateDir, runtimeDir } = layoutOf(home);
-  return { parent: stateDir, folder: runtimeDir, name: files.refreshRun, mode: privateFile.fileMode, folderMode: privateFile.folderMode };
-};
-
-/** Check both folders before taking a lock or reading a file. Read-only calls never create a folder. */
-const checkFolders = async (deps: Deps, { parent, folder }: FolderTarget): Promise<CliResult<void>> => {
-  for (const path of [parent, folder]) {
-    const info = await deps.fs.lstatInfo(path);
-    if (!info.ok) return info;
-    if (info.value === null) return ok(undefined);
-    if (info.value.kind === 'link') return safetyRefusal(`the refresh record folder ${path} is a link`, LINK_REMEDY);
-    if (info.value.kind !== 'dir') return failure(`the refresh record folder ${path} is not a folder`, RECORD_REMEDY);
-    const { mode, uid } = info.value;
-    if (deps.uid !== null && (uid !== deps.uid || (mode & privateFile.groupOtherWrite) !== 0)) {
-      return safetyRefusal(
-        `the refresh record folder ${path} ${refreshWords.folderOwnerOnly}`,
-        `Make sure ${path} belongs to your user. Set its mode to 700. Then run "${refreshResultCommand}".`,
-      );
-    }
-    if (deps.uid !== null && path === folder && mode !== privateFile.folderMode) {
-      return safetyRefusal(
-        `the refresh run-time folder ${path} does not have mode 700`,
-        `Set the folder mode to 700. Then run "${refreshResultCommand}".`,
-      );
-    }
-  }
-  return ok(undefined);
+  return { folder: layoutOf(home).runtimeDir, name: files.refreshRun, mode: privateFile.fileMode, folderMode: privateFile.folderMode };
 };
 
 /** Read the node's private record. A file that exists but cannot be read is never treated as absent. */
 export const readRefreshRun = async (deps: Deps, home: string): Promise<CliResult<RefreshRunRecord | null>> => {
-  const folders = await checkFolders(deps, recordTarget(home));
-  if (!folders.ok) return folders;
-  const path = join(home, refreshRunPath);
-  const info = await deps.fs.lstatInfo(path);
-  if (!info.ok) return info;
-  if (info.value === null) return ok(null);
-  if (info.value.kind === 'link') return safetyRefusal(`the refresh run record ${path} is a link`, LINK_REMEDY);
-  if (info.value.kind !== 'file') return failure(`the refresh run record ${path} is not a file`, RECORD_REMEDY);
-  if (deps.uid !== null && info.value.mode !== privateFile.fileMode) {
-    return safetyRefusal(
-      `the refresh run record ${path} does not have mode 600`,
-      `Set the record mode to 600. Then run "${refreshResultCommand}".`,
-    );
-  }
-  const read = await readPrivateText(deps, path, maxFileBytes);
+  const read = await readPrivateText(deps, join(home, refreshRunPath), maxFileBytes);
   if (!read.ok) return failure(`cannot read the refresh run record: ${read.error}`, RECORD_REMEDY);
-  if (read.value === null) return failure('the refresh run record went away during the read', RECORD_REMEDY);
+  if (read.value === null) return ok(null);
   const parsed = parseJsonText(read.value);
   if (!parsed.ok) return failure(`cannot read the refresh run record: ${parsed.error}`, RECORD_REMEDY);
   const record = recordSchema.safeParse(parsed.value);
@@ -197,8 +166,6 @@ type Change = (current: RefreshRunRecord | null) => Promise<CliResult<RefreshRun
 /** Each mutation holds only the record lock. It releases that lock before the runner polls or acts. */
 const changeRecord = async (deps: Deps, home: string, change: Change): Promise<CliResult<RefreshRunRecord>> => {
   const target = recordTarget(home);
-  const folders = await checkFolders(deps, target);
-  if (!folders.ok) return folders;
   return withFolderLock(deps, target, RUN_LOCK, async () => {
     const read = await readRefreshRun(deps, home);
     if (!read.ok) return read;
@@ -208,7 +175,7 @@ const changeRecord = async (deps: Deps, home: string, change: Change): Promise<C
     if (!record.success) return failure('cannot save the refresh run record: it has invalid fields', RESULT_REMEDY);
     const text = `${JSON.stringify(record.data)}\n`;
     if (Buffer.byteLength(text) > maxFileBytes) return failure('cannot save the refresh run record: it is too large', RESULT_REMEDY);
-    const written = await writeInFolder(deps, { ...target, existingFolder: true }, text);
+    const written = await deps.fs.writeTextAtomic(join(target.folder, target.name), text, target.mode);
     return written.ok ? ok(record.data) : written;
   });
 };
@@ -236,7 +203,7 @@ export const scheduleRefreshRun = async (
     });
   });
 
-const refuseToken = (): CliResult<never> => safetyRefusal('the refresh runner does not own a live token', RESULT_REMEDY);
+const refuseToken = (): CliResult<never> => failure('the refresh runner does not own a live token', RESULT_REMEDY);
 
 export const claimRefreshRun = async (deps: Deps, home: string, token: string): Promise<CliResult<RefreshRunRecord>> =>
   changeRecord(deps, home, async (current) => {

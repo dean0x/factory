@@ -29,8 +29,8 @@ import { paneProcessStart, requireLineAfterStart } from './session-checks.js';
  * `worker watch [ID...]` (design 4.12): the coordinator runs it in the background and learns when a worker needs it. The watch reads
  * the panes and the last-seen lines. It never types and never sends a signal. It writes only its own run marker, and its output holds
  * fixed words, worker ids and times only. In order:
- *  1. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4);
- *  2. the workers: each id of the command line has a valid record that the program wrote (exit 2, exit 4), or, with no id, every
+ *  1. the tmux session of the node runs and belongs to this factory folder (exit 3);
+ *  2. the workers: each id of the command line has a valid record that the program wrote (exit 2), or, with no id, every
  *     recorded worker. The ids of `--ready` are watched too, and each has such a record;
  *  3. one list of the panes. A worker with no pane is not checked, and it is not a change. With no worker to check, the watch ends
  *     at once with `no-worker`;
@@ -139,15 +139,12 @@ const newestWriteMs = (line: LastSeen): number =>
 const isStalled = (line: LastSeen, nowMs: number): boolean => nowMs - newestWriteMs(line) > watchPoll.stalledAfterMs;
 
 /**
- * What the last-seen line says. A line that is not owned is a change: the watch can not tell what the session does. So is a line that
- * is absent or not valid, unless `missingIsChange` is false: a new worker may have no line yet. A line with no event, which holds only
+ * What the last-seen line says. A line that is absent or not valid is a change: the watch can not tell what the session does. It is
+ * none when `missingIsChange` is false: a new worker may have no line yet. A line with no event, which holds only
  * a percent, says nothing, as does a session that waits at its prompt.
  */
 const lineChange = (read: OwnSessionRead, nowMs: number, missingIsChange: boolean): WatchKind | null => {
-  if (read.state === 'unknown') {
-    if (read.why === 'not-owned') return 'lineNotOwned';
-    return missingIsChange ? 'lineNotValid' : null;
-  }
+  if (read.state === 'unknown') return missingIsChange ? 'lineNotValid' : null;
   const state = promptStateOf(read.line);
   switch (state) {
     case 'waits':
@@ -165,12 +162,12 @@ const lineChange = (read: OwnSessionRead, nowMs: number, missingIsChange: boolea
 };
 
 /**
- * What the last-seen line says for a worker that waits to be ready, before the check against the start of the panes. A line that is
- * not owned stays a change. A valid line of its own at the prompt or busy is `readyAfterBlock`. Every other line is the block that the
+ * What the last-seen line says for a worker that waits to be ready, before the check against the start of the panes. A valid line at
+ * the prompt or busy is `readyAfterBlock`. Every other line is the block that the
  * worker waits out: no line yet, a line that is not valid, a dialog that waits, or a line with no event.
  */
 const readyChange = (read: OwnSessionRead): WatchKind | null => {
-  if (read.state === 'unknown') return read.why === 'not-owned' ? 'lineNotOwned' : null;
+  if (read.state === 'unknown') return null;
   const state = promptStateOf(read.line);
   switch (state) {
     case 'prompt':
@@ -328,7 +325,7 @@ const check = async (
   return ok({ changes, memory: { seen, baselines } });
 };
 
-/** Each id has a record that the program wrote (exit 2, exit 4 from `requireRecord`). */
+/** Each id has a record that the program wrote (exit 2 from `requireRecord`). */
 const requireRecords = async (deps: Deps, home: string, ids: readonly string[]): Promise<CliResult<void>> => {
   for (const workerId of new Set(ids)) {
     const record = await requireRecord(deps, home, workerId, AGAIN);
@@ -372,7 +369,6 @@ const targetsOf = (workerIds: readonly string[], readyIds: readonly string[], ro
 const markerTarget = (home: string): FolderTarget => {
   const layout = layoutOf(home);
   return {
-    parent: layout.stateDir,
     folder: layout.runtimeDir,
     name: files.watchRun,
     mode: privateFile.fileMode,

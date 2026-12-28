@@ -9,7 +9,7 @@ type SoftwareStage = (typeof softwareStages)[number];
 /** The stage that the record check sets on an item whose PR is merged. */
 export const mergedStage = 'merged' satisfies SoftwareStage;
 
-/** The board data of the software recipe: the merge word is the queue key. */
+/** The board data of the software recipe. */
 export const softwareBoard: RecipeBoard = {
   queueKey: softwareQueueKey,
   stages: softwareStages,

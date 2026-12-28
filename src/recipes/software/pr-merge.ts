@@ -3,32 +3,25 @@ import { displayLine, type CommandOutput } from '../../cli/output.js';
 import type { Given } from '../../cli/table.js';
 import type { Deps } from '../../core/deps.js';
 import { ok } from '../../core/result.js';
-import { commandLines, commands, commandText, eventFile, flags, flagText } from '../../names.js';
-import type { EventFileInput } from '../../report/event-file.js';
+import { commandLines, commands, commandText, flags, flagText } from '../../names.js';
 import type { RecipeHost, RecipeProject, WorkHost } from '../entry.js';
 import { checkOutcomeOf } from './check.js';
 import { confirmMerged, runMerge, type MergeConfirmation, type MergeTarget } from './github-merge.js';
 import { mergeCheck, parsePrNumber } from './github-pr.js';
-import { mergeWorkFor, type MergeWork, type ReadinessStop } from './merge-ready.js';
+import { mergeWorkFor, type MergeItem, type MergeWork, type ReadinessStop } from './merge-ready.js';
 import {
-  checkReasons, checkRemedies, checkWords, mergeEventSchemaId, mergeMethods, prCommands, prFlags, prMergeCommand, prMergeLimits,
-  prMergeSchemaId, prMergeWords, readinessKinds, softwareProjectKeys,
+  checkReasons, checkRemedies, checkWords, mergeMethods, prFlags, prMergeCommand, prMergeLimits, prMergeSchemaId, prMergeWords,
+  softwareProjectKeys,
 } from './words.js';
 
 const COMMAND = commands.pr;
 const USAGE_HINT = `Run "${commandText(commands.pr)} ${flagText(flags.help)}".`;
 
-interface ConfirmedMerge extends MergeTarget {
-  readonly mergeCommit: string | null;
-}
-
-type EventOutcome =
-  | { readonly kind: 'done' | 'warning' }
-  | { readonly kind: 'stop'; readonly line: string; readonly remedy: string };
 type MergeOutcome =
-  | { readonly kind: 'merged' | 'already-recorded'; readonly event: EventOutcome }
-  | Exclude<MergeConfirmation, { kind: 'merged' }>
-  | { readonly kind: 'merged-not-recorded'; readonly stop: boolean; readonly line: string; readonly remedy: string | null };
+  | { readonly kind: 'merged' | 'already-recorded' }
+  | { readonly kind: 'merged-no-item'; readonly reason: string }
+  | { readonly kind: 'merged-not-recorded'; readonly line: string; readonly remedy: string | null }
+  | Exclude<MergeConfirmation, { kind: 'merged' }>;
 
 interface MergeArgs {
   readonly number: number;
@@ -56,33 +49,16 @@ const parseMerge = (words: readonly string[], given: Given): CliResult<MergeArgs
   });
 };
 
-const eventOf = (target: ConfirmedMerge, item: string, at: string): EventFileInput => ({
-  name: `${prCommands.merge}-${target.number}-${target.head}${eventFile.suffix}`,
-  fields: {
-    schema: mergeEventSchemaId, kind: prCommands.merge, item, pr: target.number, head: target.head, merge_commit: target.mergeCommit, at,
-  },
-});
-
-const writeMergeEvent = async (deps: Deps, work: WorkHost, target: ConfirmedMerge, item: string): Promise<EventOutcome> => {
-  const event = await work.writeEvent(eventOf(target, item, deps.now().toISOString()));
-  if (event.ok && event.value !== 'skipped') return { kind: 'done' };
-  if (!event.ok && event.error.kind === 'safety') {
-    return { kind: 'stop', line: `${prMergeWords.eventStop} ${displayLine(event.error.message, prMergeLimits.maxErrorChars)}`, remedy: event.error.hint };
-  }
-  return { kind: 'warning' };
-};
-
-const recordMerge = async (deps: Deps, work: WorkHost, target: ConfirmedMerge, item: string, project: string): Promise<MergeOutcome> => {
-  const recorded = await work.record({ item, ref: String(target.number), head: target.head, project });
-  if (!recorded.ok) {
-    const { kind, message, hint } = recorded.error;
-    return {
-      kind: 'merged-not-recorded', stop: kind === 'safety', line: `${prMergeWords.recordError} ${displayLine(message, prMergeLimits.maxErrorChars)}`,
-      remedy: hint === undefined ? null : displayLine(hint, prMergeLimits.maxErrorChars),
-    };
-  }
-  const event = await writeMergeEvent(deps, work, target, item);
-  return { kind: recorded.value.recorded.changed ? 'merged' : 'already-recorded', event };
+/** Record a merge that is done. The outcome tells a missing record from a merge that has no item to record. */
+const recordMerge = async (work: WorkHost, target: MergeTarget, item: MergeItem, project: string): Promise<MergeOutcome> => {
+  if (item.kind === 'none') return { kind: 'merged-no-item', reason: item.reason };
+  const recorded = await work.record({ item: item.id, ref: String(target.number), head: target.head, project });
+  if (recorded.ok) return { kind: recorded.value.recorded.changed ? 'merged' : 'already-recorded' };
+  const { message, hint } = recorded.error;
+  return {
+    kind: 'merged-not-recorded', line: `${prMergeWords.recordError} ${displayLine(message, prMergeLimits.maxErrorChars)}`,
+    remedy: hint === undefined ? null : displayLine(hint, prMergeLimits.maxErrorChars),
+  };
 };
 
 interface OutputTarget {
@@ -91,52 +67,51 @@ interface OutputTarget {
 }
 
 const mergeOutput = (
-  { number, head }: OutputTarget, result: string, exitCode: number, lines: readonly string[], fields: Record<string, unknown>, warnings: readonly string[] = [],
+  { number, head }: OutputTarget, result: string, exitCode: number, lines: readonly string[], fields: Record<string, unknown>, alwaysPrint = false,
 ): CommandOutput => ({
-  lines: lines.map((text) => ({ level: 'text', text })),
+  lines: lines.map((text) => ({ level: 'text', text, alwaysPrint })),
   json: { schema: prMergeSchemaId, result, pr: number, head, ...fields },
-  warnings,
+  warnings: [],
   failed: exitCode !== 0,
   exitCode,
 });
 
 interface MergeReport {
   readonly target: MergeTarget;
-  readonly item: string;
+  readonly item: MergeItem;
   readonly state: readonly string[];
   readonly project: string;
   /** The error of the merge call, or null for a call that ended well. */
   readonly callError: string | null;
 }
 
-/** Keep the post-write verdict first, even when the outbox stops the command. */
 const outputOf = ({ target, item, state, project, callError }: MergeReport, outcome: MergeOutcome): CommandOutput => {
   const verdict = prMergeWords[outcome.kind];
   // An item without a worker record needs an explicit project. A PR number alone can name another repo's PR.
-  const recordCommand = `"${commandText(commandLines.itemRecord)} ${item} ${flagText(flags.ref)} ${target.number} ${flagText(flags.project)} ${project}"`;
+  const projectWords = `${flagText(flags.project)} ${project}`;
+  const again = `"${prMergeCommand} ${target.number} ${projectWords}"`;
+  const recordLine = (when: string): readonly string[] => item.kind === 'none' ? [] : [
+    `${when} run "${commandText(commandLines.itemRecord)} ${item.id} ${flagText(flags.ref)} ${target.number} ${projectWords}".`,
+  ];
   const failedCall = callError === null ? [] : [callError];
-  const fields = { item, state, ...(callError === null ? {} : { error: callError }) };
+  const fields = { item: item.kind === 'none' ? null : item.id, state, ...(callError === null ? {} : { error: callError }) };
   switch (outcome.kind) {
     case 'merged':
-    case 'already-recorded': {
-      const { event } = outcome;
-      const stop = event.kind === 'stop' ? { stop: event.line, remedy: event.remedy } : null;
-      return mergeOutput(target, outcome.kind, stop === null ? 0 : exitCodeOf.safety,
-        [verdict, ...(stop === null ? [] : [stop.stop, stop.remedy])], { ...fields, event: event.kind, ...stop },
-        event.kind === 'warning' ? [prMergeWords.eventWarning] : []);
-    }
+    case 'already-recorded':
+      return mergeOutput(target, outcome.kind, 0, [verdict], fields);
+    case 'merged-no-item':
+      return mergeOutput(target, outcome.kind, 0, [verdict, `${prMergeWords.noItem} ${outcome.reason}.`], { ...fields, noItem: outcome.reason }, true);
     case 'merged-not-recorded': {
-      const { stop, line, remedy } = outcome;
-      return mergeOutput(target, outcome.kind, stop ? exitCodeOf.safety : exitCodeOf.failure,
-        [verdict, line, ...(remedy === null ? [] : [remedy]), `If GitHub merged ${target.head}, run ${recordCommand}.`],
-        { ...fields, recordError: line, ...(remedy === null ? {} : { remedy }) });
+      const { line, remedy } = outcome;
+      return mergeOutput(target, outcome.kind, exitCodeOf.failure, [verdict, line, ...(remedy === null ? [] : [remedy]), ...recordLine(`To record the merge, run ${again} again, or`)],
+        { ...fields, recordError: line, ...(remedy === null ? {} : { remedy }) }, true);
     }
     case 'head-moved':
       return mergeOutput(target, outcome.kind, exitCodeOf['not-ready'], [verdict, checkReasons.headMoved, ...failedCall, checkRemedies.head],
         { ...fields, currentHead: outcome.head });
     case 'not-merged':
       return mergeOutput(target, outcome.kind, exitCodeOf.failure,
-        [verdict, ...(callError === null ? [`If GitHub merges the PR, run ${recordCommand}.`] : [callError, prMergeWords.checkState])], fields);
+        [verdict, ...(callError === null ? recordLine('If GitHub merges the PR,') : [callError, prMergeWords.checkState])], fields);
     case 'unknown':
       return mergeOutput(target, outcome.kind, exitCodeOf.failure, [verdict, ...failedCall, prMergeWords.checkState], fields);
     default: return outcome satisfies never;
@@ -145,22 +120,19 @@ const outputOf = ({ target, item, state, project, callError }: MergeReport, outc
 
 const stopOutputOf = ({ number, head }: MergeArgs, stop: ReadinessStop): CommandOutput => {
   const { result, exitCode, reasons, remedy, head: currentHead } = checkOutcomeOf(stop);
-  const lookup = stop.kind === readinessKinds.lookup;
-  return mergeOutput({ number, head: head ?? null }, lookup ? stop.kind : result, lookup ? exitCodeOf.failure : exitCode,
+  return mergeOutput({ number, head: head ?? null }, result, exitCode,
     [checkWords[result], ...reasons, ...(remedy === null ? [] : [remedy])], { reasons, remedy, currentHead: currentHead ?? null });
 };
 
 const mergeMethodOf = (project: RecipeProject) => mergeMethods.find((value) => value === project[softwareProjectKeys.mergeMethod]);
 
-const finishMerge = async (deps: Deps, work: WorkHost, args: MergeArgs, read: MergeWork): Promise<CliResult<CommandOutput>> => {
-  const { pr, project, state } = read;
-  const item = read.item.id;
+const finishMerge = async (
+  deps: Deps, work: WorkHost, args: MergeArgs, project: RecipeProject, read: MergeWork,
+): Promise<CliResult<CommandOutput>> => {
+  const { pr, item, state } = read;
   const target = { repo: read.repo, number: args.number, head: pr.headRefOid };
   const report = { target, item, state, project: project.id, callError: null };
-  if (read.merged) {
-    const outcome = await recordMerge(deps, work, { ...target, mergeCommit: pr.mergeCommit?.oid ?? null }, item, project.id);
-    return ok(outputOf(report, outcome));
-  }
+  if (read.merged) return ok(outputOf(report, await recordMerge(work, target, item, project.id)));
   const method = mergeMethodOf(project);
   if (method === undefined) return failure('The project merge method is invalid.', checkRemedies.node);
   // Show the head before the call, even if the call fails.
@@ -175,11 +147,10 @@ const finishMerge = async (deps: Deps, work: WorkHost, args: MergeArgs, read: Me
   if (!called.ok && called.error.kind === 'usage') return called;
   const confirmed = await confirmMerged(deps, target);
   if (confirmed.kind !== 'merged') return ok(outputOf({ ...report, callError: called.ok ? null : called.error.message }, confirmed));
-  const outcome = await recordMerge(deps, work, { ...target, mergeCommit: confirmed.mergeCommit }, item, project.id);
-  return ok(outputOf(report, outcome));
+  return ok(outputOf(report, await recordMerge(work, target, item, project.id)));
 };
 
-/** Read the PR, show its state, merge the head that the read gave, and record the merge on the board. */
+/** Read the PR, show its state, merge the head that the read gave, and record the merge on the board when it has the item. */
 export const runPrMerge = async (host: RecipeHost, deps: Deps, words: readonly string[], given: Given): Promise<CliResult<CommandOutput>> => {
   const parsed = parseMerge(words, given);
   if (!parsed.ok) return parsed;
@@ -190,5 +161,5 @@ export const runPrMerge = async (host: RecipeHost, deps: Deps, words: readonly s
   const project = work.project(args.project);
   if (!project.ok) return project;
   const read = await mergeWorkFor(deps, work, { pr: args.number, head: args.head, project: project.value });
-  return read.kind === 'work' ? finishMerge(deps, work, args, read) : ok(stopOutputOf(args, read));
+  return read.kind === 'work' ? finishMerge(deps, work, args, project.value, read) : ok(stopOutputOf(args, read));
 };

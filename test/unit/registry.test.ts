@@ -1,7 +1,11 @@
+import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { sha256Hex } from '../../src/blocks/managed.js';
+import { ensureSessionSettings } from '../../src/state/session-settings.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
 import { files, schemaIds, workerRecord } from '../../src/names.js';
+import { pruneKeptTexts } from '../../src/state/kept-texts.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { ok } from '../../src/core/result.js';
 import {
@@ -11,6 +15,8 @@ import {
   readWorkerRecord,
   removeWorkerRecord,
   requireRecord,
+  setWorkerSettings,
+  workerSettingsBackupsOf,
   workerFolderOf,
   workerProjectOf,
   writeWorkerRecord,
@@ -247,22 +253,6 @@ describe('writeWorkerRecord', () => {
     expect(errorOf(result).message).not.toContain('secret-branch-value');
   });
 
-  it('stops with a security refusal when the workers folder is a link, and writes nothing', async () => {
-    const deps = make({ links: { [WORKERS]: '/elsewhere' } });
-    deps.seedDir(WORKERS);
-    const before = snapshot(deps);
-    expect(errorOf(await writeWorkerRecord(deps, HOME, worker())).kind).toBe('safety');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with a security refusal when the folder of the worker is a link, and writes nothing', async () => {
-    const deps = make({ links: { [`${WORKERS}/web-search`]: '/elsewhere' } });
-    deps.seedDir(WORKERS);
-    const before = snapshot(deps);
-    expect(errorOf(await writeWorkerRecord(deps, HOME, worker())).kind).toBe('safety');
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('fails when the workers folder is a file', async () => {
     const deps = make();
     deps.seed(WORKERS, 'x');
@@ -361,97 +351,26 @@ describe('readWorkerRecord', () => {
     expect(JSON.stringify(read)).not.toContain('secret');
   });
 
-  describe('a record whose work copy or branch is not the one that the project and the id give', () => {
+  describe('the work copy and the branch of a record', () => {
     const EXPECTED_COPY = `${HOME}/work-copies/web/web-search`;
 
     it.each([
-      ['the home folder of the user', '/Users/someone'],
-      ['the factory folder', HOME],
-      ['the coordinator folder', `${HOME}/coordinator`],
-      ['the clone of the project', `${HOME}/web`],
-      ['a folder of another project', `${HOME}/work-copies/api/web-search`],
-      ['the folder of another worker', `${HOME}/work-copies/web/other`],
-      ['the folder of the project, with no id', `${HOME}/work-copies/web`],
-      ['a folder below the work copy', `${EXPECTED_COPY}/sub`],
-      ['a path with a dot-dot part that leads to the work copy', `${HOME}/work-copies/web/../web/web-search`],
-      ['a path with a dot part', `${HOME}/work-copies/web/./web-search`],
-      ['a path with a double slash', `${HOME}/work-copies//web/web-search`],
-      ['a path with a trailing slash', `${EXPECTED_COPY}/`],
-      ['the work copy of the same name in another factory folder', '/other/node/work-copies/web/web-search'],
-    ])('gives invalid, marked as a mismatch, for a work copy that is %s', async (_name, workCopy) => {
+      ['the factory folder', { work_copy: HOME }],
+      ['a folder of another project', { work_copy: `${HOME}/work-copies/api/web-search` }],
+      ['the same place in another factory folder', { work_copy: '/other/node/work-copies/web/web-search' }],
+      ['another branch', { branch: 'main' }],
+    ])('come from the project and the id, also when the file holds %s', async (_name, change) => {
       const deps = make();
-      seedRecord(deps, 'web-search', { work_copy: workCopy });
-      const read = await readOf(deps);
-      expect(read).toMatchObject({ state: 'invalid', mismatch: true });
-      expect(JSON.stringify(read)).toContain('work copy');
-      expect(JSON.stringify(read)).toContain(EXPECTED_COPY);
-    });
-
-    it.each([
-      ['the branch of another worker', 'worker/other'],
-      ['a branch of the project', 'main'],
-      ['a branch with another prefix', 'factory/web-search'],
-      ['the branch with a part below it', 'worker/web-search/x'],
-    ])('gives invalid, marked as a mismatch, for a branch that is %s', async (_name, branch) => {
-      const deps = make();
-      seedRecord(deps, 'web-search', { branch });
-      const read = await readOf(deps);
-      expect(read).toMatchObject({ state: 'invalid', mismatch: true });
-      expect(JSON.stringify(read)).toContain('branch');
-      expect(JSON.stringify(read)).toContain('worker/web-search');
-    });
-
-    it('gives valid for the work copy and the branch that the project and the id give', async () => {
-      const deps = make();
-      seedRecord(deps);
+      seedRecord(deps, 'web-search', change);
       expect(await readOf(deps)).toMatchObject({ state: 'valid', record: { workCopy: EXPECTED_COPY, branch: 'worker/web-search' } });
     });
 
-    it('checks the work copy against the factory folder that the caller names', async () => {
+    it('follow the factory folder that the caller names', async () => {
       const deps = make();
-      seedRecord(deps);
-      expect(valueOf(await readWorkerRecord(deps, '/h/other', 'web-search'))).toMatchObject({ state: 'absent' });
-      deps.seed(`/h/other/.factory/workers/web-search/worker.json`, `${JSON.stringify(fileOf())}\n`);
-      expect(valueOf(await readWorkerRecord(deps, '/h/other', 'web-search'))).toMatchObject({ state: 'invalid', mismatch: true });
+      deps.seed('/h/other/.factory/workers/web-search/worker.json', `${JSON.stringify(fileOf())}\n`);
+      expect(valueOf(await readWorkerRecord(deps, '/h/other', 'web-search')))
+        .toMatchObject({ state: 'valid', record: { workCopy: '/h/other/work-copies/web/web-search' } });
     });
-
-    it('marks no other invalid record as a mismatch', async () => {
-      const deps = make();
-      seedRecord(deps, 'web-search', { branch: '-x' });
-      expect(await readOf(deps)).not.toHaveProperty('mismatch');
-    });
-
-    it('does not repeat the written value in the reason', async () => {
-      const deps = make();
-      seedRecord(deps, 'web-search', { work_copy: '/secret-folder-value', branch: 'secret-branch-value' });
-      expect(JSON.stringify(await readOf(deps))).not.toContain('secret');
-      seedRecord(deps, 'web-search', { branch: 'secret-branch-value' });
-      expect(JSON.stringify(await readOf(deps))).not.toContain('secret');
-    });
-
-    it('names the worker in the list of invalid records, and lists the valid records all the same', async () => {
-      const deps = make();
-      seedRecord(deps, 'api-fix', { project: 'api' });
-      seedRecord(deps, 'web-search', { work_copy: HOME });
-      const list = await listOf(deps);
-      expect(list.workers.map((entry) => entry.id)).toEqual(['api-fix']);
-      expect(list.invalid).toHaveLength(1);
-      expect(list.invalid[0]).toMatchObject({ name: 'web-search' });
-      expect(list.invalid[0]?.reason).toContain('work copy');
-    });
-  });
-
-  it('gives invalid for a file that is a link, a folder that is a link and a workers folder that is a link, and reads no file', async () => {
-    for (const link of [recordPath('web-search'), `${WORKERS}/web-search`, WORKERS]) {
-      const deps = make({ links: { [link]: '/elsewhere' } });
-      seedRecord(deps);
-      const reads: string[] = [];
-      const watched = withFsWatch(deps, (method, path) => {
-        if (method.startsWith('read')) reads.push(path);
-      });
-      expect(valueOf(await readWorkerRecord(watched, HOME, 'web-search'))).toMatchObject({ state: 'invalid' });
-      expect(reads).toEqual([]);
-    }
   });
 
   it('gives invalid when the record path is a folder', async () => {
@@ -515,68 +434,60 @@ describe('requireRecord: the command in the remedy', () => {
     expect(hint).toContain('Then run "factory worker reset ID --clear" with the id of one of them.');
   });
 
-  it('puts the tail after the id in the remedy of a record of another work copy', async () => {
-    const deps = make();
-    seedRecord(deps, 'web-search', { work_copy: '/elsewhere/copy' });
-    const hint = hintOf(await requireRecord(deps, HOME, 'web-search', AGAIN, '--clear'));
-    expect(hint).toContain('Then run "factory worker reset web-search --clear" again.');
-  });
-
   it('keeps the remedy with the id only when it has no tail', async () => {
-    const deps = make();
-    seedRecord(deps, 'web-search', { work_copy: '/elsewhere/copy' });
-    expect(hintOf(await requireRecord(deps, HOME, 'web-search', AGAIN))).toContain('Then run "factory worker reset web-search" again.');
     expect(hintOf(await requireRecord(make(), HOME, 'web-search', AGAIN))).toContain('Then run "factory worker reset ID" with the id of one of them.');
   });
 });
 
 describe('removeWorkerRecord (the free of a worker)', () => {
-  it('removes the folder of the worker with its record, its pointer and its inbox, and keeps the folders of the other workers', async () => {
+  it('removes the record, pointer, hold word and empty folders, but keeps other workers', async () => {
     const deps = make();
     seedRecord(deps, 'web-search');
     seedRecord(deps, 'api-fix', { project: 'api' });
     deps.seed(`${WORKERS}/web-search/last-session`, 'a3f1c2d4-1b2c-4d5e-8f90-123456789abc\n');
-    deps.seed(`${WORKERS}/web-search/inbox/0001.md`, 'hello\n');
-    expect(valueOf(await removeWorkerRecord(deps, HOME, 'web-search'))).toBeUndefined();
+    deps.seed(`${WORKERS}/web-search/hold-word`, 'parked\n');
+    deps.seedDir(`${WORKERS}/web-search/inbox`);
+    const removed = await removeWorkerRecord(deps, HOME, 'web-search');
+    expect(removed.ok).toBe(true);
     expect([...deps.files.keys()].filter((path) => path.startsWith(`${WORKERS}/web-search`))).toEqual([]);
     expect(deps.dirs.has(`${WORKERS}/web-search`)).toBe(false);
     expect(deps.files.has(recordPath('api-fix'))).toBe(true);
   });
 
+  it('keeps work not moved by the caller and the folder does not reserve the id', async () => {
+    const deps = make();
+    seedRecord(deps, 'web-search');
+    const folder = `${WORKERS}/web-search`;
+    deps.seed(`${folder}/inbox/0001.md`, 'hello\n');
+    deps.seed(`${folder}/extra.txt`, 'other work\n');
+    expect((await removeWorkerRecord(deps, HOME, 'web-search')).ok).toBe(true);
+    expect(deps.files.get(`${folder}/inbox/0001.md`)).toBe('hello\n');
+    expect(deps.files.get(`${folder}/extra.txt`)).toBe('other work\n');
+    expect(await listOf(deps)).toEqual({ workers: [], invalid: [{ name: 'web-search', reason: 'the folder has no worker.json' }] });
+    expect((await writeWorkerRecord(deps, HOME, worker())).ok).toBe(true);
+    expect((await listOf(deps)).workers.map(({ id }) => id)).toEqual(['web-search']);
+    expect(deps.files.get(`${folder}/extra.txt`)).toBe('other work\n');
+  });
+
   it('is done already for a folder that is not there', async () => {
     const deps = make();
     deps.seedDir(WORKERS);
-    expect(valueOf(await removeWorkerRecord(deps, HOME, 'web-search'))).toBeUndefined();
+    expect((await removeWorkerRecord(deps, HOME, 'web-search')).ok).toBe(true);
   });
 
-  it('stops with exit 4 and removes nothing when the folder of the worker is a link', async () => {
-    const deps = make({ links: { [`${WORKERS}/web-search`]: '/elsewhere' } });
-    seedRecord(deps, 'web-search');
-    const before = snapshot(deps);
-    expect(errorOf(await removeWorkerRecord(deps, HOME, 'web-search')).kind).toBe('safety');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with exit 4 and removes nothing when the workers folder is a link', async () => {
-    const deps = make({ links: { [WORKERS]: '/elsewhere' } });
-    seedRecord(deps, 'web-search');
-    const before = snapshot(deps);
-    expect(errorOf(await removeWorkerRecord(deps, HOME, 'web-search')).kind).toBe('safety');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('removes nothing for an id that is not a slug, and touches no path', async () => {
+  it.each(['../node', '..', '.', '', 'web-search/inbox', '/w'])('removes nothing for the id %j, which is not a slug, and touches no path', async (id) => {
     const deps = make();
     seedRecord(deps, 'web-search');
+    const files = new Map(deps.files);
     const seen: string[] = [];
-    const result = await removeWorkerRecord(withFsWatch(deps, (_method, path) => seen.push(path)), HOME, '../node');
+    const result = await removeWorkerRecord(withFsWatch(deps, (_method, path) => seen.push(path)), HOME, id);
     expect(errorOf(result).kind).toBe('failure');
     expect(seen).toEqual([]);
-    expect(deps.files.has(recordPath('web-search'))).toBe(true);
+    expect(new Map(deps.files)).toEqual(files);
   });
 });
 
-describe('readCheckedFile: the cause of a file that is not valid', () => {
+describe('readCheckedFile: the reason of a file that is not valid', () => {
   const FOLDER = '/h/node/.factory/resume';
   const FILE = `${FOLDER}/demo.md`;
   const folders = [{ path: FOLDER, what: 'the resume folder' }];
@@ -585,13 +496,13 @@ describe('readCheckedFile: the cause of a file that is not valid', () => {
 
   const readOfDeps = async (deps: Deps) => valueOf(await readCheckedFile(deps, folders, file, MAX));
 
-  /** The deps with `lstat` of one path answered by the test: for a kind that the fake file system has no way to make. */
+  /** The deps with `stat` of one path answered by the test: for a kind that the fake file system has no way to make. */
   const withKind = (deps: FakeDeps, path: string, kind: 'other'): Deps => ({
     ...deps,
-    fs: { ...deps.fs, lstat: async (asked: string) => (asked === path ? ok(kind) : deps.fs.lstat(asked)) },
+    fs: { ...deps.fs, stat: async (asked: string) => (asked === path ? ok(kind) : deps.fs.stat(asked)) },
   });
 
-  it('gives the text of a regular file inside the limit, and no cause', async () => {
+  it('gives the text of a regular file inside the limit', async () => {
     const deps = make();
     deps.seed(FILE, 'resume');
     expect(await readOfDeps(deps)).toEqual({ state: 'text', text: 'resume' });
@@ -604,42 +515,29 @@ describe('readCheckedFile: the cause of a file that is not valid', () => {
     expect(await readOfDeps(make())).toEqual({ state: 'absent' });
   });
 
-  it('gives the cause link for a file that is a link', async () => {
-    const deps = make({ links: { [FILE]: '/elsewhere/demo.md' } });
-    deps.seedDir(FOLDER);
-    deps.seed('/elsewhere/demo.md', 'resume');
-    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', cause: 'link', reason: 'the resume file is a link' });
-  });
-
-  it('gives the cause link for a folder of the chain that is a link, and reads no file below it', async () => {
-    const deps = make({ links: { [FOLDER]: '/elsewhere' } });
-    deps.seed(FILE, 'resume');
-    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', cause: 'link', reason: 'the resume folder is a link' });
-  });
-
-  it('gives the cause wrong-kind for a file that is a folder', async () => {
+  it('gives the reason for a file that is a folder', async () => {
     const deps = make();
     deps.seedDir(FILE);
-    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', cause: 'wrong-kind', reason: 'the resume file is not a file' });
+    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', reason: 'the resume file is not a file' });
   });
 
-  it('gives the cause wrong-kind for a folder of the chain that is a file', async () => {
+  it('gives the reason for a folder of the chain that is a file', async () => {
     const deps = make();
     deps.seed(FOLDER, 'not a folder');
-    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', cause: 'wrong-kind', reason: 'the resume folder is not a folder' });
+    expect(await readOfDeps(deps)).toMatchObject({ state: 'invalid', reason: 'the resume folder is not a folder' });
   });
 
-  it('gives the cause wrong-kind for a file that is neither a regular file nor a folder (a FIFO or a device)', async () => {
+  it('gives the reason for a file that is neither a regular file nor a folder (a FIFO or a device)', async () => {
     const deps = make();
     deps.seedDir(FOLDER);
-    expect(await readOfDeps(withKind(deps, FILE, 'other'))).toMatchObject({ state: 'invalid', cause: 'wrong-kind' });
+    expect(await readOfDeps(withKind(deps, FILE, 'other'))).toMatchObject({ state: 'invalid', reason: 'the resume file is not a file' });
   });
 
-  it('gives the cause size for a file above the limit, and reads none of its text', async () => {
+  it('gives the reason for a file above the limit, and reads none of its text', async () => {
     const deps = make();
     deps.seed(FILE, 'x'.repeat(MAX + 1));
     const read = await readOfDeps(deps);
-    expect(read).toMatchObject({ state: 'invalid', cause: 'size', reason: `larger than ${MAX} bytes` });
+    expect(read).toMatchObject({ state: 'invalid', reason: `larger than ${MAX} bytes` });
     expect(read).not.toHaveProperty('text');
   });
 
@@ -727,7 +625,7 @@ describe('listWorkerRecords', () => {
     expect(list.invalid).toEqual([{ name: 'half-made', reason: `the folder has no ${files.workerRecord}` }]);
   });
 
-  it('names an entry that is a file, an entry that is a link and an entry that is not a slug, and does not follow the link', async () => {
+  it('names an entry that is a file, a linked folder with no record and an entry that is not a slug', async () => {
     const deps = make({ links: { [`${WORKERS}/linked`]: '/elsewhere' } });
     seedRecord(deps, 'api-fix');
     deps.seed(`${WORKERS}/notes`, 'x');
@@ -757,13 +655,6 @@ describe('listWorkerRecords', () => {
     const list = valueOf(await listWorkerRecords(broken, HOME));
     expect(list.workers.map((entry) => entry.id)).toEqual(['docs']);
     expect(list.invalid.map((entry) => entry.name)).toEqual(['api-fix']);
-  });
-
-  it('stops with a security refusal when the workers folder is a link', async () => {
-    const deps = make({ links: { [WORKERS]: '/elsewhere' } });
-    deps.seedDir(WORKERS);
-    seedRecord(deps);
-    expect(errorOf(await listWorkerRecords(deps, HOME)).kind).toBe('safety');
   });
 
   it('fails when the workers folder is a file', async () => {
@@ -799,5 +690,54 @@ describe('listWorkerRecords', () => {
     const before = snapshot(deps);
     await listOf(deps);
     expect(snapshot(deps)).toBe(before);
+  });
+});
+
+describe('the settings backup that a worker record names', () => {
+  it('keeps the old owner values and a permission added during the backup', async () => {
+    const deps = make({ env: { HOME: '/owner' } });
+    const folder = '/owner/app';
+    const file = join(folder, '.claude', 'settings.local.json');
+    const backupFolder = layoutOf(HOME).backupsDir;
+    const prior = { statusLine: { type: 'command', command: 'my-line' } };
+    const newest = { ...prior, permissions: { allow: ['Read'] } };
+    deps.seed(file, JSON.stringify(prior));
+    const record = valueOf(await writeWorkerRecord(deps, HOME, { id: 'alpha', folder }));
+    if (record.folder === undefined) throw new Error('expected a folder worker');
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method === 'writeTextExclusive' && path.startsWith(`${backupFolder}/`)) deps.seed(file, JSON.stringify(newest));
+    });
+
+    const outcome = valueOf(await ensureSessionSettings(watched, {
+      home: HOME, folder, workerId: record.id, folderRecord: record, command: 'start', idleCompaction: true,
+    }, false));
+
+    const text = deps.files.get(file) ?? '';
+    expect(JSON.parse(text)).toMatchObject({ permissions: newest.permissions, idleCompaction: true });
+    const current = valueOf(await requireRecord(deps, HOME, record.id, 'start'));
+    const facts = current.settings;
+    expect(facts).toMatchObject({ before: { backup: expect.any(String) }, sha256: sha256Hex(text), idle: true });
+    if (facts === undefined || !('backup' in facts.before)) throw new Error('expected a settings backup');
+    const backup = join(backupFolder, facts.before.backup);
+    expect(deps.files.get(backup)).toBe(JSON.stringify(newest));
+    expect(outcome).toMatchObject({ kept: { path: backup, replaced: ['statusLine'] } });
+  });
+
+  it('stays when the older backups go, and the older ones that no record names go', async () => {
+    const deps = make();
+    const names = Array.from({ length: 13 }, (_, day) => `2030-01-${String(day + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-alpha.json`);
+    const pathOf = (name: string): string => `${layoutOf(HOME).backupsDir}/${name}`;
+    for (const name of names) deps.seed(pathOf(name), `{"statusLine":"${name}"}`);
+    const [named = '', ...others] = names;
+    const written = await writeWorkerRecord(deps, HOME, { id: 'alpha', folder: '/owner/app' });
+    if (!written.ok || written.value.folder === undefined) throw new Error('the record was not written');
+    const facts = { before: { backup: named }, sha256: 'a'.repeat(64), idle: false };
+    expect((await setWorkerSettings(deps, HOME, written.value, facts)).ok).toBe(true);
+
+    expect(await pruneKeptTexts(deps, HOME, [], () => workerSettingsBackupsOf(deps, HOME))).toEqual([]);
+
+    const left = names.filter((name) => deps.files.has(pathOf(name)));
+    expect(left).toEqual([named, ...others.slice(-10)]);
+    expect(deps.files.get(pathOf(named))).toBe(`{"statusLine":"${named}"}`);
   });
 });

@@ -37,8 +37,8 @@ export interface StatusReport {
 }
 
 /**
- * What the last-seen line of the worker says. The line counts only when it belongs to this worker (`readOwnLastSeen`), as for
- * stop and resume. A line that is absent, not valid or not owned says nothing, and a line that cannot be read is a fault.
+ * What the last-seen line of the worker says. The read is the one of stop and resume (`readOwnLastSeen`). A line
+ * that is absent or not valid says nothing, and a line that cannot be read is a fault.
  */
 const lineOf = async (deps: Deps, home: string, id: string): Promise<LineRead> => {
   const read = await readOwnLastSeen(deps, home, id);

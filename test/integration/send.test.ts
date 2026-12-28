@@ -18,7 +18,7 @@ const script = async (path: string, lines: readonly string[]) => {
   await chmod(path, 0o755);
 };
 
-const start = async (endOnSecondList = false) => {
+const start = async (endOnList = false) => {
   const out = shellWord(lab.outDir);
   const driver = `${shellWord(process.execPath)} ${shellWord(TYPING_AGENT)}`;
   const paneScript = inLab('pane.sh');
@@ -32,11 +32,9 @@ const start = async (endOnSecondList = false) => {
   const bin = join(lab.box.root, 'bin');
   await script(join(bin, 'claude'), [
     '#!/bin/sh', 'test "$*" = "agents --json" || exit 1', `cd ${out} || exit 1`,
-    ...(endOnSecondList ? [
-      'if [ -e listed ]; then', '  read -r pid < agent-pid || exit 1', '  kill -TERM "$pid" || exit 1',
-      '  for n in 1 2 3 4 5 6 7 8 9 10; do',
-      '    if [ -s shell-ready ]; then echo "[]"; exit 0; fi', '    sleep 0.05', '  done', '  exit 1',
-      'fi', 'touch listed',
+    ...(endOnList ? [
+      'read -r pid < agent-pid || exit 1', 'kill -TERM "$pid" || exit 1',
+      'for n in 1 2 3 4 5 6 7 8 9 10; do', '  if [ -s shell-ready ]; then break; fi', '  sleep 0.05', 'done',
     ] : []),
     'cat sessions.json',
   ]);
@@ -99,10 +97,10 @@ describe.skipIf(!hasTmux)('factory send with a fake agent in a real pane', () =>
     expect(await output).toEqual(sent);
   });
 
-  it('types nothing when the agent ends and its shell takes over before the second check', async () => {
+  it('types nothing when the agent ended and only its shell is in the pane', async () => {
     const { send } = await start(true);
     expect(await send(['echo this must not reach the shell'])).toEqual({
-      code: 3, stdout: 'NOT SENT a1: the target changed\n', stderr: '',
+      code: 2, stdout: 'NOT SENT a1: the session has no pane\n', stderr: '',
     });
     await lab.waitForFile('shell-done');
     await expect(lab.box.read(inLab('shell-input'))).rejects.toMatchObject({ code: 'ENOENT' });

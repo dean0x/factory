@@ -46,14 +46,14 @@ import { requireOneLivePane } from './stop.js';
  * After the keys it waits for the hook line that proves the reset. The order, with the exit code of each refusal:
  *  1. the words of the command line: one worker id and one flag (exit 2), in `parseReset`;
  *  Before the tmux check, a valid record with a folder gives exit 2.
- *  2. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4);
- *  3. the record of the worker (exit 2, exit 4);
+ *  2. the tmux session of the node runs and belongs to this factory folder (exit 3);
+ *  3. the record of the worker (exit 2);
  *  4. the one live pane of the worker, which a summon does not show in the view window (exit 2, exit 3);
- *  5. the start of the pane process, then the hook events of the settings of the work copy (exit 3, exit 4 for a link), then the
+ *  5. the start of the pane process, then the hook events of the settings of the work copy (exit 3), then the
  *     role text that the session gets at its next start (exit 1 for a fault);
  *  6. the work is pushed after one fetch (exit 1);
- *  7. the resume notes of the worker (exit 3, exit 4);
- *  8. the pane is read and bound again, and it has the same process (exit 4, exit 3);
+ *  7. the resume notes of the worker (exit 3);
+ *  8. the pane is read and bound again, and it has the same process (exit 1, exit 3);
  *  9. the last-seen line of the worker, read after the bind: it is owned and has an event (exit 3), the session waits at its prompt
  *     (exit 1), and the line is later than the start of the pane process (exit 3);
  * 10. `typeLine`: the mode of the pane is read (exit 1 for a failed read, exit 3 for a pane in a mode of tmux), then the capture of the
@@ -151,7 +151,6 @@ export const requireOutOfView = (pane: BoundPane, { workerId }: WorkerTarget, ag
 /** The checks of the process of the pane and of the settings of its folder. The value is the start of the pane process. */
 export const requireFreshSession = async (
   deps: Deps,
-  home: string,
   record: WorkerRecord,
   pane: BoundPane,
   again: string,
@@ -159,7 +158,7 @@ export const requireFreshSession = async (
   const start = await paneProcessStart(deps, pane.pid, again);
   if (!start.ok) return start;
   if (record.folder !== undefined) {
-    const checked = await requireWorkerFolder(deps, home, record);
+    const checked = await requireWorkerFolder(deps, record);
     if (!checked.ok) return checked;
   }
   const hooks = await requireOwnHooks(deps, { folder: workerFolderOf(record), then: lineFor(commands.restart, record.id), worker: record.id });
@@ -215,8 +214,8 @@ export const requireSamePane = async (
   pane: BoundPane,
   again: string,
 ): Promise<CliResult<BoundPane>> => {
-  const { home, workerId } = target;
-  const bound = await requireBoundPane(deps, { home, paneId: pane.paneId, workerId, again });
+  const { workerId } = target;
+  const bound = await requireBoundPane(deps, { paneId: pane.paneId, workerId, again });
   if (!bound.ok) return bound;
   const now = bound.value;
   if (now.dead) {
@@ -300,7 +299,7 @@ const checkWorker = async (deps: Deps, request: ResetRequest, again: string, rec
   if (!live.ok) return live;
   const placed = requireOutOfView(live.value, request, again);
   if (!placed.ok) return placed;
-  const start = await requireFreshSession(deps, request.home, record, live.value, again);
+  const start = await requireFreshSession(deps, record, live.value, again);
   if (!start.ok) return start;
   const roleTextChecked = await requireRoleText(deps, { home, config, retry: commandText(again) });
   if (!roleTextChecked.ok) return roleTextChecked;
@@ -366,16 +365,11 @@ const ageText = (ms: number): string => {
 export const resetOutput = (outcome: ResetOutcome): CommandOutput => {
   const { workerId, kind, paneId, name, resumeAgeMs } = outcome;
   const text = (line: string): OutLine => ({ level: 'text', text: line });
-  const send = `send the next task with SendMessage to ${name}.`;
-  const next =
-    resetKinds[kind].newSession
-      ? `Run ListAgents and look for the session ${name}. If it is not in the list, run "${commandText(lineFor(commands.restart, workerId))}". Then ${send}`
-      : `Now ${send}`;
   return {
     lines: [
       { level: 'ok', text: `${capitalize(resetKinds[kind].done)} the session of the ${roles.worker} ${workerId} in the pane ${paneId}, and its session confirmed it.` },
       text(`The resume notes changed ${ageText(resumeAgeMs)} ago.`),
-      text(next),
+      text(`The session has the name ${name}. "${commandText(`${commands.send} ${workerId} TEXT`)}" gives it the next task.`),
     ],
     json: {
       schema: schemaIds.workerReset,

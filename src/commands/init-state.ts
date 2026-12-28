@@ -1,11 +1,10 @@
-import { dirname, join, relative } from 'node:path';
+import { dirname, join } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { gitInit, hasStateIdentity, requireNoReservedFilterNames, requireNoStateFilters, requireWorkTreeTop, stateHeadOf } from '../core/git.js';
+import { gitInit, hasStateIdentity, requireNoStateFilters, stateHeadOf } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
 import { createInFolder } from '../core/safe-write.js';
-import { commands, commandText, dirs, files, keptStateFolder, privateFile, program, stateLock } from '../names.js';
+import { commands, commandText, dirs, files, keptStateFolder, privateFile, stateLock } from '../names.js';
 import { landSave, prepareSave } from '../state/save.js';
 import { moveToFreePath, restoreFile } from '../upgrade/apply.js';
 import type { Layout } from '../state/layout.js';
@@ -13,39 +12,23 @@ import type { StateFile } from './init.js';
 
 const FIRST_COMMIT_MESSAGE = 'chore: initialize the state';
 
-export interface ShareBackup {
-  readonly path: string;
-}
-
-/** Save the full old root ignore file. The first state commit is already complete. */
-export const backupRootGitignore = async (deps: Deps, layout: Layout, text: string): Promise<CliResult<ShareBackup>> => {
-  const folder = await deps.fs.lstatInfo(layout.backupsDir);
-  if (!folder.ok) return folder;
-  if (folder.value !== null && (folder.value.kind !== 'dir' || folder.value.mode !== privateFile.folderMode ||
-      (deps.uid !== null && folder.value.uid !== deps.uid))) {
-    return failure(`cannot write in ${relative(layout.home, layout.backupsDir)}: it is not a private folder`);
-  }
+/** Save the full old root ignore file. The value is the path of the copy. The first state commit is already complete. */
+export const backupRootGitignore = async (deps: Deps, layout: Layout, text: string): Promise<CliResult<string>> => {
   const stamp = deps.now().toISOString().replace(/[:.]/g, '-');
   const target = {
-    parent: layout.stateDir,
     folder: layout.backupsDir,
     name: `${stamp}-root${files.gitignore}`,
     mode: privateFile.fileMode,
     folderMode: privateFile.folderMode,
   };
   const created = await createInFolder(deps, target, text);
-  return created.ok ? ok({ path: join(layout.backupsDir, target.name) }) : created;
+  return created.ok ? ok(join(layout.backupsDir, target.name)) : created;
 };
 
 /** Keep the files and Git data of a state folder that this run installed. */
 export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Promise<CliResult<string>> => {
   const stays = (cause: string) => failure(`${stateDir} stays in place. ${cause}`,
     `Look in ${stateDir} for your text. Move ${stateDir} outside ${home}, then run "${commandText(commands.init)}" again.`);
-  const parent = await deps.fs.lstat(home);
-  if (!parent.ok || parent.value !== 'dir') return stays(`The ${program} folder cannot be checked as a plain folder.`);
-  const kind = await deps.fs.lstat(stateDir);
-  if (!kind.ok) return stays(kind.error.message);
-  if (kind.value !== 'dir') return stays('The state path is not a plain folder.');
   for (let number = 1; number <= 100; number += 1) {
     const folder = join(home, `${dirs.state}.kept-${number}`);
     const found = await deps.fs.lstat(folder);
@@ -54,16 +37,13 @@ export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Prom
     const made = await deps.fs.mkdirOne(folder, privateFile.folderMode);
     if (!made.ok) return stays(made.error.message);
     const text = '*\n';
-    const ignore = await createInFolder(deps, { parent: home, folder, name: files.gitignore, mode: privateFile.fileMode }, text);
+    const ignore = await createInFolder(deps, { folder, name: files.gitignore, mode: privateFile.fileMode }, text);
     if (ignore.ok) {
       const target = join(folder, keptStateFolder);
-      const plain = await requireNoLinks(deps, home, [folder]);
-      const source = plain.ok ? await deps.fs.lstat(stateDir) : plain;
-      const moved = !source.ok ? source : source.value === 'dir' ? await moveToFreePath(deps, stateDir, target, commands.init)
-        : failure('The state path is not a plain folder.');
+      const moved = await moveToFreePath(deps, stateDir, target, commands.init);
       if (moved.ok) return ok(target);
       await restoreFile(deps, home, { path: ignore.value, text, previous: null });
-      if (plain.ok) await deps.fs.removeEmptyDir(folder);
+      await deps.fs.removeEmptyDir(folder);
       return stays(moved.error.message);
     }
     await deps.fs.removeEmptyDir(folder);
@@ -85,7 +65,7 @@ export interface MadeState {
  * Make the state folder. The state files go into a staging folder first. The staging folder becomes a git repo, holds
  * the first commit when git has an identity, and is then renamed onto the state path. The staging folder can sit in a
  * folder of a repo (the root repo), so a commit waits until the folder is the top of its own work tree.
- * The rename needs an absent target: a state folder that another program made during the run is never replaced. A run that
+ * The rename fails when the state path holds a file or a folder that is not empty, so it replaces no text. A run that
  * fails may leave the staging folder, and the caller removes it.
  */
 export const makeStateFolder = async (
@@ -106,10 +86,6 @@ export const makeStateFolder = async (
 
   const initialized = await gitInit(deps, staging);
   if (!initialized.ok) return initialized;
-  const top = await requireWorkTreeTop(deps, staging, dirs.state);
-  if (!top.ok) return top;
-  const names = await requireNoReservedFilterNames(deps, staging, commands.init);
-  if (!names.ok) return names;
   const paths = stateFiles.map(({ rel }) => rel);
   const filter = await requireNoStateFilters(deps, staging, new Set(paths), commands.init);
   if (!filter.ok) return filter;
@@ -134,9 +110,6 @@ export const makeStateFolder = async (
     warnings.push(...landed.warnings.map((warning) => warning.replace(`${staging}/`, `${layout.stateDir}/`)));
   }
 
-  const target = await deps.fs.lstat(layout.stateDir);
-  if (!target.ok) return target;
-  if (target.value !== null) return failure(`${dirs.state} was made by another program during the run`);
   const moved = await deps.fs.rename(staging, layout.stateDir);
   return moved.ok ? ok({ committed, warnings }) : moved;
 };

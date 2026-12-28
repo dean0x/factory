@@ -1,6 +1,6 @@
-import { exitCodeFor, failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -9,35 +9,31 @@ import { runnerWindowArgs, runnerWindowExitArgs, type PaneRow } from '../launch/
 import { tmuxStep } from '../launch/tmux-run.js';
 import {
   commands, commandText, env, flags, flagText, program,
-  refreshText, refreshWait, refreshWords, roles, schemaIds, workerRecord,
+  refreshText, refreshWait, refreshWords, roles, schemaIds,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { layoutOf } from '../state/layout.js';
-import { promptStateOf, readOwnCoordinatorResume, readOwnLastSeen, readWorkerLastSeen, type LastSeen } from '../workers/last-seen.js';
+import { promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, type LastSeen } from '../workers/last-seen.js';
 import { runsInside, workersWithPanes } from '../workers/lifecycle.js';
 import { readPanes, requireCoordinatorPane } from '../workers/panes.js';
 import {
-  cancelRefreshRun, cleanRefreshText, failUnclaimedRefreshRun, readRefreshRun, refreshActingRemedy, refreshResultCommand, refreshRunIsLive, scheduleRefreshRun,
+  cancelRefreshRun, cleanRefreshText, failUnclaimedRefreshRun, readRefreshRun, refreshActingRemedy, refreshResultCommand, refreshRunIsLive, scheduleRefreshRun, skippedRefresh,
   type RefreshCaller, type RefreshFault, type RefreshRole, type RefreshRunRecord, type RefreshWorkerPlan,
 } from '../workers/refresh-record.js';
 import { requireWorkerFolder } from '../workers/folder.js';
 import { withOwnProxies } from '../workers/launch.js';
 import { refreshExitCode, runRefresh, type RefreshTarget } from '../workers/refresh-run.js';
 import { readWorkerRecord } from '../workers/registry.js';
-import { readLiveSession, requireOwnHooks } from '../workers/session-checks.js';
-import { readWorkerPanes } from '../workers/slot.js';
-import { requireOneLivePane } from '../workers/stop.js';
-import { prepareRoot } from './launch-checks.js';
+import { readLiveCoordinator, readLiveSession } from '../workers/session-checks.js';
+import { prepareRoot, renderRoleBlocks } from './launch-checks.js';
 import { coordinatorLaunchWords, renderStartFiles } from './start.js';
 
 const REFRESH = commandText(commands.refresh);
 const CANCEL = commandText(`${commands.refresh} ${flagText(flags.cancel)}`);
 const SHOW_RESULT = `Run "${refreshResultCommand}" to see the last refresh run.`;
 const RETRY = `Run "${REFRESH}" again.`;
-const SKIP_REMEDY = `Check its pane. ${RETRY}`;
-const UPGRADE = `Run "${commandText(commands.upgrade)}" to check the ${roles.coordinator} hook settings. Then run "${REFRESH}" again.`;
 const END_WARNING = 'The background tasks, crons and watches of each restarted session end.';
-const INPUT_WARNING = 'Refresh cannot see unsent drafts or menus that send no hook event. Save drafts before refresh. Do not type in the panes until it ends.';
+const INPUT_WARNING = 'Refresh cannot see unsent drafts or menus that send no hook event.';
+const INPUT_ADVICE = 'Save drafts before refresh. Do not type in the panes until it ends.';
 const CLAIM_FAULT = 'the refresh runner did not claim its token in time';
 
 export interface RefreshOptions {
@@ -55,7 +51,7 @@ interface PlanRow {
   readonly role: RefreshRole;
   readonly pane: string;
   readonly state: PlanState;
-  readonly resume: 'owned' | 'not owned' | 'missing';
+  readonly resume: 'owned' | 'missing';
   readonly skip?: RefreshFault;
 }
 
@@ -68,9 +64,8 @@ const workerPlanOf = (rows: readonly PlanRow[]): RefreshWorkerPlan => {
   const workerIds: string[] = [];
   const skipped: RefreshWorkerPlan['skipped'][number][] = [];
   for (const { id, role, skip } of rows) {
-    if (role !== roles.worker) continue;
-    if (skip === undefined) workerIds.push(id);
-    else skipped.push({ role, id, status: 'skipped', ...skip });
+    if (skip !== undefined) skipped.push({ role, id, status: 'skipped', ...skip });
+    else if (role === roles.worker) workerIds.push(id);
   }
   return { workerIds, skipped };
 };
@@ -85,44 +80,32 @@ const stateOf = (line: LastSeen): PlanState => {
   return state === 'prompt' ? refreshWords.idle : state ?? 'unknown';
 };
 
-const checkWorker = async (
-  deps: Deps, { home, config }: RefreshTarget, panes: readonly PaneRow[], id: string,
-): Promise<CliResult<PlanRow | null>> => {
-  const bound = await readWorkerPanes(deps, { home, session: config.core.node.id, workerId: id, again: commands.refresh, panes });
-  if (!bound.ok) {
-    return exitCodeFor(bound.error) === 4 ? bound : usageError(bound.error.message, bound.error.hint ?? RETRY);
-  }
-  const live = requireOneLivePane(id, bound.value.live, commands.refresh);
-  if (!live.ok || live.value === null) return live.ok ? ok(null) : live;
-  const row = { id, role: roles.worker, pane: live.value.paneId } as const;
+/** A session with unknown state stays as it is, and the run goes on with the others. */
+const skipOf = (row: Omit<PlanRow, 'skip'>, error: CliError): PlanRow => {
+  const { warning, remedy } = skippedRefresh(row.role, row.id, error);
+  return { ...row, skip: { warning, remedy } };
+};
+
+/** The row of one worker with a live pane. A worker with no pane, no record, no folder or no session id gets a row with `skip`. */
+const checkWorker = async (deps: Deps, { home }: RefreshTarget, panes: readonly PaneRow[], id: string): Promise<PlanRow> => {
+  const live = panes.flatMap((row) => (row.worker === id && !row.dead ? [row] : []));
+  const row = { id, role: roles.worker, pane: live.map(({ paneId }) => paneId).join(', '), state: 'unknown', resume: 'missing' } as const;
   const record = await readWorkerRecord(deps, home, id);
-  if (!record.ok) return record;
-  if (record.value.state === 'absent') {
-    return ok({ ...row, state: 'unknown', resume: 'missing', skip: { warning: `The ${roles.worker} ${id} has no record.`, remedy: SKIP_REMEDY } });
-  }
-  if (record.value.state === 'invalid') {
-    const message = `the record of the ${roles.worker} ${id} is not valid: ${record.value.reason}`;
-    const remedy = `Check the ${roles.worker} record. ${RETRY}`;
-    return record.value.mismatch === true ? safetyRefusal(message, remedy) : usageError(message, remedy);
-  }
+  if (!record.ok) return skipOf(row, record.error);
+  if (record.value.state === 'absent') return skipOf(row, failure('it has no record').error);
+  if (record.value.state === 'invalid') return skipOf(row, failure(`its record is not valid: ${record.value.reason}`).error);
   const seen = await readOwnLastSeen(deps, home, id);
-  if (!seen.ok) return seen;
-  if (seen.value.state === 'valid') {
-    if (record.value.record.folder !== undefined) {
-      const folder = await requireWorkerFolder(deps, home, record.value.record, commands.refresh);
-      if (!folder.ok) return folder;
-    }
-    const current = await readLiveSession(deps, { home, workerId: id, pid: live.value.pid }, seen.value);
-    if (!current.ok) return current;
-    return ok({ ...row, state: current.value.state === 'valid' ? stateOf(current.value.line) : 'unknown', resume: 'owned' });
-  }
-  const reported = await readWorkerLastSeen(deps, home, id);
-  if (!reported.ok) return reported;
-  return ok({
-    ...row, state: reported.value.state === 'valid' ? stateOf(reported.value.line) : 'unknown',
-    resume: seen.value.why === 'not-owned' ? 'not owned' : 'missing',
-    skip: { warning: `The ${roles.worker} ${id} has no owned session id: ${seen.value.reason}.`, remedy: SKIP_REMEDY },
-  });
+  if (!seen.ok) return skipOf(row, seen.error);
+  if (seen.value.state !== 'valid') return skipOf(row, failure(`it has no session id: ${seen.value.reason}`).error);
+  const owned = { ...row, resume: 'owned' } as const;
+  const [pane, ...others] = live;
+  if (pane === undefined || others.length > 0) return skipOf(owned, failure(`it has ${live.length} live panes`).error);
+  const folder = await requireWorkerFolder(deps, record.value.record, commands.refresh);
+  if (!folder.ok) return skipOf(owned, folder.error);
+  const current = await readLiveSession(deps, { home, workerId: id, pid: pane.pid, again: commands.refresh });
+  if (!current.ok) return skipOf(owned, current.error);
+  if (current.value.state === 'unknown') return skipOf(owned, failure(current.value.reason).error);
+  return { ...owned, state: stateOf(current.value.line) };
 };
 
 /** Read the same facts in the same order for both forms. No change or question belongs here. */
@@ -134,23 +117,13 @@ const checkSession = async (deps: Deps, target: RefreshTarget): Promise<CliResul
   if (listed.value === null) return ok(null);
   const panes = listed.value;
   const ids = workersWithPanes(panes.filter(({ dead }) => !dead));
-  if (ids.length > workerRecord.maxEntries) return usageError(`too many live ${roles.worker}s in this tmux session`, RETRY);
   const rows: PlanRow[] = [];
   for (const id of ids) {
-    const checked = await checkWorker(deps, target, panes, id);
-    if (!checked.ok) return checked;
-    if (checked.value !== null) rows.push(checked.value);
+    rows.push(await checkWorker(deps, target, panes, id));
   }
-  const seen = await readOwnCoordinatorResume(deps, home, node);
-  if (!seen.ok) return seen;
-  if (seen.value.state !== 'valid') {
-    const reason = seen.value.state === 'absent' ? 'the pointer is absent' : seen.value.reason;
-    return notReady(`no owned ${roles.coordinator} session id: ${reason}`, `Check the ${roles.coordinator} pane. Wait for its next hook event. ${RETRY}`);
-  }
+
   const pane = await requireCoordinatorPane(deps, home, config, commands.refresh);
-  if (!pane.ok) return safetyRefusal(pane.error.message, pane.error.hint ?? RETRY);
-  const hooks = await requireOwnHooks(deps, { folder: layoutOf(home).coordinatorDir, then: commands.refresh });
-  if (!hooks.ok) return safetyRefusal(hooks.error.message, hooks.error.hint ?? UPGRADE);
+  if (!pane.ok) return pane;
   const record = await readRefreshRun(deps, home);
   if (!record.ok) return record;
   if (record.value !== null) {
@@ -163,14 +136,23 @@ const checkSession = async (deps: Deps, target: RefreshTarget): Promise<CliResul
   if (caller === 'pane' && deps.programArgv.length !== 2) {
     return failure(`${program} cannot find its program for the refresh runner window`, `Run "${REFRESH}" from outside the tmux session.`);
   }
+  const workerQuestions = 2 * rows.filter(({ skip }) => skip === undefined).length;
+  const row = { role: roles.coordinator, id: node, pane: pane.value.paneId, state: 'unknown', resume: 'missing' } as const;
+  const seen = await readLiveCoordinator(deps, home, pane.value.pid);
+  const current = seen.ok ? seen.value : { state: 'unknown' as const, reason: seen.error.message };
+  if (current.state === 'unknown') {
+    const session = await readOwnCoordinatorSession(deps, home);
+    const resume = session.ok && session.value.state === 'valid' ? 'owned' : 'missing';
+    rows.push(skipOf({ ...row, resume }, failure(current.reason).error));
+    return ok({ caller, coordinatorPane, rows, folderQuestions: workerQuestions });
+  }
   const launch = await coordinatorLaunchWords(deps, {
-    home, config, proxyBaseUrl: null, resumeId: seen.value.sessionId, prompt: refreshText.continue,
+    home, config, proxyBaseUrl: null, resumeId: current.sessionId, prompt: refreshText.continue,
   });
   if (!launch.ok) return launch;
   // Each launch can ask about its cwd. The coordinator can also ask about each of its project folders.
-  const folderQuestions = 1 + launch.value.filter((word) => word === ADD_DIR_FLAG).length +
-    2 * rows.filter(({ skip }) => skip === undefined).length;
-  rows.push({ role: roles.coordinator, id: node, pane: pane.value.paneId, state: stateOf(seen.value.line), resume: 'owned' });
+  const folderQuestions = workerQuestions + 1 + launch.value.filter((word) => word === ADD_DIR_FLAG).length;
+  rows.push({ ...row, state: stateOf(current.line), resume: 'owned' });
   return ok({ caller, coordinatorPane, rows, folderQuestions });
 };
 
@@ -180,12 +162,12 @@ const checkPlan = async (deps: Deps, home: string, registry: RecipeRegistry) => 
   const collecting: Deps = { ...deps, warn: (note) => warnings.push(note) };
   const prepared = await prepareRoot(collecting, home, registry);
   if (!prepared.ok) return prepared;
-  const { config, notes } = prepared.value;
+  const { config } = prepared.value;
   const target = { home, config };
   const plan = await checkSession(collecting, target);
   if (!plan.ok) return plan;
   const skips = plan.value?.rows.flatMap(({ skip }) => skip === undefined ? [] : [skipNotice(skip)]) ?? [];
-  return ok({ prepared: prepared.value, target, plan: plan.value, notices: [...warnings, ...notes, ...skips] });
+  return ok({ prepared: prepared.value, target, plan: plan.value, notices: [...warnings, ...skips] });
 };
 
 const dryOutput = (plan: RefreshPlan, warnings: readonly string[]): CommandOutput => {
@@ -204,7 +186,8 @@ const dryOutput = (plan: RefreshPlan, warnings: readonly string[]): CommandOutpu
     }),
     { level: 'warn', text: END_WARNING },
     { level: 'warn', text: INPUT_WARNING },
-  ], { dryRun: true, ...plan, rows: publicRows, idleCapMs: refreshWait.idleCapMs, pollMs: refreshWait.intervalMs, warnings: [END_WARNING, INPUT_WARNING, ...warnings] }, 0, warnings);
+    { level: 'warn', text: INPUT_ADVICE },
+  ], { dryRun: true, ...plan, rows: publicRows, idleCapMs: refreshWait.idleCapMs, pollMs: refreshWait.intervalMs, warnings: [END_WARNING, INPUT_WARNING, INPUT_ADVICE, ...warnings] }, 0, warnings);
 };
 
 /** Project public fields. The record itself must never go to the output renderer. */
@@ -223,8 +206,9 @@ const resultOutput = (record: RefreshRunRecord, missedClaim: boolean, warnings: 
   const lines: OutLine[] = [text(`Refresh ${runId}: ${state}`)];
   for (const outcome of outcomes) {
     const session = `${outcome.role} ${outcome.id}`;
-    lines.push(outcome.warning === undefined ? text(`${session}: ${outcome.status}`)
-      : text(`${session}: ${outcome.warning} ${outcome.remedy}`));
+    if (outcome.warning === undefined) lines.push(text(`${session}: ${outcome.status}`));
+    else if (outcome.status === 'skipped') lines.push(text(`${outcome.warning} ${outcome.remedy}`));
+    else lines.push(text(`${session}: ${outcome.warning} ${outcome.remedy}`));
     for (const notice of outcome.notices ?? []) lines.push(text(`${session}: ${notice}`));
   }
   if (fault !== null) lines.push(text(`${fault.warning}. ${fault.remedy}`));
@@ -241,10 +225,10 @@ const startRunner = async (deps: Deps, { home, config }: RefreshTarget, run: Ref
   if (!args.ok) return failure('cannot build the refresh runner window command', SHOW_RESULT);
   const window = await tmuxStep(deps, args.value);
   if (!window.ok) return failure('cannot start the refresh runner window', SHOW_RESULT);
-  const exit = runnerWindowExitArgs(window.value.trim());
-  if (!exit.ok || !(await tmuxStep(deps, exit.value)).ok) return failure('cannot set the exit option of the refresh runner window', SHOW_RESULT);
+  const exit = await tmuxStep(deps, runnerWindowExitArgs(window.value.trim()));
+  if (!exit.ok) return failure('cannot set the exit option of the refresh runner window', SHOW_RESULT);
   const acknowledged = () => ok(output(
-    [text(`SCHEDULED: ${run.runId}. ${SHOW_RESULT}`)], { runId: run.runId, state: 'scheduled', warnings: [END_WARNING] },
+    [text(`SCHEDULED: ${run.runId}. ${SHOW_RESULT}`)], { runId: run.runId, state: 'scheduled', warnings: [END_WARNING, INPUT_ADVICE] },
   ));
   for (let check = 0; check <= refreshWait.claimChecks; check += 1) {
     const read = await readRefreshRun(deps, home);
@@ -267,7 +251,7 @@ const runDetached = async (deps: Deps, home: string, token: string, registry: Re
   const read = await readRefreshRun(deps, home);
   if (!read.ok) return read;
   if (read.value?.state !== 'scheduled' || read.value.token !== token || deps.now().getTime() >= read.value.deadlines.claimMs) {
-    return safetyRefusal('the refresh runner does not own a live token', SHOW_RESULT);
+    return failure('the refresh runner does not own a live token', SHOW_RESULT);
   }
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
@@ -278,9 +262,9 @@ const runDetached = async (deps: Deps, home: string, token: string, registry: Re
 export const runRefreshCommand = async (deps: Deps, options: RefreshOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const modes = [options.dryRun, options.result, options.cancel, options.runner !== undefined];
   if (modes.filter(Boolean).length > 1) return usageError('refresh takes only one form at a time', `Run "${REFRESH} ${flagText(flags.help)}".`);
-  const located = await locateHomeFolder(deps, options.home, (deps, home) => readNodeIdentity(deps, home, registry), commands.refresh);
+  const located = await locateHomeFolder(deps, options.home, commands.refresh);
   if (!located.ok) return located;
-  const { home } = located.value;
+  const home = located.value;
   if (options.runner !== undefined) return runDetached(deps, home, options.runner, registry);
   if (options.cancel) {
     const cancelled = await cancelRefreshRun(deps, home);
@@ -298,9 +282,11 @@ export const runRefreshCommand = async (deps: Deps, options: RefreshOptions, reg
   const { plan, target, prepared: { config, launchNotes }, notices } = checked.value;
   if (plan === null) return ok(output([text(`The tmux session ${config.core.node.id} does not exist; nothing runs.`)], { state: 'absent' }));
   if (options.dryRun) return ok(dryOutput(plan, [...notices, ...launchNotes]));
-  const rendered = await renderStartFiles(deps, home, config, commands.refresh);
+  const renderCoordinator = plan.rows.some(({ role, skip }) => role === roles.coordinator && skip === undefined);
+  const rendered = renderCoordinator ? await renderStartFiles(deps, home, config, commands.refresh)
+    : await renderRoleBlocks(deps, home, config, false);
   if (!rendered.ok) return rendered;
-  for (const note of [END_WARNING, ...notices]) deps.warn(note);
+  for (const note of [END_WARNING, INPUT_ADVICE, ...notices]) deps.warn(note);
   const scheduled = await scheduleRefreshRun(
     deps, home, { caller: plan.caller, coordinatorPane: plan.coordinatorPane }, workerPlanOf(plan.rows),
   );

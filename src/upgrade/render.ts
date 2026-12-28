@@ -1,13 +1,13 @@
 import { join, relative } from 'node:path';
 import { blockRecordsOf, inspectBlocks } from '../blocks/status.js';
-import { safetyRefusal, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, requireStateRepoCommit } from '../core/git.js';
 import { err, ok } from '../core/result.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { commands, commandText, dirs, files, mergeBlockNames, setupBlockNames, shareListLabel, type CommandName } from '../names.js';
-import { MERGE_GITIGNORE_LINE, SHARE_LIST_END, SHARE_LIST_PART } from '../state/files.js';
+import { linesInsideShareList, MERGE_GITIGNORE_LINE, SHARE_LIST_PART } from '../state/files.js';
 import { rootGitignoreOf } from '../state/gitignore.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { beforeSaveWrite, landSave, prepareSave, saveState, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
@@ -41,7 +41,7 @@ const writeMergeIgnore = async (
   const repo = await deps.fs.lstat(join(layout.stateDir, GIT_ENTRY));
   if (!repo.ok) return repo;
   if (repo.value !== null && repo.value !== 'dir') {
-    return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
+    return failure(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
   }
   // The paths of the render are checked too, so a render that can not go on makes no commit of the ignore file.
   const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.gitignore, ...paths], command);
@@ -178,16 +178,14 @@ interface IgnoreRepair {
 const planIgnoreRepair = async (deps: Deps, layout: Layout, command: CommandName): Promise<CliResult<IgnoreRepair | null>> => {
   const current = await rootGitignoreOf(deps, layout, command);
   if (!current.ok) return current;
-  const { original, text, dropped } = current.value;
+  const { original, text } = current.value;
   if (text === original) return ok(null);
-  const lines = text.split('\n');
-  const below = lines.indexOf(SHARE_LIST_END) + 1;
   const old = new Set((original ?? '').split('\n'));
   return ok({
     original,
-    text: [...lines.slice(0, below), ...dropped, ...lines.slice(below)].join('\n'),
+    text,
     added: SHARE_LIST_PART.split('\n').filter((line) => line !== '' && !old.has(line)),
-    moved: dropped,
+    moved: linesInsideShareList(original),
   });
 };
 

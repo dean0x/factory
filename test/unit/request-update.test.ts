@@ -174,17 +174,10 @@ describe('request update: the parts', () => {
     ['the since flag', { title: 'New', since: OPENED }, '--since is not for'],
     ['the decision flag', { title: 'New', decision: 'a' }, '--decision is not for'],
     ['an empty title', { title: '' }, 'the title is empty'],
-    ['a title over the limit', { title: 'x'.repeat(101) }, 'the title is longer than 100 characters'],
-    ['a question over the limit', { question: 'x'.repeat(501) }, 'the question is longer than 500 characters'],
-    ['a question with a line break', { question: 'One\ntwo' }, 'the question is not one line'],
+    ['an empty question', { question: ' ' }, 'the question is empty'],
     ['an unknown kind', { kind: 'other' }, 'unknown request kind "other"'],
-    ['ten options', { options: Array.from({ length: 10 }, (_, at) => `k${at}=Plan`) }, 'needs 1 to 9 options'],
     ['an option key twice', { options: ['a=One', 'a=Two'] }, 'the option key "a" is used twice'],
-    ['an option text over the limit', { options: [`a=${'x'.repeat(501)}`] }, 'the text of option a is longer than 500 characters'],
-    ['a reason over the limit', { options: ['a=One'], whys: [`a=${'x'.repeat(501)}`] }, 'the why of option a is longer than 500 characters'],
-    ['thirteen fields', { fields: Array.from({ length: 13 }, (_, at) => `Field ${at}=Text`) }, 'at most 12 fields'],
     ['a field label twice', { fields: ['Cost=Small', 'Cost=Large'] }, 'the field label "Cost" is used twice'],
-    ['a field text over the limit', { fields: [`Cost=${'x'.repeat(501)}`] }, 'the field text is longer than 500 characters'],
   ])('refuses %s with exit 2 and changes nothing', async (_name, change, reason) => {
     const repo = await nodeWith();
     await expectRefusal(repo, () => update(repo, change), 2, reason);
@@ -199,7 +192,7 @@ describe('request update: the parts', () => {
 
   it('refuses another kind for an information request with no option, and takes the kind with an option', async () => {
     const repo = await nodeWith({ ...ENTRY, kind: 'information', options: [] });
-    const error = await expectRefusal(repo, () => update(repo, { kind: 'decision' }), 2, 'a decision needs 1 to 9 options');
+    const error = await expectRefusal(repo, () => update(repo, { kind: 'decision' }), 2, 'a decision needs one option or more');
     expect(error.hint).toBe('Run "factory request update D-1 --kind decision --option KEY=TEXT" to give the options too.');
     valueOf(await update(repo, { title: 'Read this' }));
     expect(entryOf(repo)).toMatchObject({ title: 'Read this', kind: 'information', options: [] });
@@ -209,24 +202,21 @@ describe('request update: the parts', () => {
 });
 
 describe('request update: a stored part with a fault', () => {
-  const options = (part: 'text' | 'why') => [{ key: 'a', text: 'Yes', [part]: 'x'.repeat(501) }];
-  const FAULTS: readonly (readonly [string, Entry, string, Partial<RequestOptions> | null])[] = [
-    ['title', { title: 'x'.repeat(101) }, 'D-1: the title is longer than 100 characters', { title: 'Short' }],
-    ['question', { question: 'x'.repeat(501) }, 'D-1: the question is longer than 500 characters', { question: 'Short?' }],
-    ['option text', { options: options('text') }, 'D-1: the text of option a is longer than 500 characters', { options: ['a=Yes'] }],
-    ['reason', { options: options('why') }, 'D-1: the why of option a is longer than 500 characters', { options: ['a=Yes'] }],
-    ['field text', { fields: [{ label: 'Scope', text: 'x'.repeat(501) }] }, 'D-1: the field text is longer than 500 characters', { fields: ['Scope=Web'] }],
-    ['field count', { fields: Array.from({ length: 13 }, (_, at) => ({ label: `Field ${at}`, text: 'Text' })) }, 'D-1: a request holds at most 12 fields', { fields: ['Scope=Web'] }],
+  const options = (part: 'text' | 'why') => [{ key: 'a', text: 'Yes', [part]: ' ' }];
+  const FAULTS: readonly (readonly [string, Entry, string, Partial<RequestOptions>])[] = [
+    ['title', { title: ' ' }, 'D-1: the title is empty', { title: 'Short' }],
+    ['question', { question: ' ' }, 'D-1: the question is empty', { question: 'Short?' }],
+    ['option text', { options: options('text') }, 'D-1: the text of option a is empty', { options: ['a=Yes'] }],
+    ['reason', { options: options('why') }, 'D-1: the why of option a is empty', { options: ['a=Yes'] }],
+    ['field text', { fields: [{ label: 'Scope', text: ' ' }] }, 'D-1: the field text is empty', { fields: ['Scope=Web'] }],
     ['group', { group: 'soon' }, 'D-1: the "group" has a wrong form', { later: true }],
     ['options form', { options: 'none' }, 'D-1: the "options" has a wrong form', { options: ['a=Yes'] }],
-    ['doc count', { docs: Array.from({ length: 11 }, (_, at) => `docs/${at}.md`) }, 'D-1: a request holds at most 10 docs', null],
   ];
 
   it.each(FAULTS)('names a faulty %s that was not given with exit 1, and a new value repairs it', async (part, fault, reason, repair) => {
     const repo = await nodeWith({ ...ENTRY, ...fault });
     const other: Partial<RequestOptions> = part === 'title' ? { question: 'Go?' } : { title: 'New' };
     await expectRefusal(repo, () => update(repo, other), 1, `waiting.json: ${reason}`);
-    if (repair === null) return;
     valueOf(await update(repo, repair));
     expect(entryOf(repo)['changed_at']).toBe(NOW);
     expect(repo.commits).toHaveLength(1);
@@ -310,12 +300,10 @@ describe('request update: a linked request', () => {
     expect(log.rows[0]).toMatchObject({ point: 'merge', board_item: 'B-1', ref: '12', head: HEAD });
   });
 
-  it('counts the link fields with the new free fields', async () => {
+  it('takes nine free fields next to the link fields', async () => {
     const repo = await linkedNode();
-    const fields = Array.from({ length: 9 }, (_, at) => `Field ${at}=Text`);
-    await expectRefusal(repo, () => update(repo, { fields }), 2, 'a request holds at most 12 fields');
-    valueOf(await update(repo, { fields: fields.slice(1) }));
-    expect(entryOf(repo)['fields']).toHaveLength(12);
+    valueOf(await update(repo, { fields: Array.from({ length: 9 }, (_, at) => `Field ${at}=Text`) }));
+    expect(entryOf(repo)['fields']).toHaveLength(13);
   });
 
   it('stops with exit 1 for a stored link with a fault', async () => {
@@ -324,19 +312,13 @@ describe('request update: a linked request', () => {
   });
 });
 
-describe('request update: the checks of new text', () => {
-  const PARTS: readonly (readonly [string, (text: string) => Partial<RequestOptions>])[] = [
-    ['title', (text) => ({ title: text })],
-    ['question', (text) => ({ question: text })],
-    ['option text', (text) => ({ options: [`a=${text}`] })],
-    ['option reason', (text) => ({ options: ['a=Yes'], whys: [`a=${text}`] })],
-    ['field label', (text) => ({ fields: [`${text}=Web`] })],
-    ['field text', (text) => ({ fields: [`Scope=${text}`] })],
-  ];
-
-  it.each(PARTS)('refuses a hidden character in the %s with exit 2', async (part, change) => {
+describe('request update: long text with line breaks', () => {
+  it('saves each part as typed, and the strict read accepts it', async () => {
     const repo = await nodeWith();
-    await expectRefusal(repo, () => update(repo, change(`Pl${String.fromCodePoint(0x200b)}an`)), 2, `the ${part} holds a character that the screen does not show`);
+    const text = `One\ntwo ${'x'.repeat(3000)}`;
+    valueOf(await update(repo, { title: text, question: text, options: [`a=${text}`], whys: [`a=${text}`], fields: [`Scope=${text}`] }));
+    expect(entryOf(repo)).toMatchObject({ title: text, question: text, options: [{ key: 'a', text, why: text }], fields: [{ label: 'Scope', text }] });
+    expect(strictRequestOf(valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? '')), 'D-1')).toMatchObject({ ok: true, value: { title: text, question: text } });
   });
 });
 

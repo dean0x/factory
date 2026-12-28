@@ -73,9 +73,9 @@ export interface Layout {
   readonly resumeDir: string;
   /** The folder of the message files that a parent node writes for this node. Git ignores it. */
   readonly inboxDir: string;
-  /** The folder of the review results of the node: the kept place, because the free of a worker deletes its inbox. Git ignores it. */
+  /** The review results and the inbox and notes of each dismissed worker. Git ignores this folder. */
   readonly reviewsDir: string;
-  /** The event file folder: it holds the report of this node for the parent node. Git ignores it. */
+  /** The outbox folder: it holds the report of this node for the parent node. Git ignores it. */
   readonly outboxDir: string;
   /** The report of this node: the file that a parent node reads. */
   readonly reportFile: string;
@@ -85,14 +85,10 @@ export interface Layout {
   readonly heartbeatDir: string;
   /** The pointer to the newest session of the coordinator: the file that names its last-seen line. It is inside the run-time folder. */
   readonly coordinatorLastSessionFile: string;
-  /** The id of this machine. It is inside the run-time folder, so the state repo never holds it. */
-  readonly machineIdFile: string;
   /** The local result of the home trust step. It does not prove trust. */
   readonly homeTrustFile: string;
   /** The run marker of `worker watch`: the token of the newest watch run. It is inside the run-time folder, so the state repo never holds it. */
   readonly watchRunFile: string;
-  /** The mark of the active machine. The state repo tracks it. */
-  readonly activeMachineFile: string;
   readonly locksDir: string;
 }
 
@@ -133,10 +129,8 @@ export const layoutOf = (home: string): Layout => {
     runtimeDir,
     heartbeatDir: join(stateDir, stateRel.heartbeat),
     coordinatorLastSessionFile: join(runtimeDir, files.coordinatorLastSession),
-    machineIdFile: join(runtimeDir, files.machineId),
     homeTrustFile: join(runtimeDir, files.homeTrust),
     watchRunFile: join(runtimeDir, files.watchRun),
-    activeMachineFile: join(stateDir, files.activeMachine),
     locksDir: join(stateDir, stateRel.locks),
   };
 };
@@ -172,10 +166,5 @@ export const workerPathsOf = (home: string, id: string): WorkerPaths => {
   };
 };
 
-const STAGING_PREFIX = `${dirs.state}.tmp-`;
-
-export const stagingDirOf = (home: string, pid: number): string => join(home, `${STAGING_PREFIX}${pid}`);
-
-/** The folder name is the name of a staging folder, which an init that stopped can leave in the home. */
-export const isStagingDirName = (name: string): boolean =>
-  name.startsWith(STAGING_PREFIX) && /^\d+$/.test(name.slice(STAGING_PREFIX.length));
+/** The folder in which `init` makes the state folder before it moves it to its place. */
+export const stagingDirOf = (home: string, pid: number): string => join(home, `${dirs.state}.tmp-${pid}`);

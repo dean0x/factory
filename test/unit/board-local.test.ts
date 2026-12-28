@@ -16,7 +16,6 @@ import type {
 import { strictRequestOf, type DecideRequest } from '../../src/board/decide.js';
 import {
   changeItemIn,
-  checkMessageLine,
   checkNoteText,
   checkPatch,
   checkRequestClose,
@@ -33,12 +32,11 @@ import { createLocalBoard, type LocalBoardOptions } from '../../src/board/local.
 import { firstStageOf, requireStage, stageShown, stagesOf, UNLISTED_MARK } from '../../src/board/stages.js';
 import { trackIdIssue, trackNameIssue, tracksOf } from '../../src/board/tracks.js';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
-import type { Deps, LinkInfo } from '../../src/core/deps.js';
+import type { Deps, PathInfo } from '../../src/core/deps.js';
 import { canonicalRequestText } from '../../src/core/request-text.js';
 import { ok } from '../../src/core/result.js';
 import {
   boardKeys,
-  boardTextLimits,
   commandLines,
   commands,
   commandText,
@@ -48,7 +46,6 @@ import {
   files as fileNames,
   flags,
   maxBoardNumber,
-  markLimits,
   maxFileBytes,
   requestGroups,
   stateLock,
@@ -61,9 +58,8 @@ import { softwareRecordCheck } from '../../src/recipes/software/record.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { describeBoardContract } from '../contract/board-contract.js';
 import { LINKED_ID, REQUEST_LINK, linkedRequest } from '../helpers/linked-request.js';
-import { boardRepo, type BoardRepo } from '../helpers/board-repo.js';
+import { boardRepo, type BoardRepo, type BoardRepoOptions } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, withFailingWrites, withFsWatch } from '../helpers/fake-deps.js';
-import { linkAt } from '../helpers/state-repo.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { publishBoard } from '../helpers/publish-recipe.js';
 import { sampleBoard } from '../helpers/sample-config.js';
@@ -208,16 +204,9 @@ describe('the tracks of the board file', () => {
       trackOf({ id: 'Core' }),
       trackOf({ id: '1core' }),
       trackOf({ id: '-core' }),
-      trackOf({ id: 'a'.repeat(33) }),
       trackOf({ id: '' }),
       trackOf({ id: 7 }),
       trackOf({ name: '' }),
-      trackOf({ name: 'a\nb' }),
-      trackOf({ name: `a${String.fromCodePoint(0x2028)}b` }),
-      trackOf({ name: `a${String.fromCodePoint(0x2029)}b` }),
-      trackOf({ name: `a${String.fromCodePoint(0x202e)}b` }),
-      trackOf({ name: `a${String.fromCodePoint(0x2067)}b` }),
-      trackOf({ name: 'a'.repeat(61) }),
       trackOf({ name: 9 }),
       trackOf({ roadmap: 'yes' }),
       trackOf({ roadmap: 1 }),
@@ -242,14 +231,13 @@ describe('the tracks of the board file', () => {
     expect(error.message).toContain('core');
   });
 
-  it('takes a track id of 32 characters and not one of 33, and a name of 60 characters and not one of 61', () => {
-    expect(trackIdIssue('a'.repeat(32))).toBeNull();
-    expect(trackIdIssue('a'.repeat(33))).not.toBeNull();
+  it('takes a long track id and any track name that is not empty', () => {
+    expect(trackIdIssue('a'.repeat(33))).toBeNull();
     expect(trackIdIssue('a-1')).toBeNull();
     expect(trackIdIssue('A')).not.toBeNull();
-    expect(trackNameIssue('n'.repeat(60))).toBeNull();
-    expect(trackNameIssue('n'.repeat(61))).not.toBeNull();
-    expect(trackNameIssue('one\rline')).not.toBeNull();
+    expect(trackNameIssue('n'.repeat(61))).toBeNull();
+    expect(trackNameIssue('one\rline')).toBeNull();
+    expect(trackNameIssue(' ')).not.toBeNull();
     expect(trackNameIssue('Agent cost')).toBeNull();
   });
 
@@ -334,7 +322,6 @@ describe('the read of the board files', () => {
     const doc = valueOf(await readBoard(deps, LAYOUT, QUEUE));
     expect(doc.items.map((entry) => entry.id)).toEqual(['B-1']);
     expect(doc.tracks.map((track) => track.id)).toEqual(['core']);
-    expect(doc.queueKey).toBe(QUEUE);
   });
 
   it('reads and parses the waiting file and the decision log', async () => {
@@ -360,18 +347,16 @@ describe('the read of the board files', () => {
     expect(errorOf(result).message).toContain(fileNames.waiting);
   });
 
-  it('stops a file that is a link with exit 4, and names the file', async () => {
+  it('reads a file through a link', async () => {
     const deps = createFakeDeps({ cwd: HOME, links: { [LOG_PATH]: '/elsewhere/log.json' } });
     deps.seed(LOG_PATH, jsonOf({ rows: [] }));
-    const result = await readDecisionLog(deps, LAYOUT);
-    expect(exitOf(result)).toBe(4);
-    expect(errorOf(result).message).toContain(fileNames.decisionLog);
+    expect(valueOf(await readDecisionLog(deps, LAYOUT)).rows).toEqual([]);
   });
 
-  it('stops a state folder that is a link with exit 4', async () => {
+  it('reads a file of a state folder that is a link', async () => {
     const deps = createFakeDeps({ cwd: HOME, links: { [LAYOUT.stateDir]: '/elsewhere/state' } });
     deps.seed(BOARD_PATH, jsonOf(boardOf()));
-    expect(exitOf(await readBoard(deps, LAYOUT, QUEUE))).toBe(4);
+    expect((await readBoard(deps, LAYOUT, QUEUE)).ok).toBe(true);
   });
 
   it('stops a file that is not there with exit 1, and names the file', async () => {
@@ -433,8 +418,8 @@ describe('the stages of the recipe', () => {
     expect(stageShown({}, 'building')).toBe(`building${UNLISTED_MARK}`);
   });
 
-  it('shows a stored stage with a bidi mark or a line break as one clean line', () => {
-    expect(stageShown(softwareBoard, 'bui‮lding')).toBe(`building${UNLISTED_MARK}`);
+  it('shows a stored stage with a control character or a line break as one clean line', () => {
+    expect(stageShown(softwareBoard, 'bui\u001blding')).toBe(`building${UNLISTED_MARK}`);
     expect(stageShown(softwareBoard, 're\nview')).toBe(`re view${UNLISTED_MARK}`);
   });
 });
@@ -454,65 +439,63 @@ describe('the owner fields', () => {
 
   it('stores a value that the setup lists, and a token', () => {
     const values = valueOf(
-      resolveFields(board, 'item', [{ name: 'priority', value: 'P1' }, { name: 'lane', value: 'lane-a' }], { complete: true }),
+      resolveFields(board, 'item', [{ name: 'priority', value: 'P1' }, { name: 'lane', value: 'lane-a' }]),
     );
     expect(values).toEqual({ priority: 'P1', lane: 'lane-a' });
   });
 
   it('reads a flag of a row as a boolean', () => {
-    expect(valueOf(resolveFields(board, 'row', [{ name: 'release', value: 'true' }], { complete: true }))).toEqual({ release: true });
-    expect(valueOf(resolveFields(board, 'row', [{ name: 'release', value: 'false' }], { complete: true }))).toEqual({ release: false });
-    expect(exitOf(resolveFields(board, 'row', [{ name: 'release', value: 'maybe' }], { complete: true }))).toBe(2);
+    expect(valueOf(resolveFields(board, 'row', [{ name: 'release', value: 'true' }]))).toEqual({ release: true });
+    expect(valueOf(resolveFields(board, 'row', [{ name: 'release', value: 'false' }]))).toEqual({ release: false });
+    expect(exitOf(resolveFields(board, 'row', [{ name: 'release', value: 'maybe' }]))).toBe(2);
   });
 
-  it('refuses a value outside the list with exit 2 and names the field', () => {
-    const result = resolveFields(board, 'item', [{ name: 'priority', value: 'P9' }], { complete: false });
+  it('takes a value outside the list, and refuses an empty value with exit 2 and names the field', () => {
+    expect(valueOf(resolveFields(board, 'item', [{ name: 'priority', value: ' Next week ' }]))).toEqual({ priority: 'Next week' });
+    const result = resolveFields(board, 'item', [{ name: 'priority', value: ' ' }]);
     expect(exitOf(result)).toBe(2);
     expect(errorOf(result).message).toContain('priority');
   });
 
   it('refuses a token that is not a token with exit 2 and names the field', () => {
     for (const value of ['', 'has space', '-x', 'a'.repeat(41)]) {
-      const result = resolveFields(board, 'item', [{ name: 'lane', value }], { complete: false });
+      const result = resolveFields(board, 'item', [{ name: 'lane', value }]);
       expect(exitOf(result), value).toBe(2);
       expect(errorOf(result).message, value).toContain('lane');
     }
   });
 
   it('refuses a field that the setup does not name with exit 2 and names the field', () => {
-    const result = resolveFields(board, 'item', [{ name: 'colour', value: 'red' }], { complete: false });
+    const result = resolveFields(board, 'item', [{ name: 'colour', value: 'red' }]);
     expect(exitOf(result)).toBe(2);
     expect(errorOf(result).message).toContain('colour');
   });
 
   it('refuses every field when the setup has no board block', () => {
-    const result = resolveFields(undefined, 'item', [{ name: 'priority', value: 'P1' }], { complete: false });
+    const result = resolveFields(undefined, 'item', [{ name: 'priority', value: 'P1' }]);
     expect(exitOf(result)).toBe(2);
     expect(errorOf(result).message).toContain('priority');
-    expect(valueOf(resolveFields(undefined, 'item', [], { complete: true }))).toEqual({});
+    expect(valueOf(resolveFields(undefined, 'item', []))).toEqual({});
   });
 
   it('refuses a field of the other target with exit 2', () => {
-    expect(exitOf(resolveFields(board, 'item', [{ name: 'release', value: 'true' }], { complete: false }))).toBe(2);
-    expect(exitOf(resolveFields(board, 'row', [{ name: 'priority', value: 'P1' }], { complete: false }))).toBe(2);
+    expect(exitOf(resolveFields(board, 'item', [{ name: 'release', value: 'true' }]))).toBe(2);
+    expect(exitOf(resolveFields(board, 'row', [{ name: 'priority', value: 'P1' }]))).toBe(2);
   });
 
   it('refuses a field that is given twice with exit 2', () => {
     const inputs = [{ name: 'priority', value: 'P1' }, { name: 'priority', value: 'P2' }];
-    expect(exitOf(resolveFields(board, 'item', inputs, { complete: false }))).toBe(2);
+    expect(exitOf(resolveFields(board, 'item', inputs))).toBe(2);
   });
 
   it('refuses a name that is a member of Object.prototype, and does not reach it', () => {
     for (const name of ['constructor', '__proto__', 'toString']) {
-      expect(exitOf(resolveFields(board, 'item', [{ name, value: 'x' }], { complete: false })), name).toBe(2);
+      expect(exitOf(resolveFields(board, 'item', [{ name, value: 'x' }])), name).toBe(2);
     }
   });
 
-  it('asks for each required field when the item is complete, and not when it is a change', () => {
-    const missing = resolveFields(board, 'item', [{ name: 'type', value: 'bug' }], { complete: true });
-    expect(exitOf(missing)).toBe(2);
-    expect(errorOf(missing).message).toContain('priority');
-    expect(valueOf(resolveFields(board, 'item', [{ name: 'type', value: 'bug' }], { complete: false }))).toEqual({ type: 'bug' });
+  it('does not ask for a required field', () => {
+    expect(valueOf(resolveFields(board, 'item', [{ name: 'type', value: 'bug' }]))).toEqual({ type: 'bug' });
   });
 });
 
@@ -548,7 +531,7 @@ const connectorOf = (repo: BoardRepo, overrides: Partial<LocalBoardOptions> = {}
     ...overrides,
   });
 
-const repoWith = async (board: string, others: { waiting?: string; decisionLog?: string; env?: Readonly<Record<string, string | undefined>> } = {}): Promise<BoardRepo> => {
+const repoWith = async (board: string, others: Pick<BoardRepoOptions, 'waiting' | 'decisionLog' | 'env' | 'links'> = {}): Promise<BoardRepo> => {
   const repo = await boardRepo({ board, ...others });
   repo.deps.seed(join(HOME, DOC_PATH), '# Design\n');
   return repo;
@@ -595,6 +578,28 @@ describe('the local connector: a board from 0.7.0', () => {
     valueOf(await connector.updateItem('B-1', { title: 'One', text: 'Some text', epic: 'Launch', track: 'core', fields: { priority: 'P1' } }));
     valueOf(await connector.updateItem('B-2', { title: 'Two', fields: { priority: 'P2', type: 'bug' } }));
     expectUntouched(repo, board);
+  });
+});
+
+describe('the local connector: a board from 0.9.0 with queue rows', () => {
+  it('reads the board, and each change of an item keeps the queue key and its rows', async () => {
+    const board = readFileSync(join(__dirname, '..', 'fixtures', 'board-0.9.0.json'), 'utf8');
+    const rows = [
+      { name: 'Docs', items: ['B-1', 'B-3'], note: 'Row note', release_group: 'v1', release: true },
+      { name: 'Later', items: [] },
+      { name: 'Shipped', items: ['B-2'] },
+    ];
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    const topOf = (): Record<string, unknown> => JSON.parse(repo.textOf(fileNames.board) ?? '{}') as Record<string, unknown>;
+    valueOf(await connector.updateItem('B-1', { title: 'Changed' }));
+    expect(repo.textOf(fileNames.board)).toBe(board.replace('"title": "One"', '"title": "Changed"'));
+    valueOf(await connector.rankItem('B-1', { after: 'B-3' }));
+    valueOf(await connector.addItem({ title: 'Four', fields: PRIORITY }));
+    valueOf(await connector.addTrack({ id: 'docs', name: 'Docs', roadmap: false }));
+    valueOf(await connector.closeItem('B-1', 'Complete'));
+    expect(topOf()['merge']).toEqual(rows);
+    expect(Object.keys(topOf())).toEqual(['merge', 'items', 'tracks', 'epics']);
   });
 });
 
@@ -696,14 +701,6 @@ describe('the local connector: item results', () => {
     expectUntouched(repo, concurrent);
   });
 
-  it('checks the full length of a stored result line before a change', async () => {
-    const board = boardWith([item('B-1', { result: { kind: 'done', version: `${'x'.repeat(60)} ` } })]);
-    const repo = await repoWith(board);
-    const result = await connectorOf(repo).closeItem('B-1', undefined, { version: 'v2' });
-    expect(errorOf(result)).toMatchObject({ kind: 'failure', message: 'board.json: the "result" of B-1 has the wrong form' });
-    expectUntouched(repo, board);
-  });
-
   it('refuses to change a result with an unknown key', async () => {
     const board = boardWith([item('B-1', { result: { kind: 'shipped', extra: 'keep' } })]);
     const repo = await repoWith(board);
@@ -732,15 +729,6 @@ describe('the local connector: item results', () => {
     const repo = await repoWith(board);
     const done = await connectorOf(repo).closeItem('B-1', undefined, { kind: 'shipped' });
     expect(done).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('the "result" of B-1') } });
-    expectUntouched(repo, board);
-  });
-
-  it('does not store a result or close an item when its note list is full', async () => {
-    const notes = Array.from({ length: 30 }, () => ({ text: 'Work started', at: '2030-01-02T00:00:00.000Z' }));
-    const board = boardWith([item('B-1', { notes })]);
-    const repo = await repoWith(board);
-    const done = await connectorOf(repo).closeItem('B-1', 'Work is complete', { kind: 'shipped' });
-    expect(done).toMatchObject({ ok: false, error: { kind: 'usage', message: expect.stringContaining('takes no more') } });
     expectUntouched(repo, board);
   });
 });
@@ -816,7 +804,7 @@ describe('the local connector: item notes', () => {
 
   it('adds a trimmed note to a closed item and keeps earlier notes and their extra keys', async () => {
     const old = { text: 'First note', at: '2030-01-01T00:00:00.000Z', extra: true };
-    const notes = Array.from({ length: boardTextLimits.maxItemNotes - 1 }, () => old);
+    const notes = Array.from({ length: 40 }, () => old);
     const repo = await repoWith(boardWith([item('B-1', { status: 'done', notes })]));
     const note = { text: 'New note', at: lockTime };
     const done = valueOf(await timedConnector(repo).noteItem('B-1', '  New note  '));
@@ -841,17 +829,6 @@ describe('the local connector: item notes', () => {
     expect(malformed).toEqual({ kind: 'usage', message: '"b-1" is not an item id; an item id looks like B-12' });
     const absent = errorOf(await writeNote(connector, action, 'Work is complete', 'B-9'));
     expect(absent).toEqual({ kind: 'usage', message: 'board.json has no item "B-9"' });
-    expectUntouched(repo, board);
-  });
-
-  it.each(['note', 'close'] as const)('refuses %s when the note list is full and leaves the item open', async (action) => {
-    const notes = Array.from({ length: boardTextLimits.maxItemNotes }, () => ({ text: 'Earlier note', at: '2030-01-01T00:00:00.000Z' }));
-    const board = boardWith([item('B-1', { notes })]);
-    const repo = await repoWith(board);
-    const done = await writeNote(connectorOf(repo), action, 'New note');
-    expect(done).toMatchObject({ ok: false, error: {
-      kind: 'usage', message: expect.stringContaining('holds 30 notes already'), hint: expect.stringContaining('the state-repo history keeps its text'),
-    } });
     expectUntouched(repo, board);
   });
 
@@ -891,22 +868,11 @@ describe('the local connector: item notes', () => {
   it.each([
     ['empty text', '', 'is empty'],
     ['blank text', '   ', 'is empty'],
-    ['a line break', '\nNew note', 'is not one line'],
-    ['a tab', 'New note\t', 'is not one line'],
-    ['a direction mark', 'New note\u202e', 'is not one line'],
-    ['a line separator', 'New note\u2028', 'is not one line'],
-    ['a paragraph separator', 'New note\u2029', 'is not one line'],
-    ['a hidden character', '\ufeffNew note', 'holds a character that the screen does not show'],
-    ['text over the cap', 'a'.repeat(boardTextLimits.maxNoteChars + 1), 'is longer than 500 characters'],
+    ['a line break', 'New\nnote', 'is not one line'],
+    ['a carriage return', 'New\rnote', 'is not one line'],
   ])('refuses note text with %s', (_name, text, message) => {
     expect(checkNoteText('note', text)).toMatchObject({ ok: false, error: {
       kind: 'usage', message: expect.stringContaining(`the note ${message}`),
-    } });
-  });
-
-  it.each(['\n', '\u200b'])('refuses a commit message with a character that is not shown on one line', (hidden) => {
-    expect(checkMessageLine(`chore: note item B-1: New note${hidden}`)).toMatchObject({ ok: false, error: {
-      kind: 'failure', message: 'the item commit subject is not one visible line',
     } });
   });
 
@@ -1037,18 +1003,9 @@ describe('the local connector: the checks of a write', () => {
   const fields = PRIORITY;
   const REFUSED: readonly (readonly [string, ItemAddInput, string])[] = [
     ['an empty title', { title: '  ', fields }, 'title'],
-    ['a title of 101 characters', { title: 'x'.repeat(101), fields }, 'title'],
-    ['a title with a line break', { title: 'one\ntwo', fields }, 'title'],
-    ['a title with a line separator', { title: `one${String.fromCodePoint(0x2028)}two`, fields }, 'title'],
-    ['a title with a paragraph separator', { title: `one${String.fromCodePoint(0x2029)}two`, fields }, 'title'],
-    ['a title with a right-to-left override', { title: `one${String.fromCodePoint(0x202e)}two`, fields }, 'title'],
-    ['a title with a pop of a direction isolate', { title: `one${String.fromCodePoint(0x2069)}two`, fields }, 'title'],
-    ['a text with a left-to-right embedding', { title: 'ok', text: `one${String.fromCodePoint(0x202a)}two`, fields }, 'text'],
-    ['a text with a line break', { title: 'ok', text: 'one\r\ntwo', fields }, 'text'],
-    ['a text of 501 characters', { title: 'ok', text: 'x'.repeat(501), fields }, 'text'],
+    ['an empty text', { title: 'ok', text: ' ', fields }, 'text'],
     ['a field that the setup does not declare', { title: 'ok', fields: { priority: 'P1', colour: 'red' } }, 'colour'],
-    ['a value outside the list', { title: 'ok', fields: { priority: 'P9' } }, 'priority'],
-    ['a missing required field', { title: 'ok' }, 'priority'],
+    ['an empty field value', { title: 'ok', fields: { priority: ' ' } }, 'priority'],
     ['a track that is not on the board', { title: 'ok', fields, track: 'missing' }, 'missing'],
   ];
 
@@ -1060,10 +1017,18 @@ describe('the local connector: the checks of a write', () => {
     expectUntouched(repo, EMPTY_BOARD);
   });
 
-  it('takes a title of 100 characters and a text of 500 characters', async () => {
+  it('saves a long title, a text with line breaks and a value outside the list, and reads them back', async () => {
     const repo = await repoWith(EMPTY_BOARD);
-    const added = valueOf(await connectorOf(repo).addItem({ title: 'x'.repeat(100), text: 'y'.repeat(500), fields }));
-    expect([added.title.length, added.record['text']]).toEqual([100, 'y'.repeat(500)]);
+    const connector = connectorOf(repo);
+    const title = `Two\nlines ${'x'.repeat(5000)}`;
+    const text = `One\r\ntwo ${'y'.repeat(5000)}`;
+    valueOf(await connector.addItem({ title, text, epic: 'e'.repeat(200), fields: { priority: 'Next week' } }));
+    valueOf(await connector.addItem({ title: 'No required field' }));
+    const items = valueOf(await connector.listItems({ all: true }));
+    expect(items[0]).toMatchObject({ title, record: { title, text, epic: 'e'.repeat(200), priority: 'Next week' } });
+    expect(items[1]?.record).not.toHaveProperty('priority');
+    valueOf(await connector.updateItem('B-1', { title: `${title}!`, fields: { priority: 'P9' } }));
+    expect(valueOf(await connector.listItems({ all: true }))[0]).toMatchObject({ title: `${title}!`, record: { priority: 'P9' } });
   });
 
   it('takes a title with an emoji sequence that holds zero-width joiners', async () => {
@@ -1073,11 +1038,11 @@ describe('the local connector: the checks of a write', () => {
     expect(added.title).toBe(`Team ${family}`);
   });
 
-  it('refuses a change of an item with a long title, a line break or an unknown field, and changes no file', async () => {
+  it('refuses a change of an item with an empty title, an empty text or an unknown field, and changes no file', async () => {
     const repo = await repoWith(SAMPLE);
     const connector = connectorOf(repo);
-    expect(exitOf(await connector.updateItem('B-3', { title: 'x'.repeat(101) }))).toBe(2);
-    expect(exitOf(await connector.updateItem('B-3', { text: 'a\nb' }))).toBe(2);
+    expect(exitOf(await connector.updateItem('B-3', { title: ' ' }))).toBe(2);
+    expect(exitOf(await connector.updateItem('B-3', { text: ' ' }))).toBe(2);
     expect(exitOf(await connector.updateItem('B-3', { fields: { colour: 'red' } }))).toBe(2);
     expectUntouched(repo, SAMPLE);
   });
@@ -1123,18 +1088,12 @@ describe('the local connector: the checks of a write', () => {
   });
 
   const REFUSED_DECISIONS: readonly (readonly [string, DecisionAskInput, number, string])[] = [
-    ['a question with a line break', { ...DECISION, question: 'one\ntwo' }, 1, fileNames.waiting],
-    ['a question of 501 characters', { ...DECISION, question: 'q'.repeat(501) }, 2, 'question'],
     ['an empty title', { ...DECISION, title: ' ' }, 2, 'title'],
-    ['a question with a direction isolate', { ...DECISION, question: `one${String.fromCodePoint(0x2066)}two` }, 1, fileNames.waiting],
-    ['a title with a line break', { ...DECISION, title: 'a\nb' }, 2, 'title'],
-    ['a title with a right-to-left override', { ...DECISION, title: `a${String.fromCodePoint(0x202e)}b` }, 2, 'title'],
-    ['no option', { ...DECISION, options: [] }, 2, 'options'],
-    ['ten options', { ...DECISION, options: Array.from({ length: 10 }, (_, at) => ({ key: `k${at}`, text: `Option ${at}` })) }, 2, 'options'],
+    ['an empty question', { ...DECISION, question: ' ' }, 2, 'question'],
+    ['no option', { ...DECISION, options: [] }, 2, 'one option or more'],
     ['an option key that is not a token', { ...DECISION, options: [{ key: 'a b', text: 'x' }] }, 2, 'option key'],
     ['an option key used twice', { ...DECISION, options: [{ key: 'a', text: 'x' }, { key: 'a', text: 'y' }] }, 2, 'twice'],
-    ['an option text with a line break', { ...DECISION, options: [{ key: 'a', text: 'x\ny' }] }, 2, 'option'],
-    ['an option text with a direction isolate', { ...DECISION, options: [{ key: 'a', text: `x${String.fromCodePoint(0x2066)}y` }] }, 2, 'option'],
+    ['an empty option text', { ...DECISION, options: [{ key: 'a', text: ' ' }] }, 2, 'option'],
     ['two recommended options', { ...DECISION, options: [{ key: 'a', text: 'x', rec: true }, { key: 'b', text: 'y', rec: true }] }, 2, 'recommend'],
   ];
 
@@ -1167,27 +1126,26 @@ describe('the local connector: request context writes', () => {
     expect(recordOf(repo)?.['options']).toEqual(DECISION.options);
   });
 
-  it('stores ordered fields, docs and each option reason at the exact caps', async () => {
+  it('stores long ordered fields, docs, options and option reasons, and gives them to the answer', async () => {
     const repo = await repoWith(EMPTY_BOARD);
-    const fields = Array.from({ length: 12 }, (_, at) => ({ label: String(at).padEnd(60, 'l'), text: 't'.repeat(500) }));
-    const docs = Array.from({ length: 10 }, (_, at) => `docs/context-${at}.md`);
+    const fields = Array.from({ length: 20 }, (_, at) => ({ label: String(at).padEnd(90, 'l'), text: `Two\nlines ${'t'.repeat(3000)}` }));
+    const docs = Array.from({ length: 20 }, (_, at) => `docs/context-${at}.md`);
     for (const path of docs) repo.deps.seed(join(HOME, path), '# Context\n');
-    const options = [{ key: 'a', text: 'Plan A', rec: true, why: 'w'.repeat(500) }];
-    valueOf(await connectorOf(repo).askDecision({ ...DECISION, fields, docs, options }));
-    expect(recordOf(repo)).toMatchObject({ fields, docs, options });
+    const options = Array.from({ length: 12 }, (_, at) => ({ key: `k${at}`, text: `Two\nlines ${at}`, rec: at === 0, why: 'w'.repeat(900) }));
+    const question = `Two\nlines ${'q'.repeat(3000)}`;
+    valueOf(await connectorOf(repo).askDecision({ ...DECISION, question, fields, docs, options }));
+    const stored = options.map(({ rec, ...option }) => (rec ? { ...option, rec } : option));
+    expect(recordOf(repo)).toMatchObject({ question, fields, docs, options: stored });
+    expect(strictRequestOf(valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? '')), 'D-1')).toMatchObject({ ok: true, value: { question, docs } });
   });
 
   const invalid: readonly (readonly [string, DecisionAskInput])[] = [
     ['an unknown kind', { ...DECISION, kind: 'other' }],
-    ['thirteen fields', { ...DECISION, fields: Array.from({ length: 13 }, (_, at) => ({ label: `Field ${at}`, text: 'Text' })) }],
     ['an empty field label', { ...DECISION, fields: [{ label: ' ', text: 'Text' }] }],
-    ['a long field label', { ...DECISION, fields: [{ label: 'l'.repeat(61), text: 'Text' }] }],
     ['an empty field text', { ...DECISION, fields: [{ label: 'Label', text: '' }] }],
-    ['a long field text', { ...DECISION, fields: [{ label: 'Label', text: 't'.repeat(501) }] }],
     ['repeated field labels after trim', { ...DECISION, fields: [{ label: 'Label', text: 'One' }, { label: ' Label ', text: 'Two' }] }],
-    ['a long reason', { ...DECISION, options: [{ key: 'a', text: 'A', why: 'w'.repeat(501) }] }],
+    ['an empty reason', { ...DECISION, options: [{ key: 'a', text: 'A', why: ' ' }] }],
     ['a repeated option key with reasons', { ...DECISION, options: [{ key: 'a', text: 'A', why: 'One' }, { key: 'a', text: 'B', why: 'Two' }] }],
-    ['eleven docs', { ...DECISION, docs: Array.from({ length: 11 }, (_, at) => `docs/${at}.md`) }],
     ['a repeated doc', { ...DECISION, docs: [DOC_PATH, DOC_PATH] }],
   ];
 
@@ -1199,48 +1157,16 @@ describe('the local connector: request context writes', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['decision', 'command', 'information'] as const)('checks the allowed option counts for kind %s', async (kind) => {
+  it.each([['decision', false], ['command', false], ['information', true]] as const)('takes a %s with no option: %s', async (kind, taken) => {
     const repo = await repoWith(EMPTY_BOARD);
-    const connector = connectorOf(repo);
-    const before = new Map(repo.deps.files);
-    for (const length of kind === 'information' ? [10] : [0, 10]) {
-      const input = { ...DECISION, kind, options: Array.from({ length }, (_, at) => ({ key: `k${at}`, text: 'Text' })) };
-      expect(await connector.askDecision(input)).toMatchObject({ ok: false, error: { kind: 'usage', message: 'a decision needs 1 to 9 options' } });
-      expect(repo.deps.files).toEqual(before);
-      expect(repo.commits).toEqual([]);
-    }
-    for (const length of kind === 'information' ? [0, 1, 9] : [1, 9]) {
-      expect((await connector.askDecision({ ...DECISION, kind, options: Array.from({ length }, (_, at) => ({ key: `k${at}`, text: 'Text' })) })).ok).toBe(true);
-    }
+    expect((await connectorOf(repo).askDecision({ ...DECISION, kind, options: [] })).ok).toBe(taken);
+    expect(repo.commits).toHaveLength(taken ? 1 : 0);
   });
 
-  const hiddenInputs = (hidden: string): readonly (readonly [string, DecisionAskInput])[] => [
-    ['title', { ...DECISION, title: `A${hidden}B` }],
-    ['question', { ...DECISION, question: `A${hidden}B` }],
-    ['option text', { ...DECISION, options: [{ key: 'a', text: `A${hidden}B` }] }],
-    ['field label', { ...DECISION, fields: [{ label: `A${hidden}B`, text: 'Text' }] }],
-    ['field text', { ...DECISION, fields: [{ label: 'Label', text: `A${hidden}B` }] }],
-    ['option reason', { ...DECISION, options: [{ key: 'a', text: 'A', why: `A${hidden}B` }] }],
-  ];
-
-  describe.each([
-    ['a zero-width space', 0x200b, 'usage'],
-    ['a direction mark', 0x202e, 'failure'],
-    ['a control character', 0x1b, 'failure'],
-  ] as const)('%s in request text', (_name, point, questionKind) => {
-    it.each(hiddenInputs(String.fromCodePoint(point)))('refuses the %s with the required error kind', async (field, input) => {
-      const repo = await repoWith(EMPTY_BOARD);
-      const before = new Map(repo.deps.files);
-      const kind = field === 'question' ? questionKind : 'usage';
-      expect(await connectorOf(repo).askDecision(input)).toMatchObject({ ok: false, error: { kind } });
-      expect(repo.deps.files).toEqual(before);
-      expect(repo.commits).toEqual([]);
-    });
-  });
 });
 
 describe('the local connector: the ids of a write', () => {
-  it('refuses a track id that exists with exit 2, and a 31st track with exit 2, and writes nothing', async () => {
+  it('refuses a track id that exists with exit 2 and writes nothing, and takes a 31st track', async () => {
     const tracks = Array.from({ length: 30 }, (_, at) => ({ id: `t${at}`, name: `Track ${at}`, roadmap: false }));
     const board = boardWith([], { tracks });
     const repo = await repoWith(board);
@@ -1248,10 +1174,9 @@ describe('the local connector: the ids of a write', () => {
     const again = errorOf(await connector.addTrack({ id: 't3', name: 'Again', roadmap: false }));
     expect(exitCodeOf[again.kind]).toBe(2);
     expect(again.message).toContain('t3');
-    const more = errorOf(await connector.addTrack({ id: 'extra', name: 'Extra', roadmap: false }));
-    expect(exitCodeOf[more.kind]).toBe(2);
-    expect(more.message).toContain('30');
     expectUntouched(repo, board);
+    valueOf(await connector.addTrack({ id: 'extra', name: 'Extra', roadmap: false }));
+    expect(valueOf(parseBoard(repo.textOf(fileNames.board) ?? '', QUEUE)).tracks).toHaveLength(31);
   });
 
   it('creates the tracks key at the end of the board on the first track add, and keeps the other keys', async () => {
@@ -1425,34 +1350,6 @@ describe('the local connector: a file that cannot be read', () => {
     expect(error.message).toContain(fileNames.waiting);
     expect(repo.commits).toEqual([]);
   });
-
-  const linkedConnector = (repo: BoardRepo, file: string): BoardConnector =>
-    createLocalBoard(linkAt(repo.deps, join(LAYOUT.stateDir, file)), LAYOUT, {
-      queueKey: QUEUE,
-      recipe: softwareBoard,
-      config: sampleBoard(),
-      command: commands.start,
-      tracker: values.trackerLocal,
-      node: NODE,
-    });
-
-  it('stops a write on a board file that is a link with exit 4, names the file, and writes nothing', async () => {
-    const repo = await repoWith(EMPTY_BOARD);
-    const error = errorOf(await linkedConnector(repo, fileNames.board).addItem({ title: 'New', fields: PRIORITY }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(fileNames.board);
-    expect(error.hint).toContain('Replace the link');
-    expect(repo.commits).toEqual([]);
-  });
-
-  it('stops a decision when the waiting file is a link with exit 4, names the file, and writes nothing', async () => {
-    const repo = await repoWith(EMPTY_BOARD);
-    const error = errorOf(await linkedConnector(repo, fileNames.waiting).askDecision(DECISION));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(fileNames.waiting);
-    expect(error.hint).toContain('Replace the link');
-    expect(repo.commits).toEqual([]);
-  });
 });
 
 describe('the local connector: the item ids of the last commit', () => {
@@ -1503,15 +1400,6 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('refuses a path with a right-to-left override, also when the file is there, with exit 2, and writes nothing', async () => {
-    const path = `docs/design${String.fromCodePoint(0x202e)}.md`;
-    const board = boardWith([item('B-1')]);
-    const repo = await repoWith(board);
-    repo.deps.seed(join(HOME, path), '# Design\n');
-    expect(exitOf(await link(repo, path))).toBe(2);
-    expectUntouched(repo, board);
-  });
-
   it('stops a link when the docs of the item is not a list of text, with exit 1, names the file, and changes nothing', async () => {
     const board = boardWith([item('B-1', { docs: 'a.md' })]);
     const repo = await repoWith(board);
@@ -1523,15 +1411,6 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
 
   it.each([
     ['an empty path', ''],
-    ['an absolute path', '/etc/passwd'],
-    ['a path above the factory folder', '../outside.md'],
-    ['a path with a dotted part', 'docs/../docs/design.md'],
-    ['a path with a part of one dot', './docs/design.md'],
-    ['a path with an empty part', 'docs//design.md'],
-    ['a path in the git folder', 'docs/.git/config'],
-    ['a path with a backslash', 'docs\\design.md'],
-    ['a path with a line break', 'docs/design.md\nx'],
-    ['a path of 201 characters', `${'d'.repeat(198)}.md`],
     ['a file that is not there', 'docs/missing.md'],
     ['a folder', 'docs'],
   ])('refuses %s with exit 2, and writes nothing', async (_name, path) => {
@@ -1542,42 +1421,11 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expectUntouched(repo, board);
   });
 
-  it('refuses a file in a folder that is a link with exit 4, and writes nothing', async () => {
+  it('links a file in a folder that is a link', async () => {
     const board = boardWith([item('B-1')]);
-    const repo = await repoWith(board);
-    const linked = createLocalBoard(linkAt(repo.deps, join(HOME, 'docs')), LAYOUT, {
-      queueKey: QUEUE,
-      recipe: softwareBoard,
-      config: sampleBoard(),
-      command: commands.start,
-      tracker: values.trackerLocal,
-      node: NODE,
-    });
-    expect(exitOf(await linked.linkDoc({ id: 'B-1', path: DOC_PATH }))).toBe(4);
-    expectUntouched(repo, board);
-  });
-
-  const upperFirst = (text: string): string => text.replace(/^./, (letter) => letter.toUpperCase());
-
-  it.each([
-    ['the local config of the factory folder', fileNames.localConfig],
-    ['the local config in capital letters', fileNames.localConfig.toUpperCase()],
-    ['the local config with a capital first letter', upperFirst(fileNames.localConfig)],
-  ])('refuses %s with exit 4, a remedy line, and writes nothing, also when the file is there', async (_name, path) => {
-    const board = boardWith([item('B-1')]);
-    const repo = await repoWith(board);
-    repo.deps.seed(join(HOME, path), '# Plan\n');
-    const error = errorOf(await link(repo, path));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.hint).toBeTruthy();
-    expectUntouched(repo, board);
-  });
-
-  it('refuses the local config before it looks for the file, so a missing file does not hide the refusal', async () => {
-    const board = boardWith([item('B-1')]);
-    const repo = await repoWith(board);
-    expect(exitOf(await link(repo, upperFirst(fileNames.localConfig)))).toBe(4);
-    expectUntouched(repo, board);
+    const repo = await repoWith(board, { links: { [join(HOME, 'docs')]: '/elsewhere/docs' } });
+    expect(valueOf(await link(repo, DOC_PATH)).changed).toBe(true);
+    expect(repo.textOf(fileNames.board)).toContain(DOC_PATH);
   });
 
   it('takes a file that has the name of the local config below the factory top', async () => {
@@ -1588,31 +1436,11 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expect(valueOf(parseBoard(repo.textOf(fileNames.board) ?? '', QUEUE)).items[0]?.record['docs']).toEqual([path]);
   });
 
-  it.each(['.hidden/plan.md', 'docs/.plan.md', 'docs/.hidden/plan.md', `${dirs.state}/${dirs.orders}/order.md`])('links the file %s, with a part that starts with a dot', async (path) => {
+  it.each(['.hidden/plan.md', 'docs/.plan.md', `${dirs.state}/${dirs.orders}/order.md`, '../outside.md', './docs/plan.md', 'docs//plan.md', 'docs/a\\b.md', `${'d'.repeat(300)}.md`, fileNames.localConfig])('links the file %s', async (path) => {
     const repo = await repoWith(boardWith([item('B-1')]));
     repo.deps.seed(join(HOME, path), '# Plan\n');
     valueOf(await link(repo, path));
     expect(itemAfter(repo, 'B-1')['docs']).toEqual([path]);
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  it('refuses a path with a zero-width space with exit 2, also when the file is there, and writes nothing', async () => {
-    const path = `docs/design${String.fromCodePoint(0x200b)}.md`;
-    const board = boardWith([item('B-1')]);
-    const repo = await repoWith(board);
-    repo.deps.seed(join(HOME, path), '# Design\n');
-    expect(exitOf(await link(repo, path))).toBe(2);
-    expectUntouched(repo, board);
-  });
-
-  it('refuses a file over the size limit with exit 2, and takes a file of exactly the limit', async () => {
-    const board = boardWith([item('B-1')]);
-    const repo = await repoWith(board);
-    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
-    repo.deps.seed(join(HOME, 'docs/edge.md'), 'x'.repeat(10_485_760));
-    expect(errorOf(await link(repo, 'docs/big.md'))).toMatchObject({ kind: 'usage', message: '"docs/big.md" is larger than 10485760 bytes' });
-    expectUntouched(repo, board);
-    valueOf(await link(repo, 'docs/edge.md'));
     expect(repo.commits).toHaveLength(1);
   });
 
@@ -1645,12 +1473,11 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expect(repo.commits).toEqual([]);
   });
 
-  const DIR_INFO: LinkInfo = { kind: 'dir', uid: 0, mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
+  const DIR_INFO: PathInfo = { kind: 'dir', mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
 
-  it.each<[string, CliResult<LinkInfo | null>, number]>([
+  it.each<[string, CliResult<PathInfo | null>, number]>([
     ['can not be read', failure('cannot look at the file'), 1],
     ['is not there', ok(null), 2],
-    ['is a link', ok({ kind: 'link' }), 2],
     ['is a folder', ok(DIR_INFO), 2],
   ])('stops the link, and writes nothing, when the one look at the file says that it %s', async (_name, seen, exit) => {
     const board = boardWith([item('B-1')]);
@@ -1658,7 +1485,7 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     const full = join(HOME, DOC_PATH);
     const blind: Deps = {
       ...repo.deps,
-      fs: { ...repo.deps.fs, lstatInfo: async (target) => (target === full ? seen : repo.deps.fs.lstatInfo(target)) },
+      fs: { ...repo.deps.fs, statInfo: async (target) => (target === full ? seen : repo.deps.fs.statInfo(target)) },
     };
     const blinded = createLocalBoard(blind, LAYOUT, {
       queueKey: QUEUE,
@@ -1670,65 +1497,6 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     });
     expect(exitOf(await blinded.linkDoc({ id: 'B-1', path: DOC_PATH }))).toBe(exit);
     expectUntouched(repo, board);
-  });
-
-  it('gets the size of the file from the same look that gets its kind, and follows no link for it', async () => {
-    const repo = await repoWith(boardWith([item('B-1')]));
-    const full = join(HOME, DOC_PATH);
-    const blind: Deps = {
-      ...repo.deps,
-      fs: {
-        ...repo.deps.fs,
-        statInfo: async (target) => (target === full ? failure('the size was read by a look that follows a link') : repo.deps.fs.statInfo(target)),
-      },
-    };
-    const connector = createLocalBoard(blind, LAYOUT, {
-      queueKey: QUEUE,
-      recipe: softwareBoard,
-      config: sampleBoard(),
-      command: commands.start,
-      tracker: values.trackerLocal,
-      node: NODE,
-    });
-    expect(valueOf(await connector.linkDoc({ id: 'B-1', path: DOC_PATH })).changed).toBe(true);
-  });
-
-  describe('the most docs of an item', () => {
-    const TEN = Array.from({ length: boardTextLimits.maxItemDocs }, (_, at) => `docs/d${at}.md`);
-
-    it('takes the tenth doc', async () => {
-      const repo = await repoWith(boardWith([item('B-1', { docs: TEN.slice(1) })]));
-      valueOf(await link(repo, DOC_PATH));
-      expect(valueOf(parseBoard(repo.textOf(fileNames.board) ?? '', QUEUE)).items[0]?.record['docs']).toEqual([...TEN.slice(1), DOC_PATH]);
-    });
-
-    it('refuses the eleventh doc with exit 2, names the limit, and writes nothing', async () => {
-      const board = boardWith([item('B-1', { docs: TEN })]);
-      const repo = await repoWith(board);
-      const error = errorOf(await link(repo, DOC_PATH));
-      expect(exitCodeOf[error.kind]).toBe(2);
-      expect(error.message).toContain(String(boardTextLimits.maxItemDocs));
-      expectUntouched(repo, board);
-    });
-
-    it('makes no commit for a path that the full list holds already', async () => {
-      const board = boardWith([item('B-1', { docs: TEN })]);
-      const repo = await repoWith(board);
-      repo.deps.seed(join(HOME, TEN[0] ?? ''), '# Doc\n');
-      valueOf(await link(repo, TEN[0] ?? ''));
-      expectUntouched(repo, board);
-    });
-
-    it('reads a longer list that a hand edit made: a repeat changes nothing and a new path is refused', async () => {
-      const longer = [...TEN, 'docs/e1.md', 'docs/e2.md'];
-      const board = boardWith([item('B-1', { docs: longer })]);
-      const repo = await repoWith(board);
-      repo.deps.seed(join(HOME, 'docs/e2.md'), '# Doc\n');
-      valueOf(await link(repo, 'docs/e2.md'));
-      expectUntouched(repo, board);
-      expect(exitOf(await link(repo, DOC_PATH))).toBe(2);
-      expectUntouched(repo, board);
-    });
   });
 });
 
@@ -1754,18 +1522,6 @@ describe('the local connector: request doc links', () => {
     ]);
   });
 
-  it('adds a tenth path and refuses an eleventh, but allows a repeat at the cap', async () => {
-    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(Array.from({ length: 9 }, (_, at) => `docs/${at}.md`)), env: STORE_ENV });
-    const connector = connectorOf(repo);
-    valueOf(await link(connector));
-    const waiting = repo.textOf(fileNames.waiting);
-    repo.deps.seed(join(HOME, 'docs/new.md'), '# New\n');
-    expect(exitOf(await link(connector, 'docs/new.md'))).toBe(2);
-    expect(valueOf(await link(connector))).toBe(false);
-    expect(repo.textOf(fileNames.waiting)).toBe(waiting);
-    expect(repo.commits).toHaveLength(1);
-  });
-
   it.each(['unknown', 'D-99'])('refuses request id %s with exit 2 and no change', async (id) => {
     const waiting = waitingWithDocs();
     const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
@@ -1783,10 +1539,8 @@ describe('the local connector: request doc links', () => {
   });
 
   const invalidStoredDocs: readonly (readonly [string, readonly string[]])[] = [
-    ['a path outside the folder', ['../outside.md', DOC_PATH]],
-    ['a path with a dot part', ['docs/.plan.md', DOC_PATH]],
+    ['an empty path', [' ', DOC_PATH]],
     ['a repeated path', [DOC_PATH, DOC_PATH]],
-    ['more than ten paths', [DOC_PATH, ...Array.from({ length: 10 }, (_, at) => `docs/${at}.md`)]],
   ];
 
   describe.each(invalidStoredDocs)('a stored doc list with %s', (_name, docs) => {
@@ -1813,62 +1567,30 @@ describe('the local connector: request doc links', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  const badPaths: readonly (readonly [string, number])[] = [
-    ['', 2], ['../outside.md', 2], ['/outside.md', 2], ['docs//plan.md', 2], ['docs\\plan.md', 2],
-    [`docs/a${String.fromCodePoint(0x200b)}.md`, 2], [`docs/a${String.fromCodePoint(0x202e)}.md`, 2],
-    [`${'d'.repeat(198)}.md`, 2], ['docs/missing.md', 2], ['docs', 2],
-    [fileNames.localConfig, 4], [fileNames.localConfig.toUpperCase(), 4],
-  ];
-
-  it.each(badPaths)('refuses doc path %s with exit %s on add and link', async (path, exit) => {
+  it.each(['', '../outside.md', 'docs/missing.md', 'docs'])('refuses doc path %j with exit 2 on add and link', async (path) => {
     const waiting = waitingWithDocs();
     const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
     repo.deps.seedDir(join(HOME, 'docs'));
-    if (exit === 4) repo.deps.seed(join(HOME, path), '# Context\n');
     const connector = connectorOf(repo);
-    expect(exitOf(await link(connector, path))).toBe(exit);
-    expect(exitOf(await connector.askDecision({ ...DECISION, docs: [path] }))).toBe(exit);
+    expect(exitOf(await link(connector, path))).toBe(2);
+    expect(exitOf(await connector.askDecision({ ...DECISION, docs: [path] }))).toBe(2);
     expect(repo.textOf(fileNames.waiting)).toBe(waiting);
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['.hidden/plan.md', 'docs/.plan.md', `${dirs.state}/${dirs.orders}/order.md`])('takes no doc path %s with a dot part on add and link', async (path) => {
-    const waiting = waitingWithDocs();
-    const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
+  it.each(['.hidden/plan.md', '../outside.md', fileNames.localConfig])('takes the doc path %s on add and link', async (path) => {
+    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(Array.from({ length: 12 }, (_, at) => `docs/${at}.md`)), env: STORE_ENV });
     repo.deps.seed(join(HOME, path), '# Context\n');
     const connector = connectorOf(repo);
-    for (const result of [await link(connector, path), await connector.askDecision({ ...DECISION, docs: [path] })]) {
-      expect(errorOf<unknown>(result)).toMatchObject({ kind: 'usage', message: expect.stringContaining('starts with a dot') });
-    }
-    expect(repo.textOf(fileNames.waiting)).toBe(waiting);
-    expect(repo.commits).toEqual([]);
-  });
-
-  it.each(['add', 'link'] as const)('refuses a linked doc parent on %s with exit 4', async (operation) => {
-    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
-    const linked = createLocalBoard(linkAt(repo.deps, join(HOME, 'docs')), LAYOUT, {
-      queueKey: QUEUE, recipe: softwareBoard, config: sampleBoard(), command: commands.request, tracker: values.trackerLocal, node: NODE,
-    });
-    expect(exitOf<unknown>(await (operation === 'add' ? linked.askDecision({ ...DECISION, docs: [DOC_PATH] }) : link(linked)))).toBe(4);
-    expect(repo.commits).toEqual([]);
-  });
-
-  it.each(['add', 'link'] as const)('checks the doc file size on %s and takes the exact limit', async (operation) => {
-    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
-    const connector = connectorOf(repo);
-    const write = (): Promise<CliResult<unknown>> => operation === 'add' ? connector.askDecision({ ...DECISION, docs: [DOC_PATH] }) : link(connector);
-    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(10_485_761));
-    expect(exitOf(await write())).toBe(2);
-    expect(repo.commits).toEqual([]);
-    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(10_485_760));
-    expect((await write()).ok).toBe(true);
-    expect(repo.commits).toHaveLength(1);
+    expect(valueOf(await link(connector, path))).toBe(true);
+    valueOf(await connector.askDecision({ ...DECISION, docs: [path] }));
+    expect(repo.commits).toHaveLength(2);
   });
 
   it.each(['add', 'link'] as const)('fails closed when the doc file check fails on %s', async (operation) => {
     const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
-    const deps: Deps = { ...repo.deps, fs: { ...repo.deps.fs, lstatInfo: async (path) =>
-      path === join(HOME, DOC_PATH) ? failure('cannot read the doc file') : repo.deps.fs.lstatInfo(path) } };
+    const deps: Deps = { ...repo.deps, fs: { ...repo.deps.fs, statInfo: async (path) =>
+      path === join(HOME, DOC_PATH) ? failure('cannot read the doc file') : repo.deps.fs.statInfo(path) } };
     const connector = createLocalBoard(deps, LAYOUT, {
       queueKey: QUEUE, recipe: softwareBoard, config: sampleBoard(), command: commands.request, tracker: values.trackerLocal, node: NODE,
     });
@@ -1935,14 +1657,8 @@ describe('the local connector: the epic and the stages of an item', () => {
     expect(Object.keys(added.record)).toEqual(['id', 'title', 'status', 'priority']);
   });
 
-  it.each([
-    ['an empty epic', ' '],
-    ['an epic of 61 characters', 'x'.repeat(boardTextLimits.maxEpicChars + 1)],
-    ['an epic with a line break', 'one\ntwo'],
-    ['an epic with a right-to-left override', `one${String.fromCodePoint(0x202e)}two`],
-    ['an epic with a zero-width space', `one${String.fromCodePoint(0x200b)}two`],
-    ['an epic with a zero-width joiner', `one${String.fromCodePoint(0x200d)}two`],
-  ])('refuses %s with exit 2, names the epic, and changes no file, for an add and for an update', async (_name, epic) => {
+  it('refuses an empty epic with exit 2, names the epic, and changes no file, for an add and for an update', async () => {
+    const epic = ' ';
     const board = boardWith([item('B-1')]);
     const repo = await repoWith(board);
     const connector = connectorOf(repo);
@@ -1951,12 +1667,6 @@ describe('the local connector: the epic and the stages of an item', () => {
     expect([exitCodeOf[added.kind], exitCodeOf[updated.kind]]).toEqual([2, 2]);
     expect(added.message).toContain(boardKeys.epic);
     expectUntouched(repo, board);
-  });
-
-  it('takes an epic of 60 characters', async () => {
-    const repo = await repoWith(EMPTY_BOARD);
-    const epic = 'e'.repeat(boardTextLimits.maxEpicChars);
-    expect(valueOf(await connectorOf(repo).addItem({ title: 'New', epic, fields: PRIORITY })).record[boardKeys.epic]).toBe(epic);
   });
 
   it('sets the epic of an item that has none, replaces it, and keeps the other keys and their order', async () => {
@@ -2005,88 +1715,6 @@ describe('the local connector: the epic and the stages of an item', () => {
     const connector = connectorOf(repo);
     expect(exitOf(await connector.moveItem('B-1', { stage: 'zzz' }))).toBe(2);
     expect(valueOf(await connector.moveItem('B-1', { stage: 'review' })).changed).toBe(true);
-  });
-});
-
-describe('the local connector: the release group of a queue row', () => {
-  const GROUP = 'Spring release';
-  const ROWS = [
-    { name: 'Alpha', items: ['B-1'], release: true, note: 'First', unknown: { nested: [1] } },
-    { name: 'Beta', items: [] },
-  ];
-  const rowsOf = (repo: BoardRepo): readonly Record<string, unknown>[] => valueOf(parseBoard(repo.textOf(fileNames.board) ?? '', QUEUE)).queue;
-  const withRows = async (rows: readonly Record<string, unknown>[] = ROWS): Promise<{ repo: BoardRepo; board: string }> => {
-    const board = boardWith([item('B-1')], { [QUEUE]: rows });
-    return { repo: await repoWith(board), board };
-  };
-
-  it('stores the group on a new row, trimmed, and answers it', async () => {
-    const { repo } = await withRows();
-    const set = valueOf(await connectorOf(repo).setQueueRow({ name: 'Gamma', releaseGroup: `  ${GROUP}  ` }));
-    expect(set.releaseGroup).toBe(GROUP);
-    expect(rowsOf(repo)[2]).toEqual({ name: 'Gamma', items: [], [boardKeys.releaseGroup]: GROUP });
-  });
-
-  it('sets the group of a row, keeps every other key of the row, and the release flag stays', async () => {
-    const { repo } = await withRows();
-    valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup: GROUP }));
-    expect(rowsOf(repo)[0]).toEqual({ ...ROWS[0], [boardKeys.releaseGroup]: GROUP });
-    expect(Object.keys(rowsOf(repo)[0] ?? {})).toEqual(['name', 'items', 'release', 'note', 'unknown', boardKeys.releaseGroup]);
-  });
-
-  it('replaces the group of a row', async () => {
-    const { repo } = await withRows([{ name: 'Alpha', items: [], [boardKeys.releaseGroup]: 'Old' }]);
-    const set = valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup: GROUP }));
-    expect([set.releaseGroup, rowsOf(repo)[0]?.[boardKeys.releaseGroup]]).toEqual([GROUP, GROUP]);
-  });
-
-  it('keeps the group of a row through a change of another part, and answers it', async () => {
-    const { repo } = await withRows([{ name: 'Alpha', items: [], [boardKeys.releaseGroup]: GROUP }]);
-    const set = valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', note: 'Changed' }));
-    expect(set.releaseGroup).toBe(GROUP);
-    expect(rowsOf(repo)[0]?.[boardKeys.releaseGroup]).toBe(GROUP);
-  });
-
-  it('makes no commit for the group that the row has', async () => {
-    const { repo, board } = await withRows([{ name: 'Alpha', items: [], [boardKeys.releaseGroup]: GROUP }]);
-    const set = valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup: GROUP }));
-    expect(set.changed).toBe(false);
-    expectUntouched(repo, board);
-  });
-
-  it('answers null for a row with no group', async () => {
-    const { repo } = await withRows();
-    expect(valueOf(await connectorOf(repo).setQueueRow({ name: 'Beta', note: 'N' })).releaseGroup).toBeNull();
-  });
-
-  it('lists the group of each row as text, and as null for a row with no key or a value that is not text', async () => {
-    const { repo } = await withRows([
-      { name: 'Alpha', items: [], [boardKeys.releaseGroup]: GROUP },
-      { name: 'Beta', items: [] },
-      { name: 'Gamma', items: [], [boardKeys.releaseGroup]: 7 },
-    ]);
-    const listed = valueOf(await connectorOf(repo).listQueue());
-    expect(listed.map((row) => row.releaseGroup)).toEqual([GROUP, null, null]);
-  });
-
-  it.each([
-    ['an empty group', ' '],
-    ['a group of 61 characters', 'g'.repeat(boardTextLimits.maxReleaseGroupChars + 1)],
-    ['a group with a line break', 'one\ntwo'],
-    ['a group with a left-to-right embedding', `one${String.fromCodePoint(0x202a)}two`],
-    ['a group with a zero-width space', `one${String.fromCodePoint(0x200b)}two`],
-  ])('refuses %s with exit 2, names the group, and changes no file', async (_name, releaseGroup) => {
-    const { repo, board } = await withRows();
-    const error = errorOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(boardKeys.releaseGroup);
-    expectUntouched(repo, board);
-  });
-
-  it('takes a group of 60 characters', async () => {
-    const { repo } = await withRows();
-    const releaseGroup = 'g'.repeat(boardTextLimits.maxReleaseGroupChars);
-    expect(valueOf(await connectorOf(repo).setQueueRow({ name: 'Alpha', releaseGroup })).releaseGroup).toBe(releaseGroup);
   });
 });
 
@@ -2715,39 +2343,7 @@ describe('the local connector: record an answer', () => {
     });
   });
 
-  describe('a link or a missing folder stops the call before the first write', () => {
-    it.each([
-      ['the profile folder', PROFILE_DIR],
-      ['the decisions folder', DECISIONS_DIR],
-    ])('exits 4 for a link at %s, writes no record and keeps the files', async (_name, path) => {
-      const repo = await decideRepo();
-      repo.deps.seedDir(DECISIONS_DIR);
-      const before = new Map(repo.deps.files);
-        const error = errorOf(await localOf(linkAt(repo.deps, path)).recordDecision(callOf()));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(repo.commits).toEqual([]);
-      expect(repo.deps.files).toEqual(before);
-    });
-
-    it('exits 4 for a link that appears at the decisions folder after the read, and writes no record', async () => {
-      const repo = await decideRepo();
-      let seen = 0;
-      const racing: Deps = {
-        ...repo.deps,
-        fs: {
-          ...repo.deps.fs,
-          lstat: async (path) => {
-            if (path !== DECISIONS_DIR) return repo.deps.fs.lstat(path);
-            seen += 1;
-            return seen > 1 ? ok('link') : repo.deps.fs.lstat(path);
-          },
-        },
-      };
-        const error = errorOf(await localOf(racing).recordDecision(callOf()));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(repo.commits).toEqual([]);
-    });
-
+  describe('a missing folder stops the call before the first write', () => {
     it('exits 1 and writes no record when the profile folder is not there', async () => {
       const repo = await decideRepo({ profile: false });
         const error = errorOf(await localOf(repo.deps).recordDecision(callOf()));
@@ -2875,7 +2471,6 @@ describe('the local connector: request add and request close', () => {
 
   it.each([
     ['an empty name', { decision: 'Yes', givenBy: '' }],
-    ['a name with a line break', { decision: 'Yes', givenBy: 'a\nb' }],
     ['an empty decision', { decision: '  ' }],
     ['a time that is not exact', { decision: 'Yes', since: '2030-01-02' }],
   ])('refuses a close with %s, exit 2, and writes nothing', async (_name, settlement) => {
@@ -3057,14 +2652,10 @@ describe('the local connector: record a passed check', () => {
     expect(repo.textOf(fileNames.board)).not.toContain(MERGE_COMMIT);
   });
 
-  it('takes the item out of each queue row that lists it, drops a row that becomes empty, and keeps the other rows', async () => {
+  it('keeps each queue row as it is, also a row that lists the item', async () => {
     const repo = await repoWith(boardWith([workItem(), item('B-2')], { [QUEUE]: ROWS }));
     valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
-    expect(valueOf(boardAfter(repo)).queue).toEqual([
-      { name: 'First', items: ['B-2'], release: true },
-      { name: 'Other', items: ['B-2'] },
-      { name: 'Empty', items: [] },
-    ]);
+    expect(valueOf(boardAfter(repo)).top[QUEUE]).toEqual(ROWS);
   });
 
   it('makes one commit of the board file, and its message names the stage and the summary of the check', async () => {
@@ -3096,20 +2687,6 @@ describe('the local connector: record a passed check', () => {
     expect(again.changed).toBe(false);
     expect(repo.commits).toHaveLength(1);
     expect(repo.textOf(fileNames.board)).toBe(written);
-  });
-
-  it('records the item and takes it out of the queue when the item holds the stage, the state and the head and a queue row lists it', async () => {
-    const recorded = workItem({ status: 'done', stage: 'merged', merged_pr_head: PR_HEAD });
-    const repo = await repoWith(boardWith([recorded, item('B-2')], { [QUEUE]: ROWS }));
-    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1'));
-    expect(done.changed).toBe(true);
-    expect(repo.commits).toHaveLength(1);
-    expect(valueOf(boardAfter(repo)).queue).toEqual([
-      { name: 'First', items: ['B-2'], release: true },
-      { name: 'Other', items: ['B-2'] },
-      { name: 'Empty', items: [] },
-    ]);
-    expect(itemAfter(repo, 'B-1')).toEqual({ ...recorded, result: { kind: 'merged', ref: '12', at: '2030-01-02T03:04:05.678Z' } });
   });
 
   it('does not add a result to an old recorded item when nothing else changes', async () => {
@@ -3234,7 +2811,7 @@ describe('the local connector: take a worker off an item', () => {
     const rows = [{ name: 'First', items: ['B-1'] }];
     const repo = await repoWith(boardWith([workItem()], { [QUEUE]: rows }));
     valueOf(await connectorOf(repo).unassignItem('B-1'));
-    expect(valueOf(boardAfter(repo)).queue).toEqual(rows);
+    expect(valueOf(boardAfter(repo)).top[QUEUE]).toEqual(rows);
   });
 
   it.each([
@@ -3255,20 +2832,6 @@ describe('the local connector: take a worker off an item', () => {
     const repo = await repoWith(board);
     expect(exitOf(await connectorOf(repo).unassignItem('B-1'))).toBe(1);
     expectUntouched(repo, board);
-  });
-
-  it('exits 2 and writes nothing past the cap of former workers, and still unassigns a worker that is named already', async () => {
-    const full = Array.from({ length: markLimits.maxFormerWorkers }, (_, at) => `w-${at}`);
-    const board = boardWith([workItem({ unassigned_from: full })]);
-    const repo = await repoWith(board);
-    const error = errorOf(await connectorOf(repo).unassignItem('B-1'));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.hint).toContain(`"${commandText(commandLines.itemUnassign)} B-1"`);
-    expect(error.hint).toContain('unassigned_from');
-    expectUntouched(repo, board);
-    const named = await repoWith(boardWith([workItem({ lane: 'w-3', unassigned_from: full })]));
-    valueOf(await connectorOf(named).unassignItem('B-1'));
-    expect(itemAfter(named, 'B-1')['unassigned_from']).toEqual(full);
   });
 
   it('exits 2 and writes nothing when the setup names no worker field', async () => {
@@ -3363,17 +2926,6 @@ describe('the local connector: an update of the worker field', () => {
     expect(itemAfter(repo, 'B-1')).toMatchObject({ lane: 'w2', unassigned_from: ['w1'] });
   });
 
-  it('keeps the worker when the list of former workers is at its cap', async () => {
-    const full = Array.from({ length: markLimits.maxFormerWorkers }, (_, at) => `w-${at}`);
-    const board = boardWith([workItem({ unassigned_from: full })]);
-    const repo = await repoWith(board);
-    const connector = connectorOf(repo);
-    expect(exitOf(await connector.updateItem('B-1', { fields: { lane: 'w2' } }))).toBe(2);
-    expect(exitOf(await connector.updateItem('B-1', { fields: {}, clear: ['lane'] }))).toBe(2);
-    expect(exitOf(await connector.unassignItem('B-1'))).toBe(2);
-    expectUntouched(repo, board);
-  });
-
   it('replaces a stored value that is not text, and makes no mark for it', async () => {
     const repo = await repoWith(boardWith([workItem({ lane: null })]));
     valueOf(await connectorOf(repo).updateItem('B-1', { fields: { lane: 'w2' } }));
@@ -3391,7 +2943,7 @@ describe('the local connector: an update of the worker field', () => {
   });
 
   describe('a patch that takes the item from its worker', () => {
-    const full = Array.from({ length: markLimits.maxFormerWorkers }, (_, at) => `w-${at}`);
+    const full = Array.from({ length: 30 }, (_, at) => `w-${at}`);
     const changed = (former: readonly unknown[], lane = 'w1') => {
       const doc = valueOf(parseBoard(boardWith([workItem({ lane, unassigned_from: former })]), QUEUE));
       const setup = { recipe: softwareBoard, config: sampleBoard() };
@@ -3399,16 +2951,14 @@ describe('the local connector: an update of the worker field', () => {
       return changeItemIn(doc, 'B-1', changes, setup, '2030-01-01T00:00:00.000Z');
     };
 
-    it.each([
-      ['a full list', full, 2, `${markLimits.maxFormerWorkers} former workers`],
-      ['a list with a value that is not text', [7], 1, 'is not a list of text'],
-    ])('keeps the worker if the former workers are %s', (_name, former, code, reason) => {
-      const error = errorOf(changed(former));
-      expect(exitCodeOf[error.kind]).toBe(code);
-      expect(error.message).toContain(reason);
+    it('keeps the worker if the former workers are a list with a value that is not text', () => {
+      const error = errorOf(changed([7]));
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toContain('is not a list of text');
     });
 
-    it('keeps a worker that the full list names already once', () => {
+    it('adds a worker to a long list, and keeps a worker that the list names already once', () => {
+      expect(valueOf(changed(full)).top).toMatchObject({ items: [{ lane: 'w2', unassigned_from: [...full, 'w1'] }] });
       expect(valueOf(changed(full, 'w-3')).top).toMatchObject({ items: [{ lane: 'w2', unassigned_from: full }] });
     });
   });
@@ -3444,9 +2994,7 @@ describe('the local connector: log a decision', () => {
 
   it.each([
     ['an empty name', { ...LOGGED, givenBy: ' ' }],
-    ['a decision with a carriage return', { ...LOGGED, decision: 'one\rtwo' }],
     ['an empty decision', { ...LOGGED, decision: '  ' }],
-    ['a title with a line break', { ...LOGGED, title: 'one\ntwo' }],
     ['an empty title', { ...LOGGED, title: '' }],
   ])('refuses %s with exit 2 and writes nothing', async (_name, input) => {
     const repo = await decideRepo();

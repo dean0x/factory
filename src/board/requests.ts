@@ -3,8 +3,6 @@ import { ok, type Err } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
   boardIds,
-  boardLimits,
-  boardTextLimits,
   commandLines,
   commands,
   commandText,
@@ -25,7 +23,6 @@ import {
 } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { BoardRequest, RequestGroup, RequestKind, RequestLink } from './contract.js';
-import { docTextCap } from './doc-entry.js';
 import type { DecisionRow, WaitingDoc, WaitingItem } from './files.js';
 import { storedTimeOf } from './stored-time.js';
 import { shown } from './text.js';
@@ -67,42 +64,6 @@ const kindOf = (item: WaitingItem): RequestKind => {
 const questionOf = (item: WaitingItem): string | null => {
   const question = item.record[decisionKeys.question];
   return typeof question === 'string' ? question : null;
-};
-
-const longerThan = (value: unknown, limit: number): boolean => typeof value === 'string' && value.length > limit;
-
-/** Check caps without changing which stored shapes a close or doc edit accepts. */
-export const requestPartLimitIssue = (row: Readonly<Record<string, unknown>>): string | null => {
-  const limits = boardTextLimits;
-  if (longerThan(row[decisionKeys.title], limits.maxTitleChars)) return `the title is longer than ${limits.maxTitleChars} characters`;
-  if (longerThan(row[decisionKeys.question], limits.maxQuestionChars)) return `the question is longer than ${limits.maxQuestionChars} characters`;
-  const options = row[decisionKeys.options];
-  if (Array.isArray(options)) {
-    if (options.length > limits.maxOptions) return `a ${requestWords.request} holds at most ${limits.maxOptions} options`;
-    for (const option of options as readonly unknown[]) {
-      if (!isRecord(option)) continue;
-      if (longerThan(option[optionKeys.key], boardLimits.maxTokenChars)) return `an option key is longer than ${boardLimits.maxTokenChars} characters`;
-      if (longerThan(option[optionKeys.text], limits.maxOptionChars)) return `the option text is longer than ${limits.maxOptionChars} characters`;
-      if (longerThan(option[optionKeys.why], limits.maxWhyChars)) return `the option reason is longer than ${limits.maxWhyChars} characters`;
-    }
-  }
-  const fields = row[decisionKeys.fields];
-  if (Array.isArray(fields)) {
-    if (fields.length > limits.maxRequestFields) return `a ${requestWords.request} holds at most ${limits.maxRequestFields} fields`;
-    for (const field of fields as readonly unknown[]) {
-      if (!isRecord(field)) continue;
-      if (longerThan(field[requestFieldKeys.label], limits.maxFieldLabelChars)) return `the field label is longer than ${limits.maxFieldLabelChars} characters`;
-      if (longerThan(field[requestFieldKeys.text], limits.maxFieldTextChars)) return `the field text is longer than ${limits.maxFieldTextChars} characters`;
-    }
-  }
-  const docs = row[decisionKeys.docs];
-  if (Array.isArray(docs)) {
-    if (docs.length > limits.maxRequestDocs) return `a ${requestWords.request} holds at most ${limits.maxRequestDocs} docs`;
-    for (const doc of docs as readonly unknown[]) {
-      if (typeof doc === 'string' && doc.length > docTextCap(doc)) return `a doc is longer than ${docTextCap(doc)} characters`;
-    }
-  }
-  return null;
 };
 
 /** The failure for a request that is in both files, as a command leaves it when it stops between the two writes. */
