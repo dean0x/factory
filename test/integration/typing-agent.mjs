@@ -6,7 +6,9 @@ const PASTE_START = '\x1b[200~';
 const PASTE_END = '\x1b[201~';
 const BURST_MS = 40;
 
-let draft = '';
+// A text that a person typed and did not send, when the test asks for one.
+const unsent = process.env.FACTORY_TEST_DRAFT ?? '';
+let draft = unsent;
 let inPaste = false;
 let pending = '';
 let flush;
@@ -43,7 +45,7 @@ const readBurst = () => {
 setTimeout(() => process.exit(1), 180_000);
 process.stdin.setRawMode(true).setEncoding('utf8');
 if (process.env.FACTORY_TEST_SEND_PID === '1') appendFileSync(join(dir, 'agent-pid'), `${process.pid}\n`);
-process.stdout.write('\x1b[?2004h────\r\n❯\u00a0\r\n────\r\n', () => appendFileSync(join(dir, 'agent-ready'), 'ready\n'));
+process.stdout.write(`\x1b[?2004h────\r\n\x1b[38;5;248m❯\u00a0\x1b[39m${unsent}\r\n────\r\n`, () => appendFileSync(join(dir, 'agent-ready'), 'ready\n'));
 process.stdin.on('data', (chunk) => {
   pending += chunk;
   clearTimeout(flush);

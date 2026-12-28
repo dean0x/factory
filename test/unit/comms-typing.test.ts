@@ -81,11 +81,12 @@ describe('the typing builder makes one tmux run', () => {
     expect(log.typed()).toEqual([KEY_CLEAR, text('/compact'), KEY_ENTER]);
   });
 
-  it('reads the mode of the pane once, then the screen once with one capture-pane, and the capture is the last call before the keys', async () => {
+  it('reads the mode of the pane once, then the input box with its colours, then the screen, which is the last call before the keys', async () => {
     const { deps, log } = setup();
     await typeAtNormalPrompt(deps, PANE, typing.lines.clear, AGAIN);
     expect(log.commands()).toEqual([
       `display-message -p -t ${PANE} #{pane_in_mode}`,
+      `capture-pane -e -p -t ${PANE}`,
       `capture-pane -p -t ${PANE}`,
       `send-keys -t ${PANE} C-u ; send-keys -t ${PANE} -l -- /clear ; send-keys -t ${PANE} Enter`,
     ]);
@@ -149,10 +150,10 @@ describe('free text input', () => {
     });
     const outcome = await typeText({ ...deps, now: () => { order.push('clock'); return deps.now(); } }, PANE, ` ${SAMPLE_TEXT} `, AGAIN, 300);
     expect(outcome).toEqual({ kind: 'typed', typedAt: deps.now() });
-    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', 'clock', 'load-buffer']);
-    const name = deps.calls[2]?.args[2];
+    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', 'capture-pane', 'clock', 'load-buffer']);
+    const name = deps.calls[3]?.args[2];
     expect(name).toMatch(PASTE_BUFFER);
-    expect(deps.calls[2]?.input).toBe(SAMPLE_TEXT);
+    expect(deps.calls[3]?.input).toBe(SAMPLE_TEXT);
     expect(deps.calls.every(({ args, timeoutMs }) => !args.join(' ').includes(SAMPLE_TEXT) && timeoutMs === 300)).toBe(true);
     expect(sent().map(({ args }) => args)).toEqual([[
       'load-buffer', '-b', name, '-', ';',
@@ -173,10 +174,10 @@ describe('free text input', () => {
   it.each([
     ['#{pane_in_mode}', exited(0, '1'), 'mode of tmux', ['#{pane_in_mode}']],
     ['#{pane_in_mode}', exited(0, '2'), 'mode of tmux', ['#{pane_in_mode}']],
-    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['#{pane_in_mode}', 'capture-pane']],
-    ['capture-pane', exited(0, recorded('shell-mode')), 'not at its normal prompt', ['#{pane_in_mode}', 'capture-pane']],
-    ['capture-pane', exited(0, '$ '), 'no input box', ['#{pane_in_mode}', 'capture-pane']],
-    ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['#{pane_in_mode}', 'capture-pane', 'capture-pane']],
+    ['capture-pane', exited(0, recorded('shell-mode')), 'not at its normal prompt', ['#{pane_in_mode}', 'capture-pane', 'capture-pane']],
+    ['capture-pane', exited(0, '$ '), 'no input box', ['#{pane_in_mode}', 'capture-pane', 'capture-pane']],
+    ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['#{pane_in_mode}', 'capture-pane', 'capture-pane']],
   ] as const)('types nothing when %s does not pass with %j', async (command, answer, reason, calls) => {
     const world = setup(undefined, (handler) => (call) => call.args.includes(command) ? answer : handler(call));
     const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN);
@@ -209,8 +210,8 @@ describe('free text input', () => {
     });
     const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, 300);
     expect(outcome).toMatchObject({ kind: 'unconfirmed', error: { message: expect.stringContaining(reason) } });
-    const name = world.deps.calls[2]?.args[2];
-    expect(world.deps.calls.slice(3).map(({ args }) => args)).toEqual([
+    const name = world.deps.calls[3]?.args[2];
+    expect(world.deps.calls.slice(4).map(({ args }) => args)).toEqual([
       ['delete-buffer', '-b', name], ['display-message', '-p', '-t', PANE, '#{pane_in_mode}'],
       ['capture-pane', '-p', '-t', PANE], ['send-keys', '-t', PANE, 'C-u'],
     ]);
@@ -227,7 +228,7 @@ describe('a fixed line at the normal prompt', () => {
     const world = setup();
     const outcome = await typeAtNormalPrompt(world.deps, PANE, typing.lines.clear, AGAIN, 100);
     expect(outcome).toEqual({ kind: 'typed', typedAt: world.deps.now() });
-    expect(callOrder(world)).toEqual(['#{pane_in_mode}', 'capture-pane', 'send-keys']);
+    expect(callOrder(world)).toEqual(['#{pane_in_mode}', 'capture-pane', 'capture-pane', 'send-keys']);
     expect(world.log.typed()).toEqual([KEY_CLEAR, text('/clear'), KEY_ENTER]);
     expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 100)).toBe(true);
   });
@@ -256,7 +257,7 @@ describe('the capture refuses a dialog list', () => {
     expect(error.message).toContain(PANE);
     expect(error.hint).toContain(PANE);
     expect(log.typed()).toEqual([]);
-    expect(deps.calls.map((call) => call.args[0])).toEqual(['display-message', 'capture-pane']);
+    expect(deps.calls.map((call) => call.args[0])).toEqual(['display-message', 'capture-pane', 'capture-pane']);
   });
 
   it('ends the remedy of a dialog with the clause of the caller, so it names the command to run again', async () => {

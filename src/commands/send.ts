@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { asSentence, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, visibleLine, type CommandOutput } from '../cli/output.js';
 import { filePointer, saveTaskFile } from '../comms/task-file.js';
-import { checkFreeText, queueLine, typeAtNormalPrompt, typeText } from '../comms/typing.js';
+import { checkFreeText, queueLine, typeAtNormalPrompt, typeText, type Draft } from '../comms/typing.js';
 import { readNodeId } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
@@ -30,6 +30,7 @@ const thenAgain = 'Then try again.';
 const busy = 'the session is still busy';
 const backgroundWork = 'background work still runs in the session';
 const notIdle = 'the session is not idle';
+const oldDraftWent = 'an old draft went with the text';
 const noNewSession = 'no new session after /clear';
 const conversationChanged = 'the conversation changed';
 
@@ -52,10 +53,18 @@ const blockerOf = async (deps: Deps, target: Target, action: FixedAction): Promi
 };
 
 type TakenStatus = 'sent' | 'queued';
-type Answer =
+type Answer = { readonly draft?: Draft } & (
   | { readonly status: TakenStatus; readonly code: 0; readonly reason?: never }
   | { readonly status: 'unconfirmed' | 'clear-unconfirmed' | 'compact-unconfirmed' | 'cleared'; readonly code: 1; readonly reason: string }
-  | { readonly status: 'not-sent'; readonly code: 2 | 3; readonly reason: string };
+  | { readonly status: 'not-sent'; readonly code: 2 | 3; readonly reason: string });
+
+/** The answer with the draft of an earlier key send, which counts before a draft of its own. */
+const withDraft = (answer: Answer, earlier: Draft | undefined): Answer =>
+  earlier === undefined ? answer : { ...answer, draft: earlier };
+
+/** The bound of a draft in the output: the length limit of a typed line. */
+const draftLine = (pane: string, { text, deleted }: Draft): string =>
+  `${deleted ? 'Deleted the draft' : 'The draft'} in the input box of ${pane}${deleted ? '' : ' may be deleted'}: ${displayLine(text, typing.maxTextChars)}`;
 
 interface Receipt {
   readonly taskFile?: string;
@@ -84,11 +93,13 @@ const output = (id: string, pane: string | null, answer: Answer, receipt: Receip
     lines: [
       ...(compact === undefined ? [] : [line(`${lines[compact]}: ${typing.lines.compact} keys sent to the pane.`)]),
       ...(compactOnly === true ? [] : [line(lines[answer.status])]),
+      ...(answer.draft === undefined || pane === null ? [] : [line(draftLine(pane, answer.draft))]),
       ...(taskFile === undefined ? [] : [{ ...line(`Task file: ${visibleLine(taskFile)}`), fullWidth: true }]),
     ],
     json: {
       schema: schemaIds.send, status: answer.status, reason, pane,
       ...(compact === undefined ? {} : { compact }),
+      ...(answer.draft === undefined ? {} : { deletedDraft: displayLine(answer.draft.text, typing.maxTextChars) }),
       ...(taskFile === undefined ? {} : { taskFile }),
     }, warnings: [],
     failed: answer.code !== 0, exitCode: answer.code,
@@ -218,7 +229,7 @@ const prove = async (deps: Deps, target: Target, typedAt: Date, text: string): P
     switch (arrival.value) {
       case 'sent': return { status: 'sent', code: 0 };
       case 'queued': return { status: 'queued', code: 0 };
-      case 'other-text': return { status: 'unconfirmed', code: 1, reason: 'an old draft went with the text' };
+      case 'other-text': return { status: 'unconfirmed', code: 1, reason: oldDraftWent };
       case 'no-record': break;
     }
   }
@@ -235,8 +246,12 @@ const submit = async (deps: Deps, target: Target, text: string, after?: FixedAct
   switch (typed.kind) {
     case 'bad-input': return notSent(typed.error.message, 2);
     case 'not-typed': return notSent(withHint(typed.error));
-    case 'unconfirmed': return { status: 'unconfirmed', code: 1, reason: typed.error.message };
-    case 'typed': return prove(deps, target, typed.typedAt, text);
+    case 'unconfirmed': return withDraft({ status: 'unconfirmed', code: 1, reason: typed.error.message }, typed.draft);
+    case 'typed': {
+      const proof = await prove(deps, target, typed.typedAt, text);
+      // A draft that went with the text is not deleted.
+      return proof.reason === oldDraftWent ? proof : withDraft(proof, typed.draft);
+    }
   }
 };
 
@@ -249,10 +264,13 @@ const clearAndSend = async (deps: Deps, target: Target, text: string): Promise<A
     () => requireSameConversation(deps, idle.value, flags.clear));
   switch (typed.kind) {
     case 'not-typed': return { status: 'not-sent', code: 3, reason: withHint(typed.error) };
-    case 'unconfirmed': return { status: 'clear-unconfirmed', code: 1, reason: typed.error.message };
+    case 'unconfirmed': return withDraft({ status: 'clear-unconfirmed', code: 1, reason: typed.error.message }, typed.draft);
     case 'typed': {
       const next = await waitForNewSession(deps, idle.value);
-      return next.ok ? submit(deps, next.value, text, flags.clear) : { status: 'clear-unconfirmed', code: 1, reason: next.error.message };
+      const answer: Answer = next.ok
+        ? await submit(deps, next.value, text, flags.clear)
+        : { status: 'clear-unconfirmed', code: 1, reason: next.error.message };
+      return withDraft(answer, typed.draft);
     }
   }
 };
@@ -268,8 +286,8 @@ const sendCompact = async (deps: Deps, target: Target): Promise<Answer> => {
     () => requireSameConversation(deps, ready.value, own ? undefined : flags.compact));
   switch (typed.kind) {
     case 'not-typed': return { status: 'not-sent', code: 3, reason: withHint(typed.error) };
-    case 'unconfirmed': return { status: 'compact-unconfirmed', code: 1, reason: typed.error.message };
-    case 'typed': return { status: own ? 'queued' : 'sent', code: 0 };
+    case 'unconfirmed': return withDraft({ status: 'compact-unconfirmed', code: 1, reason: typed.error.message }, typed.draft);
+    case 'typed': return withDraft({ status: own ? 'queued' : 'sent', code: 0 }, typed.draft);
   }
 };
 
@@ -312,7 +330,7 @@ export const runSend = async (
     if (taken.code !== 0) return ok(output(id, target.paneId, taken, receipt));
     if (text === undefined) return ok(output(id, target.paneId, taken, { compact: taken.status, compactOnly: true }));
     const answer = await submit(deps, target, text, flags.compact);
-    return ok(output(id, target.paneId, answer, { ...receipt, compact: taken.status }));
+    return ok(output(id, target.paneId, withDraft(answer, taken.draft), { ...receipt, compact: taken.status }));
   }
   // A send without compact has one input.
   if (text === undefined) return refuse(2, `give one text or ${fileFlag}`);

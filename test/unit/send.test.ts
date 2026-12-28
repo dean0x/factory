@@ -30,6 +30,8 @@ const pathOf = (sessionId: string) => `${home}/.claude/projects/-placeholder-pro
 interface Options {
   readonly rows?: (list: number, chains: number) => readonly Row[] | null;
   readonly screen?: () => string;
+  /** What the read of the screen with its escape codes gives, or null for a read that fails. Default: an empty input box. */
+  readonly styled?: (read: number) => string | null;
   readonly tmuxFault?: 'mode' | 'choices' | 'other-prompt' | 'no-box' | 'read' | 'chain';
   readonly proof?: (read: number, input: string | undefined) => readonly object[];
   readonly failedProof?: number;
@@ -50,11 +52,18 @@ const screenOf = (fault: Options['tmuxFault']): string => {
   }
 };
 
+/** The prompt line of Claude Code, with its colour codes, and then what stands in the input box. */
+const promptLine = (rest: string) => `\u001b[38;5;248m❯\u00a0\u001b[39m${rest}`;
+const boxed = (...inside: readonly string[]) => ['─'.repeat(40), ...inside, '─'.repeat(40), '  ? for shortcuts'].join('\n');
+const draftScreen = (rest: string) => boxed(promptLine(rest));
+const isStyledRead = ({ args }: { readonly args: readonly string[] }) => args[0] === 'capture-pane' && args.includes('-e');
+
 const keyCalls = (deps: FakeDeps) => deps.calls.filter(({ args }) => args.includes('send-keys') || args.includes('paste-buffer'));
 
 const fixture = (options: Options = {}) => {
   let list = 0;
   let reads = 0;
+  let styledReads = 0;
   let rows: readonly Row[] = [];
   let typedAt = now;
   let input: string | undefined;
@@ -79,6 +88,11 @@ const fixture = (options: Options = {}) => {
       case 'show-options': return exited(0, cwd);
       case 'display-message': return exited(0, options.tmuxFault === 'mode' ? '1' : '0');
       case 'capture-pane':
+        if (args.includes('-e')) {
+          styledReads += 1;
+          const styled = options.styled === undefined ? draftScreen('') : options.styled(styledReads);
+          return styled === null ? exited(1, '', 'gone') : exited(0, styled);
+        }
         return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0, options.screen?.() ?? screenOf(options.tmuxFault));
       case 'load-buffer':
       case 'send-keys':
@@ -707,4 +721,122 @@ it('explains the ID and the effects of this command', async () => {
   expect(help).toContain('--clear does not check pushed work or resume notes.');
   expect(help).toContain('$() and backticks in the text run in the shell of the caller.');
   expect(help).toContain('The session treats the text as text from its user.');
+});
+
+describe('a draft in the input box that the keys delete', () => {
+  const draft = 'half a thought';
+  const deleted = (words = draft) => `Deleted the draft in the input box of %1: ${words}\n`;
+  const sends = (styled: string | null, out: string, options: Options = {}) =>
+    fixture({ styled: () => styled, ...options }).send(['a1', text], 0, `SENT a1\n${out}`);
+
+  it('is named with the pane and its text', async () => {
+    await sends(draftScreen(draft), deleted());
+  });
+
+  it('is read once, before the last screen check, which stands directly before the keys', async () => {
+    const { send, deps } = fixture({ styled: () => draftScreen(draft) });
+    await send(['a1', text], 0, `SENT a1\n${deleted()}`);
+    const tmux = deps.calls.filter(({ command }) => command === 'tmux');
+    expect(tmux.filter(isStyledRead).map(({ args }) => args)).toEqual([['capture-pane', '-e', '-p', '-t', '%1']]);
+    const keys = tmux.findIndex(({ args }) => args.includes('paste-buffer'));
+    expect(tmux.slice(keys - 2, keys).map(({ args }) => args.slice(0, -1))).toEqual([['capture-pane', '-e', '-p', '-t'], ['capture-pane', '-p', '-t']]);
+  });
+
+  it('is in the JSON document', async () => {
+    await fixture({ styled: () => draftScreen(draft) }).send(['a1', text, '--json'], 0,
+      '{\n  "schema": "factory.send/v1",\n  "status": "sent",\n  "reason": null,\n  "pane": "%1",\n  "deletedDraft": "half a thought"\n}\n');
+  });
+
+  it('is named with --quiet too', async () => {
+    await fixture({ styled: () => draftScreen(draft) }).send(['a1', text, '--quiet'], 0, `SENT a1\n${deleted()}`);
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['only the cursor', '\u001b[7m \u001b[0m'],
+    ['a dim hint', '\u001b[2mTry "edit a file"\u001b[0m'],
+    ['a dim hint with the cursor on its first character', '\u001b[7mT\u001b[0;2mry "edit a file"\u001b[0m'],
+  ])('is not claimed for a box that holds %s', async (_case, rest) => {
+    await sends(draftScreen(rest), '');
+  });
+
+  it.each([
+    ['before the cursor and a dim suggestion', 'fix the\u001b[7m \u001b[27m\u001b[2mtests\u001b[0m', 'fix the'],
+    ['with the cursor on one character', '\u001b[7my\u001b[0m', 'y'],
+    ['with the cursor in its middle', 'ab\u001b[7mc\u001b[27mde', 'abcde'],
+    ['in a colour whose numbers are not attributes', '\u001b[38;2;2;7;2mred words\u001b[39m', 'red words'],
+    ['after a dim style that ended', '\u001b[2m\u001b[22mplain words', 'plain words'],
+  ])('is named when it stands %s', async (_case, rest, words) => {
+    await sends(draftScreen(rest), deleted(words));
+  });
+
+  it('is named up to the length limit of a typed line', async () => {
+    await sends(draftScreen('x'.repeat(4_100)), deleted('x'.repeat(4_000)));
+  });
+
+  it.each([
+    ['a box of two lines', boxed(promptLine('first'), '  second')],
+    ['no input box', 'first\n$ '],
+    ['a read that fails', null],
+  ])('is not claimed for %s, and the text is sent', async (_case, styled) => {
+    await sends(styled, '');
+  });
+
+  it('is not claimed when the draft went with the text', async () => {
+    await fixture({ styled: () => draftScreen(draft), proof: () => [record(`${draft}${text}`)] })
+      .send(['a1', text], 1, 'UNCONFIRMED a1: an old draft went with the text. Do not send again. Run "factory look a1"\n');
+  });
+
+  it('is not claimed when no keys went', async () => {
+    await fixture({ styled: () => draftScreen(draft), tmuxFault: 'choices' }).send(['a1', text], 3,
+      'NOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n', 0);
+  });
+
+  it('is named when the keys fail and the clean-up clears the line', async () => {
+    await fixture({ styled: () => draftScreen(draft), tmuxFault: 'chain' }).send(['a1', text], 1,
+      `UNCONFIRMED a1: tmux load-buffer failed (exit code 1); the input line of pane %1 was cleared, with any draft in it. Do not send again. Run "factory look a1"\n${deleted()}`);
+  });
+
+  it('is named as maybe deleted when the keys and the clean-up fail', async () => {
+    let screens = 0;
+    await fixture({ styled: () => draftScreen(draft), tmuxFault: 'chain',
+      screen: () => { screens += 1; return screens === 1 ? recordedScreen('numbered') : '❯ 1. Yes\n  2. No'; } }).send(['a1', text], 1,
+      'UNCONFIRMED a1: tmux load-buffer failed (exit code 1); the input line of pane %1 may still hold text. Do not send again. Run "factory look a1"\n' +
+      `The draft in the input box of %1 may be deleted: ${draft}\n`);
+  });
+
+  const clearedRows: Options['rows'] = (_list, count) => count > 0 ? [{ sessionId: nextId }] : [{}];
+
+  it.each([
+    ['both sends find one', ['first draft', 'second draft'], 'first draft'],
+    ['only the second send finds one', ['', 'second draft'], 'second draft'],
+  ])('is one line with --clear when %s', async (_case, drafts, words) => {
+    await fixture({ rows: clearedRows, styled: (read) => draftScreen(drafts[read - 1] ?? '') })
+      .send(['a1', text, '--clear'], 0, `SENT a1\n${deleted(words)}`, 2);
+  });
+
+  it('is named when the clear has no proof and the text is not sent', async () => {
+    await fixture({ styled: () => draftScreen(draft) }).send(['a1', text, '--clear'], 1,
+      `CLEAR UNCONFIRMED a1, text NOT SENT: no new session after /clear. Run "factory look a1" before you send again.\n${deleted()}`);
+  });
+
+  it('is named when the session is cleared and the text is not sent', async () => {
+    await fixture({ rows: (_list, count) => count === 0 ? [{}] : [{ sessionId: nextId, stat: 'S' }], styled: () => draftScreen(draft) })
+      .send(['a1', text, '--clear'], 1, `CLEARED a1, text NOT SENT. Run "factory look a1" before you send again without --clear\n${deleted()}`);
+  });
+
+  it('is named with --compact and no text', async () => {
+    await fixture({ styled: () => draftScreen(draft) })
+      .send(['a1', '--compact'], 0, `SENT a1: /compact keys sent to the pane.\n${deleted()}`);
+  });
+
+  it('is one line with --compact and a text', async () => {
+    await fixture({ styled: (read) => draftScreen(read === 1 ? draft : 'later words') })
+      .send(['a1', text, '--compact'], 0, `SENT a1: /compact keys sent to the pane.\nSENT a1\n${deleted()}`, 2);
+  });
+
+  it('is named in the own pane of the caller', async () => {
+    await fixture({ ownPane: '%1', rows: () => [{ status: 'busy' }], styled: () => draftScreen(draft) })
+      .send(['%1', '--compact'], 0, `QUEUED %1: /compact keys sent to the pane.\n${deleted()}`);
+  });
 });

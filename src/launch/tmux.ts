@@ -116,6 +116,9 @@ export const paneReadArgs = (pane: string): TmuxArgs => call('display-message', 
  */
 export const capturePaneArgs = (pane: string): TmuxArgs => call('capture-pane', '-p', '-t', pane);
 
+/** As `capturePaneArgs`, with the escape codes of the colours and attributes (`styledLines` reads the output). */
+export const styledCaptureArgs = (pane: string): TmuxArgs => call('capture-pane', '-e', '-p', '-t', pane);
+
 /**
  * Prints the count of the open modes of one pane, for the pane id only: a mode is, for example, the copy mode. A pane in a mode takes
  * the keys itself, so they never reach the program of the pane. `isInMode` reads the output.

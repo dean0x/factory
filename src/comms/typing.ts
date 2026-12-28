@@ -1,9 +1,10 @@
 import { failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { capturePaneArgs, chainedArgs, isInMode, paneModeArgs, type TmuxArgs } from '../launch/tmux.js';
+import { capturePaneArgs, chainedArgs, isInMode, paneModeArgs, styledCaptureArgs, type TmuxArgs } from '../launch/tmux.js';
 import { tmuxCall } from '../launch/tmux-run.js';
 import { typing } from '../names.js';
+import { styledLines, typedText } from './styled-screen.js';
 
 /** Only this module holds the tmux input verbs. Free text goes through stdin, not through tmux arguments. */
 const SEND_KEYS = 'send-keys';
@@ -13,10 +14,17 @@ const DELETE_BUFFER = 'delete-buffer';
 const BUFFER_PREFIX = 'factory-input-';
 const BUFFER_NAME_BYTES = 16;
 
+/** A text that stood in the input box before the keys, which clear its line. */
+export interface Draft {
+  readonly text: string;
+  /** False when the keys or the clean-up did not complete, so the text can still stand in the box. */
+  readonly deleted: boolean;
+}
+
 export type TypingOutcome =
   | { readonly kind: 'not-typed'; readonly error: CliError }
-  | { readonly kind: 'unconfirmed'; readonly error: CliError }
-  | { readonly kind: 'typed'; readonly typedAt: Date };
+  | { readonly kind: 'unconfirmed'; readonly error: CliError; readonly draft?: Draft }
+  | { readonly kind: 'typed'; readonly typedAt: Date; readonly draft?: Draft };
 
 /** One of the fixed lines that the module types. */
 type TypedLine = (typeof typing.lines)[keyof typeof typing.lines];
@@ -68,11 +76,17 @@ const screenLines = (screen: string): readonly string[] => {
 };
 
 /** Read only the last pair of rules. A dialog can end with the top rule but has no bottom rule after it. */
-const readInputBox = (lines: readonly string[]): { kind: 'normal' | 'other'; below: readonly string[] } | null => {
+const readInputBox = (
+  lines: readonly string[],
+): { kind: 'normal' | 'other'; inside: { first: number; count: number }; below: readonly string[] } | null => {
   const { rule, bottomRule, prompt } = typing.inputBox;
   const [start, end] = lines.flatMap((line, index) => rule.test(line) ? [index] : []).slice(-2);
   if (start === undefined || end === undefined || end <= start + 1 || !bottomRule.test(lines[end] ?? '')) return null;
-  return { kind: prompt.test(lines[start + 1] ?? '') ? 'normal' : 'other', below: lines.slice(end + 1) };
+  return {
+    kind: prompt.test(lines[start + 1] ?? '') ? 'normal' : 'other',
+    inside: { first: start + 1, count: end - start - 1 },
+    below: lines.slice(end + 1),
+  };
 };
 
 const lastIndexWhere = (lines: readonly string[], pattern: RegExp): number =>
@@ -152,6 +166,22 @@ const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string,
   return mode.ok ? requireTypedScreen(read, pane, thenAgain, prompt) : mode;
 };
 
+/** The prompt sign and the no-break space after it. */
+const PROMPT_CELLS = 2;
+
+/**
+ * The draft in the input box, or null: a read that fails, a screen with no box at its normal prompt, a box of more than one line
+ * (the keys clear only one line of it) and a box with no typed text give none.
+ */
+const readDraft = async (readTmux: ReadTmux, pane: string): Promise<string | null> => {
+  const screen = await readTmux(styledCaptureArgs(pane));
+  if (!screen.ok) return null;
+  const cells = styledLines(screen.value);
+  const box = readInputBox(screenLines(cells.map((line) => line.map(({ char }) => char).join('')).join('\n')));
+  if (box === null || box.kind !== 'normal' || box.inside.count !== 1) return null;
+  return typedText((cells[box.inside.first] ?? []).slice(PROMPT_CELLS));
+};
+
 const notTyped = (error: CliError): TypingOutcome => ({ kind: 'not-typed', error });
 
 type Submission =
@@ -177,17 +207,19 @@ const prepareInput = (deps: Deps, pane: string, input: Submission): CliResult<Pr
 };
 
 /** The buffer clean-up fails when no buffer is left, so only the `C-u` tells if the line is clear. */
-const clearFailedLine = async (step: ReadTmux, pane: string, error: CliError, thenAgain: string): Promise<CliError> => {
+const clearFailedLine = async (
+  step: ReadTmux, pane: string, error: CliError, thenAgain: string,
+): Promise<{ readonly error: CliError; readonly cleared: boolean }> => {
   const ready = await requireTypedPane(step, pane, thenAgain, 'require-normal');
   const cleaned = ready.ok ? await step(clearArgs(pane)) : ready;
   return cleaned.ok
-    ? { ...error, message: `${error.message}; the input line of pane ${pane} was cleared, with any draft in it` }
-    : failure(`${error.message}; the input line of pane ${pane} may still hold text`).error;
+    ? { error: { ...error, message: `${error.message}; the input line of pane ${pane} was cleared, with any draft in it` }, cleared: true }
+    : { error: failure(`${error.message}; the input line of pane ${pane} may still hold text`).error, cleared: false };
 };
 
 type BeforeKeys = () => Promise<CliResult<void>>;
 
-/** Read the screen last. Load and submit in one tmux run, with no retry. */
+/** Read the draft, then the screen last. Load and submit in one tmux run, with no retry. */
 const typeAtPrompt = async (
   deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
   prompt: PromptCheck = 'require-normal',
@@ -200,13 +232,18 @@ const typeAtPrompt = async (
   if (!prepared.ok) return notTyped(prepared.error);
   const { args, buffer } = prepared.value;
   const step = (args: TmuxArgs) => quietStep(deps, args, timeoutMs);
-  const ready = await requireTypedPane(step, pane, thenAgain, prompt);
+  const mode = await requireNoMode(step, pane, thenAgain);
+  if (!mode.ok) return notTyped(mode.error);
+  const draft = await readDraft(step, pane);
+  const ready = await requireTypedScreen(step, pane, thenAgain, prompt);
   if (!ready.ok) return notTyped(ready.error);
+  const draftOf = (deleted: boolean) => (draft === null ? {} : { draft: { text: draft, deleted } });
   const typedAt = deps.now();
   const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
-  if (sent.ok) return { kind: 'typed', typedAt };
+  if (sent.ok) return { kind: 'typed', typedAt, ...draftOf(true) };
   if (buffer !== undefined) await deleteBuffer(deps, buffer, timeoutMs);
-  return { kind: 'unconfirmed', error: await clearFailedLine(step, pane, sent.error, thenAgain) };
+  const { error, cleared } = await clearFailedLine(step, pane, sent.error, thenAgain);
+  return { kind: 'unconfirmed', error, ...draftOf(cleared) };
 };
 
 /**
