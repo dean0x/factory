@@ -12,7 +12,7 @@ import {
   capitalize, commandLines, commands, commandText, dismissStopCases, dismissWords, files, flags, flagText, program, roles, schemaIds, statusWords, workerListWords,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { layoutOf } from '../state/layout.js';
+import { layoutOf, workerPathsOf } from '../state/layout.js';
 import {
   countOf,
   dismissLine,
@@ -28,12 +28,12 @@ import {
 } from '../workers/dismiss.js';
 import { freeFolderWorker, planFolderDismiss, type FolderDismissPlan, type FreedFolderWorker } from '../workers/dismiss-folder.js';
 import { readPanes } from '../workers/panes.js';
-import { requireRecord, workCopyOf, type FolderWorkerRecord } from '../workers/registry.js';
+import { requireRecord, workCopyOf, type FolderWorkerRecord, type WorkerRemainder } from '../workers/registry.js';
 import { readStatus } from '../workers/status-read.js';
 import type { CopyWorkerStatus, WorkerState, WorkerStatus } from '../workers/status.js';
 import { requireOtherPane, type StopOutcome } from '../workers/stop.js';
 import type { WorkItem, WorkItemPort } from '../workers/work-items.js';
-import { workerFilesIn, type KeptFiles, type WorkerFileList } from '../workers/worker-files.js';
+import { shownOtherFiles, workerFilesIn, type WorkerFileList } from '../workers/worker-files.js';
 
 export interface DismissOptions {
   readonly home: string | undefined;
@@ -90,20 +90,39 @@ const ignoredLines = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'):
   return line === null ? [] : [text(line)];
 };
 
-/** The inbox and the notes of the worker, and the folder that they move to. No line for none. */
-const workerFileLines = ({ inbox, hasNotes }: WorkerFileList, verb: 'Would move' | 'Moved', to: string): readonly OutLine[] => {
+const otherMoveLines = ({ otherPaths }: WorkerFileList, verb: 'Would move' | 'Moved', to: string): readonly OutLine[] => {
+  const other = fileListText(shownOtherFiles(otherPaths), 'other', ['entry', 'entries']);
+  return other === null ? [] : [text(`${verb} ${other.count} to ${to}: ${other.names}.`)];
+};
+
+/** The entries of the worker and the folder that they move to. No line for none. */
+const workerFileLines = (filesToMove: WorkerFileList, verb: 'Would move' | 'Moved', to: string): readonly OutLine[] => {
+  const { inbox, hasNotes } = filesToMove;
   const list = fileListText(inbox, 'inbox');
   return [
     ...(list === null ? [] : [text(`${verb} ${list.count} to ${to}: ${list.names}.`)]),
     ...(hasNotes ? [text(`${verb} the notes file ${files.sessionNotes} to ${to}.`)] : []),
+    ...otherMoveLines(filesToMove, verb, to),
   ];
 };
 
-const wouldMoveLines = (home: string, workerFiles: WorkerFileList): readonly OutLine[] =>
-  workerFileLines(workerFiles, 'Would move', `a new folder in ${layoutOf(home).reviewsDir}`);
+const dryDestination = (home: string): string => `a new folder in ${layoutOf(home).reviewsDir}`;
 
-const movedLines = (kept: KeptFiles | null): readonly OutLine[] =>
-  kept === null ? [] : workerFileLines(kept.files, 'Moved', kept.folder);
+const otherCanStay = (home: string, id: string, { otherReadIncomplete }: WorkerFileList): readonly OutLine[] =>
+  otherReadIncomplete ? [text(`Other entries can stay in ${displayLine(workerPathsOf(home, id).dir)}.`)] : [];
+
+const wouldMoveLines = (home: string, id: string, workerFiles: WorkerFileList): readonly OutLine[] => [
+  ...workerFileLines(workerFiles, 'Would move', dryDestination(home)), ...otherCanStay(home, id, workerFiles),
+];
+
+const movedLines = ({ kept, remaining }: Pick<FreedWorker, 'kept' | 'remaining'>): readonly OutLine[] => {
+  const moved = kept === null ? [] : workerFileLines(kept.files, 'Moved', kept.folder);
+  if (remaining === null) return moved;
+  const { folder, paths, reachedCap } = remaining;
+  const names = paths.map((name) => displayLine(name)).join(', ');
+  const suffix = paths.length === 0 ? '' : ` with these entries: ${names}${reachedCap ? ' and more' : ''}`;
+  return [...moved, text(`The folder ${displayLine(folder)} stays${suffix}.`)];
+};
 
 /** Where the commits of the work copy are after the free. */
 const keptBranchLine = ({ head, branch }: { readonly head: string | null; readonly branch: string | null }): OutLine => {
@@ -157,7 +176,7 @@ const dryRunLines = (home: string, seen: Seen): readonly OutLine[] => {
     ...(look === null
       ? [text(`The work copy ${workCopyOf(home, project, id)} is not there.`)]
       : [text(`Would remove the work copy ${look.workCopy}.`), keptBranchLine(look), ...ignoredLines(look.ignored, 'deletes')]),
-    ...wouldMoveLines(home, workerFiles),
+    ...wouldMoveLines(home, id, workerFiles),
     text(`Would delete the record of the ${roles.worker} ${id} and its last-seen line.`),
     ...openItemLines(id, entry.workItem),
     stops.length > 0 ? stuckEnd(id) : text(`Nothing changed. Run "${commandText(dismissYesLine(id))}" to do it.`),
@@ -166,7 +185,7 @@ const dryRunLines = (home: string, seen: Seen): readonly OutLine[] => {
 
 const freedLines = (home: string, { entry: { id, project, workItem }, look }: Seen, freed: FreedWorker): readonly OutLine[] => [
   ...stoppedLines(freed.stopped, id),
-  ...movedLines(freed.kept),
+  ...movedLines(freed),
   ...(look === null
     ? [text(`The work copy ${workCopyOf(home, project, id)} is not there. ${capitalize(program)} did not look for commits there.`)]
     : [text(`Removed the work copy ${look.workCopy}.`), ...ignoredLines(freed.ignored, 'deleted'), keptBranchLine(freed)]),
@@ -264,7 +283,7 @@ const folderFacts = ({ settingsFile, backup, heir, settings }: FolderDismissPlan
 const folderDryRunLines = (home: string, entry: WorkerStatus, plan: FolderDismissPlan, workerFiles: WorkerFileList): readonly OutLine[] => [
   ...paneStepLines(entry),
   ...folderLines(plan, null),
-  ...wouldMoveLines(home, workerFiles),
+  ...wouldMoveLines(home, entry.id, workerFiles),
   text(`Would delete the record of the ${roles.worker} ${entry.id} and its last-seen line.`),
   ...openItemLines(entry.id, entry.workItem),
   text(`Nothing changed. Run "${commandText(dismissYesLine(entry.id))}" to do it.`),
@@ -273,7 +292,7 @@ const folderDryRunLines = (home: string, entry: WorkerStatus, plan: FolderDismis
 const folderFreedLines = (entry: WorkerStatus, freed: FreedFolderWorker): readonly OutLine[] => [
   ...stoppedLines(freed.stopped, entry.id),
   ...folderLines(freed.plan, freed),
-  ...movedLines(freed.kept),
+  ...movedLines(freed),
   text(`Deleted the record of the ${roles.worker} ${entry.id}.`),
   ...openItemLines(entry.id, entry.workItem),
 ];
@@ -330,14 +349,18 @@ const entryIn = (facts: Facts, id: string): CliResult<WorkerStatus> => {
     : ok(entry);
 };
 
-/** The inbox and notes files of the worker, as the JSON document names them. */
-const workerFileFacts = ({ inbox, hasNotes }: WorkerFileList) => ({ inbox: inbox.paths, ...(hasNotes ? { notes: [files.sessionNotes] } : {}) });
+/** The entries of the worker, as the JSON document names them. */
+const workerFileFacts = (kept: WorkerFileList | null, remaining: WorkerRemainder | null = null) => ({
+  inbox: kept?.inbox.paths ?? [],
+  ...(kept?.hasNotes === true ? { notes: [files.sessionNotes] } : {}),
+  otherFiles: { ...shownOtherFiles(kept?.otherPaths ?? []), ...(remaining === null ? {} : { remaining }) },
+});
 
 /** What a free did, as the JSON document says it. */
-const freedFacts = ({ stopped, kept }: Pick<FreedWorker, 'stopped' | 'kept'>) => ({
+const freedFacts = ({ stopped, kept, remaining }: Pick<FreedWorker, 'stopped' | 'kept' | 'remaining'>) => ({
   ended: stopped.kind !== 'no-pane',
   movedTo: kept?.folder ?? null,
-  ...(kept === null ? { inbox: [] } : workerFileFacts(kept.files)),
+  ...workerFileFacts(kept?.files ?? null, remaining),
 });
 
 /** The same free facts for a work copy in single-worker and idle output. */
@@ -448,8 +471,8 @@ interface PicksDone {
 const freedBeforeFault = (freed: ReadonlyMap<string, FreedWorker>): string => {
   if (freed.size === 0) return '';
   const lines = [`Freed before this fault: ${[...freed.keys()].join(', ')}.`];
-  for (const [id, { kept, ignored }] of freed) {
-    const details = [...movedLines(kept), ...ignoredLines(ignored, 'deleted')].map((line) => line.text);
+  for (const [id, result] of freed) {
+    const details = [...movedLines(result), ...ignoredLines(result.ignored, 'deleted')].map((line) => line.text);
     if (details.length > 0) lines.push(`${id}: ${details.join(' ')}`);
   }
   return ` ${lines.join(' ')}`;
@@ -490,14 +513,19 @@ const NO_IGNORED: IgnoredList = { paths: [], reachedCap: false };
 const ignoredIn = ({ seen }: ListedWorker): IgnoredList | null => (seen.ok ? (seen.value.look?.ignored ?? NO_IGNORED) : null);
 
 /** The rows of the list, and below them the ignored files, the stops and the read fault of each worker by name. */
-const listLines = (listed: readonly ListedWorker[]): readonly OutLine[] => [
+const listLines = (home: string, listed: readonly ListedWorker[]): readonly OutLine[] => [
   ...tableLines(
     Object.values(dismissWords.columns),
     listed.map((worker) => [worker.entry.id, worker.entry.project, stateText(worker.entry), countOf(ignoredIn(worker))].map((cell) => displayLine(cell))),
   ),
   ...listed.flatMap(({ entry: { id }, seen }) => {
     const about = seen.ok
-      ? [...ignoredLines(seen.value.look?.ignored ?? null, 'deletes'), ...stopLines(stopsOf(seen.value))]
+      ? [
+          ...ignoredLines(seen.value.look?.ignored ?? null, 'deletes'),
+          ...otherMoveLines(seen.value.workerFiles, 'Would move', dryDestination(home)),
+          ...otherCanStay(home, id, seen.value.workerFiles),
+          ...stopLines(stopsOf(seen.value)),
+        ]
       : [fail(asSentence(seen.error.message))];
     return about.map((line) => ({ ...line, text: `${id}: ${line.text}` }));
   }),
@@ -515,6 +543,7 @@ const listedFacts = (worker: ListedWorker, freed?: FreedWorker) => {
     ignoredCount: ignored?.paths.length ?? null,
     ignoredMore: ignored?.reachedCap ?? false,
     ...(freed === undefined ? { ignored: ignored?.paths ?? null, stuck } : { ...freedCopyFacts(freed), stuck: [] }),
+    ...(freed === undefined && seen.ok ? { otherFiles: shownOtherFiles(seen.value.workerFiles.otherPaths) } : {}),
   };
 };
 
@@ -558,7 +587,7 @@ const seenPick = async (deps: Deps, facts: Facts, listed: readonly ListedWorker[
  * The result names the ignored files from the final read for each free.
  */
 const pickAndFree = async (deps: Deps, facts: Facts, listed: readonly ListedWorker[], json: JsonDoc, asJson: boolean): Promise<CliResult<CommandOutput>> => {
-  const tableText = `${listLines(listed).map((line) => printable(line.text)).join('\n')}\n`;
+  const tableText = `${listLines(facts.home, listed).map((line) => printable(line.text)).join('\n')}\n`;
   const shown = asJson ? ok(undefined) : await deps.writeStdout(tableText);
   if (!shown.ok) return shown;
   const answer = await readIdleAnswer(deps, asJson ? tableText : '');
@@ -616,12 +645,12 @@ const dismissIdle = async (deps: Deps, options: DismissOptions, registry: Recipe
 /**
  * `dismiss ID`: ends a worker and frees its work copy. It is a dry run, and `--yes` does the free. `dismiss --idle` lists the idle
  * workers and lets the user pick. Two reasons stop a free, and no flag passes them (exit 1): changed or untracked files, and commits
- * on no branch. The free ends the pane, reads the commits again under the state lock, moves the inbox and the notes to the reviews
+ * on no branch. The free ends the pane, reads the commits again under the state lock, moves the files of the worker to a reviews
  * folder, removes the work copy with the plain git command (no force), and deletes the last-seen line and the record. The removal also
  * deletes the ignored files of the work copy, so the dry run and the free name them (read before the removal). The branch stays.
  *
  * A worker with a folder of the user has its own path (`dismissFolder`): the folder and its files stay. It gives back the values of
- * the user in the settings file, moves the inbox and the notes, and deletes the record.
+ * the user in the settings file, moves the files of the worker, and deletes the record.
  */
 export const runDismiss = async (
   deps: Deps,

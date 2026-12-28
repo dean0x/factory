@@ -33,6 +33,7 @@ import {
   type FolderWorkerRecord,
   type InvalidWorker,
   type SettingsFacts,
+  type WorkerRemainder,
 } from './registry.js';
 import type { StopOutcome } from './stop.js';
 import { moveWorkerFiles, type KeptFiles } from './worker-files.js';
@@ -40,7 +41,7 @@ import { moveWorkerFiles, type KeptFiles } from './worker-files.js';
 /**
  * The dismiss of a worker with a folder of the user. Factory did not make that folder, so this path removes nothing there that
  * factory did not make, moves and empties nothing, and runs no git command there. It ends the pane, takes factory out of the
- * settings file when no other worker can use the folder, moves the inbox and the notes away, and removes the record of the worker.
+ * settings file when no other worker can use the folder, moves the files of the worker away, and removes the record of the worker.
  * With another worker in the folder, that worker gets the facts of the settings file, so the last dismiss gives the file back.
  */
 
@@ -157,8 +158,8 @@ export interface FreedFolderWorker {
   readonly copy: string | null;
   /** What happened with the folder `.claude`, or null when the free did not touch the folder. */
   readonly returned: ReturnDone | null;
-  /** Where the inbox and the notes are now, or null when the worker had no such file. */
   readonly kept: KeptFiles | null;
+  readonly remaining: WorkerRemainder | null;
   /** Why a backup that is spent stays, or null. */
   readonly backupFault: string | null;
 }
@@ -172,7 +173,7 @@ const returnedStep = ({ write, remove, givenBack }: ReturnPlan): readonly string
 /**
  * Frees a worker with a folder. In order: the pane ends. Then, under the state lock, so that no launch writes the settings of a
  * folder between the steps: another worker of the folder gets the facts and a copy of the backup; factory goes out of the settings
- * file; the inbox and the notes move away; the last-seen line and the record folder are deleted; a spent backup is removed. A step
+ * file; the files move away; the last-seen line and the record are deleted; a spent backup is removed. A step
  * that fails stops the free, and the record stays. A backup that stays is a warning.
  */
 export const freeFolderWorker = async (deps: Deps, request: FreeRequest): Promise<CliResult<FreedFolderWorker>> => {
@@ -213,7 +214,7 @@ export const freeFolderWorker = async (deps: Deps, request: FreeRequest): Promis
     const removed = await removeLineAndRecord(deps, home, workerId, progress);
     if (!removed.ok) return removed;
     const gone = backup === null || !plan.backupSpent ? ok(undefined) : await deps.fs.removeFile(backup);
-    return ok({ plan, copy, returned, kept: moved.value, backupFault: gone.ok ? null : gone.error.message });
+    return ok({ plan, copy, returned, kept: moved.value, remaining: removed.value, backupFault: gone.ok ? null : gone.error.message });
   };
   const freed = await endAndFree(deps, request, ['give back the settings file', moveStep, last], steps);
   return freed.ok ? ok({ stopped: freed.value.stopped, ...freed.value.value }) : freed;

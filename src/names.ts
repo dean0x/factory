@@ -1741,7 +1741,9 @@ export const dismissWords = {
   maxFilesNamed: 5,
   /** The most inbox files that a line names. The read takes one name more, to know that the inbox holds more. */
   maxInboxShown: 20,
-  /** The most folder names that a free tries in the reviews folder for the inbox and the notes of one worker id. */
+  /** The most entries of one worker folder that a free checks for a move. */
+  maxWorkerFileEntries: 256,
+  /** The most names that a free tries for the folder that gets the files of one worker. */
   maxKeptFolders: 100,
   columns: { id: 'ID', project: 'PROJECT', state: 'STATE', ignored: 'IGNORED' },
   /** The cell of the ignored count for a worker whose files can not be read. */

@@ -29,13 +29,13 @@ import { commands, commandText, dirs, dismissWords, flags, flagText, lastSeen, r
 import { layoutOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { readOwnLastSeen, removeLastSeen } from './last-seen.js';
-import { branchOf, removeWorkerRecord, workCopyOf } from './registry.js';
+import { branchOf, removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
 import { requireOtherPane, stopWorker, type StopOutcome } from './stop.js';
 import { moveWorkerFiles, moveWorkerFilesBack, stayText, type KeptFiles } from './worker-files.js';
 
 /**
  * The steps of `dismiss` (design 4.11, "Dismiss"). A worker is freed in one order: one look at the work copy reads and changes
- * nothing; then the pane ends. Under the state lock, the commits on no branch are read again, the inbox and the notes move to the
+ * nothing; then the pane ends. Under the state lock, the commits on no branch are read again, the files of the worker move to the
  * reviews folder, the work copy is removed with the plain git command (never with force), and the last-seen line and the record are
  * deleted. The branch stays. The path checks and the push check at the end of `worker reset` are here too.
  */
@@ -405,10 +405,10 @@ export interface Progress {
 
 /** The steps that each free ends with. */
 export const recordStep = (id: string): string => `delete the last-seen line and the record of the ${roles.worker} ${id}`;
-export const moveStep = 'move the inbox and the notes';
+export const moveStep = `move the files of the ${roles.worker}`;
 
-/** The step that a move of the inbox and the notes has done, or none. */
-export const movedStep = (kept: KeptFiles | null): readonly string[] => (kept === null ? [] : [`moved the inbox and the notes to ${kept.folder}`]);
+/** The result of the move, or no step if there was no move. */
+export const movedStep = (kept: KeptFiles | null): readonly string[] => (kept === null ? [] : [`moved files to ${kept.folder}`]);
 
 /** The remedy of an error, which always names the command that does the steps that are left. */
 const hintWithCommand = (hint: string | undefined, id: string): string => {
@@ -481,7 +481,7 @@ export const endAndFree = async <T>(
 };
 
 /** Delete the last-seen line that the worker owns, and then its record. They go last: each run needs them to find the worker. */
-export const removeLineAndRecord = async (deps: Deps, home: string, id: string, progress: Progress): Promise<CliResult<void>> => {
+export const removeLineAndRecord = async (deps: Deps, home: string, id: string, progress: Progress): Promise<CliResult<WorkerRemainder | null>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
@@ -506,11 +506,13 @@ export const countOf = (list: IgnoredList | null): string => {
 };
 
 /** The count and names of a file list. No summary for an empty list. */
-export const fileListText = (list: IgnoredList, kind: string): { readonly count: string; readonly names: string } | null => {
+export const fileListText = (
+  list: IgnoredList, kind: string, [one, many] = ['file', 'files'],
+): { readonly count: string; readonly names: string } | null => {
   const { paths, reachedCap } = list;
   if (paths.length === 0 && !reachedCap) return null;
   return {
-    count: `${countOf(list)} ${kind} ${!reachedCap && paths.length === 1 ? 'file' : 'files'}`,
+    count: `${countOf(list)} ${kind} ${!reachedCap && paths.length === 1 ? one : many}`,
     names: [paths.map((path) => displayLine(path)).join(', '), ...(reachedCap ? ['and more'] : [])].filter((part) => part !== '').join(' '),
   };
 };
@@ -520,7 +522,7 @@ export const ignoredRemovalText = (ignored: IgnoredList | null, verb: 'deletes' 
   return list === null ? null : `The removal ${verb} ${list.count}: ${list.names}.`;
 };
 
-/** Read the files before removal. If either step fails, put the inbox and notes back. */
+/** Read the files before removal. If either step fails, put the files back. */
 const removeCopy = async (
   deps: Deps, place: CopyPlace, id: string, kept: KeptFiles | null, progress: Progress,
 ): Promise<CliResult<IgnoredList>> => {
@@ -542,16 +544,16 @@ export interface FreedWorker {
   /** HEAD can change until the pane ends. Report the commit that the last read found. */
   readonly head: string | null;
   readonly branch: string | null;
-  /** Where the inbox and the notes are now, or null when the worker had no such file. */
   readonly kept: KeptFiles | null;
+  readonly remaining: WorkerRemainder | null;
   /** The ignored files at removal, or null if there was no work copy. */
   readonly ignored: IgnoredList | null;
 }
 
 /**
  * Free a worker after the look found no stop. The pane ends first. Under the state lock, read the commits on no branch again and
- * move the inbox and notes. Read the ignored files just before Git removes the work copy. If either step fails, put the inbox and
- * notes back. After removal, delete the last-seen line and the record. If no work copy is there, skip its reads and removal.
+ * move the files. Read the ignored files just before Git removes the work copy. If either step fails, put the files
+ * back. After removal, delete the last-seen line and the record. If no work copy is there, skip its reads and removal.
  */
 export const freeWorker = async (deps: Deps, request: FreeRequest, look: WorkCopyLook | null): Promise<CliResult<FreedWorker>> => {
   const { home, workerId: id } = request;
@@ -574,7 +576,7 @@ export const freeWorker = async (deps: Deps, request: FreeRequest, look: WorkCop
       const deleted = ignoredRemovalText(removed.value, 'deleted');
       return deleted === null ? gone : err({ ...gone.error, message: `${asSentence(gone.error.message)} ${deleted}` });
     }
-    return ok({ kept, head: now.value?.head ?? null, branch: now.value?.branch ?? null, ignored: removed.value });
+    return ok({ kept, remaining: gone.value, head: now.value?.head ?? null, branch: now.value?.branch ?? null, ignored: removed.value });
   });
   return freed.ok ? ok({ stopped: freed.value.stopped, ...freed.value.value }) : freed;
 };

@@ -1,3 +1,5 @@
+import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
@@ -18,7 +20,7 @@ import { fetchClone, planDismiss, unpushedReasons } from '../../src/workers/dism
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { readWorkerRecord, writeWorkerRecord, type SettingsFacts } from '../../src/workers/registry.js';
 import type { WorkItem, WorkItemPort } from '../../src/workers/work-items.js';
-import { inboxFilesIn } from '../../src/workers/worker-files.js';
+import { inboxFilesIn, moveWorkerFiles } from '../../src/workers/worker-files.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { createFakeDeps, exited, registerRoot, withFailingRemoves, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
@@ -42,7 +44,7 @@ const ALPHA = copyOf('alpha');
 /** The folder of the review results, where the inbox and the notes go. */
 const REVIEWS = '/w/node/.factory/reviews';
 /** The one git command that removes a work copy. */
-const removalOf = (path: string): string => `-c status.showUntrackedFiles=all worktree remove -- ${path}`;
+const removalOf = (path: string): string => `-c ${FILE_MONITOR_OFF_WORD} -c status.showUntrackedFiles=all worktree remove -- ${path}`;
 
 interface Seed {
   readonly id: string;
@@ -738,11 +740,8 @@ describe('dismiss ID --yes: the free', () => {
   ])('names a command that finishes the free when %s can not be deleted after the work copy is gone', async (_name, fails) => {
     const made = await make({ workers: [{ id: 'alpha' }], git: { ignoredFiles: { [ALPHA]: ['cache/run.log'] } } });
     const lineFile = `${layoutOf(HOME).heartbeatDir}/${made.sessions.get('alpha') ?? ''}`;
-    const failing = fails === 'line' ? lineFile : workerPathsOf(HOME, 'alpha').dir;
-    const broken: FakeDeps = {
-      ...made.deps,
-      fs: { ...made.deps.fs, remove: async (path) => (path === failing ? failure('cannot remove it: EACCES') : made.deps.fs.remove(path)) },
-    };
+    const failing = fails === 'line' ? lineFile : workerPathsOf(HOME, 'alpha').recordFile;
+    const broken = withFailingRemoves(made.deps, (path) => path === failing, 'EACCES');
     const { message, hint } = await errorOf({ ...made, deps: broken }, { words: ['alpha'], yes: true });
     expect(message).toContain(`removed the work copy ${ALPHA}`);
     expect(message).toContain('The removal deleted 1 ignored file: cache/run.log.');
@@ -823,6 +822,92 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
+  it('names extra entries in the dry run and moves entries above the display cap', async () => {
+    const made = await withFiles();
+    const names = Array.from({ length: 22 }, (_, index) => `extra-${String(index).padStart(2, '0')}.txt`);
+    for (const name of names) made.deps.seed(`${DIR}/${name}`, name);
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(dry)).toContain(`Would move more than 20 other entries to a new folder in ${REVIEWS}: ${names.slice(0, 20).join(', ')} and more.`);
+    expect(dry.json).toMatchObject({ workers: [{ otherFiles: { paths: names.slice(0, 20), reachedCap: true } }] });
+    const freed = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(freed)).toContain(`Moved more than 20 other entries to ${REVIEWS}/alpha: ${names.slice(0, 20).join(', ')} and more.`);
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ otherFiles: { paths: names.slice(0, 20), reachedCap: true } }] });
+    expect(names.every((name) => made.deps.files.get(`${REVIEWS}/alpha/${name}`) === name)).toBe(true);
+  });
+
+  it('moves an extra file, folder and link without changing the target', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'factory-dismiss-'));
+    try {
+      const { dir } = workerPathsOf(home, 'alpha');
+      await mkdir(join(dir, 'folder'), { recursive: true });
+      await writeFile(join(dir, 'file.txt'), 'file');
+      await writeFile(join(dir, 'folder', 'nested.txt'), 'nested');
+      const target = join(home, 'target');
+      await writeFile(target, 'target');
+      await symlink(target, join(dir, 'link'));
+      const result = await moveWorkerFiles(createNodeDeps(), home, 'alpha');
+      expect(result.ok).toBe(true);
+      const to = join(layoutOf(home).reviewsDir, 'alpha');
+      expect(await readFile(join(to, 'file.txt'), 'utf8')).toBe('file');
+      expect(await readFile(join(to, 'folder', 'nested.txt'), 'utf8')).toBe('nested');
+      expect(await readlink(join(to, 'link'))).toBe(target);
+      expect(await readFile(target, 'utf8')).toBe('target');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps and names the original folder when the read bound leaves entries', async () => {
+    const made = await withFiles();
+    for (let i = 0; i < 260; i += 1) made.deps.seed(`${DIR}/extra-${String(i).padStart(3, '0')}`, String(i));
+    const freed = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(freed)).toContain(`The folder ${DIR} stays with these entries:`);
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ otherFiles: { remaining: { folder: DIR, paths: expect.arrayContaining(['extra-259']) } } }] });
+    expect(made.deps.files.get(`${DIR}/extra-259`)).toBe('259');
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it('keeps and names a file that arrives after the moves', async () => {
+    const made = await withFiles();
+    const deps = { ...made.deps, run: (command: string, args: readonly string[], options?: Parameters<FakeDeps['run']>[2]) => {
+      if (args.includes('worktree')) made.deps.seed(`${DIR}/late.txt`, 'late work');
+      return made.deps.run(command, args, options);
+    } };
+    const freed = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(textOf(freed)).toContain(`The folder ${DIR} stays with these entries: late.txt.`);
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ otherFiles: { remaining: { folder: DIR, paths: ['late.txt'], reachedCap: false } } }] });
+    expect(made.deps.files.get(`${DIR}/late.txt`)).toBe('late work');
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it('keeps and names an extra entry when its rename fails', async () => {
+    const made = await withFiles();
+    made.deps.seed(`${DIR}/extra.txt`, 'work');
+    const freed = await outputOf(withFailingMoves(made, (from) => from === `${DIR}/extra.txt`), { words: ['alpha'], yes: true });
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ otherFiles: { paths: [], remaining: { paths: ['extra.txt'] } } }] });
+    expect(made.deps.files.get(`${DIR}/extra.txt`)).toBe('work');
+  });
+
+  it('uses a local reviews folder when the reviews link leads to another disk', async () => {
+    const made = await withFiles({ links: { [REVIEWS]: '/another-disk/reviews' } });
+    made.deps.seedDir('/another-disk/reviews');
+    made.deps.seed(`${DIR}/extra.txt`, 'work');
+    const deps: FakeDeps = { ...made.deps, fs: { ...made.deps.fs,
+      rename: (from, to) => to.startsWith(`${REVIEWS}/`)
+        ? Promise.resolve(failure(`cannot rename ${from}: EXDEV`)) : made.deps.fs.rename(from, to),
+      removeEmptyDir: (path) => made.deps.fs.removeEmptyDir(path.replace(`${REVIEWS}/`, '/another-disk/reviews/')),
+    } };
+    const result = await runDismiss(deps, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const folder = `${HOME}/.factory/state/reviews/alpha`;
+    expectFilesIn(made, folder);
+    expect(made.deps.files.get(`${folder}/extra.txt`)).toBe('work');
+    expect(textOf(result.value)).toContain(`Moved 1 other entry to ${folder}: extra.txt.`);
+    expect(result.value.json).toMatchObject({ freed: true, workers: [{ movedTo: folder }] });
+    expect(await made.deps.fs.lstat(`${REVIEWS}/alpha`)).toEqual(ok(null));
+  });
+
   it('moves the notes alone when the inbox is empty', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
     made.deps.seed(NOTES, 'Alpha note.\n');
@@ -890,7 +975,7 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(`cannot move ${path}`);
     expect(error.message).toContain('Done before this fault: ended the pane');
-    expect(error.message).toContain(`Left: remove the work copy ${ALPHA}, and move the inbox and the notes, and delete the last-seen line and the record of the worker alpha.`);
+    expect(error.message).toContain(`Left: remove the work copy ${ALPHA}, and move the files of the worker, and delete the last-seen line and the record of the worker alpha.`);
     expect(error.hint).toBe('Run "factory dismiss alpha --yes" again.');
     await expectWorkerKept(made);
     expect(made.deps.dirs.has(`${REVIEWS}/alpha`)).toBe(false);
@@ -909,13 +994,22 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
 
   const REFUSED: GitFixture = { worktreeRemoveFails: { [cloneOf('web')]: 'fatal: contains modified or untracked files, use --force to delete it' } };
 
-  it('moves both back to the worker when git refuses the removal', async () => {
+  it('moves all entries back to the worker when git refuses the removal', async () => {
     const made = await withFiles({ git: REFUSED });
-    const error = await errorOf(made, { words: ['alpha'], yes: true });
+    const extra = `${DIR}/extra.txt`;
+    made.deps.seed(extra, 'original');
+    let movedBeforeRemoval = false;
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) => {
+      if (args.includes('worktree')) movedBeforeRemoval = made.deps.files.has(`${REVIEWS}/alpha/extra.txt`);
+      return made.deps.run(command, args, options);
+    } };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(movedBeforeRemoval).toBe(true);
+    expect(made.deps.files.get(extra)).toBe('original');
     expect(error.kind).toBe('failure');
     expect(error.message).toContain('contains modified or untracked files');
     expect(error.message).toContain('Done before this fault: ended the pane');
-    expect(error.message).toContain('move the inbox and the notes');
+    expect(error.message).toContain('move the files of the worker');
     expect(error.message).not.toContain(REVIEWS);
     expectFilesBack(made);
     expect(made.deps.dirs.has(`${REVIEWS}/alpha`)).toBe(false);
@@ -928,7 +1022,7 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     const made = await withFiles({ git: REFUSED });
     const error = await errorOf(withFailingMoves(made, (from) => from.startsWith(REVIEWS)), { words: ['alpha'], yes: true });
     expect(error.message).toContain(`The files of the worker are now in ${REVIEWS}/alpha/inbox and ${REVIEWS}/alpha/notes.md.`);
-    expect(error.message).not.toContain('move the inbox and the notes');
+    expect(error.message).not.toContain('move the files of the worker');
     expect(error.hint).toContain('Then run "factory dismiss alpha --yes" again.');
     expectFilesIn(made, `${REVIEWS}/alpha`);
     expect(await recordState(made, 'alpha')).toBe('valid');
@@ -1159,6 +1253,7 @@ describe('dismiss --idle', () => {
 
   it('lists the idle workers with their state, the ignored files by name and the stops, and changes nothing', async () => {
     const made = await idleFleet({ git: { status: { [copyOf('beta')]: ' M b.ts\0' }, ignoredFiles: { [ALPHA]: ['cache/run.log', 'dist/'] } } });
+    made.deps.seed(`${workerPathsOf(HOME, 'alpha').dir}/extra.txt`, 'work');
     const output = await outputOf(made, { idle: true }, portOf(items));
     expect(rowsOf(made, 3)).toEqual([
       ['ID', 'PROJECT', 'STATE', 'IGNORED'],
@@ -1168,13 +1263,15 @@ describe('dismiss --idle', () => {
     ]);
     expect(made.deps.written.join('').split('\n').slice(4)).toEqual([
       'alpha: The removal deletes 2 ignored files: cache/run.log, dist/.',
+      `alpha: Would move 1 other entry to a new folder in ${REVIEWS}: extra.txt.`,
       'beta: STUCK: 1 file is changed and not saved in Git: b.ts. Commit it, or delete it yourself.',
       '',
     ]);
     expect(output.failed).toBe(false);
     expect(output.json).toMatchObject({
       workers: [
-        { id: 'alpha', ignored: ['cache/run.log', 'dist/'], ignoredCount: 2, ignoredMore: false, stuck: [] },
+        { id: 'alpha', ignored: ['cache/run.log', 'dist/'], ignoredCount: 2, ignoredMore: false, stuck: [],
+          otherFiles: { paths: ['extra.txt'], reachedCap: false } },
         { id: 'beta', ignored: [], ignoredCount: 0, stuck: [expect.stringContaining('b.ts')] },
         { id: 'gamma' },
       ],
@@ -1335,13 +1432,14 @@ describe('dismiss --idle', () => {
     const ignoredFiles = { [ALPHA]: ['early.log'], [copyOf('beta')]: ['beta.log'] };
     const made = await idleFleet({ piped: 'alpha beta gamma', git: { ignoredFiles, worktreeRemoveFails: { [cloneOf('api')]: 'fatal: locked' } } });
     for (const id of ['alpha', 'beta']) made.deps.seed(workerPathsOf(HOME, id).notesFile, 'Note.');
+    made.deps.seed(`${workerPathsOf(HOME, 'beta').dir}/extra.txt`, 'work');
     made.deps.seedDir(`${REVIEWS}/alpha`);
     const deps = changingDeps(made, () => { ignoredFiles[ALPHA] = ['last.log']; });
     const error = await errorOf({ ...made, deps }, { idle: true, json }, portOf(items));
     expect(error.message).toContain('fatal: locked');
     expect(error.message).toContain('Freed before this fault: alpha, beta.');
     expect(error.message).toContain(`alpha: Moved the notes file notes.md to ${REVIEWS}/alpha-2. The removal deleted 1 ignored file: last.log.`);
-    expect(error.message).toContain(`beta: Moved the notes file notes.md to ${REVIEWS}/beta. The removal deleted 1 ignored file: beta.log.`);
+    expect(error.message).toContain(`beta: Moved the notes file notes.md to ${REVIEWS}/beta. Moved 1 other entry to ${REVIEWS}/beta: extra.txt. The removal deleted 1 ignored file: beta.log.`);
     expect(error.message).not.toContain('early.log');
   });
 
@@ -1646,7 +1744,7 @@ describe('dismiss ID --yes: the second look at the commits', () => {
 
   describe('the state lock of the free', () => {
     const LOCK_FILE = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
-    const { dir: recordDir, notesFile } = workerPathsOf(HOME, 'alpha');
+    const { recordFile, notesFile } = workerPathsOf(HOME, 'alpha');
 
     it('holds the lock from the second look to the delete of the record, in the order of the steps', async () => {
       const made = await make({ workers: [{ id: 'alpha' }] });
@@ -1676,8 +1774,11 @@ describe('dismiss ID --yes: the second look at the commits', () => {
           },
           remove: (path) => {
             if (path === lineFile) note('delete the line');
-            if (path === recordDir) note('delete the record');
             return made.deps.fs.remove(path);
+          },
+          removeFile: (path) => {
+            if (path === recordFile) note('delete the record');
+            return made.deps.fs.removeFile(path);
           },
         },
       };
@@ -1886,7 +1987,7 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(workerOf(output)).toEqual({
       id: 'alpha', project: null, folder: FOLDER, openItems: null, stuck: [], settingsFile: SETTINGS,
       settingsBackup: BACKUP, backupNamedBy: null, backupCopy: null, settingsState: 'as-before', givenBack: ['statusLine', 'idleCompaction'],
-      stays: [], notGivenBack: null, inbox: [],
+      stays: [], notGivenBack: null, inbox: [], otherFiles: { paths: [], reachedCap: false },
     });
     expect([...made.deps.files]).toEqual(before);
     expect(made.events).toEqual([]);
@@ -2107,20 +2208,22 @@ describe('dismiss ID: a worker with a folder', () => {
   });
 
   describe('the inbox and the notes', () => {
-    const { inboxDir, notesFile, dir } = workerPathsOf(HOME, 'alpha');
+    const { inboxDir, notesFile, dir, recordFile } = workerPathsOf(HOME, 'alpha');
     const withFiles = async (): Promise<Made> => {
       const made = await folderNode();
       made.deps.seed(`${inboxDir}/review.md`, 'Looks fine.\n');
       made.deps.seed(notesFile, 'Alpha note.\n');
+      made.deps.seed(`${dir}/extra.txt`, 'Other work.');
       return made;
     };
 
-    it('says in a dry run that both would move, and changes nothing', async () => {
+    it('says in a dry run which entries would move, and changes nothing', async () => {
       const made = await withFiles();
       const before = [...made.deps.files];
       const text = textOf(await outputOf(made, { words: ['alpha'] }));
       expect(text).toContain(`Would move 1 inbox file to a new folder in ${REVIEWS}: review.md.`);
       expect(text).toContain(`Would move the notes file notes.md to a new folder in ${REVIEWS}.`);
+      expect(text).toContain(`Would move 1 other entry to a new folder in ${REVIEWS}: extra.txt.`);
       expect([...made.deps.files]).toEqual(before);
       expect(made.events).toEqual([]);
     });
@@ -2133,16 +2236,17 @@ describe('dismiss ID: a worker with a folder', () => {
         ...made.deps,
         fs: {
           ...made.deps.fs,
-          remove: (path) => {
-            if (path === dir) seen.push(made.deps.files.get(`${REVIEWS}/alpha-2/inbox/review.md`), made.deps.files.get(`${REVIEWS}/alpha-2/notes.md`));
-            return made.deps.fs.remove(path);
+          removeFile: (path) => {
+            if (path === recordFile) seen.push(made.deps.files.get(`${REVIEWS}/alpha-2/inbox/review.md`), made.deps.files.get(`${REVIEWS}/alpha-2/notes.md`));
+            return made.deps.fs.removeFile(path);
           },
         },
       };
       const output = await free({ ...made, deps });
       expect(seen).toEqual(['Looks fine.\n', 'Alpha note.\n']);
       expect(made.deps.files.get(`${REVIEWS}/alpha/notes.md`)).toBe('Earlier notes.\n');
-      expect(workerOf(output)).toMatchObject({ ended: true, movedTo: `${REVIEWS}/alpha-2` });
+      expect(workerOf(output)).toMatchObject({ ended: true, movedTo: `${REVIEWS}/alpha-2`, otherFiles: { paths: ['extra.txt'], reachedCap: false } });
+      expect(made.deps.files.get(`${REVIEWS}/alpha-2/extra.txt`)).toBe('Other work.');
       expect(await recordState(made, 'alpha')).toBe('absent');
     });
 
@@ -2151,7 +2255,7 @@ describe('dismiss ID: a worker with a folder', () => {
       const deps: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, rename: async () => failure('EACCES') } };
       const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
       expect(error.message).toContain('gave back your value of statusLine and idleCompaction');
-      expect(error.message).toContain('Left: move the inbox and the notes, and delete the last-seen line and the record of the worker alpha.');
+      expect(error.message).toContain('Left: move the files of the worker, and delete the last-seen line and the record of the worker alpha.');
       expect(error.hint).toBe('Run "factory dismiss alpha --yes" again.');
       expect(made.deps.files.get(`${inboxDir}/review.md`)).toBe('Looks fine.\n');
       expect(made.deps.files.get(notesFile)).toBe('Alpha note.\n');
@@ -2293,7 +2397,7 @@ describe('dismiss ID: a worker with a folder', () => {
 
   describe('a step that fails', () => {
     /** The deps in which one file call runs `act` first, once. */
-    const atWrite = (made: Made, method: 'writeTextAtomic' | 'remove', match: (path: string) => boolean, act: () => CliResult<never> | undefined): Made => {
+    const atWrite = (made: Made, method: 'writeTextAtomic' | 'remove' | 'removeFile', match: (path: string) => boolean, act: () => CliResult<never> | undefined): Made => {
       let done = false;
       const original = made.deps.fs[method] as (path: string, ...rest: readonly unknown[]) => Promise<unknown>;
       const fs = {
@@ -2317,7 +2421,7 @@ describe('dismiss ID: a worker with a folder', () => {
       const error = await errorOf(failing, { words: ['alpha'], yes: true });
       expect(error.message).toContain('disk full');
       expect(error.message).toContain('Done before this fault: ended the pane');
-      expect(error.message).toContain('Left: give back the settings file, and move the inbox and the notes, and delete the last-seen line and the record of the worker alpha.');
+      expect(error.message).toContain('Left: give back the settings file, and move the files of the worker, and delete the last-seen line and the record of the worker alpha.');
       expect(error.hint).toBe('Run "factory dismiss alpha --yes" again.');
       expect(made.deps.files.get(SETTINGS)).toBe(launched());
       expect(await recordState(made, 'alpha')).toBe('valid');
@@ -2338,7 +2442,7 @@ describe('dismiss ID: a worker with a folder', () => {
 
     it('finishes with a second run when the record removal fails after the give back', async () => {
       const made = await folderNode();
-      const failing = atWrite(made, 'remove', (path) => path === workerPathsOf(HOME, 'alpha').dir, () => failure('cannot remove'));
+      const failing = atWrite(made, 'removeFile', (path) => path === workerPathsOf(HOME, 'alpha').recordFile, () => failure('cannot remove'));
       const error = await errorOf(failing, { words: ['alpha'], yes: true });
       expect(error.message).toContain('gave back your value of statusLine and idleCompaction');
       expect(error.message).toContain('Left: delete the last-seen line and the record of the worker alpha.');

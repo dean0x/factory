@@ -440,22 +440,39 @@ describe('requireRecord: the command in the remedy', () => {
 });
 
 describe('removeWorkerRecord (the free of a worker)', () => {
-  it('removes the folder of the worker with its record, its pointer and its inbox, and keeps the folders of the other workers', async () => {
+  it('removes the record, pointer, hold word and empty folders, but keeps other workers', async () => {
     const deps = make();
     seedRecord(deps, 'web-search');
     seedRecord(deps, 'api-fix', { project: 'api' });
     deps.seed(`${WORKERS}/web-search/last-session`, 'a3f1c2d4-1b2c-4d5e-8f90-123456789abc\n');
-    deps.seed(`${WORKERS}/web-search/inbox/0001.md`, 'hello\n');
-    expect(valueOf(await removeWorkerRecord(deps, HOME, 'web-search'))).toBeUndefined();
+    deps.seed(`${WORKERS}/web-search/hold-word`, 'parked\n');
+    deps.seedDir(`${WORKERS}/web-search/inbox`);
+    const removed = await removeWorkerRecord(deps, HOME, 'web-search');
+    expect(removed.ok).toBe(true);
     expect([...deps.files.keys()].filter((path) => path.startsWith(`${WORKERS}/web-search`))).toEqual([]);
     expect(deps.dirs.has(`${WORKERS}/web-search`)).toBe(false);
     expect(deps.files.has(recordPath('api-fix'))).toBe(true);
   });
 
+  it('keeps work not moved by the caller and the folder does not reserve the id', async () => {
+    const deps = make();
+    seedRecord(deps, 'web-search');
+    const folder = `${WORKERS}/web-search`;
+    deps.seed(`${folder}/inbox/0001.md`, 'hello\n');
+    deps.seed(`${folder}/extra.txt`, 'other work\n');
+    expect((await removeWorkerRecord(deps, HOME, 'web-search')).ok).toBe(true);
+    expect(deps.files.get(`${folder}/inbox/0001.md`)).toBe('hello\n');
+    expect(deps.files.get(`${folder}/extra.txt`)).toBe('other work\n');
+    expect(await listOf(deps)).toEqual({ workers: [], invalid: [{ name: 'web-search', reason: 'the folder has no worker.json' }] });
+    expect((await writeWorkerRecord(deps, HOME, worker())).ok).toBe(true);
+    expect((await listOf(deps)).workers.map(({ id }) => id)).toEqual(['web-search']);
+    expect(deps.files.get(`${folder}/extra.txt`)).toBe('other work\n');
+  });
+
   it('is done already for a folder that is not there', async () => {
     const deps = make();
     deps.seedDir(WORKERS);
-    expect(valueOf(await removeWorkerRecord(deps, HOME, 'web-search'))).toBeUndefined();
+    expect((await removeWorkerRecord(deps, HOME, 'web-search')).ok).toBe(true);
   });
 
   it.each(['../node', '..', '.', '', 'web-search/inbox', '/w'])('removes nothing for the id %j, which is not a slug, and touches no path', async (id) => {

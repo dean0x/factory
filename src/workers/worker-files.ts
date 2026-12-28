@@ -9,8 +9,7 @@ import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { moveToFreePath } from '../upgrade/apply.js';
 
 /**
- * The inbox and the notes of a worker. No commit holds them, so a dismiss moves them to a folder of their own in the reviews folder
- * before it removes anything.
+ * No commit holds the inbox, notes or other entries of a worker. A dismiss moves them to a reviews folder before it removes anything.
  */
 
 /** The names of the files of the inbox of a worker, cut at the cap: the shape of the ignored list. */
@@ -38,14 +37,30 @@ export const inboxFilesIn = async (deps: Deps, home: string, id: string): Promis
 export interface WorkerFileList {
   readonly inbox: InboxList;
   readonly hasNotes: boolean;
+  readonly otherPaths: readonly string[];
+  readonly otherReadIncomplete: boolean;
 }
 
-/** The files of the worker that a dismiss moves. Read only the kind of the notes path, not its text. */
+export const shownOtherFiles = (paths: readonly string[]): InboxList => ({
+  paths: paths.slice(0, dismissWords.maxInboxShown), reachedCap: paths.length > dismissWords.maxInboxShown,
+});
+
+const factoryEntries = new Set<string>([files.workerRecord, files.workerLastSession, files.workerHold, files.sessionNotes, dirs.inbox]);
+
+/** Read the names of the entries that a dismiss moves, not their contents. */
 export const workerFilesIn = async (deps: Deps, home: string, id: string): Promise<CliResult<WorkerFileList>> => {
   const inbox = await inboxFilesIn(deps, home, id);
   if (!inbox.ok) return inbox;
-  const notes = await deps.fs.lstat(workerPathsOf(home, id).notesFile);
-  return notes.ok ? ok({ inbox: inbox.value, hasNotes: notes.value !== null }) : notes;
+  const { dir, notesFile } = workerPathsOf(home, id);
+  const notes = await deps.fs.lstat(notesFile);
+  if (!notes.ok) return notes;
+  const cap = dismissWords.maxWorkerFileEntries;
+  const names = await deps.fs.listLimited(dir, cap + 1);
+  return ok({
+    inbox: inbox.value, hasNotes: notes.value !== null,
+    otherPaths: names.ok ? names.value.slice(0, cap).filter((name) => !factoryEntries.has(name)) : [],
+    otherReadIncomplete: !names.ok || names.value.length > cap,
+  });
 };
 
 interface FileMove {
@@ -53,7 +68,7 @@ interface FileMove {
   readonly to: string;
 }
 
-/** Where the inbox and the notes of a worker are now. */
+/** Where the entries of a worker are now. */
 export interface KeptFiles {
   readonly folder: string;
   readonly moves: readonly FileMove[];
@@ -61,8 +76,7 @@ export interface KeptFiles {
 }
 
 /** Make the first free folder of `ID`, `ID-2`, `ID-3` and so on in the reviews folder. A folder that is there is never used again. */
-const makeFreeFolder = async (deps: Deps, home: string, id: string): Promise<CliResult<string>> => {
-  const { reviewsDir } = layoutOf(home);
+const makeFreeFolder = async (deps: Deps, reviewsDir: string, id: string): Promise<CliResult<string>> => {
   const parent = await deps.fs.mkdirOne(reviewsDir, privateFile.folderMode);
   if (!parent.ok) return parent;
   for (let number = 1; number <= dismissWords.maxKeptFolders; number += 1) {
@@ -95,32 +109,47 @@ export const moveWorkerFilesBack = async (deps: Deps, { folder, moves }: KeptFil
 export const stayText = (paths: readonly string[]): string => `The files of the ${roles.worker} are now in ${paths.join(' and ')}.`;
 
 /**
- * Move the inbox and the notes of a worker to a new folder in the reviews folder. The value is null when the worker has no such file.
- * When one move fails, the other one is undone, and the error names each path that did not go back.
+ * Move the entries of a worker to a new reviews folder. If that folder is on another disk, use local state.
+ * If a required move fails, undo the earlier moves. An extra entry that cannot move stays in the original folder.
  */
 export const moveWorkerFiles = async (deps: Deps, home: string, id: string): Promise<CliResult<KeptFiles | null>> => {
   const found = await workerFilesIn(deps, home, id);
   if (!found.ok) return found;
   const { inbox, hasNotes } = found.value;
   const paths = workerPathsOf(home, id);
-  const wanted = [
-    ...(inbox.paths.length === 0 ? [] : [{ from: paths.inboxDir, name: dirs.inbox }]),
-    ...(hasNotes ? [{ from: paths.notesFile, name: files.sessionNotes }] : []),
-  ];
+  const required: readonly string[] = [...(inbox.paths.length === 0 ? [] : [dirs.inbox]), ...(hasNotes ? [files.sessionNotes] : [])];
+  const wanted = [...required, ...found.value.otherPaths];
   if (wanted.length === 0) return ok(null);
-  const folder = await makeFreeFolder(deps, home, id);
-  if (!folder.ok) return folder;
+  const { reviewsDir, runtimeDir } = layoutOf(home);
+  const folder = await makeFreeFolder(deps, reviewsDir, id);
+  if (!folder.ok) return required.length === 0 ? ok(null) : folder;
   const moves: FileMove[] = [];
-  const kept = { folder: folder.value, moves, files: found.value };
-  for (const { from, name } of wanted) {
-    const to = join(folder.value, name);
-    const moved = await moveToFreePath(deps, from, to, commands.dismiss);
+  const otherPaths: string[] = [];
+  let kept = { folder: folder.value, moves, files: { ...found.value, otherPaths } };
+  for (const name of wanted) {
+    const from = join(paths.dir, name);
+    let to = join(kept.folder, name);
+    let moved = await moveToFreePath(deps, from, to, commands.dismiss);
+    if (!moved.ok && moved.error.message.endsWith(': EXDEV') && moves.length === 0 && kept.folder === folder.value) {
+      await deps.fs.removeEmptyDir(kept.folder);
+      const local = join(runtimeDir, dirs.reviews);
+      const parent = await deps.fs.mkdir(local, privateFile.folderMode);
+      const retry = parent.ok ? await makeFreeFolder(deps, local, id) : parent;
+      if (!retry.ok) return required.length === 0 ? ok(null) : retry;
+      kept = { ...kept, folder: retry.value };
+      to = join(kept.folder, name);
+      moved = await moveToFreePath(deps, from, to, commands.dismiss);
+    }
     if (!moved.ok) {
+      if (!required.includes(name)) continue;
       const stay = await moveWorkerFilesBack(deps, kept);
       const where = stay.length === 0 ? '' : ` ${stayText(stay)}`;
       return failure(`cannot move ${from}: ${asSentence(moved.error.message)}${where}`);
     }
     moves.push({ from, to });
+    if (!required.includes(name)) otherPaths.push(name);
   }
-  return ok(kept);
+  if (moves.length > 0) return ok(kept);
+  await deps.fs.removeEmptyDir(kept.folder);
+  return ok(null);
 };

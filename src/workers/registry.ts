@@ -6,7 +6,7 @@ import type { Deps, TextDecode } from '../core/deps.js';
 import { comparable } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
-import { commandLines, commandText, files, roles, schemaIds, workerRecord } from '../names.js';
+import { commandLines, commandText, dismissWords, files, roles, schemaIds, workerRecord } from '../names.js';
 import { isWorkerSettingsBackup } from '../state/kept-texts.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
@@ -319,20 +319,37 @@ export const setWorkerSettings = async (
   return deps.fs.writeTextAtomic(workerPathsOf(home, record.id).recordFile, `${JSON.stringify(next.data)}\n`);
 };
 
-/**
- * Remove the folder of a worker with everything in it: its record, its pointer and its inbox. A folder that is not there is removed
- * already. A path of another kind is a failure, and nothing is removed. An id that is not a slug is a failure, and no path is touched.
- */
-export const removeWorkerRecord = async (deps: Deps, home: string, id: string): Promise<CliResult<void>> => {
+export interface WorkerRemainder {
+  readonly folder: string;
+  readonly paths: readonly string[];
+  readonly reachedCap: boolean;
+}
+
+/** Remove the pointer, hold word and record. Remove only empty folders. Report the folder and a capped list of entries if it stays. */
+export const removeWorkerRecord = async (deps: Deps, home: string, id: string): Promise<CliResult<WorkerRemainder | null>> => {
   if (!isSlug(id)) return failure(`cannot remove the ${roles.worker}: the id is not a slug`);
-  const folder = workerPathsOf(home, id).dir;
+  const { dir: folder, lastSessionFile, holdFile, recordFile, inboxDir } = workerPathsOf(home, id);
   for (const path of [layoutOf(home).workersDir, folder]) {
     const found = await deps.fs.stat(path);
     if (!found.ok) return found;
-    if (found.value === null) return ok(undefined);
+    if (found.value === null) return ok(null);
     if (found.value !== 'dir') return failure(`cannot remove ${folder}: ${path} is not a folder`);
   }
-  return deps.fs.remove(folder);
+  const kind = await deps.fs.lstat(folder);
+  if (!kind.ok) return kind;
+  if (kind.value === 'link') {
+    const removed = await deps.fs.removeFile(folder);
+    return removed.ok ? ok(null) : removed;
+  }
+  for (const path of [lastSessionFile, holdFile, recordFile]) {
+    const removed = await deps.fs.removeFile(path);
+    if (!removed.ok) return removed;
+  }
+  await deps.fs.removeEmptyDir(inboxDir);
+  if ((await deps.fs.removeEmptyDir(folder)).ok) return ok(null);
+  const cap = dismissWords.maxInboxShown;
+  const names = await deps.fs.listLimited(folder, cap + 1);
+  return ok({ folder, paths: names.ok ? names.value.slice(0, cap) : [], reachedCap: names.ok && names.value.length > cap });
 };
 
 /** A name from the file system as text for a person: a slug as it is, any other name as an escaped and cut text. */
