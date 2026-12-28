@@ -371,12 +371,22 @@ describe('start:a new session', () => {
 
     it('warns with the path of the folder and adds no --add-dir for it', async () => {
       const { deps, tmux } = make({ config: twoProjects(), projectFolders: ['web'] });
-      const output = await succeeded(deps);
+      await succeeded(deps);
       const call = tmux.calls.find((candidate) => candidate.args[0] === 'new-session')?.args ?? [];
       const added = call.flatMap((arg, index) => (arg === '--add-dir' ? [call[index + 1]] : []));
       expect(added).toEqual([STATE_DIR, '/w/node/web']);
-      expect(output.warnings).toEqual([expect.stringContaining('/w/node/api')]);
-      expect(output.warnings.join(' ')).toContain('missing');
+      expect(deps.warned).toEqual([expect.stringContaining('/w/node/api')]);
+      expect(deps.warned.join(' ')).toContain('missing');
+    });
+
+    it('warns once, before the session starts and the person goes into it', async () => {
+      const { deps, tmux } = make({ projectFolders: [], tty: true });
+      const before: string[] = [];
+      const watched: FakeDeps = { ...deps, warn: (message) => { before.push(message, ...tmux.commands().filter((line) => line.startsWith('new-session'))); } };
+      const output = await succeeded(watched);
+      expect(before).toEqual([expect.stringContaining('/w/node/web')]);
+      expect(output.json).toMatchObject({ started: true, attached: true });
+      expect(output.warnings).toEqual([]);
     });
 
     it('still starts the session', async () => {
@@ -388,8 +398,8 @@ describe('start:a new session', () => {
     it('treats a project path that is a file as a missing folder', async () => {
       const { deps } = make({ projectFolders: [] });
       deps.seed('/w/node/web', 'not a folder');
-      const output = await succeeded(deps);
-      expect(output.warnings).toEqual([expect.stringContaining('/w/node/web')]);
+      await succeeded(deps);
+      expect(deps.warned).toEqual([expect.stringContaining('/w/node/web')]);
     });
 
     it('warns in the dry run, too', async () => {
@@ -715,8 +725,8 @@ describe('start:the proxy', () => {
     const launch = tmux.calls.find((call) => call.args[0] === 'new-session')?.args ?? [];
     expect(launch.filter((arg) => arg.startsWith('ANTHROPIC_BASE_URL='))).toEqual([]);
     expect(launch).toContain('-u');
-    expect(output.warnings).toHaveLength(1);
-    expect(output.warnings[0]).toContain('starts without a proxy');
+    expect(deps.warned).toHaveLength(1);
+    expect(deps.warned[0]).toContain('starts without a proxy');
     expect(output.json).toMatchObject({ started: true, proxy: null });
   });
 });
@@ -1452,9 +1462,9 @@ describe('start:the recovery after a kill of the server', () => {
       const output = await succeeded(made.deps);
       expect(startArgs(made.tmux)).not.toContain('--resume');
       expect(output.json).toMatchObject({ started: true, coordinatorResumed: false });
-      expect(output.warnings).toHaveLength(1);
-      expect(output.warnings[0]).toContain(layoutOf(HOME).coordinatorLastSessionFile);
-      expect(output.warnings[0]).toContain('NOT resumed');
+      expect(made.deps.warned).toHaveLength(1);
+      expect(made.deps.warned[0]).toContain(layoutOf(HOME).coordinatorLastSessionFile);
+      expect(made.deps.warned[0]).toContain('NOT resumed');
       expect(made.tmux.sessions().has('demo')).toBe(true);
     });
   });
@@ -1464,7 +1474,7 @@ describe('start:the recovery after a kill of the server', () => {
     const output = await succeeded(made.deps);
     expect(startArgs(made.tmux)).not.toContain('--resume');
     expect(output.json).toMatchObject({ coordinatorResumed: false, workers: { resumed: ['beta', 'gamma'], started: ['alpha'], skipped: [], failed: [] } });
-    expect(output.warnings).toEqual([expect.stringContaining('A new conversation starts for the coordinator: ')]);
+    expect(made.deps.warned).toContainEqual(expect.stringContaining('A new conversation starts for the coordinator: '));
     expect(output.lines.map((line) => line.text)).toContain('Started with a new conversation: alpha.');
   });
 

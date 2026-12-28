@@ -245,7 +245,7 @@ factory start
 
 `start` starts a tmux session with the id of the node. It works from the factory folder, from `coordinator/` and from a project clone. The coordinator runs in the window `view`, in the folder `coordinator/` of the factory folder. If that folder is missing, `start` exits with code 3 and names `factory upgrade --overwrite context`. The session option `@factory_home` and the variable `FACTORY_HOME` name the factory folder. The coordinator runs in auto permission mode, with one `--add-dir` for the state folder `.factory/` and one for each project. There is no `--add-dir` for the top of the factory folder. It runs with the `PATH` of the shell that ran `start`, not the `PATH` of a tmux server that started before. The window `workers` is empty.
 
-`start` puts back missing lines of the share list in the root `.gitignore` and prints them. It warns and goes on when Git tracks a file that must stay on this machine, when Git does not ignore a private file, or when the factory folder has no git repo. If the folder of a project is missing, `start` warns, and the session does not get it.
+`start` puts back missing lines of the share list in the root `.gitignore` and prints them. It warns and goes on when Git tracks a file that must stay on this machine, when Git does not ignore a private file, or when the factory folder has no git repo. If the folder of a project is missing, `start` warns before the session starts, and the session does not get it.
 
 `start` renders a managed block again when the package or a setting changed its text. It keeps a block that you edited and names the command that updates it. It also renders the setup text (see "The setup text").
 

@@ -23,6 +23,7 @@ If you have 0.11.0, install the new version: `npm install --global @dean0x/facto
 - `node add-child` on a folder with no `factory.yaml` says to run `factory init` in the project folder of the child first. For another fault of that file, it names `factory doctor --home DIR`. Before, both said to start the child.
 - `node send` to a child that does not answer names `factory node children` for the reason. It does not say to start the child.
 - A child with no report file is `unknown` in `node tree` and in the report file of this node. The reason now names the repair: run `factory status` in the folder of the child.
+- `start` prints the warnings about a missing project folder, a conversation that does not resume and a proxy before the session starts. Before, a person in a terminal saw them only after they left the session.
 
 ## [0.11.0] - 2026-12-28
 

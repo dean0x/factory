@@ -531,6 +531,9 @@ export const runStart = async (
   }
 
   if (planned !== null) {
+    // The person goes into the session, so these warnings must show before it starts.
+    for (const warning of planned.warnings) deps.warn(warning);
+    if (planned.proxy.warning !== undefined) deps.warn(planned.proxy.warning);
     if (options.json !== true) await runHomeTrust(deps, home, loaded.value.core.session.agent);
     const started = await startSession(deps, id, planned.steps);
     if (!started.ok) return started;
@@ -568,7 +571,7 @@ export const runStart = async (
       ...(withoutPane.length === 0 ? {} : { workersWithoutPane: withoutPane }),
       ...(ended ? { coordinatorEnded: true } : {}),
     },
-    warnings: [...(planned?.warnings ?? []), ...(planned?.proxy.warning === undefined ? [] : [planned.proxy.warning]), ...questions],
+    warnings: questions,
     failed: false,
   });
 };
