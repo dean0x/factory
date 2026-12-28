@@ -133,6 +133,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
   const original = await readWatchMemory(deps, path);
   let prior: Marks = original ?? new Map();
   const seed = original === null && ids.length === 0 ? new Map<string, WatchMark>() : null;
+  let seedSaved = false;
   const known = new Set(prior.keys());
   const isOther = (session: WatchIdentity): boolean => (pane === '' || session.paneId !== pane) && !pids.has(session.pid);
   const turns = new Map<string, WatchTurn>();
@@ -144,7 +145,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
   const finish = (
     poll: Poll, sessions: readonly ReportRow[] = [], reports: Marks = new Map(), gone: Marks = new Map(),
   ): CliResult<CommandOutput> => {
-    const updates: WatchUpdates = { seed: first ? null : seed, reports, gone };
+    const updates: WatchUpdates = { seed: first || seedSaved ? null : seed, reports, gone };
     return ok(outputOf(poll, sessions, () => saveWatchMemory(deps, path, updates)));
   };
   const parentGone: Poll = { result: 'parent-gone', header: 'PARENT-GONE: the parent process ended', code: 3 };
@@ -197,6 +198,12 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
         changes.set(key, { session, identity: session, state: mark.state, mark });
       }
       known.add(key);
+    }
+    if (first && seed !== null) {
+      // These rows need no report. Keep them if this watch stops before its next poll.
+      const saved = await saveWatchMemory(deps, path, { seed, reports: new Map(), gone: new Map() });
+      seedSaved = saved.ok;
+      if (seedSaved) prior = new Map(seed);
     }
     first = false;
     previous = current;

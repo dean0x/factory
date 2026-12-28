@@ -88,6 +88,18 @@ it('starts with only questions, then reports only a new finish', async () => {
   expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%1', state: 'done', text: 'A new answer.' })]);
 });
 
+it('keeps the first baseline if the watch stops before it can report', async () => {
+  const { world, watch, answer, fake } = fixture([busy(alpha)]);
+  world.onSleep = () => { throw new Error('watch stopped'); };
+  await expect(watch()).rejects.toThrow('watch stopped');
+  world.rows = [alpha];
+  answer(alpha, 'Done before the next watch.');
+  world.onSleep = () => fake.setParentPid(1);
+  expect(states((await watch()).out)).toEqual([
+    expect.objectContaining({ pane: '%1', state: 'done', text: 'Done before the next watch.' }),
+  ]);
+});
+
 it('reports the same finish to two callers', async () => {
   const { watch, answer } = fixture([alpha]);
   answer(alpha, 'Done.');
