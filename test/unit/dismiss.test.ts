@@ -358,6 +358,32 @@ describe('dismiss: a marked file has an edit', () => {
     await expectKept(made);
   });
 
+  it('keeps the copy if the worker edits a marked file as its pane ends', async () => {
+    const made = await fixture({ 'note.txt': 'S' });
+    const notes = workerPathsOf(HOME, 'alpha').notesFile;
+    made.deps.seed(notes, 'Keep this note.');
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) =>
+      args.includes('diff') && !made.events.includes('terminate') ? Promise.resolve(exited(0, '')) : made.deps.run(command, args, options),
+    };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain('1 file is changed and not saved in Git: note.txt');
+    expect(error.hint).toContain(`git -C ${ALPHA} update-index --no-skip-worktree -- note.txt`);
+    expect(error.hint).toContain('factory dismiss alpha --yes');
+    expect(made.events).toEqual(['terminate']);
+    expect(made.deps.files.get(notes)).toBe('Keep this note.');
+    expect(await recordState(made, 'alpha')).toBe('valid');
+  });
+
+  it.each(['ls-files', 'update-index', 'diff'])('keeps the worker when %s fails on marked files', async (step) => {
+    const made = await fixture();
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) =>
+      args.includes(step) ? Promise.resolve(exited(128)) : made.deps.run(command, args, options),
+    };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain(`the marked files of ${ALPHA}: git exited with 128`);
+    await expectKept(made);
+  });
+
   it('gives the same stop for an idle worker', async () => {
     const made = await fixture();
     const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));

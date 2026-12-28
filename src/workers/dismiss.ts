@@ -30,7 +30,7 @@ import { moveWorkerFiles, moveWorkerFilesBack, stayText, type KeptFiles } from '
 
 /**
  * The steps of `dismiss` (design 4.11, "Dismiss"). A worker is freed in one order: one look at the work copy reads and changes
- * nothing; then the pane ends. Under the state lock, the commits on no branch are read again, the files of the worker move to the
+ * nothing; then the pane ends. Under the state lock, Git checks the files and commits again, the files of the worker move to the
  * reviews folder, the work copy is removed with the plain git command (never with force), and the last-seen line and the record are
  * deleted. The branch stays.
  */
@@ -172,8 +172,18 @@ export interface WorkCopyLook extends CopyPlace {
   readonly ignored: IgnoredList;
 }
 
+/** Use the same checks before and after the pane ends. Git removal alone can miss changes to marked files. */
+const readWork = async (deps: Deps, place: CopyPlace): Promise<CliResult<Omit<WorkCopyLook, 'ignored'>>> => {
+  const read = await readHead(deps, place, COPY_READ);
+  if (!read.ok) return read;
+  const status = await statusOf(deps, place.workCopy, COPY_READ);
+  if (!status.ok) return status;
+  const { head, branch, loose } = read.value;
+  return ok({ ...place, head, branch, stops: [...changedFiles(place.workCopy, status.value), ...loose] });
+};
+
 /**
- * The one look at the work copy of a worker: the changed files, the commits on no branch and the ignored files. It changes nothing.
+ * The first look at the work copy of a worker: the changed files, the commits on no branch and the ignored files. It changes nothing.
  * The path comes from the project and the id only. The value is null when no folder is there: an earlier run removed it, or the
  * user moved it away, and the rest of the free needs no work copy. A folder that is not the top of a git work tree is a failure,
  * because git would then read the repo of a folder above it.
@@ -197,15 +207,10 @@ export const lookAtWorkCopy = async (
   if (kind.value !== 'dir' || !(await isWorkTreeRoot(deps, workCopy, COPY_READ))) {
     return failure(`the work copy ${workCopy} of the ${roles.worker} ${id} is not a git work tree`, `Move it to another folder to keep its files. ${again}`);
   }
-  const place = { clone, workCopy };
-  const read = await readHead(deps, place, COPY_READ);
+  const read = await readWork(deps, { clone, workCopy });
   if (!read.ok) return read;
-  const status = await statusOf(deps, workCopy, COPY_READ);
-  if (!status.ok) return status;
   const ignored = await readIgnored(deps, workCopy);
-  if (!ignored.ok) return ignored;
-  const { head, branch, loose } = read.value;
-  return ok({ ...place, head, branch, stops: [...changedFiles(workCopy, status.value), ...loose], ignored: ignored.value });
+  return ignored.ok ? ok({ ...read.value, ignored: ignored.value }) : ignored;
 };
 
 /** What a free did, and what it did not do yet. The steps change it, and a fault names both. */
@@ -379,7 +384,7 @@ export interface FreedWorker {
 }
 
 /**
- * Free a worker after the look found no stop. The pane ends first. Under the state lock, read the commits on no branch again and
+ * Free a worker after the look found no stop. The pane ends first. Under the state lock, check the files and commits again and
  * move the files. Read the ignored files just before Git removes the work copy. If either step fails, put the files
  * back. After removal, delete the last-seen line and the record. If no work copy is there, skip its reads and removal.
  */
@@ -388,10 +393,10 @@ export const freeWorker = async (deps: Deps, request: FreeRequest, look: WorkCop
   const last = recordStep(id);
   const left = [...(look === null ? [] : [`remove the work copy ${look.workCopy}`]), moveStep, last];
   const freed = await endAndFree(deps, request, left, async (progress) => {
-    const now = look === null ? ok(null) : await readHead(deps, look, COPY_READ);
+    const now = look === null ? ok(null) : await readWork(deps, look);
     if (!now.ok) return now;
-    const loose = now.value?.loose[0];
-    if (loose !== undefined) return failure(loose.reason, `${loose.remedy} ${runAgain(dismissYesLine(id))}`);
+    const stop = now.value?.stops[0];
+    if (stop !== undefined) return failure(stop.reason, stop.remedy);
     const moved = await moveWorkerFiles(deps, home, id);
     if (!moved.ok) return moved;
     const kept = moved.value;
