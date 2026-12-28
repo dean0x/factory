@@ -1,4 +1,4 @@
-import { commands, commandText, flags, lockWords, program, roles } from '../../names.js';
+import { commands, commandText, flags, keys, lockWords, program, roles } from '../../names.js';
 import type { GlossaryEntry } from '../entry.js';
 
 /**
@@ -78,8 +78,8 @@ export const prMergeCommand = commandText(`${commands.pr} ${prCommands.merge}`);
 /** The `pr watch` command as a person types it. The remedy lines and the role text name it. */
 export const prWatchCommand = commandText(`${commands.pr} ${prCommands.watch}`);
 
-/** Only merge takes the admin flag. Only watch takes the retry flag. */
-export const prFlags = { head: flags.head, admin: 'admin', retry: flags.retry } as const;
+export const prFlags = { head: flags.head, admin: 'admin', retry: flags.retry, wait: 'wait', repo: keys.project.repo } as const;
+export const repoPlaceholder = `${roles.owner.toUpperCase()}/${flags.name.toUpperCase()}`;
 
 export const prMergeSchemaId = `${program}.pr-merge/v1`;
 
@@ -193,6 +193,7 @@ export const checkReasons = {
 /** GitHub gives at most this number of checks in one read. */
 export const checkRollupLimit = 100;
 export const checkRollupReason = `the PR has ${checkRollupLimit} or more check contexts`;
+export const checkListTooLong = 'the check list is too long to read';
 
 export const checkRemedies = {
   again: 'Check the reasons. Run check again.',

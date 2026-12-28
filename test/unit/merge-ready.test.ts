@@ -78,7 +78,7 @@ const setup = ({ view = GOOD, host }: Answer = {}) => {
     find: (query) => { order.push('find'); return work.find(query); },
     facts: (target) => { order.push('facts'); return work.facts(target); },
   };
-  return { steps, order, deps, calls };
+  return { work: { ...work, ...steps }, steps, order, deps, calls };
 };
 
 const runWith = (answer: Answer = {}) => {
@@ -88,7 +88,10 @@ const runWith = (answer: Answer = {}) => {
 
 const mergeWith = (answer: Answer = {}) => {
   const world = setup(answer);
-  return { ...world, result: mergeWorkFor(world.deps, world.steps, answer.target ?? TARGET) };
+  const { project, ...pin } = answer.target ?? TARGET;
+  return { ...world, result: mergeWorkFor(world.deps, {
+    ...pin, repo: 'example/project', method: 'squash', project: { id: project.id, work: world.work },
+  }) };
 };
 
 const withFacts = (change: Partial<WorkFacts>): Partial<WorkHost> => ({ facts: async () => ok({ ...WORK, ...change }) });

@@ -9,8 +9,11 @@ import { commands, commandText, flags, flagText } from '../../names.js';
 import type { RecipeHost } from '../entry.js';
 import { checkSchema, countsOf, totalOf, type Counts } from './check-runs.js';
 import { githubRepoOf, mergeCheck, parsePrNumber, runPrView, type PrReader } from './github-pr.js';
+import { isCutRollup } from './merge-ready.js';
 import { checksAfterRerun, proveRetry, rerunJob, rerunState } from './pr-retry.js';
 import {
+  checkListTooLong,
+  checkRollupReason,
   prCommands,
   prFlags,
   prWatchCommand,
@@ -40,13 +43,14 @@ type Snapshot = z.infer<typeof snapshotSchema>;
 const SNAPSHOT_FIELDS = Object.keys(snapshotSchema.shape).join(',');
 
 /** One read: the answer of gh as a snapshot, or null for a read failure. A read failure is never a pass. */
-const readSnapshot = async (deps: Deps, repo: string, number: number): Promise<Snapshot | null> => {
+const readSnapshot = async (deps: Deps, repo: string, number: number): Promise<Snapshot | 'too-long' | null> => {
   const read = await runPrView(deps, {
     repo,
     number: String(number),
     fields: SNAPSHOT_FIELDS,
     maxOutputChars: prWatchPoll.maxSnapshotChars,
   });
+  if (read.kind === 'too-long') return read.kind;
   if (read.kind !== 'parsed') return null;
   const parsed = snapshotSchema.safeParse(read.value);
   return parsed.success ? parsed.data : null;
@@ -115,15 +119,18 @@ interface WatchRequest {
   /** The head to watch, from the head flag. Null: the head of the first good read. */
   readonly head: string | null;
   readonly retry: boolean;
+  readonly requireFullChecks?: boolean;
 }
 
-/** How a watch ended. `head` is the pinned head, or null when no read gave one. `counts` are those of the last good read. */
-interface Outcome {
+/** How a watch ended. The head and review come from the first good read, and the counts come from the last good read. */
+export interface WatchOutcome {
   readonly result: PrWatchResult;
   readonly head: string | null;
+  readonly review: string | null;
   readonly counts: Counts | null;
   readonly reads: number;
   readonly retry: { readonly reruns: number; readonly rerunsNotConfirmed: number } | null;
+  readonly reason?: string;
 }
 
 const readLimit = (retry: boolean): number => prWatchPoll.reads * (retry ? 1 + prWatchPoll.maxReruns : 1);
@@ -138,7 +145,7 @@ const readLimit = (retry: boolean): number => prWatchPoll.reads * (retry ? 1 + p
  * another head is ignored for `headLagReads` reads: its checks, state and review decision count toward no verdict and set no
  * baseline. The next such read ends the watch with HEAD MOVED. Once the pinned head has shown, another head ends the watch at once.
  */
-const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise<Outcome> => {
+const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise<WatchOutcome> => {
   let head = request.head;
   let review: string | null = null;
   let counts: Counts | null = null;
@@ -151,8 +158,9 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
   let rerunsNotConfirmed = 0;
   const started = new Map<string, string>();
   const changedRuns = new Set<string>();
-  const ended = (result: PrWatchResult): Outcome => ({
-    result, head, counts, reads, retry: request.retry ? { reruns, rerunsNotConfirmed } : null,
+  const ended = (result: PrWatchResult, reason?: string): WatchOutcome => ({
+    result, head, review, counts, reads, retry: request.retry ? { reruns, rerunsNotConfirmed } : null,
+    ...(reason === undefined ? {} : { reason }),
   });
   const maxReads = readLimit(request.retry);
 
@@ -163,7 +171,9 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
     phaseReads += 1;
     failures += 1;
     const snapshot = await readSnapshot(deps, request.repo, request.number);
-    if (snapshot === null) {
+    if (request.requireFullChecks && stop.ended()) return ended('stopped');
+    if (snapshot === 'too-long' && request.requireFullChecks) return ended('unreadable', checkListTooLong);
+    if (snapshot === null || snapshot === 'too-long') {
       if (failures >= prWatchPoll.failuresInRow) return ended('unreadable');
       continue;
     }
@@ -181,6 +191,9 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
     if (reads <= prWatchPoll.zeroChecksReads && totalOf(nextCounts) === 0) emptyReads += 1;
     const noChecks = reads === prWatchPoll.zeroChecksReads && emptyReads === prWatchPoll.zeroChecksReads;
     let event = eventOf(snapshot, head, review, nextCounts, noChecks);
+    if (request.requireFullChecks && (event === 'passed' || event === 'failed' || event === null) && isCutRollup(snapshot.statusCheckRollup)) {
+      return ended('unreadable', checkRollupReason);
+    }
     const rerunsLeft = prWatchPoll.maxReruns - reruns;
     if (event === 'failed' && request.retry && rerunsLeft > 0) {
       const proof = await proveRetry(deps, { repo: request.repo, head }, checks, rerunsLeft, stop.ended);
@@ -217,7 +230,7 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
   return ended('no-change');
 };
 
-const watchPr = async (deps: Deps, request: WatchRequest): Promise<Outcome> => {
+export const watchPr = async (deps: Deps, request: WatchRequest): Promise<WatchOutcome> => {
   const stop = startStopWatch(deps);
   try {
     return await loop(deps, request, stop);
@@ -260,14 +273,15 @@ const LEVELS: Readonly<Record<PrWatchResult, LineLevel>> = {
 /** The command that the remedy lines name. */
 const WATCH_LINE = `${prWatchCommand} PR`;
 
-const UNREADABLE_REMEDY = `Check that ${toolNames.gh} is installed and signed in to ${mergeCheck.host}, then run "${WATCH_LINE}" again.`;
+const unreadableRemedy = (again: string): string =>
+  `Check that ${toolNames.gh} is installed and signed in to ${mergeCheck.host}, then run ${again} again.`;
 
 /**
  * The output of a watch. Line 1 is the fixed word, the PR number and the pinned head. The next lines are the counts of the checks and
  * the reads. The remedy comes with UNREADABLE only. Every value is a fixed word, a count, the PR number or a 40 digit hex head: no text
  * of gh is printed.
  */
-const outputOf = (outcome: Outcome, number: number): CommandOutput => {
+export const watchOutputOf = (outcome: WatchOutcome, number: number, again = `"${WATCH_LINE}"`): CommandOutput => {
   const labels = prWatchLabels;
   const { retry } = outcome;
   const notConfirmed = retry !== null && retry.rerunsNotConfirmed > 0 ? ` (${retry.rerunsNotConfirmed} ${labels.notConfirmed})` : '';
@@ -286,7 +300,8 @@ const outputOf = (outcome: Outcome, number: number): CommandOutput => {
     ...(retry === null ? [] : [
       { level: 'text' as const, text: `${labels.reruns}: ${retry.reruns} ${labels.of} ${prWatchPoll.maxReruns}${notConfirmed}` },
     ]),
-    ...(outcome.result === 'unreadable' ? [{ level: 'text' as const, text: UNREADABLE_REMEDY }] : []),
+    ...(outcome.reason === undefined ? [] : [{ level: 'text' as const, text: `${outcome.reason}.` }]),
+    ...(outcome.result === 'unreadable' ? [{ level: 'text' as const, text: unreadableRemedy(again) }] : []),
   ];
   const code = EXIT_CODES[outcome.result];
   return {
@@ -298,6 +313,7 @@ const outputOf = (outcome: Outcome, number: number): CommandOutput => {
       head: outcome.head,
       counts: outcome.counts,
       reads: outcome.reads,
+      ...(outcome.reason === undefined ? {} : { reasons: [outcome.reason] }),
       ...(retry ?? {}),
     },
     warnings: [],
@@ -352,9 +368,9 @@ export const runWatch = async (host: RecipeHost, deps: Deps, words: readonly str
   const repo = githubRepoOf(project.value.url ?? '', READER);
   if (!repo.ok) return usageError(repo.error.message, repo.error.hint);
   if (!(await onPath(deps, toolNames.gh))) {
-    return ok(outputOf({
-      result: 'unreadable', head, counts: null, reads: 0, retry: retry ? { reruns: 0, rerunsNotConfirmed: 0 } : null,
+    return ok(watchOutputOf({
+      result: 'unreadable', head, review: null, counts: null, reads: 0, retry: retry ? { reruns: 0, rerunsNotConfirmed: 0 } : null,
     }, number));
   }
-  return ok(outputOf(await watchPr(deps, { repo: repo.value, number, head, retry }), number));
+  return ok(watchOutputOf(await watchPr(deps, { repo: repo.value, number, head, retry }), number));
 };

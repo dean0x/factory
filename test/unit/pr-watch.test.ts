@@ -939,6 +939,17 @@ describe('pr watch: the command in the command line', () => {
     expect(commands.pr).toBe('pr');
   });
 
+  it('shows how to run a merge with wait in the background', async () => {
+    const sink = captureSink();
+    const code = await runCli(['pr', 'merge', '--help'], createFakeDeps(), sink);
+    const help = sink.out.join('');
+    expect(code).toBe(0);
+    expect(help).toContain('[--wait [--retry]]');
+    expect(help).toContain('[--repo OWNER/NAME]');
+    expect(help).toContain('Run it in the background.');
+    expect(help).toContain('up to 4 hours with --retry');
+  });
+
   it('exits 2 for a pr command with no subcommand and for an unknown subcommand', async () => {
     for (const argv of [['pr'], ['pr', 'unknown', '12']]) {
       const sink = captureSink();

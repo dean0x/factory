@@ -17,7 +17,7 @@ const replies = {
   annotations: JSON.stringify(fixture.annotations),
 };
 
-const watch = async (detailsUrl: unknown = LINK, answers: Partial<typeof replies> = {}) => {
+const watch = async (detailsUrl: unknown = LINK, answers: Partial<typeof replies> = {}, command = ['watch']) => {
   const deps = createFakeDeps({
     env: { PATH: '/bin', XDG_STATE_HOME: '/state' },
     run: ({ args }) => {
@@ -36,7 +36,7 @@ const watch = async (detailsUrl: unknown = LINK, answers: Partial<typeof replies
   registerRoot(deps, HOME, NODE);
   deps.seed('/bin/gh', '');
   const sink = captureSink();
-  const code = await runCli(['pr', 'watch', '12', '--retry', '--home', HOME], deps, sink);
+  const code = await runCli(['pr', ...command, '12', '--retry', '--home', HOME], deps, sink);
   const calls = deps.calls.filter((call) => call.command === 'gh');
   const out = sink.out.join('');
   expect(`${out}${sink.errors.join('')}`).not.toContain(HOSTILE);
@@ -71,6 +71,21 @@ describe('pr watch retry: the job proof', () => {
     expect(result.out).toContain('Reruns: 3 of 3 (3 not confirmed)');
     expect(result.out).toContain('FAILED');
     expect(result.out).not.toContain(LINK);
+  });
+
+  it('uses the same three-attempt limit when a merge waits', async () => {
+    const result = await watch(LINK, {}, ['merge', '--wait']);
+    expect(result.posts.map(({ args }) => args.at(-1))).toEqual(Array(3).fill('repos/acme/web/actions/jobs/456/rerun'));
+    expect(result.calls.some(({ args }) => args[1] === 'merge')).toBe(false);
+    expect(result.code).toBe(3);
+    expect(result.out).toContain('Reruns: 3 of 3 (3 not confirmed)');
+  });
+
+  it('does not start a job with a runner again when a merge waits', async () => {
+    const result = await watch(LINK, { job: JSON.stringify({ ...fixture.job, runner_id: 2 }) }, ['merge', '--wait']);
+    expect(result.posts).toEqual([]);
+    expect(result.code).toBe(3);
+    expect(result.out).toContain('FAILED');
   });
 
   it('accepts a link with another case of the repo name, and writes to the pinned repo', async () => {

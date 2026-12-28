@@ -74,6 +74,7 @@ const factsOf = (deps: Deps, board: OpenBoard): WorkHost['facts'] =>
 
 const workHostOf = (deps: Deps, board: OpenBoard, rules: RequestLinkRules, command: CommandName): WorkHost => ({
   project: (id) => projectOf(board.config.recipe.projects, id, command),
+  projects: () => board.config.recipe.projects,
   find: findOf(deps, board, rules, command),
   facts: factsOf(deps, board),
   record: ({ item, ref, head, project }) => recordWork(deps, board, { id: item, ref, head, project }),

@@ -29,9 +29,11 @@ export type MergeConfirmation =
   | { readonly kind: 'head-moved'; readonly head: string }
   | { readonly kind: 'unknown' };
 
+/** Add the Git suffix so that a repo name that ends in .git also makes the round trip. */
+export const isGithubRepoName = (repo: string): boolean => parseGithubRepo(`https://${mergeCheck.host}/${repo}.git`) === repo;
+
 const targetNumber = ({ repo, number, head }: MergeTarget): CliResult<string> => {
-  // Add the Git suffix so that a repo name that ends in .git also makes the round trip.
-  if (parseGithubRepo(`https://${mergeCheck.host}/${repo}.git`) !== repo) {
+  if (!isGithubRepoName(repo)) {
     return usageError(
       'The repo name is not valid for GitHub.',
       `Check the project URL. Run "${commandText(commands.doctor)}" to check the config.`,

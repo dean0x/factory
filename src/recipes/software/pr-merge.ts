@@ -2,20 +2,27 @@ import { exitCodeOf, failure, usageError, type CliResult } from '../../cli/error
 import { displayLine, type CommandOutput } from '../../cli/output.js';
 import type { Given } from '../../cli/table.js';
 import type { Deps } from '../../core/deps.js';
+import { parseGithubRepo } from '../../core/git.js';
+import { isMissingHome } from '../../core/home.js';
 import { ok } from '../../core/result.js';
-import { commandLines, commands, commandText, flags, flagText } from '../../names.js';
+import { commandLines, commands, commandText, flags, flagText, program } from '../../names.js';
 import type { RecipeHost, RecipeProject, WorkHost } from '../entry.js';
 import { checkOutcomeOf } from './check.js';
-import { confirmMerged, runMerge, type MergeConfirmation, type MergeTarget } from './github-merge.js';
+import { countsOf } from './check-runs.js';
+import { confirmMerged, isGithubRepoName, runMerge, type MergeConfirmation, type MergeTarget } from './github-merge.js';
 import { mergeCheck, parsePrNumber } from './github-pr.js';
-import { mergeWorkFor, type MergeItem, type MergeWork, type ReadinessStop } from './merge-ready.js';
+import { checkReasonsOf, mergeWorkFor, type MergeDestination, type MergeItem, type MergeWork, type ReadinessStop } from './merge-ready.js';
+import { watchOutputOf, watchPr, type WatchOutcome } from './pr-watch.js';
 import {
-  checkReasons, checkRemedies, checkWords, mergeMethods, prFlags, prMergeCommand, prMergeLimits, prMergeSchemaId, prMergeWords,
-  softwareProjectKeys,
+  checkReasons, checkRemedies, checkRollupReason, checkWords, mergeMethod, mergeMethods, prFlags, prMergeCommand, prMergeLimits,
+  prMergeSchemaId, prMergeWords, repoPlaceholder, softwareProjectKeys,
 } from './words.js';
 
 const COMMAND = commands.pr;
 const USAGE_HINT = `Run "${commandText(commands.pr)} ${flagText(flags.help)}".`;
+const NO_FACTORY = `no ${program} folder`;
+const NO_PROJECT = `no project in this ${program} matches the repo`;
+const AMBIGUOUS_PROJECT = `more than one project matches the repo; use ${flagText(flags.project)} to select one`;
 
 type MergeOutcome =
   | { readonly kind: 'merged' | 'already-recorded' }
@@ -32,6 +39,9 @@ interface MergeArgs {
   readonly showsState: boolean;
   readonly home: string | undefined;
   readonly project: string | undefined;
+  readonly repo: string | undefined;
+  readonly wait: boolean;
+  readonly retry: boolean;
 }
 
 const parseMerge = (words: readonly string[], given: Given): CliResult<MergeArgs> => {
@@ -43,16 +53,22 @@ const parseMerge = (words: readonly string[], given: Given): CliResult<MergeArgs
   if (head !== undefined && !mergeCheck.shaPattern.test(head)) {
     return usageError(`${flagText(prFlags.head)}: must be a full commit id of 40 lowercase hex digits`, USAGE_HINT);
   }
+  const repo = given.string(prFlags.repo);
+  if (repo !== undefined && !isGithubRepoName(repo)) {
+    return usageError(`${flagText(prFlags.repo)}: give a GitHub repo as ${repoPlaceholder}.`, USAGE_HINT);
+  }
   return ok({
     number: number.value, head, admin: given.bool(prFlags.admin), showsState: !given.bool(flags.json) && !given.bool(flags.quiet),
-    home: given.string(flags.home), project: given.string(flags.project),
+    home: given.string(flags.home), project: given.string(flags.project), repo, wait: given.bool(prFlags.wait), retry: given.bool(prFlags.retry),
   });
 };
 
 /** Record a merge that is done. The outcome tells a missing record from a merge that has no item to record. */
-const recordMerge = async (work: WorkHost, target: MergeTarget, item: MergeItem, project: string): Promise<MergeOutcome> => {
+const recordMerge = async (destination: MergeDestination, target: MergeTarget, item: MergeItem): Promise<MergeOutcome> => {
+  const { project } = destination;
+  if (project === undefined) return { kind: 'merged-no-item', reason: destination.noItem };
   if (item.kind === 'none') return { kind: 'merged-no-item', reason: item.reason };
-  const recorded = await work.record({ item: item.id, ref: String(target.number), head: target.head, project });
+  const recorded = await project.work.record({ item: item.id, ref: String(target.number), head: target.head, project: project.id });
   if (recorded.ok) return { kind: recorded.value.recorded.changed ? 'merged' : 'already-recorded' };
   const { message, hint } = recorded.error;
   return {
@@ -80,7 +96,7 @@ interface MergeReport {
   readonly target: MergeTarget;
   readonly item: MergeItem;
   readonly state: readonly string[];
-  readonly project: string;
+  readonly project: string | undefined;
   /** The error of the merge call, or null for a call that ended well. */
   readonly callError: string | null;
 }
@@ -88,9 +104,9 @@ interface MergeReport {
 const outputOf = ({ target, item, state, project, callError }: MergeReport, outcome: MergeOutcome): CommandOutput => {
   const verdict = prMergeWords[outcome.kind];
   // An item without a worker record needs an explicit project. A PR number alone can name another repo's PR.
-  const projectWords = `${flagText(flags.project)} ${project}`;
+  const projectWords = `${flagText(flags.project)} ${project ?? ''}`;
   const again = `"${prMergeCommand} ${target.number} ${projectWords}"`;
-  const recordLine = (when: string): readonly string[] => item.kind === 'none' ? [] : [
+  const recordLine = (when: string): readonly string[] => item.kind === 'none' || project === undefined ? [] : [
     `${when} run "${commandText(commandLines.itemRecord)} ${item.id} ${flagText(flags.ref)} ${target.number} ${projectWords}".`,
   ];
   const failedCall = callError === null ? [] : [callError];
@@ -118,22 +134,48 @@ const outputOf = ({ target, item, state, project, callError }: MergeReport, outc
   }
 };
 
-const stopOutputOf = ({ number, head }: MergeArgs, stop: ReadinessStop): CommandOutput => {
+const stopOutputOf = (target: OutputTarget, stop: ReadinessStop): CommandOutput => {
   const { result, exitCode, reasons, remedy, head: currentHead } = checkOutcomeOf(stop);
-  return mergeOutput({ number, head: head ?? null }, result, exitCode,
+  return mergeOutput(target, result, exitCode,
     [checkWords[result], ...reasons, ...(remedy === null ? [] : [remedy])], { reasons, remedy, currentHead: currentHead ?? null });
 };
 
-const mergeMethodOf = (project: RecipeProject) => mergeMethods.find((value) => value === project[softwareProjectKeys.mergeMethod]);
+const standalone = (repo: string, noItem: string): MergeDestination => ({ repo, method: mergeMethod.squash, noItem });
+
+const configured = (repo: string, project: RecipeProject, work: WorkHost): MergeDestination => ({
+  repo,
+  method: mergeMethods.find((value) => value === project[softwareProjectKeys.mergeMethod]),
+  project: { id: project.id, work },
+});
+
+const destinationOf = async (host: RecipeHost, deps: Deps, args: MergeArgs): Promise<CliResult<MergeDestination | null>> => {
+  const opened = await host.openWork(deps, args.home, COMMAND, 'record');
+  if (!opened.ok) {
+    return args.repo !== undefined && isMissingHome(opened.error) ? ok(standalone(args.repo, NO_FACTORY)) : opened;
+  }
+  const work = opened.value;
+  if (args.repo !== undefined) {
+    const repo = args.repo;
+    const matches = work.projects().filter((project) =>
+      (args.project === undefined || project.id === args.project) && parseGithubRepo(project.url ?? '')?.toLowerCase() === repo.toLowerCase());
+    const [project, other] = matches;
+    if (other !== undefined) return ok(standalone(repo, AMBIGUOUS_PROJECT));
+    return ok(project === undefined ? standalone(repo, NO_PROJECT) : configured(repo, project, work));
+  }
+  const project = work.project(args.project);
+  if (!project.ok) return project;
+  const repo = parseGithubRepo(project.value.url ?? '');
+  return ok(repo === null ? null : configured(repo, project.value, work));
+};
 
 const finishMerge = async (
-  deps: Deps, work: WorkHost, args: MergeArgs, project: RecipeProject, read: MergeWork,
+  deps: Deps, destination: MergeDestination, args: MergeArgs, read: MergeWork,
 ): Promise<CliResult<CommandOutput>> => {
   const { pr, item, state } = read;
-  const target = { repo: read.repo, number: args.number, head: pr.headRefOid };
-  const report = { target, item, state, project: project.id, callError: null };
-  if (read.merged) return ok(outputOf(report, await recordMerge(work, target, item, project.id)));
-  const method = mergeMethodOf(project);
+  const target = { repo: destination.repo, number: args.number, head: pr.headRefOid };
+  const report = { target, item, state, project: destination.project?.id, callError: null };
+  if (read.merged) return ok(outputOf(report, await recordMerge(destination, target, item)));
+  const { method } = destination;
   if (method === undefined) return failure('The project merge method is invalid.', checkRemedies.node);
   // Show the head before the call, even if the call fails.
   if (!read.clean) {
@@ -147,19 +189,49 @@ const finishMerge = async (
   if (!called.ok && called.error.kind === 'usage') return called;
   const confirmed = await confirmMerged(deps, target);
   if (confirmed.kind !== 'merged') return ok(outputOf({ ...report, callError: called.ok ? null : called.error.message }, confirmed));
-  return ok(outputOf(report, await recordMerge(work, target, item, project.id)));
+  return ok(outputOf(report, await recordMerge(destination, target, item)));
 };
 
-/** Read the PR, show its state, merge the head that the read gave, and record the merge on the board when it has the item. */
+const watchStopOutput = (watch: WatchOutcome, number: number): CommandOutput => {
+  const output = watchOutputOf(watch, number, 'the same command');
+  return { ...output, json: { ...output.json, schema: prMergeSchemaId } };
+};
+
+/** Recheck the watch conditions on the merge read. A merged verdict can only lead to a record. */
+const watchStopAtMerge = (watch: WatchOutcome, read: MergeWork): WatchOutcome | null => {
+  if (read.merged) return null;
+  if (watch.result === 'merged') return { ...watch, result: 'unreadable', reason: 'GitHub did not confirm the merge' };
+  const { pr } = read;
+  if (pr.state === 'CLOSED') return { ...watch, result: 'closed' };
+  if (pr.reviewDecision !== watch.review) return { ...watch, result: 'review-changed' };
+  const [reason] = checkReasonsOf(pr.statusCheckRollup);
+  if (reason === undefined) return null;
+  const counts = countsOf(pr.statusCheckRollup ?? []);
+  if (reason === checkRollupReason) return { ...watch, result: 'unreadable', reason };
+  if (reason === checkReasons.noChecks) return { ...watch, result: 'no-checks', counts };
+  if (reason === checkReasons.failedChecks) return { ...watch, result: 'failed', counts };
+  return { ...watch, result: 'no-change', reason, counts };
+};
+
+/** Read the PR, merge at the pin, and record the merge when it has an item. */
 export const runPrMerge = async (host: RecipeHost, deps: Deps, words: readonly string[], given: Given): Promise<CliResult<CommandOutput>> => {
   const parsed = parseMerge(words, given);
   if (!parsed.ok) return parsed;
   const args = parsed.value;
-  const opened = await host.openWork(deps, args.home, COMMAND, 'record');
-  if (!opened.ok) return opened;
-  const work = opened.value;
-  const project = work.project(args.project);
-  if (!project.ok) return project;
-  const read = await mergeWorkFor(deps, work, { pr: args.number, head: args.head, project: project.value });
-  return read.kind === 'work' ? finishMerge(deps, work, args, project.value, read) : ok(stopOutputOf(args, read));
+  const { number, retry } = args;
+  const destination = await destinationOf(host, deps, args);
+  if (!destination.ok) return destination;
+  const target = destination.value;
+  let head = args.head ?? null;
+  if (target === null) return ok(stopOutputOf({ number, head }, { kind: 'unreadable', cause: checkReasons.unsupportedRepo }));
+  const watch = args.wait ? await watchPr(deps, { repo: target.repo, number, head, retry, requireFullChecks: true }) : null;
+  if (watch !== null) {
+    if (watch.result !== 'passed' && watch.result !== 'merged') return ok(watchStopOutput(watch, number));
+    head = watch.head;
+    if (head === null) return ok(watchStopOutput({ ...watch, result: 'unreadable', reason: 'the watch did not give a head' }, number));
+  }
+  const read = await mergeWorkFor(deps, { ...target, pr: number, head: head ?? undefined }, args.wait);
+  if (read.kind !== 'work') return ok(stopOutputOf({ number, head }, read));
+  const stop = watch === null ? null : watchStopAtMerge(watch, read);
+  return stop === null ? finishMerge(deps, target, args, read) : ok(watchStopOutput(stop, number));
 };
