@@ -15,7 +15,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **worker** (was: cell): A worker is a session in one work copy or one folder of yours. It does all the steps for one track of one project.
 - **coordinator**: A coordinator is a node on layer 1. It runs the factory for its owner and gives assignments to workers.
 - **recipe**: A recipe is the kind of work that a factory does, such as software or marketing.
-- **setup** (was: variant): A setup is one named way to run a recipe. It adds text and scripts to the fixed rules. The config key stays `recipe.variant`.
+- **setup** (was: variant): A setup is one named way to run a recipe. It adds text to the fixed rules. The config key stays `recipe.variant`.
 - **request** (was: andon): A request is an item that waits for the owner. It can be a question to answer or an action to do.
 - **assignment** (was: work order): An assignment is a written task for a worker or a child node. A worker gets it as a file in its assignment folder.
 - **session reset** (was: changeover): A session reset wipes or shortens the memory of a session between two phases. A saved handoff keeps the state.
@@ -32,8 +32,8 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **factory list** (was: home index): The factory list is a file for your user. It lists each registered factory and the path of its folder.
 - **registered factory** (was: registered root): A registered factory is a factory folder that has an entry in the factory list.
 - **factory marker** (was: state marker): The factory marker is the file `.factory/node.json`. It shows that `init` made this factory folder.
-- **registration check** (was: root rule): The registration check stops a command when the factory folder has no matching entry in the factory list.
-- **share list** (was: allow list): The share list says which files of the factory folder you share with other people. `upgrade` keeps your lines outside the markers.
+- **registration check** (was: root rule): The registration check of `init` looks for an entry of the factory folder in the factory list.
+- **share list** (was: allow list): The share list says which files of the factory folder you share with other people. `upgrade` keeps your own lines.
 - **received factory**: A received factory is a factory folder that you cloned from the shared config of another machine or person.
 - **moved factory**: A moved factory is a factory folder that is now at another path on this machine.
 - **hash**: A hash is a short code that changes when a text changes. The marker of a managed block holds the hash of its text.
@@ -44,8 +44,8 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **idle**: A worker is idle when its session waits at its prompt for longer than `limits.idle_after`. A short wait is not idle.
 - **worker window** (was: bench window): The worker window is the screen window that holds the worker sessions. Its name is `workers`.
 - **report file** (was: outbox): The report file holds the digest of a node. Its path is `.factory/outbox/report.json`.
-- **inbox**: The inbox is the assignment folder of a worker. It holds the assignment files and the resume notes of that worker. A dismiss deletes it.
-- **reviews folder**: The reviews folder is `.factory/reviews/`. The coordinator keeps the review results of the workers there. A dismiss never deletes it.
+- **inbox**: The inbox is the assignment folder of a worker. It holds the assignment files and the resume notes. A dismiss moves it to `.factory/reviews/`.
+- **reviews folder**: The reviews folder is `.factory/reviews/`. The coordinator keeps the review results there. A dismiss moves the inbox and the notes of the worker there.
 - **digest**: A digest is a short summary of a node: its workers, their work items and the requests that wait for the owner.
 - **proxy**: A proxy is a server that passes the model calls on. Factory uses one only when the config names it and it answers.
 

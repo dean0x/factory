@@ -28,7 +28,7 @@ Run each check in a terminal window. Each check must show the result in the last
 | --- | --- | --- |
 | macOS, Linux, or Windows with WSL | `uname -s` | `Darwin` or `Linux` |
 | Node.js 22 or newer | `node --version` | `v22` or a higher number |
-| git | `git --version` | version 2.26 or newer |
+| git | `git --version` | version 2.28 or newer |
 | tmux 3.0 or newer | `tmux -V` | `tmux 3.0` or a higher number |
 | Claude Code 2.1.224 or newer | `claude --version` | `2.1.224` or a higher number |
 | An npm prefix that your user owns | `npm prefix --global` | a folder that your user owns |
@@ -38,10 +38,7 @@ The checks of your access to GitHub are in part 3. Do them after you set up your
 
 Native Windows does not work. Every command exits with code 1 and says to use WSL.
 
-With a git older than 2.26, `factory start` exits with code 1 and starts no session. `factory upgrade` and `factory init` exit with code 1 when they must change `.factory/`, and `factory doctor` fails the check `tools`.
-
-Factory sessions talk to each other with the cross-session messages of Claude Code (`SendMessage`). These messages need Claude Code 2.1.224 or newer.
-
+With a git older than 2.28, `factory init` cannot make the git repo of the factory folder. `factory doctor` warns when Claude Code is older than 2.1.224.
 **Your own login and subscription.** Use your own Claude Code account on your own subscription. Use one login on this machine. The plan must allow auto mode, because factory starts all its sessions in auto mode. This guide gives no command for this check. Start `claude` in a terminal window. Read the account and the plan that it shows. If you can not tell, stop and check your plan first.
 
 ## 3. Credentials
@@ -122,7 +119,7 @@ cd ~/work/web
 factory init
 ```
 
-In a terminal window, `factory init` shows the factory folder that it proposes and asks you to confirm. For a project repo, the proposal is a folder beside the repo, for example `~/work/web-factory`. The command clones the project repo into that folder. It also writes the Claude Code settings of the coordinator and prints the change. If Git has no `user.name`, it stops with exit code 2. Set the name, or use the flag `--owner-name`.
+`factory init` asks no question about the folder. For a project repo, it makes the factory in a folder beside the repo, for example `~/work/web-factory`, and prints what it made. The command clones the project repo into that folder. It also writes the Claude Code settings of the coordinator and prints the change. If Git has no `user.name`, it stops with exit code 2. Set the name, or use the flag `--owner-name`.
 
 After that, Claude Code can ask if you trust the factory folder. Read the question, then answer in your terminal window.
 
@@ -212,7 +209,7 @@ factory worker resume alpha
 
 `factory status` shows each worker with its state, its work item and its idle state. `factory worker list` shows each worker with its pane, its state and its context percent. If a state is `waits`, a dialog waits for an answer in the pane of that worker.
 
-`factory worker stop alpha` ends the program of the pane and closes the pane. `factory worker resume alpha` starts a stopped worker again in a new pane. It continues the earlier conversation only when the last-seen record belongs to that worker.
+`factory worker stop alpha` ends the program of the pane and closes the pane. `factory worker resume alpha` starts a stopped worker again in a new pane. It continues the earlier conversation when the worker has a valid last-seen record.
 
 The work items are on the local board. Place: the factory folder.
 
@@ -222,7 +219,7 @@ factory item add --title "Fix the login page" --track web --field priority=P1
 factory item list
 ```
 
-The command `item add` needs a `board` block in `factory.yaml`. The package holds a sample with that block, `examples/factory.board.yaml`, in the folder of the installed package. Copy the block into your `factory.yaml`. The sample makes the field `priority` required. No command needs python3, jq or glow. See [Use the local board](https://github.com/dean0x/factory/blob/main/docs/commands.md#use-the-local-board).
+The command `item add` needs a `board` block in `factory.yaml`. The package holds a sample with that block, `examples/factory.board.yaml`, in the folder of the installed package. Copy the block into your `factory.yaml`. No command needs python3, jq or glow. See [Use the local board](https://github.com/dean0x/factory/blob/main/docs/commands.md#use-the-local-board).
 
 ## 10. Dismiss a worker
 
@@ -235,13 +232,13 @@ factory dismiss alpha --yes
 
 The first command is a dry run. It prints the steps and changes nothing. Read it.
 
-The second command frees the worker. It ends the pane, removes the work copy and deletes the record. The branch `worker/alpha` stays.
+The second command frees the worker. It ends the pane, removes the work copy and deletes the record. The inbox and the notes of the worker move to `.factory/reviews/alpha/`. The branch `worker/alpha` stays.
 
-A changed file in the work copy stops the command with a line that starts with `STUCK:`. If the work is not pushed, or an open item names the worker, a line starts with `NEEDS CONSENT:`. The command then asks you before it frees the worker. In a place with no terminal window, add `--force` to agree.
+A changed or untracked file in the work copy, or a commit on no branch, stops the command with a line that starts with `STUCK:`. The command does not look for work that is not pushed.
 
 ## 11. Update
 
-**Step 1. Push the work.** Place: the pane of each worker, or ask the coordinator. The reboot in Step 5 stops every worker. Ask each worker to push its work. A dry run of `factory dismiss ID` prints a line that starts with `NEEDS CONSENT:` when the work is not pushed.
+**Step 1. Push the work.** Place: the pane of each worker, or ask the coordinator. The reboot in Step 5 stops every worker. Ask each worker to push its work.
 
 **Step 2. Find the new version.** Place: a terminal window, in any folder.
 

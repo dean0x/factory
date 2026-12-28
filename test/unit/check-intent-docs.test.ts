@@ -1203,7 +1203,7 @@ describe('docs of the board of each track', () => {
 
   it('tells on the commands page and in design 4.2 that --json removes only hidden characters from string values', () => {
     const sentence =
-      'In `--json` output, only control, bidi and invisible characters are removed from string values. A line break stays as an escape, and no string is cut to a width.';
+      'In `--json` output, a string value is as it is stored.';
     expect(commandsPage).toContain(sentence);
     expect(part(design, '### 4.2 Commands', '### 4.3 ')).toContain(sentence);
   });
@@ -1322,7 +1322,7 @@ describe('docs of decide and of the read of a decision', () => {
   });
 
   it('design counts the waiting file and the decision log in the next request number', () => {
-    const requests = lineStarting(design, '- **Requests and the queue.**');
+    const requests = lineStarting(design, '- **Requests.** `request add');
     expect(requests).toContain('above the highest number in the waiting file and in the decision log');
     expect(requests).toContain('The number is never given again.');
   });
