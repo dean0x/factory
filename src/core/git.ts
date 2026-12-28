@@ -1108,6 +1108,36 @@ const asideCommitsOf = async (deps: Deps, workCopy: string, options?: GitReadOpt
   return ok(found);
 };
 
+/** The folder of a git folder in which `git am` keeps its patches, and the file in it that a rebase does not have. */
+const AM_FOLDER = 'rebase-apply';
+const AM_MARK = 'applying';
+/** The name of the file of one patch: its number. */
+const PATCH_NAME = /^\d+$/;
+/** The most names of that folder that one read takes. */
+const MAX_AM_ENTRIES = 1_000;
+
+/** The patches of an open `git am`. They are in the git folder of the work copy, so the removal of the work copy deletes them. */
+export interface OpenPatches {
+  readonly folder: string;
+  readonly names: readonly string[];
+  /** True when the folder holds more names than the read takes. */
+  readonly reachedCap: boolean;
+}
+
+/** The patches of the open `git am` of the work copy at `dir`, or null when no `git am` is open. */
+export const openPatchesOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<OpenPatches | null>> => {
+  const gitDir = await workCopyGitDirOf(deps, dir, options);
+  if (!gitDir.ok) return gitDir;
+  const folder = join(gitDir.value, AM_FOLDER);
+  const mark = await deps.fs.lstat(join(folder, AM_MARK));
+  if (!mark.ok) return mark;
+  if (mark.value === null) return ok(null);
+  const entries = await deps.fs.listLimited(folder, MAX_AM_ENTRIES + 1);
+  if (!entries.ok) return entries;
+  const names = entries.value.filter((name) => PATCH_NAME.test(name)).sort();
+  return ok({ folder, names, reachedCap: entries.value.length > MAX_AM_ENTRIES });
+};
+
 /** The most bytes of a list of commits from the logs of a repo. */
 const MAX_COMMIT_LIST_BYTES = 64 * 1024 * 1024;
 

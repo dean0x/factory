@@ -24,8 +24,10 @@ import {
   keptCommitText,
   lookAtWorkCopy,
   stashNoteOf,
+  unlistedText,
   type DismissStop,
   type FreedWorker,
+  type Unlisted,
   type WorkCopyLook,
 } from '../workers/dismiss.js';
 import { freeFolderWorker, planFolderDismiss, type FolderDismissPlan, type FreedFolderWorker } from '../workers/dismiss-folder.js';
@@ -91,6 +93,13 @@ const ignoredLines = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'):
   const line = ignoredRemovalText(ignored, verb);
   return line === null ? [] : [text(line)];
 };
+
+/** The patches of an open `git am`. */
+const unlistedLines = (unlisted: Unlisted | null, verb: 'deletes' | 'deleted'): readonly OutLine[] =>
+  unlisted === null ? [] : unlistedText(unlisted, verb).map(text);
+
+/** The same facts for the JSON document. */
+const unlistedFacts = (unlisted: Unlisted | null) => ({ patches: unlisted?.patches?.names ?? [] });
 
 const otherMoveLines = ({ otherPaths }: WorkerFileList, verb: 'Would move' | 'Moved', to: string): readonly OutLine[] => {
   const other = fileListText(shownOtherFiles(otherPaths), 'other', ['entry', 'entries']);
@@ -187,7 +196,10 @@ const dryRunLines = (home: string, seen: Seen): readonly OutLine[] => {
     ...paneStepLines(entry),
     ...(look === null
       ? [text(`The work copy ${workCopyOf(home, project, id)} is not there.`)]
-      : [text(`Would remove the work copy ${look.workCopy}.`), keptBranchLine(look), ...wouldKeepLines(look.older), ...ignoredLines(look.ignored, 'deletes')]),
+      : [
+          text(`Would remove the work copy ${look.workCopy}.`), keptBranchLine(look), ...wouldKeepLines(look.older),
+          ...ignoredLines(look.ignored, 'deletes'), ...unlistedLines(look.unlisted, 'deletes'),
+        ]),
     ...wouldMoveLines(home, id, workerFiles),
     text(`Would delete the record of the ${roles.worker} ${id} and its last-seen line.`),
     ...openItemLines(id, entry.workItem),
@@ -200,7 +212,10 @@ const freedLines = (home: string, { entry: { id, project, workItem }, look }: Se
   ...movedLines(freed),
   ...(look === null
     ? [text(`The work copy ${workCopyOf(home, project, id)} is not there. ${capitalize(program)} did not look for commits there.`)]
-    : [text(`Removed the work copy ${look.workCopy}.`), ...ignoredLines(freed.ignored, 'deleted'), keptBranchLine(freed), ...keptCommitLines(look.clone, freed.older)]),
+    : [
+        text(`Removed the work copy ${look.workCopy}.`), ...ignoredLines(freed.ignored, 'deleted'), ...unlistedLines(freed.unlisted, 'deleted'),
+        keptBranchLine(freed), ...keptCommitLines(look.clone, freed.older),
+      ]),
   text(`Deleted the record of the ${roles.worker} ${id}.`),
   ...openItemLines(id, workItem),
 ];
@@ -382,6 +397,7 @@ const freedCopyFacts = (freed: FreedWorker) => ({
   head: freed.head,
   keptCommits: freed.older,
   ignored: freed.ignored?.paths ?? [],
+  ...unlistedFacts(freed.unlisted),
 });
 
 /**
@@ -451,6 +467,7 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
     stuck: stops.map(({ reason }) => reason),
     keptCommits: look?.older ?? [],
     ignored: look?.ignored.paths ?? [],
+    ...unlistedFacts(look?.unlisted ?? null),
   });
   if (!options.yes || stops.length > 0) {
     const details = { branch: look?.branch ?? null, head: look?.head ?? null, ...workerFileFacts(workerFiles) };
@@ -487,7 +504,8 @@ const freedBeforeFault = (freed: ReadonlyMap<string, FreedWorker>): string => {
   const lines = [`Freed before this fault: ${[...freed.keys()].join(', ')}.`];
   for (const [id, result] of freed) {
     const kept = result.older.length === 0 ? [] : [text(`${capitalize(keptCommitText(result.older))}.`)];
-    const details = [...movedLines(result), ...kept, ...ignoredLines(result.ignored, 'deleted')].map((line) => line.text);
+    const details = [...movedLines(result), ...kept, ...ignoredLines(result.ignored, 'deleted'), ...unlistedLines(result.unlisted, 'deleted')]
+      .map((line) => line.text);
     if (details.length > 0) lines.push(`${id}: ${details.join(' ')}`);
   }
   return ` ${lines.join(' ')}`;
@@ -537,6 +555,7 @@ const listLines = (home: string, listed: readonly ListedWorker[]): readonly OutL
     const about = seen.ok
       ? [
           ...ignoredLines(seen.value.look?.ignored ?? null, 'deletes'),
+          ...unlistedLines(seen.value.look?.unlisted ?? null, 'deletes'),
           ...wouldKeepLines(seen.value.look?.older ?? []),
           ...otherMoveLines(seen.value.workerFiles, 'Would move', dryDestination(home)),
           ...otherCanStay(home, id, seen.value.workerFiles),
@@ -559,7 +578,9 @@ const listedFacts = (worker: ListedWorker, freed?: FreedWorker) => {
     ignoredCount: ignored?.paths.length ?? null,
     ignoredMore: ignored?.reachedCap ?? false,
     ...(freed === undefined ? { ignored: ignored?.paths ?? null, stuck } : { ...freedCopyFacts(freed), stuck: [] }),
-    ...(freed === undefined && seen.ok ? { keptCommits: seen.value.look?.older ?? [], otherFiles: shownOtherFiles(seen.value.workerFiles.otherPaths) } : {}),
+    ...(freed === undefined && seen.ok
+      ? { keptCommits: seen.value.look?.older ?? [], ...unlistedFacts(seen.value.look?.unlisted ?? null), otherFiles: shownOtherFiles(seen.value.workerFiles.otherPaths) }
+      : {}),
   };
 };
 
@@ -663,7 +684,8 @@ const dismissIdle = async (deps: Deps, options: DismissOptions, registry: Recipe
  * workers and lets the user pick. Two reasons stop a free, and no flag passes them (exit 1): changed or untracked files, and commits
  * on no branch. The free ends the pane, reads the commits again under the state lock, gives each older commit that only the work
  * copy names a name in the clone, moves the files of the worker to a reviews folder, removes the work copy with the plain git command (no force), and deletes the last-seen line and the record. The removal also
- * deletes the ignored files of the work copy, so the dry run and the free name them (read before the removal). The branch stays.
+ * deletes the ignored files of the work copy and the patches of an open `git am`, so the dry run and the free name them (read before
+ * the removal). The branch stays.
  *
  * A worker with a folder of the user has its own path (`dismissFolder`): the folder and its files stay. It gives back the values of
  * the user in the settings file, moves the files of the worker, and deletes the record.

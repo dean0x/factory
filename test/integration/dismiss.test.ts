@@ -294,6 +294,26 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     expect(kept.map((shown) => shown.stdout)).toContain('put aside\n');
   }, LIFECYCLE_CASE_MS);
 
+  it('names the patches of an open "git am" that the removal deletes', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await writeFile(join(copy, 'new.txt'), 'new\n');
+    expect((await lab.box.git(copy, ['add', 'new.txt'])).code).toBe(0);
+    expect((await lab.box.git(copy, ['commit', '-q', '-m', 'add a file'])).code).toBe(0);
+    const patches = join(lab.box.root, 'patches');
+    expect((await lab.box.git(copy, ['format-patch', '-q', '-1', '-o', patches])).code).toBe(0);
+    const [patch = ''] = await readdir(patches);
+    // The file is there already, so the patch does not apply, and git changes no file.
+    expect((await lab.box.git(copy, ['am', '-q', join(patches, patch)])).code).not.toBe(0);
+
+    const dry = await lab.factory('dismiss', ['alpha']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toMatch(/The removal deletes the patches of the open "git am" in \S+\/rebase-apply: 0001\./);
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    expect(freed.stdout).toMatch(/The removal deleted the patches of the open "git am" in \S+\/rebase-apply: 0001\./);
+  }, LIFECYCLE_CASE_MS);
+
   it('names what is gone and what is left when git cannot delete a folder, and a second run ends the free', async () => {
     await lab.node();
     const copy = copyOf('alpha');

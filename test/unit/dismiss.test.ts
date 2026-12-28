@@ -473,6 +473,32 @@ describe('dismiss: the commits that only a pseudo ref of the work copy names', (
   });
 });
 
+describe('dismiss: an open "git am" of the work copy', () => {
+  const folder = `${adminOf('alpha')}/rebase-apply`;
+  const withPatches = async (marker: string): Promise<Made> => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { gitDirs: { [ALPHA]: adminOf('alpha') } } });
+    for (const name of [marker, '0002', '0001', 'next']) made.deps.seed(`${folder}/${name}`, '1\n');
+    return made;
+  };
+
+  it('names the patches in the dry run and after the free', async () => {
+    const made = await withPatches('applying');
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(dry)).toContain(`The removal deletes the patches of the open "git am" in ${folder}: 0001, 0002.`);
+    expect(dry.json).toMatchObject({ workers: [{ patches: ['0001', '0002'] }] });
+    const freed = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(freed)).toContain(`The removal deleted the patches of the open "git am" in ${folder}: 0001, 0002.`);
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ patches: ['0001', '0002'] }] });
+  });
+
+  it('says nothing for the folder of a rebase', async () => {
+    const made = await withPatches('rebasing');
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(dry)).not.toContain('git am');
+    expect(dry.json).toMatchObject({ workers: [{ patches: [] }] });
+  });
+});
+
 describe('dismiss ID: the dry run', () => {
   it('says what it would end and free, and changes nothing', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
