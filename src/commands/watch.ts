@@ -12,7 +12,7 @@ import {
   type WatchIdentity, type WatchMark, type WatchMarkState, type WatchUpdates,
 } from '../sessions/watch-memory.js';
 import { answerCutText, cleanText, fullAnswer } from './look.js';
-import { findSession } from './session-target.js';
+import { findSession, sharedSessionWarning } from './session-target.js';
 
 const { states } = agentSessionList;
 const intervalMs = 20_000;
@@ -22,8 +22,8 @@ const maxParents = 16;
 
 type ReportState = Exclude<WatchMarkState, 'seen'>;
 type Change =
-  | { readonly state: 'ended'; readonly session: LiveSession | null; readonly identity: WatchIdentity }
-  | { readonly state: ReportState; readonly session: LiveSession; readonly identity: WatchIdentity; readonly mark: WatchMark };
+  | { readonly state: 'ended'; readonly session: LiveSession | null; readonly identity: WatchIdentity; readonly path?: string }
+  | { readonly state: ReportState; readonly session: LiveSession; readonly identity: WatchIdentity; readonly mark: WatchMark; readonly path: string | null };
 type Marks = ReadonlyMap<string, WatchMark>;
 interface Poll {
   readonly header: string;
@@ -67,14 +67,17 @@ const listSessions = async (deps: Deps): Promise<CliResult<readonly LiveSession[
 
 const pickSessions = async (
   deps: Deps, live: readonly LiveSession[], ids: readonly string[], registry: RecipeRegistry,
-): Promise<CliResult<ReadonlySet<string>>> => {
+): Promise<CliResult<{ readonly keys: ReadonlySet<string>; readonly warnings: readonly string[] }>> => {
   const keys = new Set<string>();
+  const warnings = new Set<string>();
   for (const id of new Set(ids)) {
     const found = await findSession(deps, live, id, registry, commands.watch);
     if (!found.ok) return found;
     keys.add(watchKey(found.value.session));
+    const warning = sharedSessionWarning(found.value);
+    if (warning !== null) warnings.add(warning);
   }
-  return ok(keys);
+  return ok({ keys, warnings: [...warnings] });
 };
 
 const markOf = (session: LiveSession, turn: WatchTurn): WatchMark => {
@@ -101,7 +104,7 @@ const labelOf = (name: string | null, pane: string | null, pid: number): string 
 
 const readReport = async (deps: Deps, change: Change): Promise<ReportRow | null> => {
   const { session, state, identity } = change;
-  const read = session === null ? ok(null) : await readLastAnswer(deps, session);
+  const read = session === null ? ok(null) : await readLastAnswer(deps, session, change.path);
   const summary = read.ok ? read.value : null;
   // If the answer changed after the poll, do not pair its text with the mark of another answer.
   if ((state === 'done' || state === 'ready') && (summary?.answer?.atMs ?? null) !== change.mark.atMs) return null;
@@ -111,7 +114,9 @@ const readReport = async (deps: Deps, change: Change): Promise<ReportRow | null>
   return { name, pane: identity.paneId, pid: identity.pid, state, waitingFor, question, ...fullAnswer(cleanText(summary?.answer?.text ?? '')) };
 };
 
-const outputOf = (poll: Poll, sessions: readonly ReportRow[], afterOutput: () => Promise<CliResult<void>>): CommandOutput => {
+const outputOf = (
+  poll: Poll, sessions: readonly ReportRow[], warnings: readonly string[], afterOutput: () => Promise<CliResult<void>>,
+): CommandOutput => {
   const lines: OutLine[] = [{ level: 'text', text: poll.header, alwaysPrint: true }];
   for (const { name, pane, pid, state, waitingFor, question, text, cut } of sessions) {
     const identity = labelOf(name, pane, pid);
@@ -121,11 +126,19 @@ const outputOf = (poll: Poll, sessions: readonly ReportRow[], afterOutput: () =>
     if (text !== null) lines.push({ level: 'text', text, alwaysPrint: true });
     if (cut) lines.push({ level: 'text', text: answerCutText, alwaysPrint: true });
   }
-  return { lines, json: { schema: schemaIds.watch, result: poll.result, sessions }, warnings: [], failed: poll.code !== 0, exitCode: poll.code, afterOutput };
+  const json = { schema: schemaIds.watch, result: poll.result, sessions, ...(warnings.length === 0 ? {} : { warnings }) };
+  return { lines, json, warnings, failed: poll.code !== 0, exitCode: poll.code, afterOutput };
 };
 
-const stillNew = (key: string, change: Change, earlier: Marks, latest: Marks): boolean =>
-  change.state === 'ended' ? !earlier.has(key) || latest.has(key) : isChange(change.mark, latest.get(key), latest.has(key));
+const stillNew = (key: string, change: Change, earlier: Marks, latest: Marks): boolean => {
+  if (change.state === 'ended') return !earlier.has(key) || latest.has(key);
+  const current = latest.get(key);
+  if (change.state === 'done' && change.mark.atMs === null) {
+    const before = earlier.get(key);
+    return current?.state === before?.state && current?.atMs === before?.atMs;
+  }
+  return isChange(change.mark, current, latest.has(key));
+};
 
 export const runWatch = async (deps: Deps, ids: readonly string[], registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const parent = deps.parentPid();
@@ -142,6 +155,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
   const isOther = (session: WatchIdentity): boolean => (pane === '' || session.paneId !== pane) && !pids.has(session.pid);
   const turns = new Map<string, WatchTurn>();
   let selected: ReadonlySet<string> | null = null;
+  let warnings: readonly string[] = [];
   let previous = new Map<string, LiveSession>();
   let first = true;
   let failed = 0;
@@ -150,7 +164,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     poll: Poll, sessions: readonly ReportRow[] = [], reports: Marks = new Map(), gone: Marks = new Map(),
   ): CliResult<CommandOutput> => {
     const updates: WatchUpdates = { seed: first || seedSaved ? null : seed, reports, before: prior, gone };
-    return ok(outputOf(poll, sessions, () => saveWatchMemory(deps, path, updates)));
+    return ok(outputOf(poll, sessions, warnings, () => saveWatchMemory(deps, path, updates)));
   };
   const parentGone: Poll = { result: 'parent-gone', header: 'PARENT-GONE: the parent process ended', code: 3 };
   const refreshMarks = async (): Promise<void> => {
@@ -175,13 +189,15 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     if (first && ids.length > 0) {
       const found = await pickSessions(deps, live, ids, registry);
       if (!found.ok) return found;
-      selected = found.value;
+      ({ keys: selected, warnings } = found.value);
     }
     const current = new Map(live.map((session) => [watchKey(session), session] as const).filter(([key]) => selected === null || selected.has(key)));
     const changes = new Map<string, Change>();
     for (const [key, session] of previous) {
       if (current.has(key)) continue;
-      changes.set(key, { session, identity: session, state: 'ended' });
+      const path = turns.get(key)?.path;
+      changes.set(key, { session, identity: session, state: 'ended', ...(path == null ? {} : { path }) });
+      turns.delete(key);
       seed?.delete(key);
     }
     if (selected === null) {
@@ -192,14 +208,20 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       }
     }
     for (const [key, session] of current) {
+      const last = previous.get(key);
+      const sameFile = last?.sessionId === session.sessionId && last.cwd === session.cwd;
+      if (!sameFile) turns.delete(key);
       const turn = await readWatchTurn(deps, session, turns.get(key));
       if (!turn.ok) continue;
       turns.set(key, turn.value);
+      const { path, size } = turn.value;
       const mark = markOf(session, turn.value);
       if (first && seed !== null && mark.state !== 'waits') {
         seed.set(key, mark);
+      } else if (mark.state === 'ready' && size === null && sameFile && last.state === states.busy && session.state === states.idle) {
+        changes.set(key, { session, identity: session, state: 'done', mark: { state: 'done', atMs: null }, path });
       } else if (isChange(mark, prior.get(key) ?? seed?.get(key), known.has(key))) {
-        changes.set(key, { session, identity: session, state: mark.state, mark });
+        changes.set(key, { session, identity: session, state: mark.state, mark, path });
       }
       known.add(key);
     }

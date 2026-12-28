@@ -2,11 +2,11 @@ import { usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, wrapText, type CommandOutput, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { agentSessionList, commands, flags, flagText, roles, schemaIds } from '../names.js';
+import { agentSessionList, commands, flags, flagText, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { listLiveSessions, listQuestionSessions, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer } from '../sessions/transcript.js';
-import { findSession, panesOf } from './session-target.js';
+import { findSession, sharedSessionWarning } from './session-target.js';
 
 const maxOwnLines = 17;
 const maxCellChars = 100;
@@ -133,11 +133,9 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
   if (id !== undefined) {
     const target = await findSession(deps, selected, id, registry, commands.look);
     if (!target.ok) return target;
-    const { session, workers } = target.value;
-    selected = [session];
-    if (workers.length > 0) {
-      shared.push(`this is the session in ${panesOf([session])}; the ID is also the ID of the ${roles.worker} in ${panesOf(workers)}`);
-    }
+    selected = [target.value.session];
+    const warning = sharedSessionWarning(target.value);
+    if (warning !== null) shared.push(warning);
   }
   const { rows, warnings: unread, answer } = await readRows(deps, selected, waiting.value, full);
   const warnings = [...shared, ...unread];

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { createFakeDeps, exited, registerRoot } from '../helpers/fake-deps.js';
@@ -64,6 +64,31 @@ it.each(['idle', 'waiting', 'busy', 'shell'])('reports %s with the same answer a
   expect(states(report.out)).toMatchObject([{ pane: '%1', state: status === 'waiting' ? 'waits' : 'done', text: 'Count complete.\nTwo boxes.', cut: false }]);
   expect(states(look.out)).toMatchObject([{ text: 'Count complete.\nTwo boxes.', cut: false }]);
   if (status === 'shell') expect(states(look.out)).toMatchObject([{ state: 'background' }]);
+});
+
+it('keeps the conversation path across polls for a folder with non-ASCII characters', async () => {
+  const row = { ...alpha, cwd: '/placeholder/café' };
+  const { world, answer, watch, fake } = fixture([busy(row)]);
+  answer(row, 'I started.', 0, 'tool_use');
+  const search = vi.spyOn(fake.fs, 'listLimited');
+  world.onSleep = () => {
+    if (fake.sleeps.length === 1) return;
+    world.rows = [row];
+    answer(row, 'Count complete.', 40_000);
+    if (fake.sleeps.length > 2) fake.setParentPid(1);
+  };
+  const report = await watch(['%1', '--json']);
+  expect(report.code).toBe(0);
+  expect(states(report.out)).toMatchObject([{ state: 'done', text: 'Count complete.' }]);
+  expect(search).toHaveBeenCalledTimes(1);
+});
+
+it('reports a busy session that becomes idle without a session file', async () => {
+  const { world, watch } = fixture([busy(alpha), beta]);
+  world.onSleep = () => { world.rows = [alpha, beta]; };
+  const report = await watch();
+  expect(report.code).toBe(0);
+  expect(states(report.out)).toEqual([expect.objectContaining({ pane: '%1', state: 'done', text: null })]);
 });
 
 it('reports the last answer when a session ends', async () => {
@@ -190,9 +215,13 @@ it('leaves the marks for other session IDs in place', async () => {
   const { fake, answer, watch } = fixture([alpha, beta]);
   answer(alpha, 'First.'); answer(beta, 'Second.');
   await watch(['%2']);
+  const before = JSON.parse(memoryOf(fake)?.[1] ?? '{}') as Record<string, unknown>;
+  answer(beta, 'A later answer.', 1000);
   await watch(['%1']);
   const memory = memoryOf(fake);
-  expect(memory?.[1]).toContain('4102');
+  const after = JSON.parse(memory?.[1] ?? '{}') as Record<string, unknown>;
+  expect(before['%2:4102']).toEqual({ state: 'done', atMs: at });
+  expect(after['%2:4102']).toEqual(before['%2:4102']);
   expect(memory?.[1]).not.toContain('Second.');
   expect(await fake.fs.statInfo(memory?.[0] ?? '')).toMatchObject({ value: { mode: 0o600 } });
 });
@@ -216,6 +245,15 @@ it('keeps caller memory if a clear changes its conversation ID', async () => {
   world.rows = [{ ...caller, sessionId: session(8).sessionId }, alpha, waits(beta)];
   answer(alpha, 'Finish before the clear.', 10_000);
   expect(states((await watch()).out)).toEqual([expect.objectContaining({ text: 'Finish before the clear.' })]);
+});
+
+it('warns when the ID is both a session name and a worker ID', async () => {
+  const { fake, watch } = fixture([{ ...alpha, name: 's1' }, { ...beta, name: 'demo_s1' }]);
+  seedConfig(fake, cwd);
+  registerRoot(fake, cwd, 'demo');
+  const report = await watch(['s1']);
+  expect(report).toMatchObject({ code: 0, out: 'CHANGED:\ns1 (%1) ready\n' });
+  expect(report.err).toBe('warning: this is the session in %1; the ID is also the ID of the worker in %2\n');
 });
 
 it('resolves short worker names and rejects any missing ID before a report', async () => {

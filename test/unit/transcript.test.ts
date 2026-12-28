@@ -111,6 +111,14 @@ describe('the latest answer', () => {
   });
 });
 
+it.each(['/placeholder/café', `/placeholder/${'a'.repeat(201)}`])('reads an answer and arrival for %s', async (cwd) => {
+  const deps = withFile();
+  deps.seed(`/placeholder/user/.claude/projects/other-key/${id}.jsonl`, line(user) + line(assistant));
+  const row = { ...session, cwd };
+  expect(await readLastAnswer(deps, row)).toMatchObject({ ok: true, value: { answer: { text: 'Count complete.' } } });
+  expect(await readArrival(deps, row, typedAt, text)).toEqual(ok('sent'));
+});
+
 describe('the saved conversation of a session', () => {
   const projects = '/placeholder/user/.claude/projects';
   const missing = { state: 'missing', folder: projects };
