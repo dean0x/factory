@@ -6,8 +6,9 @@ import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { isRecord } from '../migrate/inspect.js';
 import { claudeSettingKeys, commandLines, commands, commandText, hookNames, lastSeen, maxFileBytes, paneElapsed, roles, type HookEvent } from '../names.js';
+import { layoutOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
-import type { OwnSessionRead } from './last-seen.js';
+import { promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
 import { requireWorkerFolder } from './folder.js';
 import { readCheckedFile, readWorkerRecord, workerFolderOf, type NamedPath, type WorkerRecord } from './registry.js';
 
@@ -198,24 +199,49 @@ export interface LiveSessionRequest {
   readonly workerId: string;
   /** The process of the live pane of the worker. */
   readonly pid: number;
+  readonly again: string;
 }
 
-/**
- * The last-seen line of a worker with a live pane, as a fact about the session that runs now. The state is unknown when the settings
- * of its folder turn every hook off, and when the event is older than the start second of the process. A worker with no valid
- * record has no known folder, so only the time counts. The failure is a fault of the file system only.
- */
-export const readLiveSession = async (deps: Deps, request: LiveSessionRequest, seen: OwnSessionRead): Promise<CliResult<OwnSessionRead>> => {
-  const record = await readWorkerRecord(deps, request.home, request.workerId);
-  if (!record.ok) return record;
-  const file = record.value.state === 'valid' ? await hooksOffFileOf(deps, record.value.record) : ok(null);
-  if (!file.ok) return file;
-  if (file.value !== null) return ok({ state: 'unknown', reason: hooksOffReason(file.value) });
-  const eventAt = seen.state === 'valid' ? seen.line[lastSeen.keys.eventAt] : null;
-  if (eventAt === null) return ok(seen);
-  const start = await processStartSecondOf(deps, request.pid);
+type ReportedSession = Extract<OwnSessionRead, { state: 'valid' }>;
+type UnknownSession = Extract<OwnSessionRead, { state: 'unknown' }>;
+
+/** Read the event after the process check so a turn that starts during that check is visible. */
+const readCurrentSession = async <T extends ReportedSession>(
+  deps: Deps, pid: number, read: () => Promise<CliResult<T | UnknownSession>>,
+): Promise<CliResult<T | UnknownSession>> => {
+  const start = await processStartSecondOf(deps, pid);
   if (!start.ok) return ok({ state: 'unknown', reason: start.error });
-  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen : { state: 'unknown', reason: LINE_NOT_LATER });
+  const seen = await read();
+  if (!seen.ok || seen.value.state === 'unknown') return seen;
+  const eventAt = seen.value.line[lastSeen.keys.eventAt];
+  if (eventAt === null || promptStateOf(seen.value.line, 'required') === null) {
+    return ok({ state: 'unknown', reason: 'the last-seen line does not show its state' });
+  }
+  return ok(isLineAfterStart(eventAt, start.value, 'inclusive') ? seen.value : { state: 'unknown', reason: LINE_NOT_LATER });
+};
+
+export const readLiveCoordinator = async (deps: Deps, home: string, pid: number) => {
+  const hooks = await requireOwnHooks(deps, { folder: layoutOf(home).coordinatorDir, then: commands.refresh });
+  if (!hooks.ok) return ok({ state: 'unknown', reason: hooks.error.message } as const);
+  return readCurrentSession(deps, pid, async () => {
+    const seen = await readOwnCoordinatorSession(deps, home);
+    if (!seen.ok) return seen;
+    if (seen.value.state === 'valid') return ok(seen.value);
+    return ok({ state: 'unknown', reason: seen.value.state === 'absent' ? 'the session pointer is absent' : seen.value.reason });
+  });
+};
+
+/** Read the hooks before the final event read. The event must belong to the process that runs now. */
+export const readLiveSession = async (deps: Deps, request: LiveSessionRequest): Promise<CliResult<OwnSessionRead>> => {
+  const { home, workerId, pid, again } = request;
+  const record = await readWorkerRecord(deps, home, workerId);
+  if (!record.ok) return record;
+  if (record.value.state !== 'valid') return ok({ state: 'unknown', reason: 'the worker has no valid record' });
+  const folder = await requireWorkerFolder(deps, record.value.record, again);
+  if (!folder.ok) return folder;
+  const hooks = await requireOwnHooks(deps, { folder: workerFolderOf(record.value.record), then: again, worker: workerId });
+  if (!hooks.ok) return ok({ state: 'unknown', reason: hooks.error.message });
+  return readCurrentSession(deps, pid, () => readOwnLastSeen(deps, home, workerId));
 };
 
 /**

@@ -1,6 +1,6 @@
 import { codedFailure, failure, stopCaseRefused, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { ok } from '../core/result.js';
+import { err, ok } from '../core/result.js';
 import type { PaneRow } from '../launch/tmux.js';
 import {
   commandLines,
@@ -17,6 +17,7 @@ import {
 } from '../names.js';
 import { promptStateOf, readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
 import type { BoundPane } from './panes.js';
+import { readLiveSession } from './session-checks.js';
 import { closeWorkerPane, readWorkerPanes } from './slot.js';
 
 /**
@@ -205,8 +206,17 @@ export const stopWorker = async (deps: Deps, request: StopRequest): Promise<CliR
   const row = single.value;
   if (row === null) return closeEnded(deps, session, dead.map(({ paneId }) => paneId));
 
-  const seen = await readOwnLastSeen(deps, home, workerId);
-  const state = seen.ok ? stopCaseOf(seen.value) : null;
+  const seen = allowed === undefined ? await readOwnLastSeen(deps, home, workerId)
+    : await readLiveSession(deps, { home, workerId, pid: row.pid, again });
+  const current = seen.ok ? seen.value : { state: 'unknown' as const, reason: seen.error.message };
+  if (allowed !== undefined && current.state === 'unknown') {
+    return err({
+      kind: 'not-ready', code: stopCaseRefused, exitCode: 1,
+      message: `the state of the ${roles.worker} ${workerId} is not known: ${current.reason}`,
+      hint: `Check its pane. Run "${commandText(again)}" again.`,
+    });
+  }
+  const state = stopCaseOf(current);
   const permitted = requireAllowedCase(workerId, state, allowed, again);
   if (!permitted.ok) return permitted;
   const way = wayFor(state);

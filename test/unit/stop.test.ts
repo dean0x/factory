@@ -13,6 +13,7 @@ import { listPanes } from '../../src/workers/panes.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { psPanes } from '../helpers/ps-fake.js';
+import { seedOwnHooks } from '../helpers/role-delivery.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { launchWordsOf } from '../helpers/worker-launch-words.js';
@@ -121,6 +122,7 @@ const record = (id: string) => ({ id, project: 'web', workCopy: `/w/node/work-co
 
 const seed = async (deps: FakeDeps, change: Seed = {}): Promise<void> => {
   for (const id of ['alpha', 'beta']) {
+    seedOwnHooks(deps, record(id).workCopy);
     const written = await writeWorkerRecord(deps, HOME, record(id));
     if (!written.ok) throw new Error(written.error.message);
   }
@@ -354,6 +356,23 @@ describe('worker stop: only the cases that the caller allows', () => {
     );
   });
 
+  it('does not stop a worker on an idle report from before its process started', async () => {
+    const made = make({ startOf: () => Date.parse(AT) + 1000 });
+    await seed(made.deps);
+
+    expect(await runOnly(made.deps, ['idle'])).toMatchObject({ ok: false, error: { code: 'stop-case-refused' } });
+    expect(made.deps.terminated).toEqual([]);
+  });
+
+  it('does not stop a worker whose settings turn all hooks off', async () => {
+    const made = make();
+    await seed(made.deps);
+    made.deps.seed(join(record('alpha').workCopy, '.claude/settings.local.json'), '{"disableAllHooks":true}');
+
+    expect(await runOnly(made.deps, ['idle'])).toMatchObject({ ok: false, error: { code: 'stop-case-refused' } });
+    expect(made.deps.terminated).toEqual([]);
+  });
+
   it('stops an idle session when only the idle case is allowed', async () => {
     const made = make();
     await seed(made.deps);
@@ -373,9 +392,10 @@ describe('worker stop: only the cases that the caller allows', () => {
     await seed(made.deps, { event: null });
     const result = await runOnly(made.deps, ['idle']);
     expect(result).toEqual({ ok: false, error: {
-      kind: 'failure',
-      message: 'the worker alpha does not show if it waits at its prompt or works',
-      hint: 'Wait until it waits at its prompt. Run "factory dismiss alpha" again.',
+      kind: 'not-ready',
+      exitCode: 1,
+      message: 'the state of the worker alpha is not known: the last-seen line does not show its state',
+      hint: 'Check its pane. Run "factory dismiss alpha" again.',
       code: 'stop-case-refused',
     } });
     expect(made.deps.terminated).toEqual([]);

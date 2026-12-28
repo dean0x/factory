@@ -12,16 +12,17 @@ import { wordsOfStartCommand } from './binding.js';
 import { coordinatorQuestion, showsTrustQuestion } from './confirm.js';
 import { chooseConversation } from './conversation.js';
 import {
-  promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, readWorkerLastSeen, type LastSeen,
+  promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, type LastSeen,
 } from './last-seen.js';
 import { chooseProxy, newProxyAnswers, resumeLine, resumeWorker, sessionProxyWish, workerProxyWish } from './launch.js';
 import { checkTargets } from './lifecycle.js';
 import { readCoordinatorPane, readPanes, requireBoundPane, requireCoordinatorPane } from './panes.js';
 import {
-  claimRefreshRun, readOwnRefreshRun, readRefreshRun, refreshCoordinatorRemedy, refreshNoticeLimit, refreshResultCommand, updateRefreshRun,
+  claimRefreshRun, readOwnRefreshRun, readRefreshRun, refreshCoordinatorRemedy, refreshNoticeLimit, refreshResultCommand, skippedRefresh, updateRefreshRun,
   type RefreshFault, type RefreshOutcome, type RefreshRole, type RefreshRunChange, type RefreshRunRecord,
 } from './refresh-record.js';
 import { requireRecord, type WorkerRecord } from './registry.js';
+import { readLiveCoordinator, readLiveSession } from './session-checks.js';
 import { readWorkerPanes } from './slot.js';
 import { stopWorker, terminatePane } from './stop.js';
 
@@ -37,7 +38,7 @@ export interface RefreshRequest extends RefreshTarget {
 interface WorkerCheck {
   readonly id: string;
   readonly ready: boolean;
-  readonly fault?: CliError;
+  readonly skip?: Extract<RefreshOutcome, { status: 'skipped' }>;
 }
 
 interface RefreshPoll {
@@ -58,7 +59,7 @@ const DETAIL_LIMIT = 900;
 const nodeOf = ({ config }: RefreshTarget): string => config.core.node.id;
 const resumeRemedy = (id: string): string => `Check the ${roles.worker} pane. If its process ended, run "${commandText(resumeLine(id))}".`;
 /** A text that fits in the refresh record: one line with a bounded length. */
-export const faultText = (text: string): string => displayLine(text, DETAIL_LIMIT).slice(0, DETAIL_LIMIT);
+const faultText = (text: string): string => displayLine(text, DETAIL_LIMIT).slice(0, DETAIL_LIMIT);
 const saved = (deps: Deps, { home, token }: RefreshRequest, change: RefreshRunChange) =>
   updateRefreshRun(deps, home, token, change);
 
@@ -99,7 +100,7 @@ const readRunningPanes = async (deps: Deps, target: RefreshTarget): Promise<CliR
   return panes.value === null ? failure(`the tmux session ${session} does not run`, START) : ok(panes.value);
 };
 
-/** Read one own pane list and one hook line per pending worker. */
+/** Read one own pane list and check the live state of each pending worker. */
 export const pollOnce = async (
   deps: Deps, target: RefreshTarget, pending: readonly string[],
 ): Promise<CliResult<RefreshPoll>> => {
@@ -107,10 +108,18 @@ export const pollOnce = async (
   if (!panes.ok) return panes;
   const workers: WorkerCheck[] = [];
   for (const id of pending) {
-    const seen = await readWorkerLastSeen(deps, target.home, id);
-    workers.push(seen.ok
-      ? { id, ready: seen.value.state === 'valid' && promptStateOf(seen.value.line, 'required') === 'prompt' }
-      : { id, ready: false, fault: seen.error });
+    const pane = panes.value.find(({ worker, dead }) => worker === id && !dead);
+    if (pane === undefined || pane.pid === null) {
+      workers.push({ id, ready: false, skip: skippedRefresh(roles.worker, id, { message: 'it has no live pane' }) });
+      continue;
+    }
+    const seen = await readLiveSession(deps, { home: target.home, workerId: id, pid: pane.pid, again: AGAIN });
+    const current = seen.ok ? seen.value : { state: 'unknown' as const, reason: seen.error.message };
+    if (current.state === 'unknown') {
+      workers.push({ id, ready: false, skip: skippedRefresh(roles.worker, id, { message: current.reason }) });
+      continue;
+    }
+    workers.push({ id, ready: promptStateOf(current.line, 'required') === 'prompt' });
   }
   return ok({ panes: panes.value, workers });
 };
@@ -149,6 +158,9 @@ export const actWorker = async (
     home, session, workerId: id, allowed: [stopCaseOfState.prompt], again: AGAIN,
   });
   if (!stopped.ok && hasCode(stopped.error, stopCaseRefused)) {
+    if (stopped.error.kind === 'not-ready') {
+      return ok(withNotices(skippedRefresh(roles.worker, id, { message: stopped.error.message }), [...notices]));
+    }
     const cleared = await saved(quiet, request, { kind: 'clear-acting' });
     return cleared.ok ? ok(null) : cleared;
   }
@@ -240,15 +252,13 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   if (!own.ok) return own;
   const { quiet, notices } = collectNotices(deps);
   const fault = (error: CliError) => ok(withNotices(sessionFault(roles.coordinator, node, error, START), [...notices]));
-  const seen = await readOwnCoordinatorSession(quiet, home);
-  if (!seen.ok) return fault(seen.error);
-  if (seen.value.state !== 'valid') {
-    const reason = seen.value.state === 'absent' ? 'the pointer is absent' : seen.value.reason;
-    return fault(failure(`no ${roles.coordinator} session id: ${reason}`).error);
-  }
-  if (!coordinatorIdle(seen.value.line, own.value)) return ok(null);
+  const skip = (message: string) => ok(withNotices(skippedRefresh(roles.coordinator, node, { message }), [...notices]));
   const pane = await requireCoordinatorPane(quiet, home, config, AGAIN);
   if (!pane.ok) return fault(pane.error);
+  const seen = await readLiveCoordinator(quiet, home, pane.value.pid);
+  if (!seen.ok) return skip(seen.error.message);
+  if (seen.value.state === 'unknown') return skip(seen.value.reason);
+  if (!coordinatorIdle(seen.value.line, own.value)) return ok(null);
   const path = restartPath(pane.value.startCommand, home);
   if (!path.ok) return fault(path.error);
   const proxy = await chooseProxy(quiet, config, sessionProxyWish(config, AGAIN));
@@ -264,12 +274,26 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   if (!newWords.ok) return fault(newWords.error);
   const marked = await saved(quiet, request, { kind: 'acting', role: roles.coordinator, id: node });
   if (!marked.ok) return marked;
+  const current = await requireCoordinatorPane(quiet, home, config, AGAIN);
+  if (!current.ok) return skip(current.error.message);
+  if (current.value.paneId !== pane.value.paneId || current.value.pid !== pane.value.pid ||
+      current.value.startCommand !== pane.value.startCommand) {
+    return skip(`the ${roles.coordinator} pane changed before the stop`);
+  }
+  const latest = await readLiveCoordinator(quiet, home, current.value.pid);
+  if (!latest.ok) return skip(latest.error.message);
+  if (latest.value.state === 'unknown') return skip(latest.value.reason);
+  if (!coordinatorIdle(latest.value.line, marked.value)) {
+    const cleared = await saved(quiet, request, { kind: 'clear-acting' });
+    return cleared.ok ? ok(null) : cleared;
+  }
+  if (latest.value.sessionId !== seen.value.sessionId) return skip(`the ${roles.coordinator} session id changed before the stop`);
   const recoveryFault = (error: CliError) => sessionFault(roles.coordinator, node,
     hasCode(error, trustQuestionWait) ? error : { ...error, hint: refreshCoordinatorRemedy }, refreshCoordinatorRemedy);
-  const stopped = await terminatePane(quiet, pane.value, commands.start);
+  const stopped = await terminatePane(quiet, current.value, commands.start);
   if (!stopped.ok) return ok(withNotices(recoveryFault(stopped.error), [...notices]));
   // The session can save its conversation until it ends, so the search comes after the stop.
-  const { resumeId, warning } = await chooseConversation(quiet, { home, workerId: null, line: seen.value.line });
+  const { resumeId, warning } = await chooseConversation(quiet, { home, workerId: null, line: latest.value.line });
   if (warning !== null) quiet.warn(warning);
   const launchWords = resumeId === null ? newWords.value : words.value;
   const launched = await respawnCoordinator(quiet, request, pane.value, launchWords);
@@ -307,13 +331,12 @@ const runWorkers = async (
     const checked = await pollOnce(deps, request, pending);
     if (!checked.ok) return checked;
     const next: string[] = [];
-    for (const { id, ready, fault } of checked.value.workers) {
-      if (fault === undefined && (!ready || deps.now().getTime() > deadline)) {
+    for (const { id, ready, skip } of checked.value.workers) {
+      if (skip === undefined && (!ready || deps.now().getTime() > deadline)) {
         next.push(id);
         continue;
       }
-      const acted = fault === undefined ? await actWorker(deps, request, id, checked.value.panes)
-        : ok(sessionFault(roles.worker, id, fault, resumeRemedy(id)));
+      const acted = skip === undefined ? await actWorker(deps, request, id, checked.value.panes) : ok(skip);
       if (!acted.ok) return acted;
       if (acted.value === null) {
         next.push(id);
@@ -339,10 +362,7 @@ const runCoordinator = async (deps: Deps, request: RefreshRequest, deadline: num
     if (!own.ok) return own;
     const panes = await readRunningPanes(deps, request);
     if (!panes.ok) return panes;
-    const seen = await readOwnCoordinatorSession(deps, request.home);
-    if (!seen.ok) return seen;
-    const ready = seen.value.state !== 'valid' || coordinatorIdle(seen.value.line, own.value);
-    if (ready && deps.now().getTime() <= deadline) {
+    if (deps.now().getTime() <= deadline) {
       const acted = await actCoordinator(deps, request);
       if (!acted.ok) return acted;
       if (acted.value !== null) return saved(deps, request, { kind: 'outcome', outcome: acted.value });
@@ -357,7 +377,7 @@ const runClaimed = async (deps: Deps, request: RefreshRequest, run: RefreshRunRe
   if (workerDeadline === null) return failure(`the ${roles.worker} refresh wait has no deadline`, RESULT);
   const workers = await runWorkers(deps, request, workerDeadline, run.workerIds);
   if (!workers.ok) return workers;
-  if (!workers.value.outcomes.some(({ status }) => status === 'trust-wait')) {
+  if (!workers.value.outcomes.some(({ role, status }) => status === 'trust-wait' || (role === roles.coordinator && status === 'skipped'))) {
     const waiting = await saved(deps, request, { kind: 'wait-coordinator' });
     if (!waiting.ok) return waiting;
     const coordinatorDeadline = waiting.value.deadlines.coordinatorMs;

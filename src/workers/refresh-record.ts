@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { z } from 'zod';
-import { failure, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, type CliResult } from '../cli/errors.js';
 import { displayLine } from '../cli/output.js';
 import { slug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
@@ -32,11 +32,10 @@ const faultFields = { warning: z.string().min(1).max(FAULT_TEXT_LIMIT), remedy: 
 const faultSchema = z.strictObject(faultFields).readonly();
 const noticeFields = { notices: z.array(z.string().min(1).max(NOTICE_TEXT_LIMIT)).max(refreshNoticeLimit).readonly().optional() };
 const outcomeFields = { role: roleSchema, id: slug, ...noticeFields };
-const skippedWorkerSchema = z.strictObject({ ...outcomeFields, role: z.literal(roles.worker), [refreshOutcomeKey]: z.literal('skipped'), ...faultFields });
 const outcomeSchema = z.discriminatedUnion(refreshOutcomeKey, [
   z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.enum(['resumed', 'started']) }),
   z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.enum(['fault', 'trust-wait']), ...faultFields }),
-  skippedWorkerSchema,
+  z.strictObject({ ...outcomeFields, [refreshOutcomeKey]: z.literal('skipped'), ...faultFields }),
 ]).readonly();
 
 const recordSchema = z.strictObject({
@@ -63,10 +62,14 @@ const recordSchema = z.strictObject({
   if (deadlines.coordinatorMs !== null && deadlines.workerMs === null) return false;
   const planned = new Set(record.workerIds);
   if (planned.size !== record.workerIds.length) return false;
-  for (const outcome of record.outcomes) {
-    if (outcome.status !== 'skipped') continue;
-    if (planned.has(outcome.id)) return false;
-    planned.add(outcome.id);
+  const completed = new Set<string>();
+  for (const { role, id, status } of record.outcomes) {
+    const key = `${role}:${id}`;
+    if (completed.has(key)) return false;
+    completed.add(key);
+    if (status !== 'skipped' || role !== roles.worker) continue;
+    if (runner === null && planned.has(id)) return false;
+    planned.add(id);
   }
   if (planned.size > workerRecord.maxEntries) return false;
   if (state === 'scheduled') return runner === null && acting === null;
@@ -99,6 +102,12 @@ export type RefreshRunChange =
   | { readonly kind: 'failed'; readonly fault: RefreshFault };
 
 export const refreshResultCommand = commandText(`${commands.refresh} ${flagText(flags.result)}`);
+
+export const skippedRefresh = (role: RefreshRole, id: string, error: { readonly message: string; readonly hint?: string }): Extract<RefreshOutcome, { status: 'skipped' }> => ({
+  role, id, status: 'skipped',
+  warning: displayLine(`The ${role} ${id} is not restarted: ${asSentence(error.message)}`, FAULT_TEXT_LIMIT),
+  remedy: displayLine(error.hint ?? `Check its pane. Run "${commandText(commands.refresh)}" again.`, FAULT_TEXT_LIMIT),
+});
 const CANCEL_COMMAND = commandText(`${commands.refresh} ${flagText(flags.cancel)}`);
 const RECORD_REMEDY = `Check ${files.refreshRun}. Replace or remove it only when no refresh runner is active. Then run "${refreshResultCommand}".`;
 const RESULT_REMEDY = `Run "${refreshResultCommand}" to see the last refresh run.`;

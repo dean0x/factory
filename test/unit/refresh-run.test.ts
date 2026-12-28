@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import { paneListArgs } from '../../src/launch/tmux.js';
@@ -14,7 +15,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
-import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, STATE_ENV } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { recordedScreen } from '../helpers/screens.js';
 import { startCommandText, tmuxHandler, type PaneFixture, type TmuxFixture } from '../helpers/tmux-fake.js';
@@ -207,6 +208,74 @@ const expectFault = (result: Awaited<ReturnType<typeof finish>>, id: string, war
 };
 
 describe('refresh runner', () => {
+  it.each(['off', 'missing busy hook', 'stale event'] as const)('skips a worker with %s and restarts the coordinator', async (problem) => {
+    const lab = await make();
+    const { UserPromptSubmit: _, ...hooks } = ownSettingsEntries.hooks;
+    const file = settingsFileOf(COPY);
+    if (problem === 'off') lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    if (problem === 'missing busy hook') lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, hooks }));
+    if (problem === 'stale event') lab.onRun(async ({ command, args }) =>
+      command === 'ps' && args[3] === String(WORKER_PID) ? exited(0, lstartText(lab.deps.now().getTime() + 1000)) : undefined);
+
+    const record = await finish(lab);
+
+    const reasons = { off: 'disableAllHooks', 'missing busy hook': 'UserPromptSubmit', 'stale event': 'not later than the start' };
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', status: 'skipped', warning: expect.stringContaining(reasons[problem]) }));
+    expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
+    expect(lab.deps.sleeps).not.toContain(refreshWait.intervalMs);
+  });
+
+  it('skips a coordinator whose settings turn every hook off', async () => {
+    const lab = await make();
+    const file = settingsFileOf(FILES.coordinatorDir);
+    lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+
+    const record = await finish(lab);
+
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ role: 'coordinator', id: NODE, status: 'skipped',
+      warning: expect.stringContaining(`disableAllHooks is true in ${file}`),
+    }));
+    expect(lab.deps.terminated).toEqual([WORKER_PID]);
+  });
+
+  it('does not stop a coordinator that turns busy before its launch words are ready', async () => {
+    const lab = await make({ events: {} });
+    const { stat } = lab.deps.fs;
+    const fs = { ...lab.deps.fs, stat: async (path: string) => {
+      if (path === join(HOME, 'web')) await hook(lab.deps, COORDINATOR, NODE, 'PreToolUse');
+      return stat(path);
+    } };
+
+    const record = value(await runRefresh({ ...lab.deps, fs }, lab.request));
+
+    expectFault(record, NODE, 'not idle', 'factory refresh');
+    expect(lab.deps.terminated).toEqual([]);
+  });
+
+  it('leaves the coordinator pending if its turn starts during the action marker write', async () => {
+    const lab = await make({ events: {} });
+    value(await claimed(lab));
+    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
+    const deps = reportAfterMarker(lab, COORDINATOR, NODE, 'UserPromptSubmit');
+
+    expect(value(await actCoordinator(deps, lab.request))).toBeNull();
+    expect(lab.deps.terminated).toEqual([]);
+    expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null });
+    expect(value(await cancelRefreshRun(lab.deps, HOME)).state).toBe('cancelled');
+  });
+
+  it('skips a worker whose hooks turn off during the action marker write', async () => {
+    const lab = await make();
+    const { panes } = await pollWorker(lab);
+    const deps = afterMarker(lab, async () => {
+      lab.deps.seed(settingsFileOf(COPY), JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    });
+
+    expect(value(await actWorker(deps, lab.request, 'alpha', panes))).toMatchObject({
+      status: 'skipped', warning: expect.stringContaining('disableAllHooks'),
+    });
+    expect(lab.deps.terminated).toEqual([]);
+  });
   it('completes a refresh and saves the final run record', async () => {
     const lab = await make({ events: {} });
     const record = await finish(lab);
@@ -248,8 +317,9 @@ describe('refresh runner', () => {
     const before = filesOfOwner();
     const record = await finish(lab);
     expect(refreshExitCode(record)).toBe(1);
-    expectFault(record, 'alpha', 'is not a folder', 'factory worker resume alpha');
-    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', warning: expect.stringContaining('worker alpha') }));
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', status: 'skipped',
+      warning: expect.stringMatching(/The worker alpha is not restarted: .* is not a folder/),
+    }));
     expect(record.outcomes).toContainEqual({ role: 'worker', id: 'beta', status: 'resumed' });
     expect(resumes(lab).map(({ args }) => args[args.indexOf('--resume') + 1])).toEqual([BETA, COORDINATOR]);
     expect(filesOfOwner()).toEqual(before);
@@ -366,7 +436,7 @@ describe('refresh runner', () => {
     expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null, outcomes: [] });
   });
 
-  it.each(['Notification', 'PreCompact', 'SessionStart'] as const)('leaves a worker with %s and no source alone at the shared worker cap', async (event) => {
+  it.each(['Notification', 'PreCompact'] as const)('leaves a worker with %s alone at the shared worker cap', async (event) => {
     const lab = await make({ events: { alpha: event, beta: 'Stop' } });
     const record = await finish(lab);
     expect(lab.deps.terminated).toEqual([WORKER_PID + 1, COORDINATOR_PID]);
@@ -438,15 +508,21 @@ describe('refresh runner', () => {
     expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
   });
 
-  it.each([
-    { fault: 'a work copy that is gone', warning: 'is not a folder' },
-    { fault: 'a role text with a fault', warning: FAULTY_SETUP_MESSAGE },
-  ])('starts no pane for a worker with $fault, and refreshes the coordinator', async ({ fault, warning }) => {
+  it('skips a worker whose work copy is gone, and refreshes the coordinator', async () => {
     const lab = await make();
-    if (fault === 'a work copy that is gone') value(await lab.deps.fs.remove(COPY));
-    else seedFaultySetup(lab.deps, HOME);
+    value(await lab.deps.fs.remove(COPY));
     const record = await finish(lab);
-    expectFault(record, 'alpha', warning, 'factory worker resume alpha');
+    expect(record.outcomes).toContainEqual(expect.objectContaining({ id: 'alpha', status: 'skipped',
+      warning: expect.stringContaining('is not a folder'),
+    }));
+    expect(resumes(lab).map(({ args }) => args[0])).toEqual(['respawn-pane']);
+  });
+
+  it('leaves a worker with a role text fault as it is, and refreshes the coordinator', async () => {
+    const lab = await make();
+    seedFaultySetup(lab.deps, HOME);
+    const record = await finish(lab);
+    expectFault(record, 'alpha', FAULTY_SETUP_MESSAGE, 'factory worker resume alpha');
     expect(resumes(lab).map(({ args }) => args[0])).toEqual(['respawn-pane']);
   });
 

@@ -142,12 +142,14 @@ const refuse = async (lab: Lab, code: number, reason: string, remedy: string, ..
 
 const warning = 'background tasks, crons and watches';
 const draftLimit = 'Refresh cannot see unsent drafts or menus that send no hook event.\n';
+const draftAdvice = 'Save drafts before refresh. Do not type in the panes until it ends.';
 
 it('warns in the dry run that drafts and menus can go unseen', async () => {
   const lab = await make();
   const result = await lab.run('--dry-run');
   expect(result.code, result.err).toBe(0);
   expect(result.out).toContain(draftLimit);
+  expect(result.out).toContain(draftAdvice);
 });
 
 it('shows pane, state, resume id state, order, caps and the folder count without a change', async () => {
@@ -214,6 +216,7 @@ it('renders start files before it starts one detached runner with argument words
   expect(result.out).toContain(`SCHEDULED: ${record?.runId}`);
   expect(result.out).toContain('"factory refresh --result"');
   expect(lab.deps.warned.join('\n')).toContain(warning);
+  expect(lab.deps.warned).toContain(draftAdvice);
   expect(result.out).not.toContain(record?.token);
   const windows = lab.changes().filter(({ args }) => args[0] === 'new-window');
   expect(windows).toHaveLength(1);
@@ -262,6 +265,7 @@ it('runs in the foreground from a pane of another session and returns the saved 
   const result = await lab.run();
   expect(result.code, result.err).toBe(1);
   expect(lab.deps.warned.join('\n')).toContain(warning);
+  expect(lab.deps.warned).toContain(draftAdvice);
   expect(result.out).toContain('worker alpha was not idle');
   expect(lab.changes().map(({ args }) => args[0])).not.toContain('new-window');
   expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ caller: 'terminal', state: 'done' });
@@ -358,21 +362,18 @@ describe('refresh', () => {
   });
 
   it.each([
-    { problem: 'absent', reason: 'the pointer is absent' },
+    { problem: 'absent', reason: 'the session pointer is absent' },
     { problem: 'invalid', reason: 'the pointer does not hold a session id' },
-  ])('refuses a coordinator id that is $problem', async ({ problem, reason }) => {
+  ])('skips the coordinator when its session id is $problem', async ({ problem, reason }) => {
     const lab = await make();
     if (problem === 'absent') lab.deps.files.delete(FILES.coordinatorLastSessionFile);
     if (problem === 'invalid') lab.deps.seed(FILES.coordinatorLastSessionFile, 'bad id\n');
-    const before = [...lab.deps.files];
 
     const result = await lab.run();
 
-    expect(result.code, result.err).toBe(3);
-    expect(result.err).toBe(`error: no coordinator session id: ${reason}\n` +
-      'Check the coordinator pane. Wait for its next hook event. Run "factory refresh" again.\n');
-    expect([...lab.deps.files]).toEqual(before);
-    expectNoAct(lab);
+    expect(result.code, result.err).toBe(1);
+    expect(result.out).toContain(`The coordinator ${NODE} is not restarted: ${reason}.`);
+    expect(lab.deps.terminated).toEqual([ALPHA_PANE.pid]);
   });
 
   it('refuses a dead coordinator pane', async () => {
@@ -380,12 +381,39 @@ describe('refresh', () => {
     await refuse(lab, 3, `the tmux session ${NODE} has no live pane of the coordinator`, 'start');
   });
 
-  it('shows a worker with every hook off as unknown, not idle', async () => {
+  it.each(['worker', 'coordinator'] as const)('shows the %s with every hook off as skipped in the plan and result', async (role) => {
     const lab = await make();
-    expect((await lab.run('--dry-run', '--json')).out).toContain('"idle"');
-    lab.deps.seed(settingsFileOf(join(HOME, 'work-copies/web/alpha')), JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
-    const { out } = await lab.run('--dry-run', '--json');
-    expect(JSON.parse(out)).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: 'alpha', state: 'unknown' })]) });
+    const id = role === 'worker' ? 'alpha' : NODE;
+    const pid = role === 'worker' ? ALPHA_PANE.pid : lab.coordinator?.pid;
+    const file = role === 'worker' ? settingsFileOf(join(HOME, 'work-copies/web/alpha')) : SETTINGS;
+    lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+
+    const dry = await lab.run('--dry-run', '--json');
+    const result = await lab.run();
+
+    expect(JSON.parse(dry.out)).toMatchObject({ rows: expect.arrayContaining([{
+      role, id, state: 'unknown', pane: expect.any(String), resume: 'owned', skip: expect.stringContaining('disableAllHooks'),
+    }]) });
+    expect(result.out).toContain(`The ${role} ${id} is not restarted:`);
+    expect(lab.deps.terminated).not.toContain(pid);
+  });
+
+  it('reports a late skip in the detached result', async () => {
+    const lab = await make({ inside: true, claim: true });
+    await lab.run();
+    const record = value(await readRefreshRun(lab.deps, HOME));
+    if (record === null) throw new Error('no run');
+    lab.deps.seed(RUN_FILE, JSON.stringify({ ...record, state: 'done', outcomes: [{
+      role: 'coordinator', id: NODE, status: 'skipped',
+      warning: `The coordinator ${NODE} is not restarted: the last-seen line is not later than the start of the session.`,
+      remedy: 'Check its pane. Run "factory refresh" again.',
+    }] }));
+
+    const result = await lab.run('--result');
+
+    expect(result.out.split('\n').filter((line) => line.includes('not restarted'))).toEqual([
+      `The coordinator ${NODE} is not restarted: the last-seen line is not later than the start of the session. Check its pane. Run "factory refresh" again.`,
+    ]);
   });
 
   it('keeps the gate and the targets', async () => {
