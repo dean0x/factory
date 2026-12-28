@@ -25,7 +25,7 @@ const enqueue = (content?: string) => ({ type: 'queue-operation', operation: 'en
 const pathOf = (sessionId: string) => `${home}/.claude/projects/-placeholder-project/${sessionId}.jsonl`;
 
 interface Options {
-  readonly rows?: (list: number, chains: number) => readonly Row[] | null;
+  readonly rows?: (list: number, chains: number, captures: number) => readonly Row[] | null;
   readonly tmuxFault?: 'mode' | 'choices' | 'other-prompt' | 'no-box' | 'read' | 'chain';
   readonly proof?: (read: number) => readonly object[];
   readonly failedProof?: number;
@@ -42,6 +42,7 @@ const screenOf = (fault: Options['tmuxFault']): string => {
 
 const fixture = (options: Options = {}) => {
   let list = 0;
+  let captures = 0;
   let reads = 0;
   let rows: readonly Row[] = [];
   let typedAt = now;
@@ -49,7 +50,7 @@ const fixture = (options: Options = {}) => {
     const { command, args } = call;
     if (command === 'claude') {
       list += 1;
-      const current = options.rows === undefined ? [{}] : options.rows(list, chains().length);
+      const current = options.rows === undefined ? [{}] : options.rows(list, chains().length, captures);
       if (current === null) return exited(1);
       rows = current;
       return exited(0, JSON.stringify(rows.map((row) => ({ ...valid, ...row }))));
@@ -58,7 +59,9 @@ const fixture = (options: Options = {}) => {
     switch (args[0]) {
       case 'list-panes': return exited(0, rows.flatMap(({ pid = valid.pid, pane = '%1' }) => pane === null ? [] : [`${pane}|${pid}|0|`]).join('\n'));
       case 'display-message': return exited(0, options.tmuxFault === 'mode' ? '1' : '0');
-      case 'capture-pane': return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0, screenOf(options.tmuxFault));
+      case 'capture-pane':
+        captures += 1;
+        return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0, screenOf(options.tmuxFault));
       case 'load-buffer':
       case 'send-keys':
         if (!args.includes('Enter')) return exited(0);
@@ -280,6 +283,26 @@ it('prints one JSON result and no text of the message', async () => {
 const clear = ['a1', text, '--clear'];
 const uncleared = 'CLEAR UNCONFIRMED a1, text NOT SENT: no new session after /clear. Run "factory look a1" before you send again.\n';
 const cleared = 'CLEARED a1, text NOT SENT. Send again without --clear\n';
+const changed = 'NOT SENT a1: the conversation changed. To send to the open conversation, run "factory send %1 TEXT".\n';
+
+it('clears nothing if the conversation changes in the wait', async () => {
+  const { send, deps } = fixture({ rows: (list) => list === 1 ? [{ status: 'busy' }] : [{ sessionId: nextId }] });
+  await send(clear, 3, changed, 0);
+  expect(deps.now().getTime() - now.getTime()).toBe(1000);
+});
+
+it('clears nothing if the conversation changes at the clear prompt', async () => {
+  const { send } = fixture({ rows: (_list, _count, captures) => captures === 0 ? [{}] : [{ sessionId: nextId }] });
+  await send(clear, 3, changed, 0);
+});
+
+it('reports the clear but sends no text if the conversation changes at the text prompt', async () => {
+  const otherId = '00000000-0000-4000-8000-000000000003';
+  const { send, chains } = fixture({ rows: (_list, count, captures) =>
+    count === 0 ? [{}] : [{ sessionId: captures < 2 ? nextId : otherId }] });
+  await send(clear, 1, cleared);
+  expect(chains()[0]?.args).toContain('/clear');
+});
 
 it('waits for idle, clears once and sends once to the new session', async () => {
   const { send, chains, deps } = fixture({ rows: (list, count) => count > 0 ? [{ sessionId: nextId }] : [{ status: list === 1 ? 'busy' : 'idle' }] });
@@ -320,7 +343,12 @@ it('clears a session that becomes idle near the end of the wait', async () => {
 });
 
 it.each([['failed', null], ['empty', []]] as const)('reads the list again after a %s list that follows the clear', async (_case, rows) => {
-  await fixture({ rows: (list, count) => count === 0 ? [{}] : list === 2 ? rows : [{ sessionId: nextId }] }).send(clear, 0, 'SENT a1\n', 2);
+  let readsAfterClear = 0;
+  await fixture({ rows: (_list, count) => {
+    if (count === 0) return [{}];
+    readsAfterClear += 1;
+    return readsAfterClear === 1 ? rows : [{ sessionId: nextId }];
+  } }).send(clear, 0, 'SENT a1\n', 2);
 });
 
 it('without a new session ID, does not type the text and stops after ten looks', async () => {
@@ -330,7 +358,7 @@ it('without a new session ID, does not type the text and stops after ten looks',
 });
 
 it('finds the new session nine seconds after the clear', async () => {
-  const { send, deps } = fixture({ rows: (list) => [{ sessionId: list < 11 ? id : nextId }] });
+  const { send, deps } = fixture({ rows: () => [{ sessionId: deps.now().getTime() - now.getTime() < 9_000 ? id : nextId }] });
   await send(clear, 0, 'SENT a1\n', 2);
   expect(deps.now().getTime() - now.getTime()).toBe(9_000);
 });

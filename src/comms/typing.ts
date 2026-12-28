@@ -186,11 +186,19 @@ const clearFailedLine = async (
     : failure(`${error.message}; the input line of pane ${pane} may still hold text`).error;
 };
 
+type BeforeKeys = () => Promise<CliResult<void>>;
+
 /** Take the time right before the keys. Load and submit in one tmux run, with no retry. */
-const submit = async (deps: Deps, pane: string, input: Submission, timeoutMs?: number): Promise<TypingOutcome> => {
+const submit = async (
+  deps: Deps, pane: string, input: Submission, timeoutMs?: number, beforeKeys?: BeforeKeys,
+): Promise<TypingOutcome> => {
   const prepared = prepareInput(deps, pane, input);
   if (!prepared.ok) return notTyped(prepared.error);
   const { args, buffer } = prepared.value;
+  if (beforeKeys !== undefined) {
+    const checked = await beforeKeys();
+    if (!checked.ok) return notTyped(checked.error);
+  }
   const typedAt = deps.now();
   const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
   if (sent.ok) return { kind: 'typed', typedAt };
@@ -199,10 +207,10 @@ const submit = async (deps: Deps, pane: string, input: Submission, timeoutMs?: n
 };
 
 const typeAtPrompt = async (
-  deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number,
+  deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
 ): Promise<TypingOutcome> => {
   const ready = await requireTypedPane((args) => quietStep(deps, args, timeoutMs), pane, thenAgain, 'require-normal');
-  return ready.ok ? submit(deps, pane, input, timeoutMs) : notTyped(ready.error);
+  return ready.ok ? submit(deps, pane, input, timeoutMs, beforeKeys) : notTyped(ready.error);
 };
 
 /**
@@ -210,19 +218,19 @@ const typeAtPrompt = async (
  * clean-up calls too. The default is 15 seconds.
  */
 export const typeText = async (
-  deps: Deps, pane: string, input: string, thenAgain: string, timeoutMs?: number,
+  deps: Deps, pane: string, input: string, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
 ): Promise<TypingOutcome | { readonly kind: 'bad-input'; readonly error: CliError }> => {
   const text = checkFreeText(input);
   if (!text.ok) return { kind: 'bad-input', error: text.error };
   // Claude Code reads Enter directly after a backslash as a new line in the draft.
   const loaded = text.value.endsWith('\\') ? `${text.value} ` : text.value;
-  return typeAtPrompt(deps, pane, { kind: 'buffered', text: loaded }, thenAgain, timeoutMs);
+  return typeAtPrompt(deps, pane, { kind: 'buffered', text: loaded }, thenAgain, timeoutMs, beforeKeys);
 };
 
 /** A fixed line at the normal prompt, as literal keys. `timeoutMs` is as in `typeText`. */
 export const typeAtNormalPrompt = (
-  deps: Deps, pane: string, line: TypedLine, thenAgain: string, timeoutMs?: number,
-): Promise<TypingOutcome> => typeAtPrompt(deps, pane, { kind: 'fixed', line }, thenAgain, timeoutMs);
+  deps: Deps, pane: string, line: TypedLine, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
+): Promise<TypingOutcome> => typeAtPrompt(deps, pane, { kind: 'fixed', line }, thenAgain, timeoutMs, beforeKeys);
 
 /** A fixed line for a reset, as literal keys. A screen with no input box passes. */
 export const typeLine = async (deps: Deps, pane: string, line: TypedLine, thenAgain: string): Promise<CliResult<void>> => {

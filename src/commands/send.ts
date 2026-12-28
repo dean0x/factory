@@ -23,6 +23,7 @@ const clearFlag = flagText(flags.clear);
 const thenAgain = 'Then try again.';
 const busy = 'the session is still busy';
 const noNewSession = 'no new session after /clear';
+const conversationChanged = 'the conversation changed';
 
 type Target = LiveSession & { readonly paneId: string };
 type Answer =
@@ -91,6 +92,19 @@ const currentInPane = async (deps: Deps, target: Target): Promise<CliResult<Targ
   return ok(match === undefined ? null : { ...match, paneId: target.paneId });
 };
 
+const clearTargetChanged = (pane: string) => failure(conversationChanged,
+  `To send to the open conversation, run "${commandText(`${commands.send} ${shellWord(pane)} TEXT`)}".`);
+
+const requireSameConversation = async (deps: Deps, target: Target, beforeClear: boolean): Promise<CliResult<void>> => {
+  const current = await currentInPane(deps, target);
+  if (!current.ok) return current;
+  if (current.value === null) return failure('the session ended');
+  if (current.value.sessionId !== target.sessionId) {
+    return beforeClear ? clearTargetChanged(target.paneId) : failure(conversationChanged);
+  }
+  return requireInFront(current.value);
+};
+
 /** Wait until the session does not work: a `/clear` in the queue of a busy session gives no new session in time. */
 const waitForIdle = async (deps: Deps, target: Target): Promise<CliResult<Target>> => {
   let row = target;
@@ -104,6 +118,7 @@ const waitForIdle = async (deps: Deps, target: Target): Promise<CliResult<Target
         continue;
       }
       if (current.value === null) return failure('the session ended');
+      if (current.value.sessionId !== target.sessionId) return clearTargetChanged(target.paneId);
       row = current.value;
       reason = busy;
     }
@@ -143,7 +158,8 @@ const submit = async (deps: Deps, target: Target, text: string, cleared: boolean
     cleared ? { status: 'cleared', code: 1, reason } : { status: 'not-sent', code, reason };
   const front = requireInFront(target);
   if (!front.ok) return notSent(front.error.message);
-  const typed = await typeText(deps, target.paneId, text, thenAgain, tmuxMs);
+  const beforeKeys = cleared ? () => requireSameConversation(deps, target, false) : undefined;
+  const typed = await typeText(deps, target.paneId, text, thenAgain, tmuxMs, beforeKeys);
   switch (typed.kind) {
     case 'bad-input': return notSent(typed.error.message, 2);
     case 'not-typed': return notSent(withHint(typed.error));
@@ -154,10 +170,11 @@ const submit = async (deps: Deps, target: Target, text: string, cleared: boolean
 
 const clearAndSend = async (deps: Deps, target: Target, text: string): Promise<Answer> => {
   const idle = await waitForIdle(deps, target);
-  if (!idle.ok) return { status: 'not-sent', code: 3, reason: idle.error.message };
+  if (!idle.ok) return { status: 'not-sent', code: 3, reason: withHint(idle.error) };
   const front = requireInFront(idle.value);
   if (!front.ok) return { status: 'not-sent', code: 3, reason: front.error.message };
-  const typed = await typeAtNormalPrompt(deps, target.paneId, typing.lines.clear, thenAgain, tmuxMs);
+  const typed = await typeAtNormalPrompt(deps, target.paneId, typing.lines.clear, thenAgain, tmuxMs,
+    () => requireSameConversation(deps, idle.value, true));
   switch (typed.kind) {
     case 'not-typed': return { status: 'not-sent', code: 3, reason: withHint(typed.error) };
     case 'unconfirmed': return { status: 'clear-unconfirmed', code: 1, reason: typed.error.message };
