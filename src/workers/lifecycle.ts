@@ -7,7 +7,7 @@ import { commandLines, commands, commandText, env, roles, type CommandName } fro
 import { readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
 import { readCoordinatorPane } from './panes.js';
 import type { WorkerRecord } from './registry.js';
-import { requireOtherPane, stopWorker, terminatePane } from './stop.js';
+import { requireOtherPane, stopStateText, stopWorker, terminatePane, type StopOutcome } from './stop.js';
 
 /**
  * The shared steps of `shutdown`, `restart` and `reboot` (design 4.11, "The lifecycle verbs"). A command reads the list of the
@@ -75,9 +75,16 @@ export interface StopAllRequest {
   readonly panes: readonly PaneRow[];
 }
 
+export interface StoppedWorker {
+  readonly id: string;
+  readonly outcome: Exclude<StopOutcome, { kind: 'no-pane' }>;
+}
+
+export const stoppedWorkerText = ({ id, outcome }: StoppedWorker): string => `${id}${stopStateText(outcome)}`;
+
 /** The workers that stopped, and the error that ended the run, or null when every worker stopped. */
-export interface StopRun {
-  readonly stopped: readonly string[];
+interface StopRun {
+  readonly stopped: readonly StoppedWorker[];
   readonly fault: CliError | null;
 }
 
@@ -87,20 +94,20 @@ export interface StopRun {
  */
 export const stopWorkers = async (deps: Deps, request: StopAllRequest): Promise<StopRun> => {
   const { home, session, panes } = request;
-  const stopped: string[] = [];
+  const stopped: StoppedWorker[] = [];
   for (const workerId of workersWithPanes(panes)) {
     const result = await stopWorker(deps, { home, session, workerId, panes });
     if (!result.ok) return { stopped, fault: result.error };
-    if (result.value.kind !== 'no-pane') stopped.push(workerId);
+    if (result.value.kind !== 'no-pane') stopped.push({ id: workerId, outcome: result.value });
   }
   return { stopped, fault: null };
 };
 
 /** The same error, with the workers that stopped before it: a person then knows what runs and what does not. */
-export const withStopped = (error: CliError, stopped: readonly string[]): CliError => ({
+const withStopped = (error: CliError, stopped: readonly StoppedWorker[]): CliError => ({
   ...error,
   message: `${error.message}. ${
-    stopped.length === 0 ? `No ${roles.worker} was stopped` : `Stopped before this fault: ${stopped.join(', ')}`
+    stopped.length === 0 ? `No ${roles.worker} was stopped` : `Stopped before this fault: ${stopped.map(stoppedWorkerText).join(', ')}`
   }`,
 });
 
@@ -115,7 +122,7 @@ const rebootRemedy = (sessionEnded: boolean): string =>
     : `Fix the fault. Then run "${commandText(commands.reboot)}" again: it starts the stopped ${roles.worker}s again.`;
 
 /** The error of a reboot after its first stop: the workers that stopped before it, and the remedy that finishes the reboot (`rebootRemedy`). */
-export const rebootFault = (error: CliError, stopped: readonly string[], sessionEnded: boolean): CliError => ({
+export const rebootFault = (error: CliError, stopped: readonly StoppedWorker[], sessionEnded: boolean): CliError => ({
   ...withStopped(error, stopped),
   hint: rebootRemedy(sessionEnded),
 });
@@ -124,7 +131,7 @@ export const rebootFault = (error: CliError, stopped: readonly string[], session
  * A fault before the session ends. A reboot gives its own remedy (`rebootFault`). Another command keeps the hint of the fault,
  * and the error names the workers that stopped before it.
  */
-const faultBeforeEnd = (command: CommandName, error: CliError, stopped: readonly string[]): CliError =>
+const faultBeforeEnd = (command: CommandName, error: CliError, stopped: readonly StoppedWorker[]): CliError =>
   command === commands.reboot ? rebootFault(error, stopped, false) : withStopped(error, stopped);
 
 export interface EndRequest extends StopAllRequest {
@@ -134,7 +141,7 @@ export interface EndRequest extends StopAllRequest {
    * Called with the workers that stopped, right before the session ends. A command that runs in a pane of the session needs it: the
    * end of the session ends the command, so the command can not report after the end.
    */
-  readonly beforeEnd?: (stopped: readonly string[]) => void;
+  readonly beforeEnd?: (stopped: readonly StoppedWorker[]) => void;
 }
 
 /**
@@ -156,9 +163,9 @@ const stopCoordinator = async (deps: Deps, session: string, command: CommandName
 /**
  * Ends the session of the node after the checks: each worker stops (`stopWorkers`), the program of the coordinator pane gets TERM
  * (`stopCoordinator`), and the session ends by its exact name. A fault of the end leaves a session with no worker, and the command
- * run again ends it. A fault at any step names the workers that stopped before it. The value is the ids of the stopped workers.
+ * run again ends it. A fault at any step names the workers that stopped before it. The value is the stop outcome of each worker.
  */
-export const endSession = async (deps: Deps, request: EndRequest): Promise<CliResult<readonly string[]>> => {
+export const endSession = async (deps: Deps, request: EndRequest): Promise<CliResult<readonly StoppedWorker[]>> => {
   const { session, command, beforeEnd } = request;
   const run = await stopWorkers(deps, request);
   if (run.fault !== null) return err(faultBeforeEnd(command, run.fault, run.stopped));

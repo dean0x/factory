@@ -593,7 +593,7 @@ describe('shutdown', () => {
     expect(made.tmux.commands().filter((command) => command.startsWith('kill-session'))).toEqual([`kill-session -t =${NODE}`]);
     expect(made.events.at(-1)).toBe('tmux kill-session');
     expect(made.tmux.sessions().has(NODE)).toBe(false);
-    expect(textOf(output)).toBe(`Stopped the workers: alpha, beta, gamma.\nEnded the tmux session ${NODE}.`);
+    expect(textOf(output)).toBe(`Stopped the workers: alpha (it was busy), beta, gamma (it was busy).\nEnded the tmux session ${NODE}.`);
     expect(output.json).toMatchObject({ schema: schemaIds.shutdown, running: true, workers: ['alpha', 'beta', 'gamma'] });
   });
 
@@ -895,7 +895,8 @@ describe('restart', () => {
   it('restarts a session whose line holds no event', async () => {
     const made = await make({ workers: { alpha: {} } });
     seedLineWithoutEvent(made.deps, 'alpha');
-    await succeeded(restart(made, 'alpha'));
+    const output = await succeeded(restart(made, 'alpha'));
+    expect(textOf(output)).toContain('Stopped the worker alpha (state not known).');
     expect(made.deps.terminated).toEqual([PID.alpha]);
   });
 
@@ -1054,6 +1055,13 @@ describe('restart', () => {
 });
 
 describe('reboot', () => {
+  it.each([undefined, 'coordinator'] as const)('names a busy worker in the stop report (caller: %s)', async (from) => {
+    const made = await make({ workers: { alpha: { event: 'UserPromptSubmit' } }, ...(from === undefined ? {} : { from }) });
+    const output = await succeeded(reboot(made));
+    expect(textOf(output)).toContain('Stopped the workers: alpha (it was busy).');
+    expect(output.json).toMatchObject({ stopped: ['alpha'] });
+  });
+
   it('ends the session as shutdown does and starts it again with each worker resumed by its id', async () => {
     const made = await make({
       sessions: { [NODE]: HOME, other: OTHER_HOME },

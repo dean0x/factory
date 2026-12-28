@@ -1811,12 +1811,12 @@ describe('worker stop: a state that is not known', () => {
   it.each([
     ['no last-seen line', { pointer: null, lines: [] }],
     ['a last-seen line with no event', { lines: [{ session: ALPHA_SESSION, event: null }] }],
-  ])('stops a worker with %s, and says no state', async (_name, seed) => {
+  ])('stops a worker with %s, and says its state is not known', async (_name, seed) => {
     const made = await withWorkers({ tmux: { panes: [alphaPane()] } }, seed);
     const output = await stopped(made);
     expect(made.deps.terminated).toEqual([ALPHA_PID]);
     expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);
-    expect(plainText(output)).toContain(`The process ${ALPHA_PID} of the pane ${ALPHA_PANE} ended after kill -TERM.`);
+    expect(plainText(output)).toContain(`The process ${ALPHA_PID} of the pane ${ALPHA_PANE} ended after kill -TERM (state not known).`);
     expect(plainText(output)).not.toContain('The session was');
     expect(output.json).toMatchObject({ state: null });
   });

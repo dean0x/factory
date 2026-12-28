@@ -672,6 +672,13 @@ describe('dismiss ID --yes: the free', () => {
     expect(output.json).toMatchObject({ freed: true, workers: [{ id: 'alpha', ignored: files }] });
   });
 
+  it('names the busy state from the last read before the pane ends', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], atLook: (made) => made.turnBusy('alpha') });
+    const { id } = paneOf(made, 'alpha');
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(output)).toContain(`Ended the pane ${id} of the worker alpha (it was busy).`);
+  });
+
   it('reports the ignored files from after the pane ends in text and JSON', async () => {
     const ignoredFiles = { [ALPHA]: ['old.log'] };
     const made = await make({ workers: [{ id: 'alpha' }], git: { ignoredFiles } });

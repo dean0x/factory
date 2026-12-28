@@ -64,6 +64,12 @@ export type StopOutcome =
       readonly pane: 'closed' | 'gone';
     };
 
+/** The state to show alongside an end, from the read before the signal. */
+export const stopStateText = (outcome: StopOutcome): string => {
+  if (outcome.kind !== 'stopped' || outcome.state === 'idle') return '';
+  return outcome.state === 'busy' ? ' (it was busy)' : ' (state not known)';
+};
+
 /**
  * The case of the session for the table of ways to stop: `idle` for a session that waits at the prompt and `busy` for a session
  * that works. No valid line, and a line with no event, give null.

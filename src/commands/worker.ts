@@ -48,7 +48,7 @@ import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, 
 import { parseReset, resetOutput, resetWorker } from '../workers/reset.js';
 import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
-import { stopWorker, type StopOutcome } from '../workers/stop.js';
+import { stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
 import { resolveUsageTarget, type UsageCall, type UsageTargetOptions } from '../workers/usage-target.js';
 import { watchOutput, watchWorkers } from '../workers/watch.js';
 import { prepareLaunch } from './launch-checks.js';
@@ -396,7 +396,9 @@ const stopOutput = (id: string, outcome: StopOutcome): CommandOutput => {
       return {
         lines: [
           text(`Stopped the ${roles.worker} ${id}.`),
-          text(`The process ${outcome.pid} of the pane ${outcome.paneId} ended after ${outcome.way}.${outcome.state === null ? '' : ` The session was ${outcome.state}.`}`),
+          text(outcome.state === null
+            ? `The process ${outcome.pid} of the pane ${outcome.paneId} ended after ${outcome.way}${stopStateText(outcome)}.`
+            : `The process ${outcome.pid} of the pane ${outcome.paneId} ended after ${outcome.way}. The session was ${outcome.state}.`),
           text(outcome.pane === 'closed' ? 'The pane is closed.' : 'tmux closed the pane when the process ended.'),
         ],
         json: {
