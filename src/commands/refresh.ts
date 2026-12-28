@@ -81,7 +81,7 @@ const stateOf = (line: LastSeen): PlanState => {
 };
 
 /** A session with unknown state stays as it is, and the run goes on with the others. */
-const skipOf = (row: Omit<PlanRow, 'skip'>, error: Pick<CliError, 'message' | 'hint'>): PlanRow => {
+const skipOf = (row: Omit<PlanRow, 'skip'>, error: CliError): PlanRow => {
   const { warning, remedy } = skippedRefresh(row.role, row.id, error);
   return { ...row, skip: { warning, remedy } };
 };
@@ -104,7 +104,7 @@ const checkWorker = async (deps: Deps, { home }: RefreshTarget, panes: readonly 
   if (!folder.ok) return skipOf(owned, folder.error);
   const current = await readLiveSession(deps, { home, workerId: id, pid: pane.pid, again: commands.refresh });
   if (!current.ok) return skipOf(owned, current.error);
-  if (current.value.state === 'unknown') return skipOf(owned, { message: current.value.reason });
+  if (current.value.state === 'unknown') return skipOf(owned, failure(current.value.reason).error);
   return { ...owned, state: stateOf(current.value.line) };
 };
 
@@ -143,7 +143,7 @@ const checkSession = async (deps: Deps, target: RefreshTarget): Promise<CliResul
   if (current.state === 'unknown') {
     const session = await readOwnCoordinatorSession(deps, home);
     const resume = session.ok && session.value.state === 'valid' ? 'owned' : 'missing';
-    rows.push(skipOf({ ...row, resume }, { message: current.reason }));
+    rows.push(skipOf({ ...row, resume }, failure(current.reason).error));
     return ok({ caller, coordinatorPane, rows, folderQuestions: workerQuestions });
   }
   const launch = await coordinatorLaunchWords(deps, {

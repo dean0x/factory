@@ -3,7 +3,7 @@ import type { NodeReport } from '../comms/report-schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { writeInFolder } from '../core/safe-write.js';
-import { files, privateFile, reportLimits } from '../names.js';
+import { files, privateFile, reportLimits, roles } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { reportTextOf } from './build.js';
 
@@ -30,6 +30,6 @@ export const writeReportFile = async (deps: Deps, home: string, report: NodeRepo
     text,
   );
   if (!written.ok) return written;
-  if (Buffer.byteLength(text) > reportLimits.maxBytes) deps.warn('The parent node can not read a report of this size.');
+  if (Buffer.byteLength(text) > reportLimits.maxBytes) deps.warn(`The parent ${roles.node} can not read a report of this size.`);
   return ok('written');
 };

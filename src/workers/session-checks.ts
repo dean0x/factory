@@ -236,7 +236,7 @@ export const readLiveSession = async (deps: Deps, request: LiveSessionRequest): 
   const { home, workerId, pid, again } = request;
   const record = await readWorkerRecord(deps, home, workerId);
   if (!record.ok) return record;
-  if (record.value.state !== 'valid') return ok({ state: 'unknown', reason: 'the worker has no valid record' });
+  if (record.value.state !== 'valid') return ok({ state: 'unknown', reason: `the ${roles.worker} has no valid record` });
   const folder = await requireWorkerFolder(deps, record.value.record, again);
   if (!folder.ok) return folder;
   const hooks = await requireOwnHooks(deps, { folder: workerFolderOf(record.value.record), then: again, worker: workerId });
