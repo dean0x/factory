@@ -294,6 +294,29 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     expect(kept.map((shown) => shown.stdout)).toContain('put aside\n');
   }, LIFECYCLE_CASE_MS);
 
+  it('stops for a separate git repo below tracked files, and frees the worker after the named step', async () => {
+    await lab.node();
+    const lib = join(copyOf('alpha'), 'lib');
+    await mkdir(lib);
+    await writeFile(join(lib, 'a.txt'), 'tracked\n');
+    expect((await lab.box.git(copyOf('alpha'), ['add', 'lib/a.txt'])).code).toBe(0);
+    await commitWork('alpha');
+    for (const args of [['init', '-q'], ['add', 'a.txt'], ['commit', '-q', '-m', 'only here']]) {
+      expect((await lab.box.git(lib, args)).code).toBe(0);
+    }
+    expect((await lab.box.git(copyOf('alpha'), ['status', '--porcelain', '--untracked-files=all'])).stdout).toBe('');
+
+    const stopped = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(stopped.code, stopped.stderr).toBe(1);
+    expect(stopped.stdout).toMatch(/^\[FAIL\] STUCK: .*lib\/\.git is a separate git repo\./m);
+    await expectIntact('alpha');
+
+    await rename(join(lib, '.git'), join(lab.box.root, 'moved.git'));
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    expect(existsSync(copyOf('alpha'))).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
   it('names the patches of an open "git am" that the removal deletes', async () => {
     await lab.node();
     const copy = copyOf('alpha');

@@ -372,8 +372,9 @@ export const trackedFilesOf = async (
   deps: Deps,
   dir: string,
   maxCount: number = trackedFiles.maxCount,
+  options?: GitReadOptions & Pick<RunOptions, 'maxOutputBytes'>,
 ): Promise<CliResult<TrackedList>> => {
-  const result = await gitAt(deps, dir)(['ls-files', '-z']);
+  const result = await gitAt(deps, dir, options)(['ls-files', '-z']);
   if (!result.ok) {
     return result.error.message.endsWith(OUTPUT_TOO_LARGE)
       ? ok({ paths: [], reachedCap: true })
@@ -954,6 +955,45 @@ const compareMarked = async (
 
 /** The list includes every tracked path, not just marked paths. */
 const MAX_TRACKED_LIST_BYTES = 64 * 1024 * 1024;
+
+/** The most tracked files in whose folders the search looks for a `.git` entry. */
+const MAX_SEARCHED_FILES = 100_000;
+/** The folders that the search asks about at one time. */
+const SEARCH_BATCH = 64;
+
+export interface NestedRepos {
+  /** The folders that hold tracked files and a `.git` entry too, from the top folder of the work tree, sorted. */
+  readonly folders: readonly string[];
+  /** True when the repo tracks more files than the search reads, so a folder can be left. */
+  readonly reachedCap: boolean;
+}
+
+/**
+ * The separate git repos that `git status` of the work tree at `dir` does not show: git skips each `.git` entry, so a repo in a
+ * folder that holds tracked files has no line. A submodule is not in the answer: git knows it, and tracks no file below it.
+ */
+export const nestedReposOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<NestedRepos>> => {
+  const tracked = await trackedFilesOf(deps, dir, MAX_SEARCHED_FILES, { ...options, maxOutputBytes: MAX_TRACKED_LIST_BYTES });
+  if (!tracked.ok) return tracked;
+  const holders = new Set<string>();
+  for (const path of tracked.value.paths) {
+    // A folder that is in the set has each folder above it in the set too.
+    for (let at = path.lastIndexOf('/'); at > 0 && !holders.has(path.slice(0, at)); at = path.lastIndexOf('/', at - 1)) {
+      holders.add(path.slice(0, at));
+    }
+  }
+  const asked = [...holders];
+  const folders: string[] = [];
+  for (let at = 0; at < asked.length; at += SEARCH_BATCH) {
+    const batch = asked.slice(at, at + SEARCH_BATCH);
+    const entries = await Promise.all(batch.map((folder) => deps.fs.lstat(join(dir, folder, GIT_ENTRY))));
+    for (const [index, entry] of entries.entries()) {
+      if (!entry.ok) return entry;
+      if (entry.value !== null) folders.push(batch[index] ?? '');
+    }
+  }
+  return ok({ folders: folders.sort(), reachedCap: tracked.value.reachedCap });
+};
 
 /** Edits of marked paths that still exist. A missing sparse path does not count. */
 const markedChangesOf = async (deps: Deps, dir: string, options: GitReadOptions = {}): Promise<CliResult<readonly MarkedChange[]>> => {

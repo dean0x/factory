@@ -94,12 +94,15 @@ const ignoredLines = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'):
   return line === null ? [] : [text(line)];
 };
 
-/** The patches of an open `git am`. */
+/** The patches of an open `git am`, and a search for separate repos that did not look everywhere. */
 const unlistedLines = (unlisted: Unlisted | null, verb: 'deletes' | 'deleted'): readonly OutLine[] =>
   unlisted === null ? [] : unlistedText(unlisted, verb).map(text);
 
 /** The same facts for the JSON document. */
-const unlistedFacts = (unlisted: Unlisted | null) => ({ patches: unlisted?.patches?.names ?? [] });
+const unlistedFacts = (unlisted: Unlisted | null) => ({
+  patches: unlisted?.patches?.names ?? [],
+  ...(unlisted?.reposUnsearched === true ? { reposUnsearched: true } : {}),
+});
 
 const otherMoveLines = ({ otherPaths }: WorkerFileList, verb: 'Would move' | 'Moved', to: string): readonly OutLine[] => {
   const other = fileListText(shownOtherFiles(otherPaths), 'other', ['entry', 'entries']);
@@ -685,7 +688,7 @@ const dismissIdle = async (deps: Deps, options: DismissOptions, registry: Recipe
  * on no branch. The free ends the pane, reads the commits again under the state lock, gives each older commit that only the work
  * copy names a name in the clone, moves the files of the worker to a reviews folder, removes the work copy with the plain git command (no force), and deletes the last-seen line and the record. The removal also
  * deletes the ignored files of the work copy and the patches of an open `git am`, so the dry run and the free name them (read before
- * the removal). The branch stays.
+ * the removal). A separate git repo below tracked files counts as a changed file. The branch stays.
  *
  * A worker with a folder of the user has its own path (`dismissFolder`): the folder and its files stay. It gives back the values of
  * the user in the settings file, moves the files of the worker, and deletes the record.

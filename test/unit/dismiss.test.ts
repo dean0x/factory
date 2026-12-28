@@ -473,6 +473,50 @@ describe('dismiss: the commits that only a pseudo ref of the work copy names', (
   });
 });
 
+describe('dismiss: a git repo of its own below tracked files', () => {
+  const stuckOne =
+    'STUCK: 1 file is changed and not saved in Git: lib/.git. lib/.git is a separate git repo. No commit of the work copy holds its commits. ' +
+    `To keep them, move it out of the folder ${ALPHA}. Or delete it yourself.`;
+
+  it.each(['lib/a.txt', 'lib/deep/er/a.txt'])('stops the dry run and the free for the repo in a folder that holds %s', async (tracked) => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { tracked: { [ALPHA]: [tracked, 'top.txt'] } } });
+    made.deps.seedDir(`${ALPHA}/lib/.git`);
+    for (const change of [{}, { yes: true }]) {
+      const output = await outputOf(made, { words: ['alpha'], ...change });
+      expect(output.exitCode).toBe(1);
+      expect(output.lines.filter((line) => line.text.startsWith('STUCK:')).map((line) => line.text)).toEqual([stuckOne]);
+    }
+    await expectKept(made);
+  });
+
+  it('names the changed files and each such repo in one stop, with a step for each kind', async () => {
+    const made = await make({
+      workers: [{ id: 'alpha' }],
+      git: { tracked: { [ALPHA]: ['lib/a.txt', 'web/b.txt'] }, status: { [ALPHA]: ' M top.txt\0' } },
+    });
+    made.deps.seedDir(`${ALPHA}/lib/.git`);
+    made.deps.seedDir(`${ALPHA}/web/.git`);
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain(
+      'STUCK: 3 files are changed and not saved in Git: top.txt, lib/.git, web/.git. Commit it, or delete it yourself. ' +
+        'These are separate git repos: lib/.git, web/.git. No commit of the work copy holds their commits. ' +
+        `To keep them, move each one out of the folder ${ALPHA}. Or delete them yourself.`,
+    );
+  });
+
+  it('leaves a submodule alone: git knows it, and no tracked file is below it', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { tracked: { [ALPHA]: ['lib/sub', 'lib/a.txt'] } } });
+    made.deps.seed(`${ALPHA}/lib/sub/.git`, 'gitdir: elsewhere\n');
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).not.toContain('STUCK:');
+  });
+
+  it('says that it did not look in each folder when git names more tracked files than it reads', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { lsFilesOverflow: true } });
+    const line = 'Factory did not look for a separate git repo in the folders of the tracked files: the list is too large.';
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain(line);
+    expect(textOf(await outputOf(made, { words: ['alpha'], yes: true }))).toContain(line);
+  });
+});
+
 describe('dismiss: an open "git am" of the work copy', () => {
   const folder = `${adminOf('alpha')}/rebase-apply`;
   const withPatches = async (marker: string): Promise<Made> => {
