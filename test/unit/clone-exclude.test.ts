@@ -1,4 +1,9 @@
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { Deps } from '../../src/core/deps.js';
+import { createNodeDeps } from '../../src/core/node-deps.js';
 import { cloneExclude } from '../../src/names.js';
 import { ensureCloneExclude } from '../../src/workers/exclude.js';
 import { createFakeDeps, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
@@ -18,8 +23,8 @@ const make = (repo: FakeRepo = {}, exclude: string | null = TEMPLATE): FakeDeps 
   return deps;
 };
 
-const added = async (deps: FakeDeps) => {
-  const result = await ensureCloneExclude(deps, CLONE);
+const added = async (deps: Deps, clone = CLONE) => {
+  const result = await ensureCloneExclude(deps, clone);
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
 };
@@ -41,6 +46,25 @@ describe('the exclude entry of a clone', () => {
     expect(deps.files.get(EXCLUDE)).toBe(`*.log\nbuild/\n${ENTRY}\n`);
   });
 
+  it('keeps every byte and the file mode when it adds the entry once', async () => {
+    const clone = await mkdtemp(join(tmpdir(), 'factory-exclude-'));
+    const path = join(clone, '.git', 'info', 'exclude');
+    const { run } = createFakeDeps({ run: gitHandler({ repos: { [clone]: {} } }).handler });
+    const deps = { ...createNodeDeps(), run };
+    try {
+      const original = Buffer.concat([Buffer.from('*.log\r\npattern-'), Buffer.from([0xe9])]);
+      await mkdir(join(clone, '.git', 'info'), { recursive: true });
+      await writeFile(path, original);
+      await chmod(path, 0o640);
+      expect(await added(deps, clone)).toBe('added');
+      expect(await added(deps, clone)).toBe('present');
+      expect(await readFile(path)).toEqual(Buffer.concat([original, Buffer.from(`\n${ENTRY}\n`)]));
+      expect((await stat(path)).mode & 0o777).toBe(0o640);
+    } finally {
+      await rm(clone, { recursive: true });
+    }
+  });
+
   it('writes the entry alone into an empty file', async () => {
     const deps = make({}, '');
     await added(deps);
@@ -54,7 +78,8 @@ describe('the exclude entry of a clone', () => {
     const calls: string[] = [];
     expect(await added(withFsWatch(deps, (method) => calls.push(method)))).toBe('present');
     expect(deps.files.get(EXCLUDE)).toBe(after);
-    expect(calls.filter((method) => method === 'rename' || method === 'writeText' || method === 'writeTextAtomic')).toEqual([]);
+    const writes = ['appendLine', 'rename', 'writeText', 'writeTextAtomic'];
+    expect(calls.filter((method) => writes.includes(method))).toEqual([]);
     expect((after ?? '').split('\n').filter((line) => line === ENTRY)).toHaveLength(1);
   });
 
@@ -79,31 +104,12 @@ describe('the exclude entry of a clone', () => {
     expect(deps.files.get(EXCLUDE)).toBe(`${text}${ENTRY}\n`);
   });
 
-  /** The permission bits that the call gives to the new exclude file: the mode of the atomic write. */
-  const modeOfNewFile = async (deps: FakeDeps): Promise<number | undefined> => {
-    let given: number | undefined;
-    const fs = {
-      ...deps.fs,
-      writeTextAtomic: async (path: string, text: string, mode: number) => {
-        if (path === EXCLUDE) given = mode;
-        return deps.fs.writeTextAtomic(path, text, mode);
-      },
-    };
-    await added({ ...deps, fs });
-    return given;
-  };
-
   it('makes the info folder and the file when the repo has none, with the usual permission bits', async () => {
     const deps = make({}, null);
-    expect(await modeOfNewFile(deps)).toBe(cloneExclude.fileMode);
+    await added(deps);
+    expect(deps.modes.get(EXCLUDE)).toBe(0o644);
     expect(deps.files.get(EXCLUDE)).toBe(`${ENTRY}\n`);
     expect(deps.modes.get('/w/web/.git/info')).toBe(cloneExclude.folderMode);
-  });
-
-  it('keeps the permission bits of a file that exists', async () => {
-    const deps = make();
-    deps.modes.set(EXCLUDE, 0o640);
-    expect(await modeOfNewFile(deps)).toBe(0o640);
   });
 
   it('writes into the common git folder, so every work tree of the repo shares the entry', async () => {

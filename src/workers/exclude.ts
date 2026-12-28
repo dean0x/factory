@@ -15,10 +15,10 @@ import { cloneExclude } from '../names.js';
 
 export type ExcludeOutcome = 'added' | 'present';
 
-/** The text of the exclude file and its permission bits. A file that does not exist has no text and no bits. */
+/** The text of the exclude file and whether the file exists. */
 interface Current {
   readonly text: string;
-  readonly mode: number | null;
+  readonly exists: boolean;
 }
 
 /** True when a line of the text is the entry. A line end of Windows and blanks at the end of a line do not count. */
@@ -26,16 +26,16 @@ const hasEntry = (text: string): boolean => text.split('\n').some((line) => line
 
 /** Read the exclude file. A file that does not exist is an empty text. */
 const readCurrent = async (deps: Deps, file: string): Promise<CliResult<Current>> => {
-  const info = await deps.fs.statInfo(file);
+  const info = await deps.fs.stat(file);
   if (!info.ok) return info;
-  if (info.value === null) return ok({ text: '', mode: null });
-  if (info.value.kind !== 'file') return failure(`cannot use ${file}: it is not a file`);
+  if (info.value === null) return ok({ text: '', exists: false });
+  if (info.value !== 'file') return failure(`cannot use ${file}: it is not a file`);
   const text = await deps.fs.readTextLimited(file, cloneExclude.maxBytes);
-  return text.ok ? ok({ text: text.value, mode: info.value.mode }) : text;
+  return text.ok ? ok({ text: text.value, exists: true }) : text;
 };
 
 /**
- * Make sure the exclude file of the clone has the entry. Every line that the file has stays, and the entry goes at the end,
+ * Make sure the exclude file of the clone has the entry. Every byte that the file has stays, and the entry goes at the end,
  * once. A file that has the entry is not written. The write holds a lock file beside the file, and it reads the file again
  * under the lock, so two commands that run at the same time do not lose a write. The value says whether the call added the entry.
  */
@@ -57,13 +57,11 @@ export const ensureCloneExclude = async (deps: Deps, clone: string): Promise<Cli
     const current = await readCurrent(deps, file);
     if (!current.ok) return current;
     if (hasEntry(current.value.text)) return ok('present');
-    const { text } = current.value;
+    const { text, exists } = current.value;
     const separator = text === '' || text.endsWith('\n') ? '' : '\n';
-    const written = await writeInFolder(
-      deps,
-      { ...target, mode: current.value.mode ?? cloneExclude.fileMode },
-      `${text}${separator}${cloneExclude.entry}\n`,
-    );
+    const written = exists
+      ? await deps.fs.appendLine(file, `${separator}${cloneExclude.entry}`)
+      : await writeInFolder(deps, target, `${cloneExclude.entry}\n`);
     return written.ok ? ok('added') : written;
   });
 };
