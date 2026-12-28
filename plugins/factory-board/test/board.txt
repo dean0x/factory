@@ -10,13 +10,13 @@
 │ ?             ?                                                                                  │
 │ 30d in 48k  |  30d out 12k                                                                       │
 │ ?              ?                                                                                 │
-│ Model    7d   30d                                                                                │
-│ model-1  1k   1k                                                                                 │
-│ model-2  950  950                                                                                │
-│ model-3  900  900                                                                                │
-│ model-4  850  850                                                                                │
-│ Total    30k  60k                                                                                │
-│ 15 more models                                                                                   │
+│ Model    7d     30d                                                                              │
+│ model-1  1k     1k                                                                               │
+│ model-2  950    950                                                                              │
+│ model-3  900    900                                                                              │
+│ model-4  850    850                                                                              │
+│ Others   26.3k  56.3k                                                                            │
+│ Total    30k    60k                                                                              │
 │ Claude cache 7d: 75%                                                                             │
 │ Codex cache 7d: 50%                                                                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
