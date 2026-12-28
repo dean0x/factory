@@ -311,6 +311,57 @@ it('shows session notices in the result text and JSON without the run token', as
   expect(`${text.out}${text.err}${json.out}${json.err}`).not.toContain(token);
 });
 
+describe('refresh --result after a folder question', () => {
+  const WAIT = { status: 'trust-wait', warning: 'worker alpha: waits on a folder question', remedy: 'Answer the question.' } as const;
+  const RESUMED = { role: 'coordinator', id: NODE, status: 'resumed' } as const;
+  const START = Date.parse('2030-01-02T03:00:00Z');
+  const waiting = async (lab: Lab, outcomes: readonly object[]) => {
+    const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
+    const record = value(await claimRefreshRun(lab.deps, HOME, token));
+    lab.deps.seed(RUN_FILE, JSON.stringify({ ...record, state: 'done', outcomes }));
+  };
+  const event = async (lab: Lab, session: string, name: HookEvent, owner: string) => {
+    lab.deps.advance(Math.max(0, START + 60_000 - lab.deps.now().getTime()));
+    value(await writeLastSeen(lab.deps, HOME, session, { kind: 'event', event: name }, owner));
+  };
+
+  it('keeps the question as the reason while the session wrote no later event', async () => {
+    const lab = await make();
+    await waiting(lab, [{ role: 'worker', id: 'alpha', ...WAIT }]);
+    await event(lab, ALPHA, 'SessionStart', 'alpha');
+    const result = await lab.run('--result');
+    expect(result.code).toBe(3);
+    expect(result.out).toContain('Answer the question.');
+    expect(result.out).toContain('The coordinator is not restarted. When no folder question is open, run "factory refresh" again.');
+  });
+
+  it('shows the later resume of a worker, and that the coordinator is left', async () => {
+    const lab = await make();
+    await waiting(lab, [{ role: 'worker', id: 'alpha', ...WAIT }]);
+    await event(lab, ALPHA, 'UserPromptSubmit', 'alpha');
+    const before = lab.deps.files.get(RUN_FILE);
+    const result = await lab.run('--result');
+    const json = await lab.run('--result', '--json');
+    expect(result.code).toBe(3);
+    expect(result.out).toContain('worker alpha: the folder question is answered, and the session runs again.');
+    expect(result.out).not.toContain('Answer the question.');
+    expect(result.out).toContain('The coordinator is not restarted.');
+    expect(JSON.parse(json.out)).toMatchObject({ outcomes: [{ id: 'alpha', status: 'trust-wait', answered: true }] });
+    expect(lab.deps.files.get(RUN_FILE)).toBe(before);
+    expectNoAct(lab);
+  });
+
+  it('exits 0 when the coordinator runs again after its question', async () => {
+    const lab = await make();
+    await waiting(lab, [{ role: 'worker', id: 'alpha', status: 'resumed' }, { ...RESUMED, ...WAIT }]);
+    await event(lab, COORDINATOR, 'Stop', NODE);
+    const result = await lab.run('--result');
+    expect(result.code, result.out).toBe(0);
+    expect(result.out).toContain(`coordinator ${NODE}: the folder question is answered, and the session runs again.`);
+    expect(result.out).not.toContain('is not restarted');
+  });
+});
+
 it('tells the owner how to inspect and recover an interrupted coordinator action', async () => {
   const lab = await make();
   const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));

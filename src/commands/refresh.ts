@@ -8,17 +8,18 @@ import { ADD_DIR_FLAG } from '../launch/argv.js';
 import { runnerWindowArgs, runnerWindowExitArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import {
-  commands, commandText, env, flags, flagText, program,
+  commands, commandText, env, flags, flagText, lastSeen, program,
   refreshText, refreshWait, refreshWords, roles, schemaIds,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, type LastSeen } from '../workers/last-seen.js';
 import { runsInside, workersWithPanes } from '../workers/lifecycle.js';
-import { readPanes, requireCoordinatorPane } from '../workers/panes.js';
+import { readCoordinatorPane, readPanes, requireCoordinatorPane } from '../workers/panes.js';
 import {
   cancelRefreshRun, cleanRefreshText, failUnclaimedRefreshRun, readRefreshRun, refreshActingRemedy, refreshResultCommand, refreshRunIsLive, scheduleRefreshRun, skippedRefresh,
-  type RefreshCaller, type RefreshFault, type RefreshRole, type RefreshRunRecord, type RefreshWorkerPlan,
+  type RefreshCaller, type RefreshFault, type RefreshOutcome, type RefreshRole, type RefreshRunRecord, type RefreshWorkerPlan,
 } from '../workers/refresh-record.js';
+import { showsTrustQuestion } from '../workers/confirm.js';
 import { requireWorkerFolder } from '../workers/folder.js';
 import { withOwnProxies } from '../workers/launch.js';
 import { refreshExitCode, runRefresh, type RefreshTarget } from '../workers/refresh-run.js';
@@ -190,8 +191,51 @@ const dryOutput = (plan: RefreshPlan, warnings: readonly string[]): CommandOutpu
   ], { dryRun: true, ...plan, rows: publicRows, idleCapMs: refreshWait.idleCapMs, pollMs: refreshWait.intervalMs, warnings: [END_WARNING, INPUT_WARNING, INPUT_ADVICE, ...warnings] }, 0, warnings);
 };
 
+const sessionKey = ({ role, id }: Pick<RefreshOutcome, 'role' | 'id'>): string => `${role} ${id}`;
+
+/** The live pane of a session of the run, or null for no such pane or more than one. */
+const livePaneOf = async (deps: Deps, panes: readonly PaneRow[], { role, id }: RefreshOutcome, session: string) => {
+  if (role === roles.coordinator) {
+    const pane = await readCoordinatorPane(deps, session);
+    return pane.ok && pane.value !== null && !pane.value.dead ? pane.value : null;
+  }
+  const [pane, ...others] = panes.flatMap((row) => (row.worker === id && !row.dead ? [row] : []));
+  return pane === undefined || others.length > 0 ? null : pane;
+};
+
+/** True when the live session wrote an event that comes only after the folder question. A read that fails is no answer. */
+const isAnswered = async (deps: Deps, home: string, panes: readonly PaneRow[], outcome: RefreshOutcome, session: string): Promise<boolean> => {
+  const pane = await livePaneOf(deps, panes, outcome, session);
+  if (pane === null) return false;
+  const seen = outcome.role === roles.coordinator
+    ? await readLiveCoordinator(deps, home, pane.pid)
+    : await readLiveSession(deps, { home, workerId: outcome.id, pid: pane.pid, again: commands.refresh });
+  if (!seen.ok || seen.value.state !== 'valid') return false;
+  const event = seen.value.line[lastSeen.keys.event];
+  if (event === 'UserPromptSubmit' || event === 'PreToolUse' || event === 'Stop') return true;
+  return event === 'Notification' && !(await showsTrustQuestion(deps, pane.paneId));
+};
+
+/** The sessions of the run that waited at a folder question and run now. The record keeps what the run saw. */
+const answeredSessions = async (deps: Deps, home: string, record: RefreshRunRecord, registry: RecipeRegistry): Promise<ReadonlySet<string>> => {
+  const waits = record.outcomes.filter(({ status }) => status === 'trust-wait');
+  if (waits.length === 0) return new Set();
+  const config = await loadConfig(deps, home, registry);
+  if (!config.ok) return new Set();
+  const session = config.value.core.node.id;
+  const panes = await readPanes(deps, session, home, refreshResultCommand);
+  if (!panes.ok || panes.value === null) return new Set();
+  const answered = new Set<string>();
+  for (const outcome of waits) {
+    if (await isAnswered(deps, home, panes.value, outcome, session)) answered.add(sessionKey(outcome));
+  }
+  return answered;
+};
+
 /** Project public fields. The record itself must never go to the output renderer. */
-const resultOutput = (record: RefreshRunRecord, missedClaim: boolean, warnings: readonly string[] = []): CommandOutput => {
+const resultOutput = (
+  record: RefreshRunRecord, missedClaim: boolean, answered: ReadonlySet<string> = new Set(),
+): CommandOutput => {
   const { runId, caller, actingRole, token } = record;
   const state = missedClaim ? 'failed' : record.state;
   const clean = (line: string) => cleanRefreshText(line, token);
@@ -202,18 +246,26 @@ const resultOutput = (record: RefreshRunRecord, missedClaim: boolean, warnings: 
     role, id: clean(id), status,
     ...(notices === undefined ? {} : { notices: notices.map(clean) }),
     ...('warning' in detail ? cleanFault(detail) : {}),
+    ...(answered.has(sessionKey({ role, id })) ? { answered: true } : {}),
   }));
+  // A worker at a folder question ends the run before the coordinator phase.
+  const coordinatorLeft = record.state === 'done' && record.outcomes.some(({ status }) => status === 'trust-wait') &&
+    !record.outcomes.some(({ role }) => role === roles.coordinator);
   const lines: OutLine[] = [text(`Refresh ${runId}: ${state}`)];
   for (const outcome of outcomes) {
     const session = `${outcome.role} ${outcome.id}`;
-    if (outcome.warning === undefined) lines.push(text(`${session}: ${outcome.status}`));
+    if (outcome.answered === true) lines.push(text(`${session}: the folder question is answered, and the session runs again.`));
+    else if (outcome.warning === undefined) lines.push(text(`${session}: ${outcome.status}`));
     else if (outcome.status === 'skipped') lines.push(text(`${outcome.warning} ${outcome.remedy}`));
     else lines.push(text(`${session}: ${outcome.warning} ${outcome.remedy}`));
     for (const notice of outcome.notices ?? []) lines.push(text(`${session}: ${notice}`));
   }
+  if (coordinatorLeft) lines.push(text(`The ${roles.coordinator} is not restarted. When no folder question is open, run "${REFRESH}" again.`));
   if (fault !== null) lines.push(text(`${fault.warning}. ${fault.remedy}`));
   if (acting !== null) lines.push(text(`acting: ${actingRole} ${acting}. ${clean(refreshActingRemedy(record))}`));
-  return output(lines, { runId, caller, state, acting, actingRole, outcomes, fault, warnings }, refreshExitCode(record), warnings);
+  const open = record.outcomes.filter((outcome) => !answered.has(sessionKey(outcome)));
+  const exitCode = coordinatorLeft ? refreshExitCode(record) : refreshExitCode({ ...record, outcomes: open });
+  return output(lines, { runId, caller, state, acting, actingRole, outcomes, fault, warnings: [] }, exitCode);
 };
 
 /** Use the same absolute program words as the board pane. Do not repeat tmux diagnostics that can contain the token. */
@@ -275,7 +327,7 @@ export const runRefreshCommand = async (deps: Deps, options: RefreshOptions, reg
     if (!read.ok) return read;
     if (read.value === null) return ok(output([text('There is no refresh run record.')], { state: 'absent' }));
     const missedClaim = read.value.state === 'scheduled' && deps.now().getTime() >= read.value.deadlines.claimMs;
-    return ok(resultOutput(read.value, missedClaim));
+    return ok(resultOutput(read.value, missedClaim, await answeredSessions(deps, home, read.value, registry)));
   }
   const checked = await checkPlan(deps, home, registry);
   if (!checked.ok) return checked;
