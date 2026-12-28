@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
+import { runWatch } from '../../src/commands/watch.js';
+import { ok } from '../../src/core/result.js';
+import { recipes } from '../../src/recipes/index.js';
 import { createFakeDeps, exited, registerRoot } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { recordedScreen } from '../helpers/screens.js';
@@ -10,7 +13,7 @@ const home = '/placeholder/user';
 const cwd = '/placeholder/project';
 const at = Date.parse('2026-12-25T10:00:00Z');
 const session = (pane: number, status = 'idle') => ({
-  kind: 'interactive', pid: 4100 + pane, cwd, name: `demo_s${pane}`, status,
+  kind: 'interactive', pid: 4100 + pane, cwd, name: `demo_s${pane}`, status, waitingFor: null as string | null,
   sessionId: `00000000-0000-4000-8000-${String(pane).padStart(12, '0')}`,
 });
 type Row = ReturnType<typeof session>;
@@ -31,7 +34,7 @@ const call = async (args: readonly string[], deps: Fake) => {
 };
 
 const fixture = (initial: readonly Row[], pane = '%9') => {
-  const world = { rows: initial, listErrors: 0, folderQuestion: false, onSleep: () => {} };
+  const world = { rows: initial, listErrors: 0, folderQuestion: false, unlistedPids: new Set<number>(), onSleep: () => {} };
   const fake = createFakeDeps({ cwd, env: { HOME: home }, now: new Date(at), run: ({ command, args }) => {
     if (command === 'claude') return world.listErrors-- > 0 ? exited(1) : exited(0, JSON.stringify(world.rows));
     if (command === 'ps') return exited(0, world.rows.map(({ pid }) => `${pid} 1 S`).join('\n'));
@@ -40,15 +43,26 @@ const fixture = (initial: readonly Row[], pane = '%9') => {
     if (command === 'tmux') return exited(0, world.rows.map(({ pid }) => `%${pid - 4100}|${pid}|0|`).join('\n'));
     return exited(1);
   } });
-  const deps = { ...fake, env: { ...fake.env, TMUX_PANE: pane }, sleep: async (ms: number) => {
-    await fake.sleep(ms);
-    world.onSleep();
-  } };
+  const deps = { ...fake, env: { ...fake.env, TMUX_PANE: pane },
+    isRunning: (pid: number) => ok(world.unlistedPids.has(pid) || world.rows.some((row) => row.pid === pid)),
+    sleep: async (ms: number) => {
+      await fake.sleep(ms);
+      world.onSleep();
+    },
+  };
   const answer = (row: Row, text: string, offset = 0, stopReason = 'end_turn') => {
     fake.seed(path(row), record(row, offset, 'assistant', { role: 'assistant', stop_reason: stopReason, content: [{ type: 'text', text }] }));
   };
   const watch = (args: readonly string[] = ['--json'], from = pane) => call(['watch', ...args], { ...deps, env: { ...deps.env, TMUX_PANE: from } });
   return { world, fake, deps, answer, watch };
+};
+
+const run = async ({ deps }: ReturnType<typeof fixture>, ids: readonly string[] = []) => {
+  const report = await runWatch(deps, ids, recipes);
+  expect(report.ok).toBe(true);
+  if (!report.ok) return null;
+  expect((await report.value.afterOutput?.())?.ok).toBe(true);
+  return report.value.json;
 };
 
 const states = (out: string) => (JSON.parse(out) as { sessions: unknown }).sessions;
@@ -174,6 +188,121 @@ it('reports a new idle worker and a folder question in one poll', async () => {
   ]);
 });
 
+it('reports two subagent permission questions with the same main turn', async () => {
+  const first = { ...waits(alpha), waitingFor: 'Read the first file?' };
+  const setup = fixture([first]);
+  setup.answer(alpha, 'Before the questions.', 0, 'tool_use');
+  expect(await run(setup)).toMatchObject({ sessions: [{ state: 'waits', waitingFor: first.waitingFor }] });
+  const main = await setup.fake.fs.readText(path(alpha));
+  if (!main.ok) throw new Error('missing transcript');
+  const reply = JSON.parse(record(alpha, 1000, 'user', { content: 'Yes' })) as Record<string, unknown>;
+  setup.fake.seed(path(alpha), `${main.value}${JSON.stringify({ ...reply, isSidechain: true })}\n`);
+  const second = { ...first, waitingFor: 'Read the second file?' };
+  setup.world.rows = [second];
+  setup.world.onSleep = () => setup.fake.setParentPid(1);
+  expect(await run(setup)).toMatchObject({ sessions: [{ state: 'waits', waitingFor: second.waitingFor }] });
+});
+
+it('does not repeat an open question after a parallel tool result', async () => {
+  const setup = fixture([waits(alpha)]);
+  const tool = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input });
+  const ask = record(alpha, 1000, 'assistant', { role: 'assistant', content: [
+    tool('question', 'AskUserQuestion', { questions: [{ question: 'Which box?' }] }), tool('parallel', 'Read', {}),
+  ] });
+  setup.fake.seed(path(alpha), ask);
+  expect(await run(setup)).toMatchObject({ sessions: [{ state: 'waits', question: 'Which box?' }] });
+  setup.fake.seed(path(alpha), ask + record(alpha, 2000, 'user', { content: [{ type: 'tool_result', tool_use_id: 'parallel' }] }));
+  setup.world.onSleep = () => { setup.world.rows = [waits(alpha), beta]; };
+  expect(await run(setup)).toMatchObject({ sessions: [expect.objectContaining({ pane: '%2', state: 'ready' })] });
+});
+
+it('reports an identical question again after a poll at work', async () => {
+  const setup = fixture([waits(alpha)]);
+  await run(setup);
+  setup.world.rows = [busy(alpha)];
+  setup.world.onSleep = () => { setup.world.rows = [waits(alpha)]; };
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%1', state: 'waits' }] });
+});
+
+it('keeps a question re-armed after a different session ends the watch', async () => {
+  const setup = fixture([waits(alpha)]);
+  await run(setup);
+  setup.world.rows = [busy(alpha), beta];
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%2', state: 'ready' }] });
+  setup.world.rows = [waits(alpha), beta];
+  setup.world.onSleep = () => setup.fake.setParentPid(1);
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%1', state: 'waits' }] });
+});
+
+it('does not report an old answer again after a question', async () => {
+  const setup = fixture([waits(alpha)]);
+  setup.answer(alpha, 'Old answer.');
+  await run(setup);
+  setup.world.rows = [alpha];
+  setup.world.onSleep = () => { setup.world.rows = [alpha, beta]; };
+  expect(await run(setup)).toMatchObject({ sessions: [expect.objectContaining({ pane: '%2', state: 'ready' })] });
+});
+
+it('reports the end of a session seen only at work in a prior watch', async () => {
+  const setup = fixture([]);
+  setup.world.onSleep = () => { setup.world.rows = [busy(alpha), beta]; };
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%2', state: 'ready' }] });
+  setup.world.rows = [beta];
+  setup.world.onSleep = () => setup.fake.setParentPid(1);
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%1', state: 'ended' }] });
+});
+
+it('uses the same caller mark outside tmux after the shell changes', async () => {
+  const setup = fixture([caller, alpha], '');
+  const { deps, fake, world } = setup;
+  deps.run = (command, args, options) => {
+    if (command === 'ps' && args.includes('lstart=')) return Promise.resolve(exited(0, 'Fri Dec 25 09:00:00 2026\n'));
+    if (command === 'ps' && !args.includes('stat=')) {
+      return Promise.resolve(exited(0, args[1] === String(deps.parentPid()) ? String(caller.pid) : '1'));
+    }
+    return fake.run(command, args, options);
+  };
+  setup.answer(alpha, 'Old answer.');
+  await run(setup, ['%1']);
+  fake.setParentPid(5300);
+  world.onSleep = () => setup.answer(alpha, 'A new answer.', 20_000);
+  expect(await run(setup, ['%1'])).toMatchObject({ sessions: [{ state: 'done', text: 'A new answer.' }] });
+});
+
+it('does not report an old session to a new caller that reuses a PID', async () => {
+  const setup = fixture([alpha], '');
+  const { deps, fake, world } = setup;
+  let start = 'Fri Dec 25 09:00:00 2026\n';
+  deps.run = (command, args, options) => command === 'ps' && args.includes('lstart=')
+    ? Promise.resolve(exited(0, start)) : fake.run(command, args, options);
+  await run(setup, ['%1']);
+  start = 'Fri Dec 25 09:30:00 2026\n';
+  world.rows = [waits(beta)];
+  expect(await run(setup)).toMatchObject({ sessions: [expect.objectContaining({ pane: '%2', state: 'waits' })] });
+});
+
+it.each([false, true])('does not repeat an answer after a refresh (late listing: %s)', async (late) => {
+  const setup = fixture([alpha]);
+  setup.answer(alpha, 'Before refresh.');
+  await run(setup, ['%1']);
+  const refreshed = { ...alpha, pid: 4103 };
+  setup.world.rows = late ? [] : [refreshed];
+  expect(await run(setup)).toMatchObject({ sessions: [expect.objectContaining({ pid: alpha.pid, state: 'ended' })] });
+  setup.world.rows = [refreshed];
+  setup.world.onSleep = () => setup.answer(refreshed, 'After refresh.', 20_000);
+  expect(await run(setup)).toMatchObject({ sessions: [{ pid: refreshed.pid, state: 'done', text: 'After refresh.' }] });
+});
+
+it('does not share an answer with a second process while the first still runs', async () => {
+  const setup = fixture([alpha]);
+  setup.answer(alpha, 'First answer.');
+  await run(setup, ['%1']);
+  setup.world.rows = [{ ...alpha, pid: 4103 }];
+  setup.world.unlistedPids.add(alpha.pid);
+  setup.world.onSleep = () => setup.fake.setParentPid(1);
+  expect(await run(setup, ['%3'])).toMatchObject({ sessions: [{ pane: '%3', state: 'done', text: 'First answer.' }] });
+});
+
 it('reports a second question even when the last text answer is the same', async () => {
   const { watch, fake, answer } = fixture([waits(alpha)]);
   answer(alpha, 'One answer.');
@@ -222,13 +351,13 @@ it('leaves the marks for other session IDs in place', async () => {
   const { fake, answer, watch } = fixture([alpha, beta]);
   answer(alpha, 'First.'); answer(beta, 'Second.');
   await watch(['%2']);
-  const before = JSON.parse(memoryOf(fake)?.[1] ?? '{}') as Record<string, unknown>;
+  const before = JSON.parse(memoryOf(fake)?.[1] ?? '{}') as { marks: Record<string, unknown> };
   answer(beta, 'A later answer.', 1000);
   await watch(['%1']);
   const memory = memoryOf(fake);
-  const after = JSON.parse(memory?.[1] ?? '{}') as Record<string, unknown>;
-  expect(before['%2:4102']).toEqual({ state: 'done', atMs: at });
-  expect(after['%2:4102']).toEqual(before['%2:4102']);
+  const after = JSON.parse(memory?.[1] ?? '{}') as { marks: Record<string, unknown> };
+  expect(before.marks['%2:4102']).toEqual({ state: 'done', atMs: at, sessionId: beta.sessionId, questionHash: null });
+  expect(after.marks['%2:4102']).toEqual(before.marks['%2:4102']);
   expect(memory?.[1]).not.toContain('Second.');
   expect(await fake.fs.statInfo(memory?.[0] ?? '')).toMatchObject({ value: { mode: 0o600 } });
 });

@@ -10,15 +10,32 @@ import type { LiveSession } from './live.js';
 const maxBytes = 1_048_576;
 const panePattern = /^%[0-9]{1,10}$/;
 const markState = z.enum(['seen', 'ready', 'done', 'waits']);
+const answerTime = z.number().int();
+const sessionId = z.string().min(1).max(128);
 const markSchema = z.object({
   state: markState,
-  atMs: z.number().int().nullable(),
+  atMs: answerTime.nullable(),
+  sessionId: z.union([sessionId, z.literal('')]),
+  questionHash: z.string().regex(/^[a-f0-9]{16}$/).nullable(),
 });
 const keyPattern = /^(%[0-9]{1,10}|-):([1-9][0-9]{0,9})$/;
-const memorySchema = z.record(z.string().regex(keyPattern), markSchema);
+const memorySchema = z.object({
+  marks: z.record(z.string().regex(keyPattern), markSchema),
+  retired: z.record(sessionId, answerTime),
+});
+const maxRetired = 1024;
 export type WatchMarkState = z.infer<typeof markState>;
 export type WatchMark = Readonly<z.infer<typeof markSchema>>;
 type Marks = ReadonlyMap<string, WatchMark>;
+export interface WatchMemory {
+  readonly marks: Marks;
+  readonly retired: ReadonlyMap<string, number>;
+}
+
+export const sameWatchMark = (a: WatchMark | undefined, b: WatchMark | undefined): boolean =>
+  a?.state === b?.state && a?.atMs === b?.atMs && a?.sessionId === b?.sessionId && a?.questionHash === b?.questionHash;
+
+export const rearmWatchMark = (mark: WatchMark): WatchMark => ({ ...mark, state: 'seen', questionHash: null });
 
 export type WatchIdentity = Pick<LiveSession, 'paneId' | 'pid'>;
 
@@ -37,54 +54,69 @@ const serverPid = (value: string | undefined): string | undefined => {
   return pid !== undefined && Number(pid) <= 2_147_483_647 ? pid : undefined;
 };
 
-export const watchMemoryPath = (deps: Deps, pane: string, parent: number): string | null => {
-  if (!panePattern.test(pane)) return userStatePathOf(deps, watchMemoryFiles.parent(parent));
+export const hasWatchPane = (pane: string): boolean => panePattern.test(pane);
+
+export const watchMemoryPath = (deps: Deps, pane: string, caller: number, startedAt?: number): string | null => {
+  if (!hasWatchPane(pane)) return userStatePathOf(deps, watchMemoryFiles.parent(caller, startedAt));
   const server = serverPid(deps.env.TMUX);
   const id = pane.slice(1);
   return userStatePathOf(deps, watchMemoryFiles.pane(server === undefined ? id : `${server}-${id}`));
 };
 
-const parseMarks = (text: string | null): Marks | null => {
+const parseMemory = (text: string | null): WatchMemory | null => {
   if (text === null) return null;
   const json = parseJsonText(text);
   if (!json.ok) return null;
   const parsed = memorySchema.safeParse(json.value);
-  return parsed.success ? new Map(Object.entries(parsed.data)) : null;
+  return parsed.success ? {
+    marks: new Map(Object.entries(parsed.data.marks)), retired: new Map(Object.entries(parsed.data.retired)),
+  } : null;
 };
 
-export const readWatchMemory = async (deps: Deps, path: string): Promise<Marks | null> => {
+export const readWatchMemory = async (deps: Deps, path: string): Promise<WatchMemory | null> => {
   const read = await readPrivateText(deps, path, maxBytes);
-  return read.ok ? parseMarks(read.value) : null;
+  return read.ok ? parseMemory(read.value) : null;
 };
 
 export interface WatchUpdates {
   readonly seed: Marks | null;
+  readonly seen: Marks;
+  readonly rearmed: Marks;
   readonly reports: Marks;
-  /** The marks before the report, so a new question with no turn time can replace an old finish. */
   readonly before: Marks;
-  /** Remove only these rows, and only if another watch did not change them. */
   readonly gone: Marks;
+  /** Gone rows whose answer times can follow a resumed conversation. */
+  readonly retire: ReadonlySet<string>;
 }
 
 export const saveWatchMemory = async (deps: Deps, path: string, updates: WatchUpdates): Promise<CliResult<void>> => {
-  if (updates.seed === null && updates.reports.size === 0 && updates.gone.size === 0) return ok(undefined);
+  const { seed, seen, rearmed, reports, before, gone, retire } = updates;
+  if (seed === null && seen.size + rearmed.size + reports.size + gone.size === 0) return ok(undefined);
   const saved = await changePrivateFile(deps, path, maxBytes, async (text) => {
-    const rows = new Map(parseMarks(text));
-    for (const [key, gone] of updates.gone) {
-      const mark = rows.get(key);
-      if (mark?.state === gone.state && mark.atMs === gone.atMs) rows.delete(key);
+    const memory = parseMemory(text);
+    const rows = new Map(memory?.marks);
+    const retired = new Map(memory?.retired);
+    for (const [key, mark] of gone) {
+      if (!sameWatchMark(rows.get(key), mark)) continue;
+      rows.delete(key);
+      if (retire.has(key) && mark.sessionId !== '' && mark.atMs !== null) {
+        const atMs = Math.max(retired.get(mark.sessionId) ?? mark.atMs, mark.atMs);
+        retired.delete(mark.sessionId);
+        retired.set(mark.sessionId, atMs);
+      }
     }
-    for (const [key, seed] of updates.seed ?? []) {
-      if (!rows.has(key) && !updates.gone.has(key)) rows.set(key, seed);
+    for (const inserts of [seed, seen]) {
+      for (const [key, mark] of inserts ?? []) {
+        if (!rows.has(key) && !gone.has(key)) rows.set(key, mark);
+      }
     }
-    for (const [key, report] of updates.reports) {
-      const mark = rows.get(key);
-      const before = updates.before.get(key);
-      const changed = before?.state !== mark?.state || before?.atMs !== mark?.atMs;
-      if (changed && mark?.atMs != null && (report.atMs === null || report.atMs <= mark.atMs)) continue;
-      rows.set(key, report);
+    for (const [key, mark] of rearmed) {
+      if (!gone.has(key) && sameWatchMark(rows.get(key), mark)) rows.set(key, rearmWatchMark(mark));
     }
-    const next = JSON.stringify(Object.fromEntries(rows));
+    for (const [key, mark] of reports) {
+      if (sameWatchMark(memory?.marks.get(key), before.get(key))) rows.set(key, mark);
+    }
+    const next = JSON.stringify({ marks: Object.fromEntries(rows), retired: Object.fromEntries([...retired].slice(-maxRetired)) });
     return Buffer.byteLength(next) < maxBytes ? ok(`${next}\n`) : err('the watch memory is full');
   });
   return saved.ok ? saved : failure('cannot save the watch memory');

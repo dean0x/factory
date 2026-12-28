@@ -1,15 +1,17 @@
+import { createHash } from 'node:crypto';
 import { failure, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
+import { processStartSecondOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
-import { agentSessionList, commands, env, schemaIds } from '../names.js';
+import { agentSessionList, commands, env, schemaIds, sessionTranscript } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { listLiveSessions, listQuestionSessions, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer, readWatchTurn, type WatchTurn } from '../sessions/transcript.js';
 import {
-  readWatchMemory, saveWatchMemory, watchIdentity, watchKey, watchMemoryPath,
-  type WatchIdentity, type WatchMark, type WatchMarkState, type WatchUpdates,
+  hasWatchPane, readWatchMemory, rearmWatchMark, sameWatchMark, saveWatchMemory, watchIdentity, watchKey, watchMemoryPath,
+  type WatchIdentity, type WatchMark, type WatchMarkState, type WatchMemory, type WatchUpdates,
 } from '../sessions/watch-memory.js';
 import { answerCutText, cleanText, fullAnswer } from './look.js';
 import { findSession, sharedSessionWarning } from './session-target.js';
@@ -80,20 +82,43 @@ const pickSessions = async (
   return ok({ keys, warnings: [...warnings] });
 };
 
-const markOf = (session: LiveSession, turn: WatchTurn): WatchMark => {
-  if (session.state === states.waiting) return { state: 'waits', atMs: turn.turnAtMs };
-  if (session.state === states.idle || session.state === states.shell || (session.state === states.busy && turn.turnEnded)) {
-    return turn.answerAtMs === null ? { state: 'ready', atMs: null } : { state: 'done', atMs: turn.answerAtMs };
-  }
-  return { state: 'seen', atMs: null };
+const questionHashOf = ({ waitingFor }: LiveSession, { tools }: WatchTurn): string | null => {
+  const reason = waitingFor?.trim() || null;
+  const words: readonly string[] = reason?.match(/[A-Za-z0-9_]+/g) ?? [];
+  const tool = tools.find(({ name }) => name === sessionTranscript.questionTool) ?? tools.find(({ name }) => words.includes(name));
+  if (reason === null && tool === undefined) return null;
+  return createHash('sha256').update(JSON.stringify([reason, tool?.id, tool?.question])).digest('hex').slice(0, 16);
 };
 
-const isChange = (mark: WatchMark, prior: WatchMark | undefined, known: boolean): mark is WatchMark & { state: Exclude<ReportState, 'ended'> } => {
+const seenMark = (sessionId: string, atMs: number | null = null): WatchMark => ({ state: 'seen', sessionId, atMs, questionHash: null });
+
+const answerTimeOf = (prior: WatchMark | undefined, sessionId: string): number | null =>
+  prior?.sessionId === sessionId ? prior.atMs : null;
+
+const newerTime = (a: number | null, b: number | null): number | null =>
+  a === null ? b : b === null ? a : Math.max(a, b);
+
+const markOf = (session: LiveSession, turn: WatchTurn, prior: WatchMark | undefined): WatchMark => {
+  const { sessionId } = session;
+  const seen = seenMark(sessionId, answerTimeOf(prior, sessionId));
+  if (session.state === states.waiting) {
+    return { ...seen, state: 'waits', atMs: newerTime(seen.atMs, turn.answerAtMs), questionHash: questionHashOf(session, turn) };
+  }
+  if (session.state === states.idle || session.state === states.shell || (session.state === states.busy && turn.turnEnded)) {
+    return turn.answerAtMs === null ? { ...seen, state: 'ready' } : { ...seen, state: 'done', atMs: turn.answerAtMs };
+  }
+  return seen;
+};
+
+const isChange = (mark: WatchMark, prior: WatchMark | undefined, known: boolean): mark is WatchMark & { state: ReportState } => {
   switch (mark.state) {
     case 'seen': return false;
     case 'ready': return !known;
-    case 'done': return prior?.atMs == null || (mark.atMs !== null && mark.atMs > prior.atMs);
-    case 'waits': return prior?.state !== 'waits' || (mark.atMs !== null && (prior.atMs === null || mark.atMs > prior.atMs));
+    case 'done': {
+      const atMs = answerTimeOf(prior, mark.sessionId);
+      return atMs === null || (mark.atMs !== null && mark.atMs > atMs);
+    }
+    case 'waits': return prior?.state !== 'waits' || prior.sessionId !== mark.sessionId || prior.questionHash !== mark.questionHash;
   }
 };
 
@@ -130,28 +155,47 @@ const outputOf = (
   return { lines, json, warnings, failed: poll.code !== 0, exitCode: poll.code, afterOutput };
 };
 
-const stillNew = (key: string, change: Change, earlier: Marks, latest: Marks): boolean => {
-  if (change.state === 'ended') return !earlier.has(key) || latest.has(key);
-  const current = latest.get(key);
-  if (change.state === 'done' && change.mark.atMs === null) {
-    const before = earlier.get(key);
-    return current?.state === before?.state && current?.atMs === before?.atMs;
+const stillNew = (change: Change, before: WatchMark | undefined, latest: WatchMark | undefined, known: boolean): boolean => {
+  if (change.state === 'ended') return before === undefined || sameWatchMark(before, latest);
+  if (change.state === 'waits' || (change.state === 'done' && change.mark.atMs === null)) {
+    if (!sameWatchMark(before, latest)) return false;
+    if (change.state === 'done') return true;
   }
-  return isChange(change.mark, current, latest.has(key));
+  return isChange(change.mark, latest, known);
+};
+
+const answerHistory = (memory: WatchMemory, live: readonly LiveSession[], isGone: (pid: number) => boolean) => {
+  const pids = new Set(live.map(({ pid }) => pid));
+  const ids = new Set<string>();
+  const shared = new Set<string>();
+  for (const session of live) {
+    const { sessionId } = session;
+    if (ids.has(sessionId) || memory.marks.get(watchKey(session))?.sessionId === sessionId) shared.add(sessionId);
+    ids.add(sessionId);
+  }
+  const retired = new Map(memory.retired);
+  for (const [key, mark] of memory.marks) {
+    const identity = watchIdentity(key);
+    if (identity === null || pids.has(identity.pid) || mark.sessionId === '' || mark.atMs === null || !isGone(identity.pid)) continue;
+    retired.set(mark.sessionId, Math.max(retired.get(mark.sessionId) ?? mark.atMs, mark.atMs));
+  }
+  return { shared, retired };
 };
 
 export const runWatch = async (deps: Deps, ids: readonly string[], registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const parent = deps.parentPid();
   const pane = deps.env[env.tmuxPane] ?? '';
-  const path = watchMemoryPath(deps, pane, parent);
-  if (path === null) return failure('cannot find the user state folder');
+  const defaultPath = watchMemoryPath(deps, pane, parent);
+  if (defaultPath === null) return failure('cannot find the user state folder');
+  let path = defaultPath;
   const start = deps.now().getTime();
   const pids = await callerProcesses(deps, parent);
-  const original = await readWatchMemory(deps, path);
-  let prior: Marks = original ?? new Map();
-  const seed = original === null && ids.length === 0 ? new Map<string, WatchMark>() : null;
+  let memory: WatchMemory = { marks: new Map(), retired: new Map() };
+  let seed: Map<string, WatchMark> | null = null;
   let seedSaved = false;
-  const known = new Set(prior.keys());
+  const known = new Set<string>();
+  const observed = new Map<string, WatchMark>();
+  const rearmed = new Map<string, WatchMark>();
   const isOther = (session: WatchIdentity): boolean => (pane === '' || session.paneId !== pane) && !pids.has(session.pid);
   const turns = new Map<string, WatchTurn>();
   let selected: ReadonlySet<string> | null = null;
@@ -162,14 +206,17 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
 
   const finish = (
     poll: Poll, sessions: readonly ReportRow[] = [], reports: Marks = new Map(), gone: Marks = new Map(),
+    retire: ReadonlySet<string> = new Set(),
   ): CliResult<CommandOutput> => {
-    const updates: WatchUpdates = { seed: first || seedSaved ? null : seed, reports, before: prior, gone };
+    const updates: WatchUpdates = {
+      seed: first || seedSaved ? null : seed, seen: observed, rearmed, reports, before: memory.marks, gone, retire,
+    };
     return ok(outputOf(poll, sessions, warnings, () => saveWatchMemory(deps, path, updates)));
   };
   const parentGone: Poll = { result: 'parent-gone', header: 'PARENT-GONE: the parent process ended', code: 3 };
   const refreshMarks = async (): Promise<void> => {
-    prior = await readWatchMemory(deps, path) ?? prior;
-    for (const key of prior.keys()) known.add(key);
+    memory = await readWatchMemory(deps, path) ?? memory;
+    for (const key of memory.marks.keys()) known.add(key);
   };
   for (let check = 0; check <= capMs / intervalMs; check += 1) {
     if (check > 0) {
@@ -186,12 +233,45 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     }
     failed = 0;
     const live = listed.value.filter(isOther);
-    if (first && ids.length > 0) {
-      const found = await pickSessions(deps, live, ids, registry);
-      if (!found.ok) return found;
-      ({ keys: selected, warnings } = found.value);
+    if (first) {
+      if (!hasWatchPane(pane)) {
+        const livePids = new Set(listed.value.filter(({ stat }) => stat !== null).map(({ pid }) => pid));
+        const caller = [...pids].find((pid) => pid !== deps.pid && livePids.has(pid)) ?? parent;
+        const started = await processStartSecondOf(deps, caller);
+        path = watchMemoryPath(deps, pane, caller, started.ok ? started.value : undefined) ?? defaultPath;
+      }
+      const saved = await readWatchMemory(deps, path);
+      if (saved !== null) {
+        memory = saved;
+        for (const key of saved.marks.keys()) known.add(key);
+      } else if (ids.length === 0) {
+        seed = new Map();
+      }
+      if (ids.length > 0) {
+        const found = await pickSessions(deps, live, ids, registry);
+        if (!found.ok) return found;
+        ({ keys: selected, warnings } = found.value);
+      }
     }
     const current = new Map(live.map((session) => [watchKey(session), session] as const).filter(([key]) => selected === null || selected.has(key)));
+    const priorFor = (snapshot: WatchMemory, history: ReturnType<typeof answerHistory>, key: string, sessionId: string): WatchMark | undefined => {
+      const mark = snapshot.marks.get(key);
+      if (mark !== undefined) return sameWatchMark(rearmed.get(key), mark) ? rearmWatchMark(mark) : mark;
+      const prior = seed?.get(key) ?? observed.get(key);
+      if (prior !== undefined && prior.sessionId === sessionId) return prior;
+      const atMs = sessionId === '' || history.shared.has(sessionId) ? undefined : history.retired.get(sessionId);
+      return atMs === undefined ? undefined : seenMark(sessionId, atMs);
+    };
+    const gonePids = new Map<number, boolean>();
+    const isGone = (pid: number): boolean => {
+      const cached = gonePids.get(pid);
+      if (cached !== undefined) return cached;
+      const running = deps.isRunning(pid);
+      const gone = running.ok && !running.value;
+      gonePids.set(pid, gone);
+      return gone;
+    };
+    let history = answerHistory(memory, listed.value, isGone);
     const changes = new Map<string, Change>();
     for (const [key, session] of previous) {
       if (current.has(key)) continue;
@@ -199,9 +279,11 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       changes.set(key, { session, identity: session, state: 'ended', ...(path == null ? {} : { path }) });
       turns.delete(key);
       seed?.delete(key);
+      observed.delete(key);
+      rearmed.delete(key);
     }
     if (selected === null) {
-      for (const key of prior.keys()) {
+      for (const key of memory.marks.keys()) {
         if (current.has(key) || changes.has(key)) continue;
         const identity = watchIdentity(key);
         if (identity !== null && isOther(identity)) changes.set(key, { session: null, identity, state: 'ended' });
@@ -211,36 +293,53 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       const last = previous.get(key);
       const sameFile = last?.sessionId === session.sessionId && last.cwd === session.cwd;
       if (!sameFile) turns.delete(key);
+      const saved = memory.marks.get(key);
+      if (saved?.state === 'waits' && session.state !== states.waiting) rearmed.set(key, saved);
+      const prior = priorFor(memory, history, key, session.sessionId);
+      const wasKnown = known.has(key);
+      if (!wasKnown) observed.set(key, seenMark(session.sessionId, answerTimeOf(prior, session.sessionId)));
+      known.add(key);
       const turn = await readWatchTurn(deps, session, turns.get(key));
       if (!turn.ok) continue;
       turns.set(key, turn.value);
       const { path, size } = turn.value;
-      const mark = markOf(session, turn.value);
+      const mark = markOf(session, turn.value, prior);
       if (first && seed !== null && mark.state !== 'waits') {
         seed.set(key, mark);
       } else if (mark.state === 'ready' && size === null && sameFile && last.state === states.busy && session.state === states.idle) {
-        changes.set(key, { session, identity: session, state: 'done', mark: { state: 'done', atMs: null }, path });
-      } else if (isChange(mark, prior.get(key) ?? seed?.get(key), known.has(key))) {
+        changes.set(key, { session, identity: session, state: 'done', mark: { ...mark, state: 'done', atMs: null }, path });
+      } else if (isChange(mark, prior, wasKnown)) {
         changes.set(key, { session, identity: session, state: mark.state, mark, path });
       }
-      known.add(key);
     }
     if (first && seed !== null) {
       // These rows need no report. Keep them if this watch stops before its next poll.
-      const saved = await saveWatchMemory(deps, path, { seed, reports: new Map(), before: prior, gone: new Map() });
+      const saved = await saveWatchMemory(deps, path, {
+        seed, seen: new Map(), rearmed: new Map(), reports: new Map(), before: memory.marks, gone: new Map(), retire: new Set(),
+      });
       seedSaved = saved.ok;
-      if (seedSaved) prior = new Map(seed);
+      if (seedSaved) await refreshMarks();
     }
     first = false;
     previous = current;
     if (deps.parentPid() !== parent) return finish(parentGone);
     if (changes.size === 0) continue;
 
-    const earlier = prior;
+    const earlier = memory;
+    const earlierHistory = history;
+    const checkNew = (key: string, change: Change): boolean => {
+      const before = earlier.marks.get(key);
+      const latest = memory.marks.get(key);
+      if (change.state === 'ended') return stillNew(change, before, latest, false);
+      if (before !== undefined && latest === undefined) return false;
+      const { sessionId } = change.session;
+      return stillNew(change, priorFor(earlier, earlierHistory, key, sessionId), priorFor(memory, history, key, sessionId), latest !== undefined);
+    };
     await refreshMarks();
+    history = answerHistory(memory, listed.value, isGone);
     const candidates = [];
     for (const [key, change] of changes) {
-      if (!stillNew(key, change, earlier, prior)) continue;
+      if (!checkNew(key, change)) continue;
       const row = await readReport(deps, change);
       if (row === null) {
         turns.delete(key);
@@ -251,21 +350,27 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     if (candidates.length === 0) continue;
     // A watch can save while the transcript reads. Check again before stdout.
     await refreshMarks();
+    history = answerHistory(memory, listed.value, isGone);
     if (deps.parentPid() !== parent) return finish(parentGone);
     const rows: ReportRow[] = [];
     const reports = new Map<string, WatchMark>();
     const gone = new Map<string, WatchMark>();
+    const retire = new Set<string>();
     for (const { key, change, row } of candidates) {
-      if (!stillNew(key, change, earlier, prior)) continue;
+      if (!checkNew(key, change)) continue;
       rows.push(row);
       if (change.state === 'ended') {
-        const mark = prior.get(key);
-        if (mark !== undefined) gone.set(key, mark);
+        const mark = memory.marks.get(key);
+        if (mark !== undefined) {
+          gone.set(key, mark);
+          if (mark.atMs !== null && !history.shared.has(mark.sessionId) && isGone(change.identity.pid)) retire.add(key);
+        }
       } else {
-        reports.set(key, change.mark);
+        const prior = priorFor(memory, history, key, change.mark.sessionId);
+        reports.set(key, { ...change.mark, atMs: newerTime(change.mark.atMs, answerTimeOf(prior, change.mark.sessionId)) });
       }
     }
-    if (rows.length > 0) return finish({ result: 'changed', header: 'CHANGED:', code: 0 }, rows, reports, gone);
+    if (rows.length > 0) return finish({ result: 'changed', header: 'CHANGED:', code: 0 }, rows, reports, gone, retire);
   }
   return finish({ result: 'timeout', header: 'TIMEOUT: no new session state', code: 124 });
 };

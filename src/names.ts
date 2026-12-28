@@ -1659,7 +1659,7 @@ export const statuslinePrefixOf = (id: string, layer: number): string => `${id} 
 /** The file name of the watch marks of one caller. */
 export const watchMemoryFiles = {
   pane: (id: string): string => `watch-pane-${id}.json`,
-  parent: (pid: number): string => `watch-parent-${pid}.json`,
+  parent: (pid: number, startedAt?: number): string => `watch-parent-${pid}${startedAt === undefined ? '' : `-${startedAt}`}.json`,
 } as const;
 
 /** The read of the live sessions of the agent program. */
