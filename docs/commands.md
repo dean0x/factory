@@ -437,7 +437,7 @@ Factory sends nothing if it finds no input box at the normal prompt. It also sto
 
 Without `--clear`, Factory does not wait for an idle session. Claude Code can put the text in its queue. A text that starts with `/` can run as a command and end as `UNCONFIRMED`. An unknown session file format or a queue record with no text can also give `UNCONFIRMED`.
 
-Use `--clear` to clear the session before the text. Factory waits at most 30 seconds for idle and at most 10 seconds for the new session, within a total of 80 seconds. It does not clear while background work runs. It cannot clear its own pane. It does not check for pushed work or resume notes.
+Use `--clear` to clear the session before the text. Factory checks up to 30 times for idle and up to 10 times for a new session in the same process. It waits one second between checks. There is no total time limit. Factory does not clear while background work runs. It does not check if the target is the caller pane. Do not end the command early. The session can clear before Factory sends the text.
 
 | Answer | Exit | What it means |
 | --- | --- | --- |
@@ -448,6 +448,8 @@ Use `--clear` to clear the session before the text. Factory waits at most 30 sec
 | `CLEARED ID, text NOT SENT` | 1 | The clear took effect, but Factory did not send the text. Send again without `--clear`. |
 | `NOT SENT` | 2 | Factory sent no keys. Correct the target or input. |
 | `NOT SENT` | 3 | Factory sent no keys. Check the reason before you try again. |
+
+If the last line is absent, or if it says `NOT SENT`, `CLEARED ID, text NOT SENT` or `UNCONFIRMED`, first run `factory look ID`. Also look before you send again after `CLEAR UNCONFIRMED ID, text NOT SENT`.
 
 ### Keep session notes
 

@@ -97,6 +97,7 @@ A machine with 0.9.0 can fail to read what 0.10.0 writes in the same folder:
 - `worker new --in ~` writes the hook settings of Factory in your own Claude Code folder. The last `dismiss` takes them out.
 - If `.factory/workers` is a link, `dismiss` deletes the worker record in the linked folder. If a work copy is a link to a work tree of the clone, Git can remove the linked work tree.
 - With synchronized panes in tmux, the text of `send` goes to each pane.
+- `send --clear` limits the number of checks, not the total time. If the command ends before the last line, run `factory look ID` before you send again.
 
 ### Go back to 0.9.0
 

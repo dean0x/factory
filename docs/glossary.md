@@ -88,12 +88,11 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 | hash | stays | - | glossary entry: a short code that changes when a text changes; the marker of a managed block holds it |
 | session marker | (not in user text) | - | `FACTORY_SESSION` stays; user text says "inside a factory session" |
 | token-like value | a value that looks like a password or a token | scanned |  |
-| link rule | (not in user text) | - | user text says "symbolic link" and "replace the link with a plain file" |
 | remedy line | (not in user text) | - | user text is the remedy command itself |
 | block backup | backup file | by hand | the file name in the state folder names the block and the time |
 | registration record | (not in user text) | - | user text says "your entry in the factory list" |
 | setup block, role block | (not in user text) | - | user text names the file: "your coordinator text from setup/coordinator.md" and "the role text" |
-| TTY | terminal window | by hand | user text says "in a terminal window"; the remedy line says "run factory init in a terminal window" |
+| TTY | terminal window | by hand | user text says "in a terminal window" |
 | proxy | stays | - | glossary entry: a server that passes the model calls on |
 | recipe | stays | - | glossary entry: the kind of work that a factory does |
 | setup, layer | stay | - | Dean's own words |
