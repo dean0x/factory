@@ -41,7 +41,10 @@ const parseOutput = (value: unknown, width: number): BoardRead => {
     return { ok: false, error: 'Factory returned invalid output.' };
   }
   if (value.exitCode !== 0) {
-    return { ok: false, error: clipped(value.stderr.split('\n', 1)[0] ?? '', width) || `Factory exited with code ${value.exitCode}.` };
+    // Warnings can come before the error.
+    const lines = value.stderr.split('\n');
+    const line = lines.find(text => text.startsWith('error: ')) ?? lines[0] ?? '';
+    return { ok: false, error: clipped(line, width) || `Factory exited with code ${value.exitCode}.` };
   }
   if (value.isStdoutTruncated) return { ok: false, error: 'Factory output was cut. Last good text stays below.' };
   const rows = value.stdout.replace(/\r\n/g, '\n').split('\n', MAX_LINES + 1).slice(0, MAX_LINES);

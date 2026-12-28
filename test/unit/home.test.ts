@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { failure } from '../../src/cli/errors.js';
+import { failure, type CliResult } from '../../src/cli/errors.js';
+import type { RunOutput } from '../../src/core/deps.js';
+import { isMissingHome } from '../../src/core/home-index.js';
 import { locateHome, locateHomeFolder, locateTreeRoot } from '../../src/core/home.js';
 import { commands } from '../../src/names.js';
-import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
 
 const HOME = '/w/node';
@@ -308,6 +310,70 @@ describe('home: the folder that init cloned a project from', () => {
     expect(error.message).toContain('/w/second');
     expect(error.hint).toContain('--home DIR');
     expect(deps.warned).toEqual([]);
+  });
+
+  it('reads a relative origin from the folder of its own repo', async () => {
+    const same = cloneDeps({ folder: '../up.git', clone: '../../up.git' });
+    expect(await located(same.deps)).toBe(FACTORY);
+    const other = cloneDeps({ folder: '../up.git', clone: '../up.git' });
+    expect((await stopped(other.deps)).kind).toBe('usage');
+    expect(other.deps.warned).toEqual([]);
+  });
+
+  describe('with a clone in a second factory that it cannot read', () => {
+    const SECOND = '/w/second';
+    const secondDeps = (clones: readonly string[], answer: (timeoutMs: number | undefined) => CliResult<RunOutput>): FakeDeps => {
+      const { deps } = cloneDeps();
+      deps.seed(`${SECOND}/factory.yaml`, 'schema: 2\n');
+      for (const clone of clones) deps.seedDir(`${clone}/.git`);
+      registerRoot(deps, SECOND, 'second', clones);
+      return { ...deps, run: async (command, args, options) =>
+        args[1]?.startsWith(SECOND) === true ? answer(options?.timeoutMs) : deps.run(command, args, options) };
+    };
+
+    it.each([
+      ['a broken git config', () => exited(128, '', 'fatal: bad config line 1')],
+      ['a read that does not end', () => failure('cannot run git: SIGKILL')],
+    ])('stops and names that clone for %s', async (_name, answer) => {
+      const deps = secondDeps([`${SECOND}/web`], answer);
+      const error = await stopped(deps);
+      expect(error.kind).toBe('usage');
+      expect(error.message).toContain(FACTORY);
+      expect(error.message).toContain(`${SECOND}/web`);
+      expect(error.hint).toContain('--home DIR');
+      expect(deps.warned).toEqual([]);
+    });
+
+    it('reads no more clones after 5 seconds, and does not choose', async () => {
+      const limits: (number | undefined)[] = [];
+      const clones = [`${SECOND}/a`, `${SECOND}/b`];
+      const deps = secondDeps(clones, (timeoutMs) => {
+        limits.push(timeoutMs);
+        deps.advance(5000);
+        return exited(1);
+      });
+      expect((await stopped(deps)).message).toContain(`${SECOND}/b`);
+      expect(limits).toEqual([5000]);
+    });
+
+    it('does not count a clone that is gone, and stops when more than 100 are left', async () => {
+      const gone = Array.from({ length: 120 }, (_, index) => `${SECOND}/gone${index}`);
+      const { deps } = cloneDeps();
+      deps.seed(`${SECOND}/factory.yaml`, 'schema: 2\n');
+      registerRoot(deps, SECOND, 'second', gone);
+      expect(await located(deps)).toBe(FACTORY);
+      const many = Array.from({ length: 101 }, (_, index) => `${SECOND}/p${index}`);
+      expect((await stopped(secondDeps(many, () => exited(1)))).message).toContain(`${SECOND}/p`);
+    });
+  });
+
+  it('marks a choice that it cannot make as a missing home, so a command that needs no factory goes on', async () => {
+    const second = '/w/second/web';
+    const { deps } = cloneDeps(undefined, { [second]: { origin: URL } });
+    deps.seed('/w/second/factory.yaml', 'schema: 2\n');
+    deps.seedDir(`${second}/.git`);
+    registerRoot(deps, '/w/second', 'second', [second]);
+    expect(isMissingHome(await stopped(deps))).toBe(true);
   });
 
   it('looks at no more than 100 clones', async () => {

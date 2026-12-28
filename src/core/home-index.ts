@@ -1,12 +1,12 @@
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { usageError, type CliResult } from '../cli/errors.js';
+import { usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { absolutePath, slug } from '../config/primitives.js';
 import { commandText, env, files, flagText, flags, homeIndex, places, program, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
-import { withoutUserPart } from './clone-url.js';
-import { currentCommonDir, GIT_ENTRY, originUrlOf } from './git.js';
+import { parseCloneUrl, withoutUserPart } from './clone-url.js';
+import { currentCommonDir, GIT_ENTRY, readOriginUrl } from './git.js';
 import { comparable, folderKeyOf, isSameOrInside, realPathOf } from './paths.js';
 import { changePrivateFile, readPrivateText, userStatePathOf } from './private-file.js';
 import { err, ok, type Result } from './result.js';
@@ -300,12 +300,55 @@ const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command
 const namedFor = new WeakSet<Deps>();
 
 /** The most clones of the factory list that one search reads. Each one is a git call. */
-const MAX_CLONE_CHECKS = 100;
+const MAX_CLONE_READS = 100;
+
+/** The most time that one search takes for the clones, so a git call that does not end cannot hold the command. */
+const CLONE_READS_LIMIT_MS = 5_000;
+
+const noFactoryHome = Symbol('noFactoryHome');
+
+/** Mark an error that says that the search chose no factory folder. A command that can work with no factory then goes on. */
+export const asMissingHome = (error: CliError): CliError & { readonly [noFactoryHome]: true } => ({ ...error, [noFactoryHome]: true });
+
+/** True when the error says that no factory folder was found from the current folder, or that the clones of its repo do not name one. */
+export const isMissingHome = (error: CliError): boolean => noFactoryHome in error;
+
+/** What an origin names, in a form to compare: a folder of this machine by its key, which starts with a slash, or else the URL. */
+const sourceOf = async (deps: Deps, repo: string, origin: string): Promise<string> =>
+  parseCloneUrl(origin).kind === 'local' ? folderKeyOf(deps, resolve(repo, origin)) : withoutUserPart(origin);
+
+/** The homes with a clone of one of the sources, and the first clone of another home that the search did not read, or null. */
+const readClones = async (
+  deps: Deps, projects: readonly IndexedProject[], sources: readonly string[],
+): Promise<{ readonly homes: readonly string[]; readonly unread: string | null }> => {
+  const end = deps.now().getTime() + CLONE_READS_LIMIT_MS;
+  const homes = new Set<string>();
+  const unread: IndexedProject[] = [];
+  let reads = 0;
+  for (const candidate of projects) {
+    const { home, project } = candidate;
+    if (homes.has(home)) continue;
+    // Git reads the repo of a parent folder when a clone is gone.
+    const own = await deps.fs.stat(join(project, GIT_ENTRY));
+    if (own.ok && own.value === null) continue;
+    const left = end - deps.now().getTime();
+    if (!own.ok || reads >= MAX_CLONE_READS || left <= 0) {
+      unread.push(candidate);
+      continue;
+    }
+    reads += 1;
+    const origin = await readOriginUrl(deps, project, left);
+    if (!origin.ok) unread.push(candidate);
+    else if (origin.value !== null && sources.includes(await sourceOf(deps, project, origin.value))) homes.add(home);
+  }
+  return { homes: [...homes], unread: unread.find(({ home }) => !homes.has(home))?.project ?? null };
+};
 
 /**
  * The home with a clone of the repo that the current folder belongs to, or null. `init` clones each project into the factory folder,
  * so the folder that the project came from is outside it. A clone matches when both repos have the same origin, or when its origin
- * is the path of `repo`. The user part of a URL does not count.
+ * is the path of `repo`. The user part of a URL does not count. The search chooses a home only when no other home can match: a clone
+ * that it did not read is an error.
  */
 const homeOfClone = async (
   deps: Deps,
@@ -313,19 +356,20 @@ const homeOfClone = async (
   repo: string,
   command: CommandText,
 ): Promise<CliResult<string | null>> => {
-  const origin = await originUrlOf(deps, repo);
-  const wanted = origin === null || origin === '' ? null : withoutUserPart(origin);
-  const repoKey = await folderKeyOf(deps, repo);
-  const homes: string[] = [];
-  for (const { home, project } of (await presentOf(deps, projects)).slice(0, MAX_CLONE_CHECKS)) {
-    // Git reads the repo of a parent folder when a clone is gone.
-    const own = await deps.fs.stat(join(project, GIT_ENTRY));
-    if (!own.ok || own.value === null) continue;
-    const from = await originUrlOf(deps, project);
-    if (from === null || from === '') continue;
-    if (withoutUserPart(from) === wanted || (isAbsolute(from) && (await folderKeyOf(deps, from)) === repoKey)) homes.push(home);
-  }
-  return homeOfMatch(matchOfHomes(homes), `the git repo ${repo} is a project of more than one ${places.folder}`, command);
+  const origin = await readOriginUrl(deps, repo);
+  if (!origin.ok) return ok(null);
+  const sources = [await folderKeyOf(deps, repo), ...(origin.value === null ? [] : [await sourceOf(deps, repo, origin.value)])];
+  const { homes, unread } = await readClones(deps, await presentOf(deps, projects), sources);
+  const [home] = homes;
+  if (home === undefined) return ok(null);
+  const chosen = homes.length === 1 && unread !== null
+    ? usageError(
+        `the git repo ${repo} is a project of the ${places.folder} ${home}, but the origin of ${unread} was not read, so another ` +
+          `${places.folder} can have it too`,
+        `Run "${commandText(command)}" again with ${flagText(flags.home)} DIR to choose one.`,
+      )
+    : homeOfMatch(matchOfHomes(homes), `the git repo ${repo} is a project of more than one ${places.folder}`, command);
+  return chosen.ok ? chosen : err(asMissingHome(chosen.error));
 };
 
 /**

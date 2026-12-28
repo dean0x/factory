@@ -14,7 +14,7 @@ import { listLiveSessions, type LiveSession } from '../sessions/live.js';
 import { readArrival, readWatchTurn } from '../sessions/transcript.js';
 import { workerPathsOf } from '../state/layout.js';
 import { readPanes } from '../workers/panes.js';
-import { findSession, panesOf } from './session-target.js';
+import { findSession, panesOf, withoutWarnings } from './session-target.js';
 
 const intervalMs = 1_000;
 const tmuxMs = 1_000;
@@ -134,7 +134,7 @@ const inputOf = async (
 
 /** A worker mark counts only in the tmux session of the local factory. */
 const inboxOf = async (deps: Deps, pane: string, registry: RecipeRegistry): Promise<string | null> => {
-  const home = await locateHomeFolder(deps, undefined, commands.send);
+  const home = await locateHomeFolder(withoutWarnings(deps), undefined, commands.send);
   if (!home.ok) return null;
   const node = await readNodeId(deps, home.value, registry);
   if (!node.ok) return null;

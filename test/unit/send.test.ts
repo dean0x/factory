@@ -5,7 +5,8 @@ import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
-import { createFakeDeps, exited, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
+import { gitHandler } from '../helpers/git-fake.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { recordedScreen } from '../helpers/screens.js';
 import { captureSink } from '../helpers/sink.js';
@@ -37,6 +38,7 @@ interface Options {
   readonly ownPane?: string;
   readonly stateHome?: string;
   readonly workers?: readonly string[];
+  readonly git?: RunHandler;
 }
 
 const screenOf = (fault: Options['tmuxFault']): string => {
@@ -68,6 +70,7 @@ const fixture = (options: Options = {}) => {
       rows = current;
       return exited(0, JSON.stringify(rows.map((row) => ({ ...valid, ...row }))));
     }
+    if (command === 'git' && options.git !== undefined) return options.git(call);
     if (command === 'ps') return exited(0, rows.flatMap(({ pid = valid.pid, stat = 'S+' }) => stat === null ? [] : [`${pid} 1 ${stat}`]).join('\n'));
     switch (args[0]) {
       case 'list-panes':
@@ -455,6 +458,34 @@ it('saves the exact input in the worker inbox before it types the pointer', asyn
   expect(filesAtEnter[0]?.get(path)).toBe(stdin);
   expect(deps.modes.get(path)).toBe(0o600);
   expect(chains()[0]?.input).toBe(filePointer(path));
+});
+
+describe('from the folder that a factory cloned its project from', () => {
+  const factory = '/placeholder/factory';
+  const clone = `${factory}/project`;
+  const origin = 'https://github.com/acme/project.git';
+  const cloned = (options: Options) => {
+    const made = fixture({ ...options, git: gitHandler({ repos: { [cwd]: { origin }, [clone]: { origin } } }).handler });
+    seedConfig(made.deps, factory);
+    for (const dir of [`${cwd}/.git`, `${clone}/.git`]) made.deps.seedDir(dir);
+    registerRoot(made.deps, factory, 'demo', [clone]);
+    return made;
+  };
+
+  it('names the factory for a short worker ID', async () => {
+    const { deps, send } = cloned({ rows: () => [{ name: 'demo_a1' }] });
+    await send();
+    expect(deps.warned).toEqual([`This folder is a project of the factory folder ${factory}. The command uses that factory.`]);
+  });
+
+  it.each([
+    ['a pane that gets a task file', ['%1', 'One.\nTwo.'], [{ name: 'foreign' }], 'SENT %1\n'],
+    ['an exact name that ends another name', ['foreign', text], [{ name: 'foreign' }, { name: 'x_foreign', pid: 4102, pane: '%2' }], 'SENT foreign\n'],
+  ])('names no factory for %s, because the session is not from it', async (_name, args, rows, out) => {
+    const { deps, send } = cloned({ rows: () => rows, proof: pointerProof });
+    await send(args, 0, out);
+    expect(deps.warned).toEqual([]);
+  });
 });
 
 it('accepts a slow pipe on standard input', async () => {

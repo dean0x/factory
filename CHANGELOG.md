@@ -4,11 +4,12 @@
 
 ### Changed
 
-- A command finds the factory also from the project folder that `init` cloned from. If exactly one factory has a clone of that repo, the command uses it and names it in one line on standard error. If none fits, the message names up to three of your factory folders.
+- A command finds the factory also from the project folder that `init` cloned from. If exactly one factory has a clone of that repo, the command uses it and names it in one line on standard error. If more than one can fit, it stops and names the folders. If none fits, the message names up to three of your factory folders.
 
 ### Fixed
 
 - The README of the board mod says how Claude Code 2.1.339 and later install it: at user scope, with no question.
+- The board mod shows the error of a failed command, also if a warning comes before it.
 
 ## [0.11.1] - 2026-12-28
 

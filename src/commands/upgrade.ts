@@ -768,9 +768,10 @@ const runTreeUpgrade = async (
   base: Deps, options: UpgradeOptions, registry: RecipeRegistry, upgrade: UpgradeSpec,
 ): Promise<CliResult<CommandOutput>> => {
   if (options.overwrite.length > 0) return usageError(treeReasons.overwriteUsage);
-  const deps = withoutTreePrompt(base);
-  const start = await locateTreeRoot(deps, options.home, commands.upgrade);
+  // The search names a factory folder that it chose, so it keeps the warnings.
+  const start = await locateTreeRoot(base, options.home, commands.upgrade);
   if (!start.ok) return start;
+  const deps = withoutTreePrompt(base);
   const home = start.value;
   const id = await readNodeId(deps, home, registry).catch(() => null);
   return ok(await runActionTree(deps, {
