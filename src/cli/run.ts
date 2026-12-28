@@ -10,6 +10,7 @@ import { wordsOutput } from './words.js';
 
 export interface Sink {
   stdout(text: string): Promise<void>;
+  readonly confirmedStdout?: Deps['writeStdout'];
   stderr(text: string): Promise<void>;
   readonly isTTY: boolean;
 }
@@ -140,12 +141,24 @@ export const runCli = async (
     return exitCodeFor(result.error);
   }
 
-  if (json) {
-    await sink.stdout(renderJson(result.value.json));
+  const output = result.value;
+  const text = json ? renderJson(output.json) : renderText(output, detectStyle(deps.env, sink.isTTY, given.bool(flags.noColor)), given.bool(flags.quiet));
+  if (output.afterOutput !== undefined && sink.confirmedStdout !== undefined) {
+    const written = await sink.confirmedStdout(text);
+    if (!written.ok) {
+      await sink.stderr(renderError(written.error));
+      return exitCodeFor(written.error);
+    }
   } else {
-    const style = detectStyle(deps.env, sink.isTTY, given.bool(flags.noColor));
-    await sink.stdout(renderText(result.value, style, given.bool(flags.quiet)));
-    await sink.stderr(renderWarnings(result.value.warnings));
+    await sink.stdout(text);
   }
-  return result.value.failed ? (result.value.exitCode ?? EXIT_FAILURE) : EXIT_OK;
+  if (output.afterOutput !== undefined) {
+    const saved = await output.afterOutput();
+    if (!saved.ok) {
+      await sink.stderr(renderError(saved.error, !json));
+      return exitCodeFor(saved.error);
+    }
+  }
+  if (!json) await sink.stderr(renderWarnings(output.warnings));
+  return output.failed ? (output.exitCode ?? EXIT_FAILURE) : EXIT_OK;
 };

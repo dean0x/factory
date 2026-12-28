@@ -11,6 +11,7 @@ import { runItem } from '../commands/item.js';
 import { runLayout } from '../commands/layout.js';
 import { runLock } from '../commands/lock.js';
 import { runLook } from '../commands/look.js';
+import { runWatch } from '../commands/watch.js';
 import { runReboot, runRestart, runShutdown } from '../commands/lifecycle.js';
 import { runMachine } from '../commands/machine.js';
 import { runNode } from '../commands/node.js';
@@ -343,6 +344,15 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.full]: { type: 'boolean', description: 'Show the last answer with its line breaks. Give an ID.' },
     },
     run: (given, deps) => runLook(deps, given.positionals(), given.bool(flags.full), registry),
+  },
+  {
+    name: commands.watch,
+    summary: 'Wait for a new session state. Give pane IDs or session names. With no IDs, watch all live sessions except your own. ' +
+      'Run in the background. The wait ends after 24 hours.',
+    usage: `${commandText(commands.watch)} [ID...]`,
+    positionals: true,
+    options: {},
+    run: (given, deps) => runWatch(deps, given.positionals(), registry),
   },
   {
     name: commands.send,

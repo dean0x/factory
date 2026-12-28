@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { activeClaudeFolderOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
@@ -173,6 +173,56 @@ export const readLastAnswer = async (deps: Deps, session: TranscriptSession): Pr
   const wide = await readLines(deps, path, sessionTranscript.largerTailBytes);
   if (!wide.ok) return wide;
   return ok(wide.value === null ? unknownSummary : summaryOf(wide.value.lines, session.sessionId));
+};
+
+export interface WatchTurn {
+  readonly path: string | null;
+  readonly size: number | null;
+  readonly turnAtMs: number | null;
+  readonly answerAtMs: number | null;
+  readonly turnEnded: boolean;
+}
+
+const watchFacts = (lines: readonly string[], sessionId: string) => {
+  let turnAtMs: number | null = null;
+  let turnEnded = false;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const json = parseJsonText(lines[index] ?? '');
+    if (!json.ok) continue;
+    const row = turnRecord.safeParse(json.value);
+    if (!row.success || row.data.sessionId !== sessionId) continue;
+    const { data } = row;
+    if (turnAtMs === null) {
+      turnAtMs = data.timestamp;
+      turnEnded = data.type === 'assistant' && data.message.stop_reason === sessionTranscript.turnEnd;
+    }
+    if (data.type !== 'assistant') continue;
+    const hasText = data.message.content.some((block) => {
+      const part = textBlock.safeParse(block);
+      return part.success && part.data.text.trim() !== '';
+    });
+    if (hasText) return { turnAtMs, turnEnded, answerAtMs: data.timestamp };
+  }
+  return { turnAtMs, turnEnded, answerAtMs: null };
+};
+
+/** Read only turn facts. Reuse them while the conversation path and its size stay the same. */
+export const readWatchTurn = async (
+  deps: Deps, session: TranscriptSession, prior?: WatchTurn,
+): Promise<CliResult<WatchTurn>> => {
+  const path = transcriptPath(deps, session);
+  const info = path === null ? ok(null) : await deps.fs.statInfo(path);
+  if (!info.ok) return info;
+  if (info.value !== null && info.value.kind !== 'file') return failure('the session path is not a file');
+  const size = info.value?.size ?? null;
+  if (prior?.path === path && prior.size === size) return ok(prior);
+  if (path === null || size === null || size === 0) return ok({ path, size, ...watchFacts([], session.sessionId) });
+  const read = await readLines(deps, path, sessionTranscript.tailBytes);
+  if (!read.ok) return read;
+  const facts = watchFacts(read.value?.lines ?? [], session.sessionId);
+  if (facts.answerAtMs !== null || read.value?.cut !== true) return ok({ path, size, ...facts });
+  const wide = await readLines(deps, path, sessionTranscript.largerTailBytes);
+  return wide.ok ? ok({ path, size, ...watchFacts(wide.value?.lines ?? [], session.sessionId) }) : wide;
 };
 
 const pasteWrapper = /^<pasted_content id="([^"\r\n]+)">\r?\n([\s\S]*?)\r?\n<\/pasted_content id="\1">$/;

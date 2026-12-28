@@ -1,0 +1,186 @@
+import { failure, type CliResult } from '../cli/errors.js';
+import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
+import type { Deps } from '../core/deps.js';
+import { ok } from '../core/result.js';
+import { toolNames } from '../core/tools.js';
+import { agentSessionList, commands, env, schemaIds } from '../names.js';
+import type { RecipeRegistry } from '../recipes/index.js';
+import { listLiveSessions, listQuestionSessions, type LiveSession } from '../sessions/live.js';
+import { readLastAnswer, readWatchTurn, type WatchTurn } from '../sessions/transcript.js';
+import { readWatchMemory, saveWatchMemory, watchKey, watchMemoryPath, type WatchMark, type WatchUpdates } from '../sessions/watch-memory.js';
+import { answerCutText, cleanText, fullAnswer } from './look.js';
+import { findSession } from './session-target.js';
+
+const { states } = agentSessionList;
+const intervalMs = 20_000;
+const capMs = 86_400_000;
+const maxListFailures = 3;
+const maxParents = 16;
+
+type ReportState = Exclude<WatchMark['state'], 'seen'> | 'ended';
+interface Change {
+  readonly session: LiveSession;
+  readonly state: ReportState;
+}
+interface Poll {
+  readonly header: string;
+  readonly result: 'changed' | 'timeout' | 'parent-gone';
+  readonly code: 0 | 124 | 3;
+  readonly changes: readonly Change[];
+}
+
+const callerProcesses = async (deps: Deps, parent: number, inPane: boolean): Promise<ReadonlySet<number>> => {
+  const pids = new Set([deps.pid, parent]);
+  let pid = parent;
+  for (let step = 0; !inPane && pid > 1 && step < maxParents; step += 1) {
+    const read = await deps.run(toolNames.ps, ['-p', String(pid), '-o', 'ppid='], { timeoutMs: agentSessionList.timeoutMs });
+    if (!read.ok || read.value.exitCode !== 0) break;
+    const text = read.value.stdout.trim();
+    if (!/^[1-9][0-9]{0,9}$/.test(text)) break;
+    pid = Number(text);
+    if (pids.has(pid)) break;
+    pids.add(pid);
+  }
+  return pids;
+};
+
+const listSessions = async (deps: Deps): Promise<CliResult<readonly LiveSession[]>> => {
+  const listed = await listLiveSessions(deps);
+  if (!listed.ok) return listed;
+  const live = listed.value.filter(({ stat }) => stat !== null && !stat.startsWith('Z'));
+  const questions = await listQuestionSessions(deps, live);
+  return questions.ok ? ok([...live, ...questions.value]) : questions;
+};
+
+const pickSessions = async (
+  deps: Deps, live: readonly LiveSession[], ids: readonly string[], registry: RecipeRegistry,
+): Promise<CliResult<ReadonlySet<string>>> => {
+  const keys = new Set<string>();
+  for (const id of new Set(ids)) {
+    const found = await findSession(deps, live, id, registry, commands.watch);
+    if (!found.ok) return found;
+    keys.add(watchKey(found.value.session));
+  }
+  return ok(keys);
+};
+
+const markOf = (session: LiveSession, turn: WatchTurn): WatchMark => {
+  if (session.state === states.waiting) return { state: 'waits', atMs: turn.turnAtMs };
+  if (session.state === states.idle || session.state === states.shell || (session.state === states.busy && turn.turnEnded)) {
+    return turn.answerAtMs === null ? { state: 'ready', atMs: null } : { state: 'done', atMs: turn.answerAtMs };
+  }
+  return { state: 'seen', atMs: null };
+};
+
+const isChange = (mark: WatchMark, prior: WatchMark | undefined, known: boolean): mark is WatchMark & { state: Exclude<ReportState, 'ended'> } => {
+  switch (mark.state) {
+    case 'seen': return false;
+    case 'ready': return !known;
+    case 'done': return prior?.atMs == null || (mark.atMs !== null && mark.atMs > prior.atMs);
+    case 'waits': return prior?.state !== 'waits' || (mark.atMs !== null && (prior.atMs === null || mark.atMs > prior.atMs));
+  }
+};
+
+const labelOf = (name: string | null, pane: string | null, pid: number): string => {
+  if (name === null) return pane ?? `PID ${pid}`;
+  return pane === null ? name : `${name} (${pane})`;
+};
+
+const outputOf = async (deps: Deps, poll: Poll, afterOutput: () => Promise<CliResult<void>>): Promise<CommandOutput> => {
+  const lines: OutLine[] = [{ level: 'text', text: poll.header, alwaysPrint: true }];
+  const sessions = [];
+  for (const { session, state } of poll.changes) {
+    const read = await readLastAnswer(deps, session);
+    const summary = read.ok ? read.value : null;
+    const answer = fullAnswer(cleanText(summary?.answer?.text ?? ''));
+    const name = session.name === null ? null : cleanText(session.name) || null;
+    const pane = session.paneId;
+    const waitingFor = state === 'waits' && session.waitingFor !== null ? displayLine(cleanText(session.waitingFor), 100).trim() || null : null;
+    const question = state === 'waits' && summary?.question != null ? displayLine(cleanText(summary.question), 100).trim() || null : null;
+    const details = [waitingFor, question].filter((part) => part !== null).join(' | ');
+    lines.push({ level: 'text', text: `${labelOf(name, pane, session.pid)} ${state}${details === '' ? '' : ` ${details}`}`, alwaysPrint: true });
+    if (answer.text !== null) lines.push({ level: 'text', text: answer.text, alwaysPrint: true });
+    if (answer.cut) lines.push({ level: 'text', text: answerCutText, alwaysPrint: true });
+    sessions.push({ name, pane, pid: session.pid, state, waitingFor, question, ...answer });
+  }
+  return { lines, json: { schema: schemaIds.watch, result: poll.result, sessions }, warnings: [], failed: poll.code !== 0, exitCode: poll.code, afterOutput };
+};
+
+export const runWatch = async (deps: Deps, ids: readonly string[], registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
+  const parent = deps.parentPid();
+  const pane = deps.env[env.tmuxPane] ?? '';
+  const path = watchMemoryPath(deps, pane, parent);
+  if (path === null) return failure('cannot find the user state folder');
+  const start = deps.now().getTime();
+  const pids = await callerProcesses(deps, parent, pane !== '');
+  const original = await readWatchMemory(deps, path);
+  const prior = original ?? new Map<string, WatchMark>();
+  const seed = original === null && ids.length === 0 ? new Map<string, WatchMark>() : null;
+  const reports = new Map<string, WatchMark>();
+  const gone = new Map<string, WatchMark>();
+  const known = new Set(prior.keys());
+  const turns = new Map<string, WatchTurn>();
+  let selected: ReadonlySet<string> | null = null;
+  let previous = new Map<string, LiveSession>();
+  let first = true;
+  let failed = 0;
+
+  const finish = (poll: Poll) => {
+    const updates: WatchUpdates = { seed: first ? null : seed, reports, gone };
+    return outputOf(deps, poll, () => saveWatchMemory(deps, path, updates));
+  };
+  for (let check = 0; check <= capMs / intervalMs; check += 1) {
+    if (check > 0) {
+      const wait = start + check * intervalMs - deps.now().getTime();
+      if (wait > 0) await deps.sleep(wait);
+    }
+    if (deps.parentPid() !== parent) return ok(await finish({ result: 'parent-gone', header: 'PARENT-GONE: the parent process ended', code: 3, changes: [] }));
+    if (deps.now().getTime() > start + capMs) break;
+    const listed = await listSessions(deps);
+    if (!listed.ok) {
+      failed += 1;
+      if (failed >= maxListFailures) return failure('cannot read the session list');
+      continue;
+    }
+    failed = 0;
+    const live = listed.value.filter((session) => (pane === '' || session.paneId !== pane) && !pids.has(session.pid));
+    if (first && ids.length > 0) {
+      const found = await pickSessions(deps, live, ids, registry);
+      if (!found.ok) return found;
+      selected = found.value;
+    }
+    const current = new Map(live.map((session) => [watchKey(session), session] as const).filter(([key]) => selected === null || selected.has(key)));
+    const changes: Change[] = [];
+    gone.clear();
+    for (const [key, mark] of prior) {
+      if ((selected === null || selected.has(key)) && !current.has(key)) gone.set(key, mark);
+    }
+    for (const [key, session] of previous) {
+      if (current.has(key)) continue;
+      changes.push({ session, state: 'ended' });
+      seed?.delete(key);
+    }
+    for (const [key, session] of current) {
+      const turn = await readWatchTurn(deps, session, turns.get(key));
+      if (!turn.ok) continue;
+      turns.set(key, turn.value);
+      const mark = markOf(session, turn.value);
+      if (first && seed !== null && mark.state !== 'waits') {
+        seed.set(key, mark);
+      } else if (isChange(mark, prior.get(key) ?? seed?.get(key), known.has(key))) {
+        reports.set(key, mark);
+        changes.push({ session, state: mark.state });
+      }
+      known.add(key);
+    }
+    first = false;
+    previous = current;
+    if (deps.parentPid() !== parent) {
+      reports.clear();
+      gone.clear();
+      return ok(await finish({ result: 'parent-gone', header: 'PARENT-GONE: the parent process ended', code: 3, changes: [] }));
+    }
+    if (changes.length > 0) return ok(await finish({ result: 'changed', header: 'CHANGED:', code: 0, changes }));
+  }
+  return ok(await finish({ result: 'timeout', header: 'TIMEOUT: no new session state', code: 124, changes: [] }));
+};

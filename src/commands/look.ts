@@ -32,7 +32,7 @@ interface FullAnswer {
   readonly cut: boolean;
 }
 
-const cleanText = (text: string): string =>
+export const cleanText = (text: string): string =>
   text.replaceAll('\r\n', '\n').split('\n').map((line) => displayLine(line, line.length)).join('\n').trim();
 
 const cleanCell = (text: string | null, width: number): string | null =>
@@ -43,9 +43,11 @@ const lastSentence = (clean: string): string | null => {
   return displayLine(last, maxCellChars).trimEnd() || null;
 };
 
-const fullAnswer = (clean: string): FullAnswer => clean.length <= maxAnswerChars
+export const fullAnswer = (clean: string): FullAnswer => clean.length <= maxAnswerChars
   ? { text: clean || null, cut: false }
   : { text: wrapText(clean, maxAnswerChars)[0] ?? null, cut: true };
+
+export const answerCutText = `Answer cut at ${maxAnswerChars} characters.`;
 
 const ageOf = (now: number, atMs: number | null): string | null => {
   if (atMs === null) return null;
@@ -144,7 +146,7 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
     lines: [
       ...lines,
       ...(answer?.text == null ? [] : [textLine(answer.text)]),
-      ...(answer?.cut === true ? [textLine(`Answer cut at ${maxAnswerChars} characters.`)] : []),
+      ...(answer?.cut === true ? [textLine(answerCutText)] : []),
     ],
     json: { schema: schemaIds.look, sessions: rows.map(({ atMs: _atMs, ...row }) => ({ ...row, ...answer })), warnings },
     warnings,

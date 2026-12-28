@@ -1,0 +1,245 @@
+import { expect, it } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
+import { runCli } from '../../src/cli/run.js';
+import { createFakeDeps, exited, registerRoot } from '../helpers/fake-deps.js';
+import { seedConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
+import { captureSink } from '../helpers/sink.js';
+
+const home = '/placeholder/user';
+const cwd = '/placeholder/project';
+const at = Date.parse('2026-12-25T10:00:00Z');
+const session = (pane: number, status = 'idle') => ({
+  kind: 'interactive', pid: 4100 + pane, cwd, name: `demo_s${pane}`, status,
+  sessionId: `00000000-0000-4000-8000-${String(pane).padStart(12, '0')}`,
+});
+type Row = ReturnType<typeof session>;
+const path = (row: Row) => `${home}/.claude/projects/-placeholder-project/${row.sessionId}.jsonl`;
+const alpha = session(1);
+const beta = session(2);
+const caller = session(9, 'waiting');
+const busy = (row: Row) => ({ ...row, status: 'busy' });
+const waits = (row: Row) => ({ ...row, status: 'waiting' });
+const record = (row: Row, offset: number, type: string, message: unknown) =>
+  `${JSON.stringify({ sessionId: row.sessionId, timestamp: new Date(at + offset).toISOString(), type, message })}\n`;
+
+type Fake = ReturnType<typeof createFakeDeps>;
+const call = async (args: readonly string[], deps: Fake) => {
+  const sink = captureSink();
+  const code = await runCli(args, deps, sink);
+  return { code, out: sink.out.join(''), err: sink.errors.join('') };
+};
+
+const fixture = (initial: readonly Row[], pane = '%9') => {
+  const world = { rows: initial, listErrors: 0, folderQuestion: false, onSleep: () => {} };
+  const fake = createFakeDeps({ cwd, env: { HOME: home }, now: new Date(at), run: ({ command, args }) => {
+    if (command === 'claude') return world.listErrors-- > 0 ? exited(1) : exited(0, JSON.stringify(world.rows));
+    if (command === 'ps') return exited(0, world.rows.map(({ pid }) => `${pid} 1 S`).join('\n'));
+    if (command === 'tmux' && args[0] === 'capture-pane') return exited(0, recordedScreen('trust'));
+    if (command === 'tmux' && args.some((arg) => arg.includes('session_name'))) return exited(0, world.folderQuestion ? '%5|4105|0|demo|0|gamma' : '');
+    if (command === 'tmux') return exited(0, world.rows.map(({ pid }) => `%${pid - 4100}|${pid}|0|`).join('\n'));
+    return exited(1);
+  } });
+  const deps = { ...fake, env: { ...fake.env, TMUX_PANE: pane }, sleep: async (ms: number) => {
+    await fake.sleep(ms);
+    world.onSleep();
+  } };
+  const answer = (row: Row, text: string, offset = 0, stopReason = 'end_turn') => {
+    fake.seed(path(row), record(row, offset, 'assistant', { role: 'assistant', stop_reason: stopReason, content: [{ type: 'text', text }] }));
+  };
+  const watch = (args: readonly string[] = ['--json'], from = pane) => call(['watch', ...args], { ...deps, env: { ...deps.env, TMUX_PANE: from } });
+  return { world, fake, deps, answer, watch };
+};
+
+const states = (out: string) => (JSON.parse(out) as { sessions: unknown }).sessions;
+const memoryOf = (fake: Fake) => [...fake.files.entries()].find(([key]) => key.includes('/factory/'));
+
+it.each(['idle', 'waiting', 'busy', 'shell'])('reports %s with the same answer as look', async (status) => {
+  const row = session(1, status);
+  const { answer, watch, deps } = fixture([row]);
+  answer(row, 'Count complete.\r\nTwo boxes.');
+  const look = await call(['look', '%1', '--full', '--json'], deps);
+  const report = await watch(['%1', '--json']);
+  expect(report.code).toBe(0);
+  expect(states(report.out)).toMatchObject([{ pane: '%1', state: status === 'waiting' ? 'waits' : 'done', text: 'Count complete.\nTwo boxes.', cut: false }]);
+  expect(states(look.out)).toMatchObject([{ text: 'Count complete.\nTwo boxes.', cut: false }]);
+  if (status === 'shell') expect(states(look.out)).toMatchObject([{ state: 'background' }]);
+});
+
+it('reports the last answer when a session ends', async () => {
+  const { world, answer, watch } = fixture([busy(alpha)]);
+  answer(alpha, 'I started.', 0, 'tool_use');
+  world.onSleep = () => { world.rows = []; };
+  expect(states((await watch(['%1', '--json'])).out)).toMatchObject([{ state: 'ended', text: 'I started.' }]);
+});
+
+it.each(['%9', ''])('omits its caller for pane value %j', async (pane) => {
+  const { watch, fake } = fixture([caller, waits(alpha)], pane);
+  if (pane === '') fake.setParentPid(caller.pid);
+  expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%1' })]);
+  expect((await watch(['%9'])).code).toBe(2);
+});
+
+it('starts with only questions, then reports only a new finish', async () => {
+  const { answer, watch, world } = fixture([alpha, waits(beta)]);
+  answer(alpha, 'Old answer.');
+  expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%2', state: 'waits' })]);
+  world.onSleep = () => { answer(alpha, 'A new answer.', 20_000); };
+  expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%1', state: 'done', text: 'A new answer.' })]);
+});
+
+it('reports the same finish to two callers', async () => {
+  const { watch, answer } = fixture([alpha]);
+  answer(alpha, 'Done.');
+  expect((await watch(['%1'])).out).toBe('CHANGED:\ndemo_s1 (%1) done\nDone.\n');
+  expect((await watch(['%1'], '%8')).out).toContain('Done.');
+});
+
+it('does not mark a finish if stdout fails', async () => {
+  const { answer, watch, deps } = fixture([alpha]);
+  answer(alpha, 'Still here.');
+  const sink = { ...captureSink(), confirmedStdout: async () => failure('closed') };
+  expect(await runCli(['watch', '%1'], deps, sink)).toBe(1);
+  expect(sink.out).toEqual([]);
+  expect(sink.errors.join('')).toContain('closed');
+  expect((await watch(['%1'])).out).toContain('Still here.');
+});
+
+it('ends at 24 hours with checks 20 seconds apart', async () => {
+  const { watch, fake } = fixture([]);
+  expect(await watch([])).toMatchObject({ code: 124, out: 'TIMEOUT: no new session state\n' });
+  expect(fake.sleeps).toHaveLength(4320);
+  expect(new Set(fake.sleeps)).toEqual(new Set([20_000]));
+});
+
+it('ends when its parent goes', async () => {
+  const { world, watch, fake } = fixture([busy(alpha)]);
+  world.onSleep = () => fake.setParentPid(1);
+  expect(await watch([])).toMatchObject({ code: 3, out: 'PARENT-GONE: the parent process ended\n' });
+});
+
+it('reports a new idle worker and a folder question in one poll', async () => {
+  const { watch, world } = fixture([]);
+  world.onSleep = () => { world.rows = [alpha]; world.folderQuestion = true; };
+  expect(states((await watch()).out)).toMatchObject([
+    { name: 'demo_s1', state: 'ready', text: null },
+    { name: 'demo_gamma', state: 'waits', waitingFor: 'folder question in pane %5; answer it there' },
+  ]);
+});
+
+it('reports a second question even when the last text answer is the same', async () => {
+  const { watch, fake, answer } = fixture([waits(alpha)]);
+  answer(alpha, 'One answer.');
+  expect(states((await watch(['%1', '--json'])).out)).toMatchObject([{ state: 'waits' }]);
+  const old = await fake.fs.readText(path(alpha));
+  if (!old.ok) throw new Error('missing fixture');
+  fake.seed(path(alpha), old.value + record(alpha, 1000, 'user', { content: 'Yes' }) + record(alpha, 2000, 'assistant', {
+    role: 'assistant', content: [{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Which box?' }] } }],
+  }));
+  expect(states((await watch(['%1', '--json'])).out)).toMatchObject([{ state: 'waits', question: 'Which box?', text: 'One answer.' }]);
+});
+
+it('does not report a clear of a known session as a finish', async () => {
+  const { world, answer, watch } = fixture([alpha, waits(beta)]);
+  answer(alpha, 'Before the clear.');
+  await watch();
+  world.rows = [{ ...alpha, sessionId: beta.sessionId }];
+  world.onSleep = () => { world.rows = [...world.rows, session(3)]; };
+  expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%3', state: 'ready' })]);
+});
+
+it('reports all finishes from one poll', async () => {
+  const { world, answer, watch } = fixture([busy(alpha), busy(beta)]);
+  world.onSleep = () => { world.rows = [alpha, beta]; answer(alpha, 'First.'); answer(beta, 'Second.'); };
+  expect(states((await watch()).out)).toMatchObject([{ text: 'First.' }, { text: 'Second.' }]);
+});
+
+it('leaves the marks for other session IDs in place', async () => {
+  const { fake, answer, watch } = fixture([alpha, beta]);
+  answer(alpha, 'First.'); answer(beta, 'Second.');
+  await watch(['%2']);
+  await watch(['%1']);
+  const memory = memoryOf(fake);
+  expect(memory?.[1]).toContain('4102');
+  expect(memory?.[1]).not.toContain('Second.');
+  expect(await fake.fs.statInfo(memory?.[0] ?? '')).toMatchObject({ value: { mode: 0o600 } });
+});
+
+it('keeps both marks when two watches of one caller finish at once', async () => {
+  const { fake, answer, watch, deps } = fixture([alpha, beta]);
+  answer(alpha, 'First.'); answer(beta, 'Second.');
+  const sink = captureSink();
+  await runCli(['watch', '%1'], deps, { ...sink, stdout: async (text) => {
+    expect((await watch(['%2'])).out).toContain('Second.');
+    await sink.stdout(text);
+  } });
+  expect(memoryOf(fake)?.[1]).toContain('4101');
+  expect(memoryOf(fake)?.[1]).toContain('4102');
+});
+
+it('keeps caller memory if a clear changes its conversation ID', async () => {
+  const { world, answer, watch } = fixture([caller, alpha, waits(beta)]);
+  answer(alpha, 'Already seen.');
+  await watch();
+  world.rows = [{ ...caller, sessionId: session(8).sessionId }, alpha];
+  answer(alpha, 'Finish before the clear.', 10_000);
+  expect(states((await watch()).out)).toEqual([expect.objectContaining({ text: 'Finish before the clear.' })]);
+});
+
+it('resolves short worker names and rejects any missing ID before a report', async () => {
+  const { fake, watch } = fixture([alpha]);
+  seedConfig(fake, cwd);
+  registerRoot(fake, cwd, 'demo');
+  expect(await watch(['s1', 'missing'])).toMatchObject({ code: 2, out: '', err: expect.stringContaining('no session matches') });
+  expect(states((await watch(['s1', '--json'])).out)).toMatchObject([{ state: 'ready' }]);
+});
+
+it('leaves a session with an unreadable transcript out of the report', async () => {
+  const { fake, answer, watch } = fixture([waits(alpha), waits(beta)]);
+  fake.seedDir(path(alpha));
+  answer(beta, 'Available.');
+  expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%2', text: 'Available.' })]);
+});
+
+it('uses an unchanged transcript only when a report needs its full text', async () => {
+  const { fake, deps, world, answer } = fixture([busy(alpha), busy(beta)]);
+  answer(alpha, 'Still at work.', 0, 'tool_use');
+  answer(beta, 'The last answer.', 0, 'tool_use');
+  const reads: string[] = [];
+  const readTail = (file: string, maxBytes: number) => {
+    reads.push(file);
+    return fake.fs.readTail(file, maxBytes);
+  };
+  world.onSleep = () => { world.rows = [busy(alpha), beta]; };
+  const report = await call(['watch', '--json'], { ...deps, fs: { ...fake.fs, readTail } });
+  expect(states(report.out)).toEqual([expect.objectContaining({ pane: '%2', text: 'The last answer.' })]);
+  expect(reads).toEqual([path(alpha), path(beta), path(beta)]);
+});
+
+it('starts again if the memory contains invalid text', async () => {
+  const { fake, answer, watch } = fixture([alpha, waits(beta)]);
+  answer(alpha, 'Done.');
+  await watch(['%1']);
+  const file = memoryOf(fake)?.[0];
+  if (file === undefined) throw new Error('missing fixture');
+  fake.seed(file, '{');
+  expect(states((await watch()).out)).toEqual([expect.objectContaining({ pane: '%2', state: 'waits' })]);
+});
+
+it('drops marks of absent sessions on a watch with no IDs', async () => {
+  const { fake, world, answer, watch } = fixture([alpha, beta]);
+  answer(alpha, 'Done.');
+  await watch(['%1']);
+  world.rows = [waits(beta)];
+  await watch();
+  expect(memoryOf(fake)?.[1]).not.toContain('4101');
+});
+
+it('uses the normal error document after three consecutive list faults', async () => {
+  const { world, watch, fake } = fixture([alpha]);
+  world.listErrors = 3;
+  const result = await watch(['%1', '--json']);
+  expect(result.code).toBe(1);
+  expect(JSON.parse(result.out)).toMatchObject({ schema: 'factory.error/v1', error: { message: 'cannot read the session list' } });
+  expect(fake.sleeps).toEqual([20_000, 20_000]);
+});
