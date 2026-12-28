@@ -64,10 +64,12 @@ export type StopOutcome =
       readonly pane: 'closed' | 'gone';
     };
 
+const stopStateSuffix: Readonly<Record<StopCase, string>> = { idle: '', busy: ' (it was busy)' };
+
 /** The state to show alongside an end, from the read before the signal. */
 export const stopStateText = (outcome: StopOutcome): string => {
-  if (outcome.kind !== 'stopped' || outcome.state === 'idle') return '';
-  return outcome.state === 'busy' ? ' (it was busy)' : ' (state not known)';
+  if (outcome.kind !== 'stopped') return '';
+  return outcome.state === null ? ' (state not known)' : stopStateSuffix[outcome.state];
 };
 
 /**

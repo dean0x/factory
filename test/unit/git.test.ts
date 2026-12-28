@@ -995,7 +995,7 @@ describe('git: files marked in a linked work tree', () => {
       await chmod(join(copy, 'executable'), 0o755);
       await unlink(join(copy, 'link'));
       await symlink('missing-new', join(copy, 'link'));
-      const gitDir = (await git(['rev-parse', '--absolute-git-dir'], copy)).trim();
+      const gitDir = join(clone, '.git', 'worktrees', 'copy');
       const before = await readFile(join(gitDir, 'index'));
 
       const status = await statusOf(deps, copy, { gitDir });

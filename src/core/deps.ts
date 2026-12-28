@@ -26,12 +26,6 @@ export interface PathInfo {
  */
 export type TextDecode = 'lenient' | 'fatal';
 
-/**
- * What a path itself is, with no link followed. A link has the kind `link` and no other fact. Any other path has the facts of
- * `PathInfo`.
- */
-export type LinkInfo = PathInfo | { readonly kind: 'link' };
-
 /** Why `openChecked` refuses a file before it reads a byte: the file is not a regular file, or it holds more bytes than the cap. */
 export type CheckedFault = 'wrong-kind' | 'size';
 
@@ -91,11 +85,6 @@ export interface Fs {
   lstat(path: string): Promise<CliResult<LinkKind | null>>;
   /** The facts of the path, or null when it does not exist. */
   statInfo(path: string): Promise<CliResult<PathInfo | null>>;
-  /**
-   * The facts of the path itself, or null when it does not exist. A link as the last part of the path is `{ kind: 'link' }`, also when
-   * its target is missing, and it is not followed. A link in a folder above the path is followed.
-   */
-  lstatInfo(path: string): Promise<CliResult<LinkInfo | null>>;
   /**
    * Open the file once, and check it on the open handle. The open waits for no pipe, so a pipe at the path does not hold the call.
    * The checks use the facts of the handle: regular file, then size (`maxBytes`). A file that passes is read from the same handle,

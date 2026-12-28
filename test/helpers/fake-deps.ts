@@ -348,7 +348,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
           size: Buffer.byteLength(files.get(path) ?? '', 'utf8'),
         });
       },
-      lstatInfo: async (path) => (isLink(path) ? ok({ kind: 'link' }) : fake.fs.statInfo(path)),
       openChecked: async (path, request) => {
         const { maxBytes } = request;
         if (maxBytes !== null && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {

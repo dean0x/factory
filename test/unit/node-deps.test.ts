@@ -1052,29 +1052,9 @@ describe('node deps: facts and mode', () => {
   });
 });
 
-describe('node deps: lstatInfo', () => {
-  it('tells the facts of a file and of a folder, and null for a path that does not exist or lies below a file', async () => {
-    const file = fresh('lstat-info-file.txt');
-    await writeFile(file, 'abc', 'utf8');
-    await chmod(file, 0o640);
-    expect(await deps.fs.lstatInfo(file)).toEqual({ ok: true, value: { kind: 'file', mode: 0o640, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 3 } });
-    expect(await deps.fs.lstatInfo(dir)).toMatchObject({ ok: true, value: { kind: 'dir' } });
-    expect(await deps.fs.lstatInfo(fresh('lstat-info-none'))).toEqual({ ok: true, value: null });
-    expect(await deps.fs.lstatInfo(join(file, 'below'))).toEqual({ ok: true, value: null });
-  });
-
-  it('tells a link to a file, a link to a folder and a link with no target as a link, and follows none of them', async () => {
-    const target = fresh('lstat-info-target.txt');
-    await writeFile(target, 'x', 'utf8');
-    const toFile = fresh('lstat-info-to-file');
-    const toFolder = fresh('lstat-info-to-folder');
-    const dangling = fresh('lstat-info-dangling');
-    await symlink(target, toFile);
-    await symlink(dir, toFolder);
-    await symlink(join(dir, 'lstat-info-no-target'), dangling);
-    for (const link of [toFile, toFolder, dangling]) {
-      expect(await deps.fs.lstatInfo(link)).toEqual({ ok: true, value: { kind: 'link' } });
-    }
+describe('node deps: file information', () => {
+  it('exposes only the supported file information methods', () => {
+    expect(Object.keys(deps.fs).filter((name) => name.endsWith('statInfo'))).toEqual(['statInfo']);
   });
 });
 

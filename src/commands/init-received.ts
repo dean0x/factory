@@ -296,8 +296,6 @@ const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult
     claudeOriginal: blocks.value.original,
     claudeText: blocks.value.claudeText,
     templates,
-    gitignoreOriginal: null,
-    gitignoreText: '',
     setupCoordinatorText: null,
     setupWorkerText: null,
     stateFiles: stateFiles.value,

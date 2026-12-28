@@ -462,61 +462,8 @@ const changeTo =
     return ok(text);
   };
 
-describe('private file: the check of the lock before the rename', () => {
-  it('writes the file and frees the lock when the lock is still held', async () => {
-    const deps = fakeWithFolder();
-    const result = await changePrivateFile(deps, FILE, 1_000, changeTo('new\n'), { recheckLock: true });
-    expect(result).toEqual({ ok: true, value: undefined });
-    expect(deps.files.get(FILE)).toBe('new\n');
-    expect(deps.files.has(FILE_LOCK)).toBe(false);
-  });
-
-  it('writes nothing, and leaves the lock file of the other process, when another process took the lock over', async () => {
-    const deps = fakeWithFolder();
-    deps.seed(FILE, 'old\n');
-    const result = await changePrivateFile(
-      deps,
-      FILE,
-      1_000,
-      changeTo('new\n', () => deps.files.set(FILE_LOCK, `${ANOTHER_TOKEN}\n`)),
-      { recheckLock: true },
-    );
-    expect(result).toMatchObject({ ok: false, error: { writeState: 'not-saved', message: expect.stringContaining(FILE_LOCK) } });
-    expect(deps.files.get(FILE)).toBe('old\n');
-    expect(deps.files.get(FILE_LOCK)).toBe(`${ANOTHER_TOKEN}\n`);
-  });
-
-  it('writes nothing when the lock file is gone before the rename', async () => {
-    const deps = fakeWithFolder();
-    deps.seed(FILE, 'old\n');
-    const result = await changePrivateFile(deps, FILE, 1_000, changeTo('new\n', () => deps.files.delete(FILE_LOCK)), {
-      recheckLock: true,
-    });
-    expect(result).toMatchObject({ ok: false, error: { writeState: 'not-saved' } });
-    expect(deps.files.get(FILE)).toBe('old\n');
-  });
-
-  it('writes nothing when the check can not read the lock file', async () => {
-    const deps = fakeWithFolder();
-    deps.seed(FILE, 'old\n');
-    let reads = 0;
-    const blind: Deps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        // The first read is the file itself. The check reads the lock file after it.
-        readTextLimited: async (path, max) => {
-          reads += 1;
-          return path === FILE_LOCK && reads > 1 ? failure('cannot read: EIO') : deps.fs.readTextLimited(path, max);
-        },
-      },
-    };
-    const result = await changePrivateFile(blind, FILE, 1_000, changeTo('new\n'), { recheckLock: true });
-    expect(result).toMatchObject({ ok: false, error: { writeState: 'not-saved', message: expect.stringContaining('EIO') } });
-    expect(deps.files.get(FILE)).toBe('old\n');
-  });
-
-  it('keeps the old behaviour with no option: the write goes ahead after a take-over', async () => {
+describe('private file: the lock during a change', () => {
+  it('writes the file and keeps the lock of another process after a take-over', async () => {
     const deps = fakeWithFolder();
     const result = await changePrivateFile(
       deps,
@@ -540,13 +487,6 @@ describe('private file: the typed outcome of a failed change', () => {
       error: { writeState: 'saved-lock-left', message: expect.stringContaining(FILE_LOCK) },
     });
     expect(deps.files.get(FILE)).toBe('new\n');
-  });
-
-  it('says saved-lock-left also with the check before the rename', async () => {
-    const deps = fakeWithFolder();
-    const stuck: Deps = { ...deps, fs: { ...deps.fs, removeFile: async () => failure('cannot remove: EBUSY') } };
-    const result = await changePrivateFile(stuck, FILE, 1_000, changeTo('new\n'), { recheckLock: true });
-    expect(result).toMatchObject({ ok: false, error: { writeState: 'saved-lock-left' } });
   });
 
   it('says not-saved when the change gives an error, and the file stays as it is', async () => {

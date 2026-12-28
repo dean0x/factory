@@ -7,8 +7,8 @@ import { commands, commandText, maxFileBytes, program } from '../names.js';
 
 /**
  * What a versioned file holds, after the version check and the schema check. A state that is not valid can name the
- * file that holds the problem, when the value comes from more than one file. A file that cannot be used safely
- * (`unsafe`) is not read at all.
+ * file that holds the problem, when the value comes from more than one file. A path that is not a regular file
+ * (`not-a-file`) is not read at all.
  */
 export type DocState<T> =
   | { readonly kind: 'missing'; readonly file?: string }

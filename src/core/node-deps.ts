@@ -39,7 +39,6 @@ import {
   type CheckedOpenRequest,
   type Deps,
   type Fs,
-  type LinkInfo,
   type LinkKind,
   type PathInfo,
   type PathKind,
@@ -192,15 +191,6 @@ const MISSING_CODES: readonly string[] = ['ENOENT', 'ENOTDIR'];
 const statInfo = async (path: string): Promise<CliResult<PathInfo | null>> => {
   try {
     return ok(infoOf(await stat(path)));
-  } catch (cause) {
-    return MISSING_CODES.includes(errorCode(cause)) ? ok(null) : failure(`cannot stat ${path}: ${errorCode(cause)}`);
-  }
-};
-
-const lstatInfo = async (path: string): Promise<CliResult<LinkInfo | null>> => {
-  try {
-    const info = await lstat(path);
-    return ok(info.isSymbolicLink() ? { kind: 'link' } : infoOf(info));
   } catch (cause) {
     return MISSING_CODES.includes(errorCode(cause)) ? ok(null) : failure(`cannot stat ${path}: ${errorCode(cause)}`);
   }
@@ -447,7 +437,6 @@ const nodeFs: Fs = {
     return info.ok ? ok(info.value?.kind ?? null) : info;
   },
   statInfo,
-  lstatInfo,
   openChecked: (path, request) => openCheckedFile(path, request, false),
   readTail,
   appendLine,
