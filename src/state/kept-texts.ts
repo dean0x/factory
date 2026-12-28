@@ -1,5 +1,5 @@
 import { join, relative } from 'node:path';
-import { safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { claudeSettings, commandText, dirs, keptTexts, localFileModes, program, roles } from '../names.js';
@@ -38,14 +38,14 @@ const KEPT_NAMES = [
 ];
 
 const takenPath = (home: string, path: string, command: string): CliResult<never> =>
-  safetyRefusal(
+  failure(
     `${relative(home, path)} exists already, so ${program} does not write the backup there`,
     `Move it away, then run "${commandText(command)}" again.`,
   );
 
 /**
  * Write one new file `<stamp>-<suffix>` with mode 600 and return its path. The create-only write never replaces a file, so a
- * file at the path is a stop (exit 4).
+ * file at the path is a stop (exit 1).
  */
 export const keepText = async (
   deps: Deps, home: string, suffix: string, text: string, command: string, sync?: true,

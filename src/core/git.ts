@@ -1,5 +1,5 @@
 import { basename, isAbsolute, join, resolve } from 'node:path';
-import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
 import { commands, commandText, dirs, program, stateSaveWords, trackedFiles, type CommandText } from '../names.js';
 import type { Deps, RunOptions, RunOutput } from './deps.js';
@@ -784,10 +784,9 @@ export const buildStateCommit = async (
   return verified.ok ? commit : verified;
 };
 
-export const requireNoStateFilters = async (
-  deps: Deps, dir: string, paths: ReadonlySet<string>, command: CommandText,
-): Promise<CliResult<void>> => {
-  if (paths.size === 0) return ok(undefined);
+/** The paths that a git filter changes, each with its filter. */
+const stateFiltersOf = async (deps: Deps, dir: string, paths: ReadonlySet<string>): Promise<CliResult<readonly string[]>> => {
+  if (paths.size === 0) return ok([]);
   const run = stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS, input: [...paths].map((path) => `${path}\0`).join('') });
   const what = 'cannot read the filter attributes of the state files';
   const records = readyRecords(await run(['check-attr', '-z', '--stdin', 'filter']), what);
@@ -803,10 +802,21 @@ export const requireNoStateFilters = async (
     if (value !== 'unspecified' && value !== 'unset') filtered.push(`${path} (filter: ${JSON.stringify(value)})`);
   }
   if (seen.size !== paths.size) return failure(`${what}: git did not answer for each path`);
-  return filtered.length === 0 ? ok(undefined) : safetyRefusal(
+  return ok(filtered);
+};
+
+/** The stop for state files with a git filter. */
+const noFilterAllowed = (filtered: readonly string[], command: CommandText): CliResult<void> =>
+  filtered.length === 0 ? ok(undefined) : failure(
     `state files have a git filter: ${shownPaths(filtered)}`,
     readyHint(command, 'Remove the filter attribute from these paths first. '),
   );
+
+export const requireNoStateFilters = async (
+  deps: Deps, dir: string, paths: ReadonlySet<string>, command: CommandText,
+): Promise<CliResult<void>> => {
+  const filtered = await stateFiltersOf(deps, dir, paths);
+  return filtered.ok ? noFilterAllowed(filtered.value, command) : filtered;
 };
 
 const unfinishedChange = (paths: readonly string[], command: CommandText): CliResult<never> => {
@@ -841,8 +851,10 @@ export const requireStateRepoReady = async (
     paths.add(path);
     for (const { from, to } of moves) if (pathWithin(path, from)) paths.add(`${to}${path.slice(from.length)}`);
   }
-  const filters = await requireNoStateFilters(deps, dir, paths, command);
-  if (!filters.ok) return filters.error.kind === 'safety' ? filters : readyReadFailure(filters.error, [...paths], command);
+  const filtered = await stateFiltersOf(deps, dir, paths);
+  if (!filtered.ok) return readyReadFailure(filtered.error, [...paths], command);
+  const unfiltered = noFilterAllowed(filtered.value, command);
+  if (!unfiltered.ok) return unfiltered;
   const pending = await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   if (!pending.ok) return unreadable(pending.error);
   if (pending.value.exitCode === 0) return unfinishedChange(direct, command);

@@ -132,7 +132,7 @@ export const checkConfig = (state: DocState<FactoryConfig>): CheckResult => {
       return check(checkIds.config, 'fail', `${fileOf(state)} does not parse: ${state.message}`);
     case 'invalid':
       return check(checkIds.config, 'fail', `${fileOf(state)} is invalid: ${state.message}`);
-    case 'unsafe':
+    case 'not-a-file':
       return check(checkIds.config, 'fail', `${state.message}.${state.hint === undefined ? '' : ` ${state.hint}`}`);
     case 'valid':
       return check(checkIds.config, 'ok', `${files.config} and ${files.localConfig} are valid`);
@@ -156,7 +156,7 @@ export const checkConfigVersion = (state: DocState<FactoryConfig>): CheckResult 
     case 'missing':
     case 'unparsable':
     case 'invalid':
-    case 'unsafe':
+    case 'not-a-file':
       return notChecked(checkIds.configVersion, `${fileOf(state)} is not valid`);
     default: {
       const unreachable: never = state;
@@ -175,7 +175,7 @@ export const checkState = (state: DocState<NodeState>): CheckResult => {
       return check(checkIds.state, 'fail', `${STATE_LABEL} is invalid: ${state.message}`);
     case 'older':
     case 'newer':
-    case 'unsafe':
+    case 'not-a-file':
       return check(checkIds.state, 'fail', state.message);
     case 'valid':
       return check(checkIds.state, 'ok', `${keys.root.schema} ${STATE_SCHEMA_VERSION} is current`);
@@ -804,12 +804,12 @@ const doctorNode = async (
 };
 
 /** The child probe and the walk share one path resolution for each link. */
-const treeProbes = (deps: Deps, rootHome: string, registry: RecipeRegistry) => {
+const treeProbes = (deps: Deps, registry: RecipeRegistry) => {
   const targets = new WeakMap<LinkConfig, Promise<Result<string, TreeFault>>>();
   const locate = (link: LinkConfig): Promise<Result<string, TreeFault>> => {
     const prior = targets.get(link);
     if (prior !== undefined) return prior;
-    const pending = locateTreeTarget(deps, link, rootHome)
+    const pending = locateTreeTarget(deps, link)
       .catch(() => err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure }));
     targets.set(link, pending);
     return pending;
@@ -837,7 +837,7 @@ const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegis
   const rootConfig = await inspectConfig(deps, rootHome, registry).catch(() => null);
   const rootCore = rootConfig?.kind === 'valid' ? rootConfig.value.core : null;
   const machine = machineChecks(deps);
-  const { locate, pingFor } = treeProbes(deps, rootHome, registry);
+  const { locate, pingFor } = treeProbes(deps, registry);
   return ok(await runActionTree(deps, {
     schema: schemaIds.doctorTree,
     root: { home: rootHome, node: rootCore?.node ?? null },

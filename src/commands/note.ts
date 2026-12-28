@@ -45,9 +45,7 @@ export const runNote = async (deps: Deps, words: readonly string[], registry: Re
   if (words.length > 1) return usageError('Expected no argument or one text argument', TEXT_REMEDY);
   if (!hasFactoryHome(deps)) return usageError(`${env.home} does not name a ${places.folder}`, USE_SESSION);
   const identity = await sessionIdentityOf(deps, registry);
-  if (!identity.ok) {
-    return identity.error.kind === 'safety' ? identity : usageError(identity.error.message, USE_SESSION);
-  }
+  if (!identity.ok) return usageError(identity.error.message, USE_SESSION);
   const { home, marker, worker } = identity.value;
   if (worker !== null) {
     const record = await readWorkerRecord(deps, home, worker);

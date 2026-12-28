@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { z } from 'zod';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import { displayLine } from '../cli/output.js';
 import { slug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
@@ -194,7 +194,7 @@ export const scheduleRefreshRun = async (
     });
   });
 
-const refuseToken = (): CliResult<never> => safetyRefusal('the refresh runner does not own a live token', RESULT_REMEDY);
+const refuseToken = (): CliResult<never> => failure('the refresh runner does not own a live token', RESULT_REMEDY);
 
 export const claimRefreshRun = async (deps: Deps, home: string, token: string): Promise<CliResult<RefreshRunRecord>> =>
   changeRecord(deps, home, async (current) => {

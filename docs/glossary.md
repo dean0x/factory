@@ -38,7 +38,6 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **moved factory**: A moved factory is a factory folder that is now at another path on this machine.
 - **hash**: A hash is a short code that changes when a text changes. The marker of a managed block holds the hash of its text.
 - **fixed rules** (was: core block): The fixed rules are the role text that the package gives to each session. Your setup text comes after them.
-- **security stop**: A security stop is a check that stops a command (exit 4) to keep your files and private data safe. It names the next step.
 - **backup file** (was: block backup): A backup file keeps the old text of a block or a settings file. Its name shows the time and the block or session.
 - **terminal window** (was: TTY): A terminal window is a window where you type commands. Some steps need one, because they ask you a question.
 - **last seen** (was: heartbeat): Last seen is a file for each session. It shows the last activity, the session id and the context percent.
@@ -91,7 +90,6 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 | token-like value | a value that looks like a password or a token | scanned |  |
 | link rule | (not in user text) | - | user text says "symbolic link" and "replace the link with a plain file" |
 | remedy line | (not in user text) | - | user text is the remedy command itself |
-| security stop | stays | - | glossary entry: a check that stops the command (exit 4) to keep files and private data safe, and names the next step |
 | block backup | backup file | by hand | the file name in the state folder names the block and the time |
 | registration record | (not in user text) | - | user text says "your entry in the factory list" |
 | setup block, role block | (not in user text) | - | user text names the file: "your coordinator text from setup/coordinator.md" and "the role text" |

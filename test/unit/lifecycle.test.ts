@@ -571,10 +571,10 @@ describe('shutdown', () => {
   it.each([
     ['another home', { [NODE]: OTHER_HOME }],
     ['no home option', { [NODE]: null }],
-  ])('ends nothing and exits 4 for a session of the same name with %s, and names factory shutdown', async (_name, sessions) => {
+  ])('ends nothing and exits 3 for a session of the same name with %s, and names factory shutdown', async (_name, sessions) => {
     const made = await make({ sessions });
     const error = await failed(shutdown(made));
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.hint).toContain('Run "factory shutdown" in the factory folder that owns the session');
     expectNothingStopped(made);
     expect(made.tmux.sessions().has(NODE)).toBe(true);
@@ -907,10 +907,10 @@ describe('restart', () => {
     expectNothingStopped(made);
   });
 
-  it('exits 4 and stops nothing for a session of another home, and the remedy names factory shutdown', async () => {
+  it('exits 3 and stops nothing for a session of another home, and the remedy names factory shutdown', async () => {
     const made = await make({ sessions: { [NODE]: OTHER_HOME } });
     const error = await failed(restart(made, 'alpha'));
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.hint).toContain('Run "factory shutdown"');
     expect(error.hint).toContain('Then run "factory restart alpha" again.');
     expectNothingStopped(made);
@@ -937,10 +937,10 @@ describe('restart', () => {
   });
 
   describe('the checks of the root come before any stop', () => {
-    it('exits 4 and stops nothing when the coordinator file has a broken marker line', async () => {
+    it('exits 1 and stops nothing when the coordinator file has a broken marker line', async () => {
       const made = await make({ claudeFile: BROKEN_MARKER });
       const error = await failed(restart(made, 'alpha'));
-      expect(exitCodeOf[error.kind]).toBe(4);
+      expect(exitCodeOf[error.kind]).toBe(1);
       expectNothingStopped(made);
     });
 
@@ -1106,10 +1106,10 @@ describe('reboot', () => {
     );
   });
 
-  it('exits 4 and ends nothing for a session of the same name that belongs to another home', async () => {
+  it('exits 3 and ends nothing for a session of the same name that belongs to another home', async () => {
     const made = await make({ sessions: { [NODE]: OTHER_HOME } });
     const error = await failed(reboot(made));
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.hint).toContain('Then run "factory reboot" again.');
     expectNothingStopped(made);
     expect(countOf(made, 'new-session')).toBe(0);
@@ -1131,9 +1131,9 @@ describe('reboot', () => {
   });
 
   describe('the checks come before any stop', () => {
-    it('exits 4 and stops nothing when the coordinator file has a broken marker line', async () => {
+    it('exits 1 and stops nothing when the coordinator file has a broken marker line', async () => {
       const made = await make({ claudeFile: BROKEN_MARKER });
-      expect(exitCodeOf[(await failed(reboot(made))).kind]).toBe(4);
+      expect(exitCodeOf[(await failed(reboot(made))).kind]).toBe(1);
       expectNothingStopped(made);
     });
 
@@ -1613,7 +1613,7 @@ describe('shutdown and restart: the panes of the workers', () => {
 
   it('ends no session of the same name with another home', async () => {
     const made = await make({ sessions: { [NODE]: OTHER_HOME } });
-    expect(await shutdownCode(made)).toBe(4);
+    expect(await shutdownCode(made)).toBe(3);
     expect(countOf(made, 'kill-session')).toBe(0);
   });
 

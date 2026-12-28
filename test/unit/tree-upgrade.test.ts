@@ -13,7 +13,7 @@ import { gitHandler } from '../helpers/git-fake.js';
 import { currentSpec, inspectConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { OLD_ROADMAPS_README, schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
-import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
+import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, ROOT_ALIAS, SIBLING, link, patchNode, setup, setupLoop } from '../helpers/tree.js';
 
 const INDEX = '/state/factory/homes.json';
 const SETTINGS = '/.claude/settings.local.json';
@@ -189,11 +189,11 @@ describe('upgrade --tree', () => {
     const deps = await setup();
     deps.files.delete(layoutOf(BRANCH).configFile);
     const { doc, exitCode } = await documentOf(deps);
-    expect(exitCode).toBe(4);
+    expect(exitCode).toBe(1);
     expect(doc).toMatchObject({ schema: 'factory.upgrade-tree/v1', home: ROOT, ok: false, machine: [], omitted: 0 });
     expect(doc.nodes).toMatchObject([
       { id: 'root', layer: 3, home: ROOT, depth: 0, exitCode: 0, reason: null, result: { schema: 'factory.upgrade/v1' } },
-      { id: 'branch', layer: null, home: null, depth: 1, exitCode: 4, state: 'refused', result: null, reason: treeReasons.targetUnreadable },
+      { id: 'branch', layer: null, home: null, depth: 1, exitCode: 1, state: 'fail', result: null, reason: treeReasons.targetUnreadable },
       { id: 'branch', depth: 2, state: 'not reached', reason: treeReasons.notReached },
       { id: 'sibling', result: { schema: 'factory.upgrade/v1' } },
     ]);
@@ -204,13 +204,46 @@ describe('upgrade --tree', () => {
     await patchNode(deps, BRANCH, (core) => ({ ...core, children: [LEAF_LINK, link('root', ROOT)] }));
     await patchNode(deps, LEAF, (core) => ({ ...core, children: [link('branch', BRANCH)] }));
     const { doc, exitCode } = await documentOf(deps, '--dry-run');
-    expect(exitCode).toBe(4);
+    expect(exitCode).toBe(1);
     expect(doc.nodes).toMatchObject([
       { id: 'root', state: 'unchanged' }, { id: 'branch', state: 'unchanged' }, { id: 'leaf', state: 'unchanged' },
-      { id: 'branch', depth: 3, state: 'refused', reason: treeReasons.cycle }, { id: 'branch', state: 'not reached' },
-      { id: 'root', depth: 2, state: 'refused', reason: treeReasons.rootOverlap }, { id: 'root', state: 'not reached' },
+      { id: 'branch', depth: 3, state: 'fail', exitCode: 1, reason: treeReasons.cycle }, { id: 'branch', depth: 4, state: 'not reached' },
+      { id: 'root', depth: 2, state: 'fail', exitCode: 1, reason: treeReasons.cycle }, { id: 'root', depth: 3, state: 'not reached' },
       { id: 'sibling', state: 'unchanged' },
     ]);
+  });
+
+  it.each([
+    { listed: 'real paths', start: 'its real path', home: ROOT }, { listed: 'real paths', start: 'a link', home: ROOT_ALIAS },
+    { listed: 'links', start: 'its real path', home: ROOT }, { listed: 'links', start: 'a link', home: ROOT_ALIAS },
+  ] as const)(
+    'upgrades each folder one time when a node lists taken folders by $listed and the start is given by $start', async ({ listed, home }) => {
+      const deps = await setupLoop(listed);
+      for (const node of [ROOT, BRANCH]) stateOld(deps, node);
+      const { doc, exitCode } = await documentOf(deps, '--yes', '--home', home);
+      expect(exitCode).toBe(1);
+      expect(doc.nodes).toMatchObject([
+        { id: 'root', home: ROOT, state: 'changed' }, { id: 'branch', home: BRANCH, state: 'changed' }, { id: 'leaf', home: LEAF },
+        ...['root', 'branch'].flatMap((id) => [
+          { id, depth: 3, state: 'fail', exitCode: 1, reason: treeReasons.cycle, result: null },
+          { id, depth: 4, state: 'not reached', exitCode: 1, reason: treeReasons.notReached, result: null },
+        ]),
+        { id: 'sibling' },
+      ]);
+      expect(doc.nodes.filter(({ result }) => result !== null)).toHaveLength(4);
+    },
+  );
+
+  it.each([['inside', `${ROOT}/web`], ['above', '/nodes']])('upgrades a child %s the start folder', async (_name, home) => {
+    const deps = await setup({}, { saves: { [`${home}/.factory`]: { files: {} } } });
+    expect((await runInit(deps, {
+      home, name: 'near', layer: '1', ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
+    })).ok).toBe(true);
+    stateOld(deps, home);
+    await patchNode(deps, ROOT, (core) => ({ ...core, children: [link('near', home)] }));
+    const { doc, exitCode } = await documentOf(deps, '--yes');
+    expect(exitCode).toBe(0);
+    expect(doc.nodes).toMatchObject([{ id: 'root', home: ROOT }, { id: 'near', home, state: 'changed' }]);
   });
 
   it('never selects a node listed only in a child report', async () => {
@@ -244,9 +277,9 @@ describe('upgrade --tree', () => {
     stateOld(deps, SIBLING);
     const before = snapshot(deps, BRANCH);
     const { doc, exitCode } = await documentOf(deps, '--yes');
-    expect(exitCode).toBe(4);
+    expect(exitCode).toBe(1);
     expect(doc.nodes).toMatchObject([
-      { id: 'root' }, { id: 'branch', state: 'refused', reason: treeReasons.otherId },
+      { id: 'root' }, { id: 'branch', state: 'fail', reason: treeReasons.otherId },
       { id: 'branch', state: 'not reached' }, { id: 'sibling', state: 'changed' },
     ]);
     expect(snapshot(deps, BRANCH)).toEqual(before);

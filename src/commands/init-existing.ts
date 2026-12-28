@@ -1,4 +1,4 @@
-import { failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { inspectSharedConfig, loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
@@ -89,7 +89,7 @@ const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> 
   const marker = await deps.fs.stat(layout.nodeJson);
   if (!marker.ok) return marker;
   if (marker.value !== null && marker.value !== 'file') {
-    return safetyRefusal(
+    return failure(
       `${layout.nodeJson} is not a plain file, so ${program} does not write it`,
       `Move ${layout.nodeJson} away, then run "${commandText(commands.init)}" again.`,
     );
@@ -97,9 +97,9 @@ const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> 
   const { state: found, text } = await readFileState(deps, layout.nodeJson, parseJsonText, STATE_SPEC);
   if (found.kind === 'valid' || found.kind === 'older') return ok({ kind: 'none' });
   if (found.kind === 'newer') {
-    return safetyRefusal(`${STATE_LABEL} is from a newer version`, `Upgrade ${program}, then run "${commandText(commands.init)}" again.`);
+    return failure(`${STATE_LABEL} is from a newer version`, `Upgrade ${program}, then run "${commandText(commands.init)}" again.`);
   }
-  if (found.kind === 'unsafe' || (found.kind !== 'missing' && text === null)) return refuse(found, STATE_LABEL);
+  if (found.kind !== 'missing' && text === null) return refuse(found, STATE_LABEL);
   const accepted = await requireGitAccepts(deps, layout.stateDir, commands.init);
   if (!accepted.ok) return accepted;
   const ready = await markerRepoReady(deps, layout);

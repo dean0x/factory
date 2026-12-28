@@ -54,7 +54,7 @@ export const pingFileHome = async (deps: Deps, home: string, registry: RecipeReg
       return unknown(text === null ? CONFIG_UNREADABLE : `${files.config} does not parse: ${state.message}`);
     case 'invalid':
       return unknown(childReasons.configInvalid);
-    case 'unsafe':
+    case 'not-a-file':
       return unknown(state.message);
     case 'older':
       return unknown(

@@ -289,9 +289,9 @@ describe('the caller and the tmux session (refusals 2 to 4)', () => {
     expect(codeOf(error)).toBe(3);
   });
 
-  it('a tmux session of another factory folder is exit 4, and the remedy names the shutdown command', async () => {
+  it('a tmux session of another factory folder is exit 3, and the remedy names the shutdown command', async () => {
     const world = await make({ tmux: { sessions: { [NODE]: '/other/node' } }, panes: [] });
-    expect(codeOf(await refused(world, 'factory shutdown'))).toBe(4);
+    expect(codeOf(await refused(world, 'factory shutdown'))).toBe(3);
   });
 });
 
@@ -485,30 +485,30 @@ describe('the refusals of the path checks speak the words of reset', () => {
     expect(error.hint).toContain(AGAIN);
   };
 
-  it('a .git entry that does not name the folder of the clone is exit 4, and says worker reset', async () => {
+  it('a .git entry that does not name the folder of the clone is exit 1, and says worker reset', async () => {
     const world = await make();
     world.deps.seed(`${COPY}/.git`, 'not a link to a git folder\n');
     const error = await refused(world, 'Check the file .git in the work copy');
-    expect(codeOf(error)).toBe(4);
+    expect(codeOf(error)).toBe(1);
     expect(error.message).toContain('so worker reset runs no git command there');
     expect(error.hint).toBe(`Check the file .git in the work copy. ${AGAIN}`);
     expectResetWords(error);
   });
 
-  it('a clone that lies inside the work copy is exit 4, and says worker reset', async () => {
+  it('a clone that lies inside the work copy is exit 1, and says worker reset', async () => {
     const world = await make({ links: { [CLONE]: COPY } });
     const error = await refused(world, 'Check the path of the project in the config');
-    expect(codeOf(error)).toBe(4);
+    expect(codeOf(error)).toBe(1);
     expect(error.message).toContain('so worker reset does not use it');
     expect(error.hint).toBe(`Check the path of the project in the config. ${AGAIN}`);
     expectResetWords(error);
   });
 
-  it('a work copy whose real path leaves work-copies/ is exit 4, and says worker reset', async () => {
+  it('a work copy whose real path leaves work-copies/ is exit 1, and says worker reset', async () => {
     const world = await make({ links: { [`${HOME}/work-copies/web`]: '/elsewhere/web' } });
     world.deps.seedDir('/elsewhere/web/alpha');
     const error = errorOf(await world.reset('clear'));
-    expect(codeOf(error)).toBe(4);
+    expect(codeOf(error)).toBe(1);
     expect(error.message).toContain('so worker reset does not use it');
     expect(error.hint).toBe(`Check the folder and the links in its path. ${AGAIN}`);
     expectResetWords(error);
@@ -560,9 +560,9 @@ describe('the bind right before the keys, and the line of the session (refusals 
   const LOOK_AT_PANE = `Look at the pane ${PANE} in tmux`;
   const WAIT_FOR_LINE = 'Wait until the session reports';
 
-  it('a pane that loses the mark of the worker after the checks is exit 4, and the remedy is to look at the pane', async () => {
+  it('a pane that loses the mark of the worker after the checks is exit 1, and the remedy is to look at the pane', async () => {
     const world = await make({ atPs: (made) => made.serverCall(['set-option', '-p', '-u', '-t', PANE, '@worker']) });
-    expect(codeOf(await refused(world, 'Look at the pane in tmux'))).toBe(4);
+    expect(codeOf(await refused(world, 'Look at the pane in tmux'))).toBe(1);
   });
 
   it('a pane whose process id changes after the checks is exit 3', async () => {

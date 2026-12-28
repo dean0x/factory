@@ -1509,6 +1509,7 @@ describe('doctor: the local file', () => {
     deps.seedDir(LOCAL);
     const run = await doctor(deps);
     expect(run.failed).toBe(true);
+    expect(JSON.stringify(run.lines)).toContain('factory.local.yaml is not a file. Move factory.local.yaml away, then run \\"factory init\\" to write a new one.');
     expect(run.exitCode).toBeUndefined();
   });
 

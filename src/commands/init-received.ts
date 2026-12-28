@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { failure, safetyRefusal, usageError, withErrorFacts, type CliResult } from '../cli/errors.js';
+import { failure, usageError, withErrorFacts, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { inspectSharedConfig } from '../config/load.js';
 import { renderConfig } from '../config/render.js';
@@ -76,7 +76,7 @@ const requireStateFolderOrNone = async (deps: Deps, layout: Layout): Promise<Cli
   if (!kind.ok) return kind;
   return kind.value === null || kind.value === 'dir'
     ? ok(undefined)
-    : safetyRefusal(`${layout.stateDir} is not a folder`, `Move ${layout.stateDir} away, then run "${commandText(commands.init)}" again.`);
+    : failure(`${layout.stateDir} is not a folder`, `Move ${layout.stateDir} away, then run "${commandText(commands.init)}" again.`);
 };
 
 /**

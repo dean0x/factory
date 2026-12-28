@@ -433,12 +433,12 @@ describe('worker stop: a forged line in the pane list', () => {
   // The fixture has an explicit pane %5, so the panes that the session starts with get the ids %6, %7 and %8.
   const FORGED_MARK = `x\n%6|9999|0|alpha`;
 
-  it('does not signal the pid of a forged line, and stops with a security refusal', async () => {
+  it('does not signal the pid of a forged line, and stops with exit 1', async () => {
     // The pane %5 has a worker mark with a new line. The list then holds the line "%6|9999|0|alpha" for the pane %6 of the coordinator.
     const made = make({ panes: [{ id: '%5', session: NODE, options: { '@worker': FORGED_MARK }, pid: 5005 }] });
     await seed(made.deps);
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(made.deps.terminated).toEqual([]);
     expect(killed(made)).toEqual([]);
   });
@@ -452,7 +452,7 @@ describe('worker stop: a forged line in the pane list', () => {
     });
     await seed(made.deps);
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(made.deps.terminated).toEqual([]);
   });
 
@@ -460,7 +460,7 @@ describe('worker stop: a forged line in the pane list', () => {
     // The pane %3 holds the mark "x\n%3|9999|0|alpha": its own line is for the worker x, and the forged line is for alpha.
     const made = make({ panes: [alphaPane({ options: { '@worker': `x\n${PANE}|9999|0|alpha` } })] });
     await seed(made.deps);
-    expect(exitCodeOf[(await failed(made)).kind]).toBe(4);
+    expect(exitCodeOf[(await failed(made)).kind]).toBe(1);
     expect(made.deps.terminated).toEqual([]);
   });
 
@@ -510,7 +510,7 @@ describe('worker stop: a pane that lost the mark of the worker', () => {
     const made = make({ rewriteRead: (stdout) => stdout.replace(`|${PID}|0|1|`, `|${PID}|0|0|`) });
     await seed(made.deps);
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error).toMatchObject({
       message: `the pane ${PANE} does not have the mark of the worker alpha now`,
       hint: 'Look at the pane in tmux. Then run "factory worker stop alpha" again.',
@@ -525,7 +525,7 @@ describe('worker stop: a pane that lost the mark of the worker', () => {
       rewriteRead: (stdout) => stdout.replace('|1|1|', '|1|0|'),
     });
     await seed(made.deps);
-    expect(exitCodeOf[(await failed(made)).kind]).toBe(4);
+    expect(exitCodeOf[(await failed(made)).kind]).toBe(1);
     expect(made.deps.terminated).toEqual([]);
     expect(killed(made)).toEqual([]);
   });
@@ -661,10 +661,10 @@ describe('worker stop: a worker with no live pane', () => {
     expect(made.events).toEqual(['tmux has-session']);
   });
 
-  it('refuses a tmux session of another factory folder, with exit 4', async () => {
+  it('refuses a tmux session of another factory folder, with exit 3', async () => {
     const made = make({ tmux: { sessions: { demo: '/other/node' } } });
     await seed(made.deps);
-    expect(exitCodeOf[(await failed(made)).kind]).toBe(4);
+    expect(exitCodeOf[(await failed(made)).kind]).toBe(3);
     expect(made.deps.terminated).toEqual([]);
   });
 

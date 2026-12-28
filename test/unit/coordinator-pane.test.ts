@@ -97,9 +97,9 @@ describe('the session of the coordinator pane', () => {
     expect(errorOf(result).hint).toContain('factory start');
   });
 
-  it('a session of another factory folder exits 4', async () => {
+  it('a session of another factory folder exits 3', async () => {
     const { check } = setup({ fixture: { sessions: { [NODE]: '/other/node' } } });
-    expect(codeOf(await check())).toBe(4);
+    expect(codeOf(await check())).toBe(3);
   });
 });
 

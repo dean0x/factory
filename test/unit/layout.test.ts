@@ -300,10 +300,10 @@ describe('layout: the session of the node', () => {
     expect(exitCodeOf[(await failedWith(made)).kind]).toBe(3);
   });
 
-  it('exits 4 for a session of that name that belongs to another factory folder, and changes nothing', async () => {
+  it('exits 3 for a session of that name that belongs to another factory folder, and changes nothing', async () => {
     const made = await makeSlot({ tmux: { sessions: { [NODE]: '/w/other' } } });
     const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(3);
     expect(callsOf(made, 'new-window')).toEqual([]);
     expect(made.tmux.layouts()).toEqual({});
   });

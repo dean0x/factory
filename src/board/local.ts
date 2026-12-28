@@ -186,16 +186,14 @@ interface BoardEdited<T> {
   readonly doc: BoardDoc;
 }
 
-/** The errors of the file calls hold the path of the machine, so the text of a read fault goes. */
-const withoutMachinePath = <T>(result: CliResult<T>, path: string, command: DocCommand): CliResult<T> =>
-  result.ok || result.error.kind === 'safety'
-    ? result
-    : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(command)}" again.`);
+/** The error of a file call holds the path of the machine, so a read fault has a text of its own. */
+const readFault = (path: string, command: DocCommand): CliResult<never> =>
+  failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(command)}" again.`);
 
 /** A file link needs a file. The check does not open the file. */
 const requireDocFile = async (deps: Deps, root: string, path: string, command: DocCommand, folderName?: string): Promise<CliResult<void>> => {
   const info = await deps.fs.statInfo(resolve(root, path));
-  if (!info.ok) return withoutMachinePath(info, path, command);
+  if (!info.ok) return readFault(path, command);
   const place = folderName === undefined ? `the ${places.folder}` : `doc folder ${folderName}`;
   return info.value?.kind === 'file' ? ok(undefined) : usageError(`${shown(path)} is not a file of ${place}`);
 };

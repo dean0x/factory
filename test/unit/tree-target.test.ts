@@ -14,7 +14,7 @@ const layout = layoutOf(CHILD);
 const linkTo = (id: string, path: string) => ({ id, address: `${address.scheme}${path}` });
 const entry = linkTo('child', CHILD);
 const lister = { listedId: entry.id };
-const refused = (reason: string) => err({ reason, exitCode: 4 });
+const refused = (reason: string) => err({ reason, exitCode: 1 });
 
 const depsWithTarget = (options?: FakeOptions) => {
   const deps = createFakeDeps(options);
@@ -41,7 +41,7 @@ describe('tree target paths', () => {
     const realpath = vi.spyOn(deps.fs, 'realpath');
     const reads = contentReads(deps);
 
-    expect(await locateTreeTarget(deps, linkTo('child', '/alias/child'), ROOT)).toEqual(ok(CHILD));
+    expect(await locateTreeTarget(deps, linkTo('child', '/alias/child'))).toEqual(ok(CHILD));
     expect(realpath.mock.calls).toEqual([['/alias/child']]);
     expect(reads()).toEqual([]);
   });
@@ -50,14 +50,14 @@ describe('tree target paths', () => {
     const deps = depsWithTarget();
     deps.files.delete(layout.localConfigFile);
 
-    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(ok(CHILD));
+    expect(await locateTreeTarget(deps, entry)).toEqual(ok(CHILD));
   });
 
   it.each(['/nodes/../nodes/child', '/nodes/%child'])('refuses the address %s before it checks any path', async (path) => {
     const deps = depsWithTarget();
     const stat = vi.spyOn(deps.fs, 'stat');
 
-    expect(await locateTreeTarget(deps, linkTo('child', path), ROOT)).toEqual(refused(treeReasons.addressInvalid));
+    expect(await locateTreeTarget(deps, linkTo('child', path))).toEqual(refused(treeReasons.addressInvalid));
     expect(stat).not.toHaveBeenCalled();
   });
 
@@ -70,18 +70,18 @@ describe('tree target paths', () => {
     const deps = depsWithTarget();
     deps.modes.set(path, 0o770);
 
-    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(ok(CHILD));
+    expect(await locateTreeTarget(deps, entry)).toEqual(ok(CHILD));
   });
 
   it.each([layout.configFile, layout.localConfigFile, layout.stateDir])('accepts a link at %s', async (path) => {
-    expect(await locateTreeTarget(depsWithTarget({ links: { [path]: '/other' } }), entry, ROOT)).toEqual(ok(CHILD));
+    expect(await locateTreeTarget(depsWithTarget({ links: { [path]: '/other' } }), entry)).toEqual(ok(CHILD));
   });
 
   it.each(['', '/', '/.'])('gives the real home for a link at the home with the suffix "%s"', async (suffix) => {
     const deps = depsWithTarget({ links: { '/alias': CHILD } });
     deps.seedDir('/alias');
 
-    expect(await locateTreeTarget(deps, linkTo('child', `/alias${suffix}`), ROOT)).toEqual(ok(CHILD));
+    expect(await locateTreeTarget(deps, linkTo('child', `/alias${suffix}`))).toEqual(ok(CHILD));
   });
 
   it.each([
@@ -92,7 +92,7 @@ describe('tree target paths', () => {
     const deps = depsWithTarget();
     expect((await deps.fs.remove(remove)).ok).toBe(true);
 
-    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
+    expect(await locateTreeTarget(deps, entry)).toEqual(refused(treeReasons.targetUnreadable));
   });
 
   it('refuses a shared config that is not a regular file', async () => {
@@ -100,33 +100,21 @@ describe('tree target paths', () => {
     deps.files.delete(layout.configFile);
     deps.seedDir(layout.configFile);
 
-    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.targetWrongKind));
+    expect(await locateTreeTarget(deps, entry)).toEqual(refused(treeReasons.targetWrongKind));
   });
 
   it('refuses a fault of the status call with a fixed reason', async () => {
     const deps = depsWithTarget();
     vi.spyOn(deps.fs, 'stat').mockResolvedValueOnce(failure(`cannot check ${CHILD}`));
 
-    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
+    expect(await locateTreeTarget(deps, entry)).toEqual(refused(treeReasons.targetUnreadable));
   });
 
   it('refuses a real path fault with a fixed reason', async () => {
     const deps = depsWithTarget();
     vi.spyOn(deps.fs, 'realpath').mockResolvedValueOnce(failure(`cannot resolve ${CHILD}`));
 
-    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.realpathFailed));
-  });
-
-  it.each([
-    { name: 'the root', rootReal: CHILD, os: 'linux' },
-    { name: 'above the root', rootReal: `${CHILD}/root`, os: 'linux' },
-    { name: 'inside the root', rootReal: '/nodes', os: 'linux' },
-    { name: 'the root in another letter case', rootReal: '/nodes/Child', os: 'darwin' },
-  ])('refuses a child that is $name', async ({ rootReal, os }) => {
-    const deps = depsWithTarget({ os, links: { '/alias': '/nodes' } });
-    deps.seedDir('/alias/child');
-
-    expect(await locateTreeTarget(deps, linkTo('child', '/alias/child'), rootReal)).toEqual(refused(treeReasons.rootOverlap));
+    expect(await locateTreeTarget(deps, entry)).toEqual(refused(treeReasons.realpathFailed));
   });
 });
 
@@ -156,9 +144,9 @@ const expectRefusal = async (deps: FakeDeps, reason: string, id = 'branch') => {
   const result = await checkTree(withFsWatch(deps, (method, path) => {
     if (method.startsWith('read') && path.startsWith(`${LEAF}/`)) below.push(path);
   }));
-  expect(result.exit).toBe(4);
+  expect(result.exit).toBe(1);
   expect(result.doc).toMatchObject({ nodes: [
-    { id: 'root', exitCode: 0 }, { id, state: 'refused', reason, exitCode: 4, result: null },
+    { id: 'root', exitCode: 0 }, { id, state: 'fail', reason, exitCode: 1, result: null },
     { id, state: 'not reached', reason: treeReasons.notReached }, { id: 'sibling', exitCode: 0 },
   ] });
   expect(below).toEqual([]);
@@ -177,13 +165,9 @@ describe('tree target checks', () => {
     expect(doc).toMatchObject({ nodes: [{ id: 'root' }, { id: 'branch' }, { id: 'leaf' }, { id: 'sibling' }] });
   });
 
-  it('refuses each overlap with the root before it can read a child config', async () => {
+  it('refuses a child with no real path before it can read its config', async () => {
     const deps = await setup();
     registerRoot(deps, ROOT, 'root');
-    for (const home of [ROOT, `${ROOT}/inside`, '/nodes']) {
-      const realpath: FakeDeps['fs']['realpath'] = async (path) => path === BRANCH ? ok(home) : deps.fs.realpath(path);
-      await expectRefusal({ ...deps, fs: { ...deps.fs, realpath } }, treeReasons.rootOverlap);
-    }
     const realpath: FakeDeps['fs']['realpath'] = async (path) => path === BRANCH ? failure('not found') : deps.fs.realpath(path);
     await expectRefusal({ ...deps, fs: { ...deps.fs, realpath } }, treeReasons.realpathFailed);
   });

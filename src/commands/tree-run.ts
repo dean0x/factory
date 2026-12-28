@@ -101,7 +101,7 @@ export const treeConfigFault = (state: Exclude<DocState<FactoryConfig>, { kind: 
   if (state.kind === 'invalid' && state.file === files.localConfig && isRecord(state.raw)) {
     const children = state.raw[keys.root.children];
     if (Array.isArray(children) && children.length <= treeLimits.maxChildren && children.some(badAddress)) {
-      return { reason: treeReasons.addressInvalid, exitCode: exitCodeOf.safety };
+      return { reason: treeReasons.addressInvalid, exitCode: exitCodeOf.failure };
     }
   }
   const problem = configResult(state);
@@ -143,12 +143,12 @@ const textOf = <T>(verdict: OutLine, machine: readonly MachineCheck[], rows: rea
 
 const walkNodes = async <T>(deps: Deps, action: TreeAction<T>, onRow: (row: RowOutput<T>) => void) => {
   const { root } = action;
+  /** With `subtree`, the walk stopped at this node, and a row below it says that its nodes are not reached. */
   const faultRow = (node: TreeVisit<Entry>, fault: TreeFault, home: string | null = null, subtree = true): RowOutput<T> => {
     const { reason, exitCode, lines = [] } = fault;
     const id = node.entry.kind === 'root' ? root.node?.id ?? null : node.entry.id;
     const layer = node.entry.kind === 'root' ? root.node?.layer ?? null : null;
-    let state: TreeState = states.notReached;
-    if (subtree) state = exitCode === exitCodeOf.safety ? states.refused : states.fail;
+    const state = subtree ? states.fail : states.notReached;
     return { row: { id, layer, home, depth: node.depth, state, reason, exitCode, result: null }, counts: '', lines, subtree };
   };
   await walkActionTree<Entry, TreeTarget, RowOutput<T>>(deps, {
@@ -181,7 +181,7 @@ const walkNodes = async <T>(deps: Deps, action: TreeAction<T>, onRow: (row: RowO
         return null;
       }
     },
-    blockedRow: (node, block) => faultRow(node, block, null, block.exitCode === exitCodeOf.safety),
+    blockedRow: (node, { reason, reached }) => faultRow(node, { reason, exitCode: exitCodeOf.failure }, null, reached),
     onRow,
   });
 };
@@ -197,7 +197,7 @@ const collectRows = async <T>(deps: Deps, action: TreeAction<T>) => {
     const { state } = output.row;
     exitCode = Math.max(exitCode, output.row.exitCode);
     if (state === states.notReached) summary.notReached += 1;
-    else if (state === states.fail || state === states.refused) summary.fail += 1;
+    else if (state === states.fail) summary.fail += 1;
     else if (state === states.warn) summary.warn += 1;
     else summary.ok += 1;
     if (rows.length < treeLimits.maxLines) rows.push(output);

@@ -570,7 +570,7 @@ describe('worker list: no tmux session of this factory', () => {
     const made = await make({ tmux: { sessions: { [NODE]: '/elsewhere' } }, workers: [{ id: 'alpha' }] });
     const result = await runWorker(made.deps, options());
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.kind).toBe('safety');
+    if (!result.ok) expect(result.error.kind).toBe('not-ready');
     expect(made.tmux.commands().filter((command) => command.startsWith('list-panes'))).toEqual([]);
   });
 

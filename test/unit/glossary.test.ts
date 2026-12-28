@@ -257,7 +257,6 @@ describe('docs/glossary.md', () => {
       'moved factory',
       'hash',
       'fixed rules',
-      'security stop',
       'backup file',
       'terminal window',
       'last seen',

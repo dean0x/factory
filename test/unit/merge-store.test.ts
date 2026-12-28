@@ -94,7 +94,7 @@ describe('the private merge store', () => {
     const { deps, changes, before } = await make();
     deps.seedDir(basePath);
     expect(await writeBlockPlans(deps, HOME, changes, commands.init)).toEqual({ ok: false, error: {
-      kind: 'safety',
+      kind: 'failure',
       message: `cannot use .factory/merge/bases/${sha256Hex(entry.body)}: it is not a file`,
       hint: 'Remove this item, then run "factory init" again.',
     } });
@@ -120,7 +120,7 @@ describe('the private merge store', () => {
       const before = new Map(deps.files);
       expect(await readBase(deps, layout, sha256Hex(entry.body))).toBeNull();
       expect(await pruneBases(deps, layout)).toEqual({ ok: false, error: {
-        kind: 'safety', message: `cannot use ${folder}: it is not a folder`, hint: 'Move this item away, then run "factory upgrade" again.',
+        kind: 'failure', message: `cannot use ${folder}: it is not a folder`, hint: 'Move this item away, then run "factory upgrade" again.',
       } });
       expect(deps.files).toEqual(before);
     });

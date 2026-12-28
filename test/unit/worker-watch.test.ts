@@ -1027,9 +1027,9 @@ describe('the exits of the watch', () => {
     expect(world.deps.sleeps).toEqual([]);
   });
 
-  it('a tmux session of another factory folder is exit 4', async () => {
+  it('a tmux session of another factory folder is exit 3', async () => {
     const world = await make({ sessionHome: '/w/other' });
-    expect(codeOf(errorOf(await world.watch()))).toBe(4);
+    expect(codeOf(errorOf(await world.watch()))).toBe(3);
   });
 
   it('a list of panes that tmux does not give is exit 1', async () => {

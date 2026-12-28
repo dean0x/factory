@@ -1,15 +1,15 @@
 import { resolve } from 'node:path';
+import { exitCodeOf } from '../cli/errors.js';
 import type { LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { comparable, isSameOrInside } from '../core/paths.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
 import { actionTreeKeys, treeReasons } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { checkFileAddress } from './address.js';
 
-type TreeRefusal = { readonly reason: (typeof treeReasons)[keyof typeof treeReasons]; readonly exitCode: 4 };
+type TreeRefusal = { readonly reason: (typeof treeReasons)[keyof typeof treeReasons]; readonly exitCode: number };
 
-const refused = (reason: TreeRefusal[typeof actionTreeKeys.node.reason]): Err<TreeRefusal> => err({ reason, exitCode: 4 });
+const refused = (reason: TreeRefusal[typeof actionTreeKeys.node.reason]): Err<TreeRefusal> => err({ reason, exitCode: exitCodeOf.failure });
 
 /** The path must exist and have the kind. A link is followed. */
 const requireTargetPath = async (
@@ -21,8 +21,11 @@ const requireTargetPath = async (
   return found.value === kind ? ok(undefined) : refused(treeReasons.targetWrongKind);
 };
 
-/** Find the real home of a child and check its paths without a text read. Config agreement is a separate check. */
-export const locateTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: string): Promise<Result<string, TreeRefusal>> => {
+/**
+ * Find the real home of a child and check its paths without a text read. Config agreement is a separate check. The folder can be
+ * the start folder, above it or inside it: the walk takes each real folder one time.
+ */
+export const locateTreeTarget = async (deps: Deps, entry: LinkConfig): Promise<Result<string, TreeRefusal>> => {
   const address = checkFileAddress(entry.address);
   if (!address.ok) return refused(treeReasons.addressInvalid);
 
@@ -31,9 +34,6 @@ export const locateTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: 
   if (!seen.ok || seen.value === null) return refused(treeReasons.targetUnreadable);
   const real = await deps.fs.realpath(path);
   if (!real.ok) return refused(treeReasons.realpathFailed);
-  const childKey = comparable(deps, real.value);
-  const rootKey = comparable(deps, rootReal);
-  if (isSameOrInside(rootKey, childKey) || isSameOrInside(childKey, rootKey)) return refused(treeReasons.rootOverlap);
 
   const layout = layoutOf(real.value);
   const folder = await requireTargetPath(deps, real.value, 'dir');

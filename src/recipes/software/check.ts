@@ -1,4 +1,4 @@
-import { exitCodeOf, usageError, type CliError, type CliResult } from '../../cli/errors.js';
+import { exitCodeOf, usageError, type CliResult } from '../../cli/errors.js';
 import { foundHomeOption } from '../../cli/home-option.js';
 import type { CommandOutput } from '../../cli/output.js';
 import type { Command, Given } from '../../cli/table.js';
@@ -29,8 +29,8 @@ const notReady = (reasons: readonly string[], remedy: string, head?: string): Ch
   ...(head === undefined ? {} : { head }),
 });
 
-const unreadable = (reason: string, remedy: string, safety: boolean): CheckOutcome => ({
-  result: readinessKinds.unreadable, exitCode: safety ? exitCodeOf.safety : exitCodeOf.failure, reasons: [reason], remedy,
+const unreadable = (reason: string, remedy: string): CheckOutcome => ({
+  result: readinessKinds.unreadable, exitCode: exitCodeOf.failure, reasons: [reason], remedy,
 });
 
 /** The outcome of a read, with the remedy for its reasons. */
@@ -45,7 +45,7 @@ export const checkOutcomeOf = (read: Readiness): CheckOutcome => {
     case readinessKinds.headMoved:
       return { ...notReady([checkReasons.headMoved], checkRemedies.head, read.head), result: read.kind };
     case readinessKinds.unreadable:
-      return unreadable(read.cause, read.cause === checkReasons.unsupportedRepo ? checkRemedies.node : checkRemedies.github, false);
+      return unreadable(read.cause, read.cause === checkReasons.unsupportedRepo ? checkRemedies.node : checkRemedies.github);
     default: return read satisfies never;
   }
 };
@@ -73,12 +73,11 @@ const run = async (host: RecipeHost, given: Given, deps: Deps): Promise<CliResul
   if (head !== undefined && !mergeCheck.shaPattern.test(head)) {
     return usageError(`${flagText(flags.head)}: must be a full commit id of 40 lowercase hex digits`, USAGE_HINT);
   }
-  const nodeFault = (error: CliError) =>
-    ok(outputOf(unreadable(checkReasons.nodeUnreadable, checkRemedies.node, error.kind === 'safety'), number.value));
+  const nodeFault = () => ok(outputOf(unreadable(checkReasons.nodeUnreadable, checkRemedies.node), number.value));
   const work = await host.openWork(deps, given.string(flags.home), commands.check);
-  if (!work.ok) return work.error.kind === 'usage' ? work : nodeFault(work.error);
+  if (!work.ok) return work.error.kind === 'usage' ? work : nodeFault();
   const project = work.value.project(given.string(flags.project));
-  if (!project.ok) return project.error.kind === 'usage' ? project : nodeFault(project.error);
+  if (!project.ok) return project.error.kind === 'usage' ? project : nodeFault();
   const read = await readinessFor(deps, work.value, { pr: number.value, head, project: project.value });
   return ok(outputOf(checkOutcomeOf(read), number.value));
 };

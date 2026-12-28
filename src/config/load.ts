@@ -1,5 +1,5 @@
 import { LineCounter, parseDocument } from 'yaml';
-import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
 import {
@@ -101,11 +101,13 @@ export const parseConfigTexts = (
 
 const LOCAL_FILE_REMEDY = `Move ${files.localConfig} away, then run "${commandText(commands.init)}" to write a new one.`;
 
-/** True when the local file is there. A path of another kind is a stop (exit 4). */
+const localNotAFile = { message: `${files.localConfig} is not a file`, hint: LOCAL_FILE_REMEDY } as const;
+
+/** True when the local file is there. A path of another kind is a stop (exit 1). */
 export const hasLocalFile = async (deps: Deps, home: string): Promise<CliResult<boolean>> => {
   const kind = await deps.fs.stat(layoutOf(home).localConfigFile);
   if (!kind.ok) return kind;
-  if (kind.value !== null && kind.value !== 'file') return safetyRefusal(`${files.localConfig} is not a file`, LOCAL_FILE_REMEDY);
+  if (kind.value !== null && kind.value !== 'file') return failure(localNotAFile.message, localNotAFile.hint);
   return ok(kind.value === 'file');
 };
 
@@ -145,7 +147,7 @@ export const readNodeId = async (deps: Deps, home: string, registry: RecipeRegis
     case 'unparsable':
     case 'invalid':
     case 'newer':
-    case 'unsafe':
+    case 'not-a-file':
       return err(state.message);
     default: {
       const unreachable: never = state;
@@ -164,13 +166,10 @@ export const inspectConfig = async (
 ): Promise<DocState<FactoryConfig>> => {
   const shared = await inspectSharedConfig(deps, home, registry);
   if (shared.kind !== 'valid') return shared;
-  const local = await hasLocalFile(deps, home);
-  if (!local.ok) {
-    return local.error.kind === 'safety'
-      ? { kind: 'unsafe', message: local.error.message, hint: local.error.hint, file: files.localConfig }
-      : { kind: 'unparsable', message: local.error.message, file: files.localConfig };
-  }
-  if (!local.value) return { kind: 'missing', file: files.localConfig };
+  const local = await deps.fs.stat(layoutOf(home).localConfigFile);
+  if (!local.ok) return { kind: 'unparsable', message: local.error.message, file: files.localConfig };
+  if (local.value === null) return { kind: 'missing', file: files.localConfig };
+  if (local.value !== 'file') return { kind: 'not-a-file', ...localNotAFile, file: files.localConfig };
   return combine(shared, await inspectFile(deps, layoutOf(home).localConfigFile, parseYamlText, LOCAL_SPEC));
 };
 

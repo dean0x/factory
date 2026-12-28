@@ -1702,7 +1702,6 @@ export const actionTreeStates = {
   ok: 'ok',
   warn: 'warn',
   fail: 'fail',
-  refused: 'refused',
   notReached: 'not reached',
   changed: 'changed',
   unchanged: 'unchanged',
@@ -1712,7 +1711,6 @@ export const actionTreeStates = {
 export const treeReasons = {
   addressInvalid: childReasons.addressInvalid,
   realpathFailed: 'the real path of the node folder is not known',
-  rootOverlap: 'the child folder is the start folder, above it, or inside it',
   targetWrongKind: 'a path of the node is not of the kind that it must be',
   targetUnreadable: 'a path of the node could not be checked',
   configInvalid: childReasons.configInvalid,

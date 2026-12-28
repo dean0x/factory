@@ -354,7 +354,7 @@ describe('refresh', () => {
 
   it('refuses a session with another factory home', async () => {
     const lab = await make({ tmux: { sessions: { [NODE]: '/test/foreign', other: '/test/other' } } });
-    await refuse(lab, 4, 'belongs to another factory folder', 'refresh');
+    await refuse(lab, 3, 'belongs to another factory folder', 'refresh');
   });
 
   it.each([
@@ -446,7 +446,8 @@ describe('refresh', () => {
     const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
     if (problem === 'used') value(await claimRefreshRun(lab.deps, HOME, token));
     const extra = { 'extra word': ['stray'], 'extra flag': ['--json'], 'help flag': ['--help'], 'repeated home': ['--home', HOME] };
-    await refuse(lab, 4, problem === 'unknown' || problem === 'used' ? 'does not own a live token' : 'takes only',
+    const noToken = problem === 'unknown' || problem === 'used';
+    await refuse(lab, noToken ? 1 : 2, noToken ? 'does not own a live token' : 'takes only',
       'refresh --result', '--runner', problem === 'unknown' ? '0'.repeat(32) : token, ...extra[problem as keyof typeof extra] ?? []);
   });
 

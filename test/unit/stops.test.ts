@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { exitCodeOf, notReady, safetyRefusal, usageError, type CliError, type CliResult } from '../../src/cli/errors.js';
+import { exitCodeOf, failure, notReady, usageError, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { renderError } from '../../src/cli/output.js';
 import { MAX_PROJECTS } from '../../src/commands/init-clone.js';
 import { commands, program } from '../../src/names.js';
@@ -21,7 +21,7 @@ const NAMES_A_COMMAND = new RegExp(`"${program} (?:${Object.values(commands).joi
 /** A pointer to the command that just ran names no command, so a remedy line does not use one. */
 const POINTS_AT_A_COMMAND = /\bthe (?:same )?command\b/i;
 
-/** The stop (exit 4) or the error that a result holds. A result that succeeded is a failure of the test. */
+/** The error that a result holds. A result that succeeded is a failure of the test. */
 const errorOf = (result: CliResult<unknown>): CliError => {
   if (result.ok) throw new Error('expected a refusal, but the command succeeded');
   return result.error;
@@ -82,16 +82,12 @@ const runWith = (deps: FakeDeps): FakeDeps => {
 };
 
 describe('the refusal helper', () => {
-  it('makes a stop of exit 4 with a reason and a remedy line', () => {
-    const refusal = safetyRefusal('a reason', 'Run "factory doctor".');
-    expect(refusal.error).toEqual({ kind: 'safety', message: 'a reason', hint: 'Run "factory doctor".' });
-    expect(exitCodeOf.safety).toBe(4);
+  it('gives each kind of error the exit code 1, 2 or 3', () => {
+    expect(exitCodeOf).toEqual({ failure: 1, usage: 2, 'not-ready': 3 });
   });
 
-  it('does not compile without a remedy line', () => {
-    // @ts-expect-error A stop needs a remedy line.
-    const refusal = safetyRefusal('a reason');
-    expect(refusal.error.kind).toBe('safety');
+  it('makes a failure of exit 1 with a reason and a remedy line', () => {
+    expect(failure('a reason', 'Run "factory doctor".').error).toEqual({ kind: 'failure', message: 'a reason', hint: 'Run "factory doctor".' });
   });
 
   it('makes a not-ready error of exit 3 with a reason and a remedy line', () => {
@@ -114,7 +110,7 @@ describe('the refusal helper', () => {
   });
 
   it('prints the reason and the remedy line, one line each, and finds a command in a remedy line', () => {
-    expect(renderError({ kind: 'safety', message: 'a reason', hint: 'Run "factory doctor".' })).toBe(
+    expect(renderError({ kind: 'failure', message: 'a reason', hint: 'Run "factory doctor".' })).toBe(
       'error: a reason\nRun "factory doctor".\n',
     );
     expect(NAMES_A_COMMAND.test('Run "factory init" in the factory folder /w.')).toBe(true);
@@ -161,7 +157,7 @@ describe('the remedy lines in the source', () => {
   });
 });
 
-describe('the remedy line of every stop in the source', () => {
+describe('the remedy line of every error in the source', () => {
   /** A remedy line names a command when it reaches `commandText(` through its own text, a helper or a constant. */
   const BUILDS_A_COMMAND = /\bcommandText\(/;
 
@@ -191,10 +187,7 @@ describe('the remedy line of every stop in the source', () => {
     });
   };
 
-  /** The stops (exit 4): each has a remedy line. */
-  const STOP_CALLS: readonly string[] = ['safetyRefusal'];
-
-  /** The other errors: a remedy line is optional, and the text of an error without one stays as it is. */
+  /** The errors that this sweep checks. A remedy line is optional, and the text of an error without one stays as it is. */
   const ERROR_CALLS: readonly string[] = ['failure', 'usageError'];
 
   interface Sweep {
@@ -209,14 +202,10 @@ describe('the remedy line of every stop in the source', () => {
   }
 
   /**
-   * Check the remedy line of every call of the given names in the given sources (path to text). A call with a message
-   * only is checked when the remedy line is required, and left alone when it is optional.
+   * Check the remedy line of every error call in the given sources (path to text). A call with a message only is counted and
+   * left alone.
    */
-  const sweepOf = (
-    sources: ReadonlyMap<string, string>,
-    names: readonly string[] = STOP_CALLS,
-    remedyIsOptional = false,
-  ): Sweep => {
+  const sweepOf = (sources: ReadonlyMap<string, string>): Sweep => {
     const exported = new Map<string, string>();
     for (const source of sources.values()) {
       for (const [name, text] of textsOf(source, (constant) => constant.exported)) {
@@ -229,9 +218,9 @@ describe('the remedy line of every stop in the source', () => {
     let checked = 0;
     for (const [path, source] of sources) {
       const known = new Map([...exported, ...textsOf(source, () => true)]);
-      for (const args of names.flatMap((name) => callsOf(source, name))) {
+      for (const args of ERROR_CALLS.flatMap((name) => callsOf(source, name))) {
         calls += 1;
-        if (remedyIsOptional && args.length === 1) continue;
+        if (args.length === 1) continue;
         checked += 1;
         const remedy = args[1] ?? '';
         const place = `${path}: ${remedy}`;
@@ -246,118 +235,73 @@ describe('the remedy line of every stop in the source', () => {
 
   const sweepOfOne = (source: string): Sweep => sweepOf(new Map([['sample.ts', source]]));
 
-  const errorSweepOfOne = (source: string): Sweep => sweepOf(new Map([['sample.ts', source]]), ERROR_CALLS, true);
-
   const sourcesOfSrc = (): ReadonlyMap<string, string> =>
     new Map(allSourceFiles(SRC).map((path) => [relative(SRC, path), readFileSync(path, 'utf8')]));
 
-  /**
-   * The remedy lines that a stop takes from a variable or a property, and that the file of the call does not build. A
-   * new stop of this kind must be added here on purpose. The stops of the other kinds all reach `commandText(`.
-   */
-  const FORWARDED: readonly string[] = [
-    'migrate/inspect.ts: state.hint',
-    'upgrade/merge-store.ts: hint',
-  ];
-
-  it('names a command in the remedy line of each of the stops of src', () => {
+  it('names a command in each remedy line of the errors of src, and leaves an error with a message only alone', () => {
     const sweep = sweepOf(sourcesOfSrc());
-    expect(sweep.calls).toBeGreaterThanOrEqual(24);
+    expect(sweep.calls).toBeGreaterThanOrEqual(500);
+    expect(sweep.checked).toBeGreaterThanOrEqual(250);
     expect(sweep.missing).toEqual([]);
-  });
-
-  it('takes a remedy line from a variable or a property only in the places that this list names', () => {
-    expect([...sweepOf(sourcesOfSrc()).forwarded].sort()).toEqual(FORWARDED);
-  });
-
-  it('names a command in each remedy line of the other errors of src, and leaves an error with a message only alone', () => {
-    const sweep = sweepOf(sourcesOfSrc(), ERROR_CALLS, true);
-    expect(sweep.calls).toBeGreaterThanOrEqual(180);
-    expect(sweep.checked).toBeGreaterThanOrEqual(60);
-    expect(sweep.missing).toEqual([]);
-    // These name the key or the flag to correct. More than one command takes it, so they name no command.
+    // The file of the call does not build these remedy lines. Add a new one here on purpose. A remedy line about a key or a flag
+    // names no command, because more than one command takes it.
     expect([...sweep.forwarded].sort()).toEqual([
       'board/doc-folders.ts: DOC_FOLDER_REMEDY',
       'board/doc-folders.ts: DOC_FOLDER_REMEDY',
       'board/local.ts: DOC_FOLDER_REMEDY',
+      'migrate/inspect.ts: state.hint',
+      'upgrade/merge-store.ts: hint',
       'workers/usage-target.ts: usageOptionHints.dataDir',
       'workers/usage-target.ts: usageOptionHints.program',
     ]);
   });
 
-  it('finds a remedy line with no command, and a call with a message only', () => {
-    expect(sweepOfOne("safetyRefusal('a reason', 'Set XDG_STATE_HOME to another absolute folder.');").missing).toHaveLength(1);
-    expect(sweepOfOne('safetyRefusal(`a ${f(1, 2)} reason`, `Set ${env.stateHome} to a folder.`);').missing).toHaveLength(1);
-    expect(sweepOfOne("safetyRefusal('a reason');").missing).toEqual(['sample.ts: 1 arguments']);
-  });
-
   it('accepts a command, an overwrite command, and the helpers and constants that build one', () => {
     const accepted = [
-      'safetyRefusal(`a reason`, `Then run "${commandText(commands.init)}" again.`);',
-      'export const overwriteCommand = (block: string): string => `${commandText(commands.upgrade)} ${block}`;\nsafetyRefusal(`a reason`, `Run "${overwriteCommand(name)}" to add it.`);',
-      'const terminalRemedy = (): string => `Run "${commandText(commands.init)}" in a terminal window.`;\nsafetyRefusal(`a`, terminalRemedy());',
-      'export const REMOVE_REMEDY = `Run "${commandText(commands.doctor)}".`;\nsafetyRefusal(`a`, REMOVE_REMEDY);',
-      'export const TRACKED_CAP_REMEDY = `then run "${commandText(commands.init)}" again.`;\nsafetyRefusal(`a`, TRACKED_CAP_REMEDY);',
-      'const again = (command: CommandName): string => `then run "${commandText(command)}" again.`;\nsafetyRefusal(`a`, `Move it. ${again(command)}`);',
-      'const remedy = `Run "${commandText(commands.init)}" first.`;\nsafetyRefusal(`a`, remedy);',
-      'const check = (remedy: string = LINK_REMEDY) => safetyRefusal(`a`, remedy);\nconst LINK_REMEDY = `Run "${commandText(commands.doctor)}".`;',
+      'failure(`a reason`, `Then run "${commandText(commands.init)}" again.`);',
+      'export const overwriteCommand = (block: string): string => `${commandText(commands.upgrade)} ${block}`;\nusageError(`a reason`, `Run "${overwriteCommand(name)}" to add it.`);',
+      'const terminalRemedy = (): string => `Run "${commandText(commands.init)}" in a terminal window.`;\nfailure(`a`, terminalRemedy());',
+      'export const REMOVE_REMEDY = `Run "${commandText(commands.doctor)}".`;\nusageError(`a`, REMOVE_REMEDY);',
+      'export const TRACKED_CAP_REMEDY = `then run "${commandText(commands.init)}" again.`;\nfailure(`a`, TRACKED_CAP_REMEDY);',
+      'const again = (command: CommandName): string => `then run "${commandText(command)}" again.`;\nusageError(`a`, `Move it. ${again(command)}`);',
+      'const remedy = `Run "${commandText(commands.init)}" first.`;\nfailure(`a`, remedy);',
+      'const check = (remedy: string = LINK_REMEDY) => usageError(`a`, remedy);\nconst LINK_REMEDY = `Run "${commandText(commands.doctor)}".`;',
     ];
-    for (const source of accepted) expect(sweepOfOne(source), source).toMatchObject({ missing: [], forwarded: [] });
-  });
-
-  it('finds a remedy line that a constant holds with no command, and one that comes from another place', () => {
-    const noCommand = sweepOfOne("const REMEDY = 'Fix it.';\nsafetyRefusal(`a`, REMEDY);");
-    expect(noCommand.forwarded).toEqual(['sample.ts: REMEDY']);
-    expect(sweepOfOne('safetyRefusal(`a`, problem.remedy);').forwarded).toEqual(['sample.ts: problem.remedy']);
+    for (const source of accepted) expect(sweepOfOne(source), source).toMatchObject({ checked: 1, missing: [], forwarded: [] });
   });
 
   it('does not count a call that only a comment holds', () => {
-    expect(sweepOfOne("// safetyRefusal('a', 'b');\n/* safetyRefusal('a', 'b') */\nconst a = 1;").calls).toBe(0);
+    expect(sweepOfOne("// failure('a', 'b');\n/* failure('a', 'b') */\nconst a = 1;").calls).toBe(0);
   });
 
   it('finds a remedy line with no command in a failure and in a usage error', () => {
-    expect(errorSweepOfOne("failure('a reason', 'Check the flags.');").missing).toHaveLength(1);
-    expect(errorSweepOfOne('usageError(`a ${f(1, 2)} reason`, `Pass ${flagText(flags.name)} ID.`);').missing).toHaveLength(1);
-    expect(errorSweepOfOne("failure('a reason', 'Fix it.', 'extra');").missing).toEqual(['sample.ts: 3 arguments']);
+    expect(sweepOfOne("failure('a reason', 'Check the flags.');").missing).toHaveLength(1);
+    expect(sweepOfOne('usageError(`a ${f(1, 2)} reason`, `Pass ${flagText(flags.name)} ID.`);').missing).toHaveLength(1);
+    expect(sweepOfOne("failure('a reason', 'Fix it.', 'extra');").missing).toEqual(['sample.ts: 3 arguments']);
   });
 
   it('finds a remedy line of an error that comes from a variable or a property, or that a constant holds with no command', () => {
-    expect(errorSweepOfOne('usageError(`a`, problem.remedy);').forwarded).toEqual(['sample.ts: problem.remedy']);
-    expect(errorSweepOfOne("const REMEDY = 'Fix it.';\nfailure(`a`, REMEDY);").forwarded).toEqual(['sample.ts: REMEDY']);
+    expect(sweepOfOne('usageError(`a`, problem.remedy);').forwarded).toEqual(['sample.ts: problem.remedy']);
+    expect(sweepOfOne("const REMEDY = 'Fix it.';\nfailure(`a`, REMEDY);").forwarded).toEqual(['sample.ts: REMEDY']);
   });
 
   it('counts an error with a message only, and does not check it', () => {
-    const sweep = errorSweepOfOne("failure('a reason');\nusageError(`a ${x} reason`);");
+    const sweep = sweepOfOne("failure('a reason');\nusageError(`a ${x} reason`);");
     expect(sweep).toMatchObject({ calls: 2, checked: 0, missing: [], forwarded: [] });
   });
-
-  it('accepts a command, and the helpers and constants that build one, in an error with a remedy line', () => {
-    const accepted = [
-      'failure(`a reason`, `Then run "${commandText(commands.init)}" again.`);',
-      'const runAgain = (command: CommandName): string => `Then run "${commandText(command)}" again.`;\nusageError(`a`, `Pass it. ${runAgain(command)}`);',
-      'const again = `Run "${commandText(commands.upgrade)}".`;\nusageError(`a`, again);',
-    ];
-    for (const source of accepted) expect(errorSweepOfOne(source), source).toMatchObject({ checked: 1, missing: [], forwarded: [] });
-  });
-
-  it('counts the calls of failure and of usageError only in the rule of the other errors, and not a call that a comment holds', () => {
-    const source = "failure('a', 'b');\nusageError('a', 'b');\nsafetyRefusal('a', 'b');\n// failure('a', 'b');";
-    expect(errorSweepOfOne(source).calls).toBe(2);
-    expect(sweepOfOne(source).calls).toBe(1);
-  });
 });
 
-describe('stops of start (exit 4)', () => {
+describe('stops of start', () => {
   const start = (deps: FakeDeps) => runStart(runWith(deps), { home: HOME, dryRun: true });
 
-  it('prints one remedy line that names a command for markers that do not parse', async () => {
+  it('prints one remedy line that names a command for markers that do not parse (exit 1)', async () => {
     const deps = await makeNode();
     deps.seed(CLAUDE, '<!-- factory:begin coordinator v2 sha256=zz -->\n');
-    expectRemedy(errorOf(await start(deps)), 4);
+    expectRemedy(errorOf(await start(deps)), 1);
   });
 });
 
-describe('stops of init (exit 4)', () => {
+describe('stops of init', () => {
   const options = (overrides: Partial<Parameters<typeof runInit>[1]>): Parameters<typeof runInit>[1] => ({
     home: '/w/fresh',
     name: undefined,
@@ -378,10 +322,10 @@ describe('stops of init (exit 4)', () => {
   };
 
   it.each(['coordinator', 'work-copies'])(
-    'prints one remedy line that names a command for a project folder name that the root keeps (%s)',
+    'prints one remedy line that names a command for a project folder name that the root keeps (%s, exit 2)',
     async (name) => {
       const result = await runInit(initDeps(), options({ projects: [`https://example.com/acme/${name}.git`] }));
-      expectRemedy(errorOf(result), 4);
+      expectRemedy(errorOf(result), 2);
     },
   );
 

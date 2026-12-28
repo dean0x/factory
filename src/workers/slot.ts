@@ -144,7 +144,7 @@ const holderOf = ({ rows, summon }: SlotState, board: SlotRow, workerId: string)
 
 /**
  * Shows the pane of a worker in the slot of the view window for `minutes`. In order:
- * 1. the tmux session of the node must run (exit 3) and belong to this factory folder (exit 4);
+ * 1. the tmux session of the node must run and belong to this factory folder (exit 3);
  * 2. the worker must have one live pane (`readWorkerPanes`): none is exit 3 and names `worker resume`, and two are exit 2;
  * 3. the slot marks are read;
  * 4. the pane of the worker is swapped with the pane that holds the slot (the board pane, or the pane of an earlier summon), unless

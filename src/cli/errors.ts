@@ -1,24 +1,20 @@
 import { err, type Err, type Result } from '../core/result.js';
 
-export type CliErrorKind = 'usage' | 'failure' | 'not-ready' | 'safety';
+export type CliErrorKind = 'usage' | 'failure' | 'not-ready';
 
 /** Local text only. JSON omits symbol keys, even after a spread. */
 export const localErrorDetails = Symbol('localErrorDetails');
 
-/**
- * An error of a command. The text after the reason is the remedy line: one line that names the fix. A security stop
- * has one always, so a stop with no remedy does not compile.
- */
-export type CliError = { readonly [localErrorDetails]?: readonly string[] } & (
-  | { readonly kind: 'safety'; readonly message: string; readonly hint: string }
-  | {
-      readonly kind: Exclude<CliErrorKind, 'safety'>;
-      readonly message: string;
-      readonly hint?: string;
-      readonly code?: FailureCode;
-      /** The exit code of the command when it is not the code of the kind. */
-      readonly exitCode?: number;
-    });
+/** An error of a command. The text after the reason is the remedy line (`hint`): one line that names the fix. */
+export interface CliError {
+  readonly [localErrorDetails]?: readonly string[];
+  readonly kind: CliErrorKind;
+  readonly message: string;
+  readonly hint?: string;
+  readonly code?: FailureCode;
+  /** The exit code of the command when it is not the code of the kind. */
+  readonly exitCode?: number;
+}
 
 /** Put a full stop at the end of a text that has no end mark. */
 export const asSentence = (text: string): string => (/[.?!]$/.test(text) ? text : `${text}.`);
@@ -48,14 +44,12 @@ export const exitCodeOf: Readonly<Record<CliErrorKind, number>> = {
   failure: 1,
   usage: 2,
   'not-ready': 3,
-  safety: 4,
 };
 
 /** The exit code of an error: the code that the error names, else the code of its kind. */
-export const exitCodeFor = (error: CliError): number =>
-  error.kind !== 'safety' && error.exitCode !== undefined ? error.exitCode : exitCodeOf[error.kind];
+export const exitCodeFor = (error: CliError): number => error.exitCode ?? exitCodeOf[error.kind];
 
-const make = (kind: Exclude<CliErrorKind, 'safety'>, message: string, hint: string | undefined): CliError =>
+const make = (kind: CliErrorKind, message: string, hint: string | undefined): CliError =>
   hint === undefined ? { kind, message } : { kind, message, hint };
 
 export const failure = (message: string, remedy?: string): Err<CliError> =>
@@ -69,8 +63,8 @@ export const failureWithExit = (exitCode: number, message: string, remedy?: stri
 export const codedFailure = (code: FailureCode, message: string, remedy?: string): Err<CliError> =>
   err({ kind: 'failure', message, ...(remedy === undefined ? {} : { hint: remedy }), code });
 
-/** True when the error carries `code`. A security stop carries no code. */
-export const hasCode = (error: CliError, code: FailureCode): boolean => error.kind !== 'safety' && error.code === code;
+/** True when the error carries `code`. */
+export const hasCode = (error: CliError, code: FailureCode): boolean => error.code === code;
 
 export const usageError = (message: string, remedy?: string): Err<CliError> =>
   err(make('usage', message, remedy));
@@ -82,7 +76,3 @@ export const notReady = (message: string, remedy: string): Err<CliError> =>
 /** A command that cannot run yet (exit 3), with a code, so a caller can act on this case alone. */
 export const codedNotReady = (code: FailureCode, message: string, remedy: string): Err<CliError> =>
   err({ kind: 'not-ready', message, hint: remedy, code });
-
-/** A security stop (exit 4). The remedy line is required: it names the command or the step that fixes the cause. */
-export const safetyRefusal = (message: string, remedy: string): Err<CliError> =>
-  err({ kind: 'safety', message, hint: remedy });

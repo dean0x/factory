@@ -478,7 +478,7 @@ const requireNoLivePane = (panes: readonly BoundPane[], id: string): CliResult<v
 /**
  * `worker resume ID`: starts the program of a stopped worker again, in a new pane, with the earlier conversation when it is
  * the one of this worker. In order:
- * 1. the checks of `worker new` (the root, the tools and the tmux session): a project folder outside the root is exit 4 and changes nothing;
+ * 1. the checks of `worker new` (the root, the tools and the tmux session);
  * 2. the record must exist (exit 2). A pane of the worker that runs is a stop (exit 2);
  * 3. the session to resume. No valid line gives no `--resume` and one warning;
  * 4. `resumeWorker` closes the old panes of the worker whose programs ended, by their ids (a pane that a summon left in the slot

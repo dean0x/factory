@@ -1,4 +1,4 @@
-import { asSentence, failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
 import { holdsOwnHook } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
@@ -97,17 +97,18 @@ export const hookPlanLines = (changes: readonly HookChange[]): readonly OutLine[
 /** The line about an old text that the step kept. */
 export const keptSettingsLine = ({ line }: KeptSettings): OutLine => ({ level: 'ok', text: line });
 
-/** The stop of a write: the error of the write, and the files that this step changed before it. A stop for safety stays one. */
+/** The stop of a write: the error of the write, and the files that this step changed before it. */
 const stoppedBy = (error: CliError, changed: readonly string[]): CliResult<never> => {
   const done = `Hook settings changed before the stop: ${changed.length === 0 ? 'none' : changed.join(', ')}.`;
-  const message = `${error.message}. ${done}`;
-  const remedy = error.hint ?? `Run "${commandText(commands.upgrade)}" again: it changes the hook settings that are left.`;
-  return error.kind === 'safety' ? safetyRefusal(message, remedy) : failure(message, remedy);
+  return failure(
+    `${error.message}. ${done}`,
+    error.hint ?? `Run "${commandText(commands.upgrade)}" again: it changes the hook settings that are left.`,
+  );
 };
 
 /**
- * Write the planned changes, one file after the other. An error stops the step (exit 1, or exit 4 for a safety stop) and names the
- * files changed so far.
+ * Write the planned changes, one file after the other. An error stops the step (exit 1) and names the files changed
+ * so far.
  */
 export const applyHookSettings = async (
   deps: Deps, changes: readonly HookChange[], onWrite?: (file: string, kept: KeptSettings | null) => void,

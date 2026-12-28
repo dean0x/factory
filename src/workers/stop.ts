@@ -185,7 +185,7 @@ const endProcess = async (deps: Deps, row: BoundPane, way: StopWay, again: strin
 /**
  * Stops the worker. In order:
  * 1. one list of the panes of the session finds the panes that carry the mark of the worker, and each of them is read by its id
- *    (`readWorkerPanes`). A pane that does not have the mark at this read is a stop (exit 4), and nothing is sent to it. Two live
+ *    (`readWorkerPanes`). A pane that does not have the mark at this read is a stop (exit 1), and nothing is sent to it. Two live
  *    panes of the worker are a stop (exit 2). The pid of the signal comes from this read. Panes that ended already are closed,
  *    and no signal is sent;
  * 2. the last-seen line of the worker says if the session is idle or busy. A case that the request does not allow (`allowed`) is

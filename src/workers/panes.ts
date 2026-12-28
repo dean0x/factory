@@ -1,4 +1,4 @@
-import { codedFailure, failure, notReady, paneNotFound, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { codedFailure, failure, notReady, paneNotFound, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
@@ -35,7 +35,7 @@ export const listPanes = async (deps: Deps, id: string): Promise<CliResult<reado
 
 /**
  * The panes of the tmux session of the node, from one list call, or null when no session of this factory runs. A session of
- * the same name that belongs to another factory folder is a stop (exit 4). A pane with a bad worker mark is a pane with no
+ * the same name that belongs to another factory folder is a stop (exit 3). A pane with a bad worker mark is a pane with no
  * worker, and the list stays whole. `again` is the command line to run again after the fix of a session of another folder.
  */
 export const readPanes = async (
@@ -69,7 +69,7 @@ export interface BindRequest {
 
 /**
  * Reads one pane right before a command acts on it. The pane counts only while it has the mark of this worker: tmux compares the
- * mark. A pane with no such mark is exit 4, and the command sends nothing to it. The pid of the value is the pid of this read.
+ * mark. A pane with no such mark is exit 1, and the command sends nothing to it. The pid of the value is the pid of this read.
  */
 export const requireBoundPane = async (
   deps: Deps, request: BindRequest,
@@ -84,7 +84,7 @@ export const requireBoundPane = async (
   const { marked, pid, dead, view, startCommand } = bind.value;
   return marked
     ? ok({ paneId, pid, dead, inView: view, startCommand })
-    : safetyRefusal(
+    : failure(
         `the pane ${paneId} does not have the mark of the ${roles.worker} ${workerId} now`,
         `Look at the pane in tmux. Then run "${commandText(again)}" again.`,
       );
@@ -139,7 +139,7 @@ export const readCoordinatorPane = async (deps: Deps, session: string): Promise<
 };
 
 /**
- * The coordinator pane of this factory, read now: the session of the node runs (exit 3) and belongs to this factory folder (exit 4).
+ * The coordinator pane of this factory, read now: the session of the node runs and belongs to this factory folder (exit 3).
  * No pane with the node mark, or a pane that ended, is exit 3. `again` is the command that a person runs again after the fix, without
  * the program name. The value is the pane as this read found it, with its pid.
  */

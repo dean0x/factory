@@ -31,7 +31,7 @@ import { requireOwnHooks, requireResumeFile } from '../workers/session-checks.js
  * notes. The session runs the line after its current turn, so the command has no idle gate: a session that works or waits at its prompt
  * passes. The command types one fixed line into a pane, so it checks everything first, in a fixed order, and a refusal types nothing:
  *  1. the words of the command line: none (exit 2), in `parseSelfReset`;
- *  2. the pane that gets the keys (`requireCoordinatorPane`): the tmux session and the coordinator pane (exit 3, exit 4);
+ *  2. the pane that gets the keys (`requireCoordinatorPane`): the tmux session and the coordinator pane (exit 3);
  *  3. the hook settings of the coordinator hold every hook event (exit 3);
  *  4. the resume notes of the node: the file has text (exit 3);
  *  5. `typeLine`: the mode of the pane is read (exit 1 for a failed read, exit 3 for a pane in a mode of tmux), then the capture of the

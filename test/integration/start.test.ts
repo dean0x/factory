@@ -417,11 +417,11 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(paths.stdout.trim().split('\n')).toEqual([folder, folder, folder]);
   });
 
-  it('exits 4 and starts no session when the coordinator folder is missing', async () => {
+  it('exits 3 and starts no session when the coordinator folder is missing', async () => {
     await initNode();
     await rm(join(box.node, 'coordinator'), { recursive: true });
     const result = await startFactory();
-    expect(result.code).toBe(4);
+    expect(result.code).toBe(3);
     expect(result.stderr).toContain('the folder coordinator is missing');
     expect(result.stderr).toContain('factory upgrade --overwrite context');
     expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
@@ -554,11 +554,11 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(sessions.stdout.trim().split('\n')).toEqual(['demo']);
   });
 
-  it('refuses a session of another home with exit code 4, and the remedy names factory shutdown', async () => {
+  it('refuses a session of another home with exit code 3, and the remedy names factory shutdown', async () => {
     await initNode();
     expect((await tmux(['new-session', '-d', '-s', 'demo', 'sleep', '300'])).code).toBe(0);
     const result = await startFactory();
-    expect(result.code).toBe(4);
+    expect(result.code).toBe(3);
     expect(result.stderr).toContain('a tmux session demo belongs to another factory folder');
     expect(result.stderr).toContain('factory shutdown');
   });

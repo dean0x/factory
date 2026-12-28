@@ -1815,13 +1815,13 @@ describe('upgrade: a replaced block keeps its old text in a backup file', () => 
     expect(blockBackups(deps).filter((path) => path.includes('2029-'))).toHaveLength(10);
   });
 
-  it('stops with exit 4 and writes nothing when a link stands at the backup file', async () => {
+  it('stops with exit 1 and writes nothing when a link stands at the backup file', async () => {
     const links = { [CONTEXT_BACKUP]: '/outside/stolen.md' };
     const { deps } = await makeNode({ links });
     editContext(deps);
     const before = snapshot(deps);
     const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['context'] }));
-    expect(error.kind).toBe('safety');
+    expect(error.kind).toBe('failure');
     expect(error.message).toContain(`${STAMP}-block-context.md`);
     expect(deps.files.has('/outside/stolen.md')).toBe(false);
     expect(text(deps, CLAUDE)).toBe(before.get(CLAUDE));
@@ -2755,8 +2755,9 @@ describe('upgrade: a node of schema 1', () => {
     } });
     const before = snapshot(deps);
     const error = refusal(await upgrade(deps));
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(`${path} (filter: "driver")`);
+    expect(error.hint).toMatch(/^Remove the filter attribute from these paths first\. /);
     expect(gitSince().some((line) => line.startsWith('--no-optional-locks status '))).toBe(false);
     expect(snapshot(deps)).toEqual(before);
     expect(deps.dirs.has(BACKUP)).toBe(false);
@@ -5238,13 +5239,13 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect([...deps.files.keys()].filter((path) => path.includes('claude-settings'))).toEqual([]);
   });
 
-  it('stops with exit 4 and leaves the settings file when an entry stands at the backup path', async () => {
+  it('stops with exit 1 and leaves the settings file when an entry stands at the backup path', async () => {
     const { deps } = await olderFactory();
     const old = settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE });
     deps.seed(COORDINATOR_SETTINGS, old);
     deps.seed(settingsBackup('coordinator'), 'mine');
     const error = refusal(await upgrade(deps, currentSpec));
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(relative(HOME, settingsBackup('coordinator')));
     expect(text(deps, COORDINATOR_SETTINGS)).toBe(old);
     expect(text(deps, settingsBackup('coordinator'))).toBe('mine');
@@ -5332,12 +5333,12 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(error.message).not.toContain('committed');
   });
 
-  it('a stop for safety after the state upgrade is still exit 4, and names the backup', async () => {
+  it('a stop at a taken backup path after the state upgrade is exit 1, and names the backup', async () => {
     const { deps } = await olderFactory();
     deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
     deps.seed(settingsBackup('coordinator'), 'mine');
     const error = refusal(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.'))));
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(relative(HOME, settingsBackup('coordinator')));
     expect(error.message).toContain(`The state upgrade is done and committed. The backup is in ${STATE_BACKUP}.`);
     expect(error.hint).toContain('factory upgrade');

@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
-import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { actionTreeWords, commands, commandText, env, files, flags, flagText, places, treeReasons, type CommandText } from '../names.js';
 import type { Deps } from './deps.js';
 import { deepestListedRootOf, findHomeInIndex, indexPathOf, readHomeIndex } from './home-index.js';
@@ -96,5 +96,5 @@ export const locateTreeRoot = async (deps: Deps, homeFlag: string | undefined, c
   const located = await locateHomeFolder(deps, homeFlag, command);
   if (!located.ok) return located;
   const real = await deps.fs.realpath(located.value);
-  return real.ok ? real : safetyRefusal(treeReasons.realpathFailed, actionTreeWords.readableFolder);
+  return real.ok ? real : failure(treeReasons.realpathFailed, actionTreeWords.readableFolder);
 };

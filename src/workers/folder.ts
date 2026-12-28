@@ -1,4 +1,4 @@
-import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { rerunOf } from '../core/paths.js';
 import { ok } from '../core/result.js';
@@ -44,7 +44,7 @@ export const requireWorkerFolder = async (
   const subject = subjectOf(id, folder);
   const retry = retryOf(id, again);
   if (!tmuxFolderWord(folder).ok) {
-    return safetyRefusal(
+    return failure(
       `cannot use ${subject}: the session would start in another folder`,
       `Use a folder with no "##[" in its path. ${retry}`,
     );

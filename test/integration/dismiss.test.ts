@@ -261,13 +261,13 @@ describe.skipIf(!hasTmux)('factory dismiss ends a busy worker, and runs in a ses
     await expectIntact('beta');
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 and ends nothing when a session of the same name has another home option, so it keeps running', async () => {
+  it('exits 3 and ends nothing when a session of the same name has another home option, so it keeps running', async () => {
     await lab.node();
     const other = join(lab.box.root, 'other-home');
     expect((await lab.tmux(['set-option', '-t', '=demo:', '@factory_home', other])).code).toBe(0);
 
     const result = await lab.factory('dismiss', ['alpha', '--yes']);
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(3);
     await expectIntact('alpha');
     await expectIntact('beta');
     expect(await lab.hasSession('demo')).toBe(true);

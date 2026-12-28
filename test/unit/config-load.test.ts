@@ -533,10 +533,12 @@ describe('the local config file', () => {
   it('refuses a local file that is a folder', async () => {
     const deps = withFiles(sample().shared, null);
     deps.seedDir(LOCAL);
-    expect(await loadConfig(deps, HOME)).toMatchObject({ ok: false, error: {
-      kind: 'safety', message: 'factory.local.yaml is not a file',
+    const refused = { ok: false, error: {
+      kind: 'failure', message: 'factory.local.yaml is not a file',
       hint: 'Move factory.local.yaml away, then run "factory init" to write a new one.',
-    } });
+    } };
+    expect(await loadConfig(deps, HOME)).toEqual(refused);
+    expect(await hasLocalFile(deps, HOME)).toEqual(refused);
   });
 });
 

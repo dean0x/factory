@@ -1,6 +1,6 @@
 import { join, relative } from 'node:path';
 import { parseBlocks, sha256Hex, type BlockSpec } from '../blocks/managed.js';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps, PathInfo } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commands, commandText, maxFileBytes, mergeBlockNames, mergeLimits, privateFile, type CommandText } from '../names.js';
@@ -10,7 +10,7 @@ import type { NewFile } from './apply.js';
 export const mergeStoreRemedy = `Run "${commandText(commands.upgrade)}" to check the merge store.`;
 
 const storeRefusal = (path: string, reason: string, hint: string): CliResult<never> =>
-  safetyRefusal(`cannot use ${path}: ${reason}`, hint);
+  failure(`cannot use ${path}: ${reason}`, hint);
 
 const runAgain = (command: CommandText): string => `then run "${commandText(command)}" again.`;
 const removeItem = (command: CommandText): string => `Remove this item, ${runAgain(command)}`;

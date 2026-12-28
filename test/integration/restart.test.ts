@@ -114,7 +114,7 @@ describe.skipIf(!hasTmux)('factory restart (built binary, separate tmux server)'
     expect(await lab.launchCount('alpha')).toBe(1);
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 for a session of the same name that belongs to another home, and the remedy names factory shutdown', async () => {
+  it('exits 3 for a session of the same name that belongs to another home, and the remedy names factory shutdown', async () => {
     await lab.init();
     const made = await lab.tmux(['new-session', '-d', '-s', 'demo', '-P', '-F', '#{pane_pid}', 'sleep 300']);
     expect(made.code, made.stderr).toBe(0);
@@ -123,7 +123,7 @@ describe.skipIf(!hasTmux)('factory restart (built binary, separate tmux server)'
     expect((await lab.tmux(['set-option', '-t', '=demo:', '@factory_home', other])).code).toBe(0);
 
     const result = await lab.factory('restart', ['alpha']);
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(3);
     expect(result.stderr).toContain('factory shutdown');
     expect(await lab.hasSession('demo')).toBe(true);
     expect(isAlive(pid)).toBe(true);

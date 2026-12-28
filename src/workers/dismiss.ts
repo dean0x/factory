@@ -1,5 +1,5 @@
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { asSentence, failure, hasCode, safetyRefusal, stopCaseRefused, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, hasCode, stopCaseRefused, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import {
@@ -86,7 +86,7 @@ const isInside = (root: string, path: string): boolean => {
 
 /**
  * The work copy must be a folder below the real folder `work-copies/`, at the depth `<project>/<id>`. The real paths are compared
- * with `path.relative`, so a link anywhere in the path that leads outside is a security stop (exit 4).
+ * with `path.relative`, so a link anywhere in the path that leads outside is a stop (exit 1).
  */
 const requireBelowWorkCopies = async (
   deps: Deps,
@@ -102,7 +102,7 @@ const requireBelowWorkCopies = async (
   const rest = relative(copies.value, real.value);
   const parts = rest.split(sep);
   if (isAbsolute(rest) || parts.length !== 2 || parts[0] === '..' || parts[0] === '' || parts[1] !== target.id) {
-    return safetyRefusal(
+    return failure(
       `the work copy ${workCopy} of the ${roles.worker} ${target.id} is not a folder of ${dirs.workCopies}/<project>/${target.id}, so ${words.command} does not ${words.verb} it`,
       `Check the folder and the links in its path. ${runAgain(words.again)}`,
     );
@@ -122,7 +122,7 @@ const linkedFolderOf = (text: string): string | null => {
  * The git folder that the clone keeps for the work copy: a folder directly below `<git folder of the clone>/worktrees/`. The file
  * `.git` of the work copy must be a plain file, and its `gitdir:` line must name such a folder, and that folder must name the file
  * `.git` of this work copy back. Git takes the repo of a work copy from the folder that the file names, and a worker can write the
- * file, so every other link is a stop (exit 4), and no git command runs in the work copy. `workCopy` is the real path.
+ * file, so every other link is a stop (exit 1), and no git command runs in the work copy. `workCopy` is the real path.
  */
 const requireOwnGitDir = async (
   deps: Deps,
@@ -132,7 +132,7 @@ const requireOwnGitDir = async (
   words: PlanWords,
 ): Promise<CliResult<string>> => {
   const refused = (): CliResult<never> =>
-    safetyRefusal(
+    failure(
       `the file ${GIT_ENTRY} of the work copy ${workCopy} of the ${roles.worker} ${target.id} does not name the folder that the clone ${clone} keeps for it, so ${words.command} runs no git command there`,
       `Check the file ${GIT_ENTRY} in the work copy. ${runAgain(words.again)}`,
     );
@@ -159,9 +159,9 @@ const requireOwnGitDir = async (
 
 /**
  * The checks of the path, before anything is read from git or changed. The work copy must be the folder that the record rule gives,
- * a folder, and below the real folder of the work copies (exit 4). The project must be in the
- * config, and its clone must be a git work tree that is not inside the work copy (exit 4): the clone is never freed. The file `.git`
- * of the work copy must name the git folder that the clone keeps for it (exit 4). The refusals speak the words of the caller (`words`).
+ * a folder, and below the real folder of the work copies (exit 1). The project must be in the
+ * config, and its clone must be a git work tree that is not inside the work copy (exit 1): the clone is never freed. The file `.git`
+ * of the work copy must name the git folder that the clone keeps for it (exit 1). The refusals speak the words of the caller (`words`).
  */
 export const planDismiss = async (
   deps: Deps,
@@ -190,7 +190,7 @@ export const planDismiss = async (
     return failure(`the clone of the project ${projectId} (${clone}) is not a git work tree`, `Clone the repo of the project into that folder. ${again}`);
   }
   if (isInside(real.value, realClone.value)) {
-    return safetyRefusal(
+    return failure(
       `the clone ${clone} of the project ${projectId} lies inside the work copy of the ${roles.worker} ${id}, so ${words.command} does not ${words.verb} it`,
       `Check the path of the project in the config. ${again}`,
     );

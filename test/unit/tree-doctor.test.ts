@@ -7,8 +7,8 @@ import { ok } from '../../src/core/result.js';
 import { checkIds, env, maxDisplayWidth, treeLimits, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps, registerRoot, withFsWatch } from '../helpers/fake-deps.js';
-import { runDoctor } from '../helpers/package-registry.js';
-import { BRANCH, DECOY, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
+import { runDoctor, runInit } from '../helpers/package-registry.js';
+import { BRANCH, DECOY, LEAF, ROOT, ROOT_ALIAS, SIBLING, link, patchNode, setup, setupLoop } from '../helpers/tree.js';
 
 const treeLimitOverride = vi.hoisted((): { maxLines?: number } => ({}));
 vi.mock('../../src/names.js', async (importOriginal) => {
@@ -45,8 +45,8 @@ interface NodeRow {
   readonly state: string;
   readonly result: null | { readonly checks: readonly DoctorCheck[] };
 }
-const documentOf = async (deps: Parameters<typeof cli>[0]) => {
-  const output = await cli(deps, '--json');
+const documentOf = async (deps: Parameters<typeof cli>[0], ...args: readonly string[]) => {
+  const output = await cli(deps, '--json', ...args);
   expect(output.stderr).toBe('');
   expect(output.stdout).not.toBe('');
   return { ...output, doc: JSON.parse(output.stdout) as { readonly nodes: readonly NodeRow[]; readonly machine: readonly DoctorCheck[] } };
@@ -262,6 +262,36 @@ describe('doctor --tree', () => {
     expect(exitCode).toBe(0);
   });
 
+  it.each([
+    { listed: 'real paths', start: 'its real path', home: ROOT }, { listed: 'real paths', start: 'a link', home: ROOT_ALIAS },
+    { listed: 'links', start: 'its real path', home: ROOT }, { listed: 'links', start: 'a link', home: ROOT_ALIAS },
+  ] as const)(
+    'checks each folder one time when a node lists taken folders by $listed and the start is given by $start', async ({ listed, home }) => {
+      const { doc, exitCode } = await documentOf(await setupLoop(listed), '--home', home);
+      expect(exitCode).toBe(1);
+      expect(doc.nodes).toMatchObject([
+        { id: 'root', home: ROOT }, { id: 'branch', home: BRANCH }, { id: 'leaf', home: LEAF },
+        ...['root', 'branch'].flatMap((id) => [
+          { id, depth: 3, state: 'fail', exitCode: 1, reason: treeReasons.cycle, result: null },
+          { id, depth: 4, state: 'not reached', exitCode: 1, reason: treeReasons.notReached, result: null },
+        ]),
+        { id: 'sibling' },
+      ]);
+      expect(doc.nodes.filter(({ result }) => result !== null)).toHaveLength(4);
+    },
+  );
+
+  it.each([['inside', `${ROOT}/web`], ['above', '/nodes']])('checks a child %s the start folder', async (_name, home) => {
+    const deps = await setup();
+    expect((await runInit(deps, {
+      home, name: 'near', layer: '1', ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
+    })).ok).toBe(true);
+    await patchNode(deps, ROOT, (core) => ({ ...core, children: [link('near', home)] }));
+    const { doc, exitCode } = await documentOf(deps);
+    expect(exitCode).toBe(0);
+    expect(doc.nodes).toMatchObject([{ id: 'root', home: ROOT, result: { ok: true } }, { id: 'near', home, result: { ok: true } }]);
+  });
+
   it('caps the displayed lines and includes a cut line in the cap', async () => {
     const node = { id: 'root', layer: 1 };
     const output = await runActionTree(createFakeDeps(), {
@@ -282,14 +312,32 @@ describe('doctor --tree', () => {
     const links = Array.from({ length: treeLimits.maxLines }, (_, index) => link(`child-${index}`, BRANCH));
     const output = await runActionTree(createFakeDeps(), {
       schema: 'factory.doctor-tree/v1', root: { home: ROOT, node },
-      locate: async () => ({ ok: false, error: { reason: treeReasons.targetUnreadable, exitCode: 4 } }),
+      locate: async () => ({ ok: false, error: { reason: treeReasons.targetUnreadable, exitCode: 1 } }),
       run: async () => ok({ node, children: links, state: 'ok', exitCode: 0, result: {}, counts: '', lines: [] }),
     });
     const rows = 1 + 2 * links.length;
     expect(output.json['omitted']).toBe(rows - treeLimits.maxLines);
     expect(output.lines).toHaveLength(treeLimits.maxLines);
     expect(output.lines.at(-1)?.text).toContain(`${rows + 2 - treeLimits.maxLines} rows are not shown`);
-    expect(output.exitCode).toBe(4);
+    expect(output.exitCode).toBe(1);
+  });
+
+  it('gives one row "not reached" with exit 1 for a node below the depth cap, and no row below it', async () => {
+    const output = await runActionTree(createFakeDeps(), {
+      schema: 'factory.doctor-tree/v1', root: { home: '/chain/0', node: { id: 'n0', layer: 1 } },
+      locate: async ({ address }) => ok(address.replace('file://', '')),
+      run: async ({ home }) => {
+        const next = Number(home.split('/').at(-1)) + 1;
+        return ok({
+          node: { id: `n${next - 1}`, layer: 1 }, children: [link(`n${next}`, `/chain/${next}`)],
+          state: 'ok', exitCode: 0, result: {}, counts: '', lines: [],
+        });
+      },
+    });
+    const nodes = output.json['nodes'] as readonly NodeRow[];
+    expect(nodes.filter(({ state }) => state !== 'ok')).toMatchObject([{ state: 'not reached', exitCode: 1, reason: treeReasons.depthCap, result: null }]);
+    expect(output.json['summary']).toEqual({ ok: treeLimits.maxDepth + 1, warn: 0, fail: 0, notReached: 1 });
+    expect(output.exitCode).toBe(1);
   });
 
   it('cleans a child check to one line within the width cap, including the status symbol', async () => {

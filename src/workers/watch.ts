@@ -29,8 +29,8 @@ import { paneProcessStart, requireLineAfterStart } from './session-checks.js';
  * `worker watch [ID...]` (design 4.12): the coordinator runs it in the background and learns when a worker needs it. The watch reads
  * the panes and the last-seen lines. It never types and never sends a signal. It writes only its own run marker, and its output holds
  * fixed words, worker ids and times only. In order:
- *  1. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4);
- *  2. the workers: each id of the command line has a valid record that the program wrote (exit 2, exit 4), or, with no id, every
+ *  1. the tmux session of the node runs and belongs to this factory folder (exit 3);
+ *  2. the workers: each id of the command line has a valid record that the program wrote (exit 2), or, with no id, every
  *     recorded worker. The ids of `--ready` are watched too, and each has such a record;
  *  3. one list of the panes. A worker with no pane is not checked, and it is not a change. With no worker to check, the watch ends
  *     at once with `no-worker`;
@@ -325,7 +325,7 @@ const check = async (
   return ok({ changes, memory: { seen, baselines } });
 };
 
-/** Each id has a record that the program wrote (exit 2, exit 4 from `requireRecord`). */
+/** Each id has a record that the program wrote (exit 2 from `requireRecord`). */
 const requireRecords = async (deps: Deps, home: string, ids: readonly string[]): Promise<CliResult<void>> => {
   for (const workerId of new Set(ids)) {
     const record = await requireRecord(deps, home, workerId, AGAIN);

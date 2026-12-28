@@ -346,7 +346,7 @@ describe('upgrade merge', () => {
     deps.seed(layout.mergeDir, 'text\n');
     const before = new Map(deps.files);
     const result = await upgrade(deps, currentSpec);
-    expect(result).toEqual({ ok: false, error: { kind: 'safety',
+    expect(result).toEqual({ ok: false, error: { kind: 'failure',
       message: `cannot use ${layout.mergeDir}: it is not a folder`,
       hint: 'Move this item away, then run "factory upgrade" again.',
     } });
@@ -720,7 +720,7 @@ describe('upgrade merge', () => {
     const result = await writeBlockPlans({ ...deps, run }, HOME, plans, commands.start);
     const saved = git.log.saves(layout.stateDir);
     if (outcome === 'filter') {
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('roles/worker.md') } });
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('roles/worker.md') } });
       expect(git.log.calls.some(({ args }) => args.includes('status'))).toBe(false);
       expect(read(deps, layout.stateGitignoreFile)).toBe(ignore);
       expect(read(deps, layout.workerMd)).toBe(worker);

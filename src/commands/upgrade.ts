@@ -745,10 +745,7 @@ const upgradeNode = async (
   const { exitCode } = upgraded.value;
   const node = before.kind === 'valid' ? before.value.core.node : { id: id.value, layer: null };
   const action = upgradeRow(upgraded.value, node, options.dryRun, notices);
-  const stopped = ({ reason, exitCode: code }: TreeFault) => ok({
-    ...action, reason, exitCode: code,
-    state: code === exitCodeOf.safety ? actionTreeStates.refused : actionTreeStates.fail,
-  });
+  const stopped = ({ reason, exitCode: code }: TreeFault) => ok({ ...action, reason, exitCode: code, state: actionTreeStates.fail });
   if (exitCode !== undefined) return stopped({ reason: upgraded.value.part === true ? treeReasons.upgradePart : treeReasons.upgradeFailed, exitCode });
   if (options.dryRun && before.kind === 'older') return ok(action);
 
@@ -770,7 +767,7 @@ const runTreeUpgrade = async (
   return ok(await runActionTree(deps, {
     schema: schemaIds.upgradeTree,
     root: { home, node: id?.ok === true ? { id: id.value, layer: null } : null },
-    locate: (link) => locateTreeTarget(deps, link, home),
+    locate: (link) => locateTreeTarget(deps, link),
     run: (target) => upgradeNode(deps, target, options, registry, upgrade),
   }));
 };

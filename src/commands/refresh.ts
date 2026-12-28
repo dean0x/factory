@@ -1,4 +1,4 @@
-import { asSentence, failure, notReady, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
@@ -248,7 +248,7 @@ const runDetached = async (deps: Deps, home: string, token: string, registry: Re
   const read = await readRefreshRun(deps, home);
   if (!read.ok) return read;
   if (read.value?.state !== 'scheduled' || read.value.token !== token || deps.now().getTime() >= read.value.deadlines.claimMs) {
-    return safetyRefusal('the refresh runner does not own a live token', SHOW_RESULT);
+    return failure('the refresh runner does not own a live token', SHOW_RESULT);
   }
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;

@@ -189,7 +189,7 @@ describe('attributes of state save paths', () => {
       await writeFile(join(stateDir, file), `${BOARD} filter=checked\n`);
       const run = vi.fn(deps.run);
       expect(await ready({ ...deps, run })).toMatchObject({ ok: false, error: {
-        kind: 'safety', message: expect.stringMatching(/board\.json.*filter.*checked/),
+        kind: 'failure', message: expect.stringMatching(/board\.json.*filter.*checked/),
         hint: expect.stringContaining('use "git status", "git diff" and "git diff --cached" to check the files before you commit.'),
       } });
       expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
@@ -215,7 +215,7 @@ describe('attributes of state save paths', () => {
       run.mockClear();
       await writeFile(join(stateDir, '.git', 'info', 'attributes'), `"${folder}/a note.md" filter=checked\n`);
       expect(await check()).toMatchObject({ ok: false, error: {
-        kind: 'safety', message: expect.stringContaining(`${folder}/a note.md`),
+        kind: 'failure', message: expect.stringContaining(`${folder}/a note.md`),
       } });
       expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
       expect(existsSync(marker)).toBe(false);
@@ -301,7 +301,7 @@ describe('an unfinished state merge', () => {
 });
 
 describe('a state repo whose local config names a program', () => {
-  it('saves with a filter that no file of the save has, and stops with exit 4 when a file of the save has it', async () => {
+  it('saves with a filter that no file of the save has, and stops with exit 1 when a file of the save has it', async () => {
     const { program, marker } = await writeProgram('filter');
     const included = join(box.root, 'filter.cfg');
     await writeFile(included, `[filter "x"]\n\tclean = ${program}\n\tsmudge = ${program}\n`);
@@ -313,7 +313,7 @@ describe('a state repo whose local config names a program', () => {
     if (!checked.ok) throw new Error(checked.error.message);
     expect(await saveBoard(checked.value)).toMatchObject({ kind: 'saved', committed: true });
     await writeFile(join(stateDir, '.gitattributes'), '* filter=x\n');
-    expect(await ready()).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringMatching(/board\.json.*filter.*x/) } });
+    expect(await ready()).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringMatching(/board\.json.*filter.*x/) } });
     expect(existsSync(marker), 'the filter program ran').toBe(false);
 
     // Control: git itself starts that program when a file matches the filter.

@@ -934,12 +934,12 @@ describe('init: the project path rule', () => {
     ['.factory', 'keeps for itself'],
     ['.git', 'keeps for itself'],
     ['.gitignore', 'keeps for itself'],
-  ])('refuses a work tree whose folder is named %s with exit 4, and clones nothing', async (name, reason) => {
+  ])('refuses a work tree whose folder is named %s with exit 2, and clones nothing', async (name, reason) => {
     const { deps, log } = setup({ repos: { [`/w/${name}`]: {} } });
     deps.seedDir(`/w/${name}`);
     const before = snapshot(deps);
     const result = await runInit(deps, options({ projects: [`/w/${name}`] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(messageOf(result)).toContain(`the project folder name "${name}"`);
     expect(messageOf(result)).toContain(reason);
     expect(messageOf(result)).toContain(REMEDY);
@@ -954,11 +954,11 @@ describe('init: the project path rule', () => {
     ['https://host/acme/.factory.git', '.factory'],
     ['https://host/acme/..', '..'],
     ['https://host/acme/.git', ''],
-  ])('refuses the URL %s, because its repo name is no name for a project folder, with exit 4 and no clone', async (url, name) => {
+  ])('refuses the URL %s, because its repo name is no name for a project folder, with exit 2 and no clone', async (url, name) => {
     const { deps, log } = setup({});
     const before = snapshot(deps);
     const result = await runInit(deps, options({ projects: [url] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(messageOf(result)).toContain(`the project folder name "${name}"`);
     expect(log.clones()).toEqual([]);
     expect(snapshot(deps)).toBe(before);
@@ -967,14 +967,14 @@ describe('init: the project path rule', () => {
   it('refuses a reserved name that only a compatible form of a letter separates from the reserved name', async () => {
     const { deps, log } = setup({ repos: { '/w/ſetup': {} } });
     const result = await runInit(deps, options({ projects: ['/w/ſetup'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(log.clones()).toEqual([]);
   });
 
   it('refuses a reserved name before any clone, also when an earlier project is good', async () => {
     const { deps, log } = setup({ repos: { '/w/web': {}, '/w/setup': {} } });
     const result = await runInit(deps, options({ projects: ['/w/web', '/w/setup'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(log.clones()).toEqual([]);
   });
 
@@ -1040,7 +1040,7 @@ describe('init: a project with no URL to share', () => {
   it('refuses a folder name with a control character, and clones nothing', async () => {
     const { deps, log } = setup({ repos: { '/w/we\u001b[2Jb': {} } });
     const result = await runInit(deps, options({ projects: ['/w/we\u001b[2Jb'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(log.clones()).toEqual([]);
   });
 
@@ -1543,11 +1543,11 @@ describe('init: a workspace folder that holds several repos', () => {
     expect((await projectsOf(deps))?.map(([id]) => id)).toEqual(['api', 'web', 'lib']);
   });
 
-  it('refuses a folder whose name holds a control character with exit 4, and writes nothing', async () => {
+  it('refuses a folder whose name holds a control character with exit 2, and writes nothing', async () => {
     const deps = inWorkspace({}, { repos: { '/ws/we\u001b[2Jb': {} } });
     const before = snapshot(deps);
     const result = await runInit(deps, withHome());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(deps.calls.filter((call) => call.args[0] === 'clone')).toEqual([]);
     expect(snapshot(deps)).toBe(before);
   });
@@ -2104,7 +2104,7 @@ describe('init: the checks before a clone', () => {
 
   it('refuses a project folder name that the root keeps for itself and runs no clone', async () => {
     const { result, log, changed } = await initWithUrl({ projects: [URL_API, 'https://host/acme/setup.git'] });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(messageOf(result)).toContain('setup');
     expect(log.clones()).toEqual([]);
     expect(changed).toBe(false);

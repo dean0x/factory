@@ -1,6 +1,6 @@
 import { relative } from 'node:path';
 import { inspectBlocks, malformedStep } from '../blocks/status.js';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, notReady, type CliResult } from '../cli/errors.js';
 import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -66,7 +66,7 @@ export const requireSessionPath = (home: string): CliResult<void> => {
   const folder = layoutOf(home).coordinatorDir;
   return tmuxFolderWord(folder).ok
     ? ok(undefined)
-    : safetyRefusal(
+    : failure(
         `cannot start a session in ${folder}: the session would start in another folder`,
         `Use a ${places.folder} with no "##[" in its path. Then run "${commandText(commands.start)}" again.`,
       );
@@ -80,7 +80,7 @@ export const requireCoordinatorFolder = async (deps: Deps, home: string): Promis
   if (!kind.ok) return kind;
   return kind.value === 'dir'
     ? ok(undefined)
-    : safetyRefusal(`the folder ${dirs.coordinator} is missing`, `Run "${overwriteCommand(blockNames.context)}" to make it with its text file.`);
+    : notReady(`the folder ${dirs.coordinator} is missing`, `Run "${overwriteCommand(blockNames.context)}" to make it with its text file.`);
 };
 
 /** The note for a block that a launch leaves as it is, or none when the block needs no note. */
@@ -121,7 +121,7 @@ export const renderRoleBlocks = async (
   for (const status of statuses) {
     if (status.kind !== 'malformed') continue;
     const file = relative(home, status.file);
-    return safetyRefusal(
+    return failure(
       `the block ${status.template.name} in ${file} can not be read: ${status.message}`,
       `${malformedStep(status.unread, file)}, then run "${commandText(commands.doctor)}".`,
     );

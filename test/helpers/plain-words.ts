@@ -107,12 +107,6 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
   },
   { term: 'remedy line', plain: '(not in user text)', scan: '-', note: 'user text is the remedy command itself' },
   {
-    term: 'security stop',
-    plain: 'stays',
-    scan: '-',
-    note: 'glossary entry: a check that stops the command (exit 4) to keep files and private data safe, and names the next step',
-  },
-  {
     term: 'block backup',
     plain: 'backup file',
     scan: 'by hand',

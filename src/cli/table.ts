@@ -71,7 +71,7 @@ import { recipeIds, recipes, type RecipeRegistry } from '../recipes/index.js';
 import { templateFiles } from '../templates/index.js';
 import { FACTORY_BUILD, FACTORY_VERSION } from '../version.js';
 import { usageCallOf } from '../workers/usage.js';
-import { safetyRefusal, usageError, type CliResult } from './errors.js';
+import { usageError, type CliResult } from './errors.js';
 import { foundHomeOption } from './home-option.js';
 import type { CommandOutput } from './output.js';
 import { recipeHostFor } from './recipe-host.js';
@@ -1178,7 +1178,7 @@ export const parseFlags = (
   );
   const runnerFlag = flagText(flags.runner);
   const runnerForm = Object.hasOwn(options, flags.runner) && args.some((arg) => arg === runnerFlag || arg.startsWith(`${runnerFlag}=`));
-  const refuseRunner = () => safetyRefusal(
+  const refuseRunner = () => usageError(
     `the refresh runner takes only ${runnerFlag} TOKEN and ${flagText(flags.home)} DIR. Run "${commandText(`${commands.refresh} ${flagText(flags.result)}`)}" for the result.`,
     `Run "${commandText(commands.refresh)} ${flagText(flags.help)}".`,
   );

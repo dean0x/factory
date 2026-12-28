@@ -1,6 +1,6 @@
 import { join, relative } from 'node:path';
 import { blockRecordsOf, inspectBlocks } from '../blocks/status.js';
-import { safetyRefusal, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, requireStateRepoCommit } from '../core/git.js';
@@ -41,7 +41,7 @@ const writeMergeIgnore = async (
   const repo = await deps.fs.lstat(join(layout.stateDir, GIT_ENTRY));
   if (!repo.ok) return repo;
   if (repo.value !== null && repo.value !== 'dir') {
-    return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
+    return failure(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
   }
   // The paths of the render are checked too, so a render that can not go on makes no commit of the ignore file.
   const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.gitignore, ...paths], command);

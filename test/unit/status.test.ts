@@ -900,7 +900,7 @@ describe('status: the panes', () => {
     const made = await make({ tmux: { sessions: { [NODE]: '/elsewhere' } }, workers: [{ id: 'alpha' }] });
     const result = await runStatus(made.deps, options(), recipes, unknownPort);
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.kind).toBe('safety');
+    if (!result.ok) expect(result.error.kind).toBe('not-ready');
     expect(listCalls(made)).toEqual([]);
   });
 

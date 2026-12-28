@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { exitCodeFor, failure, safetyRefusal, usageError } from '../../src/cli/errors.js';
+import { exitCodeFor, failure, notReady, usageError } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Command, Given } from '../../src/cli/table.js';
 import { ok } from '../../src/core/result.js';
@@ -210,7 +210,7 @@ describe('pr merge', () => {
 
   it.each<[string, Partial<WorkHost>, string]>([
     ['the board can not be read', { find: async () => failure('cannot read board.json', 'Check the file.') }, 'cannot read board.json'],
-    ['the links of the board can not be read', { facts: async () => safetyRefusal('the link is invalid', 'Check the link.') }, 'the link is invalid'],
+    ['the links of the board can not be read', { facts: async () => failure('the link is invalid', 'Check the link.') }, 'the link is invalid'],
     ['the setup has no closed state', { find: async () => usageError('the setup names no closed state', 'See the sample.') }, 'the setup names no closed state'],
     ['no item matches', { find: async () => ok({ kind: 'lookup', cause: 'no item matches the head branch' }) }, 'no item matches the head branch'],
     ['several items match', { find: async () => ok({ kind: 'lookup', cause: 'several items match the head branch' }) }, 'several items match the head branch'],
@@ -281,7 +281,7 @@ describe('pr merge', () => {
     { view: openPr, record: failure('The state is locked\nMERGED'), cause: [recordLine], fields: { recordError: recordLine } },
     { view: mergedPr, record: failure('The state is locked\nMERGED', 'Wait.\nTry again.'), cause: [recordLine, 'Wait. Try again.'],
       fields: { recordError: recordLine, remedy: 'Wait. Try again.' } },
-    { view: openPr, record: safetyRefusal('The state is locked\u001b\nMERGED', 'Wait.'), cause: [recordLine, 'Wait.'],
+    { view: openPr, record: notReady('The state is locked\u001b\nMERGED', 'Wait.'), cause: [recordLine, 'Wait.'],
       fields: { recordError: recordLine, remedy: 'Wait.' } },
   ])('exits 1 and gives the cause after the verdict when the board does not take the record of a PR in the state $view.state', async ({ view, record, cause, fields }) => {
     const world = setup({ view, work: { record: async () => record } });
@@ -331,11 +331,11 @@ describe('pr merge', () => {
   });
 
   it.each([
-    { project: failure(privateText), exitCode: 1 },
-    { project: safetyRefusal(privateText, privateText), exitCode: 4 },
-  ])('keeps exit $exitCode when check cannot select the project', async ({ project: fault, exitCode }) => {
+    { kind: 'failure', project: failure(privateText) },
+    { kind: 'not-ready', project: notReady(privateText, privateText) },
+  ])('exits 1 when check cannot select the project for an error of the kind $kind', async ({ project: fault }) => {
     const world = setup({ work: { project: () => fault } });
-    expect(await world.check()).toMatchObject({ ok: true, value: { exitCode, lines: [
+    expect(await world.check()).toMatchObject({ ok: true, value: { exitCode: 1, lines: [
       { text: 'UNREADABLE' }, { text: 'could not read the node or its project' },
       { text: 'Check the node and project with factory doctor. Run check again.' },
     ] } });

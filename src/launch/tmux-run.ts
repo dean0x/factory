@@ -1,4 +1,4 @@
-import { failure, notReady, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, notReady, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
@@ -50,7 +50,7 @@ export const isSameHome = async (deps: Deps, stored: string, home: string): Prom
 };
 
 /**
- * The session must be the session of this factory folder (exit 4). The remedy names `shutdown` in the folder that owns the
+ * The session must be the session of this factory folder (exit 3). The remedy names `shutdown` in the folder that owns the
  * session. `again` is the command line to run again after the fix: `start` for a caller that names none.
  */
 export const requireOwnSession = async (
@@ -62,7 +62,7 @@ export const requireOwnSession = async (
   const shown = await tmuxStep(deps, showHomeArgs(id));
   if (!shown.ok) return shown;
   if (await isSameHome(deps, shown.value.trim(), home)) return ok(undefined);
-  return safetyRefusal(
+  return notReady(
     `a tmux session ${id} belongs to another ${places.folder}`,
     `Run "${commandText(commands.shutdown)}" in the ${places.folder} that owns the session, or end that session by hand. ` +
       `Two ${roles.node}s on one machine need two ids: change ${keys.root.node}.${keys.node.id} in the config of one of them. ` +
@@ -71,8 +71,8 @@ export const requireOwnSession = async (
 };
 
 /**
- * The tmux session of the node must run (exit 3, and the remedy names `start`), and it must be the session of this factory folder
- * (exit 4). `again` is the command line to run again after `start`.
+ * The tmux session of the node must run (the remedy names `start`), and it must be the session of this factory folder. Each fault
+ * is exit 3. `again` is the command line to run again after `start`.
  */
 export const requireSession = async (deps: Deps, id: string, home: string, again: string): Promise<CliResult<void>> => {
   if (!(await sessionExists(deps, id))) {

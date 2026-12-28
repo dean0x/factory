@@ -1,5 +1,5 @@
 import { basename, join, resolve } from 'node:path';
-import { safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { usageError, type CliError, type CliResult } from '../cli/errors.js';
 import {
   classifyOrigin,
   parseCloneUrl,
@@ -38,12 +38,12 @@ const runAgain = (command: CommandName): string => `Then run "${commandText(comm
 
 /**
  * The project path rule (design 4.3): the name of the folder is one name that the root does not keep for itself.
- * A name that breaks the rule is a stop (exit 4), before any clone.
+ * A name that breaks the rule is a usage error (exit 2), before any clone.
  */
 const checkProjectName = (name: string, command: CommandName): CliResult<void> => {
   const issue = projectPathIssue(name);
   if (issue === null) return ok(undefined);
-  return safetyRefusal(
+  return usageError(
     `the project folder name "${name}" ${describeProjectPathIssue(issue)}`,
     `Use one folder name that is not reserved: rename the repo or the folder. ${runAgain(command)}`,
   );

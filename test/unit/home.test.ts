@@ -281,7 +281,7 @@ describe('home: the start of a tree walk', () => {
       path === HOME ? Promise.resolve(failure('Could not resolve the folder.')) : deps.fs.realpath(path);
     const result = await locateTreeRoot({ ...deps, fs: { ...deps.fs, realpath } }, HOME, commands.doctor);
     expect(result).toMatchObject({
-      ok: false, error: { kind: 'safety', message: 'the real path of the node folder is not known' },
+      ok: false, error: { kind: 'failure', message: 'the real path of the node folder is not known' },
     });
   });
 });

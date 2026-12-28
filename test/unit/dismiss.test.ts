@@ -962,10 +962,10 @@ describe('dismiss ID --yes: the session', () => {
     expect(output.json).toMatchObject({ workers: [{ openItems: null }] });
   });
 
-  it('is a security stop and ends nothing when another folder owns the session of the node, so that session keeps running', async () => {
+  it('gives exit 3 and ends nothing when another folder owns the session of the node, so that session keeps running', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], tmux: { sessions: { [NODE]: '/other/node' } } });
     const error = await errorOf(made, { words: ['alpha'], yes: true });
-    expect(error.kind).toBe('safety');
+    expect(error.kind).toBe('not-ready');
     expect(made.tmux.sessions().has(NODE)).toBe(true);
     await expectNothingChanged(made, ['alpha']);
     expect(hasPane(made, 'alpha')).toBe(true);
@@ -1093,11 +1093,11 @@ describe('planDismiss: the git link of the work copy', () => {
         made.deps.files.delete(link);
       },
     ],
-  ])('is a security stop, with no git read of the work copy, when the .git entry of the work copy %s', async (_name, change) => {
+  ])('gives exit 1, with no git read of the work copy, when the .git entry of the work copy %s', async (_name, change) => {
     const made = await make({ workers: [{ id: 'alpha' }, { id: 'beta' }] });
     change(made);
     const plan = await planDismiss(made.deps, HOME, sampleConfig(), { id: 'alpha', project: 'web' }, WORDS);
-    expect(plan).toMatchObject({ ok: false, error: { kind: 'safety', hint: expect.stringContaining('worker reset alpha') } });
+    expect(plan).toMatchObject({ ok: false, error: { kind: 'failure', hint: expect.stringContaining('worker reset alpha') } });
     expect(made.git.calls.filter((call) => call.args[1] === ALPHA)).toEqual([]);
   });
 });
@@ -1374,7 +1374,7 @@ describe('dismiss --idle', () => {
   it('ends nothing when another folder owns the session of the node, so that session keeps running', async () => {
     const made = await idleFleet({ terminal: { answer: 'alpha' }, tmux: { sessions: { [NODE]: '/other/node' } } });
     const error = await errorOf(made, { idle: true }, portOf(items));
-    expect(error.kind).toBe('safety');
+    expect(error.kind).toBe('not-ready');
     expect(made.tmux.sessions().has(NODE)).toBe(true);
     expect(made.deps.prompts).toEqual([]);
     await expectNothingChanged(made, ['alpha', 'beta', 'gamma']);

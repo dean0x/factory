@@ -113,7 +113,7 @@ const makeOutOfDate = (deps: FakeDeps, config: FactoryConfig, names: readonly st
 const expectRefusal = (result: CliResult<CommandOutput>, remedy: string): void => {
   expect(result.ok).toBe(false);
   if (result.ok) return;
-  expect(exitCodeFor(result.error)).toBe(4);
+  expect(exitCodeFor(result.error)).toBe(1);
   expect(`${result.error.message} ${result.error.hint}`).toContain(remedy);
 };
 const fileSnapshot = (deps: FakeDeps) => [deps.files.get(layoutOf(HOME).claudeMd), deps.files.get(layoutOf(HOME).workerMd)];
@@ -177,7 +177,7 @@ describe('start coordinator render limits', () => {
     const before = fileSnapshot(deps);
 
     expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
-      kind: 'safety',
+      kind: 'failure',
       message: `the block coordinator in coordinator/CLAUDE.md can not be read: cannot read ${layout.claudeMd}: ${reason}`,
       hint: `Make coordinator/CLAUDE.md a UTF-8 text file of at most ${maxFileBytes} bytes, then run "factory doctor".`,
     } });
@@ -506,6 +506,6 @@ describe('the coordinator folder of a session', () => {
 
   it('is refused below a folder with two hash signs before [, so a reboot stops before it ends a session', async () => {
     const result = await checkOf('/w/a##[b');
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('the session would start in another folder') } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('the session would start in another folder') } });
   });
 });

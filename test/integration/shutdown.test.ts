@@ -79,14 +79,14 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     }
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 and keeps a session of the same name that has no home option', async () => {
+  it('exits 3 and keeps a session of the same name that has no home option', async () => {
     await lab.init();
     const made = await lab.tmux(['new-session', '-d', '-s', 'demo', '-P', '-F', '#{pane_pid}', 'sleep 300']);
     expect(made.code, made.stderr).toBe(0);
     const pid = Number(made.stdout.trim());
 
     const result = await lab.factory('shutdown');
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(3);
     expect(await lab.hasSession('demo')).toBe(true);
     expect(isAlive(pid)).toBe(true);
   }, LIFECYCLE_CASE_MS);

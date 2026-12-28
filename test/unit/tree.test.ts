@@ -152,6 +152,8 @@ interface ActionRow {
   readonly depth: number;
   readonly exitCode: number;
   readonly reason: string | null;
+  /** For a node that the walk did not visit: true when it stopped at this node. */
+  readonly reached?: boolean;
 }
 
 const actionEntry = (id: string, children: readonly ActionEntry[] = []): ActionEntry => ({ id, home: pathOf(id), children });
@@ -161,13 +163,13 @@ const actionOf = (deps: FakeDeps, root: ActionEntry, onRow?: (row: ActionRow) =>
     root,
     targetOf: async ({ entry, depth }) => {
       const real = await deps.fs.realpath(entry.home);
-      return real.ok ? ok({ ...entry, home: real.value }) : err({ id: entry.id, depth, exitCode: 4, reason: treeReasons.realpathFailed });
+      return real.ok ? ok({ ...entry, home: real.value }) : err({ id: entry.id, depth, exitCode: 1, reason: treeReasons.realpathFailed });
     },
     visit: async ({ entry, depth }, _target, emit) => {
       emit({ id: entry.id, depth, exitCode: 0, reason: null });
       return entry.children ?? [];
     },
-    blockedRow: ({ entry, depth }, block) => ({ id: entry.id, depth, ...block }),
+    blockedRow: ({ entry, depth }, { reason, reached }) => ({ id: entry.id, depth, exitCode: 1, reason, reached }),
     ...(onRow === undefined ? {} : { onRow }),
   };
   return walkActionTree(deps, request);
@@ -186,12 +188,12 @@ describe('action tree walk', () => {
     const walk = await actionOf(deps, root);
     expect(walk.rows).toEqual([
       { id: OWN_ID, depth: 0, exitCode: 0, reason: null },
-      { id: 'a', depth: 1, exitCode: 4, reason: treeReasons.realpathFailed },
+      { id: 'a', depth: 1, exitCode: 1, reason: treeReasons.realpathFailed },
       { id: 'b', depth: 1, exitCode: 0, reason: null },
     ]);
   });
 
-  it.each([['darwin', 4, treeReasons.cycle], ['linux', 0, null]] as const)(
+  it.each([['darwin', 1, treeReasons.cycle], ['linux', 0, null]] as const)(
     'uses the path case rule on %s after the target resolves',
     async (os, exitCode, reason) => {
       const deps = createFakeDeps({ os, links: { [pathOf('alias')]: pathOf('a') } });
@@ -199,7 +201,7 @@ describe('action tree walk', () => {
       const reads: string[] = [];
       const watched = withFsWatch(deps, (method, path) => void reads.push(`${method} ${path}`));
       const walk = await actionOf(watched, actionEntry(OWN_ID, [actionEntry('A'), actionEntry('alias')]));
-      expect(walk.rows.at(-1)).toMatchObject({ id: 'alias', exitCode, reason });
+      expect(walk.rows.at(-1)).toMatchObject({ id: 'alias', exitCode, reason, ...(reason === null ? {} : { reached: true }) });
       expect(reads).toEqual([OWN_ID, 'A', 'alias'].map((name) => `realpath ${pathOf(name)}`));
     },
   );
@@ -208,7 +210,7 @@ describe('action tree walk', () => {
     const deps = worldOf([nodeOf('a'), nodeOf('b')]).deps;
     const duplicate = { ...actionEntry('b', [actionEntry('below')]), id: 'a' };
     const walk = await actionOf(deps, actionEntry(OWN_ID, [actionEntry('a'), duplicate]));
-    expect(walk.rows.map(({ exitCode, reason }) => [exitCode, reason])).toEqual([[0, null], [0, null], [4, treeReasons.duplicateId]]);
+    expect(walk.rows.map(({ reached, reason }) => [reached, reason])).toEqual([[undefined, null], [undefined, null], [true, treeReasons.duplicateId]]);
   });
 
   it('marks a subtree below the depth cap with exit 1', async () => {
@@ -217,7 +219,7 @@ describe('action tree walk', () => {
     const root = names.reduceRight<readonly ActionEntry[]>((children, name) => [actionEntry(name, children)], []);
     const walk = await actionOf(deps, actionEntry(OWN_ID, root));
     expect(walk.rows.filter((row) => row.exitCode === 0).map((row) => row.id)).toEqual([OWN_ID, ...names.slice(0, -1)]);
-    expect(walk.rows.at(-1)).toMatchObject({ depth: treeLimits.maxDepth, exitCode: 1, reason: treeReasons.depthCap });
+    expect(walk.rows.at(-1)).toMatchObject({ depth: treeLimits.maxDepth, reached: false, reason: treeReasons.depthCap });
   });
 
   it('counts the action on the root in the node cap', async () => {
@@ -227,7 +229,7 @@ describe('action tree walk', () => {
     deps.seedDir(HOME);
     const walk = await actionOf(deps, actionEntry(OWN_ID, nodes));
     expect(walk.rows.filter((row) => row.exitCode === 0)).toHaveLength(treeLimits.maxNodes);
-    expect(walk.rows.at(-1)).toMatchObject({ exitCode: 1, reason: treeReasons.nodeCap });
+    expect(walk.rows.at(-1)).toMatchObject({ reached: false, reason: treeReasons.nodeCap });
   });
 
   it('reports a step cap even when the output cap leaves that row out', async () => {

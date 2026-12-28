@@ -64,7 +64,7 @@ const swaps = (made: SlotMade): string[] => made.tmux.commands().filter((command
 const TOKEN_PATTERN = /^%[0-9]+:[0-9a-f]{32}$/;
 
 describe('worker summon: a pane that lost the mark of the worker', () => {
-  it('exits 4, moves no pane, and starts no timer when the mark is gone at the read of the pane', async () => {
+  it('exits 1, moves no pane, and starts no timer when the mark is gone at the read of the pane', async () => {
     const made = await makeSlot(ALPHA_ONLY);
     const { run } = made.deps;
     const deps: FakeDeps = { ...made.deps, run: (command, args, callOptions) => {
@@ -73,7 +73,7 @@ describe('worker summon: a pane that lost the mark of the worker', () => {
     } };
     const result = await runWorker(deps, options());
     if (result.ok) throw new Error('the summon should have failed');
-    expect(exitCodeOf[result.error.kind]).toBe(4);
+    expect(exitCodeOf[result.error.kind]).toBe(1);
     expect(result.error.message).toContain(ALPHA);
     expect(swaps(made)).toEqual([]);
     expect(timers(made)).toEqual([]);
@@ -316,10 +316,10 @@ describe('worker summon: the session of the node', () => {
     expect(error.hint).toContain('"factory start"');
   });
 
-  it('exits 4 for a session of that name that belongs to another factory folder', async () => {
+  it('exits 3 for a session of that name that belongs to another factory folder', async () => {
     const made = await makeSlot({ ...ALPHA_ONLY, tmux: { sessions: { [NODE]: '/w/other' } } });
     const error = await failedWith(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(3);
     expect(swaps(made)).toEqual([]);
   });
 });

@@ -615,11 +615,11 @@ describe('factory init: the home rules (built binary)', () => {
   });
 
   it.each(['coordinator', 'setup', 'work-copies', 'CLAUDE.md'])(
-    'refuses with exit 4 a repo whose name the root keeps for itself (%s), clones nothing and writes nothing',
+    'refuses with exit 2 a repo whose name the root keeps for itself (%s), clones nothing and writes nothing',
     async (name) => {
       const repo = await box.makeProject(name);
       const result = await box.run(['init', '--home', box.node, ...ownerArgs, '--project', repo]);
-      expect(result.code).toBe(4);
+      expect(result.code).toBe(2);
       expect(result.stderr).toContain(`the project folder name "${name}"`);
       expect(existsSync(box.node)).toBe(false);
     },
@@ -1053,7 +1053,7 @@ describe('factory init: a folder that holds both config files (built binary)', (
         return deps.run(command, args, opts);
       },
     }));
-    expect(result).toMatchObject({ code: 4, stderr: expect.stringContaining('node.json (filter: "marker")') });
+    expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining('node.json (filter: "marker")') });
     expect(result.stderr).toContain('Remove the filter attribute');
     expect(statusCalls).toEqual([]);
     expect(existsSync(ran)).toBe(false);
@@ -1118,12 +1118,12 @@ describe('factory init: a folder that holds both config files (built binary)', (
     }
   });
 
-  it('exits 4 and changes nothing when .factory is a file', async () => {
+  it('exits 1 and changes nothing when .factory is a file', async () => {
     await registered();
     await rm(join(box.node, '.factory'), { recursive: true, force: true });
     await writeFile(join(box.node, '.factory'), 'not a folder');
     const result = await box.run(['init'], { cwd: box.node });
-    expect(result.code).toBe(4);
+    expect(result.code).toBe(1);
     expect(result.stderr).toContain('.factory');
     expect(await box.read(join(box.node, '.factory'))).toBe('not a folder');
   });

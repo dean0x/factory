@@ -41,7 +41,7 @@ const slotOutput = (outcome: RestoreOutcome): { readonly lines: readonly OutLine
 
 /**
  * `layout`: makes the windows of the tmux session of the node again, as far as it can. In order:
- * 1. the tmux session of the node must run (exit 3) and belong to this factory folder (exit 4);
+ * 1. the tmux session of the node must run and belong to this factory folder (exit 3);
  * 2. a missing window `workers` is made, in the folder of the coordinator, and its panes are tiled. The window `view` holds the
  *    coordinator, so `start` makes it, and a session that lacks it gets a warning;
  * 3. a pane that a summon put in the slot goes back, and the board is in the slot again. The summon mark is unset, so the timer

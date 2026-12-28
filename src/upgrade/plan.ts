@@ -99,7 +99,7 @@ export const planFile = async (deps: Deps, path: string, file: UpgradeFile): Pro
     case 'unparsable':
     case 'invalid':
     case 'newer':
-    case 'unsafe':
+    case 'not-a-file':
       return refuse(state, file.spec.file);
     default: {
       const unreachable: never = state;

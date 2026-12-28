@@ -299,8 +299,8 @@ describe('the pane that gets the keys', () => {
     expect(error.hint).toContain('factory start');
   });
 
-  it('a tmux session of another factory folder is exit 4', async () => {
-    expect(codeOf(await refused(await make({ tmux: { sessions: { [NODE]: '/other/node' } } })))).toBe(4);
+  it('a tmux session of another factory folder is exit 3', async () => {
+    expect(codeOf(await refused(await make({ tmux: { sessions: { [NODE]: '/other/node' } } })))).toBe(3);
   });
 
   it('a coordinator pane that ended is exit 3, and the remedy is the start command', async () => {
@@ -333,7 +333,7 @@ describe('the state of the pane', () => {
 
   it('requires the tmux session to name this folder', async () => {
     const world = await make({ tmux: { sessions: { [NODE]: '/other' } } });
-    expect(codeOf(errorOf(await world.run()))).toBe(4);
+    expect(codeOf(errorOf(await world.run()))).toBe(3);
     expectNothingTyped(world);
   });
 

@@ -337,7 +337,7 @@ describe('the names of tree checks', () => {
   });
 
   it('names the states of the rows', () => {
-    expect(Object.values(actionTreeStates)).toEqual(['ok', 'warn', 'fail', 'refused', 'not reached', 'changed', 'unchanged']);
+    expect(Object.values(actionTreeStates)).toEqual(['ok', 'warn', 'fail', 'not reached', 'changed', 'unchanged']);
   });
 
   it('uses fixed one-line reasons within the report text cap', () => {

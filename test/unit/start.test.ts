@@ -668,10 +668,10 @@ describe('start:a session that runs already', () => {
   it.each([
     ['another home', { demo: '/w/other-factory' }],
     ['no home option', { demo: null }],
-  ])('refuses with exit kind safety for a session with %s, and the remedy names factory shutdown', async (_name, sessions) => {
+  ])('refuses with exit 3 for a session with %s, and the remedy names factory shutdown', async (_name, sessions) => {
     const { deps, tmux } = make({ tmux: { sessions } });
     const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'not-ready' } });
     if (!result.ok) {
       expect(result.error.message).toBe('a tmux session demo belongs to another factory folder');
       expect(result.error.hint).toContain('Run "factory shutdown" in the factory folder that owns the session, or end that session by hand.');
@@ -955,7 +955,7 @@ describe('start: a factory folder whose name holds a hash sign', () => {
     const { deps, tmux } = movedTo(home);
     const before = new Map(deps.files);
     const result = await startOf(deps, home);
-    expect(result.code, result.err).toBe(4);
+    expect(result.code, result.err).toBe(1);
     expect(result.err).toContain('the session would start in another folder');
     expect(result.err).toContain('factory start');
     expect(new Map(deps.files)).toEqual(before);
@@ -2133,10 +2133,10 @@ describe('start: a setup file with no text', () => {
 });
 
 describe('start: the coordinator folder', () => {
-  it.each([false, true])('exits 4 and starts no session when the folder is missing, with dry run set to %s', async (dryRun) => {
+  it.each([false, true])('exits 3 and starts no session when the folder is missing, with dry run set to %s', async (dryRun) => {
     const { deps, tmux } = make({ coordinatorFolder: false });
     const result = await startFactory(deps, { dryRun });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: 'the folder coordinator is missing' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'not-ready', message: 'the folder coordinator is missing' } });
     expect(tmux.calls.filter((call) => call.args.includes('new-session'))).toEqual([]);
   });
 });
@@ -2156,13 +2156,13 @@ describe('start: the managed blocks', () => {
   };
   const edited = withRole('My instructions.', version, sha256Hex(OLD));
 
-  /** The result of a run that stops at the blocks: exit 4, one remedy line, and nothing started. */
+  /** The result of a run that stops at the blocks: exit 1, one remedy line, and nothing started. */
   const stopOf = async (setup: Setup, options: Partial<StartOptions> = {}) => {
     const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers, ...setup });
     const before = new Map(deps.files);
     const result = await startFactory(deps, options);
     if (result.ok) throw new Error('expected a stop');
-    expect(result.error.kind).toBe('safety');
+    expect(result.error.kind).toBe('failure');
     expect(result.error.hint).not.toContain('\n');
     expect(deps.fetched).toEqual([]);
     expect(tmux.calls).toEqual([]);
@@ -2215,7 +2215,7 @@ describe('start: the managed blocks', () => {
     expect(deps.files.has(CLAUDE_FILE)).toBe(false);
   });
 
-  it('exits 4 when the markers of the file do not parse, and names the file to fix', async () => {
+  it('exits 1 when the markers of the file do not parse, and names the file to fix', async () => {
     const error = await stopOf({ claudeFile: '<!-- factory:begin coordinator v2 sha256=zz -->\n' });
     expect(error.message).toContain('the block coordinator in coordinator/CLAUDE.md can not be read');
     expect(error.hint).toBe('Fix the marker lines in coordinator/CLAUDE.md, then run "factory doctor".');

@@ -842,19 +842,21 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('exits 4 and writes nothing when the marker path is not a file', async () => {
+  it('exits 1 and writes nothing when the marker path is not a file', async () => {
     const { deps } = existing({ state: 'no-marker' });
     deps.seedDir(MARKER);
     const before = snapshot(deps);
-    expect(await runInit(deps, options())).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(await runInit(deps, options())).toMatchObject({ ok: false, error: {
+      kind: 'failure', message: expect.stringContaining('is not a plain file'), hint: expect.stringMatching(/^Move .* away, then run "factory init" again\.$/),
+    } });
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('exits 4 for a marker of a newer version, and writes nothing', async () => {
+  it('exits 1 for a marker of a newer version, and writes nothing', async () => {
     const { deps } = existing({ state: 'newer' });
     const before = snapshot(deps);
     const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain('newer');
     expect(snapshot(deps)).toBe(before);
   });
@@ -865,11 +867,11 @@ describe('init: a state path that is not a folder', () => {
     ['a registered root', {}],
     ['a moved root', { entry: null }],
     ['a root with an entry of another node id', { entry: 'old' }],
-  ])('exits 4, names the path to move away and writes nothing for %s', async (_name, made) => {
+  ])('exits 1, names the path to move away and writes nothing for %s', async (_name, made) => {
     const { deps } = existing({ ...made, state: 'file' }, terminal);
     const before = snapshot(deps);
     const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain(STATE);
     expect(messageOf(result)).toContain('Move');
     expect(deps.prompts).toEqual([]);

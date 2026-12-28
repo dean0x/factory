@@ -67,7 +67,7 @@ const announceEnd = (deps: Deps, session: string, stopped: readonly string[]): v
 
 /**
  * `shutdown`: ends this factory and nothing else. With no session it says that nothing runs and exits 0. A session of the same
- * name that belongs to another folder, or that has no home option, stays (exit 4). From the pane of a worker, the command stops
+ * name that belongs to another folder, or that has no home option, stays (exit 3). From the pane of a worker, the command stops
  * nothing (exit 2). Else each worker stops, and the session ends by its exact name. From a pane of the session, the report is
  * printed before the session ends (`announceEnd`).
  */
@@ -145,7 +145,7 @@ const restartOutput = (input: {
 
 /**
  * `restart ID`: stops one worker and starts it again with its session id. The other workers keep their panes. In order: the checks
- * of `start` for the root and the tools (exit 4) and the session (exit 3, which names `start`, or exit 4 for a session of another
+ * of `start` for the root and the tools (exit 1) and the session (exit 3: it does not run, or it is the session of another
  * folder); the record of the worker (exit 2); one list of the panes; then the checks before the stop (`checkTargets`): the pane of
  * the caller (exit 2) and the session id of the worker (exit 3). After these checks the worker stops (`stopWorker`) and starts again
  * (`resumeWorker`). A fault of a check stops no worker. The conversation is looked for after the stop, because the session can save
@@ -294,7 +294,7 @@ const rebootOutside = async (
 
 /**
  * `reboot`: every recorded worker stops and starts again with its session id. In order: the checks of `start` for the root and the
- * tools (exit 4); the session of the node, which must be the session of this folder when it runs (exit 4); one list of the panes;
+ * tools (exit 1); the session of the node, which must be the session of this folder when it runs (exit 3); one list of the panes;
  * then the checks before the first stop (`checkTargets`): the pane of the caller (exit 2) and a session id for each recorded worker
  * (exit 3). With no session, nothing stops and the start path recovers the workers as `start` does.
  * Outside the session, the steps of `start` that change a file come first (the managed blocks rendered again, and the hook

@@ -594,10 +594,10 @@ describe('worker new: the root checks come first', () => {
     expect(made.deps.files.has(RECORD)).toBe(true);
   });
 
-  it('stops with exit 4 for a coordinator file with a broken marker line, before any change', async () => {
+  it('stops with exit 1 for a coordinator file with a broken marker line, before any change', async () => {
     const made = make({ claudeFile: '<!-- factory:begin coordinator broken -->\n' });
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('the block coordinator in coordinator/CLAUDE.md can not be read');
     expect(error.hint).toBe('Fix the marker lines in coordinator/CLAUDE.md, then run "factory doctor".');
     expectNothingChanged(made);
@@ -632,10 +632,10 @@ describe('worker new: the tmux session of the factory', () => {
     expectNothingChanged(made);
   });
 
-  it('exits 4 for a session of that name that belongs to another factory folder', async () => {
+  it('exits 3 for a session of that name that belongs to another factory folder', async () => {
     const made = make({ tmux: { sessions: { demo: '/w/other' } } });
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.message).toContain('belongs to another factory folder');
     expectNothingChanged(made);
   });
@@ -1339,7 +1339,7 @@ describe('worker new --in: a folder name that holds a hash sign', () => {
     const made = hold(ODD);
     const before = { files: new Map(made.deps.files), dirs: new Set(made.deps.dirs) };
     const result = await runNewCli(made, argsFor(ODD));
-    expect(result.code, result.error).toBe(4);
+    expect(result.code, result.error).toBe(1);
     expect(result.error).toContain(`cannot use the folder ${ODD} of the worker alpha: the session would start in another folder`);
     expect(result.error).toContain('factory worker new alpha --in');
     expect(new Map(made.deps.files)).toEqual(before.files);
@@ -1350,7 +1350,7 @@ describe('worker new --in: a folder name that holds a hash sign', () => {
   it('refuses the resume of a record with such a folder, and starts no pane', async () => {
     const made = await oddRecord();
     const result = await runNewCli(made, ['worker', 'resume', 'alpha', '--home', HOME]);
-    expect(result.code, result.error).toBe(4);
+    expect(result.code, result.error).toBe(1);
     expect(result.error).toContain('the session would start in another folder');
     expect(made.events).not.toContain('tmux split-window');
   });

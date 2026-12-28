@@ -46,14 +46,14 @@ import { requireOneLivePane } from './stop.js';
  * After the keys it waits for the hook line that proves the reset. The order, with the exit code of each refusal:
  *  1. the words of the command line: one worker id and one flag (exit 2), in `parseReset`;
  *  Before the tmux check, a valid record with a folder gives exit 2.
- *  2. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4);
- *  3. the record of the worker (exit 2, exit 4);
+ *  2. the tmux session of the node runs and belongs to this factory folder (exit 3);
+ *  3. the record of the worker (exit 2);
  *  4. the one live pane of the worker, which a summon does not show in the view window (exit 2, exit 3);
- *  5. the start of the pane process, then the hook events of the settings of the work copy (exit 3, exit 4 for a link), then the
+ *  5. the start of the pane process, then the hook events of the settings of the work copy (exit 3), then the
  *     role text that the session gets at its next start (exit 1 for a fault);
  *  6. the work is pushed after one fetch (exit 1);
- *  7. the resume notes of the worker (exit 3, exit 4);
- *  8. the pane is read and bound again, and it has the same process (exit 4, exit 3);
+ *  7. the resume notes of the worker (exit 3);
+ *  8. the pane is read and bound again, and it has the same process (exit 1, exit 3);
  *  9. the last-seen line of the worker, read after the bind: it is owned and has an event (exit 3), the session waits at its prompt
  *     (exit 1), and the line is later than the start of the pane process (exit 3);
  * 10. `typeLine`: the mode of the pane is read (exit 1 for a failed read, exit 3 for a pane in a mode of tmux), then the capture of the
