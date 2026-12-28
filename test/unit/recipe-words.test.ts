@@ -26,8 +26,11 @@ const recipeFolderImports = (file: string, source: string): string[] =>
 
 const coreFiles = (): string[] => allSourceFiles(SRC).filter((path) => !insideRecipes(path));
 
-/** File names that git gives its hooks. A hook name is a git name, not a word of the software recipe. */
-const GIT_HOOK_NAMES: ReadonlySet<string> = new Set(['pre-merge-commit']);
+/**
+ * File names that git gives its hooks and the files of its git folder. A git name is not a word of the software recipe. Each entry
+ * is one whole literal.
+ */
+const GIT_FILE_NAMES: ReadonlySet<string> = new Set(['pre-merge-commit', 'rebase-merge/autostash']);
 
 /** The core uses "merge" for the text merge of an owner edit and a package change. The recipe uses it for a pull request. */
 const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
@@ -42,7 +45,7 @@ const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
 const BRANCH_MERGE = /\b(?:branch\s+merge|merge\s+(?:the|a)\s+branch)\b/i;
 
 const coreSoftwareWordsIn = (path: string, literal: string): string[] => {
-  if (GIT_HOOK_NAMES.has(literal)) return [];
+  if (GIT_FILE_NAMES.has(literal)) return [];
   const allowsMerge = path.startsWith(`upgrade${sep}`)
     ? !BRANCH_MERGE.test(literal)
     : TEXT_MERGE_LITERALS.get(path)?.includes(literal) === true;
