@@ -492,6 +492,16 @@ describe('dismiss: an unsent draft in the input box of the pane', () => {
     await errorOf(made, { words: ['alpha'], yes: true });
     expect(made.deps.warned).toContain(`Deleted the draft in the input box of ${id}: half a thought`);
   });
+
+  it('may be deleted when the program does not end in the wait, and the error names the signal', async () => {
+    const made = await withDraft();
+    const { id } = paneOf(made, 'alpha');
+    const deps = { ...made.deps, isRunning: () => ok(true) };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain('Done before this fault: sent the signal TERM to the program of the pane.');
+    expect(error.message).not.toContain('Nothing was done');
+    expect(made.deps.warned).toEqual([`The draft in the input box of ${id} may be deleted: half a thought`]);
+  });
 });
 
 describe('dismiss: a git repo of its own below tracked files', () => {

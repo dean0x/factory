@@ -190,33 +190,46 @@ interface BoxDraft {
   readonly oneLine: boolean;
 }
 
-/** The draft in the input box of a screen, or null: a screen with no box at its normal prompt and a box with no typed text. */
-const boxDraftOf = (screen: string): BoxDraft | null => {
+/** What a screen shows of its input box. */
+type BoxRead =
+  | { readonly kind: 'no-box' }
+  | { readonly kind: 'normal' | 'other'; readonly draft: BoxDraft | null };
+
+/** The input box of a screen with its draft. The text of a box with another prompt includes the prompt sign. */
+const boxOf = (screen: string): BoxRead => {
   const cells = styledLines(screen);
   const box = readInputBox(screenLines(cells.map((line) => line.map(({ char }) => char).join('')).join('\n')));
-  if (box === null || box.kind !== 'normal') return null;
-  const { first, count } = box.inside;
+  if (box === null) return { kind: 'no-box' };
+  const { kind, inside: { first, count } } = box;
   const rows = cells.slice(first, first + Math.min(count, MAX_DRAFT_ROWS))
-    .map((row, index) => (index === 0 ? row.slice(PROMPT_CELLS) : row));
+    .map((row, index) => (index === 0 && kind === 'normal' ? row.slice(PROMPT_CELLS) : row));
   const typed = rows.flatMap((row) => typedText(row) ?? []);
-  return typed.length === 0 ? null : { text: typed.join(' '), oneLine: count === 1 && cursorAfterText(rows[0] ?? []) };
+  return {
+    kind,
+    draft: typed.length === 0 ? null : { text: typed.join(' '), oneLine: count === 1 && cursorAfterText(rows[0] ?? []) },
+  };
 };
 
-/** The draft in the input box, or null: a read that fails and a screen with no draft (`boxDraftOf`). */
+/** The draft in the input box, or null: a read that fails, a screen with no box at its normal prompt, and a box with no typed text. */
 const readBoxDraft = async (readTmux: ReadTmux, pane: string): Promise<BoxDraft | null> => {
   const screen = await readTmux(styledCaptureArgs(pane));
-  return screen.ok ? boxDraftOf(screen.value) : null;
+  const box = screen.ok ? boxOf(screen.value) : null;
+  return box?.kind === 'normal' ? box.draft : null;
 };
 
 /**
- * The text in the input box of a pane whose session ends next, or null: no draft, a pane in a mode of tmux, and a read that fails
- * or takes longer than its limit. One run of tmux reads the mode, then the screen.
+ * The text in the input box of a pane whose session ends next, or null. A read that fails or takes longer than its limit, and a
+ * screen that shows something but no input box, can hide a draft: then a warning says so at once. tmux gives the screen of the
+ * program also while the pane is in a mode of tmux.
  */
 export const readEndingDraft = async (deps: Deps, pane: string): Promise<string | null> => {
-  const read = await quietStep(deps, chainedArgs([paneModeArgs(pane), styledCaptureArgs(pane)]), typing.draftReadMs);
-  if (!read.ok) return null;
-  const modeEnd = read.value.indexOf('\n');
-  return isInMode(read.value.slice(0, modeEnd)) ? null : (boxDraftOf(read.value.slice(modeEnd + 1))?.text ?? null);
+  const read = await quietStep(deps, styledCaptureArgs(pane), typing.draftReadMs);
+  const box = read.ok ? boxOf(read.value) : null;
+  if (box !== null && box.kind !== 'no-box') return box.draft?.text ?? null;
+  if (!read.ok || read.value.trim() !== '') {
+    deps.warn(`The input box of ${pane} could not be read. If it holds a draft, the draft ends with the session.`);
+  }
+  return null;
 };
 
 const notTyped = (error: CliError): TypingOutcome => ({ kind: 'not-typed', error });

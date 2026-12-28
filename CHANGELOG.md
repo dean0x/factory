@@ -18,7 +18,7 @@ If you use the board mod, also run `claude plugin update factory-board@factory`,
 - `dismiss` stops for a separate git repo in a folder with tracked files, and names it. It also names the patches of an open `git am` that the removal deletes.
 - `send` names each typed draft that its keys delete, or may delete, from the input box. With `--json`, `drafts` lists them.
 - `shutdown`, and `reboot` outside the factory session, name a coordinator that was busy and the other panes that end with the session. With `--json`, `otherPanes` lists the panes, and `workerStates` and `coordinatorState` give the states before the stop.
-- `shutdown`, `reboot`, `restart`, `worker stop` and `dismiss` name a draft that was not sent when they end its session. With `--json`, `drafts` lists the drafts.
+- `shutdown`, `reboot`, `restart`, `worker stop` and `dismiss` name a draft that was not sent when they end its session. With `--json`, `drafts` lists the drafts. A warning says when the input box could not be read.
 - `upgrade` and `state repair --undo` name the old backups that they delete. With `--json`, `removedBackups` lists them.
 - `refresh --result` says when a folder question is answered and the session runs again. It also says when the coordinator was not restarted, and names the command.
 

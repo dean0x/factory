@@ -1914,9 +1914,6 @@ describe('a draft in an input box that ends with its session', () => {
   it.each<[string, Setup]>([
     ['an empty box', { workers: { alpha: { screen: draftScreen('') } } }],
     ['a dim hint', { workers: { alpha: { screen: draftScreen('\u001b[2mTry "fix a bug"') } } }],
-    ['a screen with no input box', { workers: { alpha: { screen: '$ half a thought' } } }],
-    ['a read that fails', { workers: { alpha: worker }, coordinatorScreen, failing: 'capture-pane' }],
-    ['a pane in a mode of tmux', { workers: { alpha: worker }, panesInMode: ['%10'] }],
     ['an ended pane', { workers: { alpha: { ...worker, pane: 'dead' } }, coordinatorScreen, endedCoordinator: true }],
   ])('says nothing about a draft for %s, and the shutdown ends the session', async (_case, setup) => {
     const made = await make(setup);
@@ -1933,18 +1930,27 @@ describe('a draft in an input box that ends with its session', () => {
     expect(countOf(made, 'capture-pane')).toBe(0);
   });
 
-  it('warns of the drafts of the ended sessions when a later stop fails, and not of the draft that stays', async () => {
+  it('warns that it could not read a box, and ends the session', async () => {
+    const made = await make({ workers: { alpha: { screen: '$ half a thought' } } });
+    expect((await cli(made, 'shutdown')).code).toBe(0);
+    expect(warnedDrafts(made)).toEqual(['The input box of %10 could not be read. If it holds a draft, the draft ends with the session.']);
+    expect(countOf(made, 'kill-session')).toBe(1);
+  });
+
+  it('warns of the drafts of the ended sessions when a later stop fails, and of the draft that can still go', async () => {
     const made = await make({ workers: { alpha: worker, beta: worker }, coordinatorScreen, stuck: 'beta' });
     const { code, out, err } = await cli(made, 'shutdown');
     expect({ code, out }).toEqual({ code: 1, out: '' });
     expect(err).toContain('did not end');
-    expect(warnedDrafts(made)).toEqual([workerLine('%10')]);
+    expect([...warnedDrafts(made)].sort()).toEqual([workerLine('%10'), 'The draft in the input box of %11 may be deleted: half a thought']);
   });
 
-  it('does not name the draft of a coordinator that does not end', async () => {
+  it('says that the draft of a coordinator that does not end may be deleted', async () => {
     const made = await make({ workers: { alpha: worker }, coordinatorScreen, stuck: 'coordinator' });
     expect((await cli(made, 'shutdown')).code).toBe(1);
-    expect(warnedDrafts(made)).toEqual([workerLine('%10')]);
+    expect([...warnedDrafts(made)].sort()).toEqual([
+      workerLine('%10'), `The draft in the input box of ${made.coordinator} may be deleted: ask the owner`,
+    ]);
   });
 
   it('warns of each draft when the session does not end', async () => {

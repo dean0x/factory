@@ -1,4 +1,4 @@
-import { codedFailure, failure, stopCaseRefused, usageError, type CliResult } from '../cli/errors.js';
+import { codedFailure, failure, hasCode, stopCaseRefused, stopNotConfirmed, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { draftLine, readEndingDraft, shownDraft } from '../comms/typing.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
@@ -193,14 +193,20 @@ export const terminatePane = async (
   for (let attempt = 0; attempt < stopPoll.attempts; attempt += 1) {
     await deps.sleep(stopPoll.intervalMs);
     const running = deps.isRunning(pane.pid);
-    if (!running.ok) return running;
+    if (!running.ok) return err({ ...running.error, code: stopNotConfirmed });
     if (!running.value) return ok(undefined);
   }
   const seconds = (stopPoll.attempts * stopPoll.intervalMs) / 1000;
-  return failure(
+  return codedFailure(
+    stopNotConfirmed,
     `the process ${pane.pid} of the pane ${pane.paneId} did not end within ${seconds} seconds after the signal TERM`,
-    `The command never sends KILL. Look at the pane ${pane.paneId}. Run "${commandText(again)}" again, or end the process yourself.`,
+    `The process can still end later. The command never sends KILL. Look at the pane ${pane.paneId}. Run "${commandText(again)}" again, or end the process yourself.`,
   );
+};
+
+/** Warns of a draft when the signal went out and the end is not confirmed: the process can still end, and no later run reads the box. */
+export const warnDraftAtRisk = (deps: Deps, error: CliError, pane: string, draft: string | null): void => {
+  if (draft !== null && hasCode(error, stopNotConfirmed)) deps.warn(draftLine(pane, { text: draft, deleted: false }));
 };
 
 /** Ends the process with the way, and waits for its end for at most `stopPoll.attempts` checks. A process that stays is a failure. */
@@ -256,7 +262,10 @@ export const stopWorker = async (deps: Deps, request: StopRequest): Promise<CliR
   const way = wayFor(state);
   const draft = request.draftsWarned === true ? null : await readEndingDraft(deps, row.paneId);
   const ended = await endProcess(deps, row, way, again);
-  if (!ended.ok) return ended;
+  if (!ended.ok) {
+    warnDraftAtRisk(deps, ended.error, row.paneId, draft);
+    return ended;
+  }
   const closed = await closeWorkerPane(deps, session, row.paneId);
   if (!closed.ok) {
     // The session ended, and no result holds its draft.

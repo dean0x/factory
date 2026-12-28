@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path';
-import { asSentence, failure, hasCode, stopCaseRefused, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, hasCode, stopCaseRefused, stopNotConfirmed, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, visibleLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -407,6 +407,7 @@ export const endAndFree = async <T>(
     const hint =
       `Wait until it waits at its prompt, and run "${commandText(commands.dismiss)} ${flagText(flags.idle)}" again. ` +
       `Or run "${commandText(dismissYesLine(id))}": it ends the session in each state.`;
+    if (hasCode(error, stopNotConfirmed)) progress.done.push('sent the signal TERM to the program of the pane');
     return err(withStepsLeft(hasCode(error, stopCaseRefused) ? { ...error, hint } : error, id, progress));
   }
   progress.done.push(...stoppedStep(stopped.value));

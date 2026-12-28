@@ -17,6 +17,7 @@ import {
   stopStateText,
   stopWorker,
   terminatePane,
+  warnDraftAtRisk,
   type PaneDraft,
   type StopOutcome,
 } from './stop.js';
@@ -194,7 +195,7 @@ interface CoordinatorRun {
   readonly paneId: string | null;
   /** Null when the command tried no stop. */
   readonly stop: CoordinatorStop | null;
-  /** Null for no draft, and for a box that stays because the program did not end. */
+  /** Null for no draft, and for a program that did not end: a warning named its draft already. */
   readonly draft: CoordinatorDraft | null;
   readonly fault: CliError | null;
 }
@@ -225,9 +226,9 @@ const stopCoordinator = async (deps: Deps, request: EndRequest): Promise<Coordin
   if (seen === null) return { paneId: pane.paneId, stop: null, draft, fault: null };
   const stop = { state: seen.ok ? stopCaseOf(seen.value) : null };
   const ended = await terminatePane(deps, pane, command);
-  return ended.ok
-    ? { paneId: pane.paneId, stop, draft, fault: null }
-    : { paneId: pane.paneId, stop, draft: null, fault: ended.error };
+  if (ended.ok) return { paneId: pane.paneId, stop, draft, fault: null };
+  warnDraftAtRisk(deps, ended.error, pane.paneId, text);
+  return { paneId: pane.paneId, stop, draft: null, fault: ended.error };
 };
 
 /** A fault after the stop of a coordinator that was busy, or in a state that is not known, names that stop too. */

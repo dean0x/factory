@@ -785,8 +785,6 @@ describe('worker stop: a draft in the input box of the pane', () => {
   it.each<[string, Setup]>([
     ['an empty box', { panes: [alphaPane({ screen: draftScreen('') })] }],
     ['a dim hint', { panes: [alphaPane({ screen: draftScreen('\u001b[2mTry "fix a bug"') })] }],
-    ['a read that fails', { tmux: { failing: 'capture-pane' } }],
-    ['a pane in a mode of tmux', { tmux: { panesInMode: [PANE] } }],
     ['an ended pane', { panes: [alphaPane({ screen, dead: true })] }],
   ])('says nothing about a draft for %s, and the stop is the same', async (_case, setup) => {
     const { made, code, said } = await cli(setup);
@@ -795,7 +793,30 @@ describe('worker stop: a draft in the input box of the pane', () => {
     expect(made.tmux.panes().map(({ id }) => id)).not.toContain(PANE);
   });
 
-  it('says nothing about a draft when the process does not end, because the box stays', async () => {
+  it.each<[string, Setup]>([
+    ['the read fails', { tmux: { failing: 'capture-pane' } }],
+    ['the screen shows no input box', { panes: [alphaPane({ screen: 'a dialog' })] }],
+  ])('warns that it could not read the box when %s, and the stop is the same', async (_case, setup) => {
+    const { made, code } = await cli(setup);
+    expect(code).toBe(0);
+    expect(made.deps.warned).toEqual([
+      `The input box of ${PANE} could not be read. If it holds a draft, the draft ends with the session.`,
+    ]);
+    expect(made.tmux.panes().map(({ id }) => id)).not.toContain(PANE);
+  });
+
+  it('names the draft of a pane in a mode of tmux', async () => {
+    const { code, out } = await cli({ tmux: { panesInMode: [PANE] } });
+    expect(code).toBe(0);
+    expect(out).toContain(line);
+  });
+
+  it('names the text of a box with another prompt', async () => {
+    const { out } = await cli({ panes: [alphaPane({ screen: draftScreen('x').replace(/❯[^\n]*/u, '! npm test') })] });
+    expect(out).toContain(`Deleted the draft in the input box of ${PANE}: ! npm test`);
+  });
+
+  it('says nothing about a draft when the signal does not go out, because the box stays', async () => {
     const { code, said } = await cli({ terminateFails: 'not permitted' });
     expect(code).toBe(1);
     expect(said).not.toContain('draft');
