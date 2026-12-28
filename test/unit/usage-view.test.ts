@@ -25,7 +25,7 @@ const answerOf = (patch: Record<string, unknown> = {}) =>
 const withD7 = (patch: Record<string, unknown>) => answerOf({ rolling: { ...data.rolling, d7: { ...d7, ...patch } } });
 const linesOf = (read = answerOf(), width = maxDisplayWidth, at = now) => usageLines(read, width, at).map(({ text }) => text);
 
-const expectedHistory = z.object({ n: z.number(), low: z.number(), high: z.number(), avg: z.number(), mark: z.number() })
+const expectedHistory = z.object({ n: z.number(), low: z.number(), high: z.number(), now: z.number(), mark: z.number() })
   .or(z.object({ n: z.literal(0) })).nullable();
 const fixture = z.object({
   cells: z.number(),
@@ -44,14 +44,14 @@ const shortSample = fixture.cases.find(({ name }) => name === 'short_history_43_
 const longSample = fixture.cases.find(({ name }) => name === 'cap_long_history');
 if (shortSample === undefined || longSample === undefined) throw new Error('A required history fixture case is absent.');
 
-const modelRows = (count: number) => {
-  const row = (id: string, seven: string, thirty: string) => `${id.padEnd(7)}  ${seven.padEnd(3)}  ${thirty}`;
+const modelRows = (count: number, others: readonly [string, string]) => {
+  const row = (id: string, seven: string, thirty: string) => `${id.padEnd(7)}  ${seven.padEnd(5)}  ${thirty}`;
   return [
     row('Model', '7d', '30d'),
     ...['1k', '950', '900', '850', '800', '750', '700', '650', '600', '550'].slice(0, count)
       .map((total, i) => row(`model-${i + 1}`, total, total)),
+    row('Others', ...others),
     row('Total', '30k', '60k'),
-    `${19 - count} more models`,
     'Claude cache 7d: 75%',
     'Codex cache 7d: 50%',
   ];
@@ -70,11 +70,10 @@ describe('highlight history', () => {
     expect({ d7_in: statsOf(seven.in), d7_out: statsOf(seven.out), d30_in: statsOf(thirty.in), d30_out: statsOf(thirty.out) }).toEqual(sample.expect);
   });
 
-  it.each([40, 100, 120])('shows the history range with its average mark and no avg line at width %s', (width) => {
+  it.each([40, 100, 120])('shows the current window at the high end of its range at width %s', (width) => {
     const lines = linesOf(historyAnswer(shortSample), width);
-    expect(lines.filter((line) => line.startsWith('avg ') || line.includes('×'))).toEqual([]);
     expect(lines).toContainEqual(expect.stringContaining('needs full 30d'));
-    expect(lines.join('\n')).toMatch(/9\.7M ░+┃░+ 11\.2M/);
+    expect(lines.join('\n')).toMatch(/9\.7M ░+┃ 11\.6M/);
     expect(lines.join('\n')).toMatch(/93\.1k ░+┃░+ 103\.9k/);
   });
 
@@ -87,17 +86,17 @@ describe('highlight history', () => {
       '  5h 25% 1h',
       'no limit data: Cursor, Kimi',
       '7d in 11.6M        |  7d out 101.7k',
-      '7.3M ░░░┃░░ 11.4M     93.1k ░┃░░ 109.8k',
+      '7.3M ░░░░░┃ 11.6M     93.1k ░░┃░ 109.8k',
       '30d in 47M         |  30d out 424.1k',
-      '36.3M ░┃░░░ 52.6M     434k ░░┃░░ 445.7k',
+      '36.3M ░░░┃░ 52.6M     424.1k ┃░░ 445.7k',
       'Model    7d     30d',
       'model-1  1k     1k',
       'model-2  950    950',
       'model-3  900    900',
       'model-4  850    850',
       'model-5  800    800',
+      'Others   11.7M  47.4M',
       'Total    11.7M  47.4M',
-      '14 more models',
       'Claude cache 7d: 75%',
       'Codex cache 7d: 50%',
     ]);
@@ -113,7 +112,7 @@ describe('highlight history', () => {
       Codex 7d [########..] 81% 1h burn ? | 5h 25% 1h
       no limit data: Cursor, Kimi
       7d in 11.6M            |  7d out 101.7k          |  30d in 47M             |  30d out 424.1k
-      7.3M ░░░░░┃░░░░ 11.4M     93.1k ░░░┃░░░░ 109.8k     36.3M ░░░┃░░░░░ 52.6M     434k ░░░░░┃░░░ 445.7k
+      7.3M ░░░░░░░░░┃ 11.6M     93.1k ░░░░┃░░░ 109.8k     36.3M ░░░░░┃░░░ 52.6M     424.1k ┃░░░░░░ 445.7k
       Model    7d     30d
       model-1  1k     1k
       model-2  950    950
@@ -124,8 +123,8 @@ describe('highlight history', () => {
       model-7  700    700
       model-8  650    650
       model-9  600    600
+      Others   11.7M  47.4M
       Total    11.7M  47.4M
-      10 more models
       Claude cache 7d: 75%
       Codex cache 7d: 50%"
     `);
@@ -138,10 +137,10 @@ describe('highlight history', () => {
     expect(lines.slice(4, 6)).toMatchInlineSnapshot(`
       [
         "7d in 11.6M            |  7d out 101.7k            |  30d in 47M              |  30d out 424.1k",
-        "7.3M ░░░░░┃░░░░ 11.4M     93.1k ░░░░┃░░░░░ 109.8k     36.3M ░░░┃░░░░░░ 52.6M     434k ░░░░░┃░░░░ 445.7k",
+        "7.3M ░░░░░░░░░┃ 11.6M     93.1k ░░░░░┃░░░░ 109.8k     36.3M ░░░░░░┃░░░ 52.6M     424.1k ┃░░░░░░░░░ 445.7k",
       ]
     `);
-    expect(lines).toContain('10 more models');
+    expect(lines.find((line) => line.startsWith('Others'))).toMatch(/^Others\s+11\.7M\s+47\.4M$/);
   });
 
   it('gives each bar as many cells as fit at width 40', () => {
@@ -149,7 +148,7 @@ describe('highlight history', () => {
     const first = lines.findIndex((line) => line.startsWith('7d in '));
     expect(lines.slice(first, first + 4)).toEqual([
       '7d in 11.6M        |  7d out 101.7k',
-      '9.7M ░░░┃░░ 11.2M     93.1k ░┃░░ 103.9k',
+      '9.7M ░░░░░┃ 11.6M     93.1k ░░┃░ 103.9k',
       '30d in 47M      |  30d out 424.1k',
       'needs full 30d     needs full 30d',
     ]);
@@ -162,7 +161,7 @@ describe('highlight history', () => {
     }));
     const read = answerOf({ periods: { days: days.filter((_, i) => i !== 8) } });
     const history = usageHistoryOf(read, 'd7');
-    expect(history.in).toMatchObject({ n: 1, low: 700, high: 700, avg: 700 });
+    expect(history.in).toMatchObject({ n: 1, low: 700, high: 24_000, now: 24_000 });
   });
 
   const largeDays = Array.from({ length: 60 }, (_, i) => ({
@@ -170,12 +169,15 @@ describe('highlight history', () => {
     full: true, subs: { total: { in: names.maxTokens, out: names.maxTokens } },
   }));
 
+  // An incomplete current window stays out of the range, so both ends are wide.
+  const wideEnds = { rolling: { d7: { ...d7, complete: false }, d30: { ...d30, complete: false } }, periods: { days: largeDays } };
+
   it('keeps the full range on a line when two boxes cannot fit', () => {
-    const lines = linesOf(answerOf({ periods: { days: largeDays } }), 40);
+    const lines = linesOf(answerOf(wideEnds), 40);
     const first = lines.findIndex((line) => line.startsWith('30d in '));
     expect(lines.slice(first, first + 4)).toEqual([
-      '30d in 48k', '30000000B ░░░░┃░░░░░ 30000000B',
-      '30d out 12k', '30000000B ░░░░┃░░░░░ 30000000B',
+      '30d in 48k+', '30000000B ░░░░░░░░░░ 30000000B',
+      '30d out 12k+', '30000000B ░░░░░░░░░░ 30000000B',
     ]);
   });
 
@@ -185,12 +187,12 @@ describe('highlight history', () => {
     const lines = linesOf(answerOf({ rolling, periods: { days: largeDays } }), 100);
     expect(lines.find((line) => line.startsWith('7d in '))).toMatch(/^7d in 1000000B +\| +7d out 1000000B +\| +30d in 1000000B +\| +30d out 1000000B$/);
     expect(lines.filter((line) => line.includes('░'))).toEqual([
-      '7000000B ░┃░ 7000000B     7000000B ░┃░ 7000000B     30000000B ┃ 30000000B     30000000B ┃ 30000000B',
+      '1000000B ┃░░ 7000000B     1000000B ┃░░ 7000000B     1000000B ┃░ 30000000B     1000000B ┃░ 30000000B',
     ]);
   });
 
   it('uses two groups if the four boxes exceed width 100', () => {
-    const read = answerOf({ periods: { days: largeDays } });
+    const read = answerOf(wideEnds);
     expect(read.state).toBe('ok');
     if (read.state !== 'ok') return;
     expect(read.periods).not.toBeNull();
@@ -200,8 +202,8 @@ describe('highlight history', () => {
     const days = read.periods.days.map((row) => ({ ...row, subs: { total } }));
     const lines = linesOf({ ...read, periods: { days } }, 100);
     expect(lines.filter((line) => line.includes('░'))).toEqual([
-      '70000000B ░░░░┃░░░░░ 70000000B     70000000B ░░░░┃░░░░░ 70000000B',
-      '300000000B ░░░░┃░░░░░ 300000000B     300000000B ░░░░┃░░░░░ 300000000B',
+      '70000000B ░░░░░░░░░░ 70000000B     70000000B ░░░░░░░░░░ 70000000B',
+      '300000000B ░░░░░░░░░░ 300000000B     300000000B ░░░░░░░░░░ 300000000B',
     ]);
   });
 
@@ -212,12 +214,12 @@ describe('highlight history', () => {
     { providers: 7, bars: 0 },
   ])('keeps all current values within the cap with $providers limits', ({ providers, bars }) => {
     const limits = Object.keys(names.providerLabels).slice(0, providers).map((id) => ({ ...data.limits[0], id }));
-    const read = answerOf({ limits, periods: { days: largeDays } });
+    const read = answerOf({ ...wideEnds, limits });
     const lines = linesOf(read, 40, stale);
     expect(lines).toHaveLength(20);
     expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(providers);
     expect(lines.filter((line) => /^(7d|30d) (in|out) /.test(line))).toEqual([
-      '7d in 24k', '7d out 6k', '30d in 48k', '30d out 12k',
+      '7d in 24k+', '7d out 6k+', '30d in 48k+', '30d out 12k+',
     ]);
     expect(lines.filter((line) => line.includes('░'))).toHaveLength(bars);
   });
@@ -251,8 +253,8 @@ describe('highlight history', () => {
     expect(usageHistoryOf(read, 'd7')).toEqual({ in: null, out: null });
     expect(usageHistoryOf(read, 'd30').in).toMatchObject({ n: 6 });
     const words = linesOf(read)[5]?.trim().split(/\s+/) ?? [];
-    expect([...words.slice(0, 3), words[4], words[5], words[7]]).toEqual(['?', '?', '36.3M', '52.6M', '434k', '445.7k']);
-    expect([words[3], words[6]]).toEqual([expect.stringMatching(/^░+┃░+$/), expect.stringMatching(/^░+┃░+$/)]);
+    expect([...words.slice(0, 3), words[4], words[5], words[7]]).toEqual(['?', '?', '36.3M', '52.6M', '424.1k', '445.7k']);
+    expect([words[3], words[6]]).toEqual([expect.stringMatching(/^░+┃░+$/), expect.stringMatching(/^┃░+$/)]);
   });
 
   it('shows unknown history while the meter counts', () => {
@@ -262,23 +264,28 @@ describe('highlight history', () => {
     expect(lines[first + 1]?.trim().split(/\s+/)).toEqual(['?', '?', '?', '?']);
   });
 
-  it('keeps history and its average mark when the current total is unknown', () => {
-    const rolling = { d7: { ...d7, ...shortSample.data.rolling.d7, total: null }, d30: { ...d30, ...shortSample.data.rolling.d30 } };
-    const unknownTotal = linesOf(historyAnswer(shortSample, { rolling }));
-    const knownTotal = linesOf(historyAnswer(shortSample));
-    expect(unknownTotal.join('\n')).toMatch(/7d in \?/);
-    expect(unknownTotal.join('\n')).toMatch(/9\.7M ░+┃░+ 11\.2M/);
-    expect(unknownTotal.filter((line) => line.includes('┃'))).toEqual(knownTotal.filter((line) => line.includes('┃')));
+  it.each([
+    ['unknown', { total: null }, /7d in \?/], ['incomplete', { complete: false }, /7d in 11\.6M\+/],
+  ])('keeps the range of the earlier windows, with no mark, when the current total is %s', (_name, patch, title) => {
+    const rolling = { d7: { ...d7, ...shortSample.data.rolling.d7, ...patch }, d30: { ...d30, ...shortSample.data.rolling.d30 } };
+    const text = linesOf(historyAnswer(shortSample, { rolling })).join('\n');
+    expect(text).toMatch(title);
+    expect(text).toMatch(/9\.7M ░+ 11\.2M/);
+    expect(text).not.toContain('┃');
   });
 
-  it('marks the average of the earlier windows, not the current total', () => {
-    const above = fixture.cases.find(({ name }) => name === 'current_above_high');
-    if (above === undefined) throw new Error('fixture case current_above_high is missing');
-    const history = usageHistoryOf(historyAnswer(above), 'd7').in;
+  it.each([
+    ['below', 5_000_000, { low: 5_000_000, high: 11_436_545 }, 0],
+    ['in the middle of', 9_380_561, { low: 7_324_576, high: 11_436_545 }, 5],
+    ['above', 21_000_000, { low: 7_324_576, high: 21_000_000 }, 9],
+  ])('marks a current total %s the earlier windows', (_name, now, ends, mark) => {
+    const { rolling } = longSample.data;
+    const total = { in: now, out: 1 };
+    const read = historyAnswer(longSample, { rolling: { d7: { ...d7, ...rolling.d7, total }, d30: { ...d30, ...rolling.d30 } } });
+    const history = usageHistoryOf(read, 'd7').in;
     if (history === null || !('low' in history)) throw new Error('7d in history is missing');
-    // The current total (1e12) is above the high end, so a mark of the current total is cell 9.
-    expect(history).toMatchObject({ low: 7324576, high: 11436545, avg: 9445716 });
-    expect(history.markAt(10)).toBe(5);
+    expect(history).toMatchObject({ n: 12, now, ...ends });
+    expect(history.markAt(10)).toBe(mark);
   });
 });
 
@@ -291,7 +298,7 @@ describe('the usage panel', () => {
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k',
       '?             ?             ?              ?',
-      ...modelRows(9),
+      ...modelRows(9, ['22.8k', '52.8k']),
     ]);
   });
 
@@ -309,7 +316,7 @@ describe('the usage panel', () => {
       '?             ?',
       '30d in 48k  |  30d out 12k',
       '?              ?',
-      ...modelRows(4),
+      ...modelRows(4, ['26.3k', '56.3k']),
     ]);
     expect(lines.every((line) => line.length > 0 && line.length <= 40)).toBe(true);
   });
@@ -398,7 +405,7 @@ describe('the usage panel', () => {
     const lines = linesOf(withD7({ models }), 40);
     const shown = lines.filter((line) => line.startsWith('model-')).map((line) => line.split(/\s+/)[0]);
     expect(shown).toEqual(['model-1', 'model-2', 'model-3', 'model-4', 'model-5']);
-    expect(lines).toContain('14 more models');
+    expect(lines.find((line) => line.startsWith('Others'))).toMatch(/^Others\s+25\.5k\s+55\.5k$/);
     expect(lines).toContain('Codex cache 7d: 50%');
   });
 
@@ -409,15 +416,29 @@ describe('the usage panel', () => {
     expect(shown.slice(0, 3)).toEqual(['model-2', 'model-1', 'model-3']);
   });
 
-  it('does not count a shown 7d model again in the 30d remainder', () => {
+  it('shows no others row when each model has a row', () => {
     const rolling = {
       d7: { ...d7, models: [{ model: 'recent', in: 100, out: 0 }], models_other: { count: 0 } },
-      d30: { ...d30, models: d7.models, models_other: { count: 1 } },
+      // The one other 30d model is the model of the 7d list.
+      d30: { ...d30, models: d7.models.slice(0, 3), models_other: { count: 1 } },
     };
     const lines = linesOf(answerOf({ rolling }));
     expect(lines.find((line) => line.startsWith('recent'))).toMatch(/^recent\s+100\s+\?$/);
-    // Nine rows fit. The 30d window has sixteen listed models and one other model.
-    expect(lines).toContain('8 more models');
+    expect(lines.filter((line) => line.startsWith('model-'))).toHaveLength(3);
+    expect(lines.some((line) => line.startsWith('Others'))).toBe(false);
+  });
+
+  it('puts the total less the shown models in the others row, also for use only in the 30d window', () => {
+    const rows = (values: readonly number[]) => values.map((value, i) => ({ model: `m-${i}`, in: value, out: 0 }));
+    const rolling = {
+      d7: { ...d7, complete: false, total: { in: 900, out: 100 }, models: rows([500, 300]), models_other: { count: 2 } },
+      d30: { ...d30, total: { in: 5000, out: 1000 }, models: rows([1500, 500]), models_other: { count: 3 } },
+    };
+    const lines = linesOf(answerOf({ rolling }));
+    const header = lines.findIndex((line) => line.startsWith('Model '));
+    expect(lines.slice(header + 1, header + 5).map((line) => line.split(/\s+/))).toEqual([
+      ['m-0', '500+', '1.5k'], ['m-1', '300+', '500'], ['Others', '200+', '4k'], ['Total', '1k+', '6k'],
+    ]);
   });
 
   it('keeps limits and highlights when no model or cache rows fit', () => {
@@ -495,10 +516,16 @@ describe('the Devin line', () => {
     expect(lines.every((text) => text.length <= 36)).toBe(true);
   });
 
-  it('shows no data yet when the row has no use', () => {
-    const none = 'Devin no data yet (gives no percent)';
-    expect(linesOf(withDevin(devinLimit({}, { use_d30: null })))).toContain(none);
-    expect(linesOf(withDevin(devinLimit({}, { use_d30: null })), 36)).toContain(none);
+  it.each([
+    ['no data yet', 'no earlier record', {}],
+    ['no data yet', 'bad record times', { last_limit: { at: 'bad' }, last_uncounted_at: -1 }],
+    ['no data now', 'an earlier limit', { last_limit: { at: data.collect.at, retry_at: null } }],
+    ['no data now', 'an earlier prompt with no full count', { last_uncounted_at: data.collect.at }],
+  ])('shows %s when the row has no use and %s', (words, _name, patch) => {
+    const none = `Devin ${words} (gives no percent)`;
+    const read = withDevin(devinLimit({}, { use_d30: null, ...patch }));
+    expect(linesOf(read)).toContain(none);
+    expect(linesOf(read, 36)).toContain(none);
   });
 
   it.each([data.collect.at + 3_600_000, data.collect.at - 60_000, null])('does not change the line for a last limit with retry time %s', (retry_at) => {

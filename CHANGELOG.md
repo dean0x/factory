@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The bars of the `7d` and `30d` highlights include the current window, and the mark shows it. Before, the mark showed the average of the earlier windows. An incomplete or unknown current total stays out of the bar and gives no mark.
+- In the usage panel, the row `Others` holds the use of the models that have no row. It replaces the line `N more models`.
+- The Devin line says `no data now` if the meter has an older Devin record, and `no data yet` if it has none. `factory status --usage --json` adds `usedBefore` to each `noPercent` row.
+
 ## [0.11.0] - 2026-12-28
 
 Watch any live session, send a full task, and wait for checks and merge in one call. Three older commands are gone.
