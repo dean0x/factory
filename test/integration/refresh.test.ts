@@ -132,7 +132,7 @@ describe.skipIf(!hasTmux)('factory refresh (built binary, separate tmux server)'
     expect(waiting).toBeDefined();
     expect(result.stdout).toContain(`the pane ${waiting?.pane} of the worker alpha waits on a folder trust question`);
     expect(result.stdout).toContain(`The owner answers each folder trust question in the pane ${waiting?.pane}.`);
-    expect(result.stdout).toContain('factory worker watch --ready alpha');
+    expect(result.stdout).toContain(`factory watch ${waiting?.pane}`);
     expect(result.stdout).toContain('worker beta: resumed');
     expect(await resultText()).toBe(result.stdout);
     expect(await lab.waitForFile('refresh-events')).toBe('beta UserPromptSubmit\nbeta Stop\n');

@@ -1,4 +1,4 @@
-import { ADD_DIR_FLAG, coordinatorLaunchMarks, workerLaunchMarks, type LaunchMarks } from '../launch/argv.js';
+import { ADD_DIR_FLAG, workerLaunchMarks, type LaunchMarks } from '../launch/argv.js';
 import { paneBinding } from '../names.js';
 
 /**
@@ -110,11 +110,3 @@ const holdsMarks = (startCommand: string, { variables, folder }: LaunchMarks): b
 /** True when the start command of a pane shows that the launch of this worker, in this factory folder, made the pane. */
 export const startsWorker = (startCommand: string, home: string, workerId: string): boolean =>
   holdsMarks(startCommand, workerLaunchMarks(home, workerId));
-
-/**
- * True when the start command of a pane shows that the launch of the coordinator of this node, in this factory folder, made the
- * pane: the home and the node id as variables, and the state folder as an added folder. The name of the session and the project
- * folders are not marks, so a start command without them still binds.
- */
-export const startsCoordinator = (startCommand: string, home: string, nodeId: string, stateDir: string): boolean =>
-  holdsMarks(startCommand, coordinatorLaunchMarks(home, nodeId, stateDir));

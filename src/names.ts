@@ -128,7 +128,6 @@ export const workerCommands = {
   resume: 'resume',
   summon: 'summon',
   reset: 'reset',
-  watch: 'watch',
   mark: 'mark',
 } as const;
 
@@ -191,7 +190,6 @@ export const commandLines = {
   workerResume: `${commands.worker} ${workerCommands.resume}`,
   workerSummon: `${commands.worker} ${workerCommands.summon}`,
   workerReset: `${commands.worker} ${workerCommands.reset}`,
-  workerWatch: `${commands.worker} ${workerCommands.watch}`,
   workerMark: `${commands.worker} ${workerCommands.mark}`,
   itemAdd: `${commands.item} ${itemCommands.add}`,
   itemUpdate: `${commands.item} ${itemCommands.update}`,
@@ -246,7 +244,6 @@ export const flags = {
   clear: 'clear',
   compact: 'compact',
   assignment: 'assignment',
-  ready: 'ready',
   since: 'since',
   madeBy: 'made-by',
   decision: 'decision',
@@ -332,8 +329,6 @@ export const files = {
   lessons: 'lessons.md',
   /** The pointer of the coordinator to its newest session, in the run-time folder: `state/coordinator-last-session` holds a session id. */
   coordinatorLastSession: 'coordinator-last-session',
-  /** The run marker of `worker watch`, in the run-time folder: it holds the token of the newest watch run of the node. */
-  watchRun: 'worker-watch-run',
   /** The run record of `refresh`, in the run-time folder. */
   refreshRun: 'refresh-run.json',
   /** The tag for this home's meter keys, in the local run-time folder. */
@@ -1275,33 +1270,8 @@ export const dismissStopCases: readonly StopCase[] = ['idle'];
  */
 export const stopPoll = { attempts: 30, intervalMs: 1_000 } as const;
 
-/**
- * The checks of `worker watch`: at most `attempts` checks after the baseline, each after a wait of `intervalMs`. The watch lasts at
- * most `capMs`, which is 24 hours, so `attempts` is `capMs` divided by `intervalMs`. A test holds the two numbers together. A session
- * that works is stalled when the newer of its event time and its percent time is more than `stalledAfterMs` old. A worker that is new
- * has no last-seen line yet, so a missing line is not a change in the first `lineGraceChecks` checks (the baseline counts as the
- * first). From the check with this index on, or once a valid line was seen, a missing line is a change. A worker finished when its last
- * finish time is newer than its baseline and not later than the time of the check.
- */
-export const watchPoll = {
-  capMs: 86_400_000,
-  attempts: 2_880,
-  intervalMs: 30_000,
-  stalledAfterMs: 900_000,
-  lineGraceChecks: 2,
-  finishEvent: 'Stop',
-} as const;
-
-/**
- * The run marker of `worker watch`: a new run writes a fresh token of `tokenBytes` random bytes, as lower case hex text and one new
- * line, to the file `files.watchRun` in the run-time folder. Each check reads the file again, at most `maxBytes`. A text with another
- * valid token means that a newer run took the marker. A file that is missing, too large or not a token is a lost marker.
- */
-export const watchRun = {
-  tokenBytes: 16,
-  maxBytes: 128,
-  tokenPattern: /^[0-9a-f]{32}\n$/,
-} as const;
+/** A busy worker is stalled after this time. The stop hook records the last finish. */
+export const workerActivity = { stalledAfterMs: 900_000, finishEvent: 'Stop' } as const;
 
 /** Refresh polls for idle up to one hour per phase. The runner has a separate wait to claim its token. */
 export const refreshWait = {
@@ -1355,9 +1325,9 @@ export const homeTrustWords = {
     `This opens one short Claude Code session in ${folder}. Your SessionStart hooks and MCP servers run once.`,
   remedy: (folder: string, agent: string = values.agent): string =>
     `Run "${agent}" once in ${folder} and answer yes there if you trust the folder.`,
-  workerNew: (paneId: string, id: string): string =>
+  workerNew: (paneId: string): string =>
     `If a folder question appears, the ${roles.owner} answers it once in the pane ${paneId}. ` +
-    `Then run "${commandText(commandLines.workerWatch)} ${flagText(flags.ready)} ${id}".`,
+    `Then run "${commandText(commands.watch)} ${paneId}".`,
 } as const;
 
 /** What a session reset of a worker needs to name for one kind: the flag, the typed line, the events that confirm it, and the verb of the verdict. */
@@ -1464,40 +1434,6 @@ export const workItemDisplayKeys = { title: 'title', stage: 'stage', stageAt: 's
 export const requestRowKeys = { openedAt: 'openedAt', group: 'group', kind: 'kind', question: 'question', changedAt: 'changedAt' } as const;
 export const powerKeys = { power: 'power', source: 'source', percent: 'percent' } as const;
 export const powerSources = { ac: 'ac', battery: 'battery', unknown: 'unknown' } as const;
-
-/**
- * The words of the output of `worker watch`. The output holds these words and the ids of workers, and no other text of the pane or of
- * a file. `kinds` names what changed for a worker: the pane ended, the pane is gone, the pane is not the launch of the worker any more,
- * the last-seen line is not valid or does not belong to the worker, a dialog waits for an answer, or the session works and was silent
- * too long, or its session ended a turn (`finished`). Each line of a report ends with the time of the last check: `lastCheck` and a UTC
- * time of the form that `--since` accepts. A newer watch run replaces this one (`replaced`), the parent process of the watch changed
- * (`parentGone`), or the run marker is lost (`markerLost`, a failure with no time).
- */
-export const watchWords = {
-  changed: 'CHANGED:',
-  noChange: 'NO CHANGE:',
-  noWorker: 'NO WORKER:',
-  noPane: 'no worker has a pane to watch',
-  lastCheck: 'last check',
-  replaced: 'REPLACED:',
-  replacedBy: 'a newer watch runs',
-  parentGone: 'ENDED:',
-  parentGoneWhy: 'the parent process of the watch changed',
-  markerLost: 'watch marker lost',
-  kinds: {
-    ended: 'pane ended',
-    gone: 'pane gone',
-    other: 'pane is not its launch',
-    lineNotValid: 'line not valid',
-    waits: workerListWords.states.waits,
-    stalled: 'stalled?',
-    readyAfterBlock: 'ready',
-    finished: 'finished',
-  },
-} as const;
-
-/** What changed for a worker: a key of `watchWords.kinds`. */
-export type WatchKind = keyof typeof watchWords.kinds;
 
 /**
  * The words of `status`: the titles of the columns, the state of a worker that has no live pane, the work item column for a work item
@@ -1772,6 +1708,12 @@ export const statuslineTextOf = (percent: number | null): string => `context ${p
 
 /** The prefix of the status line in a factory session. */
 export const statuslinePrefixOf = (id: string, layer: number): string => `${id} ${keys.node.layer} ${layer}`;
+
+/** The file name of the watch marks of one caller. */
+export const watchMemoryFiles = {
+  pane: (id: string): string => `watch-pane-${id}.json`,
+  parent: (pid: number): string => `watch-parent-${pid}.json`,
+} as const;
 
 /** The read of the live sessions of the agent program. */
 export const agentSessionList = {
@@ -2255,7 +2197,6 @@ export const schemaIds = {
   workerResume: `${program}.worker-resume/v1`,
   workerSummon: `${program}.worker-summon/v1`,
   workerReset: `${program}.worker-reset/v1`,
-  workerWatch: `${program}.worker-watch/v1`,
   workerMark: `${program}.worker-mark/v1`,
   selfReset: `${program}.self-reset/v1`,
   note: `${program}.${commands.note}/v1`,
@@ -2317,7 +2258,7 @@ export const lockLine = (word: string, detail: string): string => lockNote(`${wo
  */
 export const oldStateHook = { words: [commands.state, 'guard'], folder: 'factory-guard', configKey: 'core.hooksPath' } as const;
 
-/** A subcommand of `worker` as a person types it, for example `factory worker watch`. */
+/** A subcommand of `worker` as a person types it, for example `factory worker list`. */
 const workerCommandText = (subcommand: string): string => commandText(`${commands.worker} ${subcommand}`);
 
 /** The command that replaces or adds one managed block, for example `factory upgrade --overwrite coordinator`. */
@@ -2375,12 +2316,9 @@ export const templateValues: Readonly<Record<string, string>> = {
   inboxEnv: env.inbox,
   resumeFile: files.resume,
   workerNewCommand: `${workerCommandText(workerCommands.new)} <id> ${flagText(flags.project)} P ${flagText(flags.assignment)} FILE`,
-  workerWatchCommand: workerCommandText(workerCommands.watch),
+  watchCommand: commandText(commands.watch),
   workerListCommand: commandText(commandLines.workerList),
   dismissCommand: commandText(commands.dismiss),
-  lastCheckWord: watchWords.lastCheck,
-  replacedWord: watchWords.replaced,
-  paneGoneWord: watchWords.kinds.gone,
   workerResetCommand: workerCommandText(workerCommands.reset),
   sendCommand: commandText(commands.send),
   nodeSendCommand: `${commandText(commandLines.nodeSend)} <id> ${flagText(flags.file)} FILE`,
@@ -2401,8 +2339,6 @@ export const templateValues: Readonly<Record<string, string>> = {
   fileFlag: flagText(flags.file),
   jsonFlag: flagText(flags.json),
   requestWord: requestWords.request,
-  readyFlag: flagText(flags.ready),
-  sinceFlag: flagText(flags.since),
   variantKey: keyPath(keys.root.recipe, keys.recipe.variant),
   proxyEnv: env.proxyBaseUrl,
 };

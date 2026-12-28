@@ -10,8 +10,7 @@ import {
   capitalize,
   commandLines,
   commandText,
-  flags,
-  flagText,
+  commands,
   homeTrustWords,
   lastSeen,
   launchConfirm,
@@ -171,7 +170,7 @@ export const coordinatorQuestionWarnings = async (deps: Deps, target: Coordinato
 /**
  * The pane runs, but it waits on a folder trust question, and the session holds back its hook until the answer. This is a check
  * verdict (exit 3) with a code, so that a caller can tell it apart. The owner answers each question in the pane, and
- * `worker watch --ready` then waits for the worker. It never says that the worker resumed.
+ * `watch` can then report the state of the session. This remedy does not confirm a resume.
  */
 const waitsOnTrust = (request: LaunchConfirmRequest, reason: string): CliResult<never> => {
   const { folder, home, agent, paneId, workerId } = request;
@@ -180,7 +179,7 @@ const waitsOnTrust = (request: LaunchConfirmRequest, reason: string): CliResult<
     `resume not confirmed: the pane ${paneId} of the ${roles.worker} ${workerId} waits on a folder trust question, ` +
       (request.prompt === undefined ? `so its session wrote no ${launchConfirm.event} line within ${SECONDS} seconds (${reason})` : `so ${program} cannot confirm its continue line`),
     `The ${roles.owner} answers each folder trust question in the pane ${paneId}. ` +
-      `Then run "${commandText(commandLines.workerWatch)} ${flagText(flags.ready)} ${workerId}". ` +
+      `Then run "${commandText(commands.watch)} ${paneId}". ` +
       `${homeTrustWords.remedy(folder ?? home, agent)} ` +
       `If the ${roles.owner} sees no question in the pane and the earlier conversation did not load, ${recoverySteps(request)}`,
   );

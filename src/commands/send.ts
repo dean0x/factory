@@ -34,7 +34,7 @@ const conversationChanged = 'the conversation changed';
 
 type Target = LiveSession & { readonly paneId: string };
 type FixedAction = typeof flags.clear | typeof flags.compact;
-const atPrompt = (state: LiveSession['state']): boolean => state === states.idle || state === states.shell;
+const atPrompt = (state: (typeof states)[keyof typeof states]): boolean => state === states.idle || state === states.shell;
 type TakenStatus = 'sent' | 'queued';
 type Answer =
   | { readonly status: TakenStatus; readonly code: 0; readonly reason?: never }

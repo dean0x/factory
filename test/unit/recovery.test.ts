@@ -289,7 +289,7 @@ describe('the recovery of the workers: each worker with a usable id', () => {
     expect(workersOf(made)).toEqual(['alpha', 'beta', 'gamma']);
     expect(made.deps.warned).toEqual([
       expect.stringMatching(/^A new conversation starts for the worker beta: [^\n]*$/),
-      expect.stringContaining('factory worker watch --ready beta'),
+      expect.stringMatching(/Then run "factory watch %\d+"/),
     ]);
   });
 

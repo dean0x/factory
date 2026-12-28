@@ -5,7 +5,6 @@ import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import {
   coordinatorReadArgs,
-  isPaneId,
   killPaneArgs,
   paneBindArgs,
   paneAbsent,
@@ -19,9 +18,8 @@ import {
   type PaneRow,
 } from '../launch/tmux.js';
 import { requireOwnSession, requireSession, sessionExists, tmuxCall, tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, env, roles } from '../names.js';
-import { layoutOf } from '../state/layout.js';
-import { startsCoordinator, startsWorker } from './binding.js';
+import { commands, commandText, roles } from '../names.js';
+import { startsWorker } from './binding.js';
 
 /**
  * The panes of the tmux session, from one list call, for a caller that has checked already that the session runs and belongs to
@@ -161,23 +159,6 @@ export const requireCoordinatorPane = async (
         `Run "${commandText(commands.start)}". Then run "${commandText(again)}" again.`,
       )
     : ok(pane);
-};
-
-/**
- * True when this command runs in the live coordinator pane of the node. The env of the caller and the pane that tmux gives must agree:
- * `FACTORY_SESSION` is the node id, and `TMUX_PANE` is the coordinator pane, which is alive and holds the launch of the coordinator.
- * The caller sets its env, so this is no security boundary. A pane that tmux can not read is a failure.
- */
-export const isCoordinatorCaller = async (deps: Deps, home: string, config: FactoryConfig): Promise<CliResult<boolean>> => {
-  const nodeId = config.core.node.id;
-  const callerPane = deps.env[env.tmuxPane];
-  if (callerPane === undefined || !isPaneId(callerPane) || deps.env[env.session] !== nodeId) return ok(false);
-  const read = await readCoordinatorPane(deps, nodeId);
-  if (!read.ok) return read;
-  const pane = read.value;
-  return ok(
-    pane !== null && !pane.dead && pane.paneId === callerPane && startsCoordinator(pane.startCommand, home, nodeId, layoutOf(home).stateDir),
-  );
 };
 
 /**

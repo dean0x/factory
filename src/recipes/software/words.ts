@@ -71,7 +71,7 @@ export const softwareGlossary: readonly GlossaryEntry[] = [
 ];
 
 /** The subcommands of the `pr` command. */
-export const prCommands = { watch: 'watch', merge: 'merge' } as const;
+export const prCommands = { watch: commands.watch, merge: 'merge' } as const;
 /** The `pr merge` command as a person types it. */
 export const prMergeCommand = commandText(`${commands.pr} ${prCommands.merge}`);
 
@@ -149,7 +149,7 @@ export const checkCount = (count: number, result: string): string => `${count} $
 
 /** The verdicts of the readiness read. */
 export const readinessKinds = {
-  ready: flags.ready,
+  ready: 'ready',
   notReady: 'not-ready',
   headMoved: 'head-moved',
   unreadable: 'unreadable',

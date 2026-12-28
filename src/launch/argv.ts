@@ -115,10 +115,7 @@ export interface LaunchMarks {
 }
 
 /**
- * The words that the launch of the coordinator puts in its argument list to name that coordinator: the variables of the home and of
- * the session (the node id), and the state folder as the first added folder. tmux fixes the start command of a pane when it makes
- * the pane, and no program in the pane can change it, so these words in the start command of a pane show that the launch of this
- * coordinator made the pane. The launch and the check of the pane (`startsCoordinator`) both read the words from here.
+ * The launch of the coordinator puts the home and session variables in its argument list. It adds the state folder first.
  */
 export const coordinatorLaunchMarks = (home: string, nodeId: string, stateDir: string): LaunchMarks => ({
   variables: [`${env.home}=${home}`, `${env.session}=${nodeId}`],

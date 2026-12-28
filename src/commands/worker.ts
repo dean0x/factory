@@ -1,5 +1,4 @@
 import { join, relative, resolve } from 'node:path';
-import { isUtcTime } from '../board/decision-record.js';
 import { boardWorkItems } from '../board/work-items.js';
 import { usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
@@ -50,7 +49,6 @@ import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
 import { stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
 import { resolveUsageTarget, type UsageCall, type UsageTargetOptions } from '../workers/usage-target.js';
-import { watchOutput, watchWorkers } from '../workers/watch.js';
 import { prepareLaunch } from './launch-checks.js';
 import { syncUsageAfterChange } from './usage-trigger.js';
 import { runWorkerList } from './worker-list.js';
@@ -71,10 +69,6 @@ export interface WorkerOptions extends UsageTargetOptions {
   readonly compact?: boolean;
   /** The path of the assignment file of a new worker. Only `new` reads it. Absent: the worker has no assignment. */
   readonly assignment?: string | undefined;
-  /** The ids of `--ready`: workers that the watch waits for after a block. Only `watch` reads them. Absent: none. */
-  readonly ready?: readonly string[];
-  /** The text of `--since`: a time that the watch has to start from. Only `watch` reads it. Absent: no such time. */
-  readonly since?: string | undefined;
 }
 
 const SUBCOMMANDS = Object.values(workerCommands).join(', ');
@@ -361,7 +355,7 @@ const runNew = async (
     lines: [
       text(`Made the ${roles.worker} ${id} in ${where}.`),
       text(`It runs in the pane ${paneId} of the window ${tmuxNames.windowWorkers}.`),
-      text(`${homeTrustWords.workerNew(paneId, id)} ${homeTrustWords.remedy(plan.folder ?? home, config.core.session.agent)}`),
+      text(`${homeTrustWords.workerNew(paneId)} ${homeTrustWords.remedy(plan.folder ?? home, config.core.session.agent)}`),
       ...(settings?.lines ?? []),
       ...(copy === null ? [] : [text(`Copied the assignment to ${relative(home, copy)}.`)]),
     ],
@@ -550,7 +544,7 @@ const runResume = async (
       ...(warning === null ? [] : [warning]),
       ...launched.value.warnings,
       ...(sessionId === null && record.value.folder !== undefined ? [
-        homeTrustWords.workerNew(launched.value.paneId, id),
+        homeTrustWords.workerNew(launched.value.paneId),
         homeTrustWords.remedy(record.value.folder, config.core.session.agent),
       ] : []),
     ],
@@ -643,45 +637,6 @@ const runReset = async (
 };
 
 /**
- * The time of `--since`: an ISO time in UTC, the form that the watch prints at the end of its lines. Absent: none. Any other text is
- * exit 2, so the time that the watch starts from is a time that the program wrote or a person typed in full.
- */
-const parseSince = (text: string | undefined): CliResult<string | null> => {
-  if (text === undefined) return ok(null);
-  return isUtcTime(text)
-    ? ok(text)
-    : needsUsage(`${flagText(flags.since)} needs an ISO time in UTC that ends with Z, the form that ${commandText(commandLines.workerWatch)} prints`);
-};
-
-/**
- * `worker watch [ID]...`: reports the first change of the named workers, or of every recorded worker. The words of the command line
- * are checked first (exit 2), then the node, and the ids by the watch (`requireRecord`). The watch never types or signals. It writes
- * only its own run marker.
- */
-const runWatch = async (
-  deps: Deps,
-  options: WorkerOptions,
-  args: readonly string[],
-  registry: RecipeRegistry,
-): Promise<CliResult<CommandOutput>> => {
-  const since = parseSince(options.since);
-  if (!since.ok) return since;
-  const located = await locateHomeFolder(deps, options.home, commands.worker);
-  if (!located.ok) return located;
-  const home = located.value;
-  const loaded = await loadConfig(deps, home, registry);
-  if (!loaded.ok) return loaded;
-  const watched = await watchWorkers(deps, {
-    home,
-    config: loaded.value,
-    workerIds: args,
-    readyIds: options.ready ?? [],
-    since: since.value,
-  });
-  return watched.ok ? ok(watchOutput(watched.value)) : watched;
-};
-
-/**
  * `worker mark ID parked|on-hold|none`: sets the hold word of the worker, or clears it with `none` (`writeHold`). The words are
  * checked first (exit 2), then the node, then the record of the worker (`requireRecord`). It writes only the hold file of the worker.
  * No check of factory reads a hold word.
@@ -730,13 +685,6 @@ const requireNoResetFlags = (options: WorkerOptions): CliResult<void> => {
 const requireNoAssignment = (options: WorkerOptions): CliResult<void> =>
   options.assignment === undefined ? ok(undefined) : needsUsage(`${flagText(flags.assignment)} belongs to ${workerCommands.new} only`);
 
-/** The flags `--ready` and `--since` belong to `watch`. Another subcommand refuses them (exit 2), so no flag is taken and then ignored. */
-const requireNoWatchFlags = (options: WorkerOptions): CliResult<void> => {
-  const given = [...((options.ready ?? []).length === 0 ? [] : [flags.ready]), ...(options.since === undefined ? [] : [flags.since])];
-  if (given.length === 0) return ok(undefined);
-  return needsUsage(`${given.map(flagText).join(' and ')} ${given.length === 1 ? 'belongs' : 'belong'} to ${workerCommands.watch} only`);
-};
-
 /** Reject flags that do not belong to this subcommand. */
 const requireOwnFlags = (subcommand: string, options: WorkerOptions): CliResult<void> => {
   const syncs = subcommand === workerCommands.new || subcommand === workerCommands.stop;
@@ -745,8 +693,6 @@ const requireOwnFlags = (subcommand: string, options: WorkerOptions): CliResult<
   }
   const stray = subcommand === workerCommands.reset ? ok(undefined) : requireNoResetFlags(options);
   if (!stray.ok) return stray;
-  const watchFlags = subcommand === workerCommands.watch ? ok(undefined) : requireNoWatchFlags(options);
-  if (!watchFlags.ok) return watchFlags;
   if (subcommand !== workerCommands.new && options.folder !== undefined) {
     return needsUsage(`${flagText(flags.in)} belongs to ${workerCommands.new} only`);
   }
@@ -782,8 +728,6 @@ export const runWorker = async (
       return runSummon(deps, options, args, registry);
     case workerCommands.reset:
       return runReset(deps, options, args, registry);
-    case workerCommands.watch:
-      return runWatch(deps, options, args, registry);
     case workerCommands.mark:
       return runMark(deps, options, args);
     case workerCommands.list:

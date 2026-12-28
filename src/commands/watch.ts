@@ -7,7 +7,7 @@ import { agentSessionList, commands, env, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { listLiveSessions, listQuestionSessions, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer, readWatchTurn, type WatchTurn } from '../sessions/transcript.js';
-import { readWatchMemory, saveWatchMemory, watchKey, watchMemoryPath, type WatchMark, type WatchUpdates } from '../sessions/watch-memory.js';
+import { readWatchMemory, saveWatchMemory, watchKey, watchMemoryPath, type WatchMark, type WatchMarkState, type WatchUpdates } from '../sessions/watch-memory.js';
 import { answerCutText, cleanText, fullAnswer } from './look.js';
 import { findSession } from './session-target.js';
 
@@ -17,7 +17,7 @@ const capMs = 86_400_000;
 const maxListFailures = 3;
 const maxParents = 16;
 
-type ReportState = Exclude<WatchMark['state'], 'seen'> | 'ended';
+type ReportState = Exclude<WatchMarkState, 'seen'> | 'ended';
 interface Change {
   readonly session: LiveSession;
   readonly state: ReportState;

@@ -13,11 +13,7 @@ export const WORKER_SECTION_LINES: readonly string[] = [
   '',
   '- Each {{worker}} session has the name `{{nodeId}}_<id>`. `{{sendCommand}} <id> TEXT` gives it a text. `{{sendCommand}} <id> {{fileFlag}} FILE` gives it a line that names the file.',
   '- `{{workerNewCommand}}` starts a {{worker}}.',
-  '- `{{workerWatchCommand}}` reports a {{worker}} that finished a turn or that needs you. It ends at its first report, or after 24 hours with no change.',
-  '- With `{{readyFlag}} <id>`, the watch reports that {{worker}} when it is ready.',
-  '- Each line of a report ends with `{{lastCheckWord}} <time>`. With `{{sinceFlag}} <time>`, the next watch also reports each finish after that time.',
-  '- A new watch stops the older watch at its next check. The older watch reports `{{replacedWord}}`.',
-  '- A `{{paneGoneWord}}` report names a {{worker}} whose pane ended, also after a dismiss.',
+  '- `{{watchCommand}} [ID...]` reports when a session is done, needs an answer or ends. Run it in the background.',
   '- `{{dismissCommand}} <id>` shows what the dismiss does and makes no change. `{{dismissCommand}} <id> {{yesFlag}}` ends the session of the {{worker}} and removes a work copy that {{program}} made. The branch stays.',
   '- A dismiss moves the inbox and the notes of the {{worker}} to a new folder in `{{reviewsDir}}`.',
 ];

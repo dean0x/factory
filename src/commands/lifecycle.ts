@@ -197,7 +197,7 @@ export const runRestart = async (
     ...(resumeId === null ? {} : { resumeId }),
   });
   if (!launched.ok) return err(notStarted(launched.error, id, stopped.value));
-  const newNotes = resumeId === null ? [homeTrustWords.workerNew(launched.value.paneId, id)] : [];
+  const newNotes = resumeId === null ? [homeTrustWords.workerNew(launched.value.paneId)] : [];
   return ok(restartOutput({ id, resumeId, stopped: stopped.value, launch: launched.value, notes: newNotes }));
 };
 

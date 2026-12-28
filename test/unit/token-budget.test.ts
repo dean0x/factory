@@ -68,7 +68,6 @@ describe('the token budget of the built jobs', () => {
     [7, 'factory worker reset'],
     [12, 'factory send'],
     [13, 'factory pr watch'],
-    [14, 'factory worker watch'],
     [16, 'factory machine'],
     [17, 'factory self reset'],
   ] as const;

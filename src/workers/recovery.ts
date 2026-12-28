@@ -126,7 +126,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
   for (const note of launched.value.warnings) deps.warn(note);
   if (resumeId !== null) return 'resumed';
   // A launch with no session to resume does not wait for the session, so a folder question can come after it.
-  deps.warn(homeTrustWords.workerNew(launched.value.paneId, id));
+  deps.warn(homeTrustWords.workerNew(launched.value.paneId));
   return 'started';
 };
 

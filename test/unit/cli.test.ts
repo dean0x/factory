@@ -546,14 +546,14 @@ describe('control characters in error text', () => {
   });
 });
 
-describe('the reset, watch and self commands in the command line', () => {
+describe('the worker and self commands in the command line', () => {
   /** A node in the factory list, with a tmux session of the node unless `session` is false, and no worker. */
   const made = (session = true) => {
-    const { handler, log } = tmuxHandler({ sessions: session ? { [NODE]: HOME } : {}, panes: [] });
+    const { handler } = tmuxHandler({ sessions: session ? { [NODE]: HOME } : {}, panes: [] });
     const deps = createFakeDeps({ cwd: '/w', os: 'darwin', env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: handler });
     seedConfig(deps, HOME, sampleConfig());
     registerRoot(deps, HOME, NODE);
-    return { deps, log };
+    return { deps };
   };
 
   const runOn = async (deps: FakeDeps, argv: readonly string[]) => {
@@ -590,12 +590,18 @@ describe('the reset, watch and self commands in the command line', () => {
     }
   });
 
-  it('shows the usage of worker reset and worker watch, and the two flags of reset, in the help of worker', async () => {
+  it('does not accept watch as a worker subcommand', async () => {
+    const { deps } = made();
+    const result = await runOn(deps, ['worker', 'watch']);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain('unknown subcommand "watch"');
+    expect(deps.calls).toEqual([]);
+  });
+
+  it('shows the usage and flags of worker reset in worker help', async () => {
     const result = await run(['worker', '--help']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('factory worker reset ID --clear|--compact [--home DIR]');
-    expect(result.out).toContain('factory worker watch [ID]... [--ready ID]... [--since TIME] [--home DIR]');
-    expect(result.out).toMatch(/--since TIME\s+With watch: also report a finish of a worker that came after TIME/);
     expect(result.out).toMatch(/--clear\s+With reset: clear the session of the worker/);
     expect(result.out).toMatch(/--compact\s+With reset: compact the session of the worker/);
   });
@@ -652,7 +658,6 @@ describe('the reset, watch and self commands in the command line', () => {
     ['worker new with --clear', ['worker', 'new', 'alpha', '--project', 'web', '--clear'], '--clear belongs to reset only'],
     ['worker resume with --compact', ['worker', 'resume', 'alpha', '--compact'], '--compact belongs to reset only'],
     ['worker summon with --clear', ['worker', 'summon', 'alpha', '--clear'], '--clear belongs to reset only'],
-    ['worker watch with --compact', ['worker', 'watch', '--compact'], '--compact belongs to reset only'],
     ['worker list with --clear', ['worker', 'list', '--clear'], '--clear belongs to reset only'],
     ['worker stop with both flags', ['worker', 'stop', 'alpha', '--clear', '--compact'], '--clear and --compact belong to reset only'],
   ])('exits 2 for %s, names reset, and runs no program', async (_name, argv, message) => {
@@ -668,7 +673,6 @@ describe('the reset, watch and self commands in the command line', () => {
     ['worker resume', ['worker', 'resume', 'alpha']],
     ['worker summon', ['worker', 'summon', 'alpha']],
     ['worker reset', ['worker', 'reset', 'alpha', '--clear']],
-    ['worker watch', ['worker', 'watch']],
     ['worker list', ['worker', 'list']],
   ])('exits 2 for %s with --assignment, names new, and runs no program', async (_name, argv) => {
     const { deps } = made();
@@ -676,57 +680,6 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(result.code).toBe(2);
     expect(result.err).toContain('--assignment belongs to new only');
     expect(deps.calls).toEqual([]);
-  });
-
-  it.each([
-    ['worker new', ['worker', 'new', 'alpha', '--project', 'web']],
-    ['worker stop', ['worker', 'stop', 'alpha']],
-    ['worker resume', ['worker', 'resume', 'alpha']],
-    ['worker summon', ['worker', 'summon', 'alpha']],
-    ['worker reset', ['worker', 'reset', 'alpha', '--clear']],
-    ['worker list', ['worker', 'list']],
-  ])('exits 2 for %s with --ready, names watch, and runs no program', async (_name, argv) => {
-    const { deps } = made();
-    const result = await runOn(deps, [...argv, '--ready', 'alpha', '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('--ready belongs to watch only');
-    expect(deps.calls).toEqual([]);
-  });
-
-  it.each([
-    ['worker new', ['worker', 'new', 'alpha', '--project', 'web']],
-    ['worker stop', ['worker', 'stop', 'alpha']],
-    ['worker list', ['worker', 'list']],
-  ])('exits 2 for %s with --since, names watch, and runs no program', async (_name, argv) => {
-    const { deps } = made();
-    const result = await runOn(deps, [...argv, '--since', '2030-01-02T03:04:05.678Z', '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('--since belongs to watch only');
-    expect(deps.calls).toEqual([]);
-  });
-
-  it('names both flags when --ready and --since go to a command that is not watch', async () => {
-    const result = await runOn(made().deps, ['worker', 'list', '--ready', 'alpha', '--since', '2030-01-02T03:04:05.678Z', '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('--ready and --since belong to watch only');
-  });
-
-  it.each([['text that is no time', 'yesterday'], ['a time with an offset', '2030-01-02T03:04:05+02:00'], ['a date with no time', '2030-01-02'], ['empty text', '']])(
-    'exits 2 for worker watch --since with %s, before any tmux call and with no run marker',
-    async (_name, since) => {
-      const { deps, log } = made();
-      const result = await runOn(deps, ['worker', 'watch', '--since', since, '--home', HOME]);
-      expect(result.code).toBe(2);
-      expect(result.err).toContain('--since needs an ISO time in UTC that ends with Z');
-      expect(log.calls).toEqual([]);
-      expect([...deps.files.keys()].filter((path) => path.endsWith('worker-watch-run'))).toEqual([]);
-    },
-  );
-
-  it('takes a time in UTC for worker watch --since, and the watch runs', async () => {
-    const result = await runOn(made().deps, ['worker', 'watch', '--since', '2030-01-02T03:04:05.678Z', '--home', HOME]);
-    expect(result.code).toBe(0);
-    expect(result.out).toContain('NO WORKER');
   });
 
   it('keeps the message for an unknown subcommand that gets --assignment', async () => {
@@ -748,33 +701,6 @@ describe('the reset, watch and self commands in the command line', () => {
     const result = await runOn(made(false).deps, [...argv, '--home', HOME]);
     expect(result.code).toBe(3);
     expect(result.err).toContain('"factory start"');
-  });
-
-  it('exits 3 for worker watch when no session of the node runs, and names factory start', async () => {
-    const result = await runOn(made(false).deps, ['worker', 'watch', '--home', HOME]);
-    expect(result.code).toBe(3);
-    expect(result.err).toContain('"factory start"');
-  });
-
-  it('exits 2 for worker watch with an id that has no record', async () => {
-    const result = await runOn(made().deps, ['worker', 'watch', 'ghost', '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('ghost');
-  });
-
-  it('exits 2 for worker watch --ready with an id that has no record, and names the id', async () => {
-    const result = await runOn(made().deps, ['worker', 'watch', '--ready', 'ghost', '--home', HOME]);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('ghost');
-  });
-
-  it('exits 0 for worker watch when no worker has a pane, in one line, and in JSON with the schema of the watch', async () => {
-    const text = await runOn(made().deps, ['worker', 'watch', '--home', HOME]);
-    expect(text.code).toBe(0);
-    expect(text.out).toContain('NO WORKER');
-    const json = await runOn(made().deps, ['worker', 'watch', '--home', HOME, '--json']);
-    expect(json.code).toBe(0);
-    expect(JSON.parse(json.out)).toMatchObject({ schema: 'factory.worker-watch/v1' });
   });
 });
 

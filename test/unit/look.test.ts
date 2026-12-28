@@ -16,7 +16,7 @@ type Row = ReturnType<typeof session>;
 const pathOf = (row: Row) => `/placeholder/user/.claude/projects/-placeholder-project/${row.sessionId}.jsonl`;
 
 /** `agents` holds the lines of the marked panes, and `screens` holds the screen of each pane. */
-const fixture = (rows: readonly Row[], listCode = 0, agents: readonly string[] = [], screens: Readonly<Record<string, string>> = {}) => createFakeDeps({
+const fixture = (rows: readonly (Omit<Row, 'status'> & { status?: string })[], listCode = 0, agents: readonly string[] = [], screens: Readonly<Record<string, string>> = {}) => createFakeDeps({
   cwd: project, env: { HOME: '/placeholder/user' }, now,
   run: ({ command, args }) => {
     if (command === 'claude') return exited(listCode, JSON.stringify(rows));
@@ -103,6 +103,11 @@ describe('a session that waits on a folder question', () => {
     registerRoot(deps, project, 'demo');
     expect((await look([id], deps)).out).toBe('demo_alpha waiting - - folder question in pane %6; answer it there\n');
   });
+});
+
+it('keeps an interactive session with no status in the unknown group', async () => {
+  const { status: _status, ...row } = session(1, 'alpha');
+  expect((await look(['alpha'], fixture([row]))).out).toBe('alpha unknown - - -\n');
 });
 
 it('prints a short line when there are no sessions', async () => {

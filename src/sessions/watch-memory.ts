@@ -3,23 +3,26 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { changePrivateFile, readPrivateText, userStatePathOf } from '../core/private-file.js';
 import { err, ok } from '../core/result.js';
+import { watchMemoryFiles } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { LiveSession } from './live.js';
 
 const maxBytes = 1_048_576;
 const panePattern = /^%[0-9]{1,10}$/;
+const markState = z.enum(['seen', 'ready', 'done', 'waits']);
 const markSchema = z.object({
-  state: z.enum(['seen', 'ready', 'done', 'waits']),
+  state: markState,
   atMs: z.number().int().nullable(),
 });
 const memorySchema = z.record(z.string().regex(/^(?:%[0-9]{1,10}|-):[1-9][0-9]{0,9}$/), markSchema);
+export type WatchMarkState = z.infer<typeof markState>;
 export type WatchMark = Readonly<z.infer<typeof markSchema>>;
 type Marks = ReadonlyMap<string, WatchMark>;
 
 export const watchKey = ({ paneId, pid }: LiveSession): string => `${paneId ?? '-'}:${pid}`;
 
 export const watchMemoryPath = (deps: Deps, pane: string, parent: number): string | null =>
-  userStatePathOf(deps, panePattern.test(pane) ? `watch-pane-${pane.slice(1)}.json` : `watch-parent-${parent}.json`);
+  userStatePathOf(deps, panePattern.test(pane) ? watchMemoryFiles.pane(pane.slice(1)) : watchMemoryFiles.parent(parent));
 
 const parseMarks = (text: string | null): Marks | null => {
   if (text === null) return null;

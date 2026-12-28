@@ -1217,9 +1217,9 @@ describe('the writers of the per-user files', () => {
     }
   });
 
-  it('has the private file writer in the module that owns the factory list and the private file module, and in no other module', () => {
+  it('limits use of the private file writer to the list and watch memory modules', () => {
     expect(rel(withText(/\bchangePrivateFile\b/))).toEqual(
-      rel([HOME_INDEX, PRIVATE_FILE]),
+      rel([HOME_INDEX, PRIVATE_FILE, join(SRC, 'sessions/watch-memory.ts')]),
     );
   });
 
