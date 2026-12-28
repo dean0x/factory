@@ -1,14 +1,19 @@
 import { resolve } from 'node:path';
 import { asSentence, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { displayLine, type CommandOutput } from '../cli/output.js';
-import { checkFreeText, typeAtNormalPrompt, typeText } from '../comms/typing.js';
+import { displayLine, visibleLine, type CommandOutput } from '../cli/output.js';
+import { filePointer, saveTaskFile } from '../comms/task-file.js';
+import { checkFreeText, queueLine, typeAtNormalPrompt, typeText } from '../comms/typing.js';
+import { readNodeId } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
+import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
-import { agentSessionList, commands, commandText, flags, flagText, roles, schemaIds, typing } from '../names.js';
+import { agentSessionList, commands, commandText, env, flags, flagText, maxFileBytes, roles, schemaIds, typing } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { listLiveSessions, type LiveSession } from '../sessions/live.js';
 import { readArrival } from '../sessions/transcript.js';
+import { workerPathsOf } from '../state/layout.js';
+import { readPanes } from '../workers/panes.js';
 import { findSession, panesOf } from './session-target.js';
 
 const intervalMs = 1_000;
@@ -20,18 +25,28 @@ const reasonWidth = 240;
 const { states } = agentSessionList;
 const fileFlag = flagText(flags.file);
 const clearFlag = flagText(flags.clear);
+const compactFlag = flagText(flags.compact);
 const thenAgain = 'Then try again.';
 const busy = 'the session is still busy';
+const notIdle = 'the session is not idle';
 const noNewSession = 'no new session after /clear';
 const conversationChanged = 'the conversation changed';
 
 type Target = LiveSession & { readonly paneId: string };
+type FixedAction = typeof flags.clear | typeof flags.compact;
+type TakenStatus = 'sent' | 'queued';
 type Answer =
-  | { readonly status: 'sent' | 'queued'; readonly code: 0; readonly reason?: never }
-  | { readonly status: 'unconfirmed' | 'clear-unconfirmed' | 'cleared'; readonly code: 1; readonly reason: string }
+  | { readonly status: TakenStatus; readonly code: 0; readonly reason?: never }
+  | { readonly status: 'unconfirmed' | 'clear-unconfirmed' | 'compact-unconfirmed' | 'cleared'; readonly code: 1; readonly reason: string }
   | { readonly status: 'not-sent'; readonly code: 2 | 3; readonly reason: string };
 
-const output = (id: string, pane: string | null, answer: Answer): CommandOutput => {
+interface Receipt {
+  readonly taskFile?: string;
+  readonly compact?: TakenStatus;
+  readonly compactOnly?: boolean;
+}
+
+const output = (id: string, pane: string | null, answer: Answer, receipt: Receipt = {}): CommandOutput => {
   const label = displayLine(id) || '-';
   const reason = answer.reason === undefined ? null : displayLine(answer.reason, reasonWidth);
   const lookId = shellWord(id) === id && !id.startsWith('-') ? id : pane;
@@ -42,11 +57,23 @@ const output = (id: string, pane: string | null, answer: Answer): CommandOutput 
     'not-sent': `NOT SENT ${label}: ${reason}`,
     unconfirmed: `UNCONFIRMED ${label}: ${asSentence(reason ?? '')} Do not send again. Run "${look}"`,
     'clear-unconfirmed': `CLEAR UNCONFIRMED ${label}, text NOT SENT: ${asSentence(reason ?? '')} Run "${look}" before you send again.`,
+    'compact-unconfirmed': `COMPACT UNCONFIRMED ${label}: ${asSentence(reason ?? '')} Run "${look}" before you send again.`,
     cleared: `CLEARED ${label}, text NOT SENT. Run "${look}" before you send again without ${clearFlag}`,
   };
+  const { compact, compactOnly } = receipt;
+  const taskFile = answer.code === 0 ? undefined : receipt.taskFile;
+  const line = (text: string) => ({ level: 'text' as const, text, alwaysPrint: true });
   return {
-    lines: [{ level: 'text', text: lines[answer.status], alwaysPrint: true }],
-    json: { schema: schemaIds.send, status: answer.status, reason, pane }, warnings: [],
+    lines: [
+      ...(compact === undefined ? [] : [line(`${lines[compact]}: ${typing.lines.compact} keys sent to the pane.`)]),
+      ...(compactOnly === true ? [] : [line(lines[answer.status])]),
+      ...(taskFile === undefined ? [] : [{ ...line(`Task file: ${visibleLine(taskFile)}`), fullWidth: true }]),
+    ],
+    json: {
+      schema: schemaIds.send, status: answer.status, reason, pane,
+      ...(compact === undefined ? {} : { compact }),
+      ...(taskFile === undefined ? {} : { taskFile }),
+    }, warnings: [],
     failed: answer.code !== 0, exitCode: answer.code,
   };
 };
@@ -60,19 +87,43 @@ export const invalidSendFlags = (args: readonly string[]): CommandOutput => {
 
 const withHint = ({ message, hint }: CliError): string => hint === undefined ? message : `${asSentence(message)} ${hint}`;
 
-const filePointer = (path: string): string => `Read ${path} and do what it says.`;
-const inputOf = (cwd: string, words: readonly string[], files: readonly string[]) => {
-  const [, text] = words;
-  if (words.length - 1 + files.length !== 1) return usageError(`give one text or ${fileFlag}`);
-  if (text !== undefined) {
-    const checked = checkFreeText(text);
-    return checked.ok ? ok({ text: checked.value, path: null }) : checked;
+type Input = { readonly kind: 'line' | 'task'; readonly text: string };
+
+const inputOf = async (
+  deps: Deps, words: readonly string[], files: readonly string[], compact: boolean,
+): Promise<CliResult<Input | null>> => {
+  const [, argument] = words;
+  const count = words.length - 1 + files.length;
+  if (count === 0 && compact) return ok(null);
+  if (count !== 1) return usageError(`give one text or ${fileFlag}`);
+  const [file] = files;
+  if (file !== undefined && file !== '-') {
+    if (file === '') return usageError(`${fileFlag} needs a regular file`);
+    const path = resolve(deps.cwd, file);
+    const line = checkFreeText(filePointer(path));
+    if (!line.ok) return usageError('the file path cannot be typed on one plain line');
+    const stat = await deps.fs.stat(path);
+    if (!stat.ok || stat.value !== 'file') return usageError(`${fileFlag} needs a regular file`);
+    return ok({ kind: 'line', text: line.value });
   }
-  const [file = ''] = files;
-  if (file === '') return usageError(`${fileFlag} needs a regular file`);
-  const path = resolve(cwd, file);
-  const checked = checkFreeText(filePointer(path));
-  return checked.ok ? ok({ text: checked.value, path }) : checked;
+  const read = file === '-' ? await deps.readStdin(maxFileBytes) : ok(argument ?? '');
+  if (!read.ok) return read;
+  const text = read.value;
+  if (Buffer.byteLength(text, 'utf8') > maxFileBytes) return usageError(`the text exceeds ${maxFileBytes} bytes`);
+  if (text.trim() === '') return usageError('the text to type is empty');
+  const line = checkFreeText(text);
+  return ok(line.ok ? { kind: 'line', text: line.value } : { kind: 'task', text });
+};
+
+/** A worker mark counts only in the tmux session of the local factory. */
+const inboxOf = async (deps: Deps, pane: string, registry: RecipeRegistry): Promise<string | null> => {
+  const home = await locateHomeFolder(deps, undefined, commands.send);
+  if (!home.ok) return null;
+  const node = await readNodeId(deps, home.value, registry);
+  if (!node.ok) return null;
+  const panes = await readPanes(deps, node.value, home.value);
+  const worker = panes.ok ? panes.value?.find((row) => row.paneId === pane && !row.dead)?.worker : null;
+  return worker == null ? null : workerPathsOf(home.value, worker).inboxDir;
 };
 
 /** The keys reach the session only when its process is in front in the pane. */
@@ -95,20 +146,22 @@ const currentInPane = async (deps: Deps, target: Target): Promise<CliResult<Targ
 const clearTargetChanged = (pane: string) => failure(conversationChanged,
   `To send to the open conversation, run "${commandText(`${commands.send} ${shellWord(pane)} TEXT`)}".`);
 
-const requireSameConversation = async (deps: Deps, target: Target, beforeClear: boolean): Promise<CliResult<void>> => {
+const requireSameConversation = async (deps: Deps, target: Target, before?: FixedAction): Promise<CliResult<void>> => {
   const current = await currentInPane(deps, target);
   if (!current.ok) return current;
   if (current.value === null) return failure('the session ended');
   if (current.value.sessionId !== target.sessionId) {
-    return beforeClear ? clearTargetChanged(target.paneId) : failure(conversationChanged);
+    return before === flags.clear ? clearTargetChanged(target.paneId) : failure(conversationChanged);
   }
+  if (before === flags.compact && current.value.state !== states.idle) return failure(notIdle);
   return requireInFront(current.value);
 };
 
-/** Wait until the session does not work: a `/clear` in the queue of a busy session gives no new session in time. */
-const waitForIdle = async (deps: Deps, target: Target): Promise<CliResult<Target>> => {
+/** Wait for a target that can take a fixed line. A clear also checks the screen for a dialog. */
+const waitForIdle = async (deps: Deps, target: Target, action: FixedAction): Promise<CliResult<Target>> => {
   let row = target;
-  let reason = busy;
+  const waitReason = action === flags.clear ? busy : notIdle;
+  let reason = waitReason;
   for (let attempt = 0; attempt < idleAttempts; attempt += 1) {
     if (attempt > 0) {
       await deps.sleep(intervalMs);
@@ -118,11 +171,13 @@ const waitForIdle = async (deps: Deps, target: Target): Promise<CliResult<Target
         continue;
       }
       if (current.value === null) return failure('the session ended');
-      if (current.value.sessionId !== target.sessionId) return clearTargetChanged(target.paneId);
+      if (current.value.sessionId !== target.sessionId) {
+        return action === flags.clear ? clearTargetChanged(target.paneId) : failure(conversationChanged);
+      }
       row = current.value;
-      reason = busy;
+      reason = waitReason;
     }
-    if (row.state !== states.busy) return ok(row);
+    if (action === flags.clear ? row.state !== states.busy : row.state === states.idle) return ok(row);
   }
   return failure(reason);
 };
@@ -153,12 +208,12 @@ const prove = async (deps: Deps, target: Target, typedAt: Date, text: string): P
   return { status: 'unconfirmed', code: 1, reason: lastUnreadable ? 'cannot read the arrival record' : 'no arrival record' };
 };
 
-const submit = async (deps: Deps, target: Target, text: string, cleared: boolean): Promise<Answer> => {
+const submit = async (deps: Deps, target: Target, text: string, after?: FixedAction): Promise<Answer> => {
   const notSent = (reason: string, code: 2 | 3 = 3): Answer =>
-    cleared ? { status: 'cleared', code: 1, reason } : { status: 'not-sent', code, reason };
+    after === flags.clear ? { status: 'cleared', code: 1, reason } : { status: 'not-sent', code, reason };
   const front = requireInFront(target);
   if (!front.ok) return notSent(front.error.message);
-  const beforeKeys = cleared ? () => requireSameConversation(deps, target, false) : undefined;
+  const beforeKeys = after === undefined ? undefined : () => requireSameConversation(deps, target);
   const typed = await typeText(deps, target.paneId, text, thenAgain, tmuxMs, beforeKeys);
   switch (typed.kind) {
     case 'bad-input': return notSent(typed.error.message, 2);
@@ -169,46 +224,81 @@ const submit = async (deps: Deps, target: Target, text: string, cleared: boolean
 };
 
 const clearAndSend = async (deps: Deps, target: Target, text: string): Promise<Answer> => {
-  const idle = await waitForIdle(deps, target);
+  const idle = await waitForIdle(deps, target, flags.clear);
   if (!idle.ok) return { status: 'not-sent', code: 3, reason: withHint(idle.error) };
   const front = requireInFront(idle.value);
   if (!front.ok) return { status: 'not-sent', code: 3, reason: front.error.message };
   const typed = await typeAtNormalPrompt(deps, target.paneId, typing.lines.clear, thenAgain, tmuxMs,
-    () => requireSameConversation(deps, idle.value, true));
+    () => requireSameConversation(deps, idle.value, flags.clear));
   switch (typed.kind) {
     case 'not-typed': return { status: 'not-sent', code: 3, reason: withHint(typed.error) };
     case 'unconfirmed': return { status: 'clear-unconfirmed', code: 1, reason: typed.error.message };
     case 'typed': {
       const next = await waitForNewSession(deps, idle.value);
-      return next.ok ? submit(deps, next.value, text, true) : { status: 'clear-unconfirmed', code: 1, reason: next.error.message };
+      return next.ok ? submit(deps, next.value, text, flags.clear) : { status: 'clear-unconfirmed', code: 1, reason: next.error.message };
     }
   }
 };
 
-export const runSend = async (
-  deps: Deps, words: readonly string[], files: readonly string[], clear: boolean, registry: RecipeRegistry,
-): Promise<CliResult<CommandOutput>> => {
-  const [id = ''] = words;
-  const refuse = (code: 2 | 3, reason: string) => ok(output(id, null, { status: 'not-sent', code, reason }));
-  if (id.trim() === '') return refuse(2, 'give a session ID');
-  const input = inputOf(deps.cwd, words, files);
-  if (!input.ok) return refuse(2, input.error.message);
-  const { text, path } = input.value;
-  if (path !== null) {
-    const stat = await deps.fs.stat(path);
-    if (!stat.ok || stat.value !== 'file') return refuse(2, `${fileFlag} needs a regular file`);
+const sendCompact = async (deps: Deps, target: Target): Promise<Answer> => {
+  const own = deps.env[env.tmuxPane] === target.paneId;
+  const ready = own ? ok(target) : await waitForIdle(deps, target, flags.compact);
+  if (!ready.ok) return { status: 'not-sent', code: 3, reason: withHint(ready.error) };
+  const front = requireInFront(ready.value);
+  if (!front.ok) return { status: 'not-sent', code: 3, reason: front.error.message };
+  const type = own ? queueLine : typeAtNormalPrompt;
+  const typed = await type(deps, target.paneId, typing.lines.compact, thenAgain, tmuxMs,
+    () => requireSameConversation(deps, ready.value, own ? undefined : flags.compact));
+  switch (typed.kind) {
+    case 'not-typed': return { status: 'not-sent', code: 3, reason: withHint(typed.error) };
+    case 'unconfirmed': return { status: 'compact-unconfirmed', code: 1, reason: typed.error.message };
+    case 'typed': return { status: own ? 'queued' : 'sent', code: 0 };
   }
+};
+
+const targetOf = async (deps: Deps, id: string, registry: RecipeRegistry): Promise<CliResult<Target>> => {
   const listed = await readSessions(deps);
-  if (!listed.ok) return refuse(3, listed.error.message);
+  if (!listed.ok) return listed;
   const found = await findSession(deps, listed.value, id, registry, commands.send);
-  if (!found.ok) return refuse(found.error.kind === 'usage' ? 2 : 3,
-    found.error.kind === 'usage' ? found.error.message : 'cannot resolve the session');
+  if (!found.ok) return found.error.kind === 'usage' ? found : failure('cannot resolve the session');
   const { session, workers } = found.value;
   if (workers.length > 0) {
-    return refuse(2, `the ID is the name of the session in ${panesOf([session])} and of the ${roles.worker} in ${panesOf(workers)}. Use the pane ID`);
+    return usageError(`the ID is the name of the session in ${panesOf([session])} and of the ${roles.worker} in ${panesOf(workers)}. Use the pane ID`);
   }
-  if (session.paneId === null) return refuse(2, 'the session has no pane');
-  const target = { ...session, paneId: session.paneId };
-  const answer = await (clear ? clearAndSend(deps, target, text) : submit(deps, target, text, false));
-  return ok(output(id, target.paneId, answer));
+  return session.paneId === null ? usageError('the session has no pane') : ok({ ...session, paneId: session.paneId });
+};
+
+export const runSend = async (
+  deps: Deps, words: readonly string[], files: readonly string[], clear: boolean, compact: boolean, registry: RecipeRegistry,
+): Promise<CliResult<CommandOutput>> => {
+  const [id = ''] = words;
+  const refuse = (code: 2 | 3, reason: string, receipt?: Receipt) => ok(output(id, null, { status: 'not-sent', code, reason }, receipt));
+  if (id.trim() === '') return refuse(2, 'give a session ID');
+  if (clear && compact) return refuse(2, `use ${compactFlag} or ${clearFlag}, not both`);
+  const input = await inputOf(deps, words, files, compact);
+  if (!input.ok) return refuse(2, input.error.message);
+  const found = await targetOf(deps, id, registry);
+  let taskFile: string | undefined;
+  let text = input.value?.text;
+  if (input.value?.kind === 'task') {
+    const inbox = found.ok ? await inboxOf(deps, found.value.paneId, registry) : null;
+    const saved = await saveTaskFile(deps, input.value.text, inbox);
+    if (!saved.ok) return refuse(3, withHint(saved.error));
+    taskFile = saved.value;
+    text = filePointer(taskFile);
+  }
+  const receipt = taskFile === undefined ? {} : { taskFile };
+  if (!found.ok) return refuse(found.error.kind === 'usage' ? 2 : 3, found.error.message, receipt);
+  const target = found.value;
+  if (compact) {
+    const taken = await sendCompact(deps, target);
+    if (taken.code !== 0) return ok(output(id, target.paneId, taken, receipt));
+    if (text === undefined) return ok(output(id, target.paneId, taken, { compact: taken.status, compactOnly: true }));
+    const answer = await submit(deps, target, text, flags.compact);
+    return ok(output(id, target.paneId, answer, { ...receipt, compact: taken.status }));
+  }
+  // A send without compact has one input.
+  if (text === undefined) return refuse(2, `give one text or ${fileFlag}`);
+  const answer = await (clear ? clearAndSend(deps, target, text) : submit(deps, target, text));
+  return ok(output(id, target.paneId, answer, receipt));
 };

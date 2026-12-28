@@ -1060,7 +1060,7 @@ export const summonLimits = { defaultFor: '15m', minMinutes: 1, maxMinutes: 120,
 
 /**
  * The typed input of one line into a pane (design 4.12). `lines` are the only lines that a command types. `keys` are the only
- * key names: one clears the input line before the text, one ends the line. A text longer than `maxTextChars` is refused.
+ * key names: one clears the input line before the text, one ends the line. `maxTextChars` is the limit of a line of free text.
  * `choicePointer` is a line that starts with a pointer sign, then digits and a dot. It allows spaces and the box-drawing signs
  * (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
  * The input box has a top rule that can show a session name and a plain bottom rule. The normal prompt sign has a no-break

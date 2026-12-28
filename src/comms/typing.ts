@@ -21,18 +21,18 @@ export type TypingOutcome =
 /** One of the fixed lines that the module types. */
 export type TypedLine = (typeof typing.lines)[keyof typeof typing.lines];
 
-const CONTROL_CHARACTER = /\p{Cc}/u;
+const NON_PLAIN_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
-/** Check and trim the text before any pane or session reads. */
+/** Accept only one short line of text, not a line that enters shell mode. */
 export const checkFreeText = (input: string): CliResult<string> => {
   const text = input.trim();
   const max = typing.maxTextChars;
   if (text === '') return usageError('the text to type is empty');
-  if (text.startsWith('!')) return usageError('the text to type starts with an exclamation mark');
-  if (text.length > max * 2 || (text.length > max && [...text].length > max)) {
-    return usageError(`the text to type has more than ${max} characters`);
+  if (NON_PLAIN_CHARACTER.test(input) || text.startsWith('!') ||
+      text.length > max * 2 || (text.length > max && [...text].length > max)) {
+    return usageError('the text must fit on one plain line');
   }
-  return CONTROL_CHARACTER.test(text) ? usageError('the text to type has a control character') : ok(text);
+  return ok(text);
 };
 
 const TRAILING_RETURN = /\r$/;
@@ -208,8 +208,9 @@ const submit = async (
 
 const typeAtPrompt = async (
   deps: Deps, pane: string, input: Submission, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
+  prompt: PromptCheck = 'require-normal',
 ): Promise<TypingOutcome> => {
-  const ready = await requireTypedPane((args) => quietStep(deps, args, timeoutMs), pane, thenAgain, 'require-normal');
+  const ready = await requireTypedPane((args) => quietStep(deps, args, timeoutMs), pane, thenAgain, prompt);
   return ready.ok ? submit(deps, pane, input, timeoutMs, beforeKeys) : notTyped(ready.error);
 };
 
@@ -231,6 +232,11 @@ export const typeText = async (
 export const typeAtNormalPrompt = (
   deps: Deps, pane: string, line: TypedLine, thenAgain: string, timeoutMs?: number, beforeKeys?: BeforeKeys,
 ): Promise<TypingOutcome> => typeAtPrompt(deps, pane, { kind: 'fixed', line }, thenAgain, timeoutMs, beforeKeys);
+
+/** Queue a fixed line in the caller's own pane. The input box can be absent during its turn. */
+export const queueLine = (
+  deps: Deps, pane: string, line: TypedLine, thenAgain: string, timeoutMs: number, beforeKeys: BeforeKeys,
+): Promise<TypingOutcome> => typeAtPrompt(deps, pane, { kind: 'fixed', line }, thenAgain, timeoutMs, beforeKeys, 'allow-missing');
 
 /** A fixed line for a reset, as literal keys. A screen with no input box passes. */
 export const typeLine = async (deps: Deps, pane: string, line: TypedLine, thenAgain: string): Promise<CliResult<void>> => {

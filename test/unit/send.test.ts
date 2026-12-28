@@ -27,8 +27,12 @@ const pathOf = (sessionId: string) => `${home}/.claude/projects/-placeholder-pro
 interface Options {
   readonly rows?: (list: number, chains: number, captures: number) => readonly Row[] | null;
   readonly tmuxFault?: 'mode' | 'choices' | 'other-prompt' | 'no-box' | 'read' | 'chain';
-  readonly proof?: (read: number) => readonly object[];
+  readonly proof?: (read: number, input: string | undefined) => readonly object[];
   readonly failedProof?: number;
+  readonly stdin?: string;
+  readonly ownPane?: string;
+  readonly stateHome?: string;
+  readonly workers?: readonly string[];
 }
 
 const screenOf = (fault: Options['tmuxFault']): string => {
@@ -46,7 +50,11 @@ const fixture = (options: Options = {}) => {
   let reads = 0;
   let rows: readonly Row[] = [];
   let typedAt = now;
-  const deps: FakeDeps = createFakeDeps({ cwd, now, env: { HOME: home }, run: (call) => {
+  let input: string | undefined;
+  const filesAtEnter: ReadonlyMap<string, string>[] = [];
+  const deps: FakeDeps = createFakeDeps({ cwd, now, ...(options.stdin === undefined ? {} : { stdin: options.stdin }), env: {
+    HOME: home, TMUX_PANE: options.ownPane, XDG_STATE_HOME: options.stateHome,
+  }, run: (call) => {
     const { command, args } = call;
     if (command === 'claude') {
       list += 1;
@@ -57,7 +65,10 @@ const fixture = (options: Options = {}) => {
     }
     if (command === 'ps') return exited(0, rows.flatMap(({ pid = valid.pid, stat = 'S+' }) => stat === null ? [] : [`${pid} 1 ${stat}`]).join('\n'));
     switch (args[0]) {
-      case 'list-panes': return exited(0, rows.flatMap(({ pid = valid.pid, pane = '%1' }) => pane === null ? [] : [`${pane}|${pid}|0|`]).join('\n'));
+      case 'list-panes':
+        return args.includes('-s') ? exited(0, options.workers?.join('\n') ?? '')
+          : exited(0, rows.flatMap(({ pid = valid.pid, pane = '%1' }) => pane === null ? [] : [`${pane}|${pid}|0|`]).join('\n'));
+      case 'show-options': return exited(0, cwd);
       case 'display-message': return exited(0, options.tmuxFault === 'mode' ? '1' : '0');
       case 'capture-pane':
         captures += 1;
@@ -66,6 +77,8 @@ const fixture = (options: Options = {}) => {
       case 'send-keys':
         if (!args.includes('Enter')) return exited(0);
         typedAt = deps.now();
+        input = call.input;
+        filesAtEnter.push(new Map(deps.files));
         return exited(options.tmuxFault === 'chain' ? 1 : 0);
       default: return exited(0);
     }
@@ -75,7 +88,7 @@ const fixture = (options: Options = {}) => {
     reads += 1;
     if (reads === options.failedProof) return failure('read failed');
     if (deps.files.has(path) || deps.dirs.has(path)) return deps.fs.readTail(path, max);
-    const records = options.proof === undefined ? [record()] : options.proof(reads);
+    const records = options.proof === undefined ? [record()] : options.proof(reads, input);
     return ok({ cut: false, text: records.map((entry) => JSON.stringify({
       ...entry, sessionId: path === pathOf(nextId) ? nextId : id, timestamp: typedAt.toISOString(),
     })).join('\n') });
@@ -88,7 +101,7 @@ const fixture = (options: Options = {}) => {
     expect({ code: exit, out: receipt, err: sink.errors.join('') }).toEqual({ code, out, err: '' });
     return receipt;
   };
-  return { deps, send, chains, reads: () => reads };
+  return { deps, send, chains, filesAtEnter, reads: () => reads };
 };
 
 it('sends trimmed text once with a record', async () => {
@@ -161,11 +174,8 @@ it.each([
   [['a1', text, '--file', 'note'], 'NOT SENT a1: give one text or --file\n'],
   [['a1', '--file', 'one', '--file', 'two'], 'NOT SENT a1: give one text or --file\n'],
   [['a1', '   '], 'NOT SENT a1: the text to type is empty\n'],
-  [['a1', '  !not a prompt'], 'NOT SENT a1: the text to type starts with an exclamation mark\n'],
-  [['a1', 'one\ntwo'], 'NOT SENT a1: the text to type has a control character\n'],
-  [['a1', 'one\u001btwo'], 'NOT SENT a1: the text to type has a control character\n'],
-  [['a1', 'x'.repeat(4001)], 'NOT SENT a1: the text to type has more than 4000 characters\n'],
-  [['a1', '--file', 'my\u0000note'], 'NOT SENT a1: the text to type has a control character\n'],
+  [['a1', '--file', 'my\u0000note'], 'NOT SENT a1: the file path cannot be typed on one plain line\n'],
+  [['a1', '--compact', '--clear', text], 'NOT SENT a1: use --compact or --clear, not both\n'],
   [['a1', '--file'], 'NOT SENT a1: invalid flags. Put -- before a text that starts with a dash. Run "factory send --help"\n'],
   [['a1', '--do-not-echo'], 'NOT SENT a1: invalid flags. Put -- before a text that starts with a dash. Run "factory send --help"\n'],
 ] as const)('rejects bad input, case %#, before any calls', async (args, out) => {
@@ -189,6 +199,7 @@ it('sends an absolute file pointer, not the contents of the file', async () => {
   deps.seed(`${cwd}/read me.md`, 'File contents');
   await send(['a1', '--file', './read me.md']);
   expect(deps.calls.find(({ args }) => args[0] === 'load-buffer')?.input).toBe(pointer);
+  expect([...deps.files.values()]).toEqual(['File contents']);
 });
 
 it.each([
@@ -404,11 +415,124 @@ it('reports a flag error as JSON without echo of the input', async () => {
   await fixture().send(['a1', '--secret-text', '--json'], 2, '{\n  "schema": "factory.send/v1",\n  "status": "not-sent",\n  "reason": "invalid flags. Put -- before a text that starts with a dash. Run \\"factory send --help\\"",\n  "pane": null\n}\n', 0);
 });
 
+const filePointer = (path: string) => `Read ${path} and do what it says.`;
+const userTasks = `${home}/.local/state/factory/tasks/`;
+const taskPathOf = (input: string | undefined) => input?.match(/^Read (.*) and do what it says\.$/)?.[1] ?? '';
+const pointerProof = (_read: number, input: string | undefined) => [record(input)];
+
+it('saves the exact input in the worker inbox before it types the pointer', async () => {
+  const stdin = 'Count the boxes.\n';
+  const { deps, send, chains, filesAtEnter } = fixture({ stdin, proof: pointerProof, workers: ['%1|4101|0|a1', '%2|4102|0|a2'] });
+  seedConfig(deps, cwd);
+  await send(['%1', '--file', '-'], 0, 'SENT %1\n');
+  const path = taskPathOf(chains()[0]?.input);
+  expect(path).toMatch(/^\/placeholder\/project\/\.factory\/workers\/a1\/inbox\/task-.+\.txt$/);
+  expect(filesAtEnter[0]?.get(path)).toBe(stdin);
+  expect(deps.modes.get(path)).toBe(0o600);
+  expect(chains()[0]?.input).toBe(filePointer(path));
+});
+
+it('uses the user state folder when a session has a worker name but no worker pane', async () => {
+  const { deps, send, chains } = fixture({ rows: () => [{ name: 'demo_a1' }], proof: pointerProof, workers: ['%2|4102|0|a2'] });
+  seedConfig(deps, cwd);
+  await send(['%1', '!Count the boxes.'], 0, 'SENT %1\n');
+  expect(taskPathOf(chains()[0]?.input)).toMatch(/^\/placeholder\/user\/\.local\/state\/factory\/tasks\/task-.+\.txt$/);
+});
+
+it.each([
+  '  !not a prompt', 'one\ntwo', 'one\u001btwo', 'one\u2028two', 'one\t', 'x'.repeat(4001),
+])('types only a file pointer for a task, case %#', async (input) => {
+  const { send, chains, filesAtEnter } = fixture({ proof: pointerProof });
+  await send(['a1', input]);
+  const path = taskPathOf(chains()[0]?.input);
+  expect(path.startsWith(userTasks)).toBe(true);
+  expect(filesAtEnter[0]?.get(path)).toBe(input);
+});
+
+it('types a short plain line from standard input without a task file', async () => {
+  const { deps, send, chains } = fixture({ stdin: text });
+  await send(['a1', '--file', '-']);
+  expect(chains()[0]?.input).toBe(text);
+  expect([...deps.files.keys()]).toEqual([]);
+});
+
+it('sends a pointer after the clear, not the task contents', async () => {
+  const { send, chains, filesAtEnter } = fixture({
+    rows: (_list, count) => count === 0 ? [{}] : [{ sessionId: nextId }], proof: pointerProof,
+  });
+  await send(['a1', '!Count the boxes.', '--clear'], 0, 'SENT a1\n', 2);
+  expect(chains()[0]?.args).toContain('/clear');
+  expect(filesAtEnter[0]?.get(taskPathOf(chains()[1]?.input))).toBe('!Count the boxes.');
+});
+
+it('keeps a task from standard input and gives its path when the target does not exist', async () => {
+  const stdin = 'One\ntwo';
+  const { deps, chains } = fixture({ stdin, rows: () => [] });
+  const sink = captureSink();
+  expect(await runCli(['send', 'missing', '--file', '-'], deps, sink)).toBe(2);
+  const [path = ''] = deps.files.keys();
+  expect(path.startsWith(userTasks)).toBe(true);
+  expect(deps.files.get(path)).toBe(stdin);
+  expect(sink.out.join('')).toBe(`NOT SENT missing: no session matches\nTask file: ${path}\n`);
+  expect(chains()).toEqual([]);
+});
+
+it.each(['mode', 'chain'] as const)('prints the full saved path with --quiet after a %s failure', async (tmuxFault) => {
+  const stateHome = `/placeholder/${'long/'.repeat(60)}state`;
+  const { deps } = fixture({ stateHome, tmuxFault });
+  const sink = captureSink();
+  expect(await runCli(['send', 'a1', '!Count the boxes.', '--quiet'], deps, sink)).toBe(tmuxFault === 'mode' ? 3 : 1);
+  const [path = ''] = deps.files.keys();
+  expect(path.startsWith(`${stateHome}/factory/tasks/`)).toBe(true);
+  expect(sink.out.join('')).toContain(`Task file: ${path}\n`);
+});
+
+it.each(['demo', 'demo_a1'])('queues /compact in its own %s pane without a prompt or proof of completion', async (name) => {
+  const { send, chains, deps, reads } = fixture({ ownPane: '%1', tmuxFault: 'no-box', rows: () => [{ name, status: 'busy' }] });
+  await send(['%1', '--compact'], 0, 'QUEUED %1: /compact keys sent to the pane.\n');
+  expect(chains()[0]?.args).toContain('/compact');
+  expect(deps.now()).toEqual(now);
+  expect(reads()).toBe(0);
+});
+
+it('waits for an idle target and reports only that the compact keys went to the pane', async () => {
+  const { send, chains, deps } = fixture({ rows: (reads) => [{ status: reads === 1 ? 'busy' : reads === 2 ? 'waiting' : 'idle' }] });
+  await send(['a1', '--compact'], 0, 'SENT a1: /compact keys sent to the pane.\n');
+  expect(chains()[0]?.args).toContain('/compact');
+  expect(deps.now().getTime() - now.getTime()).toBe(2000);
+});
+
+it('does not compact a remote target that starts work before the keys', async () => {
+  const { send } = fixture({ rows: (reads) => [{ status: reads === 1 ? 'idle' : 'busy' }] });
+  await send(['a1', '--compact'], 3, 'NOT SENT a1: the session is not idle\n', 0);
+});
+
+it('queues text only after compact in its own busy pane and reports both results', async () => {
+  const { send, chains } = fixture({ ownPane: '%1', rows: () => [{ status: 'busy' }], proof: () => [enqueue(text)] });
+  await send(['%1', text, '--compact'], 0, 'QUEUED %1: /compact keys sent to the pane.\nQUEUED %1\n', 2);
+  const [compact, body] = chains();
+  expect(compact?.args).toContain('/compact');
+  expect(body?.input).toBe(text);
+});
+
+it('does not type the task after an unconfirmed compact and reports its saved path in JSON', async () => {
+  const { deps, chains } = fixture({ tmuxFault: 'chain' });
+  const sink = captureSink();
+  expect(await runCli(['send', 'a1', '!Count the boxes.', '--compact', '--json'], deps, sink)).toBe(1);
+  const [path = ''] = deps.files.keys();
+  expect(path.startsWith(userTasks)).toBe(true);
+  expect(chains()).toHaveLength(1);
+  expect(chains()[0]?.args).toContain('/compact');
+  expect(JSON.parse(sink.out.join(''))).toMatchObject({ status: 'compact-unconfirmed', taskFile: path });
+});
+
 it('explains the ID and the effects of this command', async () => {
   const sink = captureSink();
   expect(await runCli(['send', '--help'], fixture().deps, sink)).toBe(0);
   const help = sink.out.join('');
-  expect(help).toContain('Usage: factory send ID ["text"] [--file F] [--clear]');
+  expect(help).toContain('Usage: factory send ID ["text"] [--file F] [--clear | --compact]');
+  expect(help).toContain('use - to read standard input');
+  expect(help).toContain('The result does not tell you when compact ends.');
   expect(help).toContain('ID is a pane ID, an exact session name, or a short worker name.');
   expect(help).toContain('C-u deletes a half-typed text in the pane.');
   expect(help).toContain('--clear does not check pushed work or resume notes.');

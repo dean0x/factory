@@ -349,14 +349,21 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     summary: `Send text to a live session. ID is a pane ID, an exact session name, or a short ${roles.worker} name. ` +
       'C-u deletes a half-typed text in the pane. $() and backticks in the text run in the shell of the caller. ' +
       'The session treats the text as text from its user.',
-    usage: `${commandText(commands.send)} ID ["text"] [${flagText(flags.file)} F] [${flagText(flags.clear)}]`,
+    usage: `${commandText(commands.send)} ID ["text"] [${flagText(flags.file)} F] [${flagText(flags.clear)} | ${flagText(flags.compact)}]`,
     positionals: true,
     options: {
-      [flags.file]: { type: 'string', multiple: true, placeholder: 'F', description: 'Send a line that points to a regular file. Do not give text.' },
+      [flags.file]: {
+        type: 'string', multiple: true, placeholder: 'F',
+        description: 'Point to a regular file, or use - to read standard input. Long text or text that needs more than one plain line goes to a task file.',
+      },
       [flags.clear]: { type: 'boolean', description: `Clear the session before the text. ${flagText(flags.clear)} does not check pushed work or resume notes.` },
+      [flags.compact]: {
+        type: 'boolean', description: `Send ${typing.lines.compact} before any text. Wait for idle, or queue it in this pane. ` +
+          'The result does not tell you when compact ends.',
+      },
     },
     invalidFlags: invalidSendFlags,
-    run: (given, deps) => runSend(deps, given.positionals(), given.strings(flags.file), given.bool(flags.clear), registry),
+    run: (given, deps) => runSend(deps, given.positionals(), given.strings(flags.file), given.bool(flags.clear), given.bool(flags.compact), registry),
   },
   {
     name: commands.usage,
