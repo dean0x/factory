@@ -4,7 +4,7 @@ import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { hookSettingsPlaceOf, type ReturnDone, type ReturnPlan } from '../core/claude-settings.js';
-import type { IgnoredList, KeptCommit } from '../core/git.js';
+import type { KeptCommit } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
@@ -27,6 +27,7 @@ import {
   unlistedText,
   type DismissStop,
   type FreedWorker,
+  type IgnoredFiles,
   type Unlisted,
   type WorkCopyLook,
 } from '../workers/dismiss.js';
@@ -88,8 +89,8 @@ const stopLines = (stops: readonly DismissStop[]): readonly OutLine[] =>
 const stuckEnd = (id: string): OutLine =>
   text(`Nothing changed for the ${roles.worker} ${id}. After these steps, run "${commandText(dismissLine(id))}" again.`);
 
-/** The count and the first names of the ignored files that the removal of the work copy deletes. No line for none. */
-const ignoredLines = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'): readonly OutLine[] => {
+/** The ignored files and the separate git repos in ignored folders that the removal of the work copy deletes. No line for none. */
+const ignoredLines = (ignored: IgnoredFiles | null, verb: 'deletes' | 'deleted'): readonly OutLine[] => {
   const line = ignoredRemovalText(ignored, verb);
   return line === null ? [] : [text(line)];
 };
@@ -97,6 +98,12 @@ const ignoredLines = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'):
 /** The patches of an open `git am`, and a search for separate repos that did not look everywhere. */
 const unlistedLines = (unlisted: Unlisted | null, verb: 'deletes' | 'deleted'): readonly OutLine[] =>
   unlisted === null ? [] : unlistedText(unlisted, verb).map(text);
+
+/** The separate git repos in the ignored folders, for the JSON document. */
+const ignoredRepoFacts = (ignored: IgnoredFiles | null) => ({
+  ignoredRepos: ignored?.repos.folders ?? [],
+  ...(ignored?.repos.unsearched === true ? { ignoredReposUnsearched: true } : {}),
+});
 
 /** The same facts for the JSON document. */
 const unlistedFacts = (unlisted: Unlisted | null) => ({
@@ -404,6 +411,7 @@ const freedCopyFacts = (freed: FreedWorker) => ({
   head: freed.head,
   keptCommits: freed.older,
   ignored: freed.ignored?.paths ?? [],
+  ...ignoredRepoFacts(freed.ignored),
   ...unlistedFacts(freed.unlisted),
 });
 
@@ -474,6 +482,7 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
     stuck: stops.map(({ reason }) => reason),
     keptCommits: look?.older ?? [],
     ignored: look?.ignored.paths ?? [],
+    ...ignoredRepoFacts(look?.ignored ?? null),
     ...unlistedFacts(look?.unlisted ?? null),
   });
   if (!options.yes || stops.length > 0) {
@@ -548,9 +557,9 @@ interface ListedWorker {
   readonly seen: CliResult<Seen>;
 }
 
-const NO_IGNORED: IgnoredList = { paths: [], reachedCap: false };
+const NO_IGNORED: IgnoredFiles = { paths: [], reachedCap: false, repos: { folders: [], unsearched: false } };
 
-const ignoredIn = ({ seen }: ListedWorker): IgnoredList | null => (seen.ok ? (seen.value.look?.ignored ?? NO_IGNORED) : null);
+const ignoredIn = ({ seen }: ListedWorker): IgnoredFiles | null => (seen.ok ? (seen.value.look?.ignored ?? NO_IGNORED) : null);
 
 /** The rows of the list, and below them the ignored files, the stops and the read fault of each worker by name. */
 const listLines = (home: string, listed: readonly ListedWorker[]): readonly OutLine[] => [
@@ -584,7 +593,7 @@ const listedFacts = (worker: ListedWorker, freed?: FreedWorker) => {
     state: stateText(entry),
     ignoredCount: ignored?.paths.length ?? null,
     ignoredMore: ignored?.reachedCap ?? false,
-    ...(freed === undefined ? { ignored: ignored?.paths ?? null, stuck } : { ...freedCopyFacts(freed), stuck: [] }),
+    ...(freed === undefined ? { ignored: ignored?.paths ?? null, ...(ignored === null ? { ignoredRepos: null } : ignoredRepoFacts(ignored)), stuck } : { ...freedCopyFacts(freed), stuck: [] }),
     ...(freed === undefined && seen.ok
       ? { keptCommits: seen.value.look?.older ?? [], ...unlistedFacts(seen.value.look?.unlisted ?? null), otherFiles: shownOtherFiles(seen.value.workerFiles.otherPaths) }
       : {}),

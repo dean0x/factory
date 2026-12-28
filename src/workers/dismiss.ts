@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path';
-import { asSentence, failure, hasCode, stopCaseRefused, stopNotConfirmed, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, hasCode, stopCaseRefused, stopNotConfirmed, stopPaneNotClosed, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, visibleLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -10,6 +10,7 @@ import {
   headBranchOf,
   headOf,
   ignoredFilesOf,
+  ignoredReposOf,
   isObjectId,
   isOnBranch,
   isWorkTreeRoot,
@@ -24,6 +25,7 @@ import {
   workCopyGitDirOf,
   type GitReadOptions,
   type IgnoredList,
+  type IgnoredRepos,
   type KeptCommit,
   type MarkedChange,
   type OpenPatches,
@@ -236,8 +238,19 @@ const asideCommitsOf = async (deps: Deps, workCopy: string): Promise<CliResult<r
   return ok(found);
 };
 
-const readIgnored = (deps: Deps, workCopy: string, cap: number = dismissWords.maxIgnoredShown): Promise<CliResult<IgnoredList>> =>
-  ignoredFilesOf(deps, workCopy, cap, COPY_READ);
+/** The ignored files of a work copy, and the separate git repos in its ignored folders. The removal deletes both. */
+export interface IgnoredFiles extends IgnoredList {
+  readonly repos: IgnoredRepos;
+}
+
+/** At most `cap` files, but the search for the repos looks in each ignored folder. */
+const readIgnored = async (deps: Deps, workCopy: string, cap: number = dismissWords.maxIgnoredShown): Promise<CliResult<IgnoredFiles>> => {
+  const all = await ignoredFilesOf(deps, workCopy, Number.MAX_SAFE_INTEGER, COPY_READ);
+  if (!all.ok) return all;
+  const { paths, reachedCap } = all.value;
+  const repos = await ignoredReposOf(deps, workCopy, all.value);
+  return ok({ paths: paths.slice(0, cap), reachedCap: reachedCap || paths.length > cap, repos });
+};
 
 /** What the look can not tell from a list of files. */
 export interface Unlisted {
@@ -272,7 +285,7 @@ export interface WorkCopyLook extends CopyPlace {
   /** The commits that only the work copy names. The free gives each one a name in the clone. */
   readonly older: readonly KeptCommit[];
   /** The capped list of the ignored files that the removal deletes and that no commit holds. */
-  readonly ignored: IgnoredList;
+  readonly ignored: IgnoredFiles;
   readonly unlisted: Unlisted;
 }
 
@@ -408,6 +421,7 @@ export const endAndFree = async <T>(
       `Wait until it waits at its prompt, and run "${commandText(commands.dismiss)} ${flagText(flags.idle)}" again. ` +
       `Or run "${commandText(dismissYesLine(id))}": it ends the session in each state.`;
     if (hasCode(error, stopNotConfirmed)) progress.done.push('sent the signal TERM to the program of the pane');
+    if (hasCode(error, stopPaneNotClosed)) progress.done.push('ended the program of the pane');
     return err(withStepsLeft(hasCode(error, stopCaseRefused) ? { ...error, hint } : error, id, progress));
   }
   progress.done.push(...stoppedStep(stopped.value));
@@ -456,12 +470,31 @@ export const fileListText = (
   };
 };
 
-export const ignoredRemovalText = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'): string | null => {
-  const list = ignored === null ? null : fileListText(ignored, 'ignored');
-  return list === null ? null : `The removal ${verb} ${list.count}: ${list.names}.`;
+const ignoredRepoText = ({ folders, unsearched }: IgnoredRepos, verb: 'deletes' | 'deleted'): readonly string[] => {
+  const one = folders.length === 1;
+  const more = folders.length - dismissWords.maxIgnoredShown;
+  const names = folders.slice(0, dismissWords.maxIgnoredShown).map((folder) => displayLine(folder)).join(', ');
+  return [
+    ...(folders.length === 0
+      ? []
+      : [
+          `The removal ${verb} ${folders.length} ${one ? 'separate git repo' : 'separate git repos'} in the ignored folders: ${names}${more > 0 ? ` and ${more} more` : ''}.`,
+          ...(verb === 'deletes' ? [`To keep ${one ? 'it' : 'one'}, move it out of the work copy.`] : []),
+        ]),
+    ...(unsearched ? [`${capitalize(program)} could not look for a separate git repo in each ignored folder.`] : []),
+  ];
 };
 
-const capIgnored = ({ paths, reachedCap }: IgnoredList): IgnoredList => ({
+/** The ignored files that the removal deletes, and the separate git repos in the ignored folders. No text for nothing to say. */
+export const ignoredRemovalText = (ignored: IgnoredFiles | null, verb: 'deletes' | 'deleted'): string | null => {
+  if (ignored === null) return null;
+  const list = fileListText(ignored, 'ignored');
+  const facts = [...(list === null ? [] : [`The removal ${verb} ${list.count}: ${list.names}.`]), ...ignoredRepoText(ignored.repos, verb)];
+  return facts.length === 0 ? null : facts.join(' ');
+};
+
+const capIgnored = ({ paths, reachedCap, repos }: IgnoredFiles): IgnoredFiles => ({
+  repos,
   paths: paths.slice(0, dismissWords.maxIgnoredShown),
   reachedCap: reachedCap || paths.length > dismissWords.maxIgnoredShown,
 });
@@ -483,7 +516,7 @@ interface FailedRemoval {
  * tracked file or a missing ignored file shows that the removal began. An ignored folder that is still there can lack some files.
  */
 const lookAfterRemoval = async (
-  deps: Deps, place: CopyPlace, id: string, { paths, reachedCap }: IgnoredList, { patches, reposUnsearched }: Unlisted,
+  deps: Deps, place: CopyPlace, id: string, { paths, reachedCap, repos }: IgnoredFiles, { patches, reposUnsearched }: Unlisted,
 ): Promise<FailedRemoval> => {
   const { workCopy } = place;
   const gone: string[] = [];
@@ -494,13 +527,18 @@ const lookAfterRemoval = async (
     if (found.value === null) gone.push(path);
     else if (found.value === 'dir') folders.push(displayLine(path));
   }
+  const goneRepos: string[] = [];
+  for (const folder of repos.folders) {
+    const found = await deps.fs.lstat(resolve(workCopy, folder, GIT_ENTRY));
+    if (found.ok && found.value === null) goneRepos.push(folder);
+  }
   const copy = await deps.fs.lstat(workCopy);
   const isThere = !copy.ok || copy.value !== null;
   const known = isThere && (await isWorkTreeRoot(deps, workCopy, COPY_READ));
   const status = known ? await statusOf(deps, workCopy, COPY_READ) : null;
   const lostTracked = status?.ok === true && status.value.some(({ tree }) => tree === 'D');
-  if (known && gone.length === 0 && !lostTracked) return { facts: [], hint: removalHint(place, id) };
-  const deleted = ignoredRemovalText(capIgnored({ paths: gone, reachedCap: false }), 'deleted');
+  if (known && gone.length === 0 && goneRepos.length === 0 && !lostTracked) return { facts: [], hint: removalHint(place, id) };
+  const deleted = ignoredRemovalText(capIgnored({ paths: gone, reachedCap: false, repos: { folders: goneRepos, unsearched: repos.unsearched } }), 'deleted');
   const shown = folders.slice(0, dismissWords.maxIgnoredShown);
   // Git can delete its own folder of the work copy, with the patches in it, and then fail on the files.
   const left = patches === null ? null : await deps.fs.lstat(patches.folder);
@@ -524,7 +562,7 @@ const lookAfterRemoval = async (
 /** Read the files before removal. If either step fails, put the worker files back. */
 const removeCopy = async (
   deps: Deps, place: CopyPlace, id: string, unlisted: Unlisted, kept: KeptFiles | null, progress: Progress,
-): Promise<CliResult<IgnoredList>> => {
+): Promise<CliResult<IgnoredFiles>> => {
   // Read one extra path so the failure report can prove that the cap was exceeded.
   const ignored = await readIgnored(deps, place.workCopy, dismissWords.maxIgnoredShown + 1);
   const removed = ignored.ok ? await removeWorkTree(deps, place.clone, place.workCopy) : ignored;
@@ -549,7 +587,7 @@ export interface FreedWorker {
   /** The commits that only the work copy named, with their new names in the clone. */
   readonly older: readonly KeptCommit[];
   /** The ignored files at removal, or null if there was no work copy. */
-  readonly ignored: IgnoredList | null;
+  readonly ignored: IgnoredFiles | null;
   /** As the last look found it, or null if there was no work copy. */
   readonly unlisted: Unlisted | null;
 }

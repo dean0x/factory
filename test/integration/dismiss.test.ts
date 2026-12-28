@@ -317,6 +317,23 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     expect(existsSync(copyOf('alpha'))).toBe(false);
   }, LIFECYCLE_CASE_MS);
 
+  it('names a separate git repo in an ignored folder that the removal deletes', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await writeFile(join(cloneOf(), '.git', 'info', 'exclude'), 'vendor/\nself/\n', { flag: 'a' });
+    for (const repo of [join(copy, 'vendor', 'deep', 'lib'), join(copy, 'self')]) {
+      await mkdir(repo, { recursive: true });
+      expect((await lab.box.git(repo, ['init', '-q'])).code).toBe(0);
+    }
+    const dry = await lab.factory('dismiss', ['alpha']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain('The removal deletes 2 separate git repos in the ignored folders: self, vendor/deep/lib.');
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    expect(freed.stdout).toContain('The removal deleted 2 separate git repos in the ignored folders: self, vendor/deep/lib.');
+    expect(existsSync(copy)).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
   it('names the patches of an open "git am" that the removal deletes', async () => {
     await lab.node();
     const copy = copyOf('alpha');

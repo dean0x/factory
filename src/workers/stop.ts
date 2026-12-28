@@ -1,4 +1,4 @@
-import { codedFailure, failure, hasCode, stopCaseRefused, stopNotConfirmed, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { codedFailure, failure, hasCode, stopCaseRefused, stopNotConfirmed, stopPaneNotClosed, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { draftLine, readEndingDraft, shownDraft } from '../comms/typing.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
@@ -270,7 +270,7 @@ export const stopWorker = async (deps: Deps, request: StopRequest): Promise<CliR
   if (!closed.ok) {
     // The session ended, and no result holds its draft.
     if (draft !== null) deps.warn(deletedDraftLine({ pane: row.paneId, text: draft }));
-    return closed;
+    return err({ ...closed.error, code: stopPaneNotClosed });
   }
   return ok({
     kind: 'stopped', paneId: row.paneId, pid: row.pid, way, state, pane: closed.value, ...(draft === null ? {} : { draft }),

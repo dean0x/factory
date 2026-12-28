@@ -15,7 +15,7 @@ If you use the board mod, also run `claude plugin update factory-board@factory`,
 ### Added
 
 - Before `dismiss` removes a work copy, it gives a name under `refs/factory/kept/` to each older commit that only that work copy names. It shows the names, and `--json` lists them in `keptCommits`. They stay in the clone until you delete them.
-- `dismiss` stops for a separate git repo in a folder with tracked files, and names it. It also names the patches of an open `git am` that the removal deletes.
+- `dismiss` stops for a separate git repo in a folder with tracked files, and names it. It names such a repo in an ignored folder too, but does not stop for it. With `--json`, `ignoredRepos` lists the repos in ignored folders. It also names the patches of an open `git am` that the removal deletes.
 - `send` names each typed draft that its keys delete, or may delete, from the input box. With `--json`, `drafts` lists them.
 - `shutdown`, and `reboot` outside the factory session, name a coordinator that was busy and the other panes that end with the session. With `--json`, `otherPanes` lists the panes, and `workerStates` and `coordinatorState` give the states before the stop.
 - `shutdown`, `reboot`, `restart`, `worker stop` and `dismiss` name a draft that was not sent when they end its session. With `--json`, `drafts` lists the drafts. A warning says when the input box could not be read.

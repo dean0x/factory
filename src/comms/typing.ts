@@ -193,14 +193,20 @@ interface BoxDraft {
 /** What a screen shows of its input box. */
 type BoxRead =
   | { readonly kind: 'no-box' }
-  | { readonly kind: 'normal' | 'other'; readonly draft: BoxDraft | null };
+  | { readonly kind: 'normal' | 'shell'; readonly draft: BoxDraft | null };
 
-/** The input box of a screen with its draft. The text of a box with another prompt includes the prompt sign. */
+/**
+ * The input box of a screen with its draft. The text of a box in shell mode includes the prompt sign. Two rules with another text
+ * between them are no input box: the talk or a dialog can hold rules too.
+ */
 const boxOf = (screen: string): BoxRead => {
   const cells = styledLines(screen);
-  const box = readInputBox(screenLines(cells.map((line) => line.map(({ char }) => char).join('')).join('\n')));
+  const lines = screenLines(cells.map((line) => line.map(({ char }) => char).join('')).join('\n'));
+  const box = readInputBox(lines);
   if (box === null) return { kind: 'no-box' };
-  const { kind, inside: { first, count } } = box;
+  const { first, count } = box.inside;
+  if (box.kind === 'other' && !typing.inputBox.shellPrompt.test(lines[first] ?? '')) return { kind: 'no-box' };
+  const kind = box.kind === 'normal' ? 'normal' : 'shell';
   const rows = cells.slice(first, first + Math.min(count, MAX_DRAFT_ROWS))
     .map((row, index) => (index === 0 && kind === 'normal' ? row.slice(PROMPT_CELLS) : row));
   const typed = rows.flatMap((row) => typedText(row) ?? []);

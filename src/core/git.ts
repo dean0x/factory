@@ -956,9 +956,9 @@ const compareMarked = async (
 /** The list includes every tracked path, not just marked paths. */
 const MAX_TRACKED_LIST_BYTES = 64 * 1024 * 1024;
 
-/** The most tracked files in whose folders the search looks for a `.git` entry. */
+/** The most tracked files in whose folders the search looks for a `.git` entry, and the most paths that it reads in ignored folders. */
 const MAX_SEARCHED_FILES = 100_000;
-/** The folders that the search asks about at one time. */
+/** The paths that a search asks about at one time. */
 const SEARCH_BATCH = 64;
 
 export interface NestedRepos {
@@ -993,6 +993,56 @@ export const nestedReposOf = async (deps: Deps, dir: string, options?: GitReadOp
     }
   }
   return ok({ folders: folders.sort(), reachedCap: tracked.value.reachedCap });
+};
+
+/** What one look at a path in an ignored folder found: a repo, the paths below a folder, or a path that it could not read. */
+type IgnoredPathLook = 'repo' | 'unread' | readonly string[];
+
+const lookAtIgnoredPath = async (deps: Deps, dir: string, path: string): Promise<IgnoredPathLook> => {
+  const kind = await deps.fs.lstat(join(dir, path));
+  // A name that is not UTF-8 names no path here, so its absence says nothing.
+  if (!kind.ok || (kind.value === null && path.includes('\ufffd'))) return 'unread';
+  if (kind.value !== 'dir') return [];
+  const names = await deps.fs.list(join(dir, path));
+  if (!names.ok) return 'unread';
+  return names.value.includes(GIT_ENTRY) ? 'repo' : names.value.map((name) => `${path}/${name}`);
+};
+
+/** The separate git repos in ignored folders. */
+export interface IgnoredRepos {
+  /** The top folder of each repo, from the top folder of the work tree, sorted. */
+  readonly folders: readonly string[];
+  /** True when the search did not read each path: there are too many, or it could not read one. */
+  readonly unsearched: boolean;
+}
+
+/**
+ * The separate git repos in the folders of `ignored`, a list of `ignoredFilesOf` for the work tree at `dir`. Git names only the
+ * ignored folder. The search follows no link and does not look below a repo that it found. It reads at most `MAX_SEARCHED_FILES` paths.
+ */
+export const ignoredReposOf = async (deps: Deps, dir: string, { paths, reachedCap }: IgnoredList): Promise<IgnoredRepos> => {
+  const tops = paths.filter((path) => path.endsWith('/')).map((path) => path.slice(0, -1));
+  const queue = tops.slice(0, MAX_SEARCHED_FILES);
+  const folders: string[] = [];
+  let unsearched = reachedCap || tops.length > queue.length;
+  let at = 0;
+  // Each round takes at least one path, and the queue never holds more than its cap.
+  while (at < queue.length) {
+    const batch = queue.slice(at, at + SEARCH_BATCH);
+    at += batch.length;
+    const looks = await Promise.all(batch.map((path) => lookAtIgnoredPath(deps, dir, path)));
+    for (const [index, look] of looks.entries()) {
+      if (look === 'unread') unsearched = true;
+      else if (look === 'repo') folders.push(batch[index] ?? '');
+      else {
+        for (const path of look) {
+          if (queue.length < MAX_SEARCHED_FILES) queue.push(path);
+          else unsearched = true;
+        }
+      }
+    }
+  }
+  return { folders: folders.sort(), unsearched };
 };
 
 /** Edits of marked paths that still exist. A missing sparse path does not count. */

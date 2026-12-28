@@ -504,6 +504,15 @@ describe('dismiss: an unsent draft in the input box of the pane', () => {
   });
 });
 
+describe('dismiss: a pane that does not close after its program ended', () => {
+  it('says that the program ended, and not that nothing was done', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], tmux: { failing: 'kill-pane' } });
+    const { message } = await errorOf(made, { words: ['alpha'], yes: true });
+    expect(message).toContain('Done before this fault: ended the program of the pane. Left: end the pane');
+    expect(message).not.toContain('Nothing was done');
+  });
+});
+
 describe('dismiss: a git repo of its own below tracked files', () => {
   const stuckOne =
     'STUCK: 1 file is changed and not saved in Git: lib/.git. lib/.git is a separate git repo. No commit of the work copy holds its commits. ' +
@@ -545,6 +554,62 @@ describe('dismiss: a git repo of its own below tracked files', () => {
     const line = 'Factory did not look for a separate git repo in the folders of the tracked files: the list is too large.';
     expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain(line);
     expect(textOf(await outputOf(made, { words: ['alpha'], yes: true }))).toContain(line);
+  });
+});
+
+describe('dismiss: a git repo of its own in an ignored folder', () => {
+  const withRepo = async (setup: Setup = {}): Promise<Made> => {
+    const made = await make({ workers: [{ id: 'alpha' }], ...setup, git: { ...setup.git, ignoredFiles: { [ALPHA]: ['vendor/', 'local.env'] } } });
+    made.deps.seed(`${ALPHA}/vendor/deep/lib/.git/HEAD`, 'ref: refs/heads/main\n');
+    made.deps.seed(`${ALPHA}/vendor/other/a.txt`, 'text');
+    return made;
+  };
+
+  it('names the repo and the step in the dry run, and the repo again after the free', async () => {
+    const made = await withRepo();
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(dry)).toContain(
+      'The removal deletes 2 ignored files: vendor/, local.env. The removal deletes 1 separate git repo in the ignored folders: vendor/deep/lib. ' +
+        'To keep it, move it out of the work copy.',
+    );
+    expect(dry.json).toMatchObject({ workers: [{ ignoredRepos: ['vendor/deep/lib'] }] });
+    const freed = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(freed)).toContain('The removal deleted 1 separate git repo in the ignored folders: vendor/deep/lib.');
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ ignoredRepos: ['vendor/deep/lib'] }] });
+  });
+
+  it('names the repo in the idle list', async () => {
+    const made = await withRepo({ piped: '\n' });
+    const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));
+    expect(made.deps.written.join('')).toContain('1 separate git repo in the ignored folders: vendor/deep/lib.');
+    expect(output.json).toMatchObject({ workers: [{ ignoredRepos: ['vendor/deep/lib'] }] });
+  });
+
+  it('names a repo below an ignored folder that is not in the capped list', async () => {
+    const files = [...Array.from({ length: 20 }, (_, index) => `file-${index}`), 'vendor/'];
+    const made = await make({ workers: [{ id: 'alpha' }], git: { ignoredFiles: { [ALPHA]: files } } });
+    made.deps.seedDir(`${ALPHA}/vendor/.git`);
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain('1 separate git repo in the ignored folders: vendor.');
+  });
+
+  it('says that it could not look in each folder when one is not readable, and still frees the worker', async () => {
+    const made = await withRepo();
+    const deps: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, list: (path) => path === `${ALPHA}/vendor/other`
+      ? Promise.resolve(failure('cannot list this folder')) : made.deps.fs.list(path) } };
+    const output = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(textOf(output)).toContain('vendor/deep/lib. Factory could not look for a separate git repo in each ignored folder.');
+    expect(output.json).toMatchObject({ freed: true, workers: [{ ignoredReposUnsearched: true }] });
+  });
+
+  it('names the repo that is gone after a removal that failed part way', async () => {
+    const made = await withRepo({ git: { worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args.includes('worktree') && args.includes('remove')) await made.deps.fs.remove(`${ALPHA}/vendor/deep`);
+      return made.deps.run(command, args, options);
+    } };
+    const { message } = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(message).toContain('The removal deleted 1 separate git repo in the ignored folders: vendor/deep/lib.');
+    expect(message).toContain('Files in these ignored folders can be gone too: vendor/.');
   });
 });
 

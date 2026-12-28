@@ -796,6 +796,7 @@ describe('worker stop: a draft in the input box of the pane', () => {
   it.each<[string, Setup]>([
     ['the read fails', { tmux: { failing: 'capture-pane' } }],
     ['the screen shows no input box', { panes: [alphaPane({ screen: 'a dialog' })] }],
+    ['the screen shows a text between two rules', { panes: [alphaPane({ screen: `talk\n${'─'.repeat(40)}\n Do you trust this folder?\n${'─'.repeat(40)}\n` })] }],
   ])('warns that it could not read the box when %s, and the stop is the same', async (_case, setup) => {
     const { made, code } = await cli(setup);
     expect(code).toBe(0);

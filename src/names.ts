@@ -1070,7 +1070,7 @@ export const summonLimits = { defaultFor: '15m', minMinutes: 1, maxMinutes: 120,
  * `choicePointer` is a line that starts with a pointer sign, then digits and a dot. It allows spaces and the box-drawing signs
  * (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
  * The input box has a top rule that can show a session name and a plain bottom rule. The normal prompt sign has a no-break
- * space after it, and the sign of a selected choice has a usual space. The footer of a dialog names the keys Enter and Esc, or
+ * space after it, and the sign of a selected choice has a usual space. The box starts with `!` in shell mode. The footer of a dialog names the keys Enter and Esc, or
  * says that Esc leaves the dialog. `esc to interrupt` below the input box of a busy session is no such footer. The question about
  * an added folder has choices with no digits, and it shows the folder path below its footer, from the `addedFolder` line on.
  */
@@ -1081,7 +1081,7 @@ export const typing = {
   /** The time limit of the read of an input box before its session ends. */
   draftReadMs: 1_000,
   choicePointer: /^[ ─-╿]*[❯>] *[0-9]+\./u,
-  inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u },
+  inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u, shellPrompt: /^!/u },
   dialogFooter: { pattern: /\benter\b.*\besc\b|\besc\b.*\benter\b|\besc to (?:cancel|close|dismiss|exit|go back)\b/iu, lines: 3, addedFolder: /^ *Adding: /u },
 } as const;
 
