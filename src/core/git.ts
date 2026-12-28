@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
@@ -903,9 +904,85 @@ const statusEntriesOf = (result: CliResult<RunOutput>, dir: string): CliResult<r
 
 const STATUS_WORDS = ['status', '--porcelain', '-z', '--untracked-files=all'] as const;
 
+export interface MarkedChange {
+  readonly path: string;
+  readonly skipWorktree: boolean;
+  readonly assumeUnchanged: boolean;
+}
+
+/** Compare only the marked paths. A fresh index has no cached stat data and no marks. */
+const compareMarked = async (
+  deps: Deps, dir: string, options: GitReadOptions, rows: readonly string[],
+): Promise<CliResult<string>> => {
+  const key = deps.randomHex(12);
+  if (!key.ok) return key;
+  const folder = join(tmpdir(), `${program}-index-${key.value}`);
+  const made = await deps.fs.mkdirOne(folder, 0o700);
+  if (!made.ok) return made;
+  const run = (args: readonly string[], input?: string) => deps.run('git', [
+    ...gitIn(dir, options), '--no-optional-locks', '-c', 'core.fsmonitor=', '-c', 'core.sparseCheckout=false',
+    '-c', 'core.splitIndex=false', '-c', 'core.ignoreStat=false', ...args,
+  ], { timeoutMs: GIT_TIMEOUT_MS, stateRepo: { indexFile: join(folder, 'index') }, ...(input === undefined ? {} : { input }) });
+  const seeded = await run(['update-index', '-z', '--index-info'], `${rows.join('\0')}\0`);
+  const result = seeded.ok && seeded.value.exitCode === 0
+    ? await run(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--diff-filter=d', '--'])
+    : seeded;
+  const cleaned = await deps.fs.remove(folder);
+  if (!result.ok) return result;
+  if (result.value.exitCode !== 0) return failure(`cannot compare the marked files of ${dir}: git exited with ${result.value.exitCode}`);
+  return cleaned.ok ? ok(result.value.stdout) : cleaned;
+};
+
+/** Edits of marked paths that still exist. A missing sparse path does not count. */
+const markedChangesOf = async (deps: Deps, dir: string, options: GitReadOptions = {}): Promise<CliResult<readonly MarkedChange[]>> => {
+  const listed = await gitAt(deps, dir, options)(['ls-files', '-v', '--stage', '-z']);
+  if (!listed.ok) return listed;
+  const { exitCode, stdout } = listed.value;
+  const what = `cannot read the marked files of ${dir}`;
+  if (exitCode !== 0) return failure(`${what}: git exited with ${exitCode}`);
+  const rows: string[] = [];
+  const marks = new Map<string, MarkedChange>();
+  for (const line of stdout.split('\0')) {
+    const tag = line[0] ?? '';
+    if (tag !== 'S' && !/^[a-z]$/.test(tag)) continue;
+    const tab = line.indexOf('\t');
+    if (tab === -1 || line.includes('\ufffd')) return failure(what);
+    if (line[tab - 1] !== '0') continue; // Status reports conflicts.
+    const path = line.slice(tab + 1);
+    rows.push(line.slice(2));
+    marks.set(path, { path, skipWorktree: tag === 'S' || tag === 's', assumeUnchanged: tag !== 'S' });
+  }
+  if (rows.length === 0) return ok([]);
+  const compared = await compareMarked(deps, dir, options, rows);
+  if (!compared.ok) return compared;
+  const changes: MarkedChange[] = [];
+  for (const path of compared.value.split('\0')) {
+    if (path === '') continue;
+    const mark = marks.get(path);
+    if (mark === undefined) return failure(what);
+    changes.push(mark);
+  }
+  return ok(changes);
+};
+
 /** The changes in the index and work tree at `dir`. Every untracked file has its own entry. */
-export const statusOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<readonly StatusEntry[]>> =>
-  statusEntriesOf(await gitAt(deps, dir, options)(STATUS_WORDS), dir);
+export const statusOf = async (
+  deps: Deps, dir: string, options?: GitReadOptions,
+): Promise<CliResult<readonly (StatusEntry & { readonly mark?: MarkedChange })[]>> => {
+  const status = statusEntriesOf(await gitAt(deps, dir, options)(['--no-optional-locks', ...STATUS_WORDS]), dir);
+  if (!status.ok) return status;
+  const marked = await markedChangesOf(deps, dir, options);
+  if (!marked.ok) return marked;
+  const marks = new Map(marked.value.map((mark) => [mark.path, mark]));
+  const paths = new Set(status.value.map(({ path }) => path));
+  return ok([
+    ...status.value.map((entry) => {
+      const mark = marks.get(entry.path);
+      return mark === undefined ? entry : { ...entry, mark };
+    }),
+    ...marked.value.filter(({ path }) => !paths.has(path)).map((mark) => ({ index: ' ', tree: 'M', path: mark.path, mark })),
+  ]);
+};
 
 /**
  * The changes in the index and in the work tree of the state repo at `dir`, as `statusOf`. The work tree of a submodule is not read,

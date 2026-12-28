@@ -322,6 +322,39 @@ describe('dismiss: the words of the command line', () => {
   });
 });
 
+describe('dismiss: a marked file has an edit', () => {
+  const path = 'edited\nfile.txt';
+  const fixture = async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], piped: 'alpha\n' });
+    made.deps.seedDir(tmpdir());
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) => {
+      if (args.includes('ls-files') && args.includes('--stage')) return Promise.resolve(exited(0, `s 100644 ${HEAD} 0\t${path}\0`));
+      if (options?.stateRepo?.indexFile !== undefined) return Promise.resolve(exited(0, args.includes('diff') ? `${path}\0` : ''));
+      return made.deps.run(command, args, options);
+    } };
+    return { ...made, deps };
+  };
+
+  it.each([false, true])('names the change and the commands to clear both marks (yes: %s)', async (yes) => {
+    const made = await fixture();
+    const sink = captureSink();
+    expect(await runCli(['dismiss', 'alpha', ...(yes ? ['--yes'] : []), '--home', HOME], made.deps, sink)).toBe(1);
+    const text = sink.out.join('');
+    expect(text).toContain('1 file is changed and not saved in Git');
+    for (const mark of ['skip-worktree', 'assume-unchanged']) {
+      expect(text).toContain(`git -C ${ALPHA} update-index --no-${mark} -- $'edited\\x0afile.txt'`);
+    }
+    await expectKept(made);
+  });
+
+  it('gives the same stop for an idle worker', async () => {
+    const made = await fixture();
+    const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));
+    expect(textOf(output)).toContain(`git -C ${ALPHA} update-index --no-skip-worktree -- $'edited\\x0afile.txt'`);
+    await expectKept(made);
+  });
+});
+
 describe('dismiss ID: the dry run', () => {
   it('says what it would end and free, and changes nothing', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
@@ -358,7 +391,7 @@ describe('dismiss ID: the dry run', () => {
     expect(JSON.stringify(made.tmux.panes())).toBe(panesBefore);
     // Every git command reads.
     for (const command of made.git.commands()) {
-      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|status|for-each-ref|stash list)/);
+      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|(?:--no-optional-locks )?status|ls-files|for-each-ref|stash list)/);
     }
     await expectKept(made);
   });
@@ -1672,7 +1705,7 @@ describe('unpushedReasons', () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
     await reasonsOf(made);
     const reads = made.git.calls.filter((call) => call.args[1] === ALPHA);
-    expect(reads.map((call) => call.args[8])).toEqual(['rev-parse', 'symbolic-ref', 'status']);
+    expect(reads.map((call) => call.args.slice(8).find((arg) => arg !== '--no-optional-locks'))).toEqual(['rev-parse', 'symbolic-ref', 'status', 'ls-files']);
     for (const call of reads) {
       expect(call.args.slice(2, 8)).toEqual(['-c', FILE_MONITOR_OFF_WORD, '--git-dir', adminOf('alpha'), '--work-tree', ALPHA]);
     }

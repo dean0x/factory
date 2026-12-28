@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
+import { chmod, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createNodeDeps } from '../../src/core/node-deps.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import {
   absoluteGitDirOf,
@@ -961,6 +965,49 @@ describe('git: the entries of the last commit (the settings folder of a new work
   });
 });
 
+describe('git: files marked in a linked work tree', () => {
+  it.each(['skip-worktree', 'assume-unchanged'])('finds only edits of present files marked %s and leaves the index intact', async (mark) => {
+    const root = await mkdtemp(join(tmpdir(), 'factory-marked-'));
+    try {
+      vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+      const deps = createNodeDeps();
+      const clone = join(root, 'clone');
+      const copy = join(root, 'copy');
+      const git = async (args: readonly string[], dir = clone): Promise<string> => {
+        const ran = await deps.run('git', ['-C', dir, ...args], { stateRepo: {}, timeoutMs: 5_000 });
+        if (!ran.ok) throw new Error(ran.error.message);
+        expect(ran.value.exitCode, ran.value.stderr).toBe(0);
+        return ran.value.stdout;
+      };
+      await git(['init', '-q', '-b', 'main', clone], root);
+      const odd = ':odd\nfile é';
+      for (const name of ['absent', 'clean.txt', 'executable', odd]) await writeFile(join(clone, name), 'text\n');
+      await writeFile(join(clone, '.gitattributes'), '*.txt text eol=crlf\n');
+      await symlink('missing-original', join(clone, 'link'));
+      await git(['add', '.']);
+      await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'first']);
+      await git(['worktree', 'add', '-q', copy]);
+      await git(['update-index', `--${mark}`, '--', 'absent', 'clean.txt', 'executable', 'link', odd], copy);
+      await writeFile(join(copy, 'clean.txt'), 'text\r\n');
+      await writeFile(join(copy, odd), 'edit\n');
+      await unlink(join(copy, 'absent'));
+      await chmod(join(copy, 'executable'), 0o755);
+      await unlink(join(copy, 'link'));
+      await symlink('missing-new', join(copy, 'link'));
+      const gitDir = (await git(['rev-parse', '--absolute-git-dir'], copy)).trim();
+      const before = await readFile(join(gitDir, 'index'));
+
+      const status = await statusOf(deps, copy, { gitDir });
+      expect(status.ok ? status.value.map(({ path }) => path).sort() : status).toEqual([odd, 'executable', 'link']);
+      expect((await readFile(join(gitDir, 'index'))).equals(before)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('git: the checks before a work copy is freed', () => {
   const COPY = '/w/node/work-copies/web/alpha';
   const CLONE = '/w/node/web';
@@ -989,9 +1036,16 @@ describe('git: the checks before a work copy is freed', () => {
     });
 
     it('reads the changes from that git folder, with the file monitor off', async () => {
-      const { deps, calls } = asked(exited(0, ' M a.ts\0'));
+      const calls: string[][] = [];
+      const deps = createFakeDeps({ run: ({ args }) => {
+        calls.push([...args]);
+        return exited(0, args.includes('status') ? ' M a.ts\0' : '');
+      } });
       expect(await statusOf(deps, COPY, { gitDir: GIT_DIR })).toEqual({ ok: true, value: [{ index: ' ', tree: 'M', path: 'a.ts' }] });
-      expect(calls).toEqual([[...named, 'status', '--porcelain', '-z', '--untracked-files=all']]);
+      expect(calls).toEqual([
+        [...named, '--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all'],
+        [...named, 'ls-files', '-v', '--stage', '-z'],
+      ]);
     });
   });
 

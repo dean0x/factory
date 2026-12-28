@@ -1,6 +1,6 @@
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { asSentence, failure, hasCode, stopCaseRefused, type CliError, type CliResult } from '../cli/errors.js';
-import { displayLine } from '../cli/output.js';
+import { displayLine, visibleLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import {
@@ -21,6 +21,7 @@ import {
   unlockWorkTreeLine,
   type GitReadOptions,
   type IgnoredList,
+  type MarkedChange,
 } from '../core/git.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
@@ -261,14 +262,30 @@ const missingCommits = async (deps: Deps, plan: DismissPlan, head: string): Prom
   return ok(`the branch ${branch} has commits that ${remote}/${branch} does not hold${also}`);
 };
 
+/** Keep shell words with control characters on one line. */
+const pathWord = (word: string): string => {
+  if (!/[\x00-\x1f\x7f-\x9f]/.test(word)) return shellWord(word);
+  return `$'${word.replace(/[\x00-\x1f\x7f-\x9f\\']/g, (char) =>
+    char === "'" || char === '\\' ? `\\${char}` : Array.from(Buffer.from(char), (byte) => `\\x${byte.toString(16).padStart(2, '0')}`).join(''))}'`;
+};
+
+const clearMarks = (workCopy: string, { path, skipWorktree, assumeUnchanged }: MarkedChange): readonly string[] =>
+  [...(skipWorktree ? ['skip-worktree'] : []), ...(assumeUnchanged ? ['assume-unchanged'] : [])].map(
+    (mark) => `Run "git -C ${pathWord(workCopy)} update-index --no-${mark} -- ${pathWord(path)}".`,
+  );
+
 /** The reason and the step for the changed and untracked files of a work copy, or an empty list for a clean work copy. */
-const changedFiles = (paths: readonly string[]): readonly DismissStop[] => {
-  if (paths.length === 0) return [];
-  const one = paths.length === 1;
+const changedFiles = (
+  workCopy: string, entries: readonly { readonly path: string; readonly mark?: MarkedChange }[],
+): readonly DismissStop[] => {
+  if (entries.length === 0) return [];
+  const one = entries.length === 1;
+  const paths = entries.map(({ path, mark }) => mark === undefined ? path : visibleLine(path));
+  const clear = entries.flatMap(({ mark }) => mark === undefined ? [] : clearMarks(workCopy, mark));
   return [
     {
       reason: `${paths.length} ${one ? 'file is' : 'files are'} changed and not saved in Git: ${namedFiles(paths)}`,
-      remedy: one ? 'Commit it, or delete it yourself.' : 'Commit them, or delete them yourself.',
+      remedy: [...clear, one ? 'Commit it, or delete it yourself.' : 'Commit them, or delete them yourself.'].join(' '),
     },
   ];
 };
@@ -335,7 +352,7 @@ export const unpushedReasons = async (deps: Deps, plan: DismissPlan): Promise<Cl
   const { head, loose } = read.value;
   const status = await statusOf(deps, plan.workCopy, options);
   if (!status.ok) return status;
-  const files = changedFiles(status.value.map((entry) => entry.path)).map(({ reason }) => reason);
+  const files = changedFiles(plan.workCopy, status.value).map(({ reason }) => reason);
   const unpushed = head === null ? ok(null) : await missingCommits(deps, plan, head);
   if (!unpushed.ok) return unpushed;
   const stash = await stashNoteOf(deps, plan.clone);
@@ -394,7 +411,7 @@ export const lookAtWorkCopy = async (
   const ignored = await readIgnored(deps, workCopy);
   if (!ignored.ok) return ignored;
   const { head, branch, loose } = read.value;
-  return ok({ ...place, head, branch, stops: [...changedFiles(status.value.map((entry) => entry.path)), ...loose], ignored: ignored.value });
+  return ok({ ...place, head, branch, stops: [...changedFiles(workCopy, status.value), ...loose], ignored: ignored.value });
 };
 
 /** What a free did, and what it did not do yet. The steps change it, and a fault names both. */
