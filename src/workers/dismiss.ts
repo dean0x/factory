@@ -363,8 +363,8 @@ export const unpushedReasons = async (deps: Deps, plan: DismissPlan): Promise<Cl
 
 const COPY_READ = { fileMonitorOff: true } as const;
 
-const readIgnored = (deps: Deps, workCopy: string): Promise<CliResult<IgnoredList>> =>
-  ignoredFilesOf(deps, workCopy, dismissWords.maxIgnoredShown, COPY_READ);
+const readIgnored = (deps: Deps, workCopy: string, cap: number = dismissWords.maxIgnoredShown): Promise<CliResult<IgnoredList>> =>
+  ignoredFilesOf(deps, workCopy, cap, COPY_READ);
 
 /** What the one look of `dismiss` found in a work copy. */
 export interface WorkCopyLook extends CopyPlace {
@@ -539,19 +539,36 @@ export const ignoredRemovalText = (ignored: IgnoredList | null, verb: 'deletes' 
   return list === null ? null : `The removal ${verb} ${list.count}: ${list.names}.`;
 };
 
-/** Read the files before removal. If either step fails, put the files back. */
+const capIgnored = ({ paths, reachedCap }: IgnoredList): IgnoredList => ({
+  paths: paths.slice(0, dismissWords.maxIgnoredShown),
+  reachedCap: reachedCap || paths.length > dismissWords.maxIgnoredShown,
+});
+
+/** Report only absences that the disk confirms. An unreadable path gives no result. */
+const deletedIgnored = async (deps: Deps, workCopy: string, { paths }: IgnoredList): Promise<string | null> => {
+  const gone: string[] = [];
+  for (const path of paths) {
+    const found = await deps.fs.lstat(resolve(workCopy, path));
+    if (found.ok && found.value === null) gone.push(path);
+  }
+  return ignoredRemovalText(capIgnored({ paths: gone, reachedCap: false }), 'deleted');
+};
+
+/** Read the files before removal. If either step fails, put the worker files back. */
 const removeCopy = async (
   deps: Deps, place: CopyPlace, id: string, kept: KeptFiles | null, progress: Progress,
 ): Promise<CliResult<IgnoredList>> => {
-  const ignored = await readIgnored(deps, place.workCopy);
+  // Read one extra path so the failure report can prove that the cap was exceeded.
+  const ignored = await readIgnored(deps, place.workCopy, dismissWords.maxIgnoredShown + 1);
   const removed = ignored.ok ? await removeWorkTree(deps, place.clone, place.workCopy) : ignored;
-  if (removed.ok) return ignored;
+  if (removed.ok) return ignored.ok ? ok(capIgnored(ignored.value)) : ignored;
+  const deleted = ignored.ok ? await deletedIgnored(deps, place.workCopy, ignored.value) : null;
   const stay = kept === null ? [] : await moveWorkerFilesBack(deps, kept);
   const where = stay.length === 0 ? '' : ` ${stayText(stay)}`;
   if (stay.length > 0 && stay.length === kept?.moves.length) progress.left = progress.left.filter((step) => step !== moveStep);
   return err({
     ...removed.error,
-    message: `${asSentence(removed.error.message)}${where}`,
+    message: `${asSentence(removed.error.message)}${deleted === null ? '' : ` ${deleted}`}${where}`,
     ...(ignored.ok ? { hint: removalHint(place, id) } : {}),
   });
 };

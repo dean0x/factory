@@ -805,6 +805,37 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     seedFiles(made);
     return made;
   };
+  it('names only ignored paths that are gone after a failed removal', async () => {
+    const files = ['gone/', 'stays', 'unreadable'];
+    const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: files }, worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
+    made.deps.seed(`${ALPHA}/gone/log`, 'one');
+    made.deps.seed(`${ALPHA}/stays`, 'two');
+    const deps: FakeDeps = { ...made.deps,
+      run: async (command, args, options) => {
+        if (args.includes('worktree') && args.includes('remove')) await made.deps.fs.remove(`${ALPHA}/gone`);
+        return made.deps.run(command, args, options);
+      },
+      fs: { ...made.deps.fs, lstat: (path) => path === `${ALPHA}/unreadable`
+        ? Promise.resolve(failure('cannot check this file')) : made.deps.fs.lstat(path) },
+    };
+    const { message } = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(message).toContain('The removal deleted 1 ignored file: gone/.');
+    expect(message).not.toMatch(/stays|unreadable/);
+  });
+
+  it('caps the names when a failed removal deletes more than twenty ignored files', async () => {
+    const files = Array.from({ length: 22 }, (_, index) => `cache/file-${index}`);
+    const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: files }, worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
+    for (const path of files) made.deps.seed(`${ALPHA}/${path}`, 'text');
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args.includes('worktree') && args.includes('remove')) await made.deps.fs.remove(`${ALPHA}/cache`);
+      return made.deps.run(command, args, options);
+    } };
+    const { message } = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(message).toContain('The removal deleted more than 20 ignored files: cache/file-0,');
+    expect(message).not.toContain('cache/file-20');
+  });
+
   it('puts the inbox and notes back if Git cannot read ignored files just before removal', async () => {
     const ignoredReadFails: Record<string, string> = {};
     const made = await withFiles({ git: { ignoredReadFails } });
