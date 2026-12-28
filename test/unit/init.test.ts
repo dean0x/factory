@@ -2572,8 +2572,9 @@ describe('init: the root .gitignore and the setup text', () => {
       message: expect.stringContaining(`These steps of the undo failed, so some changes stay: ${problem}.`),
     } });
     expect(deps.files.get(GITIGNORE)).toBe(fault === 'an owner edit' ? late : WRITTEN);
-    expect(messageOf(result)).toContain(KEPT);
-    expect(deps.files.get(BACKUP.replace(`${HOME}/.factory/`, `${KEPT}/`))).toBe(ORIGINAL);
+    const keptBackup = BACKUP.replace(`${HOME}/.factory/`, `${KEPT}/`);
+    expect(messageOf(result)).toContain(`The old .gitignore is saved in ${keptBackup}.`);
+    expect(deps.files.get(keptBackup)).toBe(ORIGINAL);
   });
 
   it('reports both absent commits if the last settings write fails without a git identity', async () => {

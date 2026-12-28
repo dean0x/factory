@@ -493,6 +493,9 @@ const removalHint = ({ clone, workCopy }: CopyPlace, id: string): string =>
 
 export interface FreedWorker {
   readonly stopped: StopOutcome;
+  /** HEAD can change until the pane ends. Report the commit that the last read found. */
+  readonly head: string | null;
+  readonly branch: string | null;
   /** Where the inbox and the notes are now, or null when the worker had no such file. */
   readonly kept: KeptFiles | null;
 }
@@ -508,12 +511,10 @@ export const freeWorker = async (deps: Deps, request: FreeRequest, look: WorkCop
   const last = recordStep(id);
   const left = [...(look === null ? [] : [`remove the work copy ${look.workCopy}`]), moveStep, last];
   const freed = await endAndFree(deps, request, left, async (progress) => {
-    if (look !== null) {
-      const now = await readHead(deps, look);
-      if (!now.ok) return now;
-      const [loose] = now.value.loose;
-      if (loose !== undefined) return failure(loose.reason, `${loose.remedy} ${runAgain(dismissYesLine(id))}`);
-    }
+    const now = look === null ? ok(null) : await readHead(deps, look);
+    if (!now.ok) return now;
+    const loose = now.value?.loose[0];
+    if (loose !== undefined) return failure(loose.reason, `${loose.remedy} ${runAgain(dismissYesLine(id))}`);
     const moved = await moveWorkerFiles(deps, home, id);
     if (!moved.ok) return moved;
     const kept = moved.value;
@@ -529,7 +530,7 @@ export const freeWorker = async (deps: Deps, request: FreeRequest, look: WorkCop
     progress.done.push(...movedStep(kept), ...(look === null ? [] : [`removed the work copy ${look.workCopy}`]));
     progress.left = [last];
     const gone = await removeLineAndRecord(deps, home, id, progress);
-    return gone.ok ? ok(kept) : gone;
+    return gone.ok ? ok({ kept, head: now.value?.head ?? null, branch: now.value?.branch ?? null }) : gone;
   });
-  return freed.ok ? ok({ stopped: freed.value.stopped, kept: freed.value.value }) : freed;
+  return freed.ok ? ok({ stopped: freed.value.stopped, ...freed.value.value }) : freed;
 };

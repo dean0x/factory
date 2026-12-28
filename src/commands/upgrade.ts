@@ -203,7 +203,7 @@ const queueRowLines = (rows: readonly unknown[]): readonly OutLine[] => rows.len
     text: `These open queue rows stay in ${join(dirs.state, fileNames.board)}. No command shows or changes them. ` +
       `"${commandText(commandLines.itemRank)}" sets the order of the items.`,
   },
-  ...rows.map((row): OutLine => ({ level: 'warn', text: `queue row: ${queueRowLine(row)}` })),
+  ...rows.map((row): OutLine => ({ level: 'text', alwaysPrint: true, text: `queue row: ${queueRowLine(row)}` })),
 ];
 
 const prunedLines = (problems: readonly string[]): readonly OutLine[] =>
@@ -398,7 +398,7 @@ const upgradeAt = async (
     changesStay = otherChanges,
   ): CliResult<UpgradeOutput> =>
     ok({
-      lines: tree ? [...lines.filter((line) => line.level === 'warn'), ...extra]
+      lines: tree ? [...lines.filter((line) => line.level === 'warn' || line.alwaysPrint), ...extra]
         : [...lines, ...extra].filter((line) => !skips.includes(line) && !templateNotes.includes(line)),
       json: {
         schema: schemaIds.upgrade,

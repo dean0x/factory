@@ -660,6 +660,8 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   const staging = stagingDirOf(plan.home, deps.pid);
   /** The write of the root `.gitignore`: the new text, and the text that the undo puts back. */
   const gitignoreWritten: Written[] = [];
+  let gitignoreBackup: string | undefined;
+  const backupNote = (path: string) => `The old ${files.gitignore} is saved in ${path}.`;
   const notes: string[] = [];
   const touched = {
     state: false,
@@ -712,6 +714,10 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
       for (const folder of createdFolders(plan.home, plan.createdRoot)) await undo(deps.fs.removeEmptyDir(folder));
     }
     const facts = kept === null ? [] : [kept.ok ? `The state folder is at ${kept.value}. Nothing in it was deleted.` : kept.error.message];
+    if (gitignoreBackup !== undefined) {
+      const folder = kept?.ok ? kept.value : layout.stateDir;
+      facts.push(backupNote(join(folder, relative(layout.stateDir, gitignoreBackup))));
+    }
     if (problems.length > 0) facts.push(`These steps of the undo failed, so some changes stay: ${problems.join('; ')}.`);
     const error: CliError = {
       ...(facts.length === 0 ? { ...cause, message: `${cause.message} (nothing was changed)` } : withErrorFacts(cause, facts)),
@@ -766,7 +772,8 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
     if (original !== null && original !== text) {
       const saved = await backupRootGitignore(deps, layout, original);
       if (!saved.ok) return rollback(saved.error);
-      notes.push(`The old ${files.gitignore} is saved in ${relative(layout.home, saved.value)}.`);
+      gitignoreBackup = saved.value;
+      notes.push(backupNote(relative(layout.home, gitignoreBackup)));
     }
     const wrote = await writeAll(deps, layout.home, [{ path: layout.gitignoreFile, text, expected: original }], gitignoreWritten, commands.init);
     if (!wrote.ok) return rollback(wrote.error);

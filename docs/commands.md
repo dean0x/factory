@@ -911,7 +911,7 @@ The state of a line is one of these:
 | `unknown` | The report file fails a check, or it is missing. A fixed reason follows. It does not mean that the node is dead. |
 | `warning` | The line tells of the walk, not of a node: a cycle (a folder that the walk saw before), a duplicate id, a cap, or requests that were dropped. |
 
-**The report file.** A report file has at most 256 KiB, is UTF-8 text and valid JSON, and passes the report schema. A file with a newer schema version is not read. The age is the age of the file. The file is fresh only after `factory status` runs in that node.
+**The report file.** `node tree` reads reports of at most 256 KiB. It expects UTF-8 text and valid JSON with the fields of the report schema. A file with a newer schema version is not read. The age is the age of the file. The file is fresh only after `factory status` runs in that node.
 
 **The caps.** The walk goes at most 16 layers down. It reads at most 1,000 report files, and at most 16 MiB of report files in all. The output has at most 2,000 rows, plus the verdict line and the cut line. When the row cap cuts the list, the last line is the cut line. It says `more than 2000 lines` and gives the number of rows that it left out. A cap of files or of bytes ends the walk with a `warning` line.
 
@@ -1155,7 +1155,7 @@ Run `factory upgrade`, then `factory reboot` outside the factory session. This w
 
 If the setting `core.hooksPath` of `.factory/` names the old Git hook folder `.factory/.git/factory-guard/`, `upgrade` removes the setting. The files in that folder stay, and Git does not run them.
 
-The queue rows of `.factory/board.json` stay in the file, and no command reads or writes them. When a run changes the state files, `upgrade` prints the open rows, and `--json` has them in `queueRows`. `upgrade` also renames the queue key of that file from `queue` to the queue key of the recipe (`merge` for the software recipe). It changes that key only: the key order, the layout and the text of the items stay. The renamed file is one more file of the one commit of the upgrade, and the upgrade makes no second board commit. A factory with no `board.json`, and a board that has the key of the recipe already, need no rename. The dry run prints this line, with the key of your recipe in place of `<key>`:
+The queue rows stay in `.factory/board.json`. No command changes them. When a run changes the state files, `upgrade` prints the open rows, and `--json` has them in `queueRows`. `upgrade` also renames the queue key of that file from `queue` to the queue key of the recipe (`merge` for the software recipe). It changes that key only: the key order, the layout and the text of the items stay. The renamed file is one more file of the one commit of the upgrade, and the upgrade makes no second board commit. A factory with no `board.json`, and a board that has the key of the recipe already, need no rename. The dry run prints this line, with the key of your recipe in place of `<key>`:
 
 ```
 .factory/board.json: rename the queue key "queue" to "<key>". Your other text stays.

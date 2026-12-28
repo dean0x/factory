@@ -57,6 +57,7 @@ interface FileMove {
 export interface KeptFiles {
   readonly folder: string;
   readonly moves: readonly FileMove[];
+  readonly files: WorkerFileList;
 }
 
 /** Make the first free folder of `ID`, `ID-2`, `ID-3` and so on in the reviews folder. A folder that is there is never used again. */
@@ -110,15 +111,16 @@ export const moveWorkerFiles = async (deps: Deps, home: string, id: string): Pro
   const folder = await makeFreeFolder(deps, home, id);
   if (!folder.ok) return folder;
   const moves: FileMove[] = [];
+  const kept = { folder: folder.value, moves, files: found.value };
   for (const { from, name } of wanted) {
     const to = join(folder.value, name);
     const moved = await moveToFreePath(deps, from, to, commands.dismiss);
     if (!moved.ok) {
-      const stay = await moveWorkerFilesBack(deps, { folder: folder.value, moves });
+      const stay = await moveWorkerFilesBack(deps, kept);
       const where = stay.length === 0 ? '' : ` ${stayText(stay)}`;
       return failure(`cannot move ${from}: ${asSentence(moved.error.message)}${where}`);
     }
     moves.push({ from, to });
   }
-  return ok({ folder: folder.value, moves });
+  return ok(kept);
 };

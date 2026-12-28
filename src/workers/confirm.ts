@@ -332,4 +332,3 @@ export const confirmReset = async (deps: Deps, request: ResetConfirmRequest): Pr
   }
   return resetNotConfirmed(request, reason);
 };
-

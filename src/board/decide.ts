@@ -188,7 +188,7 @@ const docsOf = (id: string, record: Stored): CliResult<readonly string[]> => {
 /**
  * The request of the waiting file, read strictly: exact request, option and field keys; a canonical id; text that is not
  * empty; distinct option keys, field labels and doc paths; and an exact stored time and known
- * group and kind when present. Only an information request can have no options. 
+ * group and kind when present. Only an information request can have no options.
  * Each fault is exit 1 with the restore, close and add remedy. No text is trimmed. The canonical text covers
  * the whole entry. Doc text is not part of the entry.
  */

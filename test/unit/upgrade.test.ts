@@ -1179,13 +1179,17 @@ describe('upgrade: the queue key of the board', () => {
       const set = NEW_WORKER_TEXT.blocksOf(...args);
       return set.ok ? ok({ ...set.value, config: sampleConfigWithBoard() }) : set;
     } };
-    const rowLines = (output: CommandOutput): string[] => lineTexts(output).filter((line) => line.startsWith('queue row: '));
+    const rowLines = (output: CommandOutput): string[] =>
+      [...lineTexts(output), ...output.warnings].filter((line) => line.startsWith('queue row: '));
     const rows = [
       'queue row: Docs; items: B-1, B-3; note: Row note; release_group: v1; release: true',
       'queue row: Later; items: none',
     ];
     const planned = success(await upgrade(deps, spec, { dryRun: true }));
     expect(rowLines(planned)).toEqual(rows);
+    expect(planned.warnings).toContainEqual(expect.stringContaining('These open queue rows stay'));
+    const tree = success(await runUpgrade(deps, { home: HOME, dryRun: true, overwrite: [], tree: true }, spec));
+    expect(lineTexts(tree).map((line) => line.trim()).filter((line) => line.startsWith('queue row: '))).toEqual(rows);
     expect(text(deps, BOARD)).toBe(old);
 
     const output = success(await upgrade(deps, spec));

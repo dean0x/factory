@@ -90,4 +90,3 @@ export const activeClaudeFolderOf = (deps: Deps): string | null => {
 
 /** The sentence that ends a remedy: the command that the person runs again. */
 export const rerunOf = (again: string): string => `Then run "${commandText(again)}" again.`;
-

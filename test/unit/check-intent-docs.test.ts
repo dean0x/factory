@@ -873,11 +873,13 @@ describe('scripts/check-intent-docs.sh, check 10: the lines of the core parts', 
 describe('the docs of FAC-M4 PR 3 keep the rules of the docs script', () => {
   const docsText = (name: string): string => readFileSync(join(ROOT, 'docs', name), 'utf8');
 
-  it('keeps the word self in a row of the Command map, and factory self reset in the core commands of design 4.2', () => {
+  it('lists self reset and refresh in both the Command map and the core commands of design 4.2', () => {
     const map = docsText('roadmap-v2.md').split('### Command map')[1]?.split('\n### ')[0] ?? '';
     expect(map).toMatch(/^\| .*`self`.* \| FAC-M4 \|$/m);
+    expect(map).toMatch(/^\| .*`refresh`/m);
     const core = docsText('design.md').split('**Core commands**')[1]?.split('**Software recipe commands**')[0] ?? '';
     expect(core).toMatch(/^factory self reset\b/m);
+    expect(core).toMatch(/^factory refresh\b/m);
   });
 
   it('has no command of the removed inbox in the Command map or in design 4.2', () => {

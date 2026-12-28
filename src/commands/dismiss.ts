@@ -110,11 +110,11 @@ const workerFileLines = ({ inbox, hasNotes }: WorkerFileList, verb: 'Would move'
 const wouldMoveLines = (home: string, workerFiles: WorkerFileList): readonly OutLine[] =>
   workerFileLines(workerFiles, 'Would move', `a new folder in ${layoutOf(home).reviewsDir}`);
 
-const movedLines = (kept: KeptFiles | null, workerFiles: WorkerFileList): readonly OutLine[] =>
-  kept === null ? [] : workerFileLines(workerFiles, 'Moved', kept.folder);
+const movedLines = (kept: KeptFiles | null): readonly OutLine[] =>
+  kept === null ? [] : workerFileLines(kept.files, 'Moved', kept.folder);
 
 /** Where the commits of the work copy are after the free. */
-const keptBranchLine = ({ head, branch }: WorkCopyLook): OutLine => {
+const keptBranchLine = ({ head, branch }: Pick<WorkCopyLook, 'head' | 'branch'>): OutLine => {
   if (head === null) return text('The work copy has no commit.');
   return text(branch === null ? `The commit ${head} stays on another branch.` : `The branch ${branch} stays at the commit ${head}.`);
 };
@@ -172,10 +172,10 @@ const dryRunLines = (home: string, seen: Seen): readonly OutLine[] => {
   ];
 };
 
-const freedLines = ({ entry: { id, workItem }, look, workerFiles }: Seen, freed: FreedWorker): readonly OutLine[] => [
+const freedLines = ({ entry: { id, workItem }, look }: Seen, freed: FreedWorker): readonly OutLine[] => [
   ...stoppedLines(freed.stopped, id),
-  ...movedLines(freed.kept, workerFiles),
-  ...(look === null ? [] : [text(`Removed the work copy ${look.workCopy}.`), ...ignoredLines(look.ignored, 'deleted'), keptBranchLine(look)]),
+  ...movedLines(freed.kept),
+  ...(look === null ? [] : [text(`Removed the work copy ${look.workCopy}.`), ...ignoredLines(look.ignored, 'deleted'), keptBranchLine(freed)]),
   text(`Deleted the record of the ${roles.worker} ${id}.`),
   ...openItemLines(id, workItem),
 ];
@@ -276,10 +276,10 @@ const folderDryRunLines = (home: string, entry: WorkerStatus, plan: FolderDismis
   text(`Nothing changed. Run "${commandText(dismissYesLine(entry.id))}" to do it.`),
 ];
 
-const folderFreedLines = (entry: WorkerStatus, freed: FreedFolderWorker, workerFiles: WorkerFileList): readonly OutLine[] => [
+const folderFreedLines = (entry: WorkerStatus, freed: FreedFolderWorker): readonly OutLine[] => [
   ...stoppedLines(freed.stopped, entry.id),
   ...folderLines(freed.plan, freed),
-  ...movedLines(freed.kept, workerFiles),
+  ...movedLines(freed.kept),
   text(`Deleted the record of the ${roles.worker} ${entry.id}.`),
   ...openItemLines(entry.id, entry.workItem),
 ];
@@ -340,7 +340,11 @@ const entryIn = (facts: Facts, id: string): CliResult<WorkerStatus> => {
 const workerFileFacts = ({ inbox, hasNotes }: WorkerFileList) => ({ inbox: inbox.paths, ...(hasNotes ? { notes: [files.sessionNotes] } : {}) });
 
 /** What a free did, as the JSON document says it. */
-const freedFacts = ({ stopped, kept }: Pick<FreedWorker, 'stopped' | 'kept'>) => ({ ended: stopped.kind !== 'no-pane', movedTo: kept?.folder ?? null });
+const freedFacts = ({ stopped, kept }: Pick<FreedWorker, 'stopped' | 'kept'>) => ({
+  ended: stopped.kind !== 'no-pane',
+  movedTo: kept?.folder ?? null,
+  ...(kept === null ? { inbox: [] } : workerFileFacts(kept.files)),
+});
 
 /**
  * `dismiss ID` for a worker with a folder of the user: the dry run, or the free with the yes flag. The folder and its files stay, so
@@ -363,17 +367,17 @@ const dismissFolder = async (
     project: null,
     folder,
     openItems: entry.workItem.state === 'known' ? entry.workItem.open : null,
-    ...workerFileFacts(workerFiles.value),
   });
   if (!options.yes) {
     const plan = await planFolderDismiss(deps, home, record);
     if (!plan.ok) return plan;
-    return ok(outputOf(folderDryRunLines(home, entry, plan.value, workerFiles.value), false, folderFacts(plan.value, null)));
+    const details = { ...workerFileFacts(workerFiles.value), ...folderFacts(plan.value, null) };
+    return ok(outputOf(folderDryRunLines(home, entry, plan.value, workerFiles.value), false, details));
   }
   const freed = await freeFolderWorker(deps, { home, session, workerId: id, panes });
   if (!freed.ok) return freed;
   const { plan, copy } = freed.value;
-  return ok(outputOf(folderFreedLines(entry, freed.value, workerFiles.value), true, { ...freedFacts(freed.value), ...folderFacts(plan, copy) }));
+  return ok(outputOf(folderFreedLines(entry, freed.value), true, { ...freedFacts(freed.value), ...folderFacts(plan, copy) }));
 };
 
 /** `dismiss ID`: the look, then the dry run, or the free with the yes flag. A stop ends the run with every flag (exit 1). */
@@ -404,19 +408,19 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   const outputOf = outputOfWorker(options, home, warnings, {
     id,
     project: entry.project,
-    branch: look?.branch ?? null,
-    head: look?.head ?? null,
     openItems: entry.workItem.state === 'known' ? entry.workItem.open : null,
     stuck: stops.map(({ reason }) => reason),
     ignored: look?.ignored.paths ?? [],
-    ...workerFileFacts(workerFiles),
   });
   if (!options.yes || stops.length > 0) {
-    const shown = outputOf(options.yes ? [...stopLines(stops), stuckEnd(id)] : dryRunLines(home, seen), false);
+    const details = { branch: look?.branch ?? null, head: look?.head ?? null, ...workerFileFacts(workerFiles) };
+    const shown = outputOf(options.yes ? [...stopLines(stops), stuckEnd(id)] : dryRunLines(home, seen), false, details);
     return ok(stops.length > 0 ? { ...shown, failed: true, exitCode: 1 } : shown);
   }
   const freed = await freeWorker(deps, { home, session: facts.session, workerId: id, panes: facts.panes }, look);
-  return freed.ok ? ok(outputOf(freedLines(seen, freed.value), true, freedFacts(freed.value))) : freed;
+  if (!freed.ok) return freed;
+  const { branch, head } = freed.value;
+  return ok(outputOf(freedLines(seen, freed.value), true, { branch, head, ...freedFacts(freed.value) }));
 };
 
 const stateText = (entry: WorkerStatus): string => (entry.running ? entry.state : statusWords.stopped);

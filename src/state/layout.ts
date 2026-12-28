@@ -73,7 +73,7 @@ export interface Layout {
   readonly resumeDir: string;
   /** The folder of the message files that a parent node writes for this node. Git ignores it. */
   readonly inboxDir: string;
-  /** The folder of the review results of the node: the kept place, because the free of a worker deletes its inbox. Git ignores it. */
+  /** The review results and the inbox and notes of each dismissed worker. Git ignores this folder. */
   readonly reviewsDir: string;
   /** The outbox folder: it holds the report of this node for the parent node. Git ignores it. */
   readonly outboxDir: string;

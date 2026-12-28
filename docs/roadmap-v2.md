@@ -52,6 +52,7 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 | `machine`, `layout`, `self`, `hook` | FAC-M4 |
 | `shutdown`, `restart`, `reboot`, `status` (the worker states, the work item, the unused state), `dismiss` (with `--idle`; FAC-M5b names it `--unused`) | FAC-M4 |
 | `worker` (new, list, reset, stop, resume, summon, watch) | FAC-M4 |
+| `refresh` (restart live workers, then the coordinator, at their idle prompts) | Built in this version |
 | `look`, `send` (live sessions) | Built in this version |
 | `note` (short session notes) | Built in this version |
 | `worker recover` | FAC-M5 |

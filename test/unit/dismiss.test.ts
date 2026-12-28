@@ -796,6 +796,9 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     const output = await outputOf({ ...made, deps: changingDeps(made, seedFiles) }, { words: ['alpha'], yes: true });
     expect(output.failed).toBe(false);
     expectFilesIn(made, `${REVIEWS}/alpha`);
+    expect(textOf(output)).toContain(`Moved 2 inbox files to ${REVIEWS}/alpha: review.md, sub.`);
+    expect(textOf(output)).toContain(`Moved the notes file notes.md to ${REVIEWS}/alpha.`);
+    expect(output.json).toMatchObject({ workers: [{ inbox: ['review.md', 'sub'], notes: ['notes.md'] }] });
   });
 
   it('keeps the files of the other workers', async () => {
@@ -1541,9 +1544,16 @@ describe('dismiss ID --yes: the second look at the commits', () => {
 
   it('frees the worker when HEAD leaves its branch and a branch holds the new commit', async () => {
     const headBranches: Record<string, string | null> = {};
-    const made = await make({ workers: [{ id: 'alpha' }], git: { headBranches, onBranches: [HEAD] } });
-    const output = await outputOf({ ...made, deps: changingDeps(made, () => { Object.assign(headBranches, DETACHED); }) }, { words: ['alpha'], yes: true });
+    const heads: Record<string, string> = { [ALPHA]: HEAD };
+    const made = await make({ workers: [{ id: 'alpha' }], git: { heads, headBranches, onBranches: [OLDER] } });
+    const deps = changingDeps(made, () => {
+      Object.assign(headBranches, DETACHED);
+      heads[ALPHA] = OLDER;
+    });
+    const output = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true });
     expect(output.failed).toBe(false);
+    expect(textOf(output)).toContain(`The commit ${OLDER} stays on another branch.`);
+    expect(output.json).toMatchObject({ workers: [{ branch: null, head: OLDER }] });
     expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
