@@ -1809,6 +1809,15 @@ describe('init: a project URL', () => {
       }
     });
 
+    it('keeps and names a clone when it cannot tell if a tag came from the clone', async () => {
+      const deps = cloneSetup({ taggedCommits: ['/w/node/api'] }, URL_DOCS);
+
+      const result = await runInit(deps, options({ projects: [URL_API, URL_DOCS] }));
+
+      expect(deps.files.get('/w/node/api/README.md')).toBe('cloned');
+      expect(messageOf(result)).toContain('These clones could not be removed: /w/node/api (cannot tell if its tags came from the clone).');
+    });
+
     it('keeps a clone of this run when git cannot read its changes', async () => {
       const deps = cloneSetup({ ignoredReadFails: { '/w/node/api': 'fatal: index file corrupt' } }, URL_DOCS);
 

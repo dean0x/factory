@@ -1097,20 +1097,29 @@ export const ignoredFilesOf = async (deps: Deps, dir: string, maxCount: number):
 };
 
 /**
- * True when the clone at `dir` holds only what `git clone` made: no changed, new or ignored file, and no commit or stash entry that
- * its remote does not have.
+ * True when the clone at `dir` has no changed, new or ignored file and no commit outside its remote branches.
+ * A tag outside those branches can come from the clone or from a later change. In this case the undo must keep the clone.
  */
 export const cloneIsUnchanged = async (deps: Deps, dir: string): Promise<CliResult<boolean>> => {
   const git = gitAt(deps, dir);
   const what = `read the changes of ${dir}`;
-  for (const words of [
-    ['status', '--porcelain', '-z', '--ignored', '--untracked-files=normal'],
-    ['rev-list', '--max-count=1', '--all', '--not', '--remotes', '--tags'],
-  ]) {
+  const hasOutput = async (words: readonly string[]): Promise<CliResult<boolean>> => {
     const result = await git(words);
     if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
     if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
-    if (result.value.stdout !== '') return ok(false);
-  }
-  return ok(true);
+    return ok(result.value.stdout !== '');
+  };
+
+  const files = await hasOutput(['status', '--porcelain', '-z', '--ignored', '--untracked-files=normal']);
+  if (!files.ok) return files;
+  if (files.value) return ok(false);
+
+  const outsideRemotes = ['rev-list', '--max-count=1', '--all', '--not', '--remotes'];
+  const commits = await hasOutput(outsideRemotes);
+  if (!commits.ok) return commits;
+  if (!commits.value) return ok(true);
+
+  const outsideTags = await hasOutput([...outsideRemotes, '--tags']);
+  if (!outsideTags.ok) return outsideTags;
+  return outsideTags.value ? ok(false) : failure('cannot tell if its tags came from the clone');
 };
