@@ -519,8 +519,8 @@ describe('dismiss: a git repo of its own below tracked files', () => {
 
 describe('dismiss: an open "git am" of the work copy', () => {
   const folder = `${adminOf('alpha')}/rebase-apply`;
-  const withPatches = async (marker: string): Promise<Made> => {
-    const made = await make({ workers: [{ id: 'alpha' }], git: { gitDirs: { [ALPHA]: adminOf('alpha') } } });
+  const withPatches = async (marker: string, setup: Setup = {}): Promise<Made> => {
+    const made = await make({ workers: [{ id: 'alpha' }], ...setup, git: { gitDirs: { [ALPHA]: adminOf('alpha') } } });
     for (const name of [marker, '0002', '0001', 'next']) made.deps.seed(`${folder}/${name}`, '1\n');
     return made;
   };
@@ -533,6 +533,30 @@ describe('dismiss: an open "git am" of the work copy', () => {
     const freed = await outputOf(made, { words: ['alpha'], yes: true });
     expect(textOf(freed)).toContain(`The removal deleted the patches of the open "git am" in ${folder}: 0001, 0002.`);
     expect(freed.json).toMatchObject({ freed: true, workers: [{ patches: ['0001', '0002'] }] });
+  });
+
+  it('names the patches in the idle list and after the pick', async () => {
+    const made = await withPatches('applying', { piped: 'alpha\n' });
+    const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));
+    expect(made.deps.written.join('')).toContain(`alpha: The removal deletes the patches of the open "git am" in ${folder}: 0001, 0002.`);
+    expect(textOf(output)).toContain(`The removal deleted the patches of the open "git am" in ${folder}: 0001, 0002.`);
+  });
+
+  it('names them as deleted when a removal fails after git deleted its own folder of the work copy', async () => {
+    const made = await withPatches('applying');
+    let removed = false;
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args.includes('worktree')) {
+        removed = true;
+        await made.deps.fs.remove(folder);
+        return exited(128, '', 'error: failed to delete the folder\n');
+      }
+      return removed && args.includes('--is-inside-work-tree') && args.includes(ALPHA)
+        ? exited(128, '', 'fatal: not a git repository (or any of the parent directories): .git\n')
+        : made.deps.run(command, args, options);
+    } };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain(`The removal deleted the patches of the open "git am" in ${folder}: 0001, 0002.`);
   });
 
   it('says nothing for the folder of a rebase', async () => {
