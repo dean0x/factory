@@ -144,7 +144,8 @@ const commitsOnNoBranch = async (deps: Deps, { clone, workCopy }: CopyPlace, hea
       : [
           {
             reason: `the commit ${head.slice(0, SHORT_ID_CHARS)} is on no branch`,
-            remedy: `Put it on a branch with "git -C ${shellWord(workCopy)} switch -c NAME".`,
+            // This form also works while a rebase is open, when git refuses a switch of the branch.
+            remedy: `Put it on a branch with "git -C ${shellWord(workCopy)} branch NAME ${head}".`,
           },
         ],
   );

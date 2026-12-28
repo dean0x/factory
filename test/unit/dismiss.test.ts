@@ -689,7 +689,7 @@ describe('dismiss ID: the work that the removal would lose', () => {
     [
       'the commits are on no branch',
       { headBranches: { [ALPHA]: null } },
-      `the commit ${HEAD.slice(0, 12)} is on no branch. Put it on a branch with "git -C ${ALPHA} switch -c NAME".`,
+      `the commit ${HEAD.slice(0, 12)} is on no branch. Put it on a branch with "git -C ${ALPHA} branch NAME ${HEAD}".`,
     ],
   ];
 
@@ -1807,7 +1807,7 @@ describe('dismiss ID --yes: the second look at the commits', () => {
     expect(error.message).toContain(`the commit ${OLDER.slice(0, 12)} is on no branch`);
     expect(error.message).toContain('Done before this fault: ended the pane');
     expect(error.message).toContain(`Left: remove the work copy ${ALPHA}`);
-    expect(error.hint).toBe(`Put it on a branch with "git -C ${ALPHA} switch -c NAME". Run "factory dismiss alpha --yes" again.`);
+    expect(error.hint).toBe(`Put it on a branch with "git -C ${ALPHA} branch NAME ${OLDER}". Run "factory dismiss alpha --yes" again.`);
     expect(removals(made)).toEqual([]);
     expect(await recordState(made, 'alpha')).toBe('valid');
     expect(lineExists(made, 'alpha')).toBe(true);

@@ -173,14 +173,14 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     const stopped = await lab.factory('dismiss', ['alpha', '--yes']);
     expect(stopped.code, stopped.stderr).toBe(1);
     expect(stopped.stdout).toContain(`the commit ${head.slice(0, 12)} is on no branch`);
-    expect(stopped.stdout).toContain('switch -c NAME');
+    expect(stopped.stdout).toContain(`branch NAME ${head}`);
     await expectIntact('alpha');
 
-    const named = await lab.box.git(copyOf('alpha'), ['switch', '-q', '-c', 'kept']);
+    const named = await lab.box.git(copyOf('alpha'), ['branch', 'kept', head]);
     expect(named.code, named.stderr).toBe(0);
     const freed = await lab.factory('dismiss', ['alpha', '--yes']);
     expect(freed.code, freed.stderr).toBe(0);
-    expect(freed.stdout).toContain(`The branch kept stays at the commit ${head}.`);
+    expect(freed.stdout).toContain(`The commit ${head} stays on another branch.`);
     const kept = await lab.box.git(cloneOf(), ['rev-parse', '--verify', 'refs/heads/kept']);
     expect(kept.stdout.trim()).toBe(head);
   }, LIFECYCLE_CASE_MS);
@@ -232,6 +232,24 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     const [ref] = /refs\/factory\/kept\/alpha\/[0-9a-f]{12}/.exec(freed.stdout) ?? [];
     const kept = await lab.box.git(cloneOf(), ['show', `${ref}:aside.txt`]);
     expect(kept.stdout).toBe('put aside\n');
+  }, LIFECYCLE_CASE_MS);
+
+  it('gives a step for a commit on no branch that works while a rebase is open', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await commitWork('alpha');
+    const amend = 'git commit -q --amend --allow-empty -m changed && false';
+    expect((await lab.box.git(copy, ['rebase', '-q', '--exec', amend, 'HEAD~1'])).code).not.toBe(0);
+
+    const stopped = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(stopped.code, stopped.stderr).toBe(1);
+    const [, folder = '', head = ''] = /"git -C (\S+) branch NAME ([0-9a-f]{40})"/.exec(stopped.stdout) ?? [];
+    const named = await lab.box.git(folder, ['branch', 'kept', head]);
+    expect(named.code, named.stderr).toBe(0);
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    expect((await lab.box.git(cloneOf(), ['rev-parse', '--verify', 'refs/heads/kept'])).stdout.trim()).toBe(head);
   }, LIFECYCLE_CASE_MS);
 
   it('keeps the commit that only ORIG_HEAD names, in a repo that writes no log', async () => {
