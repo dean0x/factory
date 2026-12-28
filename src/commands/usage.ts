@@ -48,7 +48,7 @@ const usageViewOf = (read: UsageRead) => {
         forecast: { fiveHour: forecastFactsOf(row.forecast.five_hour), sevenDay: forecastFactsOf(row.forecast.seven_day) },
       }] : []) ?? null,
       noLimit: rows?.flatMap((row) => row.has_limit ? [] : [row.id]) ?? null,
-      noPercent: limits?.noPercent.map(({ id, prompts }) => ({ id, prompts30d: prompts })) ?? null,
+      noPercent: limits?.noPercent.map(({ id, prompts, usedBefore }) => ({ id, prompts30d: prompts, usedBefore })) ?? null,
       skippedProviders: limits?.skippedProviders ?? null,
       d7: rolling === null ? null : windowFactsOf(rolling.d7),
       d30: rolling === null ? null : windowFactsOf(rolling.d30),
@@ -177,8 +177,9 @@ const providerLines = ({ id, fiveHour, sevenDay, forecast }: LimitFacts, width: 
 
 type NoPercentFacts = NonNullable<UsageFacts['noPercent']>[number];
 
-const noPercentLines = ({ id, prompts30d }: NoPercentFacts, width: number): string[] => {
-  const use = `${names.noPercentLabels[id]} ${prompts30d === null ? 'no data yet' : `30d prompts: ${prompts30d}`}`;
+const noPercentLines = ({ id, prompts30d, usedBefore }: NoPercentFacts, width: number): string[] => {
+  const noData = usedBefore ? 'no data now' : 'no data yet';
+  const use = `${names.noPercentLabels[id]} ${prompts30d === null ? noData : `30d prompts: ${prompts30d}`}`;
   const whole = `${use} ${names.noPercentText}`;
   return whole.length <= width ? [whole] : [use, `  ${names.noPercentText}`];
 };
@@ -291,24 +292,28 @@ const joinedModels = (d7: WindowFacts | null, d30: WindowFacts | null): readonly
 const outsideJoin = (window: WindowFacts | null, joined: number): number =>
   window === null ? 0 : Math.max(0, window.modelsOther - (joined - window.models.length));
 
+const sumOf = (values: readonly (number | null)[]): number => values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+const restOf = (window: WindowFacts | null, shown: readonly (number | null)[]): number | null =>
+  window === null ? null : Math.max(0, window.in + window.out - sumOf(shown));
+
 const modelLines = ({ d7, d30 }: UsageFacts, width: number, budget: number): readonly OutLine[] => {
   const rows = joinedModels(d7, d30);
-  const unlisted = BigInt(Math.max(outsideJoin(d7, rows.length), outsideJoin(d30, rows.length)));
-  const allFit = unlisted === 0n && rows.length + 2 <= budget;
+  const allListed = outsideJoin(d7, rows.length) === 0 && outsideJoin(d30, rows.length) === 0;
+  const allFit = allListed && rows.length + 2 <= budget;
   const shown = allFit ? rows : rows.slice(0, Math.max(0, budget - 3));
   const counts = (seven: number | null, thirty: number | null) => [tokensOf(seven, d7), tokensOf(thirty, d30)] as const;
   const total = counts(d7 === null ? null : d7.in + d7.out, d30 === null ? null : d30.in + d30.out);
-  const values = shown.map(({ model, seven, thirty }) => ({ model, counts: counts(seven, thirty) }));
+  // With no model row, this row would repeat the total.
+  const others = allFit || shown.length === 0 ? [] : [{
+    model: 'Others', counts: counts(restOf(d7, shown.map((row) => row.seven)), restOf(d30, shown.map((row) => row.thirty))),
+  }];
+  const values = [...shown.map(({ model, seven, thirty }) => ({ model, counts: counts(seven, thirty) })), ...others];
   const title = ['Model', '7d', '30d'];
   const sevenWidth = Math.max(2, total[0].length, ...values.map((row) => row.counts[0].length));
   const thirtyWidth = Math.max(3, total[1].length, ...values.map((row) => row.counts[1].length));
   const modelWidth = Math.min(names.modelChars, width - sevenWidth - thirtyWidth - 4);
   const table = tableLines(title, [...values.map((row) => [displayLine(row.model, modelWidth), ...row.counts]), ['Total', ...total]]);
-  const more = unlisted + BigInt(rows.length - shown.length);
-  return [
-    ...(shown.length === 0 ? table.slice(1) : table),
-    ...(more > 0n ? [{ level: 'text' as const, text: `${more} more models` }] : []),
-  ];
+  return shown.length === 0 ? table.slice(1) : table;
 };
 
 const textLine = (text: string): OutLine => ({ level: 'text', text });

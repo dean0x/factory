@@ -109,7 +109,7 @@ describe('factory node (built binary)', () => {
     const result = await node('add-child', join(box.root, 'nowhere'));
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('no factory.yaml found there');
-    expect(result.stderr).toContain('Start the child. Then run "factory node add-child" again.');
+    expect(result.stderr).toContain('For a new child, run "factory init" in the project folder of the child first: it prints the folder to add. Then run "factory node add-child" again.');
   });
 
   it('exits 1 for this home as a child, and for a folder with no factory above it', async () => {
@@ -349,10 +349,10 @@ describe('factory node tree (built binary)', () => {
     expect(text.code).toBe(0);
     const lines = text.stdout.split('\n').filter((line) => line !== '').map(withoutMark);
     expect(lines[0]).toBe('CHECK: top (layer 3): nodes 2, unknown 1, mismatch 0, warnings 0');
-    expect(lines[2]).toBe('    web  unknown: the child has no report file  reported by mid');
+    expect(lines[2]).toBe('    web  unknown: the child has no report file: run "factory status" in that factory folder  reported by mid');
     const tree = await treeJson();
     expect(tree.verdict).toBe('check');
-    expect(tree.nodes[1]).toMatchObject({ state: 'unknown', reason: 'the child has no report file', report: { id: 'web', age: null } });
+    expect(tree.nodes[1]).toMatchObject({ state: 'unknown', reason: 'the child has no report file: run "factory status" in that factory folder', report: { id: 'web', age: null } });
   });
 
   it('shows a child that shows another id as a mismatch, and reads nothing below it', async () => {

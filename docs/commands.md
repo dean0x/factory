@@ -245,7 +245,7 @@ factory start
 
 `start` starts a tmux session with the id of the node. It works from the factory folder, from `coordinator/` and from a project clone. The coordinator runs in the window `view`, in the folder `coordinator/` of the factory folder. If that folder is missing, `start` exits with code 3 and names `factory upgrade --overwrite context`. The session option `@factory_home` and the variable `FACTORY_HOME` name the factory folder. The coordinator runs in auto permission mode, with one `--add-dir` for the state folder `.factory/` and one for each project. There is no `--add-dir` for the top of the factory folder. It runs with the `PATH` of the shell that ran `start`, not the `PATH` of a tmux server that started before. The window `workers` is empty.
 
-`start` puts back missing lines of the share list in the root `.gitignore` and prints them. It warns and goes on when Git tracks a file that must stay on this machine, when Git does not ignore a private file, or when the factory folder has no git repo. If the folder of a project is missing, `start` warns, and the session does not get it.
+`start` puts back missing lines of the share list in the root `.gitignore` and prints them. It warns and goes on when Git tracks a file that must stay on this machine, when Git does not ignore a private file, or when the factory folder has no git repo. If the folder of a project is missing, `start` warns before the session starts, and the session does not get it.
 
 `start` renders a managed block again when the package or a setting changed its text. It keeps a block that you edited and names the command that updates it. It also renders the setup text (see "The setup text").
 
@@ -489,7 +489,7 @@ In your own pane, `--compact` can queue `/compact` without an input box. If you 
 
 For a plain send, Factory checks that the same session is still in front. It does not wait for an idle session. Claude Code can put the text in its queue. A text that starts with `/` can run as a command and end as `UNCONFIRMED`. An unknown session file format or a queue record with no text can also give `UNCONFIRMED`.
 
-Use `--clear` to clear the session before the text. Factory checks up to 30 times for idle and up to 10 times for a new session in the same process. It waits one second between checks. There is no total time limit. Factory waits for background work to finish before it clears the session. It does not check if the target is the caller pane. Do not end the command early. The session can clear before Factory sends the text.
+Use `--clear` to clear the session before the text. Factory checks up to 30 times for idle and up to 10 times for a new session in the same process. It waits one second between checks. There is no total time limit. Factory clears the session only from the idle state. It waits for a turn, an open question and background work to end. A `factory watch` in the background of the session is background work too. If the session is not idle in this time, the command stops and clears nothing. Factory reads the state again just before the keys. It cannot see work that starts after that read. It does not check if the target is the caller pane. Do not end the command early. The session can clear before Factory sends the text.
 Use `--compact` to send `/compact`, with or without a task. Factory waits for another pane to be at its prompt. A session with only background work can take `/compact`. Use `factory send "$TMUX_PANE" --compact` to queue a compact in your own pane without that wait. Do not combine `--clear` and `--compact`.
 A compact receipt shows only that the keys went to the pane. It does not prove that the compact completed. If you give a task, Factory reports its receipt separately. If the compact send fails or is uncertain, Factory does not send the task.
 
@@ -539,7 +539,7 @@ The mod passes its options to both the board read and the refresh. It does not s
 
 The program defaults to `tokenmeter` on `PATH`. If you supply a path, use an absolute path to a regular file with an execute bit. Do not add arguments. Use an absolute path for a custom data folder. If you omit `--usage-data-dir`, tokenmeter uses its default. Do not use `--home` with `status --usage`.
 
-The panel shows seven-day limits, the hourly burn rate, five-hour limits when available, rolling token totals and tokens by model. An unknown burn rate shows `burn ?`. Devin gives no percent, so its line shows the prompts of the last 30 days. This line needs tokenmeter 0.15.0 or newer. The `7d in`, `7d out`, `30d in` and `30d out` highlights compare the current totals with earlier full windows of the same length. Each comparison shows a bar from the lowest to the highest earlier total, with a mark at their average. The panel also shows 7-day cache hit rates for Claude and Codex.
+The panel shows seven-day limits, the hourly burn rate, five-hour limits when available, rolling token totals and tokens by model. An unknown burn rate shows `burn ?`. Devin gives no percent, so its line shows the prompts of the last 30 days. This line needs tokenmeter 0.15.0 or newer. The `7d in`, `7d out`, `30d in` and `30d out` highlights compare the current totals with earlier full windows of the same length. Each bar goes from the lowest to the highest total of these windows, with the current window included. The mark shows the current window. An incomplete or unknown current total stays out of the bar and gives no mark. If some models do not fit, the row `Others` holds the rest of the total. The panel also shows 7-day cache hit rates for Claude and Codex.
 
 `--json` prints `factory.usage/v1`. Status exits 0 for an accepted answer, 1 when there is no usable answer, and 2 for invalid options. For the marks and the result states, see [the usage panel design](design.md#411-sessions-in-tmux-workers-view-and-the-lifecycle).
 
@@ -888,7 +888,7 @@ A bad address gives exit code 2. These cases give exit code 1 and name a remedy:
 
 `node children` pings each child and shows its state. The state is `ok` when the child answers with the id that the config lists. It is `mismatch` when the child answers with another id, and `unknown` when it does not answer. `node children --json` has the same states, and `factory doctor` fails the check `children` for a `mismatch`.
 
-The ping reads only the `factory.yaml` of the child. A child whose `factory.yaml` is absent, can not be read or is not valid shows `unknown` with a fixed reason and no key names. `add-child` refuses such a child with exit code 1. Run `factory doctor` in the child folder to see the detail.
+The ping reads only the `factory.yaml` of the child. A child whose `factory.yaml` is absent, can not be read or is not valid shows `unknown` with a fixed reason and no key names. `add-child` refuses such a child with exit code 1. If the child has no `factory.yaml`, run `factory init` in the project folder of the child first. It prints the folder to add. In the other cases, run `factory doctor --home DIR` with the folder of the child to see the detail.
 
 A node on layer 1 or above can hold workers. A node on layer 2 or above holds workers and child nodes at the same time. A worker is on layer 0. `factory worker new` works on every layer from 1, and the worker file `.factory/roles/worker.md` is written on every layer from 1.
 
@@ -932,7 +932,7 @@ Every failure prints `cannot send to ID: REASON` and one remedy line that names 
 | 0 | The file is written. | Tell the child to read the file. |
 | 1 | A fault of the file system, for example no `.factory` folder in the child. Or the id of the child differs from the config. | Check the folder, its rights and the free space. For another id, run `factory node children`. Fix the child, or run `factory node remove-child ID` and add it again. If the message names a file, delete it with `rm`. |
 | 2 | The command line or the file is wrong: the id is not a child, `--file` is absent, or FILE is bad. | Run `factory node children` for the ids. Fix the file. Run the command again. |
-| 3 | Not ready: the child does not answer. | Start the child. Run the command again. |
+| 3 | Not ready: the child does not answer. | Run `factory node children` to see the reason. Repair the child. Run the command again. |
 The session name is the id of the child. A reader can see a partial file during the write, because the command creates the file in place. Tell the child about the file after the command ends.
 
 ### Show the tree of child nodes
@@ -950,7 +950,7 @@ The first line is the verdict line: `OK:` or `CHECK:`, the id, the layer, and th
 CHECK: top (layer 3): nodes 3, unknown 1, mismatch 0, warnings 0
   mid  ok  workers 0, in progress 0, requests 0, children 2  12s
     web  ok  workers 2, in progress 1, requests 0, children 0  8s  reported by mid
-    api  unknown: the child has no report file  reported by mid
+    api  unknown: the child has no report file: run "factory status" in that factory folder  reported by mid
 ```
 
 The state of a line is one of these:
@@ -1248,7 +1248,7 @@ A factory from an earlier version can hold files in `.factory/merge/packets/` an
 
 `upgrade` adds a block that its file lacks in two cases. The first case is the block `setup` or `setup-worker`, when the setup file holds text. The second case is a block that the factory marker `.factory/node.json` never recorded, when its file is there. Such a block is new in this version of the package. `upgrade` puts a new block before the block `setup` or `setup-worker`, which stays last. A file that has no such block gets the new block at its end. A block that the marker records, but that the file lacks, stays missing. `upgrade` takes it for a block that you removed. It prints a warning that names `factory upgrade --overwrite <block>`, and that command adds the block. `doctor` gives the same warning. For a block of the second case, `doctor` names `factory upgrade`. For a block whose file is not there, `doctor` names `factory upgrade --overwrite <block>`. A marker with no list of blocks counts every block as recorded. A block that the marker records under an old name counts as recorded.
 
-The `coordinator`, `manager` and `worker` blocks have versions 15, 7 and 11. The `context` and `worker-context` blocks have version 4. The `setup` and `setup-worker` blocks have version 1.
+The block versions are `coordinator` 16, `manager` 8, `worker` 12, `context` 5, `worker-context` 5, `setup` 1 and `setup-worker` 1.
 
 The block `coordinator` holds the commands for the workers, the pull requests, the board and the decisions, and a list of the state files. The block `manager` holds the commands for the child nodes and the workers. The block `context` tells the coordinator or manager how to see the context of a worker, how to clear or compact it, and how to compact its own session. The block `worker-context` tells a worker where it finds its percent and its resume file.
 

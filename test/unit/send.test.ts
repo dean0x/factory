@@ -411,8 +411,14 @@ it('does not clear when a shell is in front of the session at the end of the wai
 });
 
 it('does not clear when the pane shows a dialog', async () => {
-  await fixture({ tmuxFault: 'choices', rows: () => [{ status: 'waiting' }] }).send(clear, 3,
+  await fixture({ tmuxFault: 'choices' }).send(clear, 3,
     'NOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n', 0);
+});
+
+it('does not clear while the session waits for an answer, and names the pane', async () => {
+  const { send, deps } = fixture({ rows: () => [{ status: 'waiting' }] });
+  await send(clear, 3, 'NOT SENT a1: the session waits for an answer in pane %1\n', 0);
+  expect(deps.sleeps).toHaveLength(29);
 });
 
 it('reports a proven clear but no text when a shell is in front of the new session', async () => {
@@ -575,10 +581,31 @@ it('does not compact when another turn starts before the keys', async () => {
   expect(deps.sleeps).toEqual([]);
 });
 
-it('still waits for background work before a clear', async () => {
-  const { send, deps } = fixture({ rows: () => [{ status: 'busy' }] });
+it.each(['busy', 'shell'])('never clears a session with background work in the state %s', async (status) => {
+  const { send, deps } = fixture({ rows: () => [{ status }] });
   deps.seed(pathOf(id), endedTurn);
-  await send(clear, 3, 'NOT SENT a1: the session is still busy\n', 0);
+  await send(clear, 3, 'NOT SENT a1: background work still runs in the session\n', 0);
+  expect(deps.sleeps).toHaveLength(29);
+});
+
+it('clears once after the background work ends', async () => {
+  const { send, deps } = fixture({ rows: (list, count) => count > 0 ? [{ sessionId: nextId }] : [{ status: list < 4 ? 'shell' : 'idle' }] });
+  await send(clear, 0, 'SENT a1\n', 2);
+  expect(deps.now().getTime() - now.getTime()).toBe(3000);
+});
+
+it.each([
+  ['waiting', 'the session waits for an answer in pane %1'],
+  ['busy', 'the session is still busy'], ['shell', 'background work still runs in the session'], ['unknown', 'the session is not idle'],
+])('does not clear a session that changes to %s before the keys', async (status, reason) => {
+  const { send, deps } = fixture({ rows: (list) => [{ status: list === 1 ? 'idle' : status }] });
+  await send(clear, 3, `NOT SENT a1: ${reason}\n`, 0);
+  expect(deps.sleeps).toEqual([]);
+});
+
+it('never clears a session with an unknown state', async () => {
+  const { send, deps } = fixture({ rows: () => [{ status: 'later-state' }] });
+  await send(clear, 3, 'NOT SENT a1: the session is not idle\n', 0);
   expect(deps.sleeps).toHaveLength(29);
 });
 

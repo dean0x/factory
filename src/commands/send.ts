@@ -28,6 +28,7 @@ const clearFlag = flagText(flags.clear);
 const compactFlag = flagText(flags.compact);
 const thenAgain = 'Then try again.';
 const busy = 'the session is still busy';
+const backgroundWork = 'background work still runs in the session';
 const notIdle = 'the session is not idle';
 const noNewSession = 'no new session after /clear';
 const conversationChanged = 'the conversation changed';
@@ -36,10 +37,18 @@ type Target = LiveSession & { readonly paneId: string };
 type FixedAction = typeof flags.clear | typeof flags.compact;
 
 /** Like look and watch, a busy session with an ended turn has only background work. */
-const atCompactPrompt = async (deps: Deps, target: Target): Promise<boolean> => {
-  if (target.state !== states.busy) return target.state === states.idle || target.state === states.shell;
+const hasOnlyBackgroundWork = async (deps: Deps, target: Target): Promise<boolean> => {
+  if (target.state !== states.busy) return target.state === states.shell;
   const turn = await readWatchTurn(deps, target);
   return turn.ok && turn.value.turnEnded;
+};
+
+/** Why the session cannot take the line now, or null. A compact keeps background work, and a clear waits for it. */
+const blockerOf = async (deps: Deps, target: Target, action: FixedAction): Promise<string | null> => {
+  if (target.state === states.idle) return null;
+  if (action === flags.clear && target.state === states.waiting) return `the session waits for an answer in pane ${target.paneId}`;
+  if (await hasOnlyBackgroundWork(deps, target)) return action === flags.clear ? backgroundWork : null;
+  return action === flags.clear && target.state === states.busy ? busy : notIdle;
 };
 
 type TakenStatus = 'sent' | 'queued';
@@ -161,15 +170,14 @@ const requireSameConversation = async (deps: Deps, target: Target, before?: Fixe
   if (current.value.sessionId !== target.sessionId) {
     return before === flags.clear ? clearTargetChanged(target.paneId) : failure(conversationChanged);
   }
-  if (before === flags.compact && !(await atCompactPrompt(deps, current.value))) return failure(notIdle);
-  return requireInFront(current.value);
+  const blocker = before === undefined ? null : await blockerOf(deps, current.value, before);
+  return blocker === null ? requireInFront(current.value) : failure(blocker);
 };
 
-/** Wait for a target that can take a fixed line. A clear also checks the screen for a dialog. */
+/** Wait for a target that can take a fixed line. */
 const waitForIdle = async (deps: Deps, target: Target, action: FixedAction): Promise<CliResult<Target>> => {
   let row = target;
-  const waitReason = action === flags.clear ? busy : notIdle;
-  let reason = waitReason;
+  let reason: string = notIdle;
   for (let attempt = 0; attempt < idleAttempts; attempt += 1) {
     if (attempt > 0) {
       await deps.sleep(intervalMs);
@@ -183,9 +191,10 @@ const waitForIdle = async (deps: Deps, target: Target, action: FixedAction): Pro
         return action === flags.clear ? clearTargetChanged(target.paneId) : failure(conversationChanged);
       }
       row = current.value;
-      reason = waitReason;
     }
-    if (action === flags.clear ? row.state !== states.busy : await atCompactPrompt(deps, row)) return ok(row);
+    const blocker = await blockerOf(deps, row, action);
+    if (blocker === null) return ok(row);
+    reason = blocker;
   }
   return failure(reason);
 };

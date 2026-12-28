@@ -222,14 +222,15 @@ describe('the Devin use', () => {
   const others = ['claude', 'codex', 'cursor', 'kimi'];
 
   it.each([
-    ['no token count', devinLimit(), 12],
-    ['token counts', devinLimit({ in: 33, out: 21, prompts_without_count: 2, estimated: true }), 12],
-    ['zero prompts', devinLimit({ in: 0, out: 0, prompts: 0 }), 0],
-    ['no use object', devinLimit({}, { use_d30: null }), null],
-    ['a last limit', devinLimit({}, { last_limit: { at: data.collect.at, retry_at: null } }), 12],
-  ])('keeps the 30d prompts with %s', (_name, row, prompts) => {
+    ['no token count', devinLimit(), 12, false],
+    ['token counts', devinLimit({ in: 33, out: 21, prompts_without_count: 2, estimated: true }), 12, false],
+    ['zero prompts', devinLimit({ in: 0, out: 0, prompts: 0 }), 0, false],
+    ['no use object', devinLimit({}, { use_d30: null }), null, false],
+    ['a last limit', devinLimit({}, { last_limit: { at: data.collect.at, retry_at: null } }), 12, true],
+    ['a prompt with no full count', devinLimit({}, { last_uncounted_at: data.collect.at }), 12, true],
+  ])('keeps the 30d prompts with %s', (_name, row, prompts, usedBefore) => {
     const limits = limitsOf(row);
-    expect(limits?.noPercent).toEqual([{ id: 'devin', prompts }]);
+    expect(limits?.noPercent).toEqual([{ id: 'devin', prompts, usedBefore }]);
     expect(limits?.rows.map(({ id }) => id)).toEqual(others);
     expect(limits?.skippedProviders).toBe(0);
   });

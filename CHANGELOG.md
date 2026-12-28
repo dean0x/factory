@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-28
+
+`factory send --clear` now clears only an idle session. The usage bars include the current window, and the messages for child nodes name the right next command.
+
+**To update**
+
+If you have 0.11.0, install the new version: `npm install --global @dean0x/factory@latest`. This release changes no agent text, so `factory upgrade` is not necessary. If you come from an earlier version, follow "To update" in the notes of 0.11.0.
+
+### Changed
+
+- The bars of the `7d` and `30d` highlights include the current window, and the mark shows it. Before, the mark showed the average of the earlier windows. An incomplete or unknown current total stays out of the bar and gives no mark.
+- In the usage panel, the row `Others` holds the use of the models that have no row. It replaces the line `N more models`.
+- The Devin line says `no data now` if the meter has an older Devin record, and `no data yet` if it has none. `factory status --usage --json` adds `usedBefore` to each `noPercent` row.
+
+### Fixed
+
+- `send --clear` clears a session only from the idle state, and reads the state again just before the keys. If a turn or background work runs, if a question is open, or if the state is not known, it stops with `NOT SENT` and clears nothing. Two new reasons name background work and an open question.
+- `docs/commands.md` and `docs/design.md` name the current versions of the blocks.
+- `node add-child` on a folder with no `factory.yaml` says to run `factory init` in the project folder of the child first. For another fault of that file, it names `factory doctor --home DIR`. Before, both said to start the child.
+- `node send` to a child that does not answer names `factory node children` for the reason. It does not say to start the child.
+- A child with no report file is `unknown` in `node tree` and in the report file of this node. The reason now names the repair: run `factory status` in the folder of the child.
+- `start` prints the warnings about a missing project folder, a conversation that does not resume and a proxy before the session starts. Before, a person in a terminal saw them only after they left the session.
+
 ## [0.11.0] - 2026-12-28
 
 Watch any live session, send a full task, and wait for checks and merge in one call. Three older commands are gone.

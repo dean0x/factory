@@ -1528,7 +1528,8 @@ export const treeLimits = {
  * at most `reportLimits.maxTextChars` characters.
  */
 export const childReasons = {
-  noReport: 'the child has no report file',
+  noConfig: `no ${files.config} found there`,
+  noReport: `the child has no report file: run "${program} ${commands.status}" in that ${places.folder}`,
   reportWrongKind: 'a path of the report file is not of the kind that it must be',
   reportTooLarge: 'the report file is larger than the byte cap',
   reportNotJson: 'the report file is not valid JSON',

@@ -30,6 +30,18 @@ const bodyIn = (blocks: readonly BlockTemplate[], name: string): string => block
 const sectionOf = (text: string, heading: string): string =>
   text.split('\n## ').find((part) => part.startsWith(`${heading}\n`)) ?? '';
 
+it('names the version of each block in the docs', () => {
+  const docs = (name: string) => readFileSync(join(__dirname, '../../docs', name), 'utf8').split('\n');
+  const blocks = [...layer1Blocks, ...layer2Blocks];
+  const versions = [...new Set(blocks.map(({ name, version }) => `\`${name}\` ${version}`))].sort();
+  for (const [file, start] of [['commands.md', 'The block versions are '], ['design.md', '- **Block versions.** ']] as const) {
+    const line = docs(file).find((text) => text.startsWith(start)) ?? '';
+    expect([...line.matchAll(/`[a-z-]+` \d+/g)].map(([text]) => text).sort(), file).toEqual(versions);
+  }
+  const worker = blocks.find(({ name }) => name === 'worker');
+  expect(docs('token-budget.md').join('\n')).toContain(`software worker block (version ${worker?.version})`);
+});
+
 // A change of a text needs a new version of its block. This test fails until both change here.
 it('keeps the text and the version of each block', () => {
   const pins = [layer1Blocks, layer2Blocks].map((blocks) => blocks.filter(({ name }) => !name.startsWith('setup'))

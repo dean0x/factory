@@ -32,7 +32,6 @@ export interface Transport {
 const unknown = (reason: string, schema?: number): PingResult =>
   schema === undefined ? { kind: 'unknown', reason } : { kind: 'unknown', reason, schema };
 
-const NO_CONFIG = `no ${files.config} found there`;
 const CONFIG_UNREADABLE = `${files.config} could not be read`;
 const CONFIG_TOO_LARGE = `${files.config} is larger than ${maxFileBytes} bytes`;
 
@@ -49,7 +48,7 @@ export const pingFileHome = async (deps: Deps, home: string, registry: RecipeReg
     case 'valid':
       return { kind: 'known', id: state.value.core.node.id, layer: state.value.core.node.layer, schema: state.version };
     case 'missing':
-      return unknown(NO_CONFIG);
+      return unknown(childReasons.noConfig);
     case 'unparsable':
       return unknown(text === null ? CONFIG_UNREADABLE : `${files.config} does not parse: ${state.message}`);
     case 'invalid':

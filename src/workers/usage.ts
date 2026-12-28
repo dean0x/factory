@@ -114,12 +114,13 @@ const limit = z.discriminatedUnion('has_limit', [
 const promptCount = z.object({ prompts: count });
 const noPercentLimit = z.object({
   has_limit: z.literal(true), reason: z.literal(names.noPercentReason),
+  last_limit: z.object({ at: count }).nullable().catch(null), last_uncounted_at: count.nullable().catch(null),
   use_d30: z.union([promptCount.extend({ in: z.null(), out: z.null() }), promptCount.extend({ in: tokens, out: tokens })]).nullable(),
 });
 const limits = boundedList(z.unknown(), names.maxProviders).transform((raw) => {
   const ids = new Set<string>();
   const rows: (z.output<typeof limit> & { id: UsageProviderId })[] = [];
-  const noPercent: { readonly id: NoPercentId; readonly prompts: number | null }[] = [];
+  const noPercent: { readonly id: NoPercentId; readonly prompts: number | null; readonly usedBefore: boolean }[] = [];
   let skippedProviders = 0;
   for (const entry of raw) {
     const key = limitId.safeParse(entry);
@@ -129,7 +130,9 @@ const limits = boundedList(z.unknown(), names.maxProviders).transform((raw) => {
     ids.add(id);
     if (noPercentId(id)) {
       const row = noPercentLimit.safeParse(entry);
-      if (row.success) noPercent.push({ id, prompts: row.data.use_d30?.prompts ?? null });
+      if (!row.success) continue;
+      const { use_d30, last_limit, last_uncounted_at } = row.data;
+      noPercent.push({ id, prompts: use_d30?.prompts ?? null, usedBefore: last_limit !== null || last_uncounted_at !== null });
       continue;
     }
     if (!providerId(id)) {
@@ -285,11 +288,13 @@ export const usageIsFresh = (read: UsageRead, now: Date): boolean => {
   return age >= 0 && age <= names.staleAfterMs;
 };
 
+/** `n` counts the earlier full windows. The range covers them and `now`, the total of the current window. */
 export type UsageHighlightHistory = null | { readonly n: 0 } | {
   readonly n: number;
   readonly low: number;
   readonly high: number;
-  readonly avg: number;
+  /** Null if the current total is unknown or incomplete. Then the range covers only the earlier windows. */
+  readonly now: number | null;
   readonly markAt: (cells: number) => number | null;
 };
 type HistoryPair = Readonly<Record<'in' | 'out', UsageHighlightHistory>>;
@@ -316,22 +321,21 @@ export const usageHistoryOf = (read: UsageRead, key: HistoryWindow): HistoryPair
     windows.push({ in: input, out: output });
   }
 
+  const current = read.rolling?.[key];
   const rangeOf = (direction: 'in' | 'out'): UsageHighlightHistory => {
     const n = windows.length;
     if (n === 0) return { n: 0 };
-    const values = windows.map((totals) => totals[direction]);
+    const now = current?.complete === true ? current.total[direction] : null;
+    const values = [...windows.map((totals) => totals[direction]), ...(now === null ? [] : [now])];
     const low = Math.min(...values);
     const high = Math.max(...values);
-    const avg = Math.round(values.reduce((sum, value) => sum + value, 0) / n);
-    /** The bar cell of the average of the earlier windows. */
+    /** The bar cell of the current window. */
     const markAt = (cells: number): number | null => {
-      if (!Number.isSafeInteger(cells) || cells < 1) return null;
+      if (now === null || !Number.isSafeInteger(cells) || cells < 1) return null;
       const last = cells - 1;
-      if (high === low) return Math.floor(last / 2);
-      const index = Math.round((avg - low) / (high - low) * last);
-      return Math.max(0, Math.min(last, index));
+      return high === low ? Math.floor(last / 2) : Math.round((now - low) / (high - low) * last);
     };
-    return { n, low, high, avg, markAt };
+    return { n, low, high, now, markAt };
   };
   return { in: rangeOf('in'), out: rangeOf('out') };
 };
