@@ -25,6 +25,7 @@ import { createFakeDeps, exited, registerRoot, withFailingRemoves, type FakeDeps
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { psPanes } from '../helpers/ps-fake.js';
+import { draftScreen } from '../helpers/screens.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
 import { tmuxHandler, type PaneFixture, type PaneView, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -470,6 +471,26 @@ describe('dismiss: the commits that only a pseudo ref of the work copy names', (
     const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
     expect(error.message).toContain(`cannot read ${name} of ${ALPHA}: git exited with 128`);
     await expectKept(made);
+  });
+});
+
+describe('dismiss: an unsent draft in the input box of the pane', () => {
+  const withDraft = async (setup: Setup = {}): Promise<Made> =>
+    make({ ...setup, workers: [{ id: 'alpha' }], tmux: { panes: [workerPane('alpha', { screen: draftScreen('half a thought') })] } });
+
+  it('is named in the text and in the JSON document', async () => {
+    const made = await withDraft();
+    const { id } = paneOf(made, 'alpha');
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(output)).toContain(`Deleted the draft in the input box of ${id}: half a thought`);
+    expect(output.json).toMatchObject({ workers: [{ drafts: [{ pane: id, text: 'half a thought', deleted: true }] }] });
+  });
+
+  it('is named when a later step fails', async () => {
+    const made = await withDraft({ git: { worktreeRemoveFails: { [cloneOf('web')]: 'the work copy is locked' } } });
+    const { id } = paneOf(made, 'alpha');
+    await errorOf(made, { words: ['alpha'], yes: true });
+    expect(made.deps.warned).toContain(`Deleted the draft in the input box of ${id}: half a thought`);
   });
 });
 

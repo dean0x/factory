@@ -35,7 +35,7 @@ import { readPanes } from '../workers/panes.js';
 import { requireRecord, workCopyOf, type FolderWorkerRecord, type WorkerRemainder } from '../workers/registry.js';
 import { readStatus } from '../workers/status-read.js';
 import type { CopyWorkerStatus, WorkerState, WorkerStatus } from '../workers/status.js';
-import { requireOtherPane, stopStateText, type StopOutcome } from '../workers/stop.js';
+import { deletedDraftLine, draftFields, requireOtherPane, stopDrafts, stopStateText, type StopOutcome } from '../workers/stop.js';
 import type { WorkItem, WorkItemPort } from '../workers/work-items.js';
 import { shownOtherFiles, workerFilesIn, type WorkerFileList } from '../workers/worker-files.js';
 
@@ -173,7 +173,10 @@ const paneStepLines = ({ id, pane, running, state }: WorkerStatus): readonly Out
 const stoppedLines = (stopped: StopOutcome, id: string): readonly OutLine[] => {
   if (stopped.kind === 'no-pane') return [];
   const [words, panes] = stopped.kind === 'stopped' ? ['Ended the pane', stopped.paneId] : ['Closed the ended pane', stopped.paneIds.join(', ')];
-  return [text(`${words} ${panes} of the ${roles.worker} ${id}${stopStateText(stopped)}.`)];
+  return [
+    text(`${words} ${panes} of the ${roles.worker} ${id}${stopStateText(stopped)}.`),
+    ...stopDrafts(stopped).map((draft) => ({ ...text(deletedDraftLine(draft)), alwaysPrint: true })),
+  ];
 };
 
 /** A warning for each open item that names the worker. The free does not change the board. */
@@ -389,6 +392,7 @@ const workerFileFacts = (kept: WorkerFileList | null, remaining: WorkerRemainder
 /** What a free did, as the JSON document says it. */
 const freedFacts = ({ stopped, kept, remaining }: Pick<FreedWorker, 'stopped' | 'kept' | 'remaining'>) => ({
   ended: stopped.kind !== 'no-pane',
+  ...draftFields(stopDrafts(stopped)),
   movedTo: kept?.folder ?? null,
   ...workerFileFacts(kept?.files ?? null, remaining),
 });

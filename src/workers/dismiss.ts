@@ -37,7 +37,7 @@ import { layoutOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { readOwnLastSeen, removeLastSeen } from './last-seen.js';
 import { removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
-import { requireOtherPane, stopStateText, stopWorker, type StopOutcome } from './stop.js';
+import { deletedDraftLine, requireOtherPane, stopDrafts, stopStateText, stopWorker, type StopOutcome } from './stop.js';
 import { moveWorkerFiles, moveWorkerFilesBack, stayText, type KeptFiles } from './worker-files.js';
 
 /**
@@ -412,7 +412,10 @@ export const endAndFree = async <T>(
   progress.done.push(...stoppedStep(stopped.value));
   progress.left = left;
   const result = await withStateLock(deps, layoutOf(home), () => steps(progress));
-  return result.ok ? ok({ stopped: stopped.value, value: result.value }) : err(withStepsLeft(result.error, id, progress));
+  if (result.ok) return ok({ stopped: stopped.value, value: result.value });
+  // No result holds the drafts, so they are named here.
+  for (const draft of stopDrafts(stopped.value)) deps.warn(deletedDraftLine(draft));
+  return err(withStepsLeft(result.error, id, progress));
 };
 
 /** Delete the last-seen line that the worker owns, and then its record. They go last: each run needs them to find the worker. */
