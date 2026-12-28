@@ -14,9 +14,12 @@ import {
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf } from '../state/layout.js';
 import {
+  countOf,
   dismissLine,
   dismissYesLine,
+  fileListText,
   freeWorker,
+  ignoredRemovalText,
   lookAtWorkCopy,
   stashNoteOf,
   type DismissStop,
@@ -81,31 +84,20 @@ const stopLines = (stops: readonly DismissStop[]): readonly OutLine[] =>
 const stuckEnd = (id: string): OutLine =>
   text(`Nothing changed for the ${roles.worker} ${id}. After these steps, run "${commandText(dismissLine(id))}" again.`);
 
-/** The count of a list: "more than" the names that it holds when it reached the cap. No count for a list that the run could not read. */
-const countOf = (list: IgnoredList | null): string => {
-  if (list === null) return dismissWords.noCount;
-  return list.reachedCap ? `more than ${list.paths.length}` : `${list.paths.length}`;
+/** The count and the first names of the ignored files that the removal of the work copy deletes. No line for none. */
+const ignoredLines = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'): readonly OutLine[] => {
+  const line = ignoredRemovalText(ignored, verb);
+  return line === null ? [] : [text(line)];
 };
 
-const isEmpty = ({ paths, reachedCap }: IgnoredList): boolean => paths.length === 0 && !reachedCap;
-
-/** The count, the kind and the noun of a list, for example `3 ignored files`. */
-const countedFiles = (list: IgnoredList, kind: string): string =>
-  `${countOf(list)} ${kind} ${!list.reachedCap && list.paths.length === 1 ? 'file' : 'files'}`;
-
-/** The names of a list. A list that is cut says that there are more. */
-const namesOf = ({ paths, reachedCap }: IgnoredList): string =>
-  [paths.map((path) => displayLine(path)).join(', '), ...(reachedCap ? ['and more'] : [])].filter((part) => part !== '').join(' ');
-
-/** The count and the first names of the ignored files that the removal of the work copy deletes. No line for none. */
-const ignoredLines = (ignored: IgnoredList, verb: 'deletes' | 'deleted'): readonly OutLine[] =>
-  isEmpty(ignored) ? [] : [text(`The removal ${verb} ${countedFiles(ignored, 'ignored')}: ${namesOf(ignored)}.`)];
-
 /** The inbox and the notes of the worker, and the folder that they move to. No line for none. */
-const workerFileLines = ({ inbox, hasNotes }: WorkerFileList, verb: 'Would move' | 'Moved', to: string): readonly OutLine[] => [
-  ...(isEmpty(inbox) ? [] : [text(`${verb} ${countedFiles(inbox, 'inbox')} to ${to}: ${namesOf(inbox)}.`)]),
-  ...(hasNotes ? [text(`${verb} the notes file ${files.sessionNotes} to ${to}.`)] : []),
-];
+const workerFileLines = ({ inbox, hasNotes }: WorkerFileList, verb: 'Would move' | 'Moved', to: string): readonly OutLine[] => {
+  const list = fileListText(inbox, 'inbox');
+  return [
+    ...(list === null ? [] : [text(`${verb} ${list.count} to ${to}: ${list.names}.`)]),
+    ...(hasNotes ? [text(`${verb} the notes file ${files.sessionNotes} to ${to}.`)] : []),
+  ];
+};
 
 const wouldMoveLines = (home: string, workerFiles: WorkerFileList): readonly OutLine[] =>
   workerFileLines(workerFiles, 'Would move', `a new folder in ${layoutOf(home).reviewsDir}`);
@@ -172,10 +164,12 @@ const dryRunLines = (home: string, seen: Seen): readonly OutLine[] => {
   ];
 };
 
-const freedLines = ({ entry: { id, workItem }, look }: Seen, freed: FreedWorker): readonly OutLine[] => [
+const freedLines = (home: string, { entry: { id, project, workItem }, look }: Seen, freed: FreedWorker): readonly OutLine[] => [
   ...stoppedLines(freed.stopped, id),
   ...movedLines(freed.kept),
-  ...(look === null ? [] : [text(`Removed the work copy ${look.workCopy}.`), ...ignoredLines(look.ignored, 'deleted'), keptBranchLine(freed)]),
+  ...(look === null
+    ? [text(`The work copy ${workCopyOf(home, project, id)} is not there. ${capitalize(program)} did not look for commits there.`)]
+    : [text(`Removed the work copy ${look.workCopy}.`), ...ignoredLines(freed.ignored, 'deleted'), keptBranchLine(freed)]),
   text(`Deleted the record of the ${roles.worker} ${id}.`),
   ...openItemLines(id, workItem),
 ];
@@ -346,6 +340,14 @@ const freedFacts = ({ stopped, kept }: Pick<FreedWorker, 'stopped' | 'kept'>) =>
   ...(kept === null ? { inbox: [] } : workerFileFacts(kept.files)),
 });
 
+/** The same free facts for a work copy in single-worker and idle output. */
+const freedCopyFacts = (freed: FreedWorker) => ({
+  ...freedFacts(freed),
+  branch: freed.branch,
+  head: freed.head,
+  ignored: freed.ignored?.paths ?? [],
+});
+
 /**
  * `dismiss ID` for a worker with a folder of the user: the dry run, or the free with the yes flag. The folder and its files stay, so
  * there is no look at files or commits there.
@@ -367,6 +369,7 @@ const dismissFolder = async (
     project: null,
     folder,
     openItems: entry.workItem.state === 'known' ? entry.workItem.open : null,
+    stuck: [],
   });
   if (!options.yes) {
     const plan = await planFolderDismiss(deps, home, record);
@@ -419,8 +422,7 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   }
   const freed = await freeWorker(deps, { home, session: facts.session, workerId: id, panes: facts.panes }, look);
   if (!freed.ok) return freed;
-  const { branch, head } = freed.value;
-  return ok(outputOf(freedLines(seen, freed.value), true, { branch, head, ...freedFacts(freed.value) }));
+  return ok(outputOf(freedLines(home, seen, freed.value), true, freedCopyFacts(freed.value)));
 };
 
 const stateText = (entry: WorkerStatus): string => (entry.running ? entry.state : statusWords.stopped);
@@ -436,20 +438,30 @@ const listableOf = (entries: readonly WorkerStatus[]): readonly CopyWorkerStatus
 /** The ids of an answer: words parted by spaces or commas, each once, in order. */
 const idsOf = (answer: string): readonly string[] => [...new Set(answer.split(/[\s,]+/).filter((word) => word !== ''))];
 
-/** What the free of the picked workers did: the lines, and the ids freed and stuck. */
+/** The lines, the facts of each free, and the ids that could not be freed. */
 interface PicksDone {
   readonly lines: readonly OutLine[];
-  readonly freed: readonly string[];
+  readonly freed: ReadonlyMap<string, FreedWorker>;
   readonly stuck: readonly string[];
 }
 
+const freedBeforeFault = (freed: ReadonlyMap<string, FreedWorker>): string => {
+  if (freed.size === 0) return '';
+  const lines = [`Freed before this fault: ${[...freed.keys()].join(', ')}.`];
+  for (const [id, { kept, ignored }] of freed) {
+    const details = [...movedLines(kept), ...ignoredLines(ignored, 'deleted')].map((line) => line.text);
+    if (details.length > 0) lines.push(`${id}: ${details.join(' ')}`);
+  }
+  return ` ${lines.join(' ')}`;
+};
+
 /**
- * The picked workers: a worker with a stop gets STUCK lines, and the others are freed. The user picked idle workers, so a worker that
- * began to work after the list gets no signal, and that is a fault. A fault names the workers that were freed.
+ * A pick with a stop gets STUCK lines. A worker that began to work after the list gets no signal, and that is a fault. A fault
+ * names each worker that was freed, where its files went, and its deleted ignored files.
  */
 const freePicks = async (deps: Deps, { home, session, panes }: Facts, picks: readonly Seen[]): Promise<CliResult<PicksDone>> => {
   const lines: OutLine[] = [];
-  const freed: string[] = [];
+  const freed = new Map<string, FreedWorker>();
   const stuck: string[] = [];
   for (const pick of picks) {
     const { id } = pick.entry;
@@ -460,12 +472,9 @@ const freePicks = async (deps: Deps, { home, session, panes }: Facts, picks: rea
       continue;
     }
     const done = await freeWorker(deps, { home, session, workerId: id, panes, allowed: dismissStopCases }, pick.look);
-    if (!done.ok) {
-      const before = freed.length === 0 ? '' : ` Freed before this fault: ${freed.join(', ')}.`;
-      return err({ ...done.error, message: `${asSentence(done.error.message)}${before}` });
-    }
-    lines.push(...freedLines(pick, done.value));
-    freed.push(id);
+    if (!done.ok) return err({ ...done.error, message: `${asSentence(done.error.message)}${freedBeforeFault(freed)}` });
+    lines.push(...freedLines(home, pick, done.value));
+    freed.set(id, done.value);
   }
   return ok({ lines, freed, stuck });
 };
@@ -476,7 +485,9 @@ interface ListedWorker {
   readonly seen: CliResult<Seen>;
 }
 
-const ignoredIn = ({ seen }: ListedWorker): IgnoredList | null => (seen.ok ? (seen.value.look?.ignored ?? { paths: [], reachedCap: false }) : null);
+const NO_IGNORED: IgnoredList = { paths: [], reachedCap: false };
+
+const ignoredIn = ({ seen }: ListedWorker): IgnoredList | null => (seen.ok ? (seen.value.look?.ignored ?? NO_IGNORED) : null);
 
 /** The rows of the list, and below them the ignored files, the stops and the read fault of each worker by name. */
 const listLines = (listed: readonly ListedWorker[]): readonly OutLine[] => [
@@ -486,24 +497,24 @@ const listLines = (listed: readonly ListedWorker[]): readonly OutLine[] => [
   ),
   ...listed.flatMap(({ entry: { id }, seen }) => {
     const about = seen.ok
-      ? [...ignoredLines(seen.value.look?.ignored ?? { paths: [], reachedCap: false }, 'deletes'), ...stopLines(stopsOf(seen.value))]
+      ? [...ignoredLines(seen.value.look?.ignored ?? null, 'deletes'), ...stopLines(stopsOf(seen.value))]
       : [fail(asSentence(seen.error.message))];
     return about.map((line) => ({ ...line, text: `${id}: ${line.text}` }));
   }),
 ];
 
 /** The entry of the JSON for a worker of the list. At the cap, `ignoredCount` is the cap, and `ignoredMore` is true. Null means not read. */
-const listedFacts = (worker: ListedWorker) => {
-  const ignored = ignoredIn(worker);
+const listedFacts = (worker: ListedWorker, freed?: FreedWorker) => {
+  const ignored = freed === undefined ? ignoredIn(worker) : (freed.ignored ?? NO_IGNORED);
   const { entry, seen } = worker;
+  const stuck = seen.ok ? stopsOf(seen.value).map(({ reason }) => reason) : [seen.error.message];
   return {
     id: entry.id,
     project: entry.project,
     state: stateText(entry),
-    stuck: seen.ok ? stopsOf(seen.value).map(({ reason }) => reason) : [seen.error.message],
-    ignored: ignored?.paths ?? null,
     ignoredCount: ignored?.paths.length ?? null,
     ignoredMore: ignored?.reachedCap ?? false,
+    ...(freed === undefined ? { ignored: ignored?.paths ?? null, stuck } : { ...freedCopyFacts(freed), stuck: [] }),
   };
 };
 
@@ -543,9 +554,8 @@ const seenPick = async (deps: Deps, facts: Facts, listed: readonly ListedWorker[
 /**
  * The pick step of `dismiss --idle` reads one line from a terminal or from bounded standard input. After the answer, every picked id
  * must be in the list, and every work copy is looked at again before the first change. Then each picked worker is freed as
- * `dismiss ID --yes` frees it. The list goes to stdout before the question, so the user sees the ignored files that each free deletes
- * when the user picks; the output of the run does not repeat it. A run for JSON keeps stdout for the document, so there the list is a
- * part of the question.
+ * `dismiss ID --yes` frees it. The list goes to stdout before the question. For JSON, the list is part of the terminal question.
+ * The result names the ignored files from the final read for each free.
  */
 const pickAndFree = async (deps: Deps, facts: Facts, listed: readonly ListedWorker[], json: JsonDoc, asJson: boolean): Promise<CliResult<CommandOutput>> => {
   const tableText = `${listLines(listed).map((line) => printable(line.text)).join('\n')}\n`;
@@ -574,7 +584,10 @@ const pickAndFree = async (deps: Deps, facts: Facts, listed: readonly ListedWork
   const { lines, freed, stuck } = done.value;
   return ok({
     lines,
-    json: { ...json, freed: freed.length > 0, picked: ids, stuck },
+    json: {
+      ...json, freed: freed.size > 0, picked: ids, stuck,
+      workers: listed.map((worker) => listedFacts(worker, freed.get(worker.entry.id))),
+    },
     warnings,
     failed: stuck.length > 0,
     ...(stuck.length > 0 ? { exitCode: 1 } : {}),
@@ -595,7 +608,7 @@ const dismissIdle = async (deps: Deps, options: DismissOptions, registry: Recipe
   if (!facts.ok) return facts;
   const listed: ListedWorker[] = [];
   for (const entry of listableOf(facts.value.entries)) listed.push({ entry, seen: await seenOf(deps, facts.value, entry) });
-  const json = { schema: schemaIds.dismiss, home, idle: true, yes: false, freed: false, workers: listed.map(listedFacts), picked: [], stuck: [] };
+  const json = { schema: schemaIds.dismiss, home, idle: true, yes: false, freed: false, workers: listed.map((worker) => listedFacts(worker)), picked: [], stuck: [] };
   if (listed.length === 0) return ok({ lines: [text(`No idle ${roles.worker}s.`)], json, warnings: facts.value.warnings, failed: false });
   return pickAndFree(deps, facts.value, listed, json, options.json);
 };

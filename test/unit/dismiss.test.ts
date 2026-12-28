@@ -8,7 +8,7 @@ import { runCli } from '../../src/cli/run.js';
 import { runDismiss, type DismissOptions } from '../../src/commands/dismiss.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { sha256Hex } from '../../src/blocks/managed.js';
-import { ownSettingsEntries } from '../../src/core/claude-settings.js';
+import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { dismissWords, files, hookNames, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
@@ -193,6 +193,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     // As `git worktree add` makes them: each git path names the other.
     deps.seed(`${workCopy}/.git`, `gitdir: ${admin}\n`);
     deps.seed(`${admin}/gitdir`, `${workCopy}/.git\n`);
+    deps.seed(hookSettingsPlaceOf(workCopy).file, JSON.stringify(ownSettingsEntries));
     const written = await writeWorkerRecord(deps, home, { id: seed.id, project, workCopy, branch: `worker/${seed.id}` });
     if (!written.ok) throw new Error(written.error.message);
     if (seed.recent !== true) await write(seed, index);
@@ -354,7 +355,9 @@ describe('dismiss ID: the dry run', () => {
     expect([...made.deps.dirs]).toEqual(dirsBefore);
     expect(JSON.stringify(made.tmux.panes())).toBe(panesBefore);
     // Every git command reads.
-    for (const command of made.git.commands()) expect(command).toMatch(/^(rev-parse|symbolic-ref --quiet|status|for-each-ref|stash list)/);
+    for (const command of made.git.commands()) {
+      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|status|for-each-ref|stash list)/);
+    }
     await expectKept(made);
   });
 
@@ -634,6 +637,27 @@ describe('dismiss ID --yes: the free', () => {
     expect(output.json).toMatchObject({ freed: true, workers: [{ id: 'alpha', ignored: files }] });
   });
 
+  it('reports the ignored files from after the pane ends in text and JSON', async () => {
+    const ignoredFiles = { [ALPHA]: ['old.log'] };
+    const made = await make({ workers: [{ id: 'alpha' }], git: { ignoredFiles } });
+    const deps = changingDeps(made, () => { ignoredFiles[ALPHA] = ['last.log']; });
+    const output = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true, json: true });
+    expect(textOf(output)).toContain('The removal deleted 1 ignored file: last.log.');
+    expect(textOf(output)).not.toContain('old.log');
+    expect(output.json).toMatchObject({ freed: true, workers: [{ id: 'alpha', ignored: ['last.log'] }] });
+  });
+
+  it('turns off the file monitor in every work copy read without pinning its git folder', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    await outputOf(made, { words: ['alpha'], yes: true });
+    const reads = made.git.calls.filter(({ args }) => args[1] === ALPHA);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const { args } of reads) {
+      expect(args.slice(2, 4)).toEqual(['-c', FILE_MONITOR_OFF_WORD]);
+      expect(args).not.toContain('--git-dir');
+    }
+  });
+
   it('names at most the cap of the ignored files that the removal deletes, and says that there are more', async () => {
     const files = Array.from({ length: 25 }, (_, index) => `cache/file-${String(index).padStart(2, '0')}.log`);
     const made = await make({ workers: [{ id: 'alpha' }], git: { ignoredFiles: { [ALPHA]: files } } });
@@ -712,7 +736,7 @@ describe('dismiss ID --yes: the free', () => {
     ['the last-seen line', 'line'],
     ['the record folder', 'record'],
   ])('names a command that finishes the free when %s can not be deleted after the work copy is gone', async (_name, fails) => {
-    const made = await make({ workers: [{ id: 'alpha' }] });
+    const made = await make({ workers: [{ id: 'alpha' }], git: { ignoredFiles: { [ALPHA]: ['cache/run.log'] } } });
     const lineFile = `${layoutOf(HOME).heartbeatDir}/${made.sessions.get('alpha') ?? ''}`;
     const failing = fails === 'line' ? lineFile : workerPathsOf(HOME, 'alpha').dir;
     const broken: FakeDeps = {
@@ -721,6 +745,7 @@ describe('dismiss ID --yes: the free', () => {
     };
     const { message, hint } = await errorOf({ ...made, deps: broken }, { words: ['alpha'], yes: true });
     expect(message).toContain(`removed the work copy ${ALPHA}`);
+    expect(message).toContain('The removal deleted 1 ignored file: cache/run.log.');
     expect(message).toContain('Left: delete the last-seen line and the record of the worker alpha.');
     expect(hint).toBe('Run "factory dismiss alpha --yes" again.');
     expect(await recordState(made, 'alpha')).toBe('valid');
@@ -729,6 +754,7 @@ describe('dismiss ID --yes: the free', () => {
     expect(textOf(dry)).toContain(`The work copy ${ALPHA} is not there.`);
     const output = await outputOf(made, { words: ['alpha'], yes: true });
     expect(output.failed).toBe(false);
+    expect(textOf(output)).toContain(`The work copy ${ALPHA} is not there. Factory did not look for commits there.`);
     expect(removals(made)).toHaveLength(1);
     expect(await recordState(made, 'alpha')).toBe('absent');
     expect(lineExists(made, 'alpha')).toBe(false);
@@ -747,6 +773,19 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     seedFiles(made);
     return made;
   };
+  it('puts the inbox and notes back if Git cannot read ignored files just before removal', async () => {
+    const ignoredReadFails: Record<string, string> = {};
+    const made = await withFiles({ git: { ignoredReadFails } });
+    const deps = changingDeps(made, () => { ignoredReadFails[ALPHA] = 'fatal: unable to read the index'; });
+    const result = await runDismiss(deps, optionsOf({ words: ['alpha'], yes: true }), recipes, unknownPort);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('fatal: unable to read the index') } });
+    expect(made.deps.files.get(`${INBOX}/review.md`)).toBe('Looks fine.\n');
+    expect(made.deps.files.get(NOTES)).toBe('Alpha note.\n');
+    expect(made.deps.dirs.has(`${REVIEWS}/alpha`)).toBe(false);
+    expect(removals(made)).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('valid');
+  });
+
   const expectFilesIn = (made: Made, folder: string): void => {
     expect(made.deps.files.get(`${folder}/inbox/review.md`)).toBe('Looks fine.\n');
     expect(made.deps.files.get(`${folder}/inbox/sub/notes.md`)).toBe('In a folder.\n');
@@ -1271,6 +1310,41 @@ describe('dismiss --idle', () => {
     expect(removals(made)).toHaveLength(2);
   });
 
+  it('gives the final facts of each freed worker in piped JSON', async () => {
+    const ignoredFiles = { [ALPHA]: ['early.log'] };
+    const made = await idleFleet({ piped: 'alpha', git: { ignoredFiles } });
+    const { inboxDir, notesFile } = workerPathsOf(HOME, 'alpha');
+    made.deps.seed(`${inboxDir}/review.md`, 'Review.');
+    made.deps.seed(notesFile, 'Note.');
+    made.deps.seedDir(`${REVIEWS}/alpha`);
+    const deps = changingDeps(made, () => { ignoredFiles[ALPHA] = ['last.log', 'dist/']; });
+    const output = await outputOf({ ...made, deps }, { idle: true, json: true }, portOf(items));
+    expect(output.json).toMatchObject({
+      freed: true,
+      workers: [
+        { id: 'alpha', branch: 'worker/alpha', ended: true, movedTo: `${REVIEWS}/alpha-2`, inbox: ['review.md'], notes: ['notes.md'],
+          ignored: ['last.log', 'dist/'], ignoredCount: 2, ignoredMore: false },
+        { id: 'beta' },
+        { id: 'gamma' },
+      ],
+    });
+    expect(textOf(output)).toContain('The removal deleted 2 ignored files: last.log, dist/.');
+  });
+
+  it.each([false, true])('names the exact moves and ignored files after a later fault with piped ids (json: %s)', async (json) => {
+    const ignoredFiles = { [ALPHA]: ['early.log'], [copyOf('beta')]: ['beta.log'] };
+    const made = await idleFleet({ piped: 'alpha beta gamma', git: { ignoredFiles, worktreeRemoveFails: { [cloneOf('api')]: 'fatal: locked' } } });
+    for (const id of ['alpha', 'beta']) made.deps.seed(workerPathsOf(HOME, id).notesFile, 'Note.');
+    made.deps.seedDir(`${REVIEWS}/alpha`);
+    const deps = changingDeps(made, () => { ignoredFiles[ALPHA] = ['last.log']; });
+    const error = await errorOf({ ...made, deps }, { idle: true, json }, portOf(items));
+    expect(error.message).toContain('fatal: locked');
+    expect(error.message).toContain('Freed before this fault: alpha, beta.');
+    expect(error.message).toContain(`alpha: Moved the notes file notes.md to ${REVIEWS}/alpha-2. The removal deleted 1 ignored file: last.log.`);
+    expect(error.message).toContain(`beta: Moved the notes file notes.md to ${REVIEWS}/beta. The removal deleted 1 ignored file: beta.log.`);
+    expect(error.message).not.toContain('early.log');
+  });
+
   it('changes nothing for an empty answer', async () => {
     const made = await idleFleet({ terminal: { answer: '   ' } });
     const output = await outputOf(made, { idle: true }, portOf(items));
@@ -1590,6 +1664,7 @@ describe('dismiss ID --yes: the second look at the commits', () => {
         },
         run: (command, args, options) => {
           if (args.includes('symbolic-ref') && args[1] === ALPHA) note('look at the commits');
+          if (args.includes('--ignored') && args[1] === ALPHA) note('read ignored files');
           if (args.includes('worktree')) note('remove the work copy');
           return made.deps.run(command, args, options);
         },
@@ -1610,9 +1685,11 @@ describe('dismiss ID --yes: the second look at the commits', () => {
       expect(output.failed).toBe(false);
       expect(trail).toEqual([
         'look at the commits:free',
+        'read ignored files:free',
         'end the pane:free',
         'look at the commits:held',
         'move the notes:held',
+        'read ignored files:held',
         'remove the work copy:held',
         'delete the line:held',
         'delete the record:held',
@@ -1807,7 +1884,7 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(text).toContain('Run "factory dismiss alpha --yes" to do it.');
     expect(text).not.toMatch(/work copy|branch/);
     expect(workerOf(output)).toEqual({
-      id: 'alpha', project: null, folder: FOLDER, openItems: null, settingsFile: SETTINGS,
+      id: 'alpha', project: null, folder: FOLDER, openItems: null, stuck: [], settingsFile: SETTINGS,
       settingsBackup: BACKUP, backupNamedBy: null, backupCopy: null, settingsState: 'as-before', givenBack: ['statusLine', 'idleCompaction'],
       stays: [], notGivenBack: null, inbox: [],
     });
@@ -1837,7 +1914,7 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(filesUnder(made, copyOf('beta'))).toEqual(copyBefore);
     expect(made.events).toEqual(['terminate']);
     expect(made.git.commands()).toEqual([]);
-    expect(workerOf(output)).toMatchObject({ ended: true, givenBack: ['statusLine', 'idleCompaction'] });
+    expect(workerOf(output)).toMatchObject({ ended: true, stuck: [], givenBack: ['statusLine', 'idleCompaction'] });
   });
 
   it.each([

@@ -31,19 +31,25 @@ export const parseGithubRepo = (url: string): string | null => {
  */
 const FILE_MONITOR_OFF = 'core.fsmonitor=';
 
-/**
- * The first words of a git command in the folder `dir`. With `gitDir`, git takes the repo from that folder and the files from
- * `dir`, so the `.git` entry of `dir` is not read, and the file monitor is off. Use `gitDir` for a folder whose content a worker
- * can change.
- */
-const gitIn = (dir: string, gitDir?: string): readonly string[] =>
-  gitDir === undefined ? ['-C', dir] : ['-C', dir, '-c', FILE_MONITOR_OFF, '--git-dir', gitDir, '--work-tree', dir];
+export interface GitReadOptions {
+  /** Use this repo instead of the `.git` entry in the work tree. This also turns off the file monitor. */
+  readonly gitDir?: string;
+  /** Turn off the file monitor without a change to repo discovery. */
+  readonly fileMonitorOff?: boolean;
+}
+
+/** The first words of a git command in the folder `dir`. */
+const gitIn = (dir: string, { gitDir, fileMonitorOff }: GitReadOptions): readonly string[] => [
+  '-C', dir,
+  ...(gitDir !== undefined || fileMonitorOff === true ? ['-c', FILE_MONITOR_OFF] : []),
+  ...(gitDir === undefined ? [] : ['--git-dir', gitDir, '--work-tree', dir]),
+];
 
 type GitRun = (args: readonly string[]) => Promise<CliResult<RunOutput>>;
 
 const gitAt = (
-  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, gitDir }: { timeoutMs?: number; gitDir?: string | undefined } = {},
-): GitRun => (args) => deps.run('git', [...gitIn(dir, gitDir), ...args], { timeoutMs, stateRepo: {} });
+  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, ...read }: GitReadOptions & { readonly timeoutMs?: number } = {},
+): GitRun => (args) => deps.run('git', [...gitIn(dir, read), ...args], { timeoutMs, stateRepo: {} });
 
 const gitForCurrentFolder = (deps: Deps): GitRun =>
   (args) => deps.run('git', ['-C', deps.cwd, ...args], { timeoutMs: GIT_TIMEOUT_MS });
@@ -68,8 +74,8 @@ export const currentConfigValue = (deps: Deps, key: string): Promise<string | nu
 const NO_REPO_LINE = /^fatal: not a git repository(?: \(or any (?:of the )?parent directories\): \.git| \(or any parent up to mount point .+\))?$/;
 
 /** Keep a failed read distinct from a folder that git identifies as outside a work tree or below its top. */
-export const workTreeRootOf = async (deps: Deps, dir: string): Promise<CliResult<boolean>> => {
-  const result = await gitAt(deps, dir)(['rev-parse', '--is-inside-work-tree', '--show-prefix']);
+export const workTreeRootOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<boolean>> => {
+  const result = await gitAt(deps, dir, options)(['rev-parse', '--is-inside-work-tree', '--show-prefix']);
   if (!result.ok) return result;
   const { exitCode, stdout, stderr } = result.value;
   if (exitCode === 128 && NO_REPO_LINE.test(stderr.trim().split('\n')[0] ?? '')) return ok(false);
@@ -79,8 +85,8 @@ export const workTreeRootOf = async (deps: Deps, dir: string): Promise<CliResult
 };
 
 /** True when git identifies `dir` as the top folder of a work tree. */
-export const isWorkTreeRoot = async (deps: Deps, dir: string): Promise<boolean> => {
-  const root = await workTreeRootOf(deps, dir);
+export const isWorkTreeRoot = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<boolean> => {
+  const root = await workTreeRootOf(deps, dir, options);
   return root.ok && root.value;
 };
 
@@ -495,12 +501,9 @@ export const ignoredPathsOf = async (
   return ok(ignored);
 };
 
-/**
- * The id of the commit that HEAD names, or null when the repo has no commit. It is an error when git cannot run. `gitDir` is the git
- * folder that the repo of `dir` has; see `gitIn`.
- */
-export const headOf = async (deps: Deps, dir: string, gitDir?: string): Promise<CliResult<string | null>> => {
-  const result = await gitAt(deps, dir, { gitDir })(['rev-parse', '--verify', HEAD_REV]);
+/** The commit that HEAD names, or null when the repo has no commit. It is an error when git cannot run. */
+export const headOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string | null>> => {
+  const result = await gitAt(deps, dir, options)(['rev-parse', '--verify', HEAD_REV]);
   if (!result.ok) return failure(`cannot read the last commit of ${dir}: ${result.error.message}`);
   return ok(result.value.exitCode === 0 ? result.value.stdout.trim() : null);
 };
@@ -513,11 +516,11 @@ const DETACHED_EXIT = 1;
 
 /**
  * The branch that HEAD names, or null when HEAD names a commit and no branch. A HEAD that git can not read is a failure, never a
- * null. `gitDir` is the git folder that the repo of `dir` has; see `gitIn`.
+ * null.
  */
-export const headBranchOf = async (deps: Deps, dir: string, gitDir?: string): Promise<CliResult<string | null>> => {
+export const headBranchOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string | null>> => {
   const what = `read the branch of ${dir}`;
-  const result = await gitAt(deps, dir, { gitDir })(['symbolic-ref', '--quiet', HEAD_REV]);
+  const result = await gitAt(deps, dir, options)(['symbolic-ref', '--quiet', HEAD_REV]);
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   if (result.value.exitCode === DETACHED_EXIT) return ok(null);
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
@@ -900,12 +903,9 @@ const statusEntriesOf = (result: CliResult<RunOutput>, dir: string): CliResult<r
 
 const STATUS_WORDS = ['status', '--porcelain', '-z', '--untracked-files=all'] as const;
 
-/**
- * The changes in the index and in the work tree of the repo at `dir`. Every untracked file has its own entry. `gitDir` is the git
- * folder that the repo of `dir` has; see `gitIn`.
- */
-export const statusOf = async (deps: Deps, dir: string, gitDir?: string): Promise<CliResult<readonly StatusEntry[]>> =>
-  statusEntriesOf(await gitAt(deps, dir, { gitDir })(STATUS_WORDS), dir);
+/** The changes in the index and work tree at `dir`. Every untracked file has its own entry. */
+export const statusOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<readonly StatusEntry[]>> =>
+  statusEntriesOf(await gitAt(deps, dir, options)(STATUS_WORDS), dir);
 
 /**
  * The changes in the index and in the work tree of the state repo at `dir`, as `statusOf`. The work tree of a submodule is not read,
@@ -1085,9 +1085,9 @@ export interface IgnoredList {
  * and that no commit holds. A folder that is ignored whole is one entry. The words of the command win over the config of the user: git
  * lists no ignored file when that config hides untracked files.
  */
-export const ignoredFilesOf = async (deps: Deps, dir: string, maxCount: number): Promise<CliResult<IgnoredList>> => {
+export const ignoredFilesOf = async (deps: Deps, dir: string, maxCount: number, options?: GitReadOptions): Promise<CliResult<IgnoredList>> => {
   const what = `read the ignored files of ${dir}`;
-  const result = await gitAt(deps, dir)(['status', '--porcelain', '-z', '--ignored', '--untracked-files=normal']);
+  const result = await gitAt(deps, dir, options)(['status', '--porcelain', '-z', '--ignored', '--untracked-files=normal']);
   if (!result.ok) {
     return result.error.message.endsWith(OUTPUT_TOO_LARGE) ? ok({ paths: [], reachedCap: true }) : failure(`cannot ${what}: ${result.error.message}`);
   }

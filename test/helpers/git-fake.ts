@@ -133,14 +133,13 @@ export const withoutStateWords = (args: readonly string[]): readonly string[] =>
   wordsAt(args, 2, STATE_GIT_WORDS) ? [...args.slice(0, 2), ...args.slice(2 + STATE_GIT_WORDS.length)] : args;
 
 /**
- * The argument list of a git call without the words of a pinned read (`-c core.fsmonitor= --git-dir X --work-tree Y`) or of a step
- * in a state folder, so the call gets the same answer as the same call without them. Any other list stays as it is.
+ * Remove the words that pin the repo or set config, so the fake gives the same answer to the same Git command.
  */
 const unpinned = (args: readonly string[]): readonly string[] => {
   if (wordsAt(args, 2, SHOW_UNTRACKED_WORDS)) return [...args.slice(0, 2), ...args.slice(2 + SHOW_UNTRACKED_WORDS.length)];
-  return args[2] === '-c' && args[3] === FILE_MONITOR_OFF_WORD && args[4] === '--git-dir' && args[6] === '--work-tree'
-    ? [...args.slice(0, 2), ...args.slice(2 + PIN_WORDS)]
-    : withoutStateWords(args);
+  if (args[2] !== '-c' || args[3] !== FILE_MONITOR_OFF_WORD) return withoutStateWords(args);
+  const count = args[4] === '--git-dir' && args[6] === '--work-tree' ? PIN_WORDS : 2;
+  return [...args.slice(0, 2), ...args.slice(2 + count)];
 };
 
 /** Count overlapping Git calls as one step with the largest limit. */

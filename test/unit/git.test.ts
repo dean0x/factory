@@ -502,8 +502,8 @@ describe('git: the repository of a named folder', () => {
     ['ignoredPathsOf', (deps) => ignoredPathsOf(deps, dir, ['note'])],
     ['headEntriesAt', (deps) => headEntriesAt(deps, dir, 'note')],
     ['blobTextOf', (deps) => blobTextOf(deps, dir, sha)],
-    ['headOf', (deps) => headOf(deps, dir, gitDir)],
-    ['statusOf', (deps) => statusOf(deps, dir, gitDir)],
+    ['headOf', (deps) => headOf(deps, dir, { gitDir })],
+    ['statusOf', (deps) => statusOf(deps, dir, { gitDir })],
     ['ignoredFilesOf', (deps) => ignoredFilesOf(deps, dir, 1)],
   ];
 
@@ -984,13 +984,13 @@ describe('git: the checks before a work copy is freed', () => {
 
     it('reads the last commit from that git folder, with the file monitor off', async () => {
       const { deps, calls } = asked(exited(0, `${HEAD}\n`));
-      expect(await headOf(deps, COPY, GIT_DIR)).toEqual({ ok: true, value: HEAD });
+      expect(await headOf(deps, COPY, { gitDir: GIT_DIR })).toEqual({ ok: true, value: HEAD });
       expect(calls).toEqual([[...named, 'rev-parse', '--verify', 'HEAD']]);
     });
 
     it('reads the changes from that git folder, with the file monitor off', async () => {
       const { deps, calls } = asked(exited(0, ' M a.ts\0'));
-      expect(await statusOf(deps, COPY, GIT_DIR)).toEqual({ ok: true, value: [{ index: ' ', tree: 'M', path: 'a.ts' }] });
+      expect(await statusOf(deps, COPY, { gitDir: GIT_DIR })).toEqual({ ok: true, value: [{ index: ' ', tree: 'M', path: 'a.ts' }] });
       expect(calls).toEqual([[...named, 'status', '--porcelain', '-z', '--untracked-files=all']]);
     });
   });

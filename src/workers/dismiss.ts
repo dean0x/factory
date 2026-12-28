@@ -1,5 +1,6 @@
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { asSentence, failure, hasCode, stopCaseRefused, type CliError, type CliResult } from '../cli/errors.js';
+import { displayLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import {
@@ -18,6 +19,7 @@ import {
   stashCountOf,
   statusOf,
   unlockWorkTreeLine,
+  type GitReadOptions,
   type IgnoredList,
 } from '../core/git.js';
 import { err, ok } from '../core/result.js';
@@ -304,10 +306,10 @@ interface HeadRead {
 }
 
 /** Read HEAD of the work copy, and ask for commits on no branch. A git command that fails is a failure, never an empty list. */
-const readHead = async (deps: Deps, place: CopyPlace, gitDir?: string): Promise<CliResult<HeadRead>> => {
-  const head = await headOf(deps, place.workCopy, gitDir);
+const readHead = async (deps: Deps, place: CopyPlace, options: GitReadOptions): Promise<CliResult<HeadRead>> => {
+  const head = await headOf(deps, place.workCopy, options);
   if (!head.ok) return head;
-  const branch = await headBranchOf(deps, place.workCopy, gitDir);
+  const branch = await headBranchOf(deps, place.workCopy, options);
   if (!branch.ok) return branch;
   const loose = head.value === null || branch.value !== null ? ok([]) : await commitsOnNoBranch(deps, place, head.value);
   return loose.ok ? ok({ head: head.value, branch: branch.value, loose: loose.value }) : loose;
@@ -327,10 +329,11 @@ export const stashNoteOf = async (deps: Deps, clone: string): Promise<CliResult<
  * branch of the clone (the head is that commit or below it), and the stash is empty.
  */
 export const unpushedReasons = async (deps: Deps, plan: DismissPlan): Promise<CliResult<readonly string[]>> => {
-  const read = await readHead(deps, plan, plan.gitDir);
+  const options = { gitDir: plan.gitDir };
+  const read = await readHead(deps, plan, options);
   if (!read.ok) return read;
   const { head, loose } = read.value;
-  const status = await statusOf(deps, plan.workCopy, plan.gitDir);
+  const status = await statusOf(deps, plan.workCopy, options);
   if (!status.ok) return status;
   const files = changedFiles(status.value.map((entry) => entry.path)).map(({ reason }) => reason);
   const unpushed = head === null ? ok(null) : await missingCommits(deps, plan, head);
@@ -340,6 +343,11 @@ export const unpushedReasons = async (deps: Deps, plan: DismissPlan): Promise<Cl
   const commits = head === null ? ['the work copy has no commit', ...files] : [...files, ...loose.map(({ reason }) => reason)];
   return ok([...commits, ...[unpushed.value, stash.value].filter((reason) => reason !== null)]);
 };
+
+const COPY_READ = { fileMonitorOff: true } as const;
+
+const readIgnored = (deps: Deps, workCopy: string): Promise<CliResult<IgnoredList>> =>
+  ignoredFilesOf(deps, workCopy, dismissWords.maxIgnoredShown, COPY_READ);
 
 /** What the one look of `dismiss` found in a work copy. */
 export interface WorkCopyLook extends CopyPlace {
@@ -375,15 +383,15 @@ export const lookAtWorkCopy = async (
   if (!(await isWorkTreeRoot(deps, clone))) {
     return failure(`the clone of the project ${projectId} (${clone}) is not a git work tree`, `Clone the repo of the project into that folder. ${again}`);
   }
-  if (kind.value !== 'dir' || !(await isWorkTreeRoot(deps, workCopy))) {
+  if (kind.value !== 'dir' || !(await isWorkTreeRoot(deps, workCopy, COPY_READ))) {
     return failure(`the work copy ${workCopy} of the ${roles.worker} ${id} is not a git work tree`, `Move it to another folder to keep its files. ${again}`);
   }
   const place = { clone, workCopy };
-  const read = await readHead(deps, place);
+  const read = await readHead(deps, place, COPY_READ);
   if (!read.ok) return read;
-  const status = await statusOf(deps, workCopy);
+  const status = await statusOf(deps, workCopy, COPY_READ);
   if (!status.ok) return status;
-  const ignored = await ignoredFilesOf(deps, workCopy, dismissWords.maxIgnoredShown);
+  const ignored = await readIgnored(deps, workCopy);
   if (!ignored.ok) return ignored;
   const { head, branch, loose } = read.value;
   return ok({ ...place, head, branch, stops: [...changedFiles(status.value.map((entry) => entry.path)), ...loose], ignored: ignored.value });
@@ -491,6 +499,44 @@ const removalHint = ({ clone, workCopy }: CopyPlace, id: string): string =>
   `If it holds submodules, move the folder ${shellWord(workCopy)} to another place. ` +
   `Then run "${commandText(dismissYesLine(id))}" again.`;
 
+/** The count to show. The list can be cut or not available. */
+export const countOf = (list: IgnoredList | null): string => {
+  if (list === null) return dismissWords.noCount;
+  return list.reachedCap ? `more than ${list.paths.length}` : `${list.paths.length}`;
+};
+
+/** The count and names of a file list. No summary for an empty list. */
+export const fileListText = (list: IgnoredList, kind: string): { readonly count: string; readonly names: string } | null => {
+  const { paths, reachedCap } = list;
+  if (paths.length === 0 && !reachedCap) return null;
+  return {
+    count: `${countOf(list)} ${kind} ${!reachedCap && paths.length === 1 ? 'file' : 'files'}`,
+    names: [paths.map((path) => displayLine(path)).join(', '), ...(reachedCap ? ['and more'] : [])].filter((part) => part !== '').join(' '),
+  };
+};
+
+export const ignoredRemovalText = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'): string | null => {
+  const list = ignored === null ? null : fileListText(ignored, 'ignored');
+  return list === null ? null : `The removal ${verb} ${list.count}: ${list.names}.`;
+};
+
+/** Read the files before removal. If either step fails, put the inbox and notes back. */
+const removeCopy = async (
+  deps: Deps, place: CopyPlace, id: string, kept: KeptFiles | null, progress: Progress,
+): Promise<CliResult<IgnoredList>> => {
+  const ignored = await readIgnored(deps, place.workCopy);
+  const removed = ignored.ok ? await removeWorkTree(deps, place.clone, place.workCopy) : ignored;
+  if (removed.ok) return ignored;
+  const stay = kept === null ? [] : await moveWorkerFilesBack(deps, kept);
+  const where = stay.length === 0 ? '' : ` ${stayText(stay)}`;
+  if (stay.length > 0 && stay.length === kept?.moves.length) progress.left = progress.left.filter((step) => step !== moveStep);
+  return err({
+    ...removed.error,
+    message: `${asSentence(removed.error.message)}${where}`,
+    ...(ignored.ok ? { hint: removalHint(place, id) } : {}),
+  });
+};
+
 export interface FreedWorker {
   readonly stopped: StopOutcome;
   /** HEAD can change until the pane ends. Report the commit that the last read found. */
@@ -498,39 +544,37 @@ export interface FreedWorker {
   readonly branch: string | null;
   /** Where the inbox and the notes are now, or null when the worker had no such file. */
   readonly kept: KeptFiles | null;
+  /** The ignored files at removal, or null if there was no work copy. */
+  readonly ignored: IgnoredList | null;
 }
 
 /**
- * Frees a worker after the look found no stop. `look` is null when no work copy is there. The pane ends first. Then, under the state
- * lock: the commits on no branch are read again, because the session can commit until its end; the inbox and the notes move away; git
- * removes the work copy, and refuses a changed or untracked file; the last-seen line and the record are deleted. When git refuses,
- * the inbox and the notes go back. The branch stays.
+ * Free a worker after the look found no stop. The pane ends first. Under the state lock, read the commits on no branch again and
+ * move the inbox and notes. Read the ignored files just before Git removes the work copy. If either step fails, put the inbox and
+ * notes back. After removal, delete the last-seen line and the record. If no work copy is there, skip its reads and removal.
  */
 export const freeWorker = async (deps: Deps, request: FreeRequest, look: WorkCopyLook | null): Promise<CliResult<FreedWorker>> => {
   const { home, workerId: id } = request;
   const last = recordStep(id);
   const left = [...(look === null ? [] : [`remove the work copy ${look.workCopy}`]), moveStep, last];
   const freed = await endAndFree(deps, request, left, async (progress) => {
-    const now = look === null ? ok(null) : await readHead(deps, look);
+    const now = look === null ? ok(null) : await readHead(deps, look, COPY_READ);
     if (!now.ok) return now;
     const loose = now.value?.loose[0];
     if (loose !== undefined) return failure(loose.reason, `${loose.remedy} ${runAgain(dismissYesLine(id))}`);
     const moved = await moveWorkerFiles(deps, home, id);
     if (!moved.ok) return moved;
     const kept = moved.value;
-    if (look !== null) {
-      const removed = await removeWorkTree(deps, look.clone, look.workCopy);
-      if (!removed.ok) {
-        const stay = kept === null ? [] : await moveWorkerFilesBack(deps, kept);
-        const where = stay.length === 0 ? '' : ` ${stayText(stay)}`;
-        if (stay.length > 0 && stay.length === kept?.moves.length) progress.left = left.filter((step) => step !== moveStep);
-        return failure(`${asSentence(removed.error.message)}${where}`, removalHint(look, id));
-      }
-    }
+    const removed = look === null ? ok(null) : await removeCopy(deps, look, id, kept, progress);
+    if (!removed.ok) return removed;
     progress.done.push(...movedStep(kept), ...(look === null ? [] : [`removed the work copy ${look.workCopy}`]));
     progress.left = [last];
     const gone = await removeLineAndRecord(deps, home, id, progress);
-    return gone.ok ? ok({ kept, head: now.value?.head ?? null, branch: now.value?.branch ?? null }) : gone;
+    if (!gone.ok) {
+      const deleted = ignoredRemovalText(removed.value, 'deleted');
+      return deleted === null ? gone : err({ ...gone.error, message: `${asSentence(gone.error.message)} ${deleted}` });
+    }
+    return ok({ kept, head: now.value?.head ?? null, branch: now.value?.branch ?? null, ignored: removed.value });
   });
   return freed.ok ? ok({ stopped: freed.value.stopped, ...freed.value.value }) : freed;
 };
