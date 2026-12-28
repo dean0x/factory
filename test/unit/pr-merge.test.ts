@@ -445,6 +445,13 @@ describe('pr merge --wait', () => {
 });
 
 describe('pr merge --repo', () => {
+  it('names the full command to repeat after a wait that cannot read GitHub', async () => {
+    const deps = createFakeDeps({ run: () => exited(1) });
+    const sink = captureSink();
+    expect(await runCli(['pr', 'merge', ref, '--repo', 'acme/other', '--wait', '--retry'], deps, sink)).toBe(1);
+    expect(sink.out.join('')).toContain(`then run "factory pr merge ${ref} --wait --retry --repo acme/other" again.`);
+  });
+
   it.each([
     { options: [] }, { options: ['--wait'] }, { options: ['--wait', '--json'] }, { options: ['--project', 'web'] },
   ])('uses squash and no board outside a factory: $options', async ({ options }) => {

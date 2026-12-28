@@ -5,6 +5,7 @@ import type { Deps } from '../../core/deps.js';
 import { parseGithubRepo } from '../../core/git.js';
 import { isMissingHome } from '../../core/home.js';
 import { ok } from '../../core/result.js';
+import { shellWord } from '../../core/shell-word.js';
 import { commandLines, commands, commandText, flags, flagText, program } from '../../names.js';
 import type { RecipeHost, RecipeProject, WorkHost } from '../entry.js';
 import { checkOutcomeOf } from './check.js';
@@ -206,8 +207,17 @@ const finishMerge = async (
   return ok(outputOf(report, await recordMerge(destination, target, item)));
 };
 
-const watchStopOutput = (watch: WatchOutcome, number: number): CommandOutput => {
-  const output = watchOutputOf(watch, number, 'the same command');
+/** The command with its flags, so that a repeat reads the same pull request. */
+const waitLine = ({ number, head, home, project, repo, admin, retry }: MergeArgs): string => {
+  const values = [[prFlags.head, head], [prFlags.repo, repo], [flags.project, project], [flags.home, home]] as const;
+  return [
+    prMergeCommand, String(number), flagText(prFlags.wait), ...(retry ? [flagText(prFlags.retry)] : []), ...(admin ? [flagText(prFlags.admin)] : []),
+    ...values.flatMap(([flag, value]) => (value === undefined ? [] : [flagText(flag), shellWord(value)])),
+  ].join(' ');
+};
+
+const watchStopOutput = (watch: WatchOutcome, args: MergeArgs): CommandOutput => {
+  const output = watchOutputOf(watch, args.number, `"${waitLine(args)}"`);
   return { ...output, json: { ...output.json, schema: prMergeSchemaId } };
 };
 
@@ -240,12 +250,12 @@ export const runPrMerge = async (host: RecipeHost, deps: Deps, words: readonly s
   if (target === null) return ok(stopOutputOf({ number, head }, { kind: 'unreadable', cause: checkReasons.unsupportedRepo }));
   const watch = args.wait ? await watchPr(deps, { repo: target.repo, number, head, retry, requireFullChecks: true }) : null;
   if (watch !== null) {
-    if (watch.result !== 'passed' && watch.result !== 'merged') return ok(watchStopOutput(watch, number));
+    if (watch.result !== 'passed' && watch.result !== 'merged') return ok(watchStopOutput(watch, args));
     head = watch.head;
-    if (head === null) return ok(watchStopOutput({ ...watch, result: 'unreadable', reason: 'the watch did not give a head' }, number));
+    if (head === null) return ok(watchStopOutput({ ...watch, result: 'unreadable', reason: 'the watch did not give a head' }, args));
   }
   const read = await mergeWorkFor(deps, { ...target, pr: number, head: head ?? undefined }, args.wait);
   if (read.kind !== 'work') return ok(stopOutputOf({ number, head }, read));
   const stop = watch === null ? null : watchStopAtMerge(watch, read);
-  return stop === null ? finishMerge(deps, target, args, read) : ok(watchStopOutput(stop, number));
+  return stop === null ? finishMerge(deps, target, args, read) : ok(watchStopOutput(stop, args));
 };

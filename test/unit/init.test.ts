@@ -237,7 +237,7 @@ describe('init: the files', () => {
         schema_version: STATE_SCHEMA_VERSION,
         created_with: FACTORY_VERSION,
         blocks: {
-          coordinator: 15, context: 4, worker: 11, 'worker-context': 4, setup: 1, 'setup-worker': 1,
+          coordinator: 16, context: 5, worker: 12, 'worker-context': 5, setup: 1, 'setup-worker': 1,
           'profile-format': 3, 'roadmaps-readme': 2,
         },
       },
@@ -664,7 +664,7 @@ describe('init: the layer and the recipe', () => {
     expect(files(deps)).toContain('.factory/node.json');
     const state = await loadState(deps, HOME);
     expect(state.ok && state.value.blocks).toEqual({
-      manager: 7, context: 4, worker: 11, 'worker-context': 4, setup: 1, 'setup-worker': 1,
+      manager: 8, context: 5, worker: 12, 'worker-context': 5, setup: 1, 'setup-worker': 1,
       'profile-format': 3, 'roadmaps-readme': 2,
     });
     const statuses = await inspectBlocks(deps, HOME, layer2Blocks);
@@ -682,7 +682,7 @@ describe('init: the layer and the recipe', () => {
     expect(files(deps)).toContain('.factory/roles/worker.md');
     const state = await loadState(deps, HOME);
     expect(state.ok && state.value.blocks).toEqual({
-      context: 4, worker: 11, 'worker-context': 4, setup: 1, 'setup-worker': 1,
+      context: 5, worker: 12, 'worker-context': 5, setup: 1, 'setup-worker': 1,
       'profile-format': 3, 'roadmaps-readme': 2,
     });
     expect(result.value.warnings).toContain('Layer 3 has no role template: CLAUDE.md holds the context block.');

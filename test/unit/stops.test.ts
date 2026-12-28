@@ -251,6 +251,7 @@ describe('the remedy line of every error in the source', () => {
       'board/local.ts: DOC_FOLDER_REMEDY',
       'migrate/inspect.ts: state.hint',
       'upgrade/merge-store.ts: hint',
+      'workers/dismiss.ts: stop.remedy',
       'workers/usage-target.ts: usageOptionHints.dataDir',
       'workers/usage-target.ts: usageOptionHints.program',
     ]);
