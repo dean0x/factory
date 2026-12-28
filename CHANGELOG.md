@@ -8,7 +8,7 @@ Commands now do their job with fewer stops and fewer questions. Four commands an
 
 - **Fewer stops.** A command stops only when it cannot do its job, or when work that no commit holds would be lost.
 - **Fewer questions.** `factory init` asks nothing. `factory dismiss ID --yes` ends a worker also when its work is not pushed or an item is open.
-- **The notes of a worker stay.** `factory dismiss` moves its inbox and its notes to `.factory/reviews/`.
+- **The files of a worker stay.** `factory dismiss` moves its inbox, notes and other worker files to a reviews folder. The output names the destination and any files that stay in the worker folder.
 - **Shorter texts for the sessions.** The coordinator and worker texts hold only the commands and what they do.
 
 **To update**
@@ -53,7 +53,7 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 
 - `worker new --in` also takes your home folder, a link and a relative path.
 - A worker and a child node can have the same id. A child node can be on each layer from 1.
-- `dismiss ID --yes` ends the session in each state. It stops only for a changed or untracked file and for a commit on no branch. After a fault, a second run does the steps that are left.
+- `dismiss ID --yes` ends the session in each state. A changed or untracked file stops the free. So does a detached HEAD that no branch holds. The command does not show older loose commits. After a fault, a second run does the steps that are left.
 - `worker stop` and `shutdown` also stop a worker whose state is not known.
 - `restart` and `reboot` check the settings, the folder and the proxy after the stop. If a worker does not start again, the error names the command that starts it.
 - `refresh` skips a worker with a fault, gives a warning and restarts the others.
@@ -93,7 +93,7 @@ A machine with 0.9.0 can fail to read what 0.10.0 writes in the same folder:
 - A command that hangs in `lock run` holds the turn until you end it.
 - A session that runs keeps its old text until `factory refresh`.
 - `worker new --in ~` writes the hook settings of Factory in your own Claude Code folder. The last `dismiss` takes them out.
-- If `.factory/workers` is a link, `dismiss` deletes the worker record in the linked folder.
+- If `.factory/workers` is a link, `dismiss` deletes the worker record in the linked folder. If a work copy is a link to a work tree of the clone, Git can remove the linked work tree.
 - With synchronized panes in tmux, the text of `send` goes to each pane.
 
 ### Go back to 0.9.0

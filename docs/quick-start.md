@@ -232,9 +232,9 @@ factory dismiss alpha --yes
 
 The first command is a dry run. It prints the steps and changes nothing. Read it.
 
-The second command frees the worker. It ends the pane, removes the work copy and deletes the record. The inbox and the notes of the worker move to `.factory/reviews/alpha/`. The branch `worker/alpha` stays.
+The second command frees the worker. It ends the pane, removes the work copy and deletes the record. The inbox, notes and other worker files move to a reviews folder. The output names the destination and any files that stay in the worker folder. The branch `worker/alpha` stays.
 
-A changed or untracked file in the work copy, or a commit on no branch, stops the command with a line that starts with `STUCK:`. The command does not look for work that is not pushed.
+A changed or untracked file in the work copy gives `STUCK:`. So does a detached HEAD that no branch holds. The command does not show older loose commits. The command does not look for work that is not pushed.
 
 ## 11. Update
 

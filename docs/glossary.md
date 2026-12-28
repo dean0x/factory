@@ -45,7 +45,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **worker window** (was: bench window): The worker window is the screen window that holds the worker sessions. Its name is `workers`.
 - **report file** (was: outbox): The report file holds the digest of a node. Its path is `.factory/outbox/report.json`.
 - **inbox**: The inbox is the assignment folder of a worker. It holds the assignment files and the resume notes. A dismiss moves it to `.factory/reviews/`.
-- **reviews folder**: The reviews folder is `.factory/reviews/`. The coordinator keeps the review results there. A dismiss moves the inbox and the notes of the worker there.
+- **reviews folder**: The reviews folder is `.factory/reviews/`. The coordinator keeps the review results there. A dismiss moves the inbox, notes and other worker files there. If the move must cross disks, it uses `.factory/state/reviews/`.
 - **digest**: A digest is a short summary of a node: its workers, their work items and the requests that wait for the owner.
 - **proxy**: A proxy is a server that passes the model calls on. Factory uses one only when the config names it and it answers.
 
