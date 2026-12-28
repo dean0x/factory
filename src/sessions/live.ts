@@ -1,8 +1,9 @@
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { isMissingHome, locateHomeFolder } from '../core/home.js';
+import { activeClaudeFolderOf } from '../core/paths.js';
 import { ok, type Result } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { agentPaneListArgs, allPaneListArgs, parseAgentPanes, parsePaneList, type AgentPane, type PaneRow, type TmuxArgs } from '../launch/tmux.js';
@@ -22,6 +23,11 @@ const rowSchema = z.object({
   waitingFor: z.string().max(1024).nullish().catch(null),
 });
 const listSchema = z.array(z.unknown());
+const waitStatusSchema = rowSchema.pick({ sessionId: true }).extend({
+  status: z.literal(agentSessionList.states.waiting),
+  statusUpdatedAt: z.number().int().nonnegative(),
+});
+const maxStatusBytes = 16 * 1024;
 
 export interface LiveSession {
   readonly pid: number;
@@ -34,6 +40,18 @@ export interface LiveSession {
   /** The state from ps, or null when the process is gone. */
   readonly stat: string | null;
 }
+
+/** The time of the current dialog, if the live status file confirms the session. */
+export const readWaitTime = async (deps: Deps, session: LiveSession): Promise<number | null> => {
+  if (session.sessionId === '' || session.state !== agentSessionList.states.waiting) return null;
+  const folder = activeClaudeFolderOf(deps);
+  if (folder === null || !pidSchema.safeParse(session.pid).success) return null;
+  const file = await deps.fs.readTextLimited(join(folder, agentSessionList.statusFolder, agentSessionList.statusFile(session.pid)), maxStatusBytes);
+  if (!file.ok) return null;
+  const json = parseJsonText(file.value);
+  const status = json.ok ? waitStatusSchema.safeParse(json.value) : null;
+  return status?.success && status.data.sessionId === session.sessionId ? status.data.statusUpdatedAt : null;
+};
 
 const readRows = async (deps: Deps): Promise<CliResult<readonly z.infer<typeof rowSchema>[]>> => {
   const list = await deps.run(values.agent, [agentSessionList.subcommand, flagText(flags.json)], { timeoutMs: agentSessionList.timeoutMs });

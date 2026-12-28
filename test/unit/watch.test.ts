@@ -252,32 +252,101 @@ it.each([
   expect(fake.sleeps).toHaveLength(checks);
 });
 
-it('reports two subagent permission questions with the same main turn', async () => {
-  const first = { ...waits(alpha), waitingFor: 'Read the first file?' };
-  const setup = fixture([first]);
-  setup.answer(alpha, 'Before the questions.', 0, 'tool_use');
-  expect(await run(setup)).toMatchObject({ sessions: [{ state: 'waits', waitingFor: first.waitingFor }] });
-  const main = await setup.fake.fs.readText(path(alpha));
-  if (!main.ok) throw new Error('missing transcript');
-  const reply = JSON.parse(record(alpha, 1000, 'user', { content: 'Yes' })) as Record<string, unknown>;
-  setup.fake.seed(path(alpha), `${main.value}${JSON.stringify({ ...reply, isSidechain: true })}\n`);
-  const second = { ...first, waitingFor: 'Read the second file?' };
-  setup.world.rows = [second];
-  setup.world.onSleep = () => setup.fake.setParentPid(1);
-  expect(await run(setup)).toMatchObject({ sessions: [{ state: 'waits', waitingFor: second.waitingFor }] });
+const permission = { ...waits(alpha), waitingFor: 'permission prompt' };
+const inputNeeded = { ...waits(alpha), waitingFor: 'input needed' };
+const statusPath = `${home}/.claude/sessions/${alpha.pid}.json`;
+const waitStatus = (fake: Fake, offset: number, overrides: object = {}) => {
+  fake.seed(statusPath, JSON.stringify({ ...permission, statusUpdatedAt: at + offset, ...overrides }));
+};
+const toolCall = (id: string, name = 'Read') => ({ type: 'tool_use', id, name, input: {} });
+const toolUse = (id: string, offset = 0) => record(alpha, offset, 'assistant', { role: 'assistant', content: [toolCall(id)] });
+const toolReply = (id: string, offset = 1000) => record(alpha, offset, 'user', { content: [{ type: 'tool_result', tool_use_id: id }] });
+const stopAfterNextPoll = (setup: ReturnType<typeof fixture>) => {
+  const next = setup.fake.sleeps.length + 1;
+  setup.world.onSleep = () => { if (setup.fake.sleeps.length >= next) setup.fake.setParentPid(1); };
+};
+
+it.each([
+  ['main', false], ['subagent', false], ['main', true], ['subagent', true],
+] as const)('reports the next %s permission dialog with the same reason (during a watch: %s)', async (source, duringWatch) => {
+  const setup = fixture([permission]);
+  if (source === 'main') setup.fake.seed(path(alpha), toolUse('first'));
+  waitStatus(setup.fake, 0);
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%1', state: 'waits' }] });
+  const next = () => {
+    waitStatus(setup.fake, 1000);
+    if (source === 'main') setup.fake.seed(path(alpha), toolUse('second', 1000));
+  };
+  if (duringWatch) {
+    setup.world.onSleep = () => { if (setup.fake.sleeps.length === 1) next(); else setup.fake.setParentPid(1); };
+  } else {
+    next();
+    stopAfterNextPoll(setup);
+  }
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%1', state: 'waits', waitingFor: 'permission prompt' }] });
+  expect(setup.fake.sleeps.length).toBe(duringWatch ? 1 : 0);
+});
+
+it.each([true, false])('reports a queued subagent dialog after the prior main tool result (status file: %s)', async (hasStatus) => {
+  const setup = fixture([permission]);
+  if (hasStatus) waitStatus(setup.fake, 0);
+  setup.fake.seed(path(alpha), toolUse('main'));
+  await run(setup);
+  setup.fake.seed(path(alpha), toolUse('main') + toolReply('main') + toolUse('next', 2000));
+  stopAfterNextPoll(setup);
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%1', state: 'waits', waitingFor: 'permission prompt' }] });
+});
+
+it.each(['missing', 'other session', 'broken'] as const)('uses the list reason when the status file is %s', async (kind) => {
+  const setup = fixture([permission]);
+  waitStatus(setup.fake, 0);
+  if (kind === 'missing') setup.fake.files.delete(statusPath);
+  await run(setup);
+  if (kind === 'other session') waitStatus(setup.fake, 1000, { sessionId: beta.sessionId });
+  if (kind === 'broken') setup.fake.seed(statusPath, '{');
+  setup.world.onSleep = () => { setup.world.rows = [permission, beta]; };
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%2', state: 'ready' }] });
+  setup.world.rows = [inputNeeded, beta];
+  stopAfterNextPoll(setup);
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%1', state: 'waits', waitingFor: 'input needed' }] });
+});
+
+it.each([false, true])('learns a late tool ID without a repeat (same watch: %s)', async (sameWatch) => {
+  const setup = fixture([permission]);
+  waitStatus(setup.fake, 0);
+  await run(setup);
+  setup.world.onSleep = () => {
+    const count = setup.fake.sleeps.length;
+    if (count === 1) setup.fake.seed(path(alpha), toolUse('late'));
+    if (count === 4 && sameWatch) setup.fake.seed(path(alpha), toolUse('late') + toolReply('late'));
+    if (count === 4 && !sameWatch) setup.world.rows = [permission, beta];
+    if (count > 4) setup.fake.setParentPid(1);
+  };
+  if (!sameWatch) {
+    expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%2', state: 'ready' }] });
+    setup.fake.seed(path(alpha), toolUse('late') + toolReply('late'));
+  }
+  expect(await run(setup)).toMatchObject({ sessions: [{ pane: '%1', state: 'waits' }] });
+  expect(setup.fake.sleeps.length).toBe(4);
 });
 
 it('does not repeat an open question after a parallel tool result', async () => {
-  const setup = fixture([waits(alpha)]);
-  const tool = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input });
+  const setup = fixture([inputNeeded]);
+  waitStatus(setup.fake, 0, { waitingFor: inputNeeded.waitingFor });
   const ask = record(alpha, 1000, 'assistant', { role: 'assistant', content: [
-    tool('question', 'AskUserQuestion', { questions: [{ question: 'Which box?' }] }), tool('parallel', 'Read', {}),
+    { ...toolCall('question', 'AskUserQuestion'), input: { questions: [{ question: 'Which box?' }] } }, toolCall('parallel'),
   ] });
   setup.fake.seed(path(alpha), ask);
   expect(await run(setup)).toMatchObject({ sessions: [{ state: 'waits', question: 'Which box?' }] });
-  setup.fake.seed(path(alpha), ask + record(alpha, 2000, 'user', { content: [{ type: 'tool_result', tool_use_id: 'parallel' }] }));
-  setup.world.onSleep = () => { setup.world.rows = [waits(alpha), beta]; };
+  setup.fake.seed(path(alpha), ask + toolReply('parallel', 2000));
+  setup.world.onSleep = () => {
+    if (setup.fake.sleeps.length === 1) setup.fake.seed(path(alpha), ask + toolReply('parallel', 2000) + record(alpha, 3000, 'user', {
+      content: '<task-notification>Background task complete.</task-notification>',
+    }));
+    if (setup.fake.sleeps.length === 4) setup.world.rows = [inputNeeded, beta];
+  };
   expect(await run(setup)).toMatchObject({ sessions: [expect.objectContaining({ pane: '%2', state: 'ready' })] });
+  expect(setup.fake.sleeps.length).toBe(4);
 });
 
 it('reports an identical question again after a poll at work', async () => {
@@ -368,9 +437,11 @@ it('does not share an answer with a second process while the first still runs', 
 });
 
 it('reports a second question even when the last text answer is the same', async () => {
-  const { watch, fake, answer } = fixture([waits(alpha)]);
+  const { watch, fake, answer } = fixture([inputNeeded]);
   answer(alpha, 'One answer.');
+  waitStatus(fake, 0, { waitingFor: inputNeeded.waitingFor });
   expect(states((await watch(['%1', '--json'])).out)).toMatchObject([{ state: 'waits' }]);
+  waitStatus(fake, 2000, { waitingFor: inputNeeded.waitingFor });
   const old = await fake.fs.readText(path(alpha));
   if (!old.ok) throw new Error('missing fixture');
   fake.seed(path(alpha), old.value + record(alpha, 1000, 'user', { content: 'Yes' }) + record(alpha, 2000, 'assistant', {
@@ -420,7 +491,7 @@ it('leaves the marks for other session IDs in place', async () => {
   await watch(['%1']);
   const memory = memoryOf(fake);
   const after = JSON.parse(memory?.[1] ?? '{}') as { marks: Record<string, unknown> };
-  expect(before.marks['%2:4102']).toEqual({ state: 'done', atMs: at, sessionId: beta.sessionId, questionHash: null });
+  expect(before.marks['%2:4102']).toEqual({ state: 'done', atMs: at, sessionId: beta.sessionId, question: null });
   expect(after.marks['%2:4102']).toEqual(before.marks['%2:4102']);
   expect(memory?.[1]).not.toContain('Second.');
   expect(await fake.fs.statInfo(memory?.[0] ?? '')).toMatchObject({ value: { mode: 0o600 } });

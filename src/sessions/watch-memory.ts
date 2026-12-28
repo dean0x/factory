@@ -3,7 +3,7 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { changePrivateFile, readPrivateText, userStatePathOf } from '../core/private-file.js';
 import { err, ok } from '../core/result.js';
-import { watchMemoryFiles } from '../names.js';
+import { sessionTranscript, watchMemoryFiles } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { LiveSession } from './live.js';
 
@@ -12,11 +12,17 @@ const panePattern = /^%[0-9]{1,10}$/;
 const markState = z.enum(['seen', 'ready', 'done', 'waits']);
 const answerTime = z.number().int();
 const sessionId = z.string().min(1).max(128);
+const questionSchema = z.object({
+  statusAtMs: z.number().int().nonnegative().nullable(),
+  reasonHash: z.string().regex(/^[a-f0-9]{16}$/).nullable(),
+  toolIds: z.array(z.string().min(1).max(128)).max(sessionTranscript.maxWatchTools).readonly(),
+  askOnly: z.boolean(),
+});
 const markSchema = z.object({
   state: markState,
   atMs: answerTime.nullable(),
   sessionId: z.union([sessionId, z.literal('')]),
-  questionHash: z.string().regex(/^[a-f0-9]{16}$/).nullable(),
+  question: questionSchema.readonly().nullable(),
 });
 const keyPattern = /^(%[0-9]{1,10}|-):([1-9][0-9]{0,9})$/;
 const memorySchema = z.object({
@@ -26,16 +32,23 @@ const memorySchema = z.object({
 const maxRetired = 1024;
 export type WatchMarkState = z.infer<typeof markState>;
 export type WatchMark = Readonly<z.infer<typeof markSchema>>;
+export type WatchQuestion = z.infer<typeof questionSchema>;
+export interface WatchAdjustment {
+  readonly before: WatchMark;
+  readonly after: WatchMark;
+}
 type Marks = ReadonlyMap<string, WatchMark>;
 export interface WatchMemory {
   readonly marks: Marks;
   readonly retired: ReadonlyMap<string, number>;
 }
 
-export const sameWatchMark = (a: WatchMark | undefined, b: WatchMark | undefined): boolean =>
-  a?.state === b?.state && a?.atMs === b?.atMs && a?.sessionId === b?.sessionId && a?.questionHash === b?.questionHash;
+const sameQuestion = (a: WatchQuestion | null | undefined, b: WatchQuestion | null | undefined): boolean =>
+  a === b || (a != null && b != null && a.statusAtMs === b.statusAtMs && a.reasonHash === b.reasonHash && a.askOnly === b.askOnly &&
+    a.toolIds.length === b.toolIds.length && a.toolIds.every((id, index) => id === b.toolIds[index]));
 
-export const rearmWatchMark = (mark: WatchMark): WatchMark => ({ ...mark, state: 'seen', questionHash: null });
+export const sameWatchMark = (a: WatchMark | undefined, b: WatchMark | undefined): boolean =>
+  a?.state === b?.state && a?.atMs === b?.atMs && a?.sessionId === b?.sessionId && sameQuestion(a?.question, b?.question);
 
 export type WatchIdentity = Pick<LiveSession, 'paneId' | 'pid'>;
 
@@ -81,7 +94,7 @@ export const readWatchMemory = async (deps: Deps, path: string): Promise<WatchMe
 export interface WatchUpdates {
   readonly seed: Marks | null;
   readonly seen: Marks;
-  readonly rearmed: Marks;
+  readonly adjusted: ReadonlyMap<string, WatchAdjustment>;
   readonly reports: Marks;
   readonly before: Marks;
   readonly gone: Marks;
@@ -90,8 +103,8 @@ export interface WatchUpdates {
 }
 
 export const saveWatchMemory = async (deps: Deps, path: string, updates: WatchUpdates): Promise<CliResult<void>> => {
-  const { seed, seen, rearmed, reports, before, gone, retire } = updates;
-  if (seed === null && seen.size + rearmed.size + reports.size + gone.size === 0) return ok(undefined);
+  const { seed, seen, adjusted, reports, before, gone, retire } = updates;
+  if (seed === null && seen.size + adjusted.size + reports.size + gone.size === 0) return ok(undefined);
   const saved = await changePrivateFile(deps, path, maxBytes, async (text) => {
     const memory = parseMemory(text);
     const rows = new Map(memory?.marks);
@@ -110,8 +123,8 @@ export const saveWatchMemory = async (deps: Deps, path: string, updates: WatchUp
         if (!rows.has(key) && !gone.has(key)) rows.set(key, mark);
       }
     }
-    for (const [key, mark] of rearmed) {
-      if (!gone.has(key) && sameWatchMark(rows.get(key), mark)) rows.set(key, rearmWatchMark(mark));
+    for (const [key, change] of adjusted) {
+      if (!gone.has(key) && sameWatchMark(rows.get(key), change.before)) rows.set(key, change.after);
     }
     for (const [key, mark] of reports) {
       if (sameWatchMark(memory?.marks.get(key), before.get(key))) rows.set(key, mark);

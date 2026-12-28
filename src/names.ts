@@ -1665,13 +1665,14 @@ export const watchMemoryFiles = {
 /** The read of the live sessions of the agent program. */
 export const agentSessionList = {
   subcommand: 'agents', timeoutMs: 2000,
+  statusFolder: 'sessions', statusFile: (pid: number): string => `${pid}.json`,
   states: { idle: 'idle', shell: 'shell', busy: 'busy', waiting: 'waiting', unknown: 'unknown' },
 } as const;
 
 /** The file of a session in the user folder of Claude Code. */
 export const sessionTranscript = {
   projects: 'projects', suffix: '.jsonl', questionTool: 'AskUserQuestion', turnEnd: 'end_turn',
-  tailBytes: 256 * 1024, largerTailBytes: 1024 * 1024, maxProjectFolders: 20_000,
+  tailBytes: 256 * 1024, largerTailBytes: 1024 * 1024, maxProjectFolders: 20_000, maxWatchTools: 16,
 } as const;
 
 const refuseSessionId = (what: string): Result<never, string> => err(`the session name refuses ${what} that is not a slug`);

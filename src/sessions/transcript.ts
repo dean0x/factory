@@ -49,7 +49,10 @@ const assistantRecord = z.object({
 /** The records that show whose turn it is: an answer, or input that the session has not answered yet. */
 const turnRecord = z.discriminatedUnion('type', [
   assistantRecord,
-  z.object({ ...fields, type: z.literal('user'), message: z.object({ content: z.array(z.unknown()).max(maxBlocks) }).optional().catch(undefined) }),
+  z.object({
+    ...fields, type: z.literal('user'), isMeta: z.boolean().optional().catch(undefined),
+    message: z.object({ content: z.union([z.string(), z.array(z.unknown()).max(maxBlocks)]) }).optional().catch(undefined),
+  }),
   z.object({ ...fields, type: z.literal('attachment'), attachment: z.object({ type: z.literal('queued_command') }) }),
 ]);
 
@@ -187,28 +190,28 @@ export const readLastAnswer = async (
   return ok(wide.value === null ? unknownSummary : summaryOf(wide.value.lines, session.sessionId));
 };
 
-const toolUse = z.object({ type: z.literal('tool_use'), id: z.string().max(128).optional(), name: z.string().max(128) });
-const toolResult = z.object({ type: z.literal('tool_result'), tool_use_id: z.string().max(128) });
-
-interface WatchTool {
-  readonly name: string;
-  readonly id: string | null;
-  readonly question: string | null;
-}
+const toolId = z.string().min(1).max(128);
+const toolUse = z.object({ type: z.literal('tool_use'), id: toolId, name: z.string().max(128) });
+const toolResult = z.object({ type: z.literal('tool_result'), tool_use_id: toolId });
+const taskNotice = /^<task-notification(?:\s|>)/;
 
 export interface WatchTurn {
   readonly path: string | null;
   readonly size: number | null;
   readonly answerAtMs: number | null;
   readonly turnEnded: boolean;
-  readonly tools: readonly WatchTool[];
+  readonly askToolId: string | null;
+  readonly openToolIds: readonly string[];
+  readonly finishedToolIds: ReadonlySet<string>;
 }
 
 const watchFacts = (lines: readonly string[], sessionId: string) => {
   let turnEnded: boolean | null = null;
-  let tools: readonly WatchTool[] | null = null;
+  let seekTools = true;
   let answerAtMs: number | null = null;
-  const results = new Set<string>();
+  let askToolId: string | null = null;
+  const open = new Set<string>();
+  const finishedToolIds = new Set<string>();
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const json = parseJsonText(lines[index] ?? '');
     if (!json.ok) continue;
@@ -218,31 +221,35 @@ const watchFacts = (lines: readonly string[], sessionId: string) => {
     const ended = data.type === 'assistant' && data.message.stop_reason === sessionTranscript.turnEnd;
     turnEnded ??= ended;
     if (data.type !== 'assistant') {
-      if (tools !== null) continue;
-      const replies = data.type === 'user' ? (data.message?.content ?? []).flatMap((block) => {
-        const result = toolResult.safeParse(block);
-        return result.success ? [result.data.tool_use_id] : [];
-      }) : [];
-      if (replies.length === 0) tools = [];
-      for (const id of replies) results.add(id);
-      continue;
+      if (seekTools) {
+        const content = data.type === 'user' ? data.message?.content : undefined;
+        const replies = Array.isArray(content) ? content.flatMap((block) => {
+          const result = toolResult.safeParse(block);
+          return result.success ? [result.data.tool_use_id] : [];
+        }) : [];
+        for (const id of replies) finishedToolIds.add(id);
+        const notice = data.type === 'user' && (data.isMeta === true || (typeof content === 'string' && taskNotice.test(content.trimStart())));
+        if (replies.length === 0 && !notice) seekTools = false;
+      }
+    } else {
+      const { content } = data.message;
+      if (ended) seekTools = false;
+      if (seekTools) {
+        for (const block of content) {
+          const use = toolUse.safeParse(block);
+          if (!use.success || finishedToolIds.has(use.data.id)) continue;
+          if (use.data.name === sessionTranscript.questionTool) askToolId ??= use.data.id;
+          if (open.size < sessionTranscript.maxWatchTools) open.add(use.data.id);
+        }
+      }
+      if (answerAtMs === null && content.some((block) => {
+        const part = textBlock.safeParse(block);
+        return part.success && part.data.text.trim() !== '';
+      })) answerAtMs = data.timestamp;
     }
-    const { content } = data.message;
-    if (ended) tools ??= [];
-    if (tools === null) {
-      const uses = content.flatMap((block): WatchTool[] => {
-        const use = toolUse.safeParse(block);
-        return use.success ? [{ ...use.data, id: use.data.id ?? null, question: questionOf([block]) }] : [];
-      });
-      if (uses.length > 0) tools = uses.filter(({ id }) => id === null || !results.has(id));
-    }
-    if (answerAtMs === null && content.some((block) => {
-      const part = textBlock.safeParse(block);
-      return part.success && part.data.text.trim() !== '';
-    })) answerAtMs = data.timestamp;
-    if (answerAtMs !== null && tools !== null) break;
+    if (answerAtMs !== null && !seekTools) break;
   }
-  return { turnEnded: turnEnded ?? false, answerAtMs, tools: tools ?? [] };
+  return { turnEnded: turnEnded ?? false, answerAtMs, askToolId, openToolIds: [...open], finishedToolIds };
 };
 
 /** Read only turn facts. Reuse them while the conversation path and its size stay the same. */
@@ -265,7 +272,6 @@ export const readWatchTurn = async (
 };
 
 const pasteWrapper = /^<pasted_content id="([^"\r\n]+)">\r?\n([\s\S]*?)\r?\n<\/pasted_content id="\1">$/;
-const taskNotice = /^<task-notification(?:\s|>)/;
 const equalSpace = (text: string): string => text.trim().replace(/\s+/g, ' ');
 
 const textOf = (row: z.infer<typeof arrivalRecord>): string => {

@@ -7,11 +7,11 @@ import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { agentSessionList, commands, env, schemaIds, sessionTranscript } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { listLiveSessions, readQuestionPanes, type LiveSession } from '../sessions/live.js';
+import { listLiveSessions, readQuestionPanes, readWaitTime, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer, readWatchTurn, type WatchTurn } from '../sessions/transcript.js';
 import {
-  hasWatchPane, readWatchMemory, rearmWatchMark, sameWatchMark, saveWatchMemory, watchIdentity, watchKey, watchMemoryPath,
-  type WatchIdentity, type WatchMark, type WatchMarkState, type WatchMemory, type WatchUpdates,
+  hasWatchPane, readWatchMemory, sameWatchMark, saveWatchMemory, watchIdentity, watchKey, watchMemoryPath,
+  type WatchAdjustment, type WatchIdentity, type WatchMark, type WatchMarkState, type WatchMemory, type WatchQuestion, type WatchUpdates,
 } from '../sessions/watch-memory.js';
 import { answerCutText, cleanText, fullAnswer } from './look.js';
 import { findSession, sharedSessionWarning } from './session-target.js';
@@ -25,7 +25,8 @@ const maxParents = 16;
 type ReportState = Exclude<WatchMarkState, 'seen'>;
 type Change =
   | { readonly state: 'ended'; readonly session: LiveSession | null; readonly identity: WatchIdentity; readonly path?: string }
-  | { readonly state: ReportState; readonly session: LiveSession; readonly identity: WatchIdentity; readonly mark: WatchMark; readonly path: string | null };
+  | { readonly state: ReportState; readonly session: LiveSession; readonly identity: WatchIdentity; readonly mark: WatchMark; readonly path: string | null;
+      readonly finishedToolIds?: ReadonlySet<string> };
 type Marks = ReadonlyMap<string, WatchMark>;
 interface Poll {
   readonly header: string;
@@ -82,15 +83,25 @@ const pickSessions = async (
   return ok({ keys, warnings: [...warnings] });
 };
 
-const questionHashOf = ({ waitingFor }: LiveSession, { tools }: WatchTurn): string | null => {
+const questionOf = ({ waitingFor }: LiveSession, turn: WatchTurn, statusAtMs: number | null): WatchQuestion => {
   const reason = waitingFor?.trim() || null;
-  const words: readonly string[] = reason?.match(/[A-Za-z0-9_]+/g) ?? [];
-  const tool = tools.find(({ name }) => name === sessionTranscript.questionTool) ?? tools.find(({ name }) => words.includes(name));
-  if (reason === null && tool === undefined) return null;
-  return createHash('sha256').update(JSON.stringify([reason, tool?.id, tool?.question])).digest('hex').slice(0, 16);
+  return {
+    statusAtMs,
+    reasonHash: reason === null ? null : createHash('sha256').update(reason).digest('hex').slice(0, 16),
+    toolIds: turn.askToolId === null ? turn.openToolIds : [turn.askToolId],
+    askOnly: turn.askToolId !== null,
+  };
 };
 
-const seenMark = (sessionId: string, atMs: number | null = null): WatchMark => ({ state: 'seen', sessionId, atMs, questionHash: null });
+const learnQuestion = (before: WatchQuestion, current: WatchQuestion): WatchQuestion => {
+  const next = { ...current, statusAtMs: current.statusAtMs ?? before.statusAtMs };
+  if (current.askOnly) return next;
+  if (before.askOnly) return { ...next, toolIds: before.toolIds, askOnly: true };
+  const toolIds = [...new Set([...before.toolIds, ...current.toolIds])].slice(0, sessionTranscript.maxWatchTools);
+  return { ...next, toolIds };
+};
+
+const seenMark = (sessionId: string, atMs: number | null = null): WatchMark => ({ state: 'seen', sessionId, atMs, question: null });
 
 const answerTimeOf = (prior: WatchMark | undefined, sessionId: string): number | null =>
   prior?.sessionId === sessionId ? prior.atMs : null;
@@ -98,11 +109,11 @@ const answerTimeOf = (prior: WatchMark | undefined, sessionId: string): number |
 const newerTime = (a: number | null, b: number | null): number | null =>
   a === null ? b : b === null ? a : Math.max(a, b);
 
-const markOf = (session: LiveSession, turn: WatchTurn, prior: WatchMark | undefined): WatchMark => {
+const markOf = (session: LiveSession, turn: WatchTurn, prior: WatchMark | undefined, statusAtMs: number | null): WatchMark => {
   const { sessionId } = session;
   const seen = seenMark(sessionId, answerTimeOf(prior, sessionId));
   if (session.state === states.waiting) {
-    return { ...seen, state: 'waits', atMs: newerTime(seen.atMs, turn.answerAtMs), questionHash: questionHashOf(session, turn) };
+    return { ...seen, state: 'waits', atMs: newerTime(seen.atMs, turn.answerAtMs), question: questionOf(session, turn, statusAtMs) };
   }
   if (session.state === states.idle || session.state === states.shell || (session.state === states.busy && turn.turnEnded)) {
     return turn.answerAtMs === null ? { ...seen, state: 'ready' } : { ...seen, state: 'done', atMs: turn.answerAtMs };
@@ -110,7 +121,15 @@ const markOf = (session: LiveSession, turn: WatchTurn, prior: WatchMark | undefi
   return seen;
 };
 
-const isChange = (mark: WatchMark, prior: WatchMark | undefined, known: boolean): mark is WatchMark & { state: ReportState } => {
+const isNewQuestion = (current: WatchQuestion, before: WatchQuestion, finished?: ReadonlySet<string>): boolean => {
+  const newStatus = current.statusAtMs === null || before.statusAtMs === null
+    ? current.reasonHash !== before.reasonHash : current.statusAtMs !== before.statusAtMs;
+  return newStatus || (finished !== undefined && before.toolIds.some((id) => finished.has(id)));
+};
+
+const isChange = (
+  mark: WatchMark, prior: WatchMark | undefined, known: boolean, finished?: ReadonlySet<string>,
+): mark is WatchMark & { state: ReportState } => {
   switch (mark.state) {
     case 'seen': return false;
     case 'ready': return !known;
@@ -118,7 +137,9 @@ const isChange = (mark: WatchMark, prior: WatchMark | undefined, known: boolean)
       const atMs = answerTimeOf(prior, mark.sessionId);
       return atMs === null || (mark.atMs !== null && mark.atMs > atMs);
     }
-    case 'waits': return prior?.state !== 'waits' || prior.sessionId !== mark.sessionId || prior.questionHash !== mark.questionHash;
+    case 'waits': return prior?.state !== 'waits' || prior.sessionId !== mark.sessionId || prior.question === null ||
+      (mark.question !== null && isNewQuestion(mark.question, prior.question, finished));
+    default: { const impossible: never = mark.state; return impossible; }
   }
 };
 
@@ -165,7 +186,7 @@ const stillNew = (change: Change, before: WatchMark | undefined, latest: WatchMa
     if (!sameWatchMark(before, latest)) return false;
     if (change.state === 'done') return true;
   }
-  return isChange(change.mark, latest, known);
+  return isChange(change.mark, latest, known, change.finishedToolIds);
 };
 
 const answerHistory = (memory: WatchMemory, live: readonly LiveSession[], isGone: (pid: number) => boolean) => {
@@ -200,7 +221,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
   let seedSaved = false;
   const known = new Set<string>();
   const observed = new Map<string, WatchMark>();
-  const rearmed = new Map<string, WatchMark>();
+  const adjusted = new Map<string, WatchAdjustment>();
   const isOther = (session: WatchIdentity): boolean => (pane === '' || session.paneId !== pane) && !pids.has(session.pid);
   const turns = new Map<string, WatchTurn>();
   let selected: ReadonlySet<string> | null = null;
@@ -215,7 +236,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     retire: ReadonlySet<string> = new Set(),
   ): CliResult<CommandOutput> => {
     const updates: WatchUpdates = {
-      seed: first || seedSaved ? null : seed, seen: observed, rearmed, reports, before: memory.marks, gone, retire,
+      seed: first || seedSaved ? null : seed, seen: observed, adjusted, reports, before: memory.marks, gone, retire,
     };
     return ok(outputOf(poll, sessions, warnings, () => saveWatchMemory(deps, path, updates)));
   };
@@ -265,7 +286,8 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     const current = new Map(live.map((session) => [watchKey(session), session] as const).filter(([key]) => selected === null || selected.has(key)));
     const priorFor = (snapshot: WatchMemory, history: ReturnType<typeof answerHistory>, key: string, sessionId: string): WatchMark | undefined => {
       const mark = snapshot.marks.get(key);
-      if (mark !== undefined) return sameWatchMark(rearmed.get(key), mark) ? rearmWatchMark(mark) : mark;
+      const change = adjusted.get(key);
+      if (mark !== undefined) return change !== undefined && sameWatchMark(change.before, mark) ? change.after : mark;
       const prior = seed?.get(key) ?? observed.get(key);
       if (prior !== undefined && prior.sessionId === sessionId) return prior;
       const atMs = sessionId === '' || history.shared.has(sessionId) ? undefined : history.retired.get(sessionId);
@@ -301,7 +323,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       turns.delete(key);
       seed?.delete(key);
       observed.delete(key);
-      rearmed.delete(key);
+      adjusted.delete(key);
     }
     if (selected === null) {
       for (const key of memory.marks.keys()) {
@@ -317,7 +339,9 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       const sameFile = last?.sessionId === session.sessionId && last.cwd === session.cwd;
       if (!sameFile) turns.delete(key);
       const saved = memory.marks.get(key);
-      if (saved?.state === 'waits' && session.state !== states.waiting) rearmed.set(key, saved);
+      if (saved?.state === 'waits' && session.state !== states.waiting) {
+        adjusted.set(key, { before: saved, after: seenMark(saved.sessionId, saved.atMs) });
+      }
       const prior = priorFor(memory, history, key, session.sessionId);
       const wasKnown = known.has(key);
       if (!wasKnown) observed.set(key, seenMark(session.sessionId, answerTimeOf(prior, session.sessionId)));
@@ -325,20 +349,24 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       const turn = await readWatchTurn(deps, session, turns.get(key));
       if (!turn.ok) continue;
       turns.set(key, turn.value);
-      const { path, size } = turn.value;
-      const mark = markOf(session, turn.value, prior);
+      const { path, size, finishedToolIds } = turn.value;
+      const statusAtMs = session.state === states.waiting ? await readWaitTime(deps, session) : null;
+      const mark = markOf(session, turn.value, prior, statusAtMs);
       if (first && seed !== null && mark.state !== 'waits') {
         seed.set(key, mark);
       } else if (mark.state === 'ready' && size === null && sameFile && last.state === states.busy && session.state === states.idle) {
         changes.set(key, { session, identity: session, state: 'done', mark: { ...mark, state: 'done', atMs: null }, path });
-      } else if (isChange(mark, prior, wasKnown)) {
-        changes.set(key, { session, identity: session, state: mark.state, mark, path });
+      } else if (isChange(mark, prior, wasKnown, finishedToolIds)) {
+        changes.set(key, { session, identity: session, state: mark.state, mark, path, finishedToolIds });
+      } else if (mark.question !== null && prior?.question != null && saved !== undefined) {
+        const after = { ...prior, question: learnQuestion(prior.question, mark.question) };
+        if (!sameWatchMark(after, prior)) adjusted.set(key, { before: saved, after });
       }
     }
     if (first && seed !== null) {
       // These rows need no report. Keep them if this watch stops before its next poll.
       const saved = await saveWatchMemory(deps, path, {
-        seed, seen: new Map(), rearmed: new Map(), reports: new Map(), before: memory.marks, gone: new Map(), retire: new Set(),
+        seed, seen: new Map(), adjusted: new Map(), reports: new Map(), before: memory.marks, gone: new Map(), retire: new Set(),
       });
       seedSaved = saved.ok;
       if (seedSaved) await refreshMarks();
