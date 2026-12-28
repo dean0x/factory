@@ -104,7 +104,7 @@ When a pull request looks done, one command tells your coordinator if it really 
 ```console
 $ factory check 123
 NOT READY
-the PR is behind its base branch
+the PR has failed checks
 Check the reasons. Run check again.
 ```
 

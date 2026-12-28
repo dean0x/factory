@@ -36,7 +36,8 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 
 - `init --yes` and `upgrade --yes` still work and have no effect.
 - JSON errors have the kind `failure`, `usage` or `not-ready`.
-- These JSON keys are gone: `queue` in `board`, `packets` and `droppedShareLines` in `upgrade`, `mark` in `shutdown`, `event` in `pr merge`, `steps` in `node send`, and `force`, `pushed` and `needsConsent` in `dismiss`.
+- `pr merge --json` has no `lookup` result.
+- These JSON keys are gone: `queue` in `board`, `packets` and `droppedShareLines` in `upgrade`, `mark` in `shutdown`, `event` and `stop` in `pr merge`, `steps` in `node send`, and `force`, `pushed` and `needsConsent` in `dismiss`.
 
 ### Changed
 
@@ -54,9 +55,9 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 - `worker new --in` also takes your home folder, a link and a relative path.
 - A worker and a child node can have the same id. A child node can be on each layer from 1.
 - `dismiss ID --yes` ends the session in each state. A changed or untracked file stops the free. So does a detached HEAD that no branch holds. The command does not show older loose commits. After a fault, a second run does the steps that are left.
-- `worker stop` and `shutdown` also stop a worker whose state is not known.
+- `worker stop` and `shutdown` also stop a worker whose state is not known. In `worker stop --json`, `state` can be `null`.
 - `restart` and `reboot` check the settings, the folder and the proxy after the stop. If a worker does not start again, the error names the command that starts it.
-- `refresh` skips a worker with a fault, gives a warning and restarts the others.
+- `refresh` names and skips a worker or coordinator whose state is not known. The other sessions can restart. A skip gives exit code 1. In `refresh --dry-run --json`, each `rows[].resume` is `missing` or `owned`.
 - `look` shows the pane text as it is.
 - The status line shows a context percent over 100.
 - `lock run` has no time limits. It waits for its turn, and it ends when its command ends.
@@ -65,6 +66,7 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 
 - Titles, notes, names, doc links and field values can have any length. `values` and `required` of a field are help text.
 - `check` and `pr merge` do not stop for the board. With no item for the pull request, the merge goes on and the output says that no item changed.
+- `check` uses the merge state from GitHub. It does not compare the head with the base branch. Set a branch rule on GitHub to require an up-to-date branch.
 - If the merge is done and the board record is missing, `pr merge` exits with code 1. Run the same command again to add the record.
 - Your own Git hooks run for a commit in the state folder.
 - `node send` has no limit on the inbox of the child.
@@ -82,7 +84,7 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 
 A machine with 0.9.0 can fail to read what 0.10.0 writes in the same folder:
 
-- It does not read a board or a config with a value over its old limits, for example a track name with more than 60 characters.
+- It does not read a board or a config with a value over its old limits, for example a track name with more than 60 characters. It does not read a config with a `session.agent` value other than `claude`.
 - It shows a child node with more than 500 items in progress or more than 500 open requests as `unknown`.
 - It does not read a last-seen line with a context percent over 100.
 
@@ -98,7 +100,7 @@ A machine with 0.9.0 can fail to read what 0.10.0 writes in the same folder:
 
 ### Go back to 0.9.0
 
-1. With 0.10.0, make each value on the board and in the config shorter if it is over the old limits.
+1. With 0.10.0, make each value on the board and in the config shorter if it is over the old limits. Set `session.agent` to `claude`. Dismiss each worker that runs in your home folder.
 2. Move `coordinator/CLAUDE.md` and `.factory/roles/worker.md` to a safe place outside the factory folder. Then commit the move of the worker file: `git -C .factory commit -m "Move the worker file" -- roles/worker.md`.
 3. Install 0.9.0: `npm install --global @dean0x/factory@0.9.0`.
 4. In the factory folder, run `factory upgrade --overwrite coordinator --overwrite context --overwrite setup --overwrite worker --overwrite worker-context --overwrite setup-worker`. This makes the two files again.

@@ -156,7 +156,7 @@ Costs are rough, per use, for the new tokens that enter the coordinator context.
 
 | Job today | Steps today | Today | Command | After |
 |---|---|---|---|---|
-| Merge check and merge (§6.1) | CI at the head, base and merge state, review decision, board item, merge at one head, and record | 12–18 calls, 25–60k | `factory check <pr>` then `factory pr merge <pr>` | 2 calls, 3–6k |
+| Merge check and merge (§6.1) | CI at the head, merge state, review decision, board item, merge at one head, and record | 12–18 calls, 25–60k | `factory check <pr>` then `factory pr merge <pr>` | 2 calls, 3–6k |
 | Status round (§2, §3) | ListAgents, panes, worktrees, PRs and milestones per repo, board, roadmaps, message each worker, capture idle panes | 20–30 calls, 40–80k | `factory status` | 1–2 calls, 3–5k (worker replies still cost their own tokens) |
 | Restart of all workers (§12) | Per worker: capture, push check, CronList, stop, respawn, rename, new assignment | ~50 calls, 60–100k | `factory reboot` | 2 calls, 3–5k |
 | Worker creation (§12) | Resource check, worktree, pane, launch, wait, rename, protocol line, assignment, board, workers table, respawn map, commit | 15–20 calls, 20–30k | `factory worker new <name> --project <p> --assignment <file>` | 1 call, 1–2k |

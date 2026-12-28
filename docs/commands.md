@@ -988,7 +988,7 @@ Each program has 5 seconds. A program that does not run, that takes too long or 
 
 `factory check PR [--head SHA] [--project ID] [--home DIR]` uses the PR view and the local board. It writes nothing. With no `--head`, it checks the current head. If the config lists more than one project, give `--project`.
 
-`READY` means the pull request is open, is not a draft, and has at least one check. All checks must pass, and the check list must be complete. The head must have no merge conflict. GitHub must report an acceptable merge state and no request for review or changes. An empty review decision also passes. The board does not change the result: when it gives no item for the pull request, the output says that a merge will change no item.
+`READY` means the pull request is open, is not a draft, and has at least one check. All checks must pass, and the check list must be complete. The head must have no merge conflict. GitHub must report an acceptable merge state and no request for review or changes. `check` uses the merge state from GitHub. It does not compare the head with the base branch. Set a branch rule on GitHub to require an up-to-date branch. An empty review decision also passes. The board does not change the result: when it gives no item for the pull request, the output says that a merge will change no item.
 
 The first line gives the result. Fixed reasons and a remedy can follow. `--json` gives `factory.check/v1` with the keys `schema`, `result`, `pr`, `head`, `reasons` and `remedy`, and `noItem` with the reason when the board gives no item. The `head` is null when it is not known. Exit 0 means `READY`. Exit 3 means `NOT READY` or `HEAD MOVED`. Exit 1 means `UNREADABLE`. Exit 2 means a usage fault.
 
