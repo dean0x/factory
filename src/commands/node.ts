@@ -296,8 +296,8 @@ const runAddChild = async (
   if (answer.kind === 'unknown') {
     const remedy =
       answer.reason === childReasons.noConfig
-        ? `Check the path. For a new child, run "${commandText(commands.init)}" first: it prints the folder of the child.`
-        : `Run "${commandText(commands.doctor)}" in the folder of the child to see the detail.`;
+        ? `Check the path. For a new child, run "${commandText(commands.init)}" in the project folder of the child first: it prints the folder to add.`
+        : `Run "${commandText(commands.doctor)} ${flagText(flags.home)} DIR" with the folder of the child to see the detail.`;
     return failure(`cannot add the child: ${answer.reason}`, `${remedy} ${ADD_AGAIN}`);
   }
   if (answer.id === config.core.node.id) {

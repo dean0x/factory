@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  childReasons,
   address,
   blockNames,
   retiredBlockNames,
@@ -342,7 +343,7 @@ describe('the names of tree checks', () => {
   });
 
   it('uses fixed one-line reasons within the report text cap', () => {
-    for (const reason of Object.values(treeReasons)) {
+    for (const reason of [...Object.values(treeReasons), ...Object.values(childReasons)]) {
       expect(reason).toMatch(/^[ -~]+$/);
       expect(reason.length).toBeLessThanOrEqual(reportLimits.maxTextChars);
     }

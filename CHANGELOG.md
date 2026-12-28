@@ -20,9 +20,9 @@ If you have 0.11.0, install the new version: `npm install --global @dean0x/facto
 
 - `send --clear` clears a session only from the idle state, and reads the state again just before the keys. If a turn or background work runs, if a question is open, or if the state is not known, it stops with `NOT SENT` and clears nothing. Two new reasons name background work and an open question.
 - `docs/commands.md` and `docs/design.md` name the current versions of the blocks.
-- `node add-child` on a folder with no `factory.yaml` says to run `factory init` first. For another fault of that file, it names `factory doctor`. Before, both said to start the child.
+- `node add-child` on a folder with no `factory.yaml` says to run `factory init` in the project folder of the child first. For another fault of that file, it names `factory doctor --home DIR`. Before, both said to start the child.
 - `node send` to a child that does not answer names `factory node children` for the reason. It does not say to start the child.
-- A child with no report file is `unknown` in `node tree` and `status`. The reason now names the repair: run `factory status` in the folder of the child.
+- A child with no report file is `unknown` in `node tree` and in the report file of this node. The reason now names the repair: run `factory status` in the folder of the child.
 
 ## [0.11.0] - 2026-12-28
 

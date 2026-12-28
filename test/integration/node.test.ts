@@ -109,7 +109,7 @@ describe('factory node (built binary)', () => {
     const result = await node('add-child', join(box.root, 'nowhere'));
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('no factory.yaml found there');
-    expect(result.stderr).toContain('For a new child, run "factory init" first: it prints the folder of the child. Then run "factory node add-child" again.');
+    expect(result.stderr).toContain('For a new child, run "factory init" in the project folder of the child first: it prints the folder to add. Then run "factory node add-child" again.');
   });
 
   it('exits 1 for this home as a child, and for a folder with no factory above it', async () => {

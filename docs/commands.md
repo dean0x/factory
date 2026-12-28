@@ -888,7 +888,7 @@ A bad address gives exit code 2. These cases give exit code 1 and name a remedy:
 
 `node children` pings each child and shows its state. The state is `ok` when the child answers with the id that the config lists. It is `mismatch` when the child answers with another id, and `unknown` when it does not answer. `node children --json` has the same states, and `factory doctor` fails the check `children` for a `mismatch`.
 
-The ping reads only the `factory.yaml` of the child. A child whose `factory.yaml` is absent, can not be read or is not valid shows `unknown` with a fixed reason and no key names. `add-child` refuses such a child with exit code 1. If the child has no `factory.yaml`, run `factory init` for it first. In the other cases, run `factory doctor` in the child folder to see the detail.
+The ping reads only the `factory.yaml` of the child. A child whose `factory.yaml` is absent, can not be read or is not valid shows `unknown` with a fixed reason and no key names. `add-child` refuses such a child with exit code 1. If the child has no `factory.yaml`, run `factory init` in the project folder of the child first. It prints the folder to add. In the other cases, run `factory doctor --home DIR` with the folder of the child to see the detail.
 
 A node on layer 1 or above can hold workers. A node on layer 2 or above holds workers and child nodes at the same time. A worker is on layer 0. `factory worker new` works on every layer from 1, and the worker file `.factory/roles/worker.md` is written on every layer from 1.
 

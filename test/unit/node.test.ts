@@ -230,7 +230,7 @@ describe('node add-child', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) {
       expect(result.error.message).toBe('cannot add the child: no factory.yaml found there');
-      expect(result.error.hint).toBe('Check the path. For a new child, run "factory init" first: it prints the folder of the child. Then run "factory node add-child" again.');
+      expect(result.error.hint).toBe('Check the path. For a new child, run "factory init" in the project folder of the child first: it prints the folder to add. Then run "factory node add-child" again.');
     }
   });
 
@@ -240,7 +240,7 @@ describe('node add-child', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) {
       expect(result.error.message).toBe(`cannot add the child: ${childReasons.configInvalid}`);
-      expect(result.error.hint).toBe('Run "factory doctor" in the folder of the child to see the detail. Then run "factory node add-child" again.');
+      expect(result.error.hint).toBe('Run "factory doctor --home DIR" with the folder of the child to see the detail. Then run "factory node add-child" again.');
       expect(result.error.message).not.toContain('session.effort');
       expect(result.error.message).not.toContain('wild');
     }
