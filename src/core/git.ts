@@ -51,9 +51,6 @@ const gitAt = (
   timeoutMs, stateRepo: {}, ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }), ...(input === undefined ? {} : { input }),
 });
 
-const gitForCurrentFolder = (deps: Deps): GitRun =>
-  (args) => deps.run('git', ['-C', deps.cwd, ...args], { timeoutMs: GIT_TIMEOUT_MS });
-
 /** Trimmed stdout of a git command, or null when it fails or git is absent. */
 const gitOutputWith = async (run: GitRun, args: readonly string[]): Promise<string | null> => {
   const result = await run(args);
@@ -63,8 +60,12 @@ const gitOutputWith = async (run: GitRun, args: readonly string[]): Promise<stri
 const gitOutput = (deps: Deps, dir: string, args: readonly string[]): Promise<string | null> =>
   gitOutputWith(gitAt(deps, dir), args);
 
+/**
+ * A setting as git reads it in the current folder. This read and the other reads of the current folder are about the repo of that
+ * folder: a git hook names its own repo in variables of the environment, and `gitAt` leaves those out.
+ */
 export const currentConfigValue = (deps: Deps, key: string): Promise<string | null> =>
-  gitOutputWith(gitForCurrentFolder(deps), ['config', key]);
+  gitOutput(deps, deps.cwd, ['config', key]);
 
 /**
  * The first line of the message of git for a folder that no work tree holds: the plain form, the form that names the parent
@@ -91,16 +92,12 @@ export const isWorkTreeRoot = async (deps: Deps, dir: string, options?: GitReadO
 };
 
 /** The shared Git folder as an absolute path, or null when there is no repo. */
-const commonDirWith = async (run: GitRun, dir: string): Promise<string | null> => {
-  const common = await gitOutputWith(run, ['rev-parse', '--git-common-dir']);
+export const commonDirOf = async (deps: Deps, dir: string): Promise<string | null> => {
+  const common = await gitOutput(deps, dir, ['rev-parse', '--git-common-dir']);
   return common === null || common === '' ? null : resolve(dir, common);
 };
 
-export const commonDirOf = (deps: Deps, dir: string): Promise<string | null> =>
-  commonDirWith(gitAt(deps, dir), dir);
-
-export const currentCommonDir = (deps: Deps): Promise<string | null> =>
-  commonDirWith(gitForCurrentFolder(deps), deps.cwd);
+export const currentCommonDir = (deps: Deps): Promise<string | null> => commonDirOf(deps, deps.cwd);
 
 /** The most entries of a folder that a scan reads. */
 export const MAX_SCAN_ENTRIES = 200;
@@ -170,7 +167,7 @@ export const listRepoChildren = async (deps: Deps, dir: string): Promise<CliResu
 
 /** The top folder of the current Git work tree, or null when there is no work tree. Git resolves links. */
 export const currentWorkTreeTop = async (deps: Deps): Promise<string | null> => {
-  const top = await gitOutputWith(gitForCurrentFolder(deps), ['rev-parse', '--show-toplevel']);
+  const top = await gitOutput(deps, deps.cwd, ['rev-parse', '--show-toplevel']);
   return top === null || top === '' ? null : top;
 };
 
