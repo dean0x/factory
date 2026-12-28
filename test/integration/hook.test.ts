@@ -94,10 +94,9 @@ describe('factory hook (built binary)', () => {
     expect(text).not.toContain('placeholder');
   });
 
-  it('exits 0 with an empty stdout and one line on stderr, and writes nothing, outside a factory session', async () => {
+  it('exits 0 with no output and writes nothing outside a factory session', async () => {
     const result = await box.run(['hook', 'Stop'], { cwd: home, input: JSON.stringify(FIXTURE.hooks.Stop) });
-    expect(result).toMatchObject({ code: 0, stdout: '' });
-    expect(result.stderr).toMatch(/^factory hook: [^\n]+\n$/);
+    expect(result).toEqual({ code: 0, stdout: '', stderr: '' });
     expect(await exists(join(home, '.factory', 'state', 'heartbeat'))).toBe(false);
   });
 

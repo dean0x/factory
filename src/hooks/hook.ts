@@ -193,6 +193,8 @@ const startOfWorker = async (
  * is a problem in the outcome, and no early return.
  */
 export const runHook = async (deps: Deps, args: readonly string[], registry: RecipeRegistry): Promise<CliResult<HookOutcome>> => {
+  if (!hasFactoryHome(deps)) return ok(SILENT);
+
   const [event, ...extra] = args;
   if (!isHookEvent(event) || extra.length > 0) return failure(`the command takes one event of: ${hookNames.events.join(', ')}`);
 

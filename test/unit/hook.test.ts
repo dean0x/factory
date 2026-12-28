@@ -548,12 +548,19 @@ describe('factory hook: the id of a worker as the session', () => {
 });
 
 describe('factory hook: outside a factory session', () => {
-  it.each([[undefined], ['']])('exits 0, prints one line on stderr and writes nothing for FACTORY_HOME %j', async (value) => {
+  it.each([[undefined], ['']])('does nothing and exits 0 when FACTORY_HOME is %j', async (value) => {
     const deps = make({ stdin: payload('Stop'), env: { FACTORY_HOME: value } });
     const before = snapshot(deps);
-    const result = await runLine(['hook', 'Stop'], deps);
-    expect(result).toMatchObject({ code: 0, out: '' });
-    expect(result.err).toMatch(/^factory hook: [^\n]+\n$/);
+    const calls: string[] = [];
+    const watched = withFsWatch(deps, (method) => calls.push(method));
+    expect(await runLine(['hook', 'Stop'], {
+      ...watched,
+      readStdin: async (...args) => {
+        calls.push('readStdin');
+        return watched.readStdin(...args);
+      },
+    })).toEqual({ code: 0, out: '', err: '' });
+    expect(calls).toEqual([]);
     expect(snapshot(deps)).toBe(before);
   });
 });
