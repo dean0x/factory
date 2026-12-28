@@ -2,12 +2,29 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-29
+
+Commands now find your factory from the project folder that `init` cloned from. A command that ends or deletes something now names it, and `dismiss` keeps the older commits of a work copy.
+
+**To update**
+
+If you have 0.11.0 or 0.11.1, install the new version: `npm install --global @dean0x/factory@latest`. This release changes no agent text, so `factory upgrade` is not necessary. In a factory session that an earlier version started, `shutdown` can name the empty pane of the workers window, for example `%7 (zsh)`. If you come from an earlier version, follow "To update" in the notes of 0.11.0.
+
+### Added
+
+- Before `dismiss` removes a work copy, it gives a name under `refs/factory/kept/` to each older commit that only that work copy names. It shows the names, and `--json` lists them in `keptCommits`. They stay in the clone until you delete them.
+- `send` names a typed draft of one line that it deletes from the input box. With `--json`, `deletedDraft` holds the text.
+- `shutdown`, and `reboot` outside the factory session, name a coordinator that was busy and the other panes that end with the session. With `--json`, `otherPanes` lists the panes.
+- `upgrade` and `state repair --undo` name the old backups that they delete. With `--json`, `removedBackups` lists them.
+- `refresh --result` says when a folder question is answered and the session runs again. It also says when the coordinator was not restarted, and names the command.
+
 ### Changed
 
 - A command finds the factory also from the project folder that `init` cloned from. If exactly one factory has a clone of that repo, the command uses it and names it in one line on standard error. If more than one can fit, it stops and names the folders. If none fits, the message names up to three of your factory folders.
 
 ### Fixed
 
+- When the removal of a work copy fails part way, `dismiss` also names the folders that can lack files, where the other files are, and how to finish.
 - The README of the board mod says how Claude Code 2.1.339 and later install it: at user scope, with no question.
 - The board mod shows the error of a failed command, also if a warning comes before it.
 
