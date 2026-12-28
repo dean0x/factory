@@ -34,12 +34,18 @@ const call = async (args: readonly string[], deps: Fake) => {
 };
 
 const fixture = (initial: readonly Row[], pane = '%9') => {
-  const world = { rows: initial, listErrors: 0, folderQuestion: false, unlistedPids: new Set<number>(), onSleep: () => {} };
+  const world = {
+    rows: initial, listErrors: 0, folderQuestion: false, folderPanePid: null as number | null,
+    unlistedPids: new Set<number>(), onSleep: () => {},
+  };
   const fake = createFakeDeps({ cwd, env: { HOME: home }, now: new Date(at), run: ({ command, args }) => {
     if (command === 'claude') return world.listErrors-- > 0 ? exited(1) : exited(0, JSON.stringify(world.rows));
     if (command === 'ps') return exited(0, world.rows.map(({ pid }) => `${pid} 1 S`).join('\n'));
-    if (command === 'tmux' && args[0] === 'capture-pane') return exited(0, recordedScreen('trust'));
-    if (command === 'tmux' && args.some((arg) => arg.includes('session_name'))) return exited(0, world.folderQuestion ? '%5|4105|0|demo|0|gamma' : '');
+    if (command === 'tmux' && args[0] === 'capture-pane') return exited(0, world.folderQuestion ? recordedScreen('trust') : '');
+    if (command === 'tmux' && args.some((arg) => arg.includes('session_name'))) {
+      const pid = world.folderPanePid ?? (world.folderQuestion ? 4105 : null);
+      return exited(0, pid === null ? '' : `%5|${pid}|0|demo|0|gamma`);
+    }
     if (command === 'tmux') return exited(0, world.rows.map(({ pid }) => `%${pid - 4100}|${pid}|0|`).join('\n'));
     return exited(1);
   } });
@@ -152,8 +158,19 @@ it('keeps the first baseline if the watch stops before it can report', async () 
 it('reports the same finish to two callers', async () => {
   const { watch, answer } = fixture([alpha]);
   answer(alpha, 'Done.');
-  expect((await watch(['%1'])).out).toBe('CHANGED:\ndemo_s1 (%1) done\nDone.\n');
+  expect((await watch(['%1'])).out).toBe('CHANGED:\ndemo_s1 (%1) done\n  Done.\n');
   expect((await watch(['%1'], '%8')).out).toContain('Done.');
+});
+
+it('sets answer lines apart from state rows in watch text only', async () => {
+  const row = { ...alpha, name: 'Name\ncontinued' };
+  const { answer, watch, deps } = fixture([row]);
+  const text = 'Count complete.\n\ndemo_s2 (%2) ended';
+  answer(row, text);
+  const report = await watch(['%1']);
+  expect(report.out).toBe('CHANGED:\nName continued (%1) done\n  Count complete.\n  \n  demo_s2 (%2) ended\n');
+  expect(states((await watch(['%1', '--json'], '%8')).out)).toMatchObject([{ name: 'Name\ncontinued', text }]);
+  expect((await call(['look', '%1', '--full'], deps)).out).toContain(`\n${text}\n`);
 });
 
 it('does not mark a finish if stdout fails', async () => {
@@ -173,6 +190,17 @@ it('ends at 24 hours with checks 20 seconds apart', async () => {
   expect(new Set(fake.sleeps)).toEqual(new Set([20_000]));
 });
 
+it('skips missed checks and waits 20 seconds after the check at wake', async () => {
+  const { world, watch, fake } = fixture([]);
+  world.onSleep = () => {
+    if (fake.sleeps.length === 1) fake.advance(8 * 60 * 60_000 + 1_000);
+    if (fake.sleeps.length === 2) world.rows = [alpha];
+  };
+  expect(states((await watch()).out)).toMatchObject([{ pane: '%1', state: 'ready' }]);
+  expect(fake.calls.filter(({ command }) => command === 'claude')).toHaveLength(3);
+  expect(fake.sleeps).toEqual([20_000, 20_000]);
+});
+
 it('ends when its parent goes', async () => {
   const { world, watch, fake } = fixture([busy(alpha)]);
   world.onSleep = () => fake.setParentPid(1);
@@ -186,6 +214,42 @@ it('reports a new idle worker and a folder question in one poll', async () => {
     { name: 'demo_s1', state: 'ready', text: null },
     { name: 'demo_gamma', state: 'waits', waitingFor: 'folder question in pane %5; answer it there' },
   ]);
+});
+
+it.each(['saved mark', 'previous poll'])('keeps the %s until the session starts after its folder question', async (source) => {
+  const { world, watch, fake, answer } = fixture([]);
+  const row = session(5);
+  world.folderQuestion = true;
+  expect(states((await watch()).out)).toMatchObject([{ pane: '%5', state: 'waits' }]);
+  const saved = source === 'saved mark';
+  world.folderQuestion = !saved;
+  world.folderPanePid = row.pid;
+  world.onSleep = () => {
+    world.folderQuestion = false;
+    if (fake.sleeps.length !== (saved ? 1 : 2)) return;
+    world.rows = [row];
+    answer(row, 'Ready for work.');
+  };
+  expect(states((await watch(saved ? ['--json'] : ['%5', '--json'])).out)).toEqual([
+    expect.objectContaining({ pane: '%5', state: 'done', text: 'Ready for work.' }),
+  ]);
+});
+
+it.each([
+  ['folder question', 4105, 1], ['folder question', 4115, 0],
+  ['listed session', 4105, 1], ['listed session', 4115, 0],
+] as const)('reports the end of a %s with pane PID %i after %i more checks', async (source, pid, checks) => {
+  const row = session(5);
+  const folder = source === 'folder question';
+  const { world, watch, fake } = fixture(folder ? [] : [waits(row)]);
+  world.folderQuestion = folder;
+  expect(states((await watch()).out)).toMatchObject([{ pane: '%5', state: 'waits' }]);
+  world.folderQuestion = false;
+  world.rows = [];
+  world.folderPanePid = pid;
+  world.onSleep = () => { if (fake.sleeps.length > 1) fake.setParentPid(1); };
+  expect(states((await watch()).out)).toMatchObject([{ pane: '%5', pid: row.pid, state: 'ended' }]);
+  expect(fake.sleeps).toHaveLength(checks);
 });
 
 it('reports two subagent permission questions with the same main turn', async () => {

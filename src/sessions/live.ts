@@ -5,7 +5,7 @@ import type { Deps } from '../core/deps.js';
 import { isMissingHome, locateHomeFolder } from '../core/home.js';
 import { ok, type Result } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
-import { agentPaneListArgs, allPaneListArgs, parseAgentPanes, parsePaneList, type PaneRow, type TmuxArgs } from '../launch/tmux.js';
+import { agentPaneListArgs, allPaneListArgs, parseAgentPanes, parsePaneList, type AgentPane, type PaneRow, type TmuxArgs } from '../launch/tmux.js';
 import { agentSessionList, flags, flagText, sessionNames, values, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import { showsTrustQuestion } from '../workers/confirm.js';
@@ -120,24 +120,32 @@ export const listLiveSessions = async (deps: Deps): Promise<CliResult<readonly L
 };
 
 /**
- * The coordinators and workers on this tmux server that wait on a folder question. Claude Code gives them no list row before the
- * answer, so their pane is the source, and they have no session id. `listed` holds the sessions with a row: their panes are not read.
+ * Read live Factory panes and the folder questions in them. Claude Code gives no list row before the answer, so a folder
+ * question uses the pane PID and has no session ID. Skip screen reads for panes with a session row.
  */
-export const listQuestionSessions = async (deps: Deps, listed: readonly LiveSession[]): Promise<CliResult<readonly LiveSession[]>> => {
+export const readQuestionPanes = async (deps: Deps, listed: readonly LiveSession[]): Promise<CliResult<{
+  readonly panes: ReadonlyMap<string, AgentPane>;
+  readonly sessions: readonly LiveSession[];
+}>> => {
   const list = await readPaneList(deps, agentPaneListArgs());
   if (!list.ok) return list;
   const known = new Set(listed.map(({ paneId }) => paneId));
-  const panes = new Map(parseAgentPanes(list.value).filter(({ paneId }) => !known.has(paneId)).map((pane) => [pane.paneId, pane]));
-  const found: LiveSession[] = [];
+  const panes = new Map(parseAgentPanes(list.value).map((pane) => [pane.paneId, pane]));
+  const sessions: LiveSession[] = [];
   for (const { paneId, pid, node, worker } of panes.values()) {
-    if (!(await showsTrustQuestion(deps, paneId))) continue;
+    if (known.has(paneId) || !(await showsTrustQuestion(deps, paneId))) continue;
     const name = worker === null ? sessionNames.coordinator(node) : sessionNames.worker(node, worker);
-    found.push({
+    sessions.push({
       pid, cwd: '', sessionId: '', name: name.ok ? name.value : null, state: agentSessionList.states.waiting,
       waitingFor: `folder question in pane ${paneId}; answer it there`, stat: null, paneId,
     });
   }
-  return ok(found);
+  return ok({ panes, sessions });
+};
+
+export const listQuestionSessions = async (deps: Deps, listed: readonly LiveSession[]): Promise<CliResult<readonly LiveSession[]>> => {
+  const read = await readQuestionPanes(deps, listed);
+  return read.ok ? ok(read.value.sessions) : read;
 };
 
 /** Reads the node id of the config file in a folder. The error is the reason when the file gives no id. */

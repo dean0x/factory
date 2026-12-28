@@ -7,7 +7,7 @@ import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { agentSessionList, commands, env, schemaIds, sessionTranscript } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { listLiveSessions, listQuestionSessions, type LiveSession } from '../sessions/live.js';
+import { listLiveSessions, readQuestionPanes, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer, readWatchTurn, type WatchTurn } from '../sessions/transcript.js';
 import {
   hasWatchPane, readWatchMemory, rearmWatchMark, sameWatchMark, saveWatchMemory, watchIdentity, watchKey, watchMemoryPath,
@@ -59,12 +59,12 @@ const callerProcesses = async (deps: Deps, parent: number): Promise<ReadonlySet<
   return pids;
 };
 
-const listSessions = async (deps: Deps): Promise<CliResult<readonly LiveSession[]>> => {
+const listSessions = async (deps: Deps) => {
   const listed = await listLiveSessions(deps);
   if (!listed.ok) return listed;
   const live = listed.value.filter(({ stat }) => stat !== null && !stat.startsWith('Z'));
-  const questions = await listQuestionSessions(deps, live);
-  return questions.ok ? ok([...live, ...questions.value]) : questions;
+  const questions = await readQuestionPanes(deps, live);
+  return questions.ok ? ok({ ...questions.value, sessions: [...live, ...questions.value.sessions] }) : questions;
 };
 
 const pickSessions = async (
@@ -143,12 +143,16 @@ const outputOf = (
   poll: Poll, sessions: readonly ReportRow[], warnings: readonly string[], afterOutput: () => Promise<CliResult<void>>,
 ): CommandOutput => {
   const lines: OutLine[] = [{ level: 'text', text: poll.header, alwaysPrint: true }];
+  const lineBreak = /[\n\u2028\u2029]/u;
   for (const { name, pane, pid, state, waitingFor, question, text, cut } of sessions) {
-    const identity = labelOf(name, pane, pid);
-    const label = state === 'ended' && name === null && pane !== null ? `${identity} (PID ${pid})` : identity;
-    const details = [waitingFor, question].filter((part) => part !== null).join(' | ');
+    const textName = name?.split(lineBreak).join(' ').trim() || null;
+    const identity = labelOf(textName, pane, pid);
+    const label = state === 'ended' && textName === null && pane !== null ? `${identity} (PID ${pid})` : identity;
+    const details = [waitingFor, question].filter((part) => part !== null).join(' | ').split(lineBreak).join(' ');
     lines.push({ level: 'text', text: `${label} ${state}${details === '' ? '' : ` ${details}`}`, alwaysPrint: true });
-    if (text !== null) lines.push({ level: 'text', text, alwaysPrint: true });
+    for (const line of text?.split(lineBreak) ?? []) {
+      lines.push({ level: 'text', text: `  ${line}`, alwaysPrint: true });
+    }
     if (cut) lines.push({ level: 'text', text: answerCutText, alwaysPrint: true });
   }
   const json = { schema: schemaIds.watch, result: poll.result, sessions, ...(warnings.length === 0 ? {} : { warnings }) };
@@ -189,6 +193,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
   if (defaultPath === null) return failure('cannot find the user state folder');
   let path = defaultPath;
   const start = deps.now().getTime();
+  const deadline = start + capMs;
   const pids = await callerProcesses(deps, parent);
   let memory: WatchMemory = { marks: new Map(), retired: new Map() };
   let seed: Map<string, WatchMark> | null = null;
@@ -201,6 +206,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
   let selected: ReadonlySet<string> | null = null;
   let warnings: readonly string[] = [];
   let previous = new Map<string, LiveSession>();
+  let priorDeferred = new Set<string>();
   let first = true;
   let failed = 0;
 
@@ -218,13 +224,15 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     memory = await readWatchMemory(deps, path) ?? memory;
     for (const key of memory.marks.keys()) known.add(key);
   };
-  for (let check = 0; check <= capMs / intervalMs; check += 1) {
+  let checkedAt = start;
+  for (let check = 0; check <= capMs / intervalMs && checkedAt < deadline; check += 1) {
     if (check > 0) {
-      const wait = start + check * intervalMs - deps.now().getTime();
+      const wait = Math.min(checkedAt + intervalMs, deadline) - deps.now().getTime();
       if (wait > 0) await deps.sleep(wait);
     }
     if (deps.parentPid() !== parent) return finish(parentGone);
-    if (deps.now().getTime() > start + capMs) break;
+    checkedAt = deps.now().getTime();
+    if (checkedAt > deadline) break;
     const listed = await listSessions(deps);
     if (!listed.ok) {
       failed += 1;
@@ -232,10 +240,11 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       continue;
     }
     failed = 0;
-    const live = listed.value.filter(isOther);
+    const { sessions, panes } = listed.value;
+    const live = sessions.filter(isOther);
     if (first) {
       if (!hasWatchPane(pane)) {
-        const livePids = new Set(listed.value.filter(({ stat }) => stat !== null).map(({ pid }) => pid));
+        const livePids = new Set(sessions.filter(({ stat }) => stat !== null).map(({ pid }) => pid));
         const caller = [...pids].find((pid) => pid !== deps.pid && livePids.has(pid)) ?? parent;
         const started = await processStartSecondOf(deps, caller);
         path = watchMemoryPath(deps, pane, caller, started.ok ? started.value : undefined) ?? defaultPath;
@@ -271,10 +280,22 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       gonePids.set(pid, gone);
       return gone;
     };
-    let history = answerHistory(memory, listed.value, isGone);
+    let history = answerHistory(memory, sessions, isGone);
     const changes = new Map<string, Change>();
+    const nextPrevious = new Map(current);
+    const deferred = new Set<string>();
+    // A folder question uses the pane PID. After the answer, allow one list read for the session to appear.
+    const deferEnd = (key: string, { paneId, pid }: WatchIdentity): boolean => {
+      if (paneId === null || panes.get(paneId)?.pid !== pid || priorDeferred.has(key)) return false;
+      deferred.add(key);
+      return true;
+    };
     for (const [key, session] of previous) {
       if (current.has(key)) continue;
+      if (deferEnd(key, session)) {
+        nextPrevious.set(key, session);
+        continue;
+      }
       const path = turns.get(key)?.path;
       changes.set(key, { session, identity: session, state: 'ended', ...(path == null ? {} : { path }) });
       turns.delete(key);
@@ -284,9 +305,11 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     }
     if (selected === null) {
       for (const key of memory.marks.keys()) {
-        if (current.has(key) || changes.has(key)) continue;
+        if (current.has(key) || previous.has(key)) continue;
         const identity = watchIdentity(key);
-        if (identity !== null && isOther(identity)) changes.set(key, { session: null, identity, state: 'ended' });
+        if (identity !== null && isOther(identity) && !deferEnd(key, identity)) {
+          changes.set(key, { session: null, identity, state: 'ended' });
+        }
       }
     }
     for (const [key, session] of current) {
@@ -321,7 +344,8 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       if (seedSaved) await refreshMarks();
     }
     first = false;
-    previous = current;
+    previous = nextPrevious;
+    priorDeferred = deferred;
     if (deps.parentPid() !== parent) return finish(parentGone);
     if (changes.size === 0) continue;
 
@@ -336,7 +360,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
       return stillNew(change, priorFor(earlier, earlierHistory, key, sessionId), priorFor(memory, history, key, sessionId), latest !== undefined);
     };
     await refreshMarks();
-    history = answerHistory(memory, listed.value, isGone);
+    history = answerHistory(memory, sessions, isGone);
     const candidates = [];
     for (const [key, change] of changes) {
       if (!checkNew(key, change)) continue;
@@ -350,7 +374,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     if (candidates.length === 0) continue;
     // A watch can save while the transcript reads. Check again before stdout.
     await refreshMarks();
-    history = answerHistory(memory, listed.value, isGone);
+    history = answerHistory(memory, sessions, isGone);
     if (deps.parentPid() !== parent) return finish(parentGone);
     const rows: ReportRow[] = [];
     const reports = new Map<string, WatchMark>();
