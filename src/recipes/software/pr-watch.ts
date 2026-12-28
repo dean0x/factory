@@ -119,48 +119,62 @@ interface WatchRequest {
   /** The head to watch, from the head flag. Null: the head of the first good read. */
   readonly head: string | null;
   readonly retry: boolean;
-  readonly requireFullChecks?: boolean;
 }
 
-/** How a watch ended. The head and review come from the first good read, and the counts come from the last good read. */
-export interface WatchOutcome {
+interface WatchVerdict {
   readonly result: PrWatchResult;
+  readonly reason?: string;
+  readonly currentHead?: string;
+}
+
+/** How a watch ended. The head is pinned, and the counts come from the last good read. */
+export interface WatchOutcome extends WatchVerdict {
   readonly head: string | null;
-  readonly review: string | null;
   readonly counts: Counts | null;
   readonly reads: number;
   readonly retry: { readonly reruns: number; readonly rerunsNotConfirmed: number } | null;
-  readonly reason?: string;
 }
+
+/** The read that checks a watch pass before a merge. Only a read can be retried, never the merge call. */
+export type WatchConfirmation<T> =
+  | { readonly kind: 'confirmed'; readonly value: T }
+  | { readonly kind: 'read-failed'; readonly reason: string }
+  | { readonly kind: 'pending'; readonly counts: Counts }
+  | ({ readonly kind: 'stop'; readonly counts?: Counts } & WatchVerdict);
+
+type ConfirmWatch<T> = (head: string, review: string, sawMerge: boolean) => Promise<WatchConfirmation<T>>;
+type WatchEnd<T> = WatchOutcome | { readonly result: 'confirmed'; readonly value: T };
 
 const readLimit = (retry: boolean): number => prWatchPoll.reads * (retry ? 1 + prWatchPoll.maxReruns : 1);
 
 /**
  * Each set has at most `prWatchPoll.reads` reads, `intervalMs` apart. A write starts a new set.
- * The first good PR read pins the head and the review decision. A read
- * failure counts toward `failuresInRow`, and a good read resets that count. A stop ends the loop at the next check, which comes
- * before each read and ends a wait at once.
+ * The first good PR read pins the head and the review decision. Count failures of the watch and merge reads separately.
+ * A merge read also uses one read from the current set. A stop ends a wait at once and prevents a new read or merge.
  *
  * With a head flag, GitHub can show the old head for some seconds after a push. Until the pinned head has shown once, a read of
  * another head is ignored for `headLagReads` reads: its checks, state and review decision count toward no verdict and set no
  * baseline. The next such read ends the watch with HEAD MOVED. Once the pinned head has shown, another head ends the watch at once.
  */
-const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise<WatchOutcome> => {
+const loop = async <T>(deps: Deps, request: WatchRequest, stop: StopWatch, confirm?: ConfirmWatch<T>): Promise<WatchEnd<T>> => {
   let head = request.head;
   let review: string | null = null;
   let counts: Counts | null = null;
   let failures = 0;
+  let mergeReadFailures = 0;
+  let sawMerge = false;
   let emptyReads = 0;
-  let pinnedHeadShown = false;
+  let goodPinnedReads = 0;
   let lagReads = 0;
   let reads = 0;
   let reruns = 0;
   let rerunsNotConfirmed = 0;
   const started = new Map<string, string>();
   const changedRuns = new Set<string>();
-  const ended = (result: PrWatchResult, reason?: string): WatchOutcome => ({
-    result, head, review, counts, reads, retry: request.retry ? { reruns, rerunsNotConfirmed } : null,
+  const ended = (result: PrWatchResult, reason?: string, currentHead?: string): WatchOutcome => ({
+    result, head, counts, reads, retry: request.retry ? { reruns, rerunsNotConfirmed } : null,
     ...(reason === undefined ? {} : { reason }),
+    ...(currentHead === undefined ? {} : { currentHead }),
   });
   const maxReads = readLimit(request.retry);
 
@@ -171,16 +185,16 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
     phaseReads += 1;
     failures += 1;
     const snapshot = await readSnapshot(deps, request.repo, request.number);
-    if (request.requireFullChecks && stop.ended()) return ended('stopped');
-    if (snapshot === 'too-long' && request.requireFullChecks) return ended('unreadable', checkListTooLong);
+    if (confirm !== undefined && stop.ended()) return ended('stopped');
+    if (snapshot === 'too-long' && confirm !== undefined) return ended('unreadable', checkListTooLong);
     if (snapshot === null || snapshot === 'too-long') {
       if (failures >= prWatchPoll.failuresInRow) return ended('unreadable');
       continue;
     }
     head ??= snapshot.headRefOid;
     if (snapshot.headRefOid === head) {
-      pinnedHeadShown = true;
-    } else if (!pinnedHeadShown && lagReads < prWatchPoll.headLagReads) {
+      goodPinnedReads += 1;
+    } else if (goodPinnedReads === 0 && lagReads < prWatchPoll.headLagReads) {
       lagReads += 1;
       failures = 0;
       continue;
@@ -188,10 +202,12 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
     review ??= snapshot.reviewDecision;
     const checks = checksAfterRerun(request.repo, snapshot.statusCheckRollup ?? [], started);
     const nextCounts = countsOf(checks);
-    if (reads <= prWatchPoll.zeroChecksReads && totalOf(nextCounts) === 0) emptyReads += 1;
-    const noChecks = reads === prWatchPoll.zeroChecksReads && emptyReads === prWatchPoll.zeroChecksReads;
+    // A plain watch tests its first attempts. A merge tests its first good reads at the pin.
+    const zeroCheckRead = confirm === undefined ? reads : goodPinnedReads;
+    if (zeroCheckRead <= prWatchPoll.zeroChecksReads && totalOf(nextCounts) === 0) emptyReads += 1;
+    const noChecks = zeroCheckRead === prWatchPoll.zeroChecksReads && emptyReads === prWatchPoll.zeroChecksReads;
     let event = eventOf(snapshot, head, review, nextCounts, noChecks);
-    if (request.requireFullChecks && (event === 'passed' || event === 'failed' || event === null) && isCutRollup(snapshot.statusCheckRollup)) {
+    if (confirm !== undefined && (event === 'passed' || event === 'failed' || event === null) && isCutRollup(snapshot.statusCheckRollup)) {
       return ended('unreadable', checkRollupReason);
     }
     const rerunsLeft = prWatchPoll.maxReruns - reruns;
@@ -225,19 +241,39 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
     }
     counts = nextCounts;
     failures = 0;
-    if (event !== null) return ended(event);
+    if (confirm !== undefined && (event === 'passed' || event === 'merged')) {
+      if (reads >= maxReads || phaseReads >= prWatchPoll.reads) return ended('no-change');
+      sawMerge ||= event === 'merged';
+      reads += 1;
+      phaseReads += 1;
+      const checked = await confirm(head, review, sawMerge);
+      if (stop.ended()) return ended('stopped');
+      if (checked.kind === 'confirmed') return { result: 'confirmed', value: checked.value };
+      if (checked.kind === 'read-failed') {
+        mergeReadFailures += 1;
+        if (mergeReadFailures >= prWatchPoll.failuresInRow) return ended('unreadable', checked.reason);
+        continue;
+      }
+      mergeReadFailures = 0;
+      counts = checked.counts ?? counts;
+      if (checked.kind === 'stop') return ended(checked.result, checked.reason, checked.currentHead);
+      continue;
+    }
+    if (event !== null) return ended(event, undefined, event === 'head-moved' ? snapshot.headRefOid : undefined);
   }
   return ended('no-change');
 };
 
-export const watchPr = async (deps: Deps, request: WatchRequest): Promise<WatchOutcome> => {
+export function watchPr(deps: Deps, request: WatchRequest): Promise<WatchOutcome>;
+export function watchPr<T>(deps: Deps, request: WatchRequest, confirm: ConfirmWatch<T>): Promise<WatchEnd<T>>;
+export async function watchPr<T>(deps: Deps, request: WatchRequest, confirm?: ConfirmWatch<T>): Promise<WatchEnd<T>> {
   const stop = startStopWatch(deps);
   try {
-    return await loop(deps, request, stop);
+    return await loop(deps, request, stop, confirm);
   } finally {
     stop.release();
   }
-};
+}
 
 const EXIT_PASSED = 0;
 const EXIT_UNREADABLE = 1;
@@ -273,7 +309,7 @@ const LEVELS: Readonly<Record<PrWatchResult, LineLevel>> = {
 /** The command that the remedy lines name. */
 const WATCH_LINE = `${prWatchCommand} PR`;
 
-const unreadableRemedy = (again: string): string =>
+export const unreadableRemedy = (again: string): string =>
   `Check that ${toolNames.gh} is installed and signed in to ${mergeCheck.host}, then run ${again} again.`;
 
 /**
@@ -281,9 +317,10 @@ const unreadableRemedy = (again: string): string =>
  * the reads. The remedy comes with UNREADABLE only. Every value is a fixed word, a count, the PR number or a 40 digit hex head: no text
  * of gh is printed.
  */
-export const watchOutputOf = (outcome: WatchOutcome, number: number, again = `"${WATCH_LINE}"`): CommandOutput => {
+export const watchOutputOf = (outcome: WatchOutcome, number: number, remedy?: string): CommandOutput => {
   const labels = prWatchLabels;
   const { retry } = outcome;
+  const advice = remedy ?? (outcome.result === 'unreadable' ? unreadableRemedy(`"${WATCH_LINE}"`) : undefined);
   const notConfirmed = retry !== null && retry.rerunsNotConfirmed > 0 ? ` (${retry.rerunsNotConfirmed} ${labels.notConfirmed})` : '';
   const first = [prWatchWords[outcome.result], String(number), ...(outcome.head === null ? [] : [outcome.head])].join(' ');
   const lines: readonly OutLine[] = [
@@ -301,7 +338,7 @@ export const watchOutputOf = (outcome: WatchOutcome, number: number, again = `"$
       { level: 'text' as const, text: `${labels.reruns}: ${retry.reruns} ${labels.of} ${prWatchPoll.maxReruns}${notConfirmed}` },
     ]),
     ...(outcome.reason === undefined ? [] : [{ level: 'text' as const, text: `${outcome.reason}.` }]),
-    ...(outcome.result === 'unreadable' ? [{ level: 'text' as const, text: unreadableRemedy(again) }] : []),
+    ...(advice === undefined ? [] : [{ level: 'text' as const, text: advice }]),
   ];
   const code = EXIT_CODES[outcome.result];
   return {
@@ -369,7 +406,7 @@ export const runWatch = async (host: RecipeHost, deps: Deps, words: readonly str
   if (!repo.ok) return usageError(repo.error.message, repo.error.hint);
   if (!(await onPath(deps, toolNames.gh))) {
     return ok(watchOutputOf({
-      result: 'unreadable', head, review: null, counts: null, reads: 0, retry: retry ? { reruns: 0, rerunsNotConfirmed: 0 } : null,
+      result: 'unreadable', head, counts: null, reads: 0, retry: retry ? { reruns: 0, rerunsNotConfirmed: 0 } : null,
     }, number));
   }
   return ok(watchOutputOf(await watchPr(deps, { repo: repo.value, number, head, retry }), number));

@@ -88,7 +88,7 @@ const setup = (options: Setup = {}) => {
     ...deps, writeStdout: options.showFails ? async () => failure('cannot write the state') : deps.writeStdout,
   });
   const check = () => checkCommandFor(host).run(givenOf([ref], args), deps);
-  return { run, check, calls, log, ghCalls: deps.calls, warned: deps.warned, written: deps.written };
+  return { run, check, calls, log, ghCalls: deps.calls, warned: deps.warned, written: deps.written, signals: deps.signals };
 };
 
 const output = async (run: ReturnType<typeof setup>['run'], flags?: Readonly<Record<string, string | boolean>>) => {
@@ -259,7 +259,7 @@ describe('pr merge', () => {
       ['NOT MERGED', 'gh could not complete the merge call: cannot run gh: ENOENT', checkState], 'gh could not complete the merge call: cannot run gh: ENOENT'],
     ['non-zero', () => exited(1, privateText, ghError), () => confirmationOf(openPr), 1, 3, ['NOT MERGED', ghErrorLine, checkState], ghErrorLine],
     ['a head change', () => exited(1, '', ghError), () => confirmationOf({ ...openPr, headRefOid: moved }), 3, 1,
-      ['HEAD MOVED', 'the PR head does not match the pin', ghErrorLine, 'Check the new head. Run check again.'], ghErrorLine],
+      ['HEAD MOVED', 'the PR head does not match the pin', ghErrorLine, 'Check the new head before any new merge call.'], ghErrorLine],
     ['an unreadable view', () => exited(1), () => exited(0, privateText), 1, 3,
       ['UNKNOWN', 'gh could not complete the merge call.', checkState], 'gh could not complete the merge call.'],
     ['exit 0', () => exited(0), () => confirmationOf(openPr), 1, 3,
@@ -366,6 +366,8 @@ describe('pr merge --wait', () => {
   const cut = Array.from({ length: 100 }, () => ({ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }));
   const tooLong = exited(0, `${JSON.stringify(openPr)}${' '.repeat(262_144)}`);
   const reply = (fields: object = {}) => exited(0, JSON.stringify({ ...openPr, ...fields }));
+  const empty = reply({ statusCheckRollup: [] });
+  const readError = exited(1);
   const readSeries = (...answers: ReturnType<RunHandler>[]): RunHandler => {
     let next = 0;
     return () => answers[next++] ?? exited(1);
@@ -380,6 +382,69 @@ describe('pr merge --wait', () => {
     expect(mergeCalls(world).map(({ args: call }) => call)).toEqual([
       ['pr', 'merge', '--repo', 'github.com/acme/web', '--match-head-commit', moved, '--rebase', '--', ref],
     ]);
+  });
+
+  const passed = { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' };
+  const newCheckPending = reply({ statusCheckRollup: [passed, ...pending.statusCheckRollup] });
+  const newCheckPassed = reply({ statusCheckRollup: [passed, passed] });
+
+  it.each([
+    ['a new pending check', newCheckPending, newCheckPassed],
+    ['a failed merge read', readError, reply()],
+  ])('waits and merges once after %s', async (_name, lateRead, recovered) => {
+    const world = setup({ read: readSeries(reply(), lateRead, recovered, recovered) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, json: { result: 'merged' } });
+    expect(world.log.filter((step) => step === 'view')).toHaveLength(4);
+    expect(mergeCalls(world)).toHaveLength(1);
+  });
+
+  it('ends after three failed merge reads even if the watch reads pass', async () => {
+    const world = setup({ read: readSeries(reply(), readError, reply(), readError, reply(), readError) });
+    expect(await output(world.run, waiting)).toMatchObject({
+      exitCode: 1, json: {
+        result: 'unreadable', reasons: ['could not read the PR facts'], reads: 6,
+        remedy: `Check that gh is installed and signed in to github.com, then run "factory pr merge ${ref} --wait --json" again.`,
+      },
+    });
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('counts merge reads in the same bound as watch reads', async () => {
+    const world = setup({ read: readSeries(...Array.from({ length: 31 }, () => [reply(), reply(pending)]).flat()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 3, json: { result: 'no-change', reads: 60 } });
+    expect(world.ghCalls).toHaveLength(60);
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('does not merge if a stop signal arrives during the merge read', async () => {
+    let reads = 0;
+    const world = setup({ read: () => {
+      if (++reads === 2) world.signals.emit('SIGTERM');
+      return reply();
+    } });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 3, json: { result: 'stopped' } });
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('does not merge if a later read does not confirm an observed merge', async () => {
+    const world = setup({ read: readSeries(reply({ state: 'MERGED' }), readError, reply(), reply()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 1, text: expect.stringContaining('did not confirm the merge') });
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it.each([
+    ['a failed read', readError],
+    ['a read of the old head', reply({ headRefOid: moved })],
+  ])('reports NO CHECKS after two empty reads at the pinned head after %s', async (_name, first) => {
+    const world = setup({ read: readSeries(first, empty, empty) });
+    expect(await output(world.run, { ...waiting, head })).toMatchObject({ exitCode: 3, text: expect.stringMatching(/^NO CHECKS /), json: { reads: 3 } });
+    expect(mergeCalls(world)).toEqual([]);
+  });
+
+  it('does not report NO CHECKS for two empty watch reads after real checks', async () => {
+    const world = setup({ read: readSeries(reply(pending), empty, empty, reply(), reply()) });
+    expect(await output(world.run, waiting)).toMatchObject({ exitCode: 0, json: { result: 'merged' } });
+    expect(mergeCalls(world)).toHaveLength(1);
   });
 
   it.each([
@@ -445,6 +510,27 @@ describe('pr merge --wait', () => {
 });
 
 describe('pr merge --repo', () => {
+  it('names a command that the CLI accepts after a merge read fails outside a factory', async () => {
+    const first = createFakeDeps({ run: () => exited(1) });
+    const sink = captureSink();
+    const flags = ['--head', head, '--repo', 'acme/other', '--project=--web'];
+    expect(await runCli(['pr', 'merge', ref, ...flags], first, sink)).toBe(1);
+    const match = sink.out.join('').match(/^Check the GitHub connection\. Run "(factory pr merge [^"]+)" again\.$/m);
+    expect(match?.[1]).toBe(`factory pr merge ${ref} ${flags.join(' ')}`);
+    const second = createFakeDeps({ run: () => exited(0, JSON.stringify(mergedPr)) });
+    expect(await runCli(match?.[1]?.split(' ').slice(1) ?? [], second, captureSink())).toBe(0);
+  });
+
+  it.each([false, true])('asks the caller to check the new head, not repeat the pin: wait=%s', async (wait) => {
+    let reads = 0;
+    const world = setup({ read: () => exited(0, JSON.stringify({ ...openPr, headRefOid: wait && reads++ === 0 ? head : moved })) });
+    const result = await output(world.run, { repo: 'acme/other', head, wait });
+    const remedy = 'Check the new head before any new merge call.';
+    expect(result).toMatchObject({ exitCode: 3, json: { result: 'head-moved', remedy, currentHead: moved } });
+    expect(result.text).toContain(`${remedy}\n`);
+    expect(result.text).not.toContain('Run check again.');
+  });
+
   it('names the full command to repeat after a wait that cannot read GitHub', async () => {
     const deps = createFakeDeps({ run: () => exited(1) });
     const sink = captureSink();
