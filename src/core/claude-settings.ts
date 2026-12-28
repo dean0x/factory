@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { failure, withErrorFacts, type CliResult } from '../cli/errors.js';
 import { isRecord } from '../migrate/inspect.js';
@@ -172,17 +172,18 @@ const resolveSettingsLink = async (deps: Deps, path: string): Promise<CliResult<
   return target.value === null ? ok(null) : deps.fs.realpath(path);
 };
 
+/** The real files in a work copy, below the folder path that the caller gave. Null when a link leaves the work copy or has no target. */
 const copyTargetOf = async (deps: Deps, folder: string): Promise<CliResult<Target | null>> => {
   const root = await realPathOf(deps, folder);
   if (!root.ok) return root;
-  const target = targetOf(root.value);
-  const parent = await resolveSettingsLink(deps, target.claudeFolder);
+  const shown = (path: string): string => join(folder, relative(root.value, path));
+  const parent = await resolveSettingsLink(deps, targetOf(root.value).claudeFolder);
   if (!parent.ok) return parent;
   if (parent.value === null || !isSameOrInside(root.value, parent.value)) return ok(null);
   const file = await resolveSettingsLink(deps, join(parent.value, localSettingsFile));
   if (!file.ok) return file;
   return ok(file.value === null || !isSameOrInside(root.value, file.value)
-    ? null : { ...target, claudeFolder: parent.value, file: file.value });
+    ? null : { folder, claudeFolder: shown(parent.value), file: shown(file.value) });
 };
 
 /** The folder `.claude` and the hook settings file in it, for a session folder: the file that this module reads and writes. */

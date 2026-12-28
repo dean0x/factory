@@ -903,11 +903,12 @@ describe('hook settings: with the real file system', () => {
     expect((await lstat(file)).isFile()).toBe(true);
   });
 
-  it.each([false, true])('names the real file in a work copy through a link chain: %s', async (chain) => {
+  it.each([false, true])('names the real file below the given folder of a work copy, through a link chain: %s', async (chain) => {
     const { session, home, deps } = await fresh();
     const alias = join(home, 'work-copy');
     const file = join(session, '.claude', 'settings.local.json');
     const real = join(session, 'shared.json');
+    const named = join(alias, 'shared.json');
     const middle = join(session, 'link.json');
     await mkdir(dirname(file));
     await writeFile(real, '{}');
@@ -917,9 +918,9 @@ describe('hook settings: with the real file system', () => {
     const options = { ...request({ folder: alias, home }), workerId: 'alpha' };
 
     const dry = outcomeOf(await settleSessionSettings(deps, options, true));
-    expect(dry).toMatchObject({ kind: 'would-write', file: real, change: expect.stringContaining(real) });
+    expect(dry).toMatchObject({ kind: 'would-write', file: named, change: expect.stringContaining(named) });
     expect(await readFile(real, 'utf8')).toBe('{}');
-    expect(outcomeOf(await settleSessionSettings(deps, options))).toEqual({ kind: 'written', file: real });
+    expect(outcomeOf(await settleSessionSettings(deps, options))).toEqual({ kind: 'written', file: named });
     expect(JSON.parse(await readFile(real, 'utf8'))).toEqual(EXPECTED_ENTRIES);
     expect((await lstat(file)).isSymbolicLink()).toBe(true);
   });
