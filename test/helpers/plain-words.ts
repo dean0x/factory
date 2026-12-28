@@ -99,12 +99,6 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     scan: 'scanned',
     note: '',
   },
-  {
-    term: 'link rule',
-    plain: '(not in user text)',
-    scan: '-',
-    note: 'user text says "symbolic link" and "replace the link with a plain file"',
-  },
   { term: 'remedy line', plain: '(not in user text)', scan: '-', note: 'user text is the remedy command itself' },
   {
     term: 'block backup',
@@ -128,7 +122,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     term: 'TTY',
     plain: 'terminal window',
     scan: 'by hand',
-    note: 'user text says "in a terminal window"; the remedy line says "run factory init in a terminal window"',
+    note: 'user text says "in a terminal window"',
   },
   {
     term: 'proxy',

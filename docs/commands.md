@@ -51,7 +51,7 @@ A node is a folder with a config file, a layer and an owner. A node on layer 1 o
 | `factory pr merge PR [--head SHA] [--admin] [--project ID]` | Show the state of one pull request, merge it at the head that it showed, and record the merge on the board. See [Merge a pull request](#merge-a-pull-request). |
 | `factory pr watch PR [--head SHA] [--project ID] [--retry]` | Watch the checks of one pull request at one head. Use `--retry` to start a job again if it got no runner. See "Watch a pull request". |
 | `factory upgrade [--dry-run] [--tree\|--overwrite NAME...]` | Migrate the config and state. Update managed blocks and template files. See [Upgrade a factory](#upgrade-a-factory). |
-| `factory hook EVENT` | For Claude Code, not for people. It records when a session was last seen, for the events `SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`, `PreToolUse` and `Notification`. It records `Notification` only for the types `permission_prompt` and `elicitation_dialog`. It does its work only when `FACTORY_HOME` is set. It writes the line under a lock file in the same folder, and it skips the write when it gets no lock within 300 ms. For a worker it then also records the newest session in `.factory/workers/ID/last-session`. It exits with code 0 on every path. It prints to stdout in one case only: the event `SessionStart` of a worker session. It then prints one JSON object with the role text of the worker. If the setup text has a fault, the object holds the worker text of the package and one line that names the fault. If the config or the input can not be used, it prints no text. See "The role text of a worker". |
+| `factory hook EVENT` | For Claude Code, not for people. It records when a session was last seen, for the events `SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`, `PreToolUse` and `Notification`. It records `Notification` only for the types `permission_prompt` and `elicitation_dialog`. If `FACTORY_HOME` is not set, it reads no input, writes nothing and prints nothing. It writes the line under a lock file in the same folder, and it skips the write when it gets no lock within 300 ms. For a worker it then also records the newest session in `.factory/workers/ID/last-session`. It exits with code 0 on every path. It prints to stdout in one case only: the event `SessionStart` of a worker session. It then prints one JSON object with the role text of the worker. If the setup text has a fault, the object holds the worker text of the package and one line that names the fault. If the config or the input can not be used, it prints no text. See "The role text of a worker". |
 | `factory hook statusline` | Show the node id, layer and context percent or owner output. Claude Code calls it. See [Status line](#status-line). |
 | `factory node children` | List the child nodes, with the layer and the state of each. |
 | `factory node add-child PATH` | Add a child node on any layer. |
@@ -235,7 +235,7 @@ The commands that start or reset a worker check the role text. A fault is exit c
 - `worker resume`, `restart` and `reboot` check the role text before they start a pane. `restart` and `reboot` do this after the stop, so a fault can leave a worker stopped. The message says so and names the command that starts the worker again. The recovery in `start` warns for a worker that can not start, and goes on.
 - `worker reset` checks the role text before it types a key.
 
-Each start of a worker writes the hook settings that are missing in its work copy or folder. If `disableAllHooks` is `true` in that settings file, Claude Code runs no hook. The start then prints one line: the worker gets no role text. Factory also cannot see what this worker does, so its state is `unknown`. `worker reset`, `refresh` and `dismiss --idle` do not act on a worker with this state. To correct this, remove the key. When the worker waits at its prompt, end its pane. Then run `factory worker resume ID`.
+Each start of a worker adds missing hook settings if it can write the settings file. See "Make a worker" for settings links in a work copy. If `disableAllHooks` is `true` in that settings file, Claude Code runs no hook. The start then prints one line: the worker gets no role text. Factory also cannot see what this worker does, so its state is `unknown`. `worker reset`, `refresh` and `dismiss --idle` do not act on a worker with this state. To correct this, remove the key. When the worker waits at its prompt, end its pane. Then run `factory worker resume ID`.
 
 ### Start a factory
 
@@ -264,7 +264,7 @@ The coordinator never inherits `ANTHROPIC_BASE_URL` from the shell. Its proxy co
 
 If the file holds another status line, the wrapper replaces it. Factory first saves the old file in `.factory/backups/` and names the backup in one line. To keep that status line, set `session.statusline` in `factory.local.yaml` to its command.
 
-When the entries are in place, `start` does not change the file. `--dry-run` shows the change and writes nothing. If `.claude/` or the file is a link, `start` writes in the linked place, and the link stays. A file that is not a JSON object stops `start` with exit code 1 and stays as it is.
+When the entries are in place, `start` does not change the file. `--dry-run` shows the change and writes nothing. If `.claude/` or the file is a link with a target, `start` writes in the linked place, and the link stays. If the settings file is a link with no target, `start` names the link and replaces it with a new file. Before a write, Factory reads the file again. If it changed, Factory applies its change to the new text. After three changes, Factory uses the latest text and gives a warning. A file that is not a JSON object stops `start` with exit code 1 and stays as it is.
 
 If the tmux server stops, for example after a machine restart, `start` also resumes the recorded workers. If the coordinator has a valid last-seen line, it resumes with the session id from `.factory/state/coordinator-last-session`. Else it starts a new conversation. Each worker resumes with the session id of its last-seen line, under the rules of `worker resume`.
 
@@ -296,9 +296,9 @@ Then it does these steps in order:
 
 1. It makes the work copy `work-copies/PROJECT/ID` with `git worktree add -b worker/ID`. The new branch starts at the head of the clone. If the id has a work copy or a branch already, git refuses the command, and `worker new` exits with code 1.
 2. It writes the record of the worker in `.factory/workers/ID/`. If the id has a record already, it exits with code 1, and the message names the commands that remove the new work copy and branch. With `--assignment`, it copies the task file (see "Give work to a worker").
-3. It adds the line `/.claude/settings.local.json` to `info/exclude` in the git folder of the clone, once. Git then shows the work copy as clean when it holds only the hook settings.
+3. It adds the line `/.claude/settings.local.json` to `info/exclude` in the git folder of the clone, once. Git then shows the work copy as clean when it holds only the hook settings. It keeps all existing bytes.
 4. It warns when this machine is short of memory, disk space or processor time. The warning does not stop the command.
-5. It writes the hook settings and the `idleCompaction` value of the work copy. It prints the exact change and asks no question. The rules are the rules of `start`: it keeps every other key, and it saves the old file before it replaces a status line. The flag `--yes` has no effect.
+5. It writes the hook settings and the `idleCompaction` value of the work copy. It prints the exact change and asks no question. It keeps the other keys and saves the old file before it replaces a status line. If a settings link resolves inside the work copy, Factory uses and names the target file. If it resolves outside the work copy or has no target, Factory leaves the link as it is and writes nothing there. The worker starts without Factory hooks and the output says how to add them. The flag `--yes` has no effect.
 6. It starts the worker in a new pane of the window `workers`, and it tiles the panes of that window, so that the next worker finds room. If the tile fails, the command prints a warning that names `factory layout`. The worker gets one `--add-dir`, its assignment folder (`.factory/workers/<id>/inbox/`), and the session name `<node id>_<id>`. After one second, the command reads the pane again. If the pane is gone or its program has ended, the command exits with code 1.
 
 If a step after the first fails, what exists stays, and nothing is undone. The message names the steps that remove the worker by hand: `git -C CLONE worktree remove WORK_COPY`, then `git -C CLONE branch -D worker/ID`, then the removal of the folder `.factory/workers/ID`. It also names `factory worker resume ID`, which starts the worker but does not make the exclude entry again. `factory dismiss ID` also ends the worker (see "Dismiss a worker").
@@ -325,7 +325,7 @@ To end the worker, run `factory dismiss alpha`. It shows what it would do. With 
 - The last dismiss of a folder leaves the folder as it was before the first start, if nobody else changed the settings file. Factory writes the old bytes back. If there was no settings file, it removes the file, and `.claude` if it made it and nothing is in it.
 - If somebody changed the file, factory removes only its own hooks, status line and idle value, and gives your old values back. A value that you changed later stays, and one line says so. The new text of the file then has an indent of two spaces.
 - Factory deletes the backup when your old values are back in the file. If a later value of yours stays, the backup stays too, and the output names it.
-- If factory cannot prove that a write or a remove is safe, it leaves the file and says why in one line.
+- Before a write or removal, Factory reads the file again. If it changed, Factory applies its change to the new text. After three changes, Factory uses the latest text and gives a warning. If it cannot read the file, it leaves the file and says why.
 - It does not check for changed files or for work that is not pushed, because the folder stays.
 - It ends a busy session too. An open item that names the worker gives a warning.
 - `factory dismiss --idle` does not list this worker.
@@ -445,7 +445,7 @@ Use `--clear` to clear the session before the text. Factory checks up to 30 time
 | `QUEUED` | 0 | A record confirms the text is in the queue. |
 | `UNCONFIRMED` | 1 | Keys may have gone, but there is no proof of arrival. Run `factory look ID`. Do not send again. |
 | `CLEAR UNCONFIRMED ID, text NOT SENT` | 1 | Factory could not confirm the clear. Run `factory look ID` before you send again. |
-| `CLEARED ID, text NOT SENT` | 1 | The clear took effect, but Factory did not send the text. Send again without `--clear`. |
+| `CLEARED ID, text NOT SENT` | 1 | The clear took effect, but Factory did not send the text. Run `factory look ID` before you send again without `--clear`. |
 | `NOT SENT` | 2 | Factory sent no keys. Correct the target or input. |
 | `NOT SENT` | 3 | Factory sent no keys. Check the reason before you try again. |
 
@@ -490,7 +490,7 @@ The panel shows seven-day limits, the hourly burn rate, five-hour limits when av
 
 `factory status` writes the report of this node to `.factory/outbox/report.json` on each run. A parent node reads this file (see "Show the tree of child nodes"). No other command and no hook writes it. So the file can be older than the node, and you must not take it as the state of the node now.
 
-The write replaces the file whole, so a reader sees the old file or the new file and never a part. A new file has mode 600, and a new folder has mode 700. The state repo ignores `outbox/`, and `factory upgrade` adds that line to an older state repo. A node with no `.factory/` folder gets no file, and the command never makes that folder.
+The write replaces the file whole, so a reader sees the old file or the new file and never a part. A new file has mode 600, and a new folder has mode 700. The state repo ignores `outbox/`, and `factory upgrade` adds that line to an older state repo. A node with no `.factory/` folder gets no file, and the command never makes that folder. If the report is too large for the parent node to read, `status` writes it in full and gives a warning.
 
 The file is one JSON object, `factory.report/v1`, with these keys: `schema`, `schemaVersion`, `id`, `layer`, `factoryVersion`, `cursor`, `workers`, `board`, `inProgress`, `requests`, `events` and `children`. The `cursor` is null and `events` is an empty list for now. A request has an `origin`, `<node id>#<request id>`. The key `workItem` of a worker is `{"state": "known", "item": "B-3"}` for a worker with an open item, and `{"state": "known", "item": null}` for a worker with no open work. It is `{"state": "unknown"}`, with no `item` key, when the board does not give the work item. These are the three cases of the column `WORK ITEM` of `status`. The report is built from a fixed list of fields. It holds no proxy, no session id and no pane. A percent in the report is from 0 to 100, and a text has at most 200 characters.
 
@@ -740,11 +740,11 @@ Then it ends the session as `shutdown` does and starts it again with the recover
 
 `reboot` warns for each worker that it cannot confirm. If a worker or the coordinator waits at a folder question, `reboot` names the session and pane. Answer the question there. For a worker, then run `factory worker watch --ready ID`. If `reboot` cannot confirm one or more workers, the exit code is 1. If all those workers wait at a folder question, the exit code is 3 instead. A coordinator question does not change the exit code.
 
-`factory refresh` applies an update to a factory that runs. It restarts the live workers first, then the coordinator in its own pane. It keeps the tmux session, each conversation and each pane's launch `PATH`. If a pane has no launch `PATH`, refresh leaves that pane open. It does not start workers that have no live pane. A worker that it cannot restart gives a warning, for example a worker with no session id. The other sessions restart.
+`factory refresh` applies an update to a factory that runs. It restarts the live workers first, then the coordinator in its own pane. It keeps the tmux session, each conversation and each pane's launch `PATH`. If a pane has no launch `PATH`, refresh leaves that pane open. It does not start workers that have no live pane. A worker that it cannot restart gives a warning, for example a worker with no session id. The other sessions restart. If the state of a worker or the coordinator is not known, `refresh` leaves that session open and names it. The other sessions can restart. A skip gives exit code 1 on a completed run.
 
 Before each restart, `refresh` waits for a hook event that reports an idle prompt. It checks every 10 seconds. The worker phase and the coordinator phase each have a 60-minute cap. The total idle wait is at most 2 hours. Stop and start checks take extra time.
 
-Refresh cannot see unsent drafts or menus that send no hook event. Save drafts before refresh. Do not type in the panes until it ends.
+Refresh cannot see unsent drafts or menus that send no hook event. Save drafts before refresh. Do not type in the panes until it ends. The dry run and the real run tell you to save drafts and not to type in the panes.
 
 Run `factory refresh` outside the factory session to wait for the result in the same terminal. From a pane of the session, it starts a separate runner window and reports that the run is scheduled. From the coordinator pane, the runner waits for that turn to end before it restarts the coordinator.
 
@@ -754,7 +754,7 @@ factory refresh --result
 factory refresh --cancel
 ```
 
-`--dry-run` shows the sessions, their state, the order, the caller mode, the wait limits and any warnings. It changes nothing. `--result` shows the latest run, session notices and any faults with their remedies. `factory status` shows the notice count. Only one run can be active for each factory. `--cancel` stops the run from starting more restarts. A worker restart in progress can finish. You cannot cancel after the coordinator restart starts.
+`--dry-run` shows the sessions, their state, the order, the caller mode, the wait limits and any warnings. It changes nothing. `--result` shows the latest run, session notices and any faults with their remedies. `factory status` shows the notice count. Only one run can be active for each factory. `--cancel` stops the run from starting more restarts. A worker restart in progress can finish. You cannot cancel after the coordinator restart starts. `--result` also names late skips. If a worker starts without Factory hooks because of its settings link, the result counts it as restarted and gives the same advice as its launch.
 
 A folder question at a session start holds that resume. `refresh` never answers the question. If a worker waits at a folder question, the coordinator does not restart. To prevent repeat questions, run `claude` once in the factory folder and answer yes there if you trust the folder. The background tasks, crons and watches of each restarted session end.
 
@@ -1144,6 +1144,8 @@ factory upgrade
 `upgrade` migrates a node of version 0.1.0 (schema 1) to this version. It uses the values of the old file to write `factory.yaml` (schema 2) and `factory.local.yaml` (schema 1). It renames `lanes` to `workers` and `node.role` to `node.layer`, and it moves the empty list `projects` under `recipe.projects`. It moves `.factory/protocol.md` to `.factory/roles/worker.md` and `.factory/briefs/` to `.factory/orders/`. It updates the template files if they still have the text of version 0.1.0. If you edited the roadmap README, `upgrade` keeps it and prints a warning. It adds `tracker.kind: local`. The entries of `children` in `factory.yaml` stay. If `projects` in `factory.yaml` has entries, `upgrade` stops (exit code 1) and changes no file, because a project of version 0.1.0 sits outside the new folder and has no clone URL. Make the factory again with `factory init`, and give each repo with `--project`.
 
 When `upgrade` writes an existing config from its parsed values, it warns that comments and key order do not stay. It names the full backup folder. A dry run gives the warning without a backup path. A text change that keeps comments and key order gives no warning. A new `factory.local.yaml` gives no such warning.
+
+If both names of a renamed block have a record, the record for the current name stays. `upgrade` gives a warning and names the backup on a real run.
 
 `upgrade` moves the `CLAUDE.md` of the factory folder to `coordinator/CLAUDE.md` when that file holds managed blocks. It makes the folder `coordinator/`, and it keeps your own lines in the file. A `CLAUDE.md` with no managed block stays where it is. If `coordinator/CLAUDE.md` exists already, `upgrade` stops with exit code 1 and changes nothing. Move or remove one of the two files, then run `upgrade` again. `upgrade` makes no check of the place of the factory folder.
 

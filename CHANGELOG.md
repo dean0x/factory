@@ -47,7 +47,7 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 - A folder with a `factory.yaml` is enough to run a command there. The nearest `factory.yaml` counts.
 - `init` needs Git 2.28 or later.
 - Factory works with links in the factory folder and in the paths that you give.
-- The config takes any agent name of one word, and has no limits on the length of its texts. It takes at most 100 projects.
+- The config takes one plain agent name. Use letters, digits, `-` and `_`. Start the name with a letter, digit or `_`. Config texts have no length limits. It takes at most 100 projects.
 - `doctor` has fewer rows: 19 checks.
 
 **Workers and sessions**
@@ -76,6 +76,12 @@ If you come from 0.7.0 or an earlier version, read "Before you update" in the no
 ### Fixed
 
 - A late hook of a dismissed worker does not make its folder again.
+- A hook with no `FACTORY_HOME` reads no input and gives no output.
+- `worker new` keeps all existing bytes in `info/exclude`.
+- `status` writes the full report and warns if the parent node cannot read a report of that size.
+- `upgrade` keeps the record for the current name of a block if both names have records. It warns and names the backup.
+- Factory applies its settings change to the latest text it reads. After three changes to the file, it uses the latest text and gives a warning.
+- A work copy settings link with a target in the work copy uses that file. With no such target, Factory leaves the link as it is. The worker starts without Factory hooks, and the output names the remedy. `upgrade` skips the file.
 - Your own lines between the share list markers in `.gitignore` move below the list.
 - `dismiss` gives the settings back in a folder that became a link.
 - On failure, `init` keeps and names a new clone if it cannot confirm that the clone did not change. It also keeps one if a remote tag points to a commit on no remote branch.
