@@ -429,21 +429,30 @@ factory watch alpha %12 --json
 ```
 
 Run `factory watch [ID...]` in the background. Use the same IDs as for `look`. The watch does not report its caller.
-It checks at once and then every 20 seconds. Use `factory status --json` to check for stalled workers. A stall alone does not give a watch report. It returns all new reports from the first check that finds a change, or ends after 24 hours.
+It checks at once and then every 20 seconds. After the Mac wakes, it checks once and then returns to the 20-second interval. Use `factory status --json` to check for stalled workers. A stall alone does not give a watch report. It returns all new reports from the first check that finds a change, or ends after 24 hours.
 
 | Report | Meaning |
 | --- | --- |
 | `done` | A session has a new answer and is idle or has only background work. If no session file is available, a session that goes from busy to idle also gives this report. |
 | `ready` | A session that the caller has not seen is idle and has no answer. |
-| `waits` | A session needs a reply, for example to a folder question. |
-| `ended` | A session that the watch knew about is gone. This is normal after you dismiss a worker. |
+| `waits` | A session has a new question, for example a folder question. |
+| `ended` | A session that the watch saw is gone, even if it only saw it at work. This is normal after you dismiss a worker. |
+
+Two permission dialogs in a row can give two `waits` reports, even with the same reason. Two subagent questions that are open at the same time can share one report.
+
+If the pane still has the same process, `ended` can come one check later.
 
 With an ID and no mark for that session, watch reports an idle target at once. It gives `done` if the session has an answer, or `ready` if it has none. If the ID is also a worker ID, watch selects the session name and gives a warning.
 If you give no IDs and the caller has no saved marks, watch reports sessions that need an answer and saves the other states as its starting point.
 With saved marks, a watch without IDs can also report a session that ended between calls.
 
-Factory keeps marks for each caller in the user state folder. In tmux it uses the server PID and pane ID, or the pane ID alone if it cannot read the server PID. Outside tmux it uses the parent process ID.
-A mark has the state and time, not the answer text. Factory saves report marks after it writes the report. A watch with IDs leaves other marks unchanged. Use one watch at a time per caller to avoid duplicate reports from concurrent watches.
+Factory keeps marks for each caller in the user state folder. In tmux it uses the server PID and pane ID, or the pane ID alone if it cannot read the server PID. Outside tmux it uses the nearest live Claude Code session above the command, or the parent process if there is none. It uses that process's start time if it can read it.
+
+A mark holds the state, times, session ID and details that identify an open question. It holds no question or answer text. If the same session resumes after a restart or refresh, the watch does not report its old answer again. The watch keeps up to 1,024 old answer times.
+
+Factory saves report marks after it writes the report. A watch with IDs leaves other marks unchanged. Use one watch at a time per caller to avoid duplicate reports from concurrent watches.
+
+In text output, each answer line starts with two spaces. A session name stays on one line.
 
 With `--json`, the report has schema `factory.watch/v1` and fields `result` and `sessions`. If an ID matches a session name and a worker ID, it also has `warnings`.
 Each session row has `name`, `pane`, `pid`, `state`, `waitingFor`, `question`, `text` and `cut`. Answer text follows the same limit as `look --full`.
@@ -474,13 +483,17 @@ Use the same IDs as for `look`. The target must have a pane in the current tmux 
 - Factory saves the task file before it types, even if it cannot find the target. On failure it prints the full path. With `--json`, `taskFile` gives that saved path on failure. The `compact` field gives the receipt for compact keys that went to the pane.
 - With `--file FILE`, Factory sends the absolute path of an existing regular file. It does not copy or send the contents. The path must fit on one plain input line.
 
-Factory needs an input box at the normal prompt to send text. In your own pane, `--compact` can queue `/compact` without an input box. If you also give text, the command reports `NOT SENT` for the text and gives the path if it saved a task file. A dialog or text that looks like one also stops the text send. Look at the pane. Answer the dialog or clear the input box, then send again.
+Factory looks at the pane just before each group of keys. It needs an input box at the normal prompt to send text. If that look shows a dialog or text that looks like one, Factory sends no keys. If a dialog opens just as the keys go out, it can receive them.
 
-For a plain send, Factory does not wait for an idle session. Claude Code can put the text in its queue. A text that starts with `/` can run as a command and end as `UNCONFIRMED`. An unknown session file format or a queue record with no text can also give `UNCONFIRMED`.
+In your own pane, `--compact` can queue `/compact` without an input box. If you also give text, the command reports `NOT SENT` for the text and gives the path if it saved a task file.
+
+For a plain send, Factory checks that the same session is still in front. It does not wait for an idle session. Claude Code can put the text in its queue. A text that starts with `/` can run as a command and end as `UNCONFIRMED`. An unknown session file format or a queue record with no text can also give `UNCONFIRMED`.
 
 Use `--clear` to clear the session before the text. Factory checks up to 30 times for idle and up to 10 times for a new session in the same process. It waits one second between checks. There is no total time limit. Factory waits for background work to finish before it clears the session. It does not check if the target is the caller pane. Do not end the command early. The session can clear before Factory sends the text.
 Use `--compact` to send `/compact`, with or without a task. Factory waits for another pane to be at its prompt. A session with only background work can take `/compact`. Use `factory send "$TMUX_PANE" --compact` to queue a compact in your own pane without that wait. Do not combine `--clear` and `--compact`.
 A compact receipt shows only that the keys went to the pane. It does not prove that the compact completed. If you give a task, Factory reports its receipt separately. If the compact send fails or is uncertain, Factory does not send the task.
+
+If the key send fails, Factory clears the input line only if a new look shows the normal prompt.
 
 | Answer | Exit | What it means |
 | --- | --- | --- |
@@ -701,15 +714,16 @@ These facts stop the command with exit code 1 and change nothing. Each one print
 
 - The work copy has a changed or an untracked file. This includes edits to files with the Git mark `skip-worktree` or `assume-unchanged`.
   For a marked edit, the output gives a `git update-index --no-skip-worktree` or `git update-index --no-assume-unchanged` command as applicable.
+  For deleted tracked files, the output gives `git status --short` and the steps to restore the files.
 - The work copy has a detached HEAD, and no local or remote-tracking branch holds its current commit.
 
-The command checks only the current commit of a detached HEAD. It does not look for older loose commits.
+The command checks only the current commit of a detached HEAD. It does not look for older loose commits. If Git cannot read `HEAD`, the work copy and its record stay.
 
 The work copy path must name the root of a Git work tree. If it is a link to a work tree of the clone, Git can remove the linked folder. If Git refuses the removal, the pane is already closed. If the work copy is gone, `dismiss` names its path and says that it did not look for commits there. Then it does the steps that are left. Run it in another pane than the pane of the worker (exit code 2).
 
 An entry in the stash of the repo gives only a warning. The stash stays in the clone.
 
-Then the pane ends (`kill -TERM`, as in `worker stop`). Under the state lock, `dismiss` checks the work copy for changed files and loose commits again. If it finds either, it exits with code 1 and keeps the work copy and record.
+Then the pane ends (`kill -TERM`, as in `worker stop`). Under the state lock, `dismiss` checks the work copy for changed files and loose commits again. If it finds either or cannot finish the check, it exits with code 1 and keeps the work copy and record.
 
 The inbox, `notes.md` and other entries of `.factory/workers/ID/` move to a new folder in `.factory/reviews/`: `ID`, `ID-2` and so on. If the first move must cross disks, Factory uses `.factory/state/reviews/` instead. Git ignores that folder. The output and `movedTo` name the destination. A link moves as a link. Factory checks up to 256 entries for other files and shows at most 20 names. Entries it cannot move and entries that arrive late stay in the worker folder. The output names the folder and the entries it can read.
 
@@ -1033,21 +1047,22 @@ Without `--wait`, it reads the state and tries the merge without a watch.
 
 - **Wait for checks.** Run `factory pr merge PR --wait` in the background. The poll limit is 60 reads, or 240 with `--retry`. Factory waits 60 seconds between reads. With retry, allow four hours for the waits, plus time for GitHub calls.
 - **Retry.** Use `--retry` only with `--wait`. It starts a job again only if it got no runner. It makes at most three rerun attempts.
-- **Wait results.** If the head or review changes, the PR closes, or a check fails, the command does not call merge. It also stops for no checks, an incomplete check list, or the end of a wait without a pass. An unreadable result or a stop signal also ends the wait. It reports the reason. `UNREADABLE` gives exit code 1. Other watch stops give code 3. If the PR is already merged, the command goes to the record step.
+- **Wait results.** If the head or review changes, the PR closes, or a check fails, the command does not call merge. If the first two good reads of the pinned head show no checks, the wait ends with `NO CHECKS`. The wait can continue if checks start by the second good read. Factory also stops with `NO CHECKS` if checks are absent on the last read before the merge.
+- **Read faults.** One failed read does not end the wait. Three failed reads in a row give `UNREADABLE` and exit code 1. An incomplete check list also gives `UNREADABLE`. A stop signal or the end of a wait without a pass gives code 3. If GitHub already merged the PR, the command goes to the record step.
 - **Choose a repo.** Use `--repo OWNER/NAME` to name a GitHub repo. Outside a factory, it uses squash and writes no board record. Inside a factory, it uses the project if one repo match exists. Without `--project`, no match or more than one match gives squash and no record. Use `--project ID` to select a match. Inside a factory, an unknown project or one for a different repo stops the command before it calls GitHub.
 
 - **The state.** One line gives the head and the checks. A second line names what else is not ready, for example a draft, a review that is missing or a conflict. These lines stop nothing: GitHub decides if the pull request can merge.
 - **The head.** The command merges only the head that it showed. With `--head`, a full SHA of 40 lowercase hex digits, another head on GitHub ends the command with `HEAD MOVED`. With `--wait`, Factory checks the same head, review and check results again before the merge.
 - **The branch rules.** With `--admin`, factory asks GitHub to skip the branch rules. Factory never adds this flag itself.
 - **The method.** For a configured project, the merge method comes from `factory.yaml`.
-- **A stop.** If factory can not read the pull request, it merges nothing.
+- **A stop.** For `UNREADABLE`, the output gives the next command with the same flags. For `HEAD MOVED`, it tells you to check the new head.
 - **No item.** If the board gives no item for the pull request, the merge goes on. The output shows `MERGED` and `No item changed:` with the reason, and the exit code is 0.
 
 Factory makes at most one merge call. If GitHub refuses the merge, the output gives the message of `gh`. The confirmation and the board record must both match the head. If the result is `MERGED NOT RECORDED`, the pull request is merged, and the output gives the cause. Correct the cause, then run the same `factory pr merge` command again: it merges nothing and adds the missing record. The output also names the `factory item record` command.
 
 If GitHub puts the PR in a merge queue, the result is `NOT MERGED` while it stays open. After GitHub merges it, use `factory item record`. If the merge call fails and the PR stays open, check the PR state before a new merge call.
 
-`--json` gives `factory.pr-merge/v1` with the keys `schema`, `result`, `pr` and `head`. After a merge call it also has `item` and `state`, and `error` when the call failed. With no item, `item` is null and `noItem` has the reason. If Factory requests a merge without a project, the text says `Requested method: squash.` and the JSON has `requestedMethod`. With `MERGED NOT RECORDED` it has `recordError`, and `remedy` when the fault has one. Exit 0 means that the pull request is merged, and that the board has the record or has no item for it. Exit 1 means that the merge or its record is missing or not known. Exit 2 means a usage fault. Exit 3 means `HEAD MOVED`. A watch stop also gives the watch fields, such as `reads` and `checks`.
+`--json` gives `factory.pr-merge/v1` with the keys `schema`, `result`, `pr` and `head`. After a merge call it also has `item` and `state`, and `error` when the call failed. With no item, `item` is null and `noItem` has the reason. If Factory requests a merge without a project, the text says `Requested method: squash.` and the JSON has `requestedMethod`. With `MERGED NOT RECORDED` it has `recordError`, and `remedy` when the fault has one. Exit 0 means that the pull request is merged, and that the board has the record or has no item for it. Exit 1 means that the merge or its record is missing or not known. Exit 2 means a usage fault. Exit 3 means the command found a reason not to merge. A watch stop includes `reads` and `counts`. `UNREADABLE` adds `remedy`. `HEAD MOVED` adds `currentHead` and `remedy`.
 
 A linked request takes priority over a branch match. These cases give no item: the link and the branch name different items, or several items match the branch. A branch match needs a current or former worker branch that matches the PR branch. A closed item can match only if its recorded head equals the head of the PR. This rule applies to links and branches, for an open PR or a repeat at the merged head.
 
