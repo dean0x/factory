@@ -1,10 +1,11 @@
 import { err, ok } from '../core/result.js';
 import { asSentence, exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { listedNames, type CommandOutput, type OutLine } from '../cli/output.js';
+import type { CommandOutput, OutLine } from '../cli/output.js';
 import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
+import { MAX_LOST_ITEMS, namedItems } from '../core/root-paths.js';
 import { attachHint, type PaneRow } from '../launch/tmux.js';
 import { commands, commandText, flags, flagText, homeTrustWords, roles, schemaIds, tmuxNames } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
@@ -60,7 +61,7 @@ const stoppedLines = (stopped: readonly StoppedWorker[]): readonly OutLine[] =>
 const otherPaneLines = (panes: EndReport['otherPanes']): readonly OutLine[] => {
   if (panes === null) return [text('The list of the other panes of the session could not be read.')];
   const names = panes.map(({ pane, program }) => `${pane} (${program})`);
-  return names.length === 0 ? [] : [text(`Panes that end with the session: ${listedNames(names)}.`)];
+  return names.length === 0 ? [] : [text(`Panes that end with the session: ${namedItems(names, MAX_LOST_ITEMS)}.`)];
 };
 
 /** A coordinator that waited at its prompt has no line. */

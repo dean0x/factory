@@ -1,8 +1,8 @@
 import { join, relative } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
-import { listedNames } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
+import { MAX_LOST_ITEMS, namedItems } from '../core/root-paths.js';
 import { claudeSettings, commandText, dirs, keptTexts, localFileModes, program, roles } from '../names.js';
 import { layoutOf } from './layout.js';
 
@@ -76,7 +76,7 @@ export interface Pruned {
 export const deletedBackupsText = (home: string, removed: readonly string[]): string | null => {
   if (removed.length === 0) return null;
   const folder = relative(home, layoutOf(home).backupsDir);
-  return `Deleted ${removed.length} old backup${removed.length === 1 ? '' : 's'} from ${folder}: ${listedNames(removed)}.`;
+  return `Deleted ${removed.length} old backup${removed.length === 1 ? '' : 's'} from ${folder}: ${namedItems(removed, MAX_LOST_ITEMS)}.`;
 };
 
 const oldRepairCopies = (names: readonly string[], isCurrent: (name: string) => boolean): readonly string[] => {

@@ -109,16 +109,6 @@ export const renderText =(output: CommandOutput, style: Style, quiet: boolean): 
   return shown.map((line) => `${style.paint(line.level, printable(line.text), line.fullWidth ? undefined : output.width)}\n`).join('');
 };
 
-/** The most names that one line of a list shows. */
-const MAX_LISTED_NAMES = 20;
-
-/** The names of one line: at most 20, then the count of the rest. */
-export const listedNames = (names: readonly string[]): string => {
-  const shown = names.slice(0, MAX_LISTED_NAMES).join(', ');
-  const rest = names.length - MAX_LISTED_NAMES;
-  return rest > 0 ? `${shown} and ${rest} more` : shown;
-};
-
 /**
  * The lines of a table: the title line as a heading, then one text line for each row. A column is as wide as its widest cell, and
  * two spaces part the columns. A line has no space at its end.

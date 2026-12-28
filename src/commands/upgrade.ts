@@ -212,8 +212,10 @@ const prunedLines = (home: string, ...prunes: readonly Pruned[]): readonly OutLi
   const deleted = deletedBackupsText(home, prunes.flatMap(({ removed }) => removed));
   const problems = prunes.flatMap((pruned) => pruned.problems);
   return [
-    ...(deleted === null ? [] : [{ level: 'ok' as const, text: deleted }]),
-    ...(problems.length === 0 ? [] : [{ level: 'warn' as const, text: `Old ${dirs.backups} could not be removed: ${problems.join('; ')}.` }]),
+    ...(deleted === null ? [] : [{ level: 'ok' as const, fullWidth: true, text: deleted }]),
+    ...(problems.length === 0 ? [] : [{
+      level: 'warn' as const, fullWidth: true, text: `Old ${dirs.backups} could not be removed: ${problems.join('; ')}.`,
+    }]),
   ];
 };
 
