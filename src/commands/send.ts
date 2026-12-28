@@ -42,7 +42,7 @@ const output = (id: string, pane: string | null, answer: Answer): CommandOutput 
     'not-sent': `NOT SENT ${label}: ${reason}`,
     unconfirmed: `UNCONFIRMED ${label}: ${asSentence(reason ?? '')} Do not send again. Run "${look}"`,
     'clear-unconfirmed': `CLEAR UNCONFIRMED ${label}, text NOT SENT: ${asSentence(reason ?? '')} Run "${look}" before you send again.`,
-    cleared: `CLEARED ${label}, text NOT SENT. Send again without ${clearFlag}`,
+    cleared: `CLEARED ${label}, text NOT SENT. Run "${look}" before you send again without ${clearFlag}`,
   };
   return {
     lines: [{ level: 'text', text: lines[answer.status], alwaysPrint: true }],

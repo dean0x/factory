@@ -382,7 +382,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.dismiss,
     summary:
       `End a ${roles.worker} and free its work copy. Its branch stays. A folder of yours stays. It changes nothing until ${flagText(flags.yes)}. ` +
-      `Changed files and commits on no branch stop it. Its inbox and notes move to ${dirs.state}/${dirs.reviews}/. ` +
+      `A changed file stops it, and so does a current commit on no branch. Its inbox, notes and other files move to a reviews folder. ` +
       `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss.`,
     usage: [
       `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)}]`,

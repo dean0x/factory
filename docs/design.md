@@ -1290,7 +1290,7 @@ The coordinator gives a worker its next task with `factory send`. A long task is
 | `QUEUED ID` | 0 | A record confirms a queue entry. |
 | `UNCONFIRMED ID: REASON` | 1 | Keys may have gone. Run `factory look ID`. Do not send again. |
 | `CLEAR UNCONFIRMED ID, text NOT SENT` | 1 | Factory could not confirm the clear. Run `factory look ID` before you send again. |
-| `CLEARED ID, text NOT SENT` | 1 | The clear took effect, but Factory sent no text. Send again without `--clear`. |
+| `CLEARED ID, text NOT SENT` | 1 | The clear took effect, but Factory sent no text. Run `factory look ID` before you send again without `--clear`. |
 | `NOT SENT ID: REASON` | 2 | Factory sent no keys. Correct the target or input. |
 | `NOT SENT ID: REASON` | 3 | Factory sent no keys. Check the reason before you try again. |
 

@@ -282,7 +282,7 @@ it('prints one JSON result and no text of the message', async () => {
 
 const clear = ['a1', text, '--clear'];
 const uncleared = 'CLEAR UNCONFIRMED a1, text NOT SENT: no new session after /clear. Run "factory look a1" before you send again.\n';
-const cleared = 'CLEARED a1, text NOT SENT. Send again without --clear\n';
+const cleared = 'CLEARED a1, text NOT SENT. Run "factory look a1" before you send again without --clear\n';
 const changed = 'NOT SENT a1: the conversation changed. To send to the open conversation, run "factory send %1 TEXT".\n';
 
 it('clears nothing if the conversation changes in the wait', async () => {
