@@ -80,6 +80,16 @@ it.each(['%9', ''])('omits its caller for pane value %j', async (pane) => {
   expect((await watch(['%9'])).code).toBe(2);
 });
 
+it('omits the caller even if a shell hides its pane from the session list', async () => {
+  const { deps } = fixture([caller, waits(alpha)]);
+  const report = await call(['watch', '--json'], { ...deps, run: async (command, args, options) => {
+    if (command === 'ps' && !args.includes('stat=')) return exited(0, args[1] === String(deps.parentPid()) ? String(caller.pid) : '1');
+    if (command === 'tmux' && !args.some((word) => word.includes('session_name'))) return exited(0, '%1|4101|0|');
+    return deps.run(command, args, options);
+  } });
+  expect(states(report.out)).toEqual([expect.objectContaining({ pane: '%1' })]);
+});
+
 it('starts with only questions, then reports only a new finish', async () => {
   const { answer, watch, world } = fixture([alpha, waits(beta)]);
   answer(alpha, 'Old answer.');
@@ -149,6 +159,16 @@ it('reports a second question even when the last text answer is the same', async
     role: 'assistant', content: [{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'Which box?' }] } }],
   }));
   expect(states((await watch(['%1', '--json'])).out)).toMatchObject([{ state: 'waits', question: 'Which box?', text: 'One answer.' }]);
+});
+
+it('reports a question only once if the new conversation has no turn yet', async () => {
+  const { world, answer, watch, fake } = fixture([alpha]);
+  answer(alpha, 'Done.');
+  await watch(['%1']);
+  world.rows = [waits({ ...alpha, sessionId: beta.sessionId })];
+  expect(states((await watch(['%1', '--json'])).out)).toMatchObject([{ state: 'waits' }]);
+  world.onSleep = () => fake.setParentPid(1);
+  expect((await watch(['%1'])).code).toBe(3);
 });
 
 it('does not report a clear of a known session as a finish', async () => {
@@ -226,6 +246,20 @@ it('uses an unchanged transcript only when a report needs its full text', async 
   const report = await call(['watch', '--json'], { ...deps, fs: { ...fake.fs, readTail } });
   expect(states(report.out)).toEqual([expect.objectContaining({ pane: '%2', text: 'The last answer.' })]);
   expect(reads).toEqual([path(alpha), path(beta), path(beta)]);
+});
+
+it('does not report the same answer twice if the transcript changes during a poll', async () => {
+  const { fake, deps, watch, world, answer } = fixture([alpha]);
+  answer(alpha, 'First.');
+  let reads = 0;
+  const readTail = (file: string, maxBytes: number) => {
+    if (file === path(alpha) && ++reads === 2) answer(alpha, 'Second answer.', 1000);
+    return fake.fs.readTail(file, maxBytes);
+  };
+  const report = await call(['watch', '%1', '--json'], { ...deps, fs: { ...fake.fs, readTail } });
+  expect(states(report.out)).toEqual([expect.objectContaining({ text: 'Second answer.' })]);
+  world.onSleep = () => fake.setParentPid(1);
+  expect((await watch(['%1'])).code).toBe(3);
 });
 
 it('starts again if the memory contains invalid text', async () => {

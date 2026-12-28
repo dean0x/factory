@@ -60,6 +60,8 @@ export const readWatchMemory = async (deps: Deps, path: string): Promise<Marks |
 export interface WatchUpdates {
   readonly seed: Marks | null;
   readonly reports: Marks;
+  /** The marks before the report, so a new question with no turn time can replace an old finish. */
+  readonly before: Marks;
   /** Remove only these rows, and only if another watch did not change them. */
   readonly gone: Marks;
 }
@@ -77,7 +79,9 @@ export const saveWatchMemory = async (deps: Deps, path: string, updates: WatchUp
     }
     for (const [key, report] of updates.reports) {
       const mark = rows.get(key);
-      if (mark?.atMs != null && (report.atMs === null || report.atMs < mark.atMs)) continue;
+      const before = updates.before.get(key);
+      const changed = before?.state !== mark?.state || before?.atMs !== mark?.atMs;
+      if (changed && mark?.atMs != null && (report.atMs === null || report.atMs <= mark.atMs)) continue;
       rows.set(key, report);
     }
     const next = JSON.stringify(Object.fromEntries(rows));

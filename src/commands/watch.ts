@@ -41,10 +41,11 @@ interface ReportRow {
   readonly cut: boolean;
 }
 
-const callerProcesses = async (deps: Deps, parent: number, inPane: boolean): Promise<ReadonlySet<number>> => {
+/** A shell between the session and tmux can leave the caller without a pane in the list. */
+const callerProcesses = async (deps: Deps, parent: number): Promise<ReadonlySet<number>> => {
   const pids = new Set([deps.pid, parent]);
   let pid = parent;
-  for (let step = 0; !inPane && pid > 1 && step < maxParents; step += 1) {
+  for (let step = 0; pid > 1 && step < maxParents; step += 1) {
     const read = await deps.run(toolNames.ps, ['-p', String(pid), '-o', 'ppid='], { timeoutMs: agentSessionList.timeoutMs });
     if (!read.ok || read.value.exitCode !== 0) break;
     const text = read.value.stdout.trim();
@@ -98,9 +99,12 @@ const labelOf = (name: string | null, pane: string | null, pid: number): string 
   return pane === null ? name : `${name} (${pane})`;
 };
 
-const readReport = async (deps: Deps, { session, state, identity }: Change): Promise<ReportRow> => {
+const readReport = async (deps: Deps, change: Change): Promise<ReportRow | null> => {
+  const { session, state, identity } = change;
   const read = session === null ? ok(null) : await readLastAnswer(deps, session);
   const summary = read.ok ? read.value : null;
+  // If the answer changed after the poll, do not pair its text with the mark of another answer.
+  if ((state === 'done' || state === 'ready') && (summary?.answer?.atMs ?? null) !== change.mark.atMs) return null;
   const name = session?.name == null ? null : cleanText(session.name) || null;
   const waitingFor = state === 'waits' && session.waitingFor !== null ? displayLine(cleanText(session.waitingFor), 100).trim() || null : null;
   const question = state === 'waits' && summary?.question != null ? displayLine(cleanText(summary.question), 100).trim() || null : null;
@@ -129,7 +133,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
   const path = watchMemoryPath(deps, pane, parent);
   if (path === null) return failure('cannot find the user state folder');
   const start = deps.now().getTime();
-  const pids = await callerProcesses(deps, parent, pane !== '');
+  const pids = await callerProcesses(deps, parent);
   const original = await readWatchMemory(deps, path);
   let prior: Marks = original ?? new Map();
   const seed = original === null && ids.length === 0 ? new Map<string, WatchMark>() : null;
@@ -145,7 +149,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
   const finish = (
     poll: Poll, sessions: readonly ReportRow[] = [], reports: Marks = new Map(), gone: Marks = new Map(),
   ): CliResult<CommandOutput> => {
-    const updates: WatchUpdates = { seed: first || seedSaved ? null : seed, reports, gone };
+    const updates: WatchUpdates = { seed: first || seedSaved ? null : seed, reports, before: prior, gone };
     return ok(outputOf(poll, sessions, () => saveWatchMemory(deps, path, updates)));
   };
   const parentGone: Poll = { result: 'parent-gone', header: 'PARENT-GONE: the parent process ended', code: 3 };
@@ -201,7 +205,7 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     }
     if (first && seed !== null) {
       // These rows need no report. Keep them if this watch stops before its next poll.
-      const saved = await saveWatchMemory(deps, path, { seed, reports: new Map(), gone: new Map() });
+      const saved = await saveWatchMemory(deps, path, { seed, reports: new Map(), before: prior, gone: new Map() });
       seedSaved = saved.ok;
       if (seedSaved) prior = new Map(seed);
     }
@@ -215,7 +219,12 @@ export const runWatch = async (deps: Deps, ids: readonly string[], registry: Rec
     const candidates = [];
     for (const [key, change] of changes) {
       if (!stillNew(key, change, earlier, prior)) continue;
-      candidates.push({ key, change, row: await readReport(deps, change) });
+      const row = await readReport(deps, change);
+      if (row === null) {
+        turns.delete(key);
+        continue;
+      }
+      candidates.push({ key, change, row });
     }
     if (candidates.length === 0) continue;
     // A watch can save while the transcript reads. Check again before stdout.
