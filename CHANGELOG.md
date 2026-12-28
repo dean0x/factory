@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `send --clear` checks the state of the session again just before it clears it. If background work still runs, or if the state is not known, it stops with `NOT SENT` and clears nothing. A new reason, `background work still runs in the session`, names this case.
+- `docs/commands.md` and `docs/design.md` name the current versions of the blocks.
+
 ## [0.11.0] - 2026-12-28
 
 Watch any live session, send a full task, and wait for checks and merge in one call. Three older commands are gone.
