@@ -497,6 +497,19 @@ export const env = {
   heavyLockToken: 'FACTORY_HEAVY_LOCK_TOKEN',
 } as const;
 
+const sendCommand = commandText(commands.send);
+const clearOption = flagText(flags.clear);
+const compactOption = flagText(flags.compact);
+const removedCommandHints: ReadonlyMap<string, string> = new Map([
+  [`${commands.worker} watch`, `Use ${commandText(commands.watch)} [ID...].`],
+  [`${commands.worker} reset`, `Use ${sendCommand} ID ${clearOption} "text" or ${sendCommand} ID ${compactOption}.`],
+  ['self reset', `Use ${sendCommand} "$${env.tmuxPane}" ${compactOption}.`],
+]);
+
+/** A replacement to name only in the usage error for a removed command. */
+export const removedCommandHint = (command: string, subcommand: string): string | undefined =>
+  removedCommandHints.get(`${command} ${subcommand}`);
+
 /**
  * The strip of the variables that a Claude Code session sets for its children (CLAUDECODE, CLAUDE_CODE_CHILD_SESSION, the
  * session id, the messaging socket and token, and others). A launch removes every variable whose name starts with `prefix`,

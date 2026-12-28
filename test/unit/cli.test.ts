@@ -587,16 +587,18 @@ describe('the worker and refresh commands in the command line', () => {
   });
 
   it.each([
-    [['worker', 'watch'], 'unknown subcommand "watch"'],
-    [['worker', 'reset', 'alpha', '--clear'], 'unknown subcommand "reset"'],
-    [['worker', 'reset', 'alpha', '--compact'], 'unknown subcommand "reset"'],
-    [['worker', 'reset'], 'unknown subcommand "reset"'],
-    [['self', 'reset'], 'unknown command "self"'],
-  ])('rejects removed command %j before it runs a program', async (argv, message) => {
+    [['worker', 'watch'], 'unknown subcommand "watch"', 'factory watch [ID...]'],
+    [['worker', 'watch', 'alpha', '--ready', 'beta'], 'unknown subcommand "watch"', 'factory watch [ID...]'],
+    [['worker', 'reset', 'alpha', '--clear'], 'unknown subcommand "reset"', 'factory send ID --clear "text" or factory send ID --compact'],
+    [['worker', 'reset', 'alpha', '--compact'], 'unknown subcommand "reset"', 'factory send ID --clear "text" or factory send ID --compact'],
+    [['worker', 'reset'], 'unknown subcommand "reset"', 'factory send ID --clear "text" or factory send ID --compact'],
+    [['self', 'reset'], 'unknown command "self"', 'factory send "$TMUX_PANE" --compact'],
+  ])('rejects removed command %j and names its replacement', async (argv, message, replacement) => {
     const { deps } = made();
     const result = await runOn(deps, argv);
     expect(result.code).toBe(2);
     expect(result.err).toContain(message);
+    expect(result.err).toContain(`Use ${replacement}.`);
     expect(deps.calls).toEqual([]);
   });
 

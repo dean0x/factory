@@ -24,6 +24,7 @@ import {
   homeTrustWords,
   maxEchoChars,
   program,
+  removedCommandHint,
   roles,
   schemaIds,
   summonLimits,
@@ -666,8 +667,11 @@ const requireOwnFlags = (subcommand: string, options: WorkerOptions): CliResult<
 const isSubcommand = (word: string | undefined): word is string => Object.values<string>(workerCommands).includes(word ?? '');
 
 /** The normal error when the first word is not a worker subcommand. */
-const unknownSubcommandMessage = (word: string): string =>
-  `unknown subcommand ${JSON.stringify(word)}. The subcommands are: ${SUBCOMMANDS}`;
+const unknownSubcommandMessage = (word: string): string => {
+  const message = `unknown subcommand ${JSON.stringify(word)}. The subcommands are: ${SUBCOMMANDS}`;
+  const hint = removedCommandHint(commands.worker, word);
+  return hint === undefined ? message : `${message}. ${hint}`;
+};
 
 /** Name an unknown subcommand even if a later flag does not parse. */
 export const workerUsageMessage = (message: string, [word]: readonly string[]): string =>

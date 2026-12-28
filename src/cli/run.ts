@@ -1,7 +1,7 @@
 import type { Deps } from '../core/deps.js';
 import { hookOutputOf, runHook } from '../hooks/hook.js';
 import { runStatusline } from '../hooks/statusline.js';
-import { commands, commandText, flags, flagShorts, flagText, helpTopics, hookNames, oldStateHook, program, schemaIds } from '../names.js';
+import { commands, commandText, flags, flagShorts, flagText, helpTopics, hookNames, oldStateHook, program, removedCommandHint, schemaIds } from '../names.js';
 import { exitCodeFor, exitCodeOf, failure } from './errors.js';
 import { detectStyle, printable, renderError, renderJson, renderText, renderWarnings } from './output.js';
 import { recipes, type RecipeRegistry } from '../recipes/index.js';
@@ -100,7 +100,8 @@ export const runCli = async (
 
   const command = findCommand(first === flagText(flags.version) ? commands.version : first);
   if (command === undefined) {
-    const unknown = renderError({ kind: 'usage', message: `unknown command "${first}"` });
+    const hint = removedCommandHint(first, rest[0] ?? '');
+    const unknown = renderError({ kind: 'usage', message: `unknown command "${first}"`, ...(hint === undefined ? {} : { hint }) });
     await sink.stderr(`${unknown}\n${renderHelp(table)}`);
     return EXIT_USAGE;
   }
