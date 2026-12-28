@@ -1846,9 +1846,9 @@ describe('the names of the role text delivery', () => {
     expect(maxSetupTextBytes).toBe(65_536);
   });
 
-  it('has a source line of one line that names the package rules and the setup file, and says nothing about a yes of the owner', () => {
+  it('has a source line of one line that names the package text and the setup file, and says nothing about a yes of the owner', () => {
     expect(roleText.sourceLine).not.toMatch(/[\r\n]/);
-    expect(roleText.sourceLine).toContain('rules of the factory package');
+    expect(roleText.sourceLine).toContain('worker text of the factory package');
     expect(roleText.sourceLine).toContain('setup/roles/worker.md');
     expect(roleText.sourceLine).not.toContain('accept');
   });

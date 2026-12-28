@@ -31,7 +31,7 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     expect(result.stdout).toContain('Stopped the workers: alpha, beta.');
     expect(result.stdout).toContain('Started the session demo again.');
     expect(result.stdout).toContain(
-      'The coordinator resumes its earlier conversation. It must follow the current rules of the coordinator block.',
+      'The coordinator resumes its earlier conversation.',
     );
     expect(result.stdout).toContain('Resumed the workers: alpha, beta.');
 

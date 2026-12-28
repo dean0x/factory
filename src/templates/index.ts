@@ -4,7 +4,7 @@ import { blockNames, templateFileNames } from '../names.js';
 import { stateRel } from '../state/layout.js';
 import type { RecipeEntry } from '../recipes/index.js';
 import { CONTEXT_LINES, WORKER_CONTEXT_LINES } from './context.js';
-import { PROFILE_INDEX_LINES, PROFILE_README_LINES, PROFILE_README_V1_LINES } from './decision-profile.js';
+import { PROFILE_INDEX_LINES, PROFILE_README_LINES, PROFILE_README_V1_LINES, PROFILE_README_V2_LINES } from './decision-profile.js';
 import { coordinatorValuesFor, fillTemplate, workerValuesFor } from './fill.js';
 import { ROADMAPS_README_LINES, ROADMAPS_README_V1_LINES } from './roadmaps.js';
 import { SETUP_COORDINATOR_LINES, SETUP_WORKER_LINES } from './setup.js';
@@ -12,14 +12,14 @@ import type { BlockInput, BlockTemplate, SetupTexts } from './types.js';
 
 const contextFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.context,
-  version: 3,
+  version: 4,
   target: 'claudeFile',
   body: fillTemplate(CONTEXT_LINES, coordinatorValuesFor(input)),
 });
 
 const workerContextFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.workerContext,
-  version: 3,
+  version: 4,
   target: 'workerFile',
   body: fillTemplate(WORKER_CONTEXT_LINES, workerValuesFor(input)),
 });
@@ -97,9 +97,9 @@ export const templateFiles: readonly TemplateFile[] = [
   {
     name: templateFileNames.profileFormat,
     path: stateRel.profileReadme,
-    version: 2,
+    version: 3,
     text: `${fileTemplates.profileReadme}\n`,
-    bases: [`${fillTemplate(PROFILE_README_V1_LINES)}\n`],
+    bases: [PROFILE_README_V1_LINES, PROFILE_README_V2_LINES].map((lines) => `${fillTemplate(lines)}\n`),
     oldHashes: [
       '0c8150eb1425efa114059422e6fb87e5d4d4cd7e338a8fa7031d5785a81dd976',
       '74238854d7f199cd1643a22c0492c0e06e0c93513b102871d33a1c36e81f0422',

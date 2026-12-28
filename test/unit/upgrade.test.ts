@@ -1429,7 +1429,7 @@ describe('upgrade: managed blocks', () => {
 
   describe('the line about the earlier conversation of the coordinator', () => {
     const RESUME_LINE =
-      'The next factory start resumes the earlier coordinator conversation. That conversation must follow the new rules of the coordinator block.';
+      'The next factory start resumes the earlier coordinator conversation. The coordinator block has a new text.';
     const POINTER = layoutOf(HOME).coordinatorLastSessionFile;
 
     it('says that the next start resumes the conversation, in the dry run and in the real run, when the coordinator block changes', async () => {
@@ -2014,7 +2014,7 @@ describe('upgrade: the blocks of a layer', () => {
       'worker-context': versionOf('worker-context'),
       setup: versionOf('setup'),
       'setup-worker': versionOf('setup-worker'),
-      'profile-format': 2,
+      'profile-format': 3,
       'roadmaps-readme': 2,
     });
     expect(output.json).toMatchObject({ committed: true });
@@ -2060,7 +2060,7 @@ describe('upgrade: the blocks of a layer', () => {
       'worker-context': versionOf('worker-context'),
       setup: versionOf('setup'),
       'setup-worker': versionOf('setup-worker'),
-      'profile-format': 2,
+      'profile-format': 3,
       'roadmaps-readme': 2,
     });
   });
@@ -2648,7 +2648,7 @@ describe('upgrade: template files', () => {
 
   it.each([false, true])('leaves both files and their records alone when there is no new text (edited: %s)', async (edited) => {
     const road = `${HOME}/.factory/roadmaps/README.md`;
-    const nodeJson = marker(edited ? { 'profile-format': 2, 'roadmaps-readme': 2 } : {});
+    const nodeJson = marker(edited ? { 'profile-format': 3, 'roadmaps-readme': 2 } : {});
     const { deps, gitSince } = await makeNode({ stateFiles: { 'node.json': nodeJson },
       run: (inner) => (call) => edited && call.args.includes('status') ? exited(0, ` M ${path}\0 M roadmaps/README.md\0`) : inner(call) });
     deps.seed(NODE_JSON, nodeJson);
@@ -2657,8 +2657,8 @@ describe('upgrade: template files', () => {
     const update = edited ? blocksSpec(withBlock('coordinator', 'New coordinator text.')) : currentSpec;
     expect(success(await upgrade(deps, update)).json).toMatchObject({ changed: edited, replaces: [] });
     for (const item of [file, road]) expect(text(deps, item)).toBe(before.get(item));
-    for (const name of ['profile-format', 'roadmaps-readme']) {
-      expect(JSON.parse(text(deps, NODE_JSON)).blocks[name]).toBe(edited ? 2 : undefined);
+    for (const [name, version] of [['profile-format', 3], ['roadmaps-readme', 2]] as const) {
+      expect(JSON.parse(text(deps, NODE_JSON)).blocks[name]).toBe(edited ? version : undefined);
     }
     expect(gitWrites(gitSince())).toEqual(edited ? ['update-index node.json', 'update-ref chore: upgrade the state'] : []);
   });
@@ -4387,9 +4387,9 @@ describe('upgrade: older role blocks', () => {
 
   const changes = [
     'block coordinator: version 11 to 15',
-    'block context: add version 3',
+    'block context: add version 4',
     'block worker: version 7 to 11',
-    'block worker-context: add version 3',
+    'block worker-context: add version 4',
   ];
 
   it('adds the context blocks and updates the earlier versions so doctor reports all blocks intact', async () => {
@@ -4411,7 +4411,7 @@ describe('upgrade: older role blocks', () => {
       level: 'ok', text: '6 managed blocks are intact',
     });
     const state = parseJsonText(text(deps, NODE_JSON));
-    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 15, context: 3, worker: 11, 'worker-context': 3 } });
+    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 15, context: 4, worker: 11, 'worker-context': 4 } });
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 

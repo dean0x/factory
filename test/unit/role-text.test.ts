@@ -60,11 +60,11 @@ describe('the context blocks', () => {
   it.each([1, 2, 3])('puts the current context blocks on layer %i', (layer) => {
     const templates = templatesFor(layer);
     expect(templates.find(({ name }) => name === blockNames.context)).toMatchObject({
-      version: 3,
+      version: 4,
       target: 'claudeFile',
       body: expect.stringContaining('The CONTEXT column of `factory worker list` shows the percent of the model window that each worker uses.'),
     });
-    expect(templates.find(({ name }) => name === blockNames.workerContext)).toMatchObject({ version: 3, target: 'workerFile' });
+    expect(templates.find(({ name }) => name === blockNames.workerContext)).toMatchObject({ version: 4, target: 'workerFile' });
   });
 
   it('uses no recipe words, denied terms or unfilled values in the context blocks', () => {
@@ -148,7 +148,7 @@ describe('readRoleText: the text of the setup file', () => {
   });
 
   it('matches the measured size of the package worker text', () => {
-    expect(PACKAGE_ONLY.length).toBe(1_074);
+    expect(PACKAGE_ONLY.length).toBe(906);
   });
 
   it('takes 2500 setup characters with the longest node id', async () => {

@@ -634,7 +634,7 @@ describe('factory init: the home rules (built binary)', () => {
     expect(begin('context')).toBeGreaterThan(begin('coordinator'));
     expect(begin('setup')).toBeGreaterThan(begin('context'));
     const worker = await box.read(join(box.node, '.factory', 'roles', 'worker.md'));
-    expect(worker).toContain('factory:begin worker-context v3');
+    expect(worker).toContain('factory:begin worker-context v4');
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
     expect(doctor.stdout).toContain('6 managed blocks are intact');

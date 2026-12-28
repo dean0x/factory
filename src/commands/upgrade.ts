@@ -149,7 +149,7 @@ const indexUpgraded = async (
 
 /**
  * The line about the earlier conversation of the coordinator. The next start resumes that conversation, and it read the old
- * text of the coordinator block, so it must follow the new rules. A change of another block gives no line.
+ * text of the coordinator block. A change of another block gives no line.
  */
 const resumeLines = (changes: readonly BlockPlan[]): readonly OutLine[] =>
   changes.some((change) => change.template.name === blockNames.coordinator)
@@ -158,7 +158,7 @@ const resumeLines = (changes: readonly BlockPlan[]): readonly OutLine[] =>
           level: 'text',
           text:
             `The next ${commandText(commands.start)} resumes the earlier ${roles.coordinator} conversation. ` +
-            `That conversation must follow the new rules of the ${blockNames.coordinator} block.`,
+            `The ${blockNames.coordinator} block has a new text.`,
         },
       ]
     : [];

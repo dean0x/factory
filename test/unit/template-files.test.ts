@@ -20,6 +20,7 @@ const pins = {
   'profile-format': [
     '2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577',
     '183bf29150ce30b4563aa6d4d0a06fd1274eb7c92050303e7def3b6eda12d414',
+    'f4c28e2e6639a0719e25b13f6cededade2013fa62678b87d8b1657e7c86bead7',
   ],
   'roadmaps-readme': [
     '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',
@@ -167,15 +168,43 @@ const oldProfile = fixture(profile);
 const earlyProfile = oldProfile.replace('These are merges, releases and priorities.',
   'These are the approval points of the recipe that the owner did not delegate, and priorities.');
 
+const profileFormat = (): { readonly file: TemplateFile; readonly released: string } => {
+  const file = templateFiles.find((item) => item.name === profile.name);
+  const released = file?.bases[1];
+  if (file === undefined || released === undefined) throw new Error('No version 2 profile format');
+  // Only version 2 has both of these texts.
+  expect(released).toContain('## Update procedure');
+  expect(released).toContain('decided_by: name ');
+  return { file, released };
+};
+
+it('gives a profile format of version 2 with no edit the text of version 3', async () => {
+  const { file, released } = profileFormat();
+  const { file: update } = await plan(released, file, { records: { 'profile-format': 2 } });
+  expect(update).toMatchObject({ action: 'replace', original: released, text: file.text, template: { version: 3 } });
+  expect(file.text).not.toContain('Update procedure');
+});
+
+it('keeps an owner note when it updates a profile format of version 2', async () => {
+  const { file, released } = profileFormat();
+  const note = '- **parked**: a principle that the owner does not use now.\n';
+  const original = released.replace('### Scope\n', `${note}\n### Scope\n`);
+  expect(original).not.toBe(released);
+  const { file: update } = await plan(original, file, { records: { 'profile-format': 2 } });
+  expect(update).toMatchObject({ action: 'merge', template: { version: 3 } });
+  const merged = file.text.replace('### Scope\n', `${note}\n### Scope\n`);
+  expect(update).toHaveProperty('text', merged);
+});
+
 it.each([
-  ['the first roadmaps README', roadmaps.name, fixture(roadmaps)],
-  ['the first profile format', profile.name, oldProfile],
-  ['the next profile format', profile.name, earlyProfile],
-])('replaces %s when there is no record', async (_label, name, original) => {
+  ['the first roadmaps README', roadmaps.name, 2, fixture(roadmaps)],
+  ['the first profile format', profile.name, 3, oldProfile],
+  ['the next profile format', profile.name, 3, earlyProfile],
+])('replaces %s when there is no record', async (_label, name, version, original) => {
   const file = templateFiles.find((item) => item.name === name);
   if (file === undefined) throw new Error(`No release list for ${name}`);
   expect((await plan(original, file)).file).toMatchObject({
-    action: 'replace', original, template: { name, version: 2 },
+    action: 'replace', original, template: { name, version },
   });
 });
 

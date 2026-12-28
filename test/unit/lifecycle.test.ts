@@ -1097,12 +1097,12 @@ describe('reboot', () => {
     expect(made.tmux.typed()).toEqual([]);
   });
 
-  it('says that the coordinator resumes its earlier conversation, and that it must follow the current rules of the block', async () => {
+  it('says that the coordinator resumes its earlier conversation', async () => {
     const made = await make({ coordinatorResumes: true });
     const output = await succeeded(reboot(made));
     expect(output.json).toMatchObject({ coordinatorResumed: true });
     expect(output.lines.map((line) => line.text)).toContain(
-      'The coordinator resumes its earlier conversation. It must follow the current rules of the coordinator block.',
+      'The coordinator resumes its earlier conversation.',
     );
   });
 

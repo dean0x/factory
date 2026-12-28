@@ -441,7 +441,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.worker,
-    summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Point them to a closed ${requestWords.request}.`,
+    summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}.`,
     usage: [
       `${commandText(commandLines.workerNew)} ID (${flagText(flags.project)} PROJECT | ${flagText(flags.in)} FOLDER) [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerList)} [${flagText(flags.home)} DIR]`,
@@ -922,7 +922,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         multiple: true,
         placeholder: 'LABEL=TEXT',
         description:
-          `With ${requestCommands.add} and ${requestCommands.update}: a label and its text. If the setup declares a field of this name for a ${requestWords.request}, its rule checks the text. Another label is a free label. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: a label and its text. If the setup declares a field of this name for a ${requestWords.request}, the text must have the form of that field. Another label is a free label. ` +
           `With ${requestCommands.update}, the fields that you give replace all stored free fields. The fields of a link stay. ` +
           `Use no repeated label or reserved link label. Split at the first equals sign.`,
       },

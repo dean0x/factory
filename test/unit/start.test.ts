@@ -1427,7 +1427,7 @@ describe('start:the recovery after a kill of the server', () => {
       expect(at).toBeLessThan(start.indexOf('--add-dir'));
       expect(output.json).toMatchObject({ coordinatorResumed: true });
       expect(output.lines.map((line) => line.text)).toContain(
-        'The coordinator resumes its earlier conversation. It must follow the current rules of the coordinator block.',
+        'The coordinator resumes its earlier conversation.',
       );
       expect(output.warnings).toEqual([]);
     });

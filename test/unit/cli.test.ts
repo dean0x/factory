@@ -63,6 +63,16 @@ describe('runCli', () => {
     expect(result.out).toContain('Usage: factory version');
   });
 
+  it('names no gone command and no gone option in the help', async () => {
+    const pages = await Promise.all([[], ...commandTable.map(({ name }) => [name])].map((argv) => run(['help', ...argv])));
+    expect(pages.length).toBeGreaterThan(20);
+    for (const { code, out } of pages) {
+      expect(code).toBe(0);
+      expect(out).not.toMatch(/\bfactory (?:packet|queue|report|worker relay)\b|^ +(?:packet|queue|report) |--force\b|\brelay\b/m);
+      expect(out).not.toMatch(/\b(?:guards?|polic(?:y|ies)|approvals?)\b/i);
+    }
+  });
+
   it('prints the version for "version" and "--version"', async () => {
     for (const argv of [['version'], ['--version']]) {
       const result = await run(argv);

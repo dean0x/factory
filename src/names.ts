@@ -2162,7 +2162,7 @@ export const roleText = {
   /** The text between two parts of the role text. */
   joiner: '\n\n',
   /** The first line of the role text. */
-  sourceLine: `Source: the ${roles.worker} rules of the ${program} package, and the setup text in ${WORKER_SETUP_FILE}.`,
+  sourceLine: `Source: the ${roles.worker} text of the ${program} package, and the setup text in ${WORKER_SETUP_FILE}.`,
   /** The last line of a role text whose setup text has a fault. */
   setupFault: (reason: string): string => `The setup text is missing here: ${reason}.`,
   configNotUsable: 'no role text: the config is not usable',
@@ -2348,7 +2348,6 @@ const pathValues: Readonly<Record<string, string>> = {
   profileDir: `${inState(dirs.profile)}/`,
   roadmapsDir: `${inState(dirs.roadmaps)}/`,
   ordersDir: `${inState(dirs.orders)}/`,
-  workersDir: `${inState(dirs.workers)}/`,
   resumeDir: `${inState(dirs.resume)}/`,
   nodeInboxDir: `${inState(dirs.inbox)}/`,
   reviewsDir: `${inState(dirs.reviews)}/`,
@@ -2393,13 +2392,11 @@ export const templateValues: Readonly<Record<string, string>> = {
   itemNoteCommand: `${commandText(commandLines.itemNote)} ID TEXT`,
   itemCloseWithReasonCommand: `${commandText(commandLines.itemClose)} ID ${flagText(flags.reason)} TEXT`,
   requestLogCommand: `${commandText(commandLines.requestLog)} ${flagText(flags.madeBy)} NAME ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT`,
-  upgradeCommand: commandText(commands.upgrade),
-  mergedPrHeadKey: boardKeys.mergedPrHead,
-  unassignedFromKey: boardKeys.unassignedFrom,
   madeByFlag: flagText(flags.madeBy),
   clearFlag: flagText(flags.clear),
   compactFlag: flagText(flags.compact),
   yesFlag: flagText(flags.yes),
+  fileFlag: flagText(flags.file),
   jsonFlag: flagText(flags.json),
   requestWord: requestWords.request,
   readyFlag: flagText(flags.ready),

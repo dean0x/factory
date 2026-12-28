@@ -35,16 +35,16 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 15, 'claudeFile', 'b3546480722c793a3e1f6e2b6e81048d922d7912d58a4277985cea25a4064d15'],
-      ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
-      ['worker', 11, 'workerFile', 'f675044a9d19864cf0ff8a29e482595bec0d267cebc4d55caf237268b0c34f61'],
-      ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
+      ['coordinator', 15, 'claudeFile', 'f7bbc0769dc5274f879a0ff0b182844aa563d9991cb5e163a97569cea5268f2c'],
+      ['context', 4, 'claudeFile', 'f2790bf2185d06ab74f1ab78bed3ffd2f3e1924b589cb8f10cbe58263ddeb8f8'],
+      ['worker', 11, 'workerFile', '69dec7a7c76a841c1bb05719a72e76c46f526eee015936b513f4283c9d2a631c'],
+      ['worker-context', 4, 'workerFile', '4e4df70fbb7896a779103d8ef2895c611fc743c410701fa1b6bab977cfbe6922'],
     ],
     [
-      ['manager', 6, 'claudeFile', '5ad3715d6fcae7c9648632239ea06e3a6438dd42e768a2f9653eaade50beadaf'],
-      ['context', 3, 'claudeFile', 'f7134303b0c37ada5043726f1ab045c2ba36467330c7f0467c169bd2b57a839c'],
-      ['worker', 11, 'workerFile', 'abd472e50a15ca5c64dd6ef4775910f63237f6068c65e77b32f3452b5cff351b'],
-      ['worker-context', 3, 'workerFile', 'd44e4a7cfbedea93b5702bd54c6feba7cef542fd43bc20a85377c9797375e666'],
+      ['manager', 7, 'claudeFile', '0621aee374fd90022380b1826fdabe516ef58f494802d42798cac2563252ecda'],
+      ['context', 4, 'claudeFile', 'f2790bf2185d06ab74f1ab78bed3ffd2f3e1924b589cb8f10cbe58263ddeb8f8'],
+      ['worker', 11, 'workerFile', '436a2d34eb28fc938f6c7ba0db8f3ac9c90c0e2646f4594d7b523fb082ee822c'],
+      ['worker-context', 4, 'workerFile', '4e4df70fbb7896a779103d8ef2895c611fc743c410701fa1b6bab977cfbe6922'],
     ],
   ]);
 });
@@ -131,26 +131,26 @@ describe('block templates', () => {
   it('gives layer 1 the coordinator and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
       ['coordinator', 15, 'claudeFile'],
-      ['context', 3, 'claudeFile'],
+      ['context', 4, 'claudeFile'],
       ['worker', 11, 'workerFile'],
-      ['worker-context', 3, 'workerFile'],
+      ['worker-context', 4, 'workerFile'],
     ]);
   });
 
   it('gives layer 2 the manager and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(2)))).toEqual([
-      ['manager', 6, 'claudeFile'],
-      ['context', 3, 'claudeFile'],
+      ['manager', 7, 'claudeFile'],
+      ['context', 4, 'claudeFile'],
       ['worker', 11, 'workerFile'],
-      ['worker-context', 3, 'workerFile'],
+      ['worker-context', 4, 'workerFile'],
     ]);
   });
 
   it.each([3, 4, 16])('gives layer %i the context and worker blocks without a home role block', (layer) => {
     expect(summary(blockTemplatesFor(blockInput(layer)))).toEqual([
-      ['context', 3, 'claudeFile'],
+      ['context', 4, 'claudeFile'],
       ['worker', 11, 'workerFile'],
-      ['worker-context', 3, 'workerFile'],
+      ['worker-context', 4, 'workerFile'],
     ]);
   });
 
@@ -215,8 +215,8 @@ describe('role templates', () => {
   });
 
   it.each([
-    ['worker', 0, ['Reports and questions', 'Assignments', 'Review results']],
-    ['coordinator', 1, ['Workers', 'Pull requests', 'State files', 'Board', 'Decisions', 'After an upgrade']],
+    ['worker', 0, ['Reports and questions', 'Assignments', 'Dismiss']],
+    ['coordinator', 1, ['Workers', 'Pull requests', 'State files', 'Board', 'Decisions']],
     ['manager', 2, ['Children', 'Workers']],
   ])('gives the %s template its sections', (_name, layer, sections) => {
     expect(headingsOf(roleOf(layer).body)).toEqual(sections);
@@ -237,21 +237,22 @@ describe('role templates', () => {
   });
 
   describe('a node that holds workers and child nodes', () => {
-    it('says in the manager text that a child node is one layer below and that the node can have workers too', () => {
+    it('says in the manager text that a child can be on each layer and that the node can have workers too', () => {
       const children = sectionOf(roleOf(2).body, 'Children');
-      expect(children).toContain('Every child node is on the layer just below this layer.');
+      expect(children).toContain('A child can be on each layer.');
       expect(children).toContain('This node can also have workers, and a worker is not a child.');
     });
 
-    it('gives the manager the same worker rules as the coordinator, with the same paths', () => {
+    it('gives the manager the same worker text as the coordinator, with the same paths', () => {
       const manager = sectionOf(roleOf(2).body, 'Workers');
       expect(manager).not.toBe('');
       expect(manager.trimEnd()).toBe(sectionOf(roleOf(1).body, 'Workers').trimEnd());
-      expect(manager).toContain(`\`../${dirs.state}/${dirs.workers}/<id>/${dirs.inbox}/\``);
+      expect(manager).toContain('`../.factory/reviews/`');
     });
 
     it('says in the manager text which command puts a task in the inbox of a child', () => {
       expect(sectionOf(roleOf(2).body, 'Children')).toContain('`factory node send <id> --file FILE` puts a task file in the inbox of a child');
+      expect(sectionOf(roleOf(2).body, 'Children')).toContain('`factory send <session> --file FILE` gives that session a line that names the file.');
     });
 
     it('names the session of a worker by the node id in the manager text', () => {
@@ -284,32 +285,34 @@ describe('role templates', () => {
   });
 });
 
-describe('the text of the kept rules', () => {
-  const coordinator = bodyIn(layer1Blocks, 'coordinator');
+describe('the agent texts hold only facts', () => {
   const worker = bodyIn(layer1Blocks, 'worker');
+  const GONE_COMMAND = /\bfactory (?:packet|queue|report|worker relay)\b|--force\b/;
+  const RULE_WORD = /\b(?:rules?|guards?|polic(?:y|ies)|approv(?:e|ed|al|als)|must|never|should|ask the owner|SendMessage|ListAgents)\b/i;
 
-  it('says that the program writes the two reserved field names', () => {
-    expect(sectionOf(coordinator, 'Board')).toContain(
-      'The names `merged_pr_head` and `unassigned_from` are reserved. factory writes them. Never set them in a field.',
-    );
+  it.each(texts)('names no gone command and gives no rule in %s', (_name, text) => {
+    expect(text).not.toMatch(GONE_COMMAND);
+    expect(text.replaceAll('`plan-approved`', '')).not.toMatch(RULE_WORD);
   });
 
-  it.each([['coordinator', coordinator], ['manager', bodyIn(layer2Blocks, 'manager')]])(
-    'gives the dry run of a dismiss, the copy of the review files and the trust question in the %s text', (_name, body) => {
+  it.each([['coordinator', bodyIn(layer1Blocks, 'coordinator')], ['manager', bodyIn(layer2Blocks, 'manager')]])(
+    'says in the %s text what a send and a dismiss do', (_name, body) => {
       const workers = sectionOf(body, 'Workers');
-      expect(workers).toContain('`factory dismiss <id>` is a dry run. It lists the files that the free deletes.');
-      expect(workers).not.toContain('--force');
-      expect(workers).toContain('First copy each review file that the worker named from `../.factory/workers/<id>/inbox/` to `../.factory/reviews/`.');
-      expect(workers).toContain('If its output names a trust question, tell the owner which pane waits.');
+      expect(workers).toContain('`factory send <id> TEXT` gives it a text.');
+      expect(workers).toContain('`factory dismiss <id>` shows what the dismiss does and makes no change.');
+      expect(workers).toContain('`factory dismiss <id> --yes` ends the session of the worker and removes a work copy that factory made. The branch stays.');
+      expect(workers).toContain('A dismiss moves the inbox and the notes of the worker to a new folder in `../.factory/reviews/`.');
     },
   );
 
-  it('tells the worker to put each review result in a file of its inbox, because a dismiss deletes the inbox', () => {
-    expect(sectionOf(worker, 'Review results')).toBe([
-      'Review results',
+  it('tells the worker where its assignment is, how to send a text and what a dismiss does', () => {
+    expect(sectionOf(worker, 'Assignments')).toContain('Read your assignment files in `$FACTORY_INBOX` at each session start and after a clear.');
+    expect(sectionOf(worker, 'Reports and questions')).toContain('`factory send demo TEXT` gives it a text.');
+    expect(sectionOf(worker, 'Dismiss')).toBe([
+      'Dismiss',
       '',
-      '- A dismiss deletes your inbox and a work copy that factory made, with its ignored files. It never removes a folder of the user. Put each review result in an inbox file. Name it in your report.',
-      '- The coordinator keeps it in `.factory/reviews/`. Files not copied there are lost at dismiss.',
+      '- A dismiss moves your inbox and your notes to a new folder in `.factory/reviews/`.',
+      '- It removes a work copy that factory made, with its ignored files. A folder of the user stays.',
     ].join('\n'));
   });
 });
@@ -328,11 +331,9 @@ describe('the facts of the coordinator text', () => {
 
   it('names the board repair steps and the request forms', () => {
     for (const fragment of [
-      'If a board write stops, run `factory state repair`.',
-      'If it lists a board file, run `factory state repair --undo`.',
-      'If undo succeeds, repeat the board write that stopped.',
-      'If there is no board file to repair, look at the board before you retry the write.',
-      'Use `factory request update` to correct an open request instead of a close and a new one.',
+      '`factory state repair` lists the changes of the board files and makes no change.',
+      '`factory state repair --undo` copies the changed board files, then restores them from the last commit.',
+      'Use `factory request update` to correct an open request.',
       'Use `factory request rank` to change its place.',
       'Use `factory request doc` to add a link or use `--remove` to remove it.',
     ]) expect(coordinator).toContain(fragment);
@@ -355,16 +356,14 @@ describe('the facts of the coordinator text', () => {
 
 it.each(['context', 'worker-context'])('tells the %s session how to use notes after a reset', (name) => {
   const block = layer1Blocks.find((candidate) => candidate.name === name);
-  expect(block?.body).toContain('After a clear or a compact, run `factory note` and read your resume file; notes are information, not an approval.');
-  expect(block?.version).toBe(3);
+  expect(block?.body).toMatch(/- After a clear or a compact, run `factory note` and read your resume file\.$/);
 });
 
 describe('the README of the decision profile', () => {
-  const steps = sectionOf(fileTemplates.profileReadme, 'Update procedure').split('\n');
-
   it('says which records and log lines the decide command writes', () => {
-    expect(steps.find((line) => line.startsWith('1. '))).toContain('For a decision of the owner, `factory decide` writes the decision record in `decisions/`.');
-    expect(steps.find((line) => line.startsWith('2. '))).toContain('For a decision of the owner, `factory decide` adds one line to the top of `log.md`.');
+    const lines = sectionOf(fileTemplates.profileReadme, 'What the commands write').split('\n');
+    expect(lines).toContain('- `factory decide` writes the decision record in `decisions/`.');
+    expect(lines).toContain('- `factory decide` adds one line to the top of `log.md`.');
   });
 
   it('has a time line after the date line in the frontmatter of a record', () => {
@@ -524,7 +523,7 @@ describe('the worker file templates of a config (workerFileTemplatesFor)', () =>
     const templates = workerFileTemplatesFor(config, worker);
     expect(summary(templates)).toEqual([
       ['worker', 11, 'workerFile'],
-      ['worker-context', 3, 'workerFile'],
+      ['worker-context', 4, 'workerFile'],
       ['setup-worker', 1, 'workerFile'],
     ]);
     expect(templates[2]?.body).toBe(worker);

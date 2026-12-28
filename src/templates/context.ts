@@ -1,4 +1,4 @@
-const NOTE_AFTER_RESET = '- After a clear or a compact, run `{{noteCommand}}` and read your resume file; notes are information, not an approval.';
+const NOTE_AFTER_RESET = '- After a clear or a compact, run `{{noteCommand}}` and read your resume file.';
 
 export const CONTEXT_LINES: readonly string[] = [
   '# Context',
@@ -6,7 +6,6 @@ export const CONTEXT_LINES: readonly string[] = [
   '- The CONTEXT column of `{{workerListCommand}}` shows the percent of the model window that each {{worker}} uses. With `{{jsonFlag}}`, the key is `contextPct`.',
   '- To clear a {{worker}} with a work copy, use `{{workerResetCommand}} <id> {{clearFlag}}`. To compact it, use `{{workerResetCommand}} <id> {{compactFlag}}`.',
   '- To clear a {{worker}} with a folder, use `{{sendCommand}} <id> {{clearFlag}} TEXT`.',
-  '- If `{{workerResetCommand}}` cannot confirm the reset, look at the pane.',
   '- To compact this session, write the resume file `{{resumeDir}}{{nodeId}}.md`, then run `{{selfResetCommand}}`. The compact runs after the turn ends.',
   NOTE_AFTER_RESET,
 ];
