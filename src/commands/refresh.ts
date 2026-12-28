@@ -191,7 +191,7 @@ const dryOutput = (plan: RefreshPlan, warnings: readonly string[]): CommandOutpu
   ], { dryRun: true, ...plan, rows: publicRows, idleCapMs: refreshWait.idleCapMs, pollMs: refreshWait.intervalMs, warnings: [END_WARNING, INPUT_WARNING, INPUT_ADVICE, ...warnings] }, 0, warnings);
 };
 
-const sessionKey = ({ role, id }: Pick<RefreshOutcome, 'role' | 'id'>): string => `${role} ${id}`;
+const sessionKey = ({ role, id }: { readonly role: RefreshRole; readonly id: string }): string => `${role} ${id}`;
 
 /** The live pane of a session of the run, or null for no such pane or more than one. */
 const livePaneOf = async (deps: Deps, panes: readonly PaneRow[], { role, id }: RefreshOutcome, session: string) => {
