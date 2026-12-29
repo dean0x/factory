@@ -11,6 +11,9 @@ import {
   addWorkTree,
   blobTextOf,
   commonDirOf,
+  currentCommonDir,
+  currentConfigValue,
+  currentWorkTreeTop,
   defaultBranchOf,
   gitClone,
   headEntriesAt,
@@ -512,6 +515,10 @@ describe('git: the repository of a named folder', () => {
     ['headEntriesAt', (deps) => headEntriesAt(deps, dir, 'note')],
     ['blobTextOf', (deps) => blobTextOf(deps, dir, sha)],
     ['ignoredFilesOf', (deps) => ignoredFilesOf(deps, dir, 1)],
+    // The reads of the current folder too: a git hook names its own repo in variables of its environment.
+    ['currentConfigValue', (deps) => currentConfigValue(deps, 'user.name')],
+    ['currentCommonDir', (deps) => currentCommonDir(deps)],
+    ['currentWorkTreeTop', (deps) => currentWorkTreeTop(deps)],
   ];
 
   it.each(steps)('%s uses the repository of the folder', async (_name, step) => {

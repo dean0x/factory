@@ -428,6 +428,7 @@ describe('the tmux calls that start a session', () => {
       'split-window',
       'set-option',
       'new-window',
+      'set-option',
     ]);
     expect(commands[0]).toEqual(['new-session', '-d', '-s', 'demo', '-n', 'view', '-c', '/w/node;/coordinator;', '--', ...launch]);
     expect(commands[4]).toEqual(['set-option', '-t', '=demo:', '@factory_home', '/w/node;']);
@@ -444,10 +445,10 @@ describe('the tmux calls that start a session', () => {
       program,
     });
     expect(steps.flatMap(chainOf)[0]).toContain('/w/node\;/coordinator\;');
-    expect(steps.flatMap(chainOf)).toHaveLength(8);
+    expect(steps.flatMap(chainOf)).toHaveLength(9);
   });
 
-  it('leaves a word without a final semicolon as it is, with the one separator of the first call', () => {
+  it('leaves a word without a final semicolon as it is, with one separator in each call that makes a window', () => {
     const steps = stepsFrom({
       id: 'demo',
       home: '/w/node',
@@ -457,6 +458,7 @@ describe('the tmux calls that start a session', () => {
     });
     expect(steps[0]?.filter((word) => word === ';')).toEqual([';']);
     expect(steps[0]).toContain('/w/a;b');
-    expect(steps.slice(1).flat().filter((word) => word.includes(';'))).toEqual([]);
+    // The last call makes the workers window and marks its empty pane.
+    expect(steps.slice(1).map((step) => step.filter((word) => word.includes(';')))).toEqual([...steps.slice(2).map(() => []), [';']]);
   });
 });

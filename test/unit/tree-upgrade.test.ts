@@ -147,6 +147,33 @@ describe('upgrade --tree', () => {
     expect(leaf.split('\n').find((line) => line.includes('roadmaps/README.md'))).toContain(`Run "${command}"`);
   });
 
+  it('names every old backup that it deletes in a line that is not cut', async () => {
+    const deps = legacyTree();
+    const stamps = Array.from({ length: 8 }, (_unused, day) => `2029-01-0${day + 1}T00-00-00-000Z`);
+    for (const stamp of stamps) deps.seed(`${layoutOf(ROOT).backupsDir}/${stamp}/board.json`, 'old');
+    const { stdout } = await cli(deps, '--yes');
+    expect(stdout).toContain(`Deleted 4 old backups from .factory/backups: ${stamps.slice(0, 4).join(', ')}.`);
+  });
+
+  it('names the factory folder that it finds from the project folder before it changes a file', async () => {
+    const folder = '/w/web';
+    const clone = `${ROOT}/web`;
+    const origin = 'https://github.com/acme/web.git';
+    const deps = await setup({}, { repos: { [folder]: { origin }, [clone]: { origin } } });
+    for (const dir of [folder, `${folder}/.git`, `${clone}/.git`]) deps.seedDir(dir);
+    registerRoot(deps, ROOT, 'root', [clone]);
+    stateOld(deps, ROOT);
+    const before = deps.files.get(layoutOf(ROOT).stateGitignoreFile);
+    const warnings: { readonly text: string; readonly unchanged: boolean }[] = [];
+    await cli({ ...deps, cwd: folder, warn: (text) => {
+      warnings.push({ text, unchanged: deps.files.get(layoutOf(ROOT).stateGitignoreFile) === before });
+    } });
+    expect(warnings).toEqual([
+      { text: `This folder is a project of the factory folder ${ROOT}. The command uses that factory.`, unchanged: true },
+    ]);
+    expect(deps.files.get(layoutOf(ROOT).stateGitignoreFile)).not.toBe(before);
+  });
+
   it('updates an intact child file and leaves a merge for the edited child at home', async () => {
     const deps = await setup();
     const path = 'roadmaps/README.md';

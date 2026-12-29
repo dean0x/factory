@@ -303,6 +303,18 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount();
   });
 
+  test(`an exit fault shows the error and not the warning before it on ${surface}`, async ($, on) => {
+    const host = setup(on);
+    onBoardRun(on, () => ({ value: { ...success(), exitCode: 1, stderr: 'warning: First line\nerror: Read failed\nhint\n' } }));
+    await start($, surface);
+    await $.command.run(OPEN);
+    const ui = await $.ui.mount({ ...PANE, surface });
+    await host.clock.advance(10000);
+    expect(await ui.find({ type: 'Text', text: 'error: Read failed' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /First line/ })).toBeUndefined();
+    await ui.unmount();
+  });
+
   test(`an exit without stderr shows its code on ${surface}`, async ($, on) => {
     const host = setup(on);
     onBoardRun(on, () => ({ value: { ...success(), exitCode: 4 } }));

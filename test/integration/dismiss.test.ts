@@ -173,16 +173,212 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     const stopped = await lab.factory('dismiss', ['alpha', '--yes']);
     expect(stopped.code, stopped.stderr).toBe(1);
     expect(stopped.stdout).toContain(`the commit ${head.slice(0, 12)} is on no branch`);
-    expect(stopped.stdout).toContain('switch -c NAME');
+    expect(stopped.stdout).toContain(`branch NAME ${head}`);
     await expectIntact('alpha');
 
-    const named = await lab.box.git(copyOf('alpha'), ['switch', '-q', '-c', 'kept']);
+    const named = await lab.box.git(copyOf('alpha'), ['branch', 'kept', head]);
     expect(named.code, named.stderr).toBe(0);
     const freed = await lab.factory('dismiss', ['alpha', '--yes']);
     expect(freed.code, freed.stderr).toBe(0);
-    expect(freed.stdout).toContain(`The branch kept stays at the commit ${head}.`);
+    expect(freed.stdout).toContain(`The commit ${head} stays on another branch.`);
     const kept = await lab.box.git(cloneOf(), ['rev-parse', '--verify', 'refs/heads/kept']);
     expect(kept.stdout.trim()).toBe(head);
+  }, LIFECYCLE_CASE_MS);
+
+  it('keeps an older commit that only the log of the work copy names, also after a clean-up of the clone', async () => {
+    await lab.node();
+    const git = async (dir: string, ...args: string[]): Promise<string> => {
+      const run = await lab.box.git(dir, args);
+      expect(run.code, run.stderr).toBe(0);
+      return run.stdout.trim();
+    };
+    const copy = copyOf('alpha');
+    await git(copy, 'switch', '-q', '--detach');
+    await commitWork('alpha');
+    await commitWork('alpha');
+    const older = await git(copy, 'rev-parse', 'HEAD');
+    await git(copy, 'switch', '-q', 'worker/alpha');
+    // The log of the branch stays in the clone and names this commit, so it needs no other name.
+    await commitWork('alpha');
+    await git(copy, 'commit', '--amend', '--allow-empty', '-q', '-m', 'a second text');
+    const ref = `refs/factory/kept/alpha/${older.slice(0, 12)}`;
+
+    const dry = await lab.factory('dismiss', ['alpha']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain(`Would keep 1 older commit that no branch holds, as ${ref}.`);
+    expect(await git(cloneOf(), 'for-each-ref', 'refs/factory')).toBe('');
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, freed.stderr).toBe(0);
+    expect(freed.stdout).toContain(`Kept 1 older commit that no branch holds, as ${ref}.`);
+    await git(cloneOf(), 'reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all');
+    await git(cloneOf(), 'gc', '-q', '--prune=now');
+    expect(await git(cloneOf(), 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/factory')).toBe(`${ref} ${older}`);
+    expect(await git(cloneOf(), 'cat-file', '-t', `${older}~1`)).toBe('commit');
+  }, LIFECYCLE_CASE_MS);
+
+  it('keeps the changes that an open rebase put aside', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await commitWork('alpha');
+    await writeFile(join(copy, 'aside.txt'), 'put aside\n');
+    expect((await lab.box.git(copy, ['add', 'aside.txt'])).code).toBe(0);
+    const stopped = await lab.box.git(copy, ['rebase', '-q', '--autostash', '--exec', 'false', 'HEAD~1']);
+    expect(stopped.code).not.toBe(0);
+    expect(existsSync(join(copy, 'aside.txt'))).toBe(false);
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    const [ref] = /refs\/factory\/kept\/alpha\/[0-9a-f]{12}/.exec(freed.stdout) ?? [];
+    const kept = await lab.box.git(cloneOf(), ['show', `${ref}:aside.txt`]);
+    expect(kept.stdout).toBe('put aside\n');
+  }, LIFECYCLE_CASE_MS);
+
+  it('gives a step for a commit on no branch that works while a rebase is open', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await commitWork('alpha');
+    const amend = 'git commit -q --amend --allow-empty -m changed && false';
+    expect((await lab.box.git(copy, ['rebase', '-q', '--exec', amend, 'HEAD~1'])).code).not.toBe(0);
+
+    const stopped = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(stopped.code, stopped.stderr).toBe(1);
+    const [, folder = '', head = ''] = /"git -C (\S+) branch NAME ([0-9a-f]{40})"/.exec(stopped.stdout) ?? [];
+    const named = await lab.box.git(folder, ['branch', 'kept', head]);
+    expect(named.code, named.stderr).toBe(0);
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    expect((await lab.box.git(cloneOf(), ['rev-parse', '--verify', 'refs/heads/kept'])).stdout.trim()).toBe(head);
+  }, LIFECYCLE_CASE_MS);
+
+  it('keeps the commit that only ORIG_HEAD names, in a repo that writes no log', async () => {
+    expect((await lab.box.git(lab.box.root, ['config', '--global', 'core.logAllRefUpdates', 'false'])).code).toBe(0);
+    await lab.node();
+    const copy = copyOf('alpha');
+    await commitWork('alpha');
+    const lost = (await lab.box.git(copy, ['rev-parse', 'HEAD'])).stdout.trim();
+    expect((await lab.box.git(copy, ['reset', '-q', '--hard', 'HEAD~1'])).code).toBe(0);
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    const ref = `refs/factory/kept/alpha/${lost.slice(0, 12)}`;
+    expect(freed.stdout).toContain(`Kept 1 older commit that no branch holds, as ${ref}.`);
+    expect((await lab.box.git(cloneOf(), ['rev-parse', '--verify', ref])).stdout.trim()).toBe(lost);
+  }, LIFECYCLE_CASE_MS);
+
+  it('keeps the changes that an open merge put aside, in a repo with the reftable format', async (context) => {
+    const probe = await lab.box.git(lab.box.root, ['init', '-q', '--ref-format=reftable', 'probe']);
+    context.skip(probe.code !== 0, 'this git has no reftable format');
+    expect((await lab.box.git(lab.box.root, ['config', '--global', 'init.defaultRefFormat', 'reftable'])).code).toBe(0);
+    await lab.node();
+    const copy = copyOf('alpha');
+    const git = async (...args: string[]): Promise<string> => {
+      const run = await lab.box.git(copy, args);
+      expect(run.code, run.stderr).toBe(0);
+      return run.stdout.trim();
+    };
+    expect(await git('rev-parse', '--show-ref-format')).toBe('reftable');
+    await commitWork('alpha');
+    await git('branch', 'side', 'HEAD');
+    await git('reset', '-q', '--hard', 'HEAD~1');
+    await writeFile(join(copy, 'aside.txt'), 'put aside\n');
+    await git('add', 'aside.txt');
+    await git('merge', '-q', '--autostash', '--no-ff', '--no-commit', 'side');
+    expect(existsSync(join(copy, 'aside.txt'))).toBe(false);
+
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    const refs = freed.stdout.match(/refs\/factory\/kept\/alpha\/[0-9a-f]{12}/g) ?? [];
+    const kept = await Promise.all(refs.map((ref) => lab.box.git(cloneOf(), ['show', `${ref}:aside.txt`])));
+    expect(kept.map((shown) => shown.stdout)).toContain('put aside\n');
+  }, LIFECYCLE_CASE_MS);
+
+  it('stops for a separate git repo below tracked files, and frees the worker after the named step', async () => {
+    await lab.node();
+    const lib = join(copyOf('alpha'), 'lib');
+    await mkdir(lib);
+    await writeFile(join(lib, 'a.txt'), 'tracked\n');
+    expect((await lab.box.git(copyOf('alpha'), ['add', 'lib/a.txt'])).code).toBe(0);
+    await commitWork('alpha');
+    for (const args of [['init', '-q'], ['add', 'a.txt'], ['commit', '-q', '-m', 'only here']]) {
+      expect((await lab.box.git(lib, args)).code).toBe(0);
+    }
+    expect((await lab.box.git(copyOf('alpha'), ['status', '--porcelain', '--untracked-files=all'])).stdout).toBe('');
+
+    const stopped = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(stopped.code, stopped.stderr).toBe(1);
+    expect(stopped.stdout).toMatch(/^\[FAIL\] STUCK: .*lib\/\.git is a separate git repo\./m);
+    await expectIntact('alpha');
+
+    await rename(join(lib, '.git'), join(lab.box.root, 'moved.git'));
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    expect(existsSync(copyOf('alpha'))).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
+  it('names a separate git repo in an ignored folder that the removal deletes', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await writeFile(join(cloneOf(), '.git', 'info', 'exclude'), 'vendor/\nself/\n', { flag: 'a' });
+    for (const repo of [join(copy, 'vendor', 'deep', 'lib'), join(copy, 'self')]) {
+      await mkdir(repo, { recursive: true });
+      expect((await lab.box.git(repo, ['init', '-q'])).code).toBe(0);
+    }
+    const dry = await lab.factory('dismiss', ['alpha']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain('The removal deletes 2 separate git repos in the ignored folders: self, vendor/deep/lib.');
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    expect(freed.stdout).toContain('The removal deleted 2 separate git repos in the ignored folders: self, vendor/deep/lib.');
+    expect(existsSync(copy)).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
+  it('names the patches of an open "git am" that the removal deletes', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await writeFile(join(copy, 'new.txt'), 'new\n');
+    expect((await lab.box.git(copy, ['add', 'new.txt'])).code).toBe(0);
+    expect((await lab.box.git(copy, ['commit', '-q', '-m', 'add a file'])).code).toBe(0);
+    const patches = join(lab.box.root, 'patches');
+    expect((await lab.box.git(copy, ['format-patch', '-q', '-1', '-o', patches])).code).toBe(0);
+    const [patch = ''] = await readdir(patches);
+    // The file is there already, so the patch does not apply, and git changes no file.
+    expect((await lab.box.git(copy, ['am', '-q', join(patches, patch)])).code).not.toBe(0);
+
+    const dry = await lab.factory('dismiss', ['alpha']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toMatch(/The removal deletes the patches of the open "git am" in \S+\/rebase-apply: 0001\./);
+    const freed = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(freed.code, `${freed.stdout}${freed.stderr}`).toBe(0);
+    expect(freed.stdout).toMatch(/The removal deleted the patches of the open "git am" in \S+\/rebase-apply: 0001\./);
+  }, LIFECYCLE_CASE_MS);
+
+  it('names what is gone and what is left when git cannot delete a folder, and a second run ends the free', async () => {
+    await lab.node();
+    const copy = copyOf('alpha');
+    await writeFile(join(cloneOf(), '.git', 'info', 'exclude'), 'data/\nlocal.env\n', { flag: 'a' });
+    await mkdir(join(copy, 'data', 'locked'), { recursive: true });
+    await writeFile(join(copy, 'data', 'locked', 'kept.db'), 'kept\n');
+    await writeFile(join(copy, 'local.env'), 'local\n');
+    await chmod(join(copy, 'data', 'locked'), 0o500);
+
+    const failed = await lab.factory('dismiss', ['alpha', '--yes']);
+    await chmod(join(copy, 'data', 'locked'), 0o700);
+    expect(failed.code).toBe(1);
+    // Git stops at the folder that it cannot delete, and the disk gives the order. So the names must fit what is gone.
+    const named = /The removal deleted \d+ ignored files?: (.*?)\. Files in/.exec(failed.stderr)?.[1]?.split(', ') ?? [];
+    expect(named).toEqual(['.claude/', 'local.env'].filter((path) => !existsSync(join(copy, path))));
+    expect(failed.stderr).toContain('Files in these ignored folders can be gone too: data/.');
+    expect(failed.stderr).toMatch(/The files that are left are in .*work-copies\/web\/alpha\./);
+    expect(existsSync(recordDirOf('alpha'))).toBe(true);
+
+    const aside = join(lab.box.root, 'aside');
+    await rename(copy, aside);
+    expect(await readFile(join(aside, 'data', 'locked', 'kept.db'), 'utf8')).toBe('kept\n');
+    const again = await lab.factory('dismiss', ['alpha', '--yes']);
+    expect(again.code, again.stderr).toBe(0);
+    expect(existsSync(recordDirOf('alpha'))).toBe(false);
   }, LIFECYCLE_CASE_MS);
 
   it('warns about an entry of the stash, frees the worker, and keeps the entry', async () => {

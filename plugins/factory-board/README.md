@@ -30,7 +30,8 @@ At the prompt of a Claude Code terminal session, run:
 /plugin install factory-board --marketplace dean0x/factory
 ```
 
-Accept the marketplace with `y`, then select the install scope and the options.
+Claude Code 2.1.339 and later install the mod at user scope, with no question. An earlier version asks you to confirm the marketplace and to select a scope.
+To set the options later, run `/plugin configure factory-board@factory`.
 Run `/board` to open the pane. The default opens no pane until you ask.
 
 ## Options
@@ -40,7 +41,7 @@ Set these fields in the plugin options of Claude Code at user scope:
 | Field | Default | Use |
 | --- | --- | --- |
 | `command` | `factory` | Program name without `/`, or an absolute path. Do not add arguments or shell quotes. |
-| `home` | empty | Factory folder. With no value, factory finds the home from the session folder. |
+| `home` | empty | Factory folder. With no value, factory finds the home from the session folder, also from the project folder that it cloned. |
 | `tokenmeter` | empty | `tokenmeter` or an absolute program path. Leave empty to use the factory default. |
 | `usageDataDir` | empty | Absolute path to a custom tokenmeter data folder. Leave empty to use the tokenmeter default. |
 | `refreshSeconds` | `10` | Whole seconds from 5 to 300. The mod holds a value outside this range to the nearest end. |

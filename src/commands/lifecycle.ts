@@ -1,10 +1,12 @@
 import { err, ok } from '../core/result.js';
 import { asSentence, exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
+import { shownDraft } from '../comms/typing.js';
 import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
+import { MAX_LOST_ITEMS, namedItems } from '../core/root-paths.js';
 import { attachHint, type PaneRow } from '../launch/tmux.js';
 import { commands, commandText, flags, flagText, homeTrustWords, roles, schemaIds, tmuxNames } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
@@ -24,12 +26,25 @@ import {
   runsInside,
   stopWorkers,
   stoppedWorkerText,
+  warnDrafts,
+  workerDrafts,
+  type CoordinatorStop,
+  type EndReport,
   type StoppedWorker,
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
 import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
 import { listWorkerRecords, requireRecord } from '../workers/registry.js';
-import { stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
+import {
+  deletedDraftLine,
+  draftFields,
+  stopCaseText,
+  stopDrafts,
+  stopStateText,
+  stopWorker,
+  type PaneDraft,
+  type StopOutcome,
+} from '../workers/stop.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js';
 
@@ -55,20 +70,62 @@ const listOf = (ids: readonly string[]): string => ids.join(', ');
 const stoppedLines = (stopped: readonly StoppedWorker[]): readonly OutLine[] =>
   stopped.length === 0 ? [] : [text(`Stopped the ${roles.worker}s: ${listOf(stopped.map(stoppedWorkerText))}.`)];
 
+const otherPaneLines = (panes: EndReport['otherPanes']): readonly OutLine[] => {
+  if (panes === null) return [text('The list of the other panes of the session could not be read.')];
+  const names = panes.map(({ pane, program }) => `${pane} (${program})`);
+  return names.length === 0 ? [] : [text(`Panes that end with the session: ${namedItems(names, MAX_LOST_ITEMS)}.`)];
+};
+
+const draftLines = (drafts: readonly PaneDraft[]): readonly OutLine[] =>
+  drafts.map((draft) => ({ ...text(deletedDraftLine(draft)), alwaysPrint: true }));
+
+/** Each draft that is gone when the session of the node has ended. */
+const endDrafts = ({ stopped, coordinatorDraft }: EndReport): readonly PaneDraft[] =>
+  [...workerDrafts(stopped), ...(coordinatorDraft === null ? [] : [coordinatorDraft])];
+
+/** A coordinator that waited at its prompt has no line. */
+const coordinatorLines = (coordinator: CoordinatorStop | null): readonly OutLine[] => {
+  const state = coordinator === null ? '' : stopCaseText(coordinator.state);
+  return state === '' ? [] : [text(`Stopped the ${roles.coordinator}${state}.`)];
+};
+
+/** The lines about what ends with the session, without the workers. They are true before the end and after it. */
+const endLines = ({ coordinator, otherPanes }: EndReport): readonly OutLine[] => [
+  ...coordinatorLines(coordinator),
+  ...otherPaneLines(otherPanes),
+];
+
+/** The report of an end where no session ran. */
+const nothingEnded: EndReport = { stopped: [], coordinator: null, otherPanes: [], coordinatorDraft: null };
+
+/** The state of each stopped worker for a JSON document. `ended` is a worker whose program had ended before the command. */
+const workerStates = (stopped: readonly StoppedWorker[]) =>
+  stopped.map(({ id, outcome }) => ({ id, state: outcome.kind === 'stopped' ? outcome.state ?? 'unknown' : 'ended' }));
+
+/** The state of the coordinator for a JSON document. Null is a coordinator that got no signal. */
+const coordinatorState = (coordinator: CoordinatorStop | null) =>
+  coordinator === null ? null : coordinator.state ?? 'unknown';
+
 /**
  * Prints the report of a shutdown at once, before the session ends. A command that runs in a pane of the session ends with the
  * session, so the lines that it returns are lost: the lines of the report go to the warning channel (stderr) instead.
  */
-const announceEnd = (deps: Deps, session: string, stopped: readonly StoppedWorker[]): void => {
+const announceEnd = (deps: Deps, session: string, report: EndReport): void => {
+  const waiting = report.coordinatorDraft;
   const lines = [
-    ...stoppedLines(stopped),
+    ...stoppedLines(report.stopped),
+    ...draftLines(endDrafts(report).filter((draft) => draft !== waiting || waiting.gone)),
+    ...(waiting === null || waiting.gone
+      ? []
+      : [text(`The draft in the input box of ${waiting.pane} ends with the session: ${shownDraft(waiting.text)}`)]),
+    ...endLines(report),
     text(`The tmux session ${session} ends next: this command runs in a pane of it.`),
   ];
   for (const line of lines) deps.warn(line.text);
 };
 
 /**
- * `shutdown`: ends this factory and nothing else. With no session it says that nothing runs and exits 0. A session of the same
+ * `shutdown`: ends the tmux session of this factory, with each pane in it, and no other session. With no session it says that nothing runs and exits 0. A session of the same
  * name that belongs to another folder, or that has no home option, stays (exit 3). From the pane of a worker, the command stops
  * nothing (exit 2). Else each worker stops, and the session ends by its exact name. From a pane of the session, the report is
  * printed before the session ends (`announceEnd`).
@@ -89,7 +146,9 @@ export const runShutdown = async (
   if (panes.value === null) {
     return ok({
       lines: [text(`Nothing runs: the tmux session ${session} does not run.`)],
-      json: { schema: schemaIds.shutdown, session, running: false, workers: [] },
+      json: {
+        schema: schemaIds.shutdown, session, running: false, workers: [], workerStates: [], coordinatorState: null, otherPanes: [],
+      },
       warnings: [],
       failed: false,
     });
@@ -101,15 +160,22 @@ export const runShutdown = async (
     session,
     panes: panes.value,
     command: commands.shutdown,
-    ...(runsInside(deps, panes.value) ? { beforeEnd: (stopped: readonly StoppedWorker[]) => announceEnd(deps, session, stopped) } : {}),
+    ...(runsInside(deps, panes.value) ? { beforeEnd: (report: EndReport) => announceEnd(deps, session, report) } : {}),
   });
   if (!ended.ok) return ended;
+  const { stopped, otherPanes } = ended.value;
   return ok({
     lines: [
-      ...stoppedLines(ended.value),
+      ...stoppedLines(stopped),
+      ...draftLines(endDrafts(ended.value)),
+      ...endLines(ended.value),
       text(`Ended the tmux session ${session}.`),
     ],
-    json: { schema: schemaIds.shutdown, session, running: true, workers: ended.value.map(({ id }) => id) },
+    json: {
+      schema: schemaIds.shutdown, session, running: true, workers: stopped.map(({ id }) => id),
+      workerStates: workerStates(stopped), coordinatorState: coordinatorState(ended.value.coordinator), otherPanes,
+      ...draftFields(endDrafts(ended.value)),
+    },
     warnings: [],
     failed: false,
   });
@@ -136,10 +202,14 @@ const restartOutput = (input: {
   return {
     lines: [
       ...(stopped.kind === 'no-pane' ? [] : [text(`Stopped the ${roles.worker} ${id}${stopStateText(stopped)}.`)]),
+      ...draftLines(stopDrafts(stopped)),
       text(`${resumeId === null ? 'Started' : 'Resumed'} the ${roles.worker} ${id} in the pane ${paneId} of the window ${tmuxNames.windowWorkers}.`),
       text(resumeId === null ? 'It starts a new conversation.' : 'It continues the earlier conversation.'),
     ],
-    json: { schema: schemaIds.restart, id, stopped: stopped.kind !== 'no-pane', pane: paneId, sessionId: resumeId, proxy },
+    json: {
+      schema: schemaIds.restart, id, stopped: stopped.kind !== 'no-pane', pane: paneId, sessionId: resumeId, proxy,
+      ...draftFields(stopDrafts(stopped)),
+    },
     warnings: [...notes, ...warnings],
     failed: false,
   };
@@ -196,7 +266,10 @@ export const runRestart = async (
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
   });
-  if (!launched.ok) return err(notStarted(launched.error, id, stopped.value));
+  if (!launched.ok) {
+    warnDrafts(deps, stopDrafts(stopped.value));
+    return err(notStarted(launched.error, id, stopped.value));
+  }
   const newNotes = resumeId === null ? [homeTrustWords.workerNew(launched.value.paneId)] : [];
   return ok(restartOutput({ id, resumeId, stopped: stopped.value, launch: launched.value, notes: newNotes }));
 };
@@ -237,18 +310,29 @@ interface RebootRun {
 const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[]): Promise<CliResult<CommandOutput>> => {
   const { home, session, config, answers } = run;
   const stopped = await stopWorkers(deps, { home, session, panes });
-  if (stopped.fault !== null) return err(rebootFault(stopped.fault, stopped.stopped, false));
+  const drafts = workerDrafts(stopped.stopped);
+  if (stopped.fault !== null) {
+    warnDrafts(deps, drafts);
+    return err(rebootFault(stopped.fault, stopped.stopped, false));
+  }
   const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
-  if (!recovered.ok) return err(rebootFault(recovered.error, stopped.stopped, false));
+  if (!recovered.ok) {
+    warnDrafts(deps, drafts);
+    return err(rebootFault(recovered.error, stopped.stopped, false));
+  }
   const { report, waitsOnTrust } = recovered.value;
   const questions = await coordinatorQuestionWarnings(deps, { home, config }, 1);
   return ok({
     lines: [
       ...stoppedLines(stopped.stopped),
+      ...draftLines(drafts),
       text(`Kept the session ${session} and the ${roles.coordinator} pane.`),
       ...recoveryLines(report),
     ],
-    json: { schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped.map(({ id }) => id), started: false, workers: report },
+    json: {
+      schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped.map(({ id }) => id), started: false, workers: report,
+      workerStates: workerStates(stopped.stopped), coordinatorState: null, otherPanes: [], ...draftFields(drafts),
+    },
     warnings: questions,
     failed: someFailed(report),
     ...failedExit(report, waitsOnTrust),
@@ -265,14 +349,21 @@ const rebootOutside = async (
   panes: readonly PaneRow[] | null,
 ): Promise<CliResult<CommandOutput>> => {
   const { home, session, config, answers } = run;
-  const ended = panes === null ? ok([]) : await endSession(deps, { home, session, panes, command: commands.reboot });
+  const ended = panes === null ? ok(nothingEnded) : await endSession(deps, { home, session, panes, command: commands.reboot });
   if (!ended.ok) return ended;
+  const { stopped, otherPanes } = ended.value;
   const started = await startAgain(deps, home, config, answers);
-  if (!started.ok) return err(rebootFault(started.error, ended.value, true));
+  if (!started.ok) {
+    // No result holds the lines of the end, so they are printed here.
+    for (const line of [...draftLines(endDrafts(ended.value)), ...endLines(ended.value)]) deps.warn(line.text);
+    return err(rebootFault(started.error, stopped, true));
+  }
   const { proxy, coordinatorResumed, workers, waitsOnTrust, warnings } = started.value;
   return ok({
     lines: [
-      ...stoppedLines(ended.value),
+      ...stoppedLines(stopped),
+      ...draftLines(endDrafts(ended.value)),
+      ...endLines(ended.value),
       text(`Started the session ${session} again.`),
       ...(coordinatorResumed ? [coordinatorResumeLine()] : []),
       ...recoveryLines(workers),
@@ -282,7 +373,11 @@ const rebootOutside = async (
       schema: schemaIds.reboot,
       session,
       inSession: false,
-      stopped: ended.value.map(({ id }) => id),
+      stopped: stopped.map(({ id }) => id),
+      workerStates: workerStates(stopped),
+      coordinatorState: coordinatorState(ended.value.coordinator),
+      otherPanes,
+      ...draftFields(endDrafts(ended.value)),
       started: true,
       proxy,
       coordinatorResumed,

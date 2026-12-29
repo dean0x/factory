@@ -581,6 +581,19 @@ describe('factory init: the home rules (built binary)', () => {
     for (const name of ['web', 'api']) expect(existsSync(join(home, name, '.git'))).toBe(true);
   });
 
+  it.each([['an origin', 'git@github.com:acme/web.git'], ['no origin', undefined]])(
+    'lets a command in the project folder find the new factory, for a project with %s',
+    async (_name, origin) => {
+      const web = await box.makeProject('web', origin);
+      expect((await box.run(['init', ...ownerArgs], { cwd: web })).code).toBe(0);
+      const home = await realpath(join(box.root, 'web-factory'));
+      const result = await box.run(['board'], { cwd: web });
+      expect(result.code, result.stderr).toBe(0);
+      const line = `warning: This folder is a project of the factory folder ${home}. The command uses that factory.`;
+      expect(result.stderr.split('\n').filter((text) => text === line)).toHaveLength(1);
+    },
+  );
+
   it('accepts --yes, which changes nothing', async () => {
     const web = await box.makeProject('web');
     const result = await box.run(['init', '--yes', ...ownerArgs], { cwd: web });

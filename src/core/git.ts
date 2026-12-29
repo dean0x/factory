@@ -46,13 +46,10 @@ const gitIn = (dir: string, { fileMonitorOff }: GitReadOptions): readonly string
 type GitRun = (args: readonly string[]) => Promise<CliResult<RunOutput>>;
 
 const gitAt = (
-  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, maxOutputBytes, ...read }: GitReadOptions & Pick<RunOptions, 'timeoutMs' | 'maxOutputBytes'> = {},
+  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, maxOutputBytes, input, ...read }: GitReadOptions & Pick<RunOptions, 'timeoutMs' | 'maxOutputBytes' | 'input'> = {},
 ): GitRun => (args) => deps.run('git', [...gitIn(dir, read), ...args], {
-  timeoutMs, stateRepo: {}, ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+  timeoutMs, stateRepo: {}, ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }), ...(input === undefined ? {} : { input }),
 });
-
-const gitForCurrentFolder = (deps: Deps): GitRun =>
-  (args) => deps.run('git', ['-C', deps.cwd, ...args], { timeoutMs: GIT_TIMEOUT_MS });
 
 /** Trimmed stdout of a git command, or null when it fails or git is absent. */
 const gitOutputWith = async (run: GitRun, args: readonly string[]): Promise<string | null> => {
@@ -63,8 +60,12 @@ const gitOutputWith = async (run: GitRun, args: readonly string[]): Promise<stri
 const gitOutput = (deps: Deps, dir: string, args: readonly string[]): Promise<string | null> =>
   gitOutputWith(gitAt(deps, dir), args);
 
+/**
+ * A setting as git reads it in the current folder. This read and the other reads of the current folder are about the repo of that
+ * folder: a git hook names its own repo in variables of the environment, and `gitAt` leaves those out.
+ */
 export const currentConfigValue = (deps: Deps, key: string): Promise<string | null> =>
-  gitOutputWith(gitForCurrentFolder(deps), ['config', key]);
+  gitOutput(deps, deps.cwd, ['config', key]);
 
 /**
  * The first line of the message of git for a folder that no work tree holds: the plain form, the form that names the parent
@@ -91,16 +92,12 @@ export const isWorkTreeRoot = async (deps: Deps, dir: string, options?: GitReadO
 };
 
 /** The shared Git folder as an absolute path, or null when there is no repo. */
-const commonDirWith = async (run: GitRun, dir: string): Promise<string | null> => {
-  const common = await gitOutputWith(run, ['rev-parse', '--git-common-dir']);
+export const commonDirOf = async (deps: Deps, dir: string): Promise<string | null> => {
+  const common = await gitOutput(deps, dir, ['rev-parse', '--git-common-dir']);
   return common === null || common === '' ? null : resolve(dir, common);
 };
 
-export const commonDirOf = (deps: Deps, dir: string): Promise<string | null> =>
-  commonDirWith(gitAt(deps, dir), dir);
-
-export const currentCommonDir = (deps: Deps): Promise<string | null> =>
-  commonDirWith(gitForCurrentFolder(deps), deps.cwd);
+export const currentCommonDir = (deps: Deps): Promise<string | null> => commonDirOf(deps, deps.cwd);
 
 /** The most entries of a folder that a scan reads. */
 export const MAX_SCAN_ENTRIES = 200;
@@ -170,13 +167,32 @@ export const listRepoChildren = async (deps: Deps, dir: string): Promise<CliResu
 
 /** The top folder of the current Git work tree, or null when there is no work tree. Git resolves links. */
 export const currentWorkTreeTop = async (deps: Deps): Promise<string | null> => {
-  const top = await gitOutputWith(gitForCurrentFolder(deps), ['rev-parse', '--show-toplevel']);
+  const top = await gitOutput(deps, deps.cwd, ['rev-parse', '--show-toplevel']);
   return top === null || top === '' ? null : top;
 };
 
 /** The URL of the remote origin, or null when the repo has none. */
 export const originUrlOf = (deps: Deps, dir: string): Promise<string | null> =>
   gitOutput(deps, dir, ['config', 'remote.origin.url']);
+
+/** The exit code of a `git config` read when the config file does not hold the key. */
+const CONFIG_VALUE_ABSENT = 1;
+
+/**
+ * The URL of the remote origin in the config of the repo whose git folder is `.git` in `dir`, or null when that repo has none. Git reads
+ * no repo of a parent folder. A read that fails, that gives no text or that passes the time limit is an error. The limit stops every
+ * process of the read.
+ */
+export const readOwnOrigin = async (deps: Deps, dir: string, timeoutMs: number): Promise<CliResult<string | null>> => {
+  const result = await deps.run('git', ['-C', dir, `--git-dir=${GIT_ENTRY}`, 'config', '--local', '--includes', 'remote.origin.url'], {
+    timeoutMs, stateRepo: {}, processGroup: true,
+  });
+  if (!result.ok) return result;
+  const { exitCode, stdout } = result.value;
+  if (exitCode === CONFIG_VALUE_ABSENT) return ok(null);
+  const url = stdout.trim();
+  return exitCode !== 0 || url === '' ? failure(`cannot read the origin of ${dir}`) : ok(url);
+};
 
 const hasIdentityWith = async (run: GitRun): Promise<boolean> => {
   const [name, email] = await Promise.all([
@@ -356,8 +372,9 @@ export const trackedFilesOf = async (
   deps: Deps,
   dir: string,
   maxCount: number = trackedFiles.maxCount,
+  options?: GitReadOptions & Pick<RunOptions, 'maxOutputBytes'>,
 ): Promise<CliResult<TrackedList>> => {
-  const result = await gitAt(deps, dir)(['ls-files', '-z']);
+  const result = await gitAt(deps, dir, options)(['ls-files', '-z']);
   if (!result.ok) {
     return result.error.message.endsWith(OUTPUT_TOO_LARGE)
       ? ok({ paths: [], reachedCap: true })
@@ -501,12 +518,12 @@ export const ignoredPathsOf = async (
   return ok(ignored);
 };
 
-/** The exit code of `git rev-parse -q --verify` for a name that git does not find: the repo has no commit. */
+/** The exit code of `git rev-parse -q --verify` for a name that git does not find. */
 const GIT_NOT_FOUND_EXIT = 1;
 
-const headWith = async (run: GitRun, dir: string): Promise<CliResult<string | null>> => {
-  const what = `cannot read the last commit of ${dir}`;
-  const result = await run(['rev-parse', '-q', '--verify', HEAD_REV]);
+/** The commit that `name` names, or null when git finds no such name. `what` starts the text of a failed read. */
+const commitNamedWith = async (run: GitRun, name: string, what: string): Promise<CliResult<string | null>> => {
+  const result = await run(['rev-parse', '-q', '--verify', name]);
   if (!result.ok) return failure(`${what}: ${result.error.message}`);
   if (result.value.exitCode === 0) {
     const id = result.value.stdout.trim();
@@ -515,6 +532,13 @@ const headWith = async (run: GitRun, dir: string): Promise<CliResult<string | nu
   if (result.value.exitCode === GIT_NOT_FOUND_EXIT) return ok(null);
   return failure(`${what}: git exited with ${result.value.exitCode}`);
 };
+
+const headWith = (run: GitRun, dir: string): Promise<CliResult<string | null>> =>
+  commitNamedWith(run, HEAD_REV, `cannot read the last commit of ${dir}`);
+
+/** The commit that a name such as `ORIG_HEAD` gives in the repo of `dir`, or null when git finds no such name. A failed read is an error. */
+export const commitNamedOf = (deps: Deps, dir: string, name: string, options?: GitReadOptions): Promise<CliResult<string | null>> =>
+  commitNamedWith(gitAt(deps, dir, options), name, `cannot read ${name} of ${dir}`);
 
 /** The commit that HEAD names, or null when the repo has no commit. A failed read is an error. */
 export const headOf = (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string | null>> =>
@@ -932,6 +956,95 @@ const compareMarked = async (
 /** The list includes every tracked path, not just marked paths. */
 const MAX_TRACKED_LIST_BYTES = 64 * 1024 * 1024;
 
+/** The most tracked files in whose folders the search looks for a `.git` entry, and the most paths that it reads in ignored folders. */
+const MAX_SEARCHED_FILES = 100_000;
+/** The paths that a search asks about at one time. */
+const SEARCH_BATCH = 64;
+
+export interface NestedRepos {
+  /** The folders that hold tracked files and a `.git` entry too, from the top folder of the work tree, sorted. */
+  readonly folders: readonly string[];
+  /** True when the repo tracks more files than the search reads, so a folder can be left. */
+  readonly reachedCap: boolean;
+}
+
+/**
+ * The separate git repos that `git status` of the work tree at `dir` does not show: git skips each `.git` entry, so a repo in a
+ * folder that holds tracked files has no line. A submodule is not in the answer: git knows it, and tracks no file below it.
+ */
+export const nestedReposOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<NestedRepos>> => {
+  const tracked = await trackedFilesOf(deps, dir, MAX_SEARCHED_FILES, { ...options, maxOutputBytes: MAX_TRACKED_LIST_BYTES });
+  if (!tracked.ok) return tracked;
+  const holders = new Set<string>();
+  for (const path of tracked.value.paths) {
+    // A folder that is in the set has each folder above it in the set too.
+    for (let at = path.lastIndexOf('/'); at > 0 && !holders.has(path.slice(0, at)); at = path.lastIndexOf('/', at - 1)) {
+      holders.add(path.slice(0, at));
+    }
+  }
+  const asked = [...holders];
+  const folders: string[] = [];
+  for (let at = 0; at < asked.length; at += SEARCH_BATCH) {
+    const batch = asked.slice(at, at + SEARCH_BATCH);
+    const entries = await Promise.all(batch.map((folder) => deps.fs.lstat(join(dir, folder, GIT_ENTRY))));
+    for (const [index, entry] of entries.entries()) {
+      if (!entry.ok) return entry;
+      if (entry.value !== null) folders.push(batch[index] ?? '');
+    }
+  }
+  return ok({ folders: folders.sort(), reachedCap: tracked.value.reachedCap });
+};
+
+/** What one look at a path in an ignored folder found: a repo, the paths below a folder, or a path that it could not read. */
+type IgnoredPathLook = 'repo' | 'unread' | readonly string[];
+
+const lookAtIgnoredPath = async (deps: Deps, dir: string, path: string): Promise<IgnoredPathLook> => {
+  const kind = await deps.fs.lstat(join(dir, path));
+  // A name that is not UTF-8 names no path here, so its absence says nothing.
+  if (!kind.ok || (kind.value === null && path.includes('\ufffd'))) return 'unread';
+  if (kind.value !== 'dir') return [];
+  const names = await deps.fs.list(join(dir, path));
+  if (!names.ok) return 'unread';
+  return names.value.includes(GIT_ENTRY) ? 'repo' : names.value.map((name) => `${path}/${name}`);
+};
+
+/** The separate git repos in ignored folders. */
+export interface IgnoredRepos {
+  /** The top folder of each repo, from the top folder of the work tree, sorted. */
+  readonly folders: readonly string[];
+  /** True when the search did not read each path: there are too many, or it could not read one. */
+  readonly unsearched: boolean;
+}
+
+/**
+ * The separate git repos in the folders of `ignored`, a list of `ignoredFilesOf` for the work tree at `dir`. Git names only the
+ * ignored folder. The search follows no link and does not look below a repo that it found. It reads at most `MAX_SEARCHED_FILES` paths.
+ */
+export const ignoredReposOf = async (deps: Deps, dir: string, { paths, reachedCap }: IgnoredList): Promise<IgnoredRepos> => {
+  const tops = paths.filter((path) => path.endsWith('/')).map((path) => path.slice(0, -1));
+  const queue = tops.slice(0, MAX_SEARCHED_FILES);
+  const folders: string[] = [];
+  let unsearched = reachedCap || tops.length > queue.length;
+  let at = 0;
+  // Each round takes at least one path, and the queue never holds more than its cap.
+  while (at < queue.length) {
+    const batch = queue.slice(at, at + SEARCH_BATCH);
+    at += batch.length;
+    const looks = await Promise.all(batch.map((path) => lookAtIgnoredPath(deps, dir, path)));
+    for (const [index, look] of looks.entries()) {
+      if (look === 'unread') unsearched = true;
+      else if (look === 'repo') folders.push(batch[index] ?? '');
+      else {
+        for (const path of look) {
+          if (queue.length < MAX_SEARCHED_FILES) queue.push(path);
+          else unsearched = true;
+        }
+      }
+    }
+  }
+  return { folders: folders.sort(), unsearched };
+};
+
 /** Edits of marked paths that still exist. A missing sparse path does not count. */
 const markedChangesOf = async (deps: Deps, dir: string, options: GitReadOptions = {}): Promise<CliResult<readonly MarkedChange[]>> => {
   const listed = await gitAt(deps, dir, { ...options, maxOutputBytes: MAX_TRACKED_LIST_BYTES })(['ls-files', '-v', '--stage', '-z']);
@@ -1049,6 +1162,98 @@ export const stashCountOf = async (deps: Deps, dir: string): Promise<CliResult<n
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
   return ok(result.value.stdout.split('\n').filter((line) => line !== '').length);
+};
+
+/** The git folder of the work copy at `dir`: an absolute path. */
+export const workCopyGitDirOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<string>> => {
+  const gitDir = await gitOutputWith(gitAt(deps, dir, options), ['rev-parse', '--absolute-git-dir']);
+  return gitDir !== null && isAbsolute(gitDir) ? ok(gitDir) : failure(`cannot read the git folder of ${dir}`);
+};
+
+/** The folder of a git folder in which `git am` keeps its patches, and the file in it that a rebase does not have. */
+const AM_FOLDER = 'rebase-apply';
+const AM_MARK = 'applying';
+/** The name of the file of one patch: its number. */
+const PATCH_NAME = /^\d+$/;
+/** The most names of that folder that one read takes. */
+const MAX_AM_ENTRIES = 1_000;
+
+/** The patches of an open `git am`. They are in the git folder of the work copy, so the removal of the work copy deletes them. */
+export interface OpenPatches {
+  readonly folder: string;
+  readonly names: readonly string[];
+  /** True when the folder holds more names than the read takes. */
+  readonly reachedCap: boolean;
+}
+
+/** The patches of the open `git am` of the work copy at `dir`, or null when no `git am` is open. */
+export const openPatchesOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<OpenPatches | null>> => {
+  const gitDir = await workCopyGitDirOf(deps, dir, options);
+  if (!gitDir.ok) return gitDir;
+  const folder = join(gitDir.value, AM_FOLDER);
+  const mark = await deps.fs.lstat(join(folder, AM_MARK));
+  if (!mark.ok) return mark;
+  if (mark.value === null) return ok(null);
+  const entries = await deps.fs.listLimited(folder, MAX_AM_ENTRIES + 1);
+  if (!entries.ok) return entries;
+  const names = entries.value.filter((name) => PATCH_NAME.test(name)).sort();
+  return ok({ folder, names, reachedCap: entries.value.length > MAX_AM_ENTRIES });
+};
+
+/** The most bytes of a list of commits from the logs of a repo. */
+const MAX_COMMIT_LIST_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The commits that lose their last name when git removes the work copy: only the log of its HEAD, its own refs or `aside` names
+ * them, and no ref and no other log of the clone does. `aside` holds the commits that the caller found in other places of the work
+ * copy. The list has the newest commit of each line of work, and the commits below it stay with it. A read that fails is a
+ * failure, never an empty list.
+ */
+export const commitsOnlyNamedBy = async (
+  deps: Deps, clone: string, workCopy: string, aside: readonly string[], options?: GitReadOptions,
+): Promise<CliResult<readonly string[]>> => {
+  const what = `cannot look for older commits of ${workCopy}`;
+  const read = async (dir: string, args: readonly string[], input?: string): Promise<CliResult<readonly string[]>> => {
+    const git = gitAt(deps, dir, { ...options, maxOutputBytes: MAX_COMMIT_LIST_BYTES, ...(input === undefined ? {} : { input }) });
+    // `--single-worktree` comes first: it limits the refs and the logs that the later words read.
+    const result = await git(['rev-list', '--single-worktree', '--ignore-missing', ...args]);
+    if (!result.ok) return failure(`${what}: ${result.error.message}`);
+    if (result.value.exitCode !== 0) return failure(`${what}: git exited with ${result.value.exitCode}`);
+    return ok(result.value.stdout.split('\n').filter((line) => line !== ''));
+  };
+  const named = await read(workCopy, ['--no-walk', '--all', '--reflog']);
+  if (!named.ok) return named;
+  const ids = [...named.value, ...aside];
+  if (ids.length === 0) return ok([]);
+  const rows = await read(clone, ['--parents', '--stdin', '--not', '--all', '--reflog'], `${ids.join('\n')}\n`);
+  if (!rows.ok) return rows;
+  const lines = rows.value.map((row) => row.split(' '));
+  if (lines.some((line) => !line.every(isObjectId))) return failure(`${what}: git printed a commit id that is not valid`);
+  const parents = new Set(lines.flatMap(([, ...parentIds]) => parentIds));
+  return ok(lines.flatMap(([id = '']) => (parents.has(id) ? [] : [id])));
+};
+
+/** A commit that got a name of its own in the clone. */
+export interface KeptCommit {
+  readonly commit: string;
+  readonly ref: string;
+}
+
+/** The signs of the commit id in the name of a kept commit. */
+const KEPT_ID_CHARS = 12;
+
+/** The names that keep the commits of a worker. They are no branches, so no push and no branch list shows them. */
+export const keptCommitsOf = (workerId: string, commits: readonly string[]): readonly KeptCommit[] =>
+  commits.map((commit) => ({ commit, ref: `refs/${program}/kept/${workerId}/${commit.slice(0, KEPT_ID_CHARS)}` }));
+
+/** Give each commit its name in the clone, all in one step or none. A name that is there already is a failure. */
+export const keepCommits = async (deps: Deps, clone: string, kept: readonly KeptCommit[]): Promise<CliResult<void>> => {
+  if (kept.length === 0) return ok(undefined);
+  const what = `keep the older commits in ${clone}`;
+  const input = kept.map(({ ref, commit }) => `create ${ref} ${commit}\n`).join('');
+  const result = await gitAt(deps, clone, { input })(['update-ref', '--stdin']);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  return result.value.exitCode === 0 ? ok(undefined) : exitFailure(what, result.value.exitCode, result.value.stderr);
 };
 
 /** Git looks for untracked files before it removes a work copy, also when the config of the user hides them from the status. */

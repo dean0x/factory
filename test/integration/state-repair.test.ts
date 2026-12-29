@@ -477,7 +477,7 @@ it('keeps every edit when a second undo follows a stop after the first restore',
 it('keeps all twelve records from one undo when a later prune has no current copies', async () => {
   const records = await dirtyRecords(12);
   expect(await repair(true)).toMatchObject({ code: 0 });
-  expect(await pruneKeptTexts(deps, box.node, [], () => workerSettingsBackupsOf(deps, box.node))).toEqual([]);
+  expect(await pruneKeptTexts(deps, box.node, [], () => workerSettingsBackupsOf(deps, box.node))).toEqual({ removed: [], problems: [] });
   expect((await copyTexts()).sort()).toEqual(records.sort());
 });
 
@@ -493,8 +493,23 @@ it.each(['oldest', 'none'] as const)('prunes whole undo runs and keeps the prese
     runs.push(names);
   }
   const current = present === 'oldest' ? [`.factory/backups/${runs[0]?.[0]}`] : [];
-  expect(await pruneKeptTexts(deps, box.node, current, () => workerSettingsBackupsOf(deps, box.node))).toEqual([]);
+  expect(await pruneKeptTexts(deps, box.node, current, () => workerSettingsBackupsOf(deps, box.node))).toMatchObject({ problems: [] });
   expect((await copies()).sort()).toEqual(runs.slice(present === 'oldest' ? 0 : 1).flat().sort());
+});
+
+it.each(['text', 'JSON'] as const)('names the old backups that an undo deletes, in %s output', async (form) => {
+  await mkdir(path('backups'), { recursive: true });
+  const names: string[] = [];
+  for (let day = 1; day <= 10; day += 1) {
+    const date = String(day).padStart(2, '0');
+    names.push(`2026-01-${date}T00-00-00-000Z-state-repair-${String(day).padStart(16, '0')}-1-board.json`);
+  }
+  for (const name of names) await put(`backups/${name}`, 'old edit\n');
+  await dirtyRecords(1);
+  const undone = await call(['state', 'repair', '--undo', '--home', box.node, ...(form === 'JSON' ? ['--json'] : [])]);
+  expect(undone.code, undone.err).toBe(0);
+  if (form === 'JSON') expect(JSON.parse(undone.out)).toMatchObject({ removedBackups: [`.factory/backups/${names[0]}`] });
+  else expect(undone.out).toContain(`Deleted 1 old backup from .factory/backups: ${names[0]}.\n`);
 });
 
 it('restores the committed mode without copying a file with equal text', async () => {

@@ -18,13 +18,13 @@ const script = async (path: string, lines: readonly string[]) => {
   await chmod(path, 0o755);
 };
 
-const start = async (endOnList = false) => {
+const start = async (endOnList = false, unsent = '') => {
   const out = shellWord(lab.outDir);
   const driver = `${shellWord(process.execPath)} ${shellWord(TYPING_AGENT)}`;
   const paneScript = inLab('pane.sh');
   await script(paneScript, [
     '#!/bin/bash', `cd ${out} || exit 1`, 'export FACTORY_TEST_OUT="$PWD"',
-    `FACTORY_TEST_SEND_PID=1 ${driver}`,
+    `FACTORY_TEST_SEND_PID=1 FACTORY_TEST_DRAFT=${shellWord(unsent)} ${driver}`,
     'echo ready > shell-ready',
     'if IFS= read -r -t 2 line; then printf "%s\n" "$line" > shell-input; fi',
     'echo done > shell-done',
@@ -95,6 +95,26 @@ describe.skipIf(!hasTmux)('factory send with a fake agent in a real pane', () =>
     expect(await typed()).toBe(expected);
     await arrival(newId, text);
     expect(await output).toEqual(sent);
+  });
+
+  it('names the draft that the keys delete, with the pane', async () => {
+    const { send } = await start(false, 'half a thought');
+    const text = 'Count the old boxes.';
+    const writeProof = lab.waitForFile('typed').then(async () => arrival(oldId, text));
+    const [result] = await Promise.all([send([text]), writeProof]);
+    expect(result).toEqual({ ...sent, stdout: expect.stringMatching(/^SENT a1\nDeleted the draft in the input box of %\d+: half a thought\n$/) });
+    expect(await typed()).toBe(`${JSON.stringify(text)}\n`);
+  });
+
+  it('names a draft that wraps to a second row, whole, as maybe deleted', async () => {
+    // 153 characters in a pane of 80 columns: the row ends after a space.
+    const unsent = `${'ab '.repeat(51).trim()}c`;
+    const { send } = await start(false, unsent);
+    const text = 'Count the old boxes.';
+    const writeProof = lab.waitForFile('typed').then(async () => arrival(oldId, text));
+    const [result] = await Promise.all([send([text]), writeProof]);
+    expect(result).toEqual({ ...sent, stdout: expect.stringMatching(/^SENT a1\nThe draft in the input box of %\d+ may be deleted: /) });
+    expect(result.stdout.endsWith(`: ${unsent}\n`)).toBe(true);
   });
 
   it('types nothing when the agent ended and only its shell is in the pane', async () => {

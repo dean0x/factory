@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { failure } from '../../src/cli/errors.js';
-import { locateHome, locateHomeFolder, locateTreeRoot } from '../../src/core/home.js';
+import { failure, type CliResult } from '../../src/cli/errors.js';
+import type { RunOutput } from '../../src/core/deps.js';
+import { isMissingHome, locateHome, locateHomeFolder, locateTreeRoot } from '../../src/core/home.js';
 import { commands } from '../../src/names.js';
-import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
 
 const HOME = '/w/node';
@@ -231,6 +232,195 @@ describe('home: a git work tree of a listed project', () => {
     expect(error.message).toContain(FACTORY);
     expect(error.message).toContain('/w/second');
     expect(error.hint).toContain('--home DIR');
+  });
+});
+
+describe('home: the folder that init cloned a project from', () => {
+  const FACTORY = '/w/web-factory';
+  const CLONE = `${FACTORY}/web`;
+  /** The project folder of the person, beside the factory folder. */
+  const FOLDER = '/w/web';
+  const URL = 'https://github.com/acme/web.git';
+
+  const cloneDeps = (
+    origins: { readonly folder?: string; readonly clone?: string } = { folder: URL, clone: URL },
+    repos: GitFixture['repos'] = {},
+    cwd = FOLDER,
+  ): { readonly deps: FakeDeps; readonly git: GitLog } => {
+    const { handler, log } = gitHandler({
+      repos: {
+        [FOLDER]: origins.folder === undefined ? {} : { origin: origins.folder },
+        [CLONE]: origins.clone === undefined ? {} : { origin: origins.clone },
+        ...repos,
+      },
+    });
+    const deps = createFakeDeps({ cwd, env: { XDG_STATE_HOME: '/state' }, run: handler });
+    deps.seed(`${FACTORY}/factory.yaml`, 'schema: 2\n');
+    for (const folder of [cwd, `${FOLDER}/.git`, `${CLONE}/.git`]) deps.seedDir(folder);
+    registerRoot(deps, FACTORY, 'demo', [CLONE]);
+    return { deps, git: log };
+  };
+
+  it('finds the one factory with a clone of the same origin, and names it in one line', async () => {
+    const { deps } = cloneDeps();
+    expect(await located(deps)).toBe(FACTORY);
+    expect(await located(deps)).toBe(FACTORY);
+    expect(deps.warned).toEqual([`This folder is a project of the factory folder ${FACTORY}. The command uses that factory.`]);
+  });
+
+  it('finds it from a clone of the folder itself, when the project has no origin', async () => {
+    expect(await located(cloneDeps({ clone: FOLDER }).deps)).toBe(FACTORY);
+  });
+
+  it('does not compare the user part of the origin, and never shows it', async () => {
+    const { deps } = cloneDeps({ folder: 'https://me:secret@github.com/acme/web.git', clone: URL });
+    expect(await located(deps)).toBe(FACTORY);
+    expect(deps.warned.join('\n')).not.toContain('secret');
+  });
+
+  it('finds it from a separate work tree of the folder', async () => {
+    const tree = '/elsewhere/web-fix';
+    expect(await located(cloneDeps(undefined, { [tree]: { commonDir: `${FOLDER}/.git` } }, tree).deps)).toBe(FACTORY);
+  });
+
+  it.each([
+    ['another origin', { folder: 'https://github.com/acme/api.git', clone: URL }],
+    ['no origin on both sides', {}],
+    ['no origin in the folder', { clone: URL }],
+    ['a clone of another folder', { clone: '/w/api' }],
+  ])('stops for %s, and names the factory folder of the list', async (_name, origins) => {
+    const { deps } = cloneDeps(origins);
+    const error = await stopped(deps);
+    expect(error.kind).toBe('usage');
+    expect(error.hint).toContain('Run "factory init" here, or use --home DIR');
+    expect(error.hint).toContain(`Your factory folders: ${FACTORY}.`);
+    expect(deps.warned).toEqual([]);
+  });
+
+  it('stops with exit 2 and names both folders when two factories have a clone of it', async () => {
+    const second = '/w/second/web';
+    const { deps } = cloneDeps(undefined, { [second]: { origin: URL } });
+    deps.seed('/w/second/factory.yaml', 'schema: 2\n');
+    deps.seedDir(`${second}/.git`);
+    registerRoot(deps, '/w/second', 'second', [second]);
+    const error = await stopped(deps);
+    expect(error.kind).toBe('usage');
+    expect(error.message).toContain(FACTORY);
+    expect(error.message).toContain('/w/second');
+    expect(error.hint).toContain('--home DIR');
+    expect(deps.warned).toEqual([]);
+  });
+
+  it('reads a relative origin from the folder of its own repo', async () => {
+    const same = cloneDeps({ folder: '../up.git', clone: '../../up.git' });
+    expect(await located(same.deps)).toBe(FACTORY);
+    const other = cloneDeps({ folder: '../up.git', clone: '../up.git' });
+    expect((await stopped(other.deps)).kind).toBe('usage');
+    expect(other.deps.warned).toEqual([]);
+  });
+
+  describe('with a clone in a second factory that it cannot read', () => {
+    const SECOND = '/w/second';
+    const secondDeps = (clones: readonly string[], answer: (timeoutMs: number | undefined) => CliResult<RunOutput>): FakeDeps => {
+      const { deps } = cloneDeps();
+      deps.seed(`${SECOND}/factory.yaml`, 'schema: 2\n');
+      for (const clone of clones) deps.seedDir(`${clone}/.git`);
+      registerRoot(deps, SECOND, 'second', clones);
+      return { ...deps, run: async (command, args, options) =>
+        args[1]?.startsWith(SECOND) === true ? answer(options?.timeoutMs) : deps.run(command, args, options) };
+    };
+
+    it.each([
+      ['a broken git config', () => exited(128, '', 'fatal: bad config line 1')],
+      ['a read that does not end', () => failure('cannot run git: SIGKILL')],
+      ['a read with no text', () => exited(0)],
+    ])('stops and names that clone for %s', async (_name, answer) => {
+      const deps = secondDeps([`${SECOND}/web`], answer);
+      const error = await stopped(deps);
+      expect(error.kind).toBe('usage');
+      expect(error.message).toContain(FACTORY);
+      expect(error.message).toContain(`${SECOND}/web`);
+      expect(error.hint).toContain('--home DIR');
+      expect(isMissingHome(error)).toBe(false);
+      expect(deps.warned).toEqual([]);
+    });
+
+    it.each([
+      ['the home', `${SECOND}/factory.yaml`],
+      ['the git folder of the clone', `${SECOND}/web/.git`],
+    ])('stops when it cannot check %s', async (_name, path) => {
+      const deps = secondDeps([`${SECOND}/web`], () => exited(1));
+      const blocked = { ...deps, fs: { ...deps.fs, stat: async (asked: string) =>
+        asked.startsWith(path) || (path.endsWith('.yaml') && asked.startsWith(SECOND)) ? failure('EACCES') : deps.fs.stat(asked) } };
+      expect((await stopped(blocked)).message).toContain(`${SECOND}/web`);
+    });
+
+    it('goes on when the clone that it cannot read is in the factory that fits', async () => {
+      const { deps } = cloneDeps();
+      deps.seedDir(`${FACTORY}/broken/.git`);
+      registerRoot(deps, FACTORY, 'demo', [`${FACTORY}/broken`, CLONE]);
+      const broken = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<FakeDeps['run']>[2]) =>
+        args[1] === `${FACTORY}/broken` ? exited(128) : deps.run(command, args, options) };
+      expect(await located(broken)).toBe(FACTORY);
+    });
+
+    it.each([['after 5 seconds', 5000], ['when the clock goes back', -60_000]])('reads no more clones %s, and does not choose', async (_name, passed) => {
+      const limits: (number | undefined)[] = [];
+      const clones = [`${SECOND}/a`, `${SECOND}/b`];
+      const deps = secondDeps(clones, (timeoutMs) => {
+        limits.push(timeoutMs);
+        deps.advance(passed);
+        return exited(1);
+      });
+      expect((await stopped(deps)).message).toContain(`${SECOND}/b`);
+      expect(limits).toEqual([5000]);
+    });
+
+    it('does not count a clone that is gone, and stops when more than 100 are left', async () => {
+      const gone = Array.from({ length: 120 }, (_, index) => `${SECOND}/gone${index}`);
+      const { deps } = cloneDeps();
+      deps.seed(`${SECOND}/factory.yaml`, 'schema: 2\n');
+      registerRoot(deps, SECOND, 'second', gone);
+      expect(await located(deps)).toBe(FACTORY);
+      const many = Array.from({ length: 101 }, (_, index) => `${SECOND}/p${index}`);
+      expect((await stopped(secondDeps(many, () => exited(1)))).message).toContain(`${SECOND}/p`);
+    });
+  });
+
+  it.each([
+    ['the ssh form', 'git@github.com:Acme/web'],
+    ['a URL with the ssh scheme', 'ssh://git@github.com/acme/web.git'],
+    ['a file URL of the folder', `file://${FOLDER}`],
+    ['the git folder of the folder', `${FOLDER}/.git`],
+  ])('finds a clone whose origin is %s, and counts it as a second fit', async (_name, origin) => {
+    expect(await located(cloneDeps({ folder: URL, clone: origin }).deps)).toBe(FACTORY);
+    const second = '/w/second/web';
+    const { deps } = cloneDeps(undefined, { [second]: { origin } });
+    deps.seed('/w/second/factory.yaml', 'schema: 2\n');
+    deps.seedDir(`${second}/.git`);
+    registerRoot(deps, '/w/second', 'second', [second]);
+    const error = await stopped(deps);
+    expect(error.message).toContain('/w/second');
+    // A command that can work with no factory stops too: it could act in the wrong way.
+    expect(isMissingHome(error)).toBe(false);
+  });
+
+  it('looks at no more than 100 clones', async () => {
+    const { deps, git } = cloneDeps({ folder: 'https://github.com/acme/api.git', clone: URL });
+    const clones = Array.from({ length: 120 }, (_, index) => `${FACTORY}/p${index}`);
+    for (const clone of clones) deps.seedDir(`${clone}/.git`);
+    registerRoot(deps, FACTORY, 'demo', clones);
+    await stopped(deps);
+    expect(git.commands().filter((line) => line.endsWith('config --local --includes remote.origin.url'))).toHaveLength(101);
+  });
+
+  it('names at most three factory folders in the hint, and counts the rest', async () => {
+    const { deps } = cloneDeps({});
+    for (const name of ['a', 'b', 'c', 'd']) {
+      deps.seed(`/w/${name}/factory.yaml`, 'schema: 2\n');
+      registerRoot(deps, `/w/${name}`, name, []);
+    }
+    expect((await stopped(deps)).hint).toContain('/w/b and 2 more.');
   });
 });
 

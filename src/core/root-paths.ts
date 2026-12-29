@@ -97,10 +97,12 @@ export const MAX_NAMED_ITEMS = 5;
 /** A path as one line of text: every control character shows as an escape, the line break and the tab among them. */
 export const shownPath = visibleLine;
 
-/** The first items of a list as text, and the count of the rest. */
-export const namedItems = (items: readonly string[]): string =>
-  items.slice(0, MAX_NAMED_ITEMS).join(', ') +
-  (items.length > MAX_NAMED_ITEMS ? ` and ${items.length - MAX_NAMED_ITEMS} more` : '');
+/** The most panes or backups that one line of a command that ends or deletes them names. */
+export const MAX_LOST_ITEMS = 20;
+
+/** The first items of a list as text, at most `max`, and the count of the rest. */
+export const namedItems = (items: readonly string[], max: number = MAX_NAMED_ITEMS): string =>
+  items.slice(0, max).join(', ') + (items.length > max ? ` and ${items.length - max} more` : '');
 
 /** The remedy line for the tracked paths that must stay on this machine. */
 export const REMOVE_REMEDY = `Remove each of them from git with "git rm --cached", commit the change, then run "${commandText(commands.doctor)}".`;

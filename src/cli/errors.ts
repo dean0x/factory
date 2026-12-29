@@ -32,11 +32,17 @@ export const trustQuestionWait = 'trust-question-wait';
 /** The code of a stop that the allowed stop cases do not permit. */
 export const stopCaseRefused = 'stop-case-refused';
 
+/** The code of a stop that sent its signal and did not see the process end. The process can still end later. */
+export const stopNotConfirmed = 'stop-not-confirmed';
+
+/** The program of the pane ended, and the pane could not be closed. */
+export const stopPaneNotClosed = 'stop-pane-not-closed';
+
 /** The code of a pane read that confirms the pane is absent. */
 export const paneNotFound = 'pane-not-found';
 
 /** An error that a caller can tell apart from the other errors without its text. */
-export type FailureCode = typeof trustQuestionWait | typeof stopCaseRefused | typeof paneNotFound;
+export type FailureCode = typeof trustQuestionWait | typeof stopCaseRefused | typeof stopNotConfirmed | typeof stopPaneNotClosed | typeof paneNotFound;
 
 export type CliResult<T> = Result<T, CliError>;
 

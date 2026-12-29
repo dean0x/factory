@@ -2,6 +2,7 @@ import { join, relative } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
+import { MAX_LOST_ITEMS, namedItems } from '../core/root-paths.js';
 import { claudeSettings, commandText, dirs, keptTexts, localFileModes, program, roles } from '../names.js';
 import { layoutOf } from './layout.js';
 
@@ -65,6 +66,19 @@ export const keepText = async (
   return create(0);
 };
 
+/** What a prune did: the names that it deleted, and the messages of its failures. */
+export interface Pruned {
+  readonly removed: readonly string[];
+  readonly problems: readonly string[];
+}
+
+/** The line that names the backups that a prune deleted, or null for none. */
+export const deletedBackupsText = (home: string, removed: readonly string[]): string | null => {
+  if (removed.length === 0) return null;
+  const folder = relative(home, layoutOf(home).backupsDir);
+  return `Deleted ${removed.length} old backup${removed.length === 1 ? '' : 's'} from ${folder}: ${namedItems(removed, MAX_LOST_ITEMS)}.`;
+};
+
 const oldRepairCopies = (names: readonly string[], isCurrent: (name: string) => boolean): readonly string[] => {
   const runOf = (name: string): string => REPAIR_COPY.exec(name)?.[1] ?? name;
   const runs = [...new Set(names.map(runOf))];
@@ -76,14 +90,14 @@ const oldRepairCopies = (names: readonly string[], isCurrent: (name: string) => 
  * Keep the newest entries of each kind, up to `keptTexts.maxEntries`. Count repair runs as entries, not their copies.
  * The present entries or runs in `current` always stay. Paths in `current` are relative to the home.
  * Keep worker backups that a record names. If any record cannot be read, keep all worker backups.
- * Return any failure messages.
  */
 export const pruneKeptTexts = async (
   deps: Deps, home: string, current: readonly string[], readWorkerBackups: () => Promise<CliResult<ReadonlySet<string>>>,
-): Promise<readonly string[]> => {
+): Promise<Pruned> => {
   const { backupsDir } = layoutOf(home);
   const names = await deps.fs.list(backupsDir);
-  if (!names.ok) return [names.error.message];
+  if (!names.ok) return { removed: [], problems: [names.error.message] };
+  const removedNames: string[] = [];
   const problems: string[] = [];
   for (const pattern of KEPT_NAMES) {
     // The timestamp comes first in the name, so the sorted names run from the oldest to the newest.
@@ -104,8 +118,9 @@ export const pruneKeptTexts = async (
     for (const name of old) {
       if (protectedNames.value?.has(name) === true) continue;
       const removed = await deps.fs.remove(join(backupsDir, name));
-      if (!removed.ok) problems.push(removed.error.message);
+      if (removed.ok) removedNames.push(name);
+      else problems.push(removed.error.message);
     }
   }
-  return problems;
+  return { removed: removedNames, problems };
 };

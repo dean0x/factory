@@ -126,13 +126,14 @@ const selectStateRepo = (): void => {
   vi.stubEnv('GIT_COMMON_DIR', dir);
 };
 
-it('uses the repository that the parent command selects for the current folder', async () => {
-  const current = { ...deps, cwd: await box.makeProject('source') };
-  await mustGit(['config', 'user.name', 'Current Owner']);
+it('reads the repository of the current folder, also when the parent command selects another one', async () => {
+  const source = await box.makeProject('source');
+  const current = { ...deps, cwd: source };
+  await mustGit(['config', 'user.name', 'Other Owner']);
   selectStateRepo();
-  expect(await currentWorkTreeTop(current)).toBe(await realpath(stateDir));
-  expect(await currentCommonDir(current)).toBe(join(stateDir, '.git'));
-  expect(await currentConfigValue(current, 'user.name')).toBe('Current Owner');
+  expect(await currentWorkTreeTop(current)).toBe(await realpath(source));
+  expect(await currentCommonDir(current)).toBe(join(source, '.git'));
+  expect(await currentConfigValue(current, 'user.name')).toBe('Test Owner');
 });
 
 describe('the state repo of a Git child', () => {

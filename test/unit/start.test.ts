@@ -233,7 +233,7 @@ describe('start:a new session', () => {
       'set-option -t =demo: @factory_home /w/node',
       `split-window -d -h -t =demo:view -c ${COORDINATOR} -- ${BOARD_WORDS.join(' ')}`,
       'set-option -p -t =demo:view.{right} @slot board',
-      `new-window -d -t =demo: -n workers -c ${COORDINATOR}`,
+      `new-window -d -t =demo: -n workers -c ${COORDINATOR} ; set-option -p -t =demo:workers @factory_spare 1`,
     ]);
   });
 
@@ -281,7 +281,7 @@ describe('start:a new session', () => {
     const output = await succeeded(deps);
     expect(tmux.sessions().has('demo')).toBe(true);
     expect(tmux.commands().some((line) => line.startsWith('kill-session'))).toBe(false);
-    expect(tmux.commands()).toContain(`new-window -d -t =demo: -n workers -c ${COORDINATOR}`);
+    expect(tmux.commands()).toContain(`new-window -d -t =demo: -n workers -c ${COORDINATOR} ; set-option -p -t =demo:workers @factory_spare 1`);
     expect(output.json).toMatchObject({ started: true });
   });
 

@@ -2,10 +2,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { usageError, type CliResult } from '../cli/errors.js';
 import { absolutePath, slug } from '../config/primitives.js';
-import { commandText, env, files, flagText, flags, homeIndex, places, type CommandText } from '../names.js';
+import { commandText, env, files, flagText, flags, homeIndex, places, program, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
-import { currentCommonDir, GIT_ENTRY } from './git.js';
+import { parseCloneUrl, repoKeyOf } from './clone-url.js';
+import { currentCommonDir, GIT_ENTRY, readOwnOrigin } from './git.js';
 import { comparable, folderKeyOf, isSameOrInside, realPathOf } from './paths.js';
 import { changePrivateFile, readPrivateText, userStatePathOf } from './private-file.js';
 import { err, ok, type Result } from './result.js';
@@ -250,18 +251,24 @@ const readEntries = async (deps: Deps, command: CommandText): Promise<CliResult<
 const projectsOf = (entries: readonly HomeEntry[]): readonly IndexedProject[] =>
   entries.flatMap((entry) => entry[homeIndex.keys.projects].map((project) => ({ home: entry[homeIndex.keys.home], project })));
 
-/** The candidates whose home still holds its config file. Each home is checked once. */
-const presentOf = async (deps: Deps, candidates: readonly IndexedProject[]): Promise<readonly IndexedProject[]> => {
-  const present: IndexedProject[] = [];
-  const checked = new Map<string, boolean>();
+/**
+ * The candidates whose home is not known to be gone. A home that cannot be checked counts, so no other home is chosen in its
+ * place. Each home is checked once.
+ */
+const notGoneOf = async (deps: Deps, candidates: readonly IndexedProject[]): Promise<readonly IndexedProject[]> => {
+  const kept: IndexedProject[] = [];
+  const checked = new Map<string, HomeState>();
   for (const candidate of candidates) {
-    const known = checked.get(candidate.home);
-    const exists = known ?? (await homeExists(deps, candidate.home));
-    checked.set(candidate.home, exists);
-    if (exists) present.push(candidate);
+    const state = checked.get(candidate.home) ?? (await homeStateOf(deps, candidate.home));
+    checked.set(candidate.home, state);
+    if (state !== 'gone') kept.push(candidate);
   }
-  return present;
+  return kept;
 };
+
+/** How to name the home. Some commands have no home flag, so the folder comes first. */
+const chooseHomeHint = (command: CommandText): string =>
+  `Run "${commandText(command)}" again in the ${places.folder} that you want, or with ${flagText(flags.home)} DIR.`;
 
 /** The home that a match names: its one home, or null for none. Two homes are an error, and `tie` is the start of its message. */
 const homeOfMatch = (match: IndexMatch, tie: string, command: CommandText): CliResult<string | null> => {
@@ -273,7 +280,7 @@ const homeOfMatch = (match: IndexMatch, tie: string, command: CommandText): CliR
     case 'tie':
       return usageError(
         `${tie}: ${match.homes.join(', ')}`,
-        `Run "${commandText(command)}" again with ${flagText(flags.home)} DIR to choose one.`,
+        chooseHomeHint(command),
       );
     default: {
       const unreachable: never = match;
@@ -287,20 +294,100 @@ const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command
   const folder = await deps.fs.realpath(deps.cwd);
   if (!folder.ok) return folder;
   const holding = projectsOf(entries).filter(({ project }) => isSameOrInside(project, folder.value));
-  const present = await presentOf(deps, holding);
+  const candidates = await notGoneOf(deps, holding);
   return homeOfMatch(
-    matchFolder(present, folder.value),
+    matchFolder(candidates, folder.value),
     `the folder ${folder.value} is in a project of more than one ${places.folder}`,
     command,
   );
 };
 
+/** The runs that named the factory folder already. Some commands search for the folder more than once. */
+const namedFor = new WeakSet<Deps>();
+
+/** The most clones of the factory list that one search reads. Each one is a git call. */
+const MAX_CLONE_READS = 100;
+
+/** The most time that one search takes to read the origins, so a git call that does not end cannot hold the command. */
+const CLONE_READS_LIMIT_MS = 5_000;
+
+/** The git folder at the end of a path: git takes it as the repo that holds it. */
+const GIT_FOLDER_END = /\/\.git\/*$/;
+
+/** What an origin names, as a text to compare: a folder of this machine by its key, which starts with a slash, or else the repo of a host. */
+const sourceOf = async (deps: Deps, repo: string, origin: string): Promise<string> => {
+  const target = parseCloneUrl(origin);
+  if (target.kind === 'remote') return repoKeyOf(origin);
+  const path = target.kind === 'file' ? target.path : origin;
+  return folderKeyOf(deps, resolve(repo, path.replace(GIT_FOLDER_END, '')));
+};
+
+/** The time that is left of a search, or 0 when the clock went back. */
+const timeLeft = (deps: Deps, start: number): number => {
+  const spent = deps.now().getTime() - start;
+  return spent < 0 ? 0 : Math.max(0, CLONE_READS_LIMIT_MS - spent);
+};
+
+/** The homes with a clone of one of the sources, and the first clone of another home that the search did not read, or null. */
+const readClones = async (
+  deps: Deps, projects: readonly IndexedProject[], sources: readonly string[], start: number,
+): Promise<{ readonly homes: readonly string[]; readonly unread: string | null }> => {
+  const homes = new Set<string>();
+  const unread: IndexedProject[] = [];
+  let reads = 0;
+  for (const candidate of projects) {
+    const { home, project } = candidate;
+    if (homes.has(home)) continue;
+    const own = await deps.fs.stat(join(project, GIT_ENTRY));
+    if (own.ok && own.value === null) continue;
+    const left = timeLeft(deps, start);
+    if (!own.ok || reads >= MAX_CLONE_READS || left === 0) {
+      unread.push(candidate);
+      continue;
+    }
+    reads += 1;
+    const origin = await readOwnOrigin(deps, project, left);
+    if (!origin.ok) unread.push(candidate);
+    else if (origin.value !== null && sources.includes(await sourceOf(deps, project, origin.value))) homes.add(home);
+  }
+  return { homes: [...homes], unread: unread.find(({ home }) => !homes.has(home))?.project ?? null };
+};
+
+/**
+ * The home with a clone of the repo that the current folder belongs to, or null. `init` clones each project into the factory folder,
+ * so the folder that the project came from is outside it. A clone matches when both origins name the same repo, or when its origin
+ * is the path of `repo`. The search chooses a home only when no other home can match: a clone that it did not read is an error, also when
+ * its home cannot be checked.
+ */
+const homeOfClone = async (
+  deps: Deps,
+  entries: readonly HomeEntry[],
+  repo: string,
+  command: CommandText,
+): Promise<CliResult<string | null>> => {
+  const start = deps.now().getTime();
+  const origin = await readOwnOrigin(deps, repo, CLONE_READS_LIMIT_MS);
+  if (!origin.ok) return ok(null);
+  const sources = [await folderKeyOf(deps, repo), ...(origin.value === null ? [] : [await sourceOf(deps, repo, origin.value)])];
+  const { homes, unread } = await readClones(deps, projectsOf(await withoutGoneHomes(deps, entries)), sources, start);
+  const [home] = homes;
+  if (home === undefined) return ok(null);
+  return homes.length === 1 && unread !== null
+    ? usageError(
+        `the git repo ${repo} is a project of the ${places.folder} ${home}, but the origin of ${unread} was not read, so another ` +
+          `${places.folder} can have it too`,
+        chooseHomeHint(command),
+      )
+    : homeOfMatch(matchOfHomes(homes), `the git repo ${repo} is a project of more than one ${places.folder}`, command);
+};
+
 /**
  * The home of a listed project whose git folder is the common git folder of the current folder, or null. The current folder is then
  * a git work tree of the project that lies outside it, for example a work tree that `git worktree add` made. A project counts when
- * the common git folder is its own `.git` folder, so the check is one git call on the current folder and no call on a project.
+ * the common git folder is its own `.git` folder, so this check is one git call on the current folder and no call on a project. When
+ * no project counts, a clone of the repo decides (`homeOfClone`), and the command names that factory in one line.
  */
-const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command: CommandText): Promise<CliResult<string | null>> => {
+const homeOfRepo = async (deps: Deps, entries: readonly HomeEntry[], command: CommandText): Promise<CliResult<string | null>> => {
   const projects = projectsOf(entries);
   if (projects.length === 0) return ok(null);
   const common = await currentCommonDir(deps);
@@ -309,20 +396,40 @@ const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command
   if (!real.ok) return real;
   if (basename(real.value) !== GIT_ENTRY) return ok(null);
   const repo = dirname(real.value);
-  const present = await presentOf(
+  const candidates = await notGoneOf(
     deps,
     projects.filter(({ project }) => comparable(deps, project) === comparable(deps, repo)),
   );
-  return homeOfMatch(
-    matchOfHomes(present.map(({ home }) => home)),
+  const listed = homeOfMatch(
+    matchOfHomes(candidates.map(({ home }) => home)),
     `the git repo ${repo} belongs to a project of more than one ${places.folder}`,
     command,
   );
+  if (!listed.ok || listed.value !== null) return listed;
+  const cloned = await homeOfClone(deps, entries, repo, command);
+  if (cloned.ok && cloned.value !== null && !namedFor.has(deps)) {
+    namedFor.add(deps);
+    deps.warn(`This folder is a project of the ${places.folder} ${cloned.value}. The command uses that ${program}.`);
+  }
+  return cloned;
+};
+
+/** The homes of the factory list that still hold their config file, or none when the list cannot be read. */
+export const presentHomes = async (deps: Deps): Promise<readonly string[]> => {
+  const path = indexPathOf(deps);
+  const entries = path === null ? ok([]) : await readHomeIndex(deps, path);
+  const homes: string[] = [];
+  for (const entry of entries.ok ? entries.value : []) {
+    const home = entry[homeIndex.keys.home];
+    if (await homeExists(deps, home)) homes.push(home);
+  }
+  return homes;
 };
 
 /**
  * The node home whose project holds the current folder, or null when no entry does. When no project holds the folder, the home
- * whose project has the same git repo as the folder (a work tree of the project outside it). A home that is gone is ignored.
+ * whose project has the same git repo as the folder (a work tree of the project outside it), and then the home with a clone of that
+ * repo. A home that is gone is ignored.
  * An index that cannot be read, and a tie between two homes, are errors that name the file or the homes.
  * `command` is the command that runs: the remedy line of an error names it.
  */
@@ -331,5 +438,5 @@ export const findHomeInIndex = async (deps: Deps, command: CommandText): Promise
   if (!entries.ok || entries.value === null) return entries.ok ? ok(null) : entries;
   const holding = await homeHoldingCwd(deps, entries.value, command);
   if (!holding.ok || holding.value !== null) return holding;
-  return homeOfWorkTree(deps, entries.value, command);
+  return homeOfRepo(deps, entries.value, command);
 };

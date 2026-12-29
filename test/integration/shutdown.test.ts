@@ -1,8 +1,9 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { shellWord } from '../../src/core/shell-word.js';
 import { hasTmux, isAlive, LIFECYCLE_CASE_MS, useLab, waitUntilEnded } from './lifecycle-lab.js';
-import { loadNote } from './load.js';
+import { loadNote, scaled } from './load.js';
 
 if (!hasTmux) console.warn('shutdown.test.ts is skipped: tmux 3.0 or newer is not installed.');
 
@@ -29,6 +30,34 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     expect((await lab.box.git(lab.stateOf(), ['log', '--format=%H'])).stdout).toBe(log);
   }, LIFECYCLE_CASE_MS);
 
+  it('names a pane that a person opened, with its program, and no pane that factory opened', async () => {
+    await lab.node();
+    const made = await lab.tmux(['new-window', '-d', '-t', '=demo:', '-n', 'bench', '-P', '-F', '#{pane_id}', 'sleep', '300']);
+    expect(made.code, made.stderr).toBe(0);
+
+    const result = await lab.factory('shutdown');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`Panes that end with the session: ${made.stdout.trim()} (sleep).\n`);
+    expect(await lab.hasSession('demo')).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
+  it('names the empty pane of the workers window when a person runs a shell script in it', async () => {
+    await lab.node();
+    const listed = await lab.tmux(['list-panes', '-s', '-t', '=demo:', '-F', '#{pane_id} #{@factory_spare}']);
+    const [spare = ''] = listed.stdout.split('\n').find((line) => line.endsWith(' 1'))?.split(' ') ?? [];
+    expect(spare).toMatch(/^%\d+$/);
+    const script = join(lab.outDir, 'job.sh');
+    await writeFile(script, `#!/bin/bash\necho started > ${shellWord(join(lab.outDir, 'job-started'))}\nsleep 300\n`);
+    await chmod(script, 0o755);
+    expect((await lab.tmux(['send-keys', '-t', spare, shellWord(script), 'Enter'])).code).toBe(0);
+    await lab.waitForFile('job-started');
+
+    const result = await lab.factory('shutdown');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`Panes that end with the session: ${spare} (bash).\n`);
+    expect(await lab.hasSession('demo')).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
   it('ends the program of the coordinator pane with TERM before it ends the session', async () => {
     await writeFile(join(lab.outDir, 'record-term-demo'), '');
     await lab.node();
@@ -38,6 +67,24 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     expect(result.stdout).toContain('Ended the tmux session demo.');
     expect(await lab.hasSession('demo')).toBe(false);
     expect(await readFile(join(lab.outDir, 'termed-demo'), 'utf8')).toBe('termed\n');
+  }, LIFECYCLE_CASE_MS);
+
+  it('names the unsent text of the input box of a worker and of the coordinator, with the pane', async () => {
+    await writeFile(join(lab.outDir, 'draft-alpha'), 'half a thought');
+    await writeFile(join(lab.outDir, 'draft-demo'), 'ask the owner');
+    await lab.node();
+    const alpha = (await lab.livePaneOf('alpha'))?.pane ?? '';
+    const coordinator = await lab.coordinatorPane();
+    for (const [pane, draft] of [[alpha, 'half a thought'], [coordinator, 'ask the owner']] as const) {
+      await expect.poll(async () => (await lab.tmux(['capture-pane', '-p', '-t', pane])).stdout, { timeout: scaled(10_000) }).toContain(draft);
+    }
+
+    const result = await lab.factory('shutdown');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain(
+      `Deleted the draft in the input box of ${alpha}: half a thought\nDeleted the draft in the input box of ${coordinator}: ask the owner\n`,
+    );
+    expect(await lab.hasSession('demo')).toBe(false);
   }, LIFECYCLE_CASE_MS);
 
   it('says that nothing runs and exits 0 when no session runs, also on a second run', async () => {

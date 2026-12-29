@@ -806,7 +806,7 @@ describe('home index: finding the home of a folder', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     if (result.ok) return;
     expect(result.error.message).toContain(`is in a project of more than one factory folder: ${HOME_B}, ${HOME_A}`);
-    expect(result.error.hint).toBe('Run "factory node" again with --home DIR to choose one.');
+    expect(result.error.hint).toBe('Run "factory node" again in the factory folder that you want, or with --home DIR.');
   });
 
   it('gives null when no entry holds the folder', async () => {
@@ -837,6 +837,22 @@ describe('home index: finding the home of a folder', () => {
   it('exits 2 and names both homes when two homes list the same project', async () => {
     const deps = withIndex([entry(HOME_A, ['/w/web']), entry(HOME_B, ['/w/web'])], { cwd: '/w/web/src' });
     const result = await findHomeInIndex(deps, commands.node);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
+    if (result.ok) return;
+    expect(result.error.message).toContain(HOME_A);
+    expect(result.error.message).toContain(HOME_B);
+  });
+
+  it('chooses no factory folder when a second one of the same project cannot be checked', async () => {
+    const deps = withIndex([entry(HOME_A, ['/w/web']), entry(HOME_B, ['/w/web'])], { cwd: '/w/web/src' });
+    const unreadable: Deps = {
+      ...deps,
+      fs: {
+        ...deps.fs,
+        stat: async (path) => path === `${HOME_B}/factory.yaml` ? failure(`cannot stat ${path}: EIO`) : deps.fs.stat(path),
+      },
+    };
+    const result = await findHomeInIndex(unreadable, commands.node);
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
     if (result.ok) return;
     expect(result.error.message).toContain(HOME_A);

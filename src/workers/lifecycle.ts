@@ -1,13 +1,27 @@
 import { err, ok } from '../core/result.js';
 import { failure, notReady, type CliError, type CliResult } from '../cli/errors.js';
+import { readEndingDraft } from '../comms/typing.js';
 import type { Deps } from '../core/deps.js';
 import { killSessionArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, env, roles, type CommandName } from '../names.js';
-import { readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
-import { readCoordinatorPane } from './panes.js';
+import { readOwnCoordinatorSession, readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
+import { readCoordinatorPane, readOtherPanes, type OtherPane } from './panes.js';
 import type { WorkerRecord } from './registry.js';
-import { requireOtherPane, stopStateText, stopWorker, terminatePane, type StopOutcome } from './stop.js';
+import {
+  deletedDraftLine,
+  requireOtherPane,
+  stopCaseOf,
+  stopCaseText,
+  stopDrafts,
+  stopStateText,
+  stopWorker,
+  terminatePane,
+  warnDraftAtRisk,
+  type PaneDraft,
+  type StopOutcome,
+} from './stop.js';
+import type { StopCase } from '../names.js';
 
 /**
  * The shared steps of `shutdown`, `restart` and `reboot` (design 4.11, "The lifecycle verbs"). A command reads the list of the
@@ -103,6 +117,15 @@ export const stopWorkers = async (deps: Deps, request: StopAllRequest): Promise<
   return { stopped, fault: null };
 };
 
+/** The drafts that went with the sessions of the stopped workers. */
+export const workerDrafts = (stopped: readonly StoppedWorker[]): readonly PaneDraft[] =>
+  stopped.flatMap(({ outcome }) => stopDrafts(outcome));
+
+/** Names at once the drafts that went with ended sessions, for a run whose result does not hold them. */
+export const warnDrafts = (deps: Deps, drafts: readonly PaneDraft[]): void => {
+  for (const draft of drafts) deps.warn(deletedDraftLine(draft));
+};
+
 /** The same error, with the workers that stopped before it: a person then knows what runs and what does not. */
 const withStopped = (error: CliError, stopped: readonly StoppedWorker[]): CliError => ({
   ...error,
@@ -134,14 +157,47 @@ export const rebootFault = (error: CliError, stopped: readonly StoppedWorker[], 
 const faultBeforeEnd = (command: CommandName, error: CliError, stopped: readonly StoppedWorker[]): CliError =>
   command === commands.reboot ? rebootFault(error, stopped, false) : withStopped(error, stopped);
 
+/** The state of a coordinator that the command stops, read before the signal. Null is a state that is not known. */
+export interface CoordinatorStop {
+  readonly state: StopCase | null;
+}
+
+/** The draft in the input box of the coordinator pane. */
+export interface CoordinatorDraft extends PaneDraft {
+  /** False for the pane of the caller, which gets no signal: its box goes when the session ends. */
+  readonly gone: boolean;
+}
+
+/** What ended with a session, or ends next. */
+export interface EndReport {
+  readonly stopped: readonly StoppedWorker[];
+  /** Null when the coordinator got no signal. */
+  readonly coordinator: CoordinatorStop | null;
+  /** The panes that are not panes of factory. Null when tmux could not list them. */
+  readonly otherPanes: readonly OtherPane[] | null;
+  /** Null when the read showed no draft. */
+  readonly coordinatorDraft: CoordinatorDraft | null;
+}
+
 export interface EndRequest extends StopAllRequest {
   /** The command that ends the session. A fault names it in the remedy. */
   readonly command: CommandName;
   /**
-   * Called with the workers that stopped, right before the session ends. A command that runs in a pane of the session needs it: the
-   * end of the session ends the command, so the command can not report after the end.
+   * Called with the report, right before the session ends. A command that runs in a pane of the session needs it: the end of the
+   * session ends the command, so the command can not report after the end.
    */
-  readonly beforeEnd?: (stopped: readonly StoppedWorker[]) => void;
+  readonly beforeEnd?: (report: EndReport) => void;
+}
+
+/** The result of the stop of the coordinator. */
+interface CoordinatorRun {
+  /** The pane that tmux shows as the coordinator pane, or null. */
+  readonly paneId: string | null;
+  /** Null when the command tried no stop. */
+  readonly stop: CoordinatorStop | null;
+  /** Null for no draft, and for a program that did not end: a warning named its draft already. */
+  readonly draft: CoordinatorDraft | null;
+  readonly fault: CliError | null;
 }
 
 /**
@@ -151,31 +207,69 @@ export interface EndRequest extends StopAllRequest {
  * a pane whose program ended. The pane of the caller gets none either: the signal would end the command before it reports, so the
  * caller reports first (`beforeEnd`) and the end of the session ends the pane. A program that does not end is a failure (exit 1)
  * that names the pane and the process, and the session stays: the command run again ends it. The command never sends KILL.
+ * The state is read before the signal. A line that can not be read gives the state that is not known, and never stops the end.
+ * The input box of a live pane is read once, the pane of the caller too, for the draft that goes with the session.
  */
-const stopCoordinator = async (deps: Deps, session: string, command: CommandName): Promise<CliResult<void>> => {
+const stopCoordinator = async (deps: Deps, request: EndRequest): Promise<CoordinatorRun> => {
+  const { home, session, command } = request;
   const read = await readCoordinatorPane(deps, session);
-  if (!read.ok) return failure(read.error.message, `Run "${commandText(command)}" again.`);
+  if (!read.ok) {
+    const fault = failure(read.error.message, `Run "${commandText(command)}" again.`).error;
+    return { paneId: null, stop: null, draft: null, fault };
+  }
   const pane = read.value;
-  if (pane === null || pane.dead || deps.env[env.tmuxPane] === pane.paneId) return ok(undefined);
-  return terminatePane(deps, pane, command);
+  if (pane === null || pane.dead) return { paneId: pane?.paneId ?? null, stop: null, draft: null, fault: null };
+  const own = deps.env[env.tmuxPane] === pane.paneId;
+  const seen = own ? null : await readOwnCoordinatorSession(deps, home);
+  const text = await readEndingDraft(deps, pane.paneId);
+  const draft = text === null ? null : { pane: pane.paneId, text, gone: !own };
+  if (seen === null) return { paneId: pane.paneId, stop: null, draft, fault: null };
+  const stop = { state: seen.ok ? stopCaseOf(seen.value) : null };
+  const ended = await terminatePane(deps, pane, command);
+  if (ended.ok) return { paneId: pane.paneId, stop, draft, fault: null };
+  warnDraftAtRisk(deps, ended.error, pane.paneId, text);
+  return { paneId: pane.paneId, stop, draft: null, fault: ended.error };
+};
+
+/** A fault after the stop of a coordinator that was busy, or in a state that is not known, names that stop too. */
+const withCoordinator = (error: CliError, stop: CoordinatorStop | null): CliError => {
+  const state = stop === null ? '' : stopCaseText(stop.state);
+  return state === ''
+    ? error
+    : { ...error, message: `${error.message}. The command tried to stop the ${roles.coordinator}${state}` };
 };
 
 /**
  * Ends the session of the node after the checks: each worker stops (`stopWorkers`), the program of the coordinator pane gets TERM
  * (`stopCoordinator`), and the session ends by its exact name. A fault of the end leaves a session with no worker, and the command
- * run again ends it. A fault at any step names the workers that stopped before it. The value is the stop outcome of each worker.
+ * run again ends it. A fault at any step names the workers that stopped before it, and a fault after the signal to a busy
+ * coordinator names that too. The value names what ended: the workers, the coordinator and the other panes, which are listed
+ * right before the end. A fault also warns of the drafts that went with the ended sessions, unless `beforeEnd` named them.
  */
-export const endSession = async (deps: Deps, request: EndRequest): Promise<CliResult<readonly StoppedWorker[]>> => {
+export const endSession = async (deps: Deps, request: EndRequest): Promise<CliResult<EndReport>> => {
   const { session, command, beforeEnd } = request;
   const run = await stopWorkers(deps, request);
-  if (run.fault !== null) return err(faultBeforeEnd(command, run.fault, run.stopped));
-  const coordinator = await stopCoordinator(deps, session, command);
-  if (!coordinator.ok) return err(faultBeforeEnd(command, coordinator.error, run.stopped));
-  beforeEnd?.(run.stopped);
+  if (run.fault !== null) {
+    warnDrafts(deps, workerDrafts(run.stopped));
+    return err(faultBeforeEnd(command, run.fault, run.stopped));
+  }
+  const coordinator = await stopCoordinator(deps, request);
+  const fault = (error: CliError) => err(withCoordinator(faultBeforeEnd(command, error, run.stopped), coordinator.stop));
+  const gone = [...workerDrafts(run.stopped), ...(coordinator.draft?.gone === true ? [coordinator.draft] : [])];
+  if (coordinator.fault !== null) {
+    warnDrafts(deps, gone);
+    return fault(coordinator.fault);
+  }
+  const others = await readOtherPanes(deps, session, coordinator.paneId);
+  const report: EndReport = {
+    stopped: run.stopped, coordinator: coordinator.stop, otherPanes: others.ok ? others.value : null,
+    coordinatorDraft: coordinator.draft,
+  };
+  beforeEnd?.(report);
   const ended = await tmuxStep(deps, killSessionArgs(session));
   if (!ended.ok) {
-    const fault = failure(ended.error.message, `Run "${commandText(command)}" again.`);
-    return err(faultBeforeEnd(command, fault.error, run.stopped));
+    if (beforeEnd === undefined) warnDrafts(deps, gone);
+    return fault(failure(ended.error.message, `Run "${commandText(command)}" again.`).error);
   }
-  return ok(run.stopped);
+  return ok(report);
 };

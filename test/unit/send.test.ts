@@ -5,9 +5,10 @@ import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
-import { createFakeDeps, exited, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
+import { gitHandler } from '../helpers/git-fake.js';
 import { seedConfig } from '../helpers/sample-config.js';
-import { recordedScreen } from '../helpers/screens.js';
+import { boxedScreen, draftScreen, promptLine, recordedScreen } from '../helpers/screens.js';
 import { captureSink } from '../helpers/sink.js';
 import { tokensOf } from '../helpers/token-budget.js';
 
@@ -29,6 +30,8 @@ const pathOf = (sessionId: string) => `${home}/.claude/projects/-placeholder-pro
 interface Options {
   readonly rows?: (list: number, chains: number) => readonly Row[] | null;
   readonly screen?: () => string;
+  /** What the read of the screen with its escape codes gives, or null for a read that fails. Default: an empty input box. */
+  readonly styled?: (read: number) => string | null;
   readonly tmuxFault?: 'mode' | 'choices' | 'other-prompt' | 'no-box' | 'read' | 'chain';
   readonly proof?: (read: number, input: string | undefined) => readonly object[];
   readonly failedProof?: number;
@@ -37,6 +40,7 @@ interface Options {
   readonly ownPane?: string;
   readonly stateHome?: string;
   readonly workers?: readonly string[];
+  readonly git?: RunHandler;
 }
 
 const screenOf = (fault: Options['tmuxFault']): string => {
@@ -48,11 +52,14 @@ const screenOf = (fault: Options['tmuxFault']): string => {
   }
 };
 
+const isStyledRead = ({ args }: { readonly args: readonly string[] }) => args[0] === 'capture-pane' && args.includes('-e');
+
 const keyCalls = (deps: FakeDeps) => deps.calls.filter(({ args }) => args.includes('send-keys') || args.includes('paste-buffer'));
 
 const fixture = (options: Options = {}) => {
   let list = 0;
   let reads = 0;
+  let styledReads = 0;
   let rows: readonly Row[] = [];
   let typedAt = now;
   let input: string | undefined;
@@ -68,6 +75,7 @@ const fixture = (options: Options = {}) => {
       rows = current;
       return exited(0, JSON.stringify(rows.map((row) => ({ ...valid, ...row }))));
     }
+    if (command === 'git' && options.git !== undefined) return options.git(call);
     if (command === 'ps') return exited(0, rows.flatMap(({ pid = valid.pid, stat = 'S+' }) => stat === null ? [] : [`${pid} 1 ${stat}`]).join('\n'));
     switch (args[0]) {
       case 'list-panes':
@@ -76,6 +84,11 @@ const fixture = (options: Options = {}) => {
       case 'show-options': return exited(0, cwd);
       case 'display-message': return exited(0, options.tmuxFault === 'mode' ? '1' : '0');
       case 'capture-pane':
+        if (args.includes('-e')) {
+          styledReads += 1;
+          const styled = options.styled === undefined ? draftScreen('') : options.styled(styledReads);
+          return styled === null ? exited(1, '', 'gone') : exited(0, styled);
+        }
         return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0, options.screen?.() ?? screenOf(options.tmuxFault));
       case 'load-buffer':
       case 'send-keys':
@@ -457,6 +470,34 @@ it('saves the exact input in the worker inbox before it types the pointer', asyn
   expect(chains()[0]?.input).toBe(filePointer(path));
 });
 
+describe('from the folder that a factory cloned its project from', () => {
+  const factory = '/placeholder/factory';
+  const clone = `${factory}/project`;
+  const origin = 'https://github.com/acme/project.git';
+  const cloned = (options: Options) => {
+    const made = fixture({ ...options, git: gitHandler({ repos: { [cwd]: { origin }, [clone]: { origin } } }).handler });
+    seedConfig(made.deps, factory);
+    for (const dir of [`${cwd}/.git`, `${clone}/.git`]) made.deps.seedDir(dir);
+    registerRoot(made.deps, factory, 'demo', [clone]);
+    return made;
+  };
+
+  it('names the factory for a short worker ID', async () => {
+    const { deps, send } = cloned({ rows: () => [{ name: 'demo_a1' }] });
+    await send();
+    expect(deps.warned).toEqual([`This folder is a project of the factory folder ${factory}. The command uses that factory.`]);
+  });
+
+  it.each([
+    ['a pane that gets a task file', ['%1', 'One.\nTwo.'], [{ name: 'foreign' }], 'SENT %1\n'],
+    ['an exact name that ends another name', ['foreign', text], [{ name: 'foreign' }, { name: 'x_foreign', pid: 4102, pane: '%2' }], 'SENT foreign\n'],
+  ])('names no factory for %s, because the session is not from it', async (_name, args, rows, out) => {
+    const { deps, send } = cloned({ rows: () => rows, proof: pointerProof });
+    await send(args, 0, out);
+    expect(deps.warned).toEqual([]);
+  });
+});
+
 it('accepts a slow pipe on standard input', async () => {
   const input = new PassThrough();
   const stdin = process.stdin;
@@ -676,4 +717,160 @@ it('explains the ID and the effects of this command', async () => {
   expect(help).toContain('--clear does not check pushed work or resume notes.');
   expect(help).toContain('$() and backticks in the text run in the shell of the caller.');
   expect(help).toContain('The session treats the text as text from its user.');
+});
+
+describe('a draft in the input box that the keys delete', () => {
+  const draft = 'half a thought';
+  /** The cursor after the last typed character, as Claude Code draws it. */
+  const cursor = '\u001b[7m \u001b[0m';
+  const atEnd = (words = draft) => draftScreen(`${words}${cursor}`);
+  const deleted = (words = draft) => `Deleted the draft in the input box of %1: ${words}\n`;
+  const maybe = (words = draft) => `The draft in the input box of %1 may be deleted: ${words}\n`;
+  const sends = (styled: string | null, out: string, options: Options = {}) =>
+    fixture({ styled: () => styled, ...options }).send(['a1', text], 0, `SENT a1\n${out}`);
+  const oldDraft = 'UNCONFIRMED a1: an old draft went with the text. Do not send again. Run "factory look a1"\n';
+
+  it('is named with the pane and its text', async () => {
+    await sends(atEnd(), deleted());
+  });
+
+  it('is read once, before the check of the mode and the last screen check, which stands directly before the keys', async () => {
+    const { send, deps } = fixture({ styled: () => atEnd() });
+    await send(['a1', text], 0, `SENT a1\n${deleted()}`);
+    const tmux = deps.calls.filter(({ command }) => command === 'tmux');
+    expect(tmux.filter(isStyledRead).map(({ args }) => args)).toEqual([['capture-pane', '-e', '-p', '-t', '%1']]);
+    const keys = tmux.findIndex(({ args }) => args.includes('paste-buffer'));
+    expect(tmux.slice(keys - 3, keys).map(({ args }) => args.slice(0, -1))).toEqual([
+      ['capture-pane', '-e', '-p', '-t'], ['display-message', '-p', '-t', '%1'], ['capture-pane', '-p', '-t'],
+    ]);
+  });
+
+  it('is in the JSON document', async () => {
+    await fixture({ styled: () => atEnd() }).send(['a1', text, '--json'], 0,
+      '{\n  "schema": "factory.send/v1",\n  "status": "sent",\n  "reason": null,\n  "pane": "%1",\n' +
+      '  "drafts": [\n    {\n      "text": "half a thought",\n      "deleted": true\n    }\n  ]\n}\n');
+  });
+
+  it('is named with --quiet too', async () => {
+    await fixture({ styled: () => atEnd() }).send(['a1', text, '--quiet'], 0, `SENT a1\n${deleted()}`);
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['only the cursor', cursor],
+    ['a dim hint', '\u001b[2mTry "edit a file"\u001b[0m'],
+    ['a dim hint with the cursor on its first character', '\u001b[7mT\u001b[0;2mry "edit a file"\u001b[0m'],
+  ])('is not claimed for a box that holds %s', async (_case, rest) => {
+    await sends(draftScreen(rest), '');
+  });
+
+  it('is not claimed for a dim hint that takes two rows', async () => {
+    await sends(boxedScreen(promptLine('\u001b[7mT\u001b[0;2mry "edit a file" or ask'), '  what the code does\u001b[0m'), '');
+  });
+
+  it.each([
+    ['before the cursor and a dim suggestion', 'fix the\u001b[7m \u001b[27m\u001b[2mtests\u001b[0m', 'fix the'],
+    ['before the cursor on the first character of a suggestion', 'fix \u001b[7mt\u001b[0;2mests\u001b[0m', 'fix'],
+    ['before a space and the cursor', `fix the ${cursor}`, 'fix the'],
+    ['in wide characters', `\u6771\u4eac${cursor}`, '\u6771\u4eac'],
+    ['in a colour whose numbers are not attributes', `\u001b[38;2;2;7;2mred words\u001b[39m${cursor}`, 'red words'],
+    ['after a dim style that ended', `\u001b[2m\u001b[22mplain words${cursor}`, 'plain words'],
+  ])('is named as deleted when it stands %s', async (_case, rest, words) => {
+    await sends(draftScreen(rest), deleted(words));
+  });
+
+  it.each([
+    ['the cursor on its one character', '\u001b[7my\u001b[0m', 'y'],
+    ['the cursor in its middle', 'ab\u001b[7mc\u001b[27mde', 'abcde'],
+    ['the cursor on its last character', 'ab\u001b[7mc\u001b[0m', 'abc'],
+    ['no cursor', 'plain words', 'plain words'],
+  ])('is named as maybe deleted for %s', async (_case, rest, words) => {
+    await sends(draftScreen(rest), maybe(words));
+  });
+
+  const long = 'count the boxes in the store room and then write the count in the list of the week, '.repeat(2).slice(0, 153).trim();
+
+  it.each([
+    ['wraps', boxedScreen(promptLine(long.slice(0, 77)), `  ${long.slice(78)}${cursor}`), `${long.slice(0, 77)} ${long.slice(78)}`],
+    ['has two lines', boxedScreen(promptLine('first line'), `  second line${cursor}`), 'first line second line'],
+    ['has an empty line', boxedScreen(promptLine('first line'), '', `  third${cursor}`), 'first line third'],
+    ['starts with an empty line', boxedScreen(promptLine(''), `  second${cursor}`), 'second'],
+    ['ends with an empty line', boxedScreen(promptLine('first'), `  ${cursor}`), 'first'],
+  ])('is named whole, as maybe deleted, when it %s', async (_case, styled, words) => {
+    await sends(styled, maybe(words));
+  });
+
+  it('is named up to the length limit of a typed line', async () => {
+    await sends(atEnd('x'.repeat(4_100)), deleted('x'.repeat(4_000)));
+  });
+
+  it.each([
+    ['no input box', 'first\n$ '],
+    ['a read that fails', null],
+  ])('is not claimed for %s, and the text is sent', async (_case, styled) => {
+    await sends(styled, '');
+  });
+
+  it('is named as maybe deleted when it went with the text', async () => {
+    await fixture({ styled: () => atEnd(), proof: () => [record(`${draft}${text}`)] })
+      .send(['a1', text], 1, `${oldDraft}${maybe()}`);
+  });
+
+  it('is not claimed when no keys went', async () => {
+    await fixture({ styled: () => atEnd(), tmuxFault: 'choices' }).send(['a1', text], 3,
+      'NOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n', 0);
+  });
+
+  it('is named when the keys fail and the clean-up clears the line', async () => {
+    await fixture({ styled: () => atEnd(), tmuxFault: 'chain' }).send(['a1', text], 1,
+      `UNCONFIRMED a1: tmux load-buffer failed (exit code 1); the input line of pane %1 was cleared, with any draft in it. Do not send again. Run "factory look a1"\n${deleted()}`);
+  });
+
+  it('is named as maybe deleted when the keys and the clean-up fail', async () => {
+    let screens = 0;
+    await fixture({ styled: () => atEnd(), tmuxFault: 'chain',
+      screen: () => { screens += 1; return screens === 1 ? recordedScreen('numbered') : '❯ 1. Yes\n  2. No'; } }).send(['a1', text], 1,
+      'UNCONFIRMED a1: tmux load-buffer failed (exit code 1); the input line of pane %1 may still hold text. Do not send again. Run "factory look a1"\n' +
+      maybe());
+  });
+
+  const clearedRows: Options['rows'] = (_list, count) => count > 0 ? [{ sessionId: nextId }] : [{}];
+
+  it.each([
+    ['both sends find one', ['first draft', 'second draft'], `${deleted('first draft')}${deleted('second draft')}`],
+    ['only the second send finds one', ['', 'second draft'], deleted('second draft')],
+  ])('is one line for each with --clear when %s', async (_case, drafts, lines) => {
+    await fixture({ rows: clearedRows, styled: (read) => atEnd(drafts[read - 1] ?? '') })
+      .send(['a1', text, '--clear'], 0, `SENT a1\n${lines}`, 2);
+  });
+
+  it('is named when the clear has no proof and the text is not sent', async () => {
+    await fixture({ styled: () => atEnd() }).send(['a1', text, '--clear'], 1,
+      `CLEAR UNCONFIRMED a1, text NOT SENT: no new session after /clear. Run "factory look a1" before you send again.\n${deleted()}`);
+  });
+
+  it('is named when the session is cleared and the text is not sent', async () => {
+    await fixture({ rows: (_list, count) => count === 0 ? [{}] : [{ sessionId: nextId, stat: 'S' }], styled: () => atEnd() })
+      .send(['a1', text, '--clear'], 1, `CLEARED a1, text NOT SENT. Run "factory look a1" before you send again without --clear\n${deleted()}`);
+  });
+
+  it('is named with --compact and no text', async () => {
+    await fixture({ styled: () => atEnd() })
+      .send(['a1', '--compact'], 0, `SENT a1: /compact keys sent to the pane.\n${deleted()}`);
+  });
+
+  it('of two lines is named as maybe deleted with --compact', async () => {
+    await fixture({ styled: () => boxedScreen(promptLine('first line'), `  second line${cursor}`) })
+      .send(['a1', '--compact'], 0, `SENT a1: /compact keys sent to the pane.\n${maybe('first line second line')}`);
+  });
+
+  it('is one line for each of the two sends with --compact and a text', async () => {
+    await fixture({ styled: (read) => atEnd(read === 1 ? draft : 'later words') })
+      .send(['a1', text, '--compact'], 0, `SENT a1: /compact keys sent to the pane.\nSENT a1\n${deleted()}${deleted('later words')}`, 2);
+  });
+
+  it('is named in the own pane of the caller', async () => {
+    await fixture({ ownPane: '%1', rows: () => [{ status: 'busy' }], styled: () => atEnd() })
+      .send(['%1', '--compact'], 0, `QUEUED %1: /compact keys sent to the pane.\n${deleted()}`);
+  });
 });

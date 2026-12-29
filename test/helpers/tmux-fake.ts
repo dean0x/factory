@@ -22,6 +22,8 @@ export interface PaneFixture {
    * runs the shell. tmux shows these words as the start command of the pane, and no program in the pane can change them.
    */
   readonly command?: readonly string[];
+  /** The program in front in the pane, as `#{pane_current_command}` names it. Default: the file name of `command`, else `zsh`. */
+  readonly currentCommand?: string;
   /**
    * The text that `capture-pane -p` prints for the pane: fixed text, not a screen model. A new line ends the text if it has none.
    * Default: empty, as for a pane with nothing on it.
@@ -179,6 +181,7 @@ interface FakePane {
   dead: boolean;
   readonly cwd: string | null;
   readonly command: readonly string[];
+  readonly currentCommand?: string;
   readonly screen: string;
 }
 
@@ -420,6 +423,7 @@ export const tmuxHandler = (
       dead: more.dead ?? false,
       cwd: more.cwd || null,
       command: more.command ?? [],
+      ...(more.currentCommand === undefined ? {} : { currentCommand: more.currentCommand }),
       screen: more.screen ?? '',
     };
     panes.push(pane);
@@ -447,14 +451,14 @@ export const tmuxHandler = (
 
   for (const [name, home] of Object.entries(fixture.sessions ?? {})) {
     sessions.set(name, home);
-    // The marks that `start` sets: the node on the coordinator pane, and the board on the slot pane.
+    // The marks that `start` sets: the node on the coordinator pane, the board on the slot pane and the empty pane of the workers.
     addPane(name, tmuxNames.windowView, {
       options: { [tmuxNames.optionNode]: name },
       command: fixture.coordinatorCommands?.[name] ?? [],
       ...(fixture.coordinatorScreen === undefined ? {} : { screen: fixture.coordinatorScreen }),
     });
     addPane(name, tmuxNames.windowView, { options: { [tmuxNames.optionSlot]: tmuxNames.slotBoard } });
-    addPane(name, tmuxNames.windowWorkers);
+    addPane(name, tmuxNames.windowWorkers, { options: { [tmuxNames.optionSpare]: '1' } });
     if (endedCoordinators.has(name)) markCoordinatorEnded(name);
   }
   for (const { session, window, ...more } of fixture.panes ?? []) {
@@ -519,6 +523,8 @@ export const tmuxHandler = (
         return pane.session;
       case 'window_name':
         return pane.window;
+      case 'pane_current_command':
+        return pane.currentCommand ?? pane.command[0]?.split('/').at(-1) ?? 'zsh';
       case 'pane_start_command':
         return startCommandText(pane.command);
       default:
@@ -745,10 +751,14 @@ export const tmuxHandler = (
     if (call.command !== 'tmux' || version === null) return missingProgram(call.command);
     const chain = chainOf(call.args);
     let result = exited(0);
+    // As tmux does, a chain prints what each of its commands prints.
+    let printed = '';
     for (const command of chain) {
       result = execute(command, call.input);
       if (!result.ok || result.value.exitCode !== 0) return result;
+      printed += result.value.stdout;
     }
+    result = exited(0, printed);
     const created = chain.find((command) => command[0] === 'new-session');
     if (fixture.programEndsAtOnce === true && created !== undefined) {
       const name = created[created.indexOf('-s') + 1] ?? '';

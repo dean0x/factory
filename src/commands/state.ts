@@ -1,3 +1,4 @@
+import { join, relative } from 'node:path';
 import { usageError, type CliResult } from '../cli/errors.js';
 import { findLostAnswers } from '../board/repair-answers.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
@@ -6,6 +7,7 @@ import { ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
 import { commands, commandLines, commandText, files, flags, flagText, schemaIds, stateCommands, stateRepair } from '../names.js';
 import { recipes, type RecipeRegistry } from '../recipes/index.js';
+import { deletedBackupsText } from '../state/kept-texts.js';
 import { layoutOf } from '../state/layout.js';
 import { listRepair, undoRepair, type LostAnswers } from '../state/repair.js';
 import { openNodeConfig } from './board-open.js';
@@ -57,7 +59,7 @@ const runRepair = async (deps: Deps, options: StateOptions, registry: RecipeRegi
   }
   const undone = await undoRepair(deps, layout, findLostAnswers);
   if (!undone.ok) return undone;
-  const { restored, removed, left, copies, problem, answers } = undone.value;
+  const { restored, removed, left, copies, problem, answers, removedBackups } = undone.value;
   const lines = [...pathLines('Restored:', restored), ...pathLines('Removed:', removed), ...pathLines('Still changed:', left), ...pathLines('Private copies:', copies)];
   if (problem !== null) lines.unshift(textLine(problem));
   if (lines.length === 0) lines.push(textLine(NOTHING));
@@ -67,8 +69,13 @@ const runRepair = async (deps: Deps, options: StateOptions, registry: RecipeRegi
     for (const { text } of notes) deps.warn(text);
   }
   const failed = problem !== null || left.length > 0;
-  return ok({ lines: [...lines, ...notes].map((line) => failed ? { ...line, level: 'fail' } : line),
-    json: { schema, action: stateRepair.undo, restored, removed, left, copies }, warnings: [], failed });
+  const deleted = deletedBackupsText(layout.home, removedBackups);
+  const backupsDir = relative(layout.home, layout.backupsDir);
+  return ok({ lines: [...[...lines, ...notes].map((line): OutLine => failed ? { ...line, level: 'fail' } : line),
+    ...(deleted === null ? [] : [textLine(deleted)])],
+    json: { schema, action: stateRepair.undo, restored, removed, left, copies,
+      ...(removedBackups.length === 0 ? {} : { removedBackups: removedBackups.map((name) => join(backupsDir, name)) }) },
+    warnings: [], failed });
 };
 
 /** `state repair` lists or undoes changes of the board files. */

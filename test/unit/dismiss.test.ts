@@ -25,6 +25,7 @@ import { createFakeDeps, exited, registerRoot, withFailingRemoves, type FakeDeps
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { psPanes } from '../helpers/ps-fake.js';
+import { draftScreen } from '../helpers/screens.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
 import { tmuxHandler, type PaneFixture, type PaneView, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -392,6 +393,276 @@ describe('dismiss: a marked file has an edit', () => {
   });
 });
 
+describe('dismiss: commits that only the work copy names', () => {
+  const REF = `refs/factory/kept/alpha/${OLDER.slice(0, 12)}`;
+  const withOlder = (git: GitFixture = {}, setup: Setup = {}): Promise<Made> =>
+    make({ workers: [{ id: 'alpha' }], ...setup, git: { onlyNamed: { [ALPHA]: [OLDER] }, ...git } });
+  const inputs = (made: Made) => made.git.calls.filter(({ args }) => args.includes('update-ref')).map(({ args, input }) => [args[1], input]);
+
+  it('names them in the dry run and changes no ref', async () => {
+    const made = await withOlder();
+    const output = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(output)).toContain(`Would keep 1 older commit that no branch holds, as ${REF}.`);
+    expect(output.json).toMatchObject({ workers: [{ keptCommits: [{ commit: OLDER, ref: REF }] }] });
+    expect(inputs(made)).toEqual([]);
+    await expectKept(made);
+  });
+
+  it('gives each one a name in the clone before the removal', async () => {
+    const made = await withOlder();
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(inputs(made)).toEqual([[cloneOf('web'), `create ${REF} ${OLDER}\n`]]);
+    const commands = made.git.rawCommands();
+    expect(commands.findIndex((command) => command.includes('update-ref'))).toBeLessThan(commands.findIndex((command) => command.includes('worktree remove')));
+    expect(textOf(output)).toContain(`Kept 1 older commit that no branch holds, as ${REF}. To see one, run "git -C ${cloneOf('web')} log ${REF}".`);
+    expect(output.json).toMatchObject({ workers: [{ keptCommits: [{ commit: OLDER, ref: REF }] }] });
+  });
+
+  it('keeps the work copy when git cannot write the name', async () => {
+    const made = await withOlder({ updateRefFails: { [cloneOf('web')]: 'fatal: cannot lock ref' } });
+    const error = await errorOf(made, { words: ['alpha'], yes: true });
+    expect(error.message).toContain('cannot lock ref');
+    expect(removals(made)).toEqual([]);
+    expect(await recordState(made, 'alpha')).toBe('valid');
+  });
+
+  it('names the kept commit when a later step fails', async () => {
+    const made = await withOlder({ worktreeRemoveFails: { [cloneOf('web')]: 'the work copy is locked' } });
+    const error = await errorOf(made, { words: ['alpha'], yes: true });
+    expect(error.message).toMatch(new RegExp(`Done before this fault: .*as ${REF}`));
+  });
+
+  it('ends nothing when the search for them fails', async () => {
+    const made = await withOlder();
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) =>
+      args.includes('rev-list') ? Promise.resolve(exited(128)) : made.deps.run(command, args, options) };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain(`cannot look for older commits of ${ALPHA}`);
+    await expectKept(made);
+  });
+
+  it('names them in the idle list and after the pick', async () => {
+    const made = await withOlder({}, { piped: 'alpha\n' });
+    const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));
+    expect(made.deps.written.join('')).toContain(`alpha: Would keep 1 older commit that no branch holds, as ${REF}.`);
+    expect(textOf(output)).toContain(`Kept 1 older commit that no branch holds, as ${REF}.`);
+  });
+});
+
+describe('dismiss: the commits that only a pseudo ref of the work copy names', () => {
+  const ASIDE = 'c'.repeat(40);
+  const refOf = (id: string): string => `refs/factory/kept/alpha/${id.slice(0, 12)}`;
+
+  it('gives the commit of MERGE_AUTOSTASH and the one of ORIG_HEAD a name before the removal', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { pseudoRefs: { [ALPHA]: { MERGE_AUTOSTASH: ASIDE, ORIG_HEAD: OLDER } } } });
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain(
+      `Would keep 2 older commits that no branch holds, as ${refOf(ASIDE)}, ${refOf(OLDER)}.`,
+    );
+    await outputOf(made, { words: ['alpha'], yes: true });
+    expect(made.git.calls.find(({ args }) => args.includes('update-ref'))?.input).toBe(
+      `create ${refOf(ASIDE)} ${ASIDE}\ncreate ${refOf(OLDER)} ${OLDER}\n`,
+    );
+  });
+
+  it.each(['MERGE_AUTOSTASH', 'ORIG_HEAD'])('ends nothing when git cannot read %s', async (name) => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    const deps: FakeDeps = { ...made.deps, run: (command, args, options) =>
+      args.at(-1) === name ? Promise.resolve(exited(128)) : made.deps.run(command, args, options) };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain(`cannot read ${name} of ${ALPHA}: git exited with 128`);
+    await expectKept(made);
+  });
+});
+
+describe('dismiss: an unsent draft in the input box of the pane', () => {
+  const withDraft = async (setup: Setup = {}): Promise<Made> =>
+    make({ ...setup, workers: [{ id: 'alpha' }], tmux: { panes: [workerPane('alpha', { screen: draftScreen('half a thought') })] } });
+
+  it('is named in the text and in the JSON document', async () => {
+    const made = await withDraft();
+    const { id } = paneOf(made, 'alpha');
+    const output = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(output)).toContain(`Deleted the draft in the input box of ${id}: half a thought`);
+    expect(output.json).toMatchObject({ workers: [{ drafts: [{ pane: id, text: 'half a thought', deleted: true }] }] });
+  });
+
+  it('is named when a later step fails', async () => {
+    const made = await withDraft({ git: { worktreeRemoveFails: { [cloneOf('web')]: 'the work copy is locked' } } });
+    const { id } = paneOf(made, 'alpha');
+    await errorOf(made, { words: ['alpha'], yes: true });
+    expect(made.deps.warned).toContain(`Deleted the draft in the input box of ${id}: half a thought`);
+  });
+
+  it('may be deleted when the program does not end in the wait, and the error names the signal', async () => {
+    const made = await withDraft();
+    const { id } = paneOf(made, 'alpha');
+    const deps = { ...made.deps, isRunning: () => ok(true) };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain('Done before this fault: sent the signal TERM to the program of the pane.');
+    expect(error.message).not.toContain('Nothing was done');
+    expect(made.deps.warned).toEqual([`The draft in the input box of ${id} may be deleted: half a thought`]);
+  });
+});
+
+describe('dismiss: a pane that does not close after its program ended', () => {
+  it('says that the program ended, and not that nothing was done', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], tmux: { failing: 'kill-pane' } });
+    const { message } = await errorOf(made, { words: ['alpha'], yes: true });
+    expect(message).toContain('Done before this fault: ended the program of the pane. Left: end the pane');
+    expect(message).not.toContain('Nothing was done');
+  });
+});
+
+describe('dismiss: a git repo of its own below tracked files', () => {
+  const stuckOne =
+    'STUCK: 1 file is changed and not saved in Git: lib/.git. lib/.git is a separate git repo. No commit of the work copy holds its commits. ' +
+    `To keep them, move it out of the folder ${ALPHA}. Or delete it yourself.`;
+
+  it.each(['lib/a.txt', 'lib/deep/er/a.txt'])('stops the dry run and the free for the repo in a folder that holds %s', async (tracked) => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { tracked: { [ALPHA]: [tracked, 'top.txt'] } } });
+    made.deps.seedDir(`${ALPHA}/lib/.git`);
+    for (const change of [{}, { yes: true }]) {
+      const output = await outputOf(made, { words: ['alpha'], ...change });
+      expect(output.exitCode).toBe(1);
+      expect(output.lines.filter((line) => line.text.startsWith('STUCK:')).map((line) => line.text)).toEqual([stuckOne]);
+    }
+    await expectKept(made);
+  });
+
+  it('names the changed files and each such repo in one stop, with a step for each kind', async () => {
+    const made = await make({
+      workers: [{ id: 'alpha' }],
+      git: { tracked: { [ALPHA]: ['lib/a.txt', 'web/b.txt'] }, status: { [ALPHA]: ' M top.txt\0' } },
+    });
+    made.deps.seedDir(`${ALPHA}/lib/.git`);
+    made.deps.seedDir(`${ALPHA}/web/.git`);
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain(
+      'STUCK: 3 files are changed and not saved in Git: top.txt, lib/.git, web/.git. Commit it, or delete it yourself. ' +
+        'These are separate git repos: lib/.git, web/.git. No commit of the work copy holds their commits. ' +
+        `To keep them, move each one out of the folder ${ALPHA}. Or delete them yourself.`,
+    );
+  });
+
+  it('leaves a submodule alone: git knows it, and no tracked file is below it', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { tracked: { [ALPHA]: ['lib/sub', 'lib/a.txt'] } } });
+    made.deps.seed(`${ALPHA}/lib/sub/.git`, 'gitdir: elsewhere\n');
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).not.toContain('STUCK:');
+  });
+
+  it('says that it did not look in each folder when git names more tracked files than it reads', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], git: { lsFilesOverflow: true } });
+    const line = 'Factory did not look for a separate git repo in the folders of the tracked files: the list is too large.';
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain(line);
+    expect(textOf(await outputOf(made, { words: ['alpha'], yes: true }))).toContain(line);
+  });
+});
+
+describe('dismiss: a git repo of its own in an ignored folder', () => {
+  const withRepo = async (setup: Setup = {}): Promise<Made> => {
+    const made = await make({ workers: [{ id: 'alpha' }], ...setup, git: { ...setup.git, ignoredFiles: { [ALPHA]: ['vendor/', 'local.env'] } } });
+    made.deps.seed(`${ALPHA}/vendor/deep/lib/.git/HEAD`, 'ref: refs/heads/main\n');
+    made.deps.seed(`${ALPHA}/vendor/other/a.txt`, 'text');
+    return made;
+  };
+
+  it('names the repo and the step in the dry run, and the repo again after the free', async () => {
+    const made = await withRepo();
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(dry)).toContain(
+      'The removal deletes 2 ignored files: vendor/, local.env. The removal deletes 1 separate git repo in the ignored folders: vendor/deep/lib. ' +
+        'To keep it, move it out of the work copy.',
+    );
+    expect(dry.json).toMatchObject({ workers: [{ ignoredRepos: ['vendor/deep/lib'] }] });
+    const freed = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(freed)).toContain('The removal deleted 1 separate git repo in the ignored folders: vendor/deep/lib.');
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ ignoredRepos: ['vendor/deep/lib'] }] });
+  });
+
+  it('names the repo in the idle list', async () => {
+    const made = await withRepo({ piped: '\n' });
+    const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));
+    expect(made.deps.written.join('')).toContain('1 separate git repo in the ignored folders: vendor/deep/lib.');
+    expect(output.json).toMatchObject({ workers: [{ ignoredRepos: ['vendor/deep/lib'] }] });
+  });
+
+  it('names a repo below an ignored folder that is not in the capped list', async () => {
+    const files = [...Array.from({ length: 20 }, (_, index) => `file-${index}`), 'vendor/'];
+    const made = await make({ workers: [{ id: 'alpha' }], git: { ignoredFiles: { [ALPHA]: files } } });
+    made.deps.seedDir(`${ALPHA}/vendor/.git`);
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).toContain('1 separate git repo in the ignored folders: vendor.');
+  });
+
+  it('says that it could not look in each folder when one is not readable, and still frees the worker', async () => {
+    const made = await withRepo();
+    const deps: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, list: (path) => path === `${ALPHA}/vendor/other`
+      ? Promise.resolve(failure('cannot list this folder')) : made.deps.fs.list(path) } };
+    const output = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(textOf(output)).toContain('vendor/deep/lib. Factory could not look for a separate git repo in each ignored folder.');
+    expect(output.json).toMatchObject({ freed: true, workers: [{ ignoredReposUnsearched: true }] });
+  });
+
+  it('names the repo that is gone after a removal that failed part way', async () => {
+    const made = await withRepo({ git: { worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args.includes('worktree') && args.includes('remove')) await made.deps.fs.remove(`${ALPHA}/vendor/deep`);
+      return made.deps.run(command, args, options);
+    } };
+    const { message } = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(message).toContain('The removal deleted 1 separate git repo in the ignored folders: vendor/deep/lib.');
+    expect(message).toContain('Files in these ignored folders can be gone too: vendor/.');
+  });
+});
+
+describe('dismiss: an open "git am" of the work copy', () => {
+  const folder = `${adminOf('alpha')}/rebase-apply`;
+  const withPatches = async (marker: string, setup: Setup = {}): Promise<Made> => {
+    const made = await make({ workers: [{ id: 'alpha' }], ...setup, git: { gitDirs: { [ALPHA]: adminOf('alpha') } } });
+    for (const name of [marker, '0002', '0001', 'next']) made.deps.seed(`${folder}/${name}`, '1\n');
+    return made;
+  };
+
+  it('names the patches in the dry run and after the free', async () => {
+    const made = await withPatches('applying');
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(dry)).toContain(`The removal deletes the patches of the open "git am" in ${folder}: 0001, 0002.`);
+    expect(dry.json).toMatchObject({ workers: [{ patches: ['0001', '0002'] }] });
+    const freed = await outputOf(made, { words: ['alpha'], yes: true });
+    expect(textOf(freed)).toContain(`The removal deleted the patches of the open "git am" in ${folder}: 0001, 0002.`);
+    expect(freed.json).toMatchObject({ freed: true, workers: [{ patches: ['0001', '0002'] }] });
+  });
+
+  it('names the patches in the idle list and after the pick', async () => {
+    const made = await withPatches('applying', { piped: 'alpha\n' });
+    const output = await outputOf(made, { idle: true }, portOf({ alpha: NONE }));
+    expect(made.deps.written.join('')).toContain(`alpha: The removal deletes the patches of the open "git am" in ${folder}: 0001, 0002.`);
+    expect(textOf(output)).toContain(`The removal deleted the patches of the open "git am" in ${folder}: 0001, 0002.`);
+  });
+
+  it('names them as deleted when a removal fails after git deleted its own folder of the work copy', async () => {
+    const made = await withPatches('applying');
+    let removed = false;
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args.includes('worktree')) {
+        removed = true;
+        await made.deps.fs.remove(folder);
+        return exited(128, '', 'error: failed to delete the folder\n');
+      }
+      return removed && args.includes('--is-inside-work-tree') && args.includes(ALPHA)
+        ? exited(128, '', 'fatal: not a git repository (or any of the parent directories): .git\n')
+        : made.deps.run(command, args, options);
+    } };
+    const error = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(error.message).toContain(`The removal deleted the patches of the open "git am" in ${folder}: 0001, 0002.`);
+  });
+
+  it('says nothing for the folder of a rebase', async () => {
+    const made = await withPatches('rebasing');
+    const dry = await outputOf(made, { words: ['alpha'] });
+    expect(textOf(dry)).not.toContain('git am');
+    expect(dry.json).toMatchObject({ workers: [{ patches: [] }] });
+  });
+});
+
 describe('dismiss ID: the dry run', () => {
   it('says what it would end and free, and changes nothing', async () => {
     const made = await make({ workers: [{ id: 'alpha' }] });
@@ -428,7 +699,7 @@ describe('dismiss ID: the dry run', () => {
     expect(JSON.stringify(made.tmux.panes())).toBe(panesBefore);
     // Every git command reads.
     for (const command of made.git.commands()) {
-      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|(?:--no-optional-locks )?status|ls-files|for-each-ref|stash list)/);
+      expect(command.replace(`-c ${FILE_MONITOR_OFF_WORD} `, '')).toMatch(/^(rev-parse|symbolic-ref --quiet|(?:--no-optional-locks )?status|ls-files|for-each-ref|stash list|rev-list)/);
     }
     await expectKept(made);
   });
@@ -608,7 +879,7 @@ describe('dismiss ID: the work that the removal would lose', () => {
     [
       'the commits are on no branch',
       { headBranches: { [ALPHA]: null } },
-      `the commit ${HEAD.slice(0, 12)} is on no branch. Put it on a branch with "git -C ${ALPHA} switch -c NAME".`,
+      `the commit ${HEAD.slice(0, 12)} is on no branch. Put it on a branch with "git -C ${ALPHA} branch NAME ${HEAD}".`,
     ],
   ];
 
@@ -868,6 +1139,32 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
     seedFiles(made);
     return made;
   };
+  it('says where the rest of the files is after a removal that ended in the middle, and how to finish', async () => {
+    const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: ['data/', 'local.env'] }, worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
+    made.deps.seed(`${ALPHA}/data/part.db`, 'one');
+    let began = false;
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args.includes('worktree') && args.includes('remove')) began = true;
+      // Git deletes its record of the work copy also when a file stays.
+      if (began && args[1] === ALPHA) return exited(128);
+      return made.deps.run(command, args, options);
+    } };
+    const { message, hint } = await errorOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(message).toContain('The removal deleted 1 ignored file: local.env.');
+    expect(message).toContain('Files in these ignored folders can be gone too: data/.');
+    expect(message).toContain(`The files that are left are in ${ALPHA}.`);
+    expect(hint).toBe(`Copy each file that you want to keep out of ${ALPHA}. Then move or delete that folder. Then run "factory dismiss alpha --yes" again.`);
+    expect(await recordState(made, 'alpha')).toBe('valid');
+  });
+
+  it('claims no deletion when git refuses the removal before it begins', async () => {
+    const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: ['data/'] }, worktreeRemoveFails: { [cloneOf('web')]: 'the work copy is locked' } } });
+    made.deps.seed(`${ALPHA}/data/part.db`, 'one');
+    const { message, hint } = await errorOf(made, { words: ['alpha'], yes: true });
+    expect(message).not.toMatch(/gone|deleted|left are/);
+    expect(hint).toContain('worktree unlock');
+  });
+
   it('names only ignored paths that are gone after a failed removal', async () => {
     const files = ['gone/', 'stays', 'unreadable'];
     const made = await withFiles({ git: { ignoredFiles: { [ALPHA]: files }, worktreeRemoveFails: { [cloneOf('web')]: 'cannot remove copy' } } });
@@ -1700,7 +1997,7 @@ describe('dismiss ID --yes: the second look at the commits', () => {
     expect(error.message).toContain(`the commit ${OLDER.slice(0, 12)} is on no branch`);
     expect(error.message).toContain('Done before this fault: ended the pane');
     expect(error.message).toContain(`Left: remove the work copy ${ALPHA}`);
-    expect(error.hint).toBe(`Put it on a branch with "git -C ${ALPHA} switch -c NAME". Run "factory dismiss alpha --yes" again.`);
+    expect(error.hint).toBe(`Put it on a branch with "git -C ${ALPHA} branch NAME ${OLDER}". Run "factory dismiss alpha --yes" again.`);
     expect(removals(made)).toEqual([]);
     expect(await recordState(made, 'alpha')).toBe('valid');
     expect(lineExists(made, 'alpha')).toBe(true);

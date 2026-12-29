@@ -1,39 +1,52 @@
-import { resolve } from 'node:path';
-import { asSentence, failure, hasCode, stopCaseRefused, type CliError, type CliResult } from '../cli/errors.js';
+import { join, resolve } from 'node:path';
+import { asSentence, failure, hasCode, stopCaseRefused, stopNotConfirmed, stopPaneNotClosed, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, visibleLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import {
+  commitNamedOf,
+  commitsOnlyNamedBy,
+  GIT_ENTRY,
   headBranchOf,
   headOf,
   ignoredFilesOf,
+  ignoredReposOf,
+  isObjectId,
   isOnBranch,
   isWorkTreeRoot,
+  keepCommits,
+  keptCommitsOf,
+  nestedReposOf,
+  openPatchesOf,
   removeWorkTree,
   stashCountOf,
   statusOf,
   unlockWorkTreeLine,
+  workCopyGitDirOf,
   type GitReadOptions,
   type IgnoredList,
+  type IgnoredRepos,
+  type KeptCommit,
   type MarkedChange,
+  type OpenPatches,
   type StatusEntry,
 } from '../core/git.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import type { PaneRow } from '../launch/tmux.js';
-import { commands, commandText, dismissWords, flags, flagText, lastSeen, roles, type StopCase } from '../names.js';
+import { capitalize, commands, commandText, dismissWords, flags, flagText, lastSeen, program, roles, type StopCase } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { readOwnLastSeen, removeLastSeen } from './last-seen.js';
 import { removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
-import { requireOtherPane, stopStateText, stopWorker, type StopOutcome } from './stop.js';
+import { deletedDraftLine, requireOtherPane, stopDrafts, stopStateText, stopWorker, type StopOutcome } from './stop.js';
 import { moveWorkerFiles, moveWorkerFilesBack, stayText, type KeptFiles } from './worker-files.js';
 
 /**
  * The steps of `dismiss` (design 4.11, "Dismiss"). A worker is freed in one order: one look at the work copy reads and changes
- * nothing; then the pane ends. Under the state lock, Git checks the files and commits again, the files of the worker move to the
- * reviews folder, the work copy is removed with the plain git command (never with force), and the last-seen line and the record are
- * deleted. The branch stays.
+ * nothing; then the pane ends. Under the state lock, Git checks the files and commits again, each commit that only the work copy
+ * names gets a name in the clone, the files of the worker move to the reviews folder, the work copy is removed with the plain git
+ * command (never with force), and the last-seen line and the record are deleted. The branch stays.
  */
 
 /** What names a worker for the checks: the id and the project of its record. */
@@ -80,13 +93,28 @@ const clearMarks = (workCopy: string, { path, skipWorktree, assumeUnchanged }: M
     (mark) => `Run "git -C ${pathWord(workCopy)} update-index --no-${mark} -- ${pathWord(path)}".`,
   );
 
-/** The reason and the step for the changed and untracked files of a work copy, or an empty list for a clean work copy. */
+/** The step for the separate git repos below tracked files. A commit of the work copy can not save one. */
+const repoSteps = (workCopy: string, repos: readonly string[]): string => {
+  const one = repos.length === 1;
+  return [
+    one ? `${namedFiles(repos)} is a separate git repo.` : `These are separate git repos: ${namedFiles(repos)}.`,
+    `No commit of the work copy holds ${one ? 'its' : 'their'} commits.`,
+    `To keep them, move ${one ? 'it' : 'each one'} out of the folder ${workCopy}.`,
+    `Or delete ${one ? 'it' : 'them'} yourself.`,
+  ].join(' ');
+};
+
+/**
+ * The reason and the step for what is not saved in git: the changed and untracked files, and the separate git repos that `git status`
+ * does not show (`repoFolders`). An empty list for a clean work copy.
+ */
 const changedFiles = (
-  workCopy: string, entries: readonly (StatusEntry & { readonly mark?: MarkedChange })[],
+  workCopy: string, entries: readonly (StatusEntry & { readonly mark?: MarkedChange })[], repoFolders: readonly string[],
 ): readonly DismissStop[] => {
-  if (entries.length === 0) return [];
-  const one = entries.length === 1;
-  const paths = entries.map(({ path, mark }) => mark === undefined ? path : visibleLine(path));
+  const repos = repoFolders.map((folder) => visibleLine(`${folder}/${GIT_ENTRY}`));
+  const count = entries.length + repos.length;
+  if (count === 0) return [];
+  const paths = [...entries.map(({ path, mark }) => mark === undefined ? path : visibleLine(path)), ...repos];
   const marked = entries.flatMap(({ mark }) => mark === undefined ? [] : [mark]);
   const clear: string[] = [];
   let shown = 0;
@@ -106,15 +134,23 @@ const changedFiles = (
     if (stagedDeletion) clear.push(`If you want to undo a staged deletion, run "${restore} --staged -- PATH".`);
     clear.push(`If a file that you want to keep is missing, run "${restore} -- PATH".`);
     clear.push('Replace PATH with the file path. Restore these files before you commit.');
-  } else {
-    clear.push(one ? 'Commit it, or delete it yourself.' : 'Commit them, or delete them yourself.');
+  } else if (entries.length > 0) {
+    clear.push(entries.length === 1 ? 'Commit it, or delete it yourself.' : 'Commit them, or delete them yourself.');
   }
+  if (repos.length > 0) clear.push(repoSteps(workCopy, repos));
   return [
     {
-      reason: `${paths.length} ${one ? 'file is' : 'files are'} changed and not saved in Git: ${namedFiles(paths)}`,
+      reason: `${count} ${count === 1 ? 'file is' : 'files are'} changed and not saved in Git: ${namedFiles(paths)}`,
       remedy: clear.join(' '),
     },
   ];
+};
+
+/** The count and the names of the kept commits, as a step that is done. */
+export const keptCommitText = (kept: readonly KeptCommit[], verb: 'keep' | 'kept' = 'kept'): string => {
+  const { shown, more } = { shown: kept.slice(0, dismissWords.maxIgnoredShown), more: kept.length - dismissWords.maxIgnoredShown };
+  const names = `${shown.map(({ ref }) => ref).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  return `${verb} ${kept.length} older ${kept.length === 1 ? 'commit' : 'commits'} that no branch holds, as ${names}`;
 };
 
 /** The most signs of a commit id that a reason names. */
@@ -133,7 +169,8 @@ const commitsOnNoBranch = async (deps: Deps, { clone, workCopy }: CopyPlace, hea
       : [
           {
             reason: `the commit ${head.slice(0, SHORT_ID_CHARS)} is on no branch`,
-            remedy: `Put it on a branch with "git -C ${shellWord(workCopy)} switch -c NAME".`,
+            // This form also works while a rebase is open, when git refuses a switch of the branch.
+            remedy: `Put it on a branch with "git -C ${shellWord(workCopy)} branch NAME ${head}".`,
           },
         ],
   );
@@ -169,8 +206,73 @@ export const stashNoteOf = async (deps: Deps, clone: string): Promise<CliResult<
 
 const COPY_READ = { fileMonitorOff: true } as const;
 
-const readIgnored = (deps: Deps, workCopy: string, cap: number = dismissWords.maxIgnoredShown): Promise<CliResult<IgnoredList>> =>
-  ignoredFilesOf(deps, workCopy, cap, COPY_READ);
+/**
+ * The names of a work copy that can be the last name of a commit: a merge names the changes that it put aside with the first one, and
+ * a reset, a merge or a rebase names the commit that it started from with the other. No ref and no log has to name these commits.
+ */
+const ASIDE_NAMES = ['MERGE_AUTOSTASH', 'ORIG_HEAD'] as const;
+/** The files of a git folder in which a rebase with `--autostash` names the commit of the changes that it put aside. */
+const AUTOSTASH_FILES = ['rebase-merge/autostash', 'rebase-apply/autostash'] as const;
+/** The most bytes of such a file: one commit id and a line end. */
+const AUTOSTASH_MAX_BYTES = 128;
+
+/** The commits that the work copy names outside its refs and its logs. A read that fails is a failure, never an empty list. */
+const asideCommitsOf = async (deps: Deps, workCopy: string): Promise<CliResult<readonly string[]>> => {
+  const gitDir = await workCopyGitDirOf(deps, workCopy, COPY_READ);
+  if (!gitDir.ok) return gitDir;
+  const found: string[] = [];
+  for (const file of AUTOSTASH_FILES) {
+    const path = join(gitDir.value, file);
+    const read = await deps.fs.openChecked(path, { maxBytes: AUTOSTASH_MAX_BYTES, decode: 'fatal' });
+    if (!read.ok) return read;
+    if (read.value.state === 'absent') continue;
+    const id = read.value.state === 'opened' ? (read.value.text?.trim() ?? '') : '';
+    if (!isObjectId(id)) return failure(`cannot read the commit id in ${path}`);
+    found.push(id);
+  }
+  for (const name of ASIDE_NAMES) {
+    const id = await commitNamedOf(deps, workCopy, name, COPY_READ);
+    if (!id.ok) return id;
+    if (id.value !== null) found.push(id.value);
+  }
+  return ok(found);
+};
+
+/** The ignored files of a work copy, and the separate git repos in its ignored folders. The removal deletes both. */
+export interface IgnoredFiles extends IgnoredList {
+  readonly repos: IgnoredRepos;
+}
+
+/** At most `cap` files, but the search for the repos looks in each ignored folder. */
+const readIgnored = async (deps: Deps, workCopy: string, cap: number = dismissWords.maxIgnoredShown): Promise<CliResult<IgnoredFiles>> => {
+  const all = await ignoredFilesOf(deps, workCopy, Number.MAX_SAFE_INTEGER, COPY_READ);
+  if (!all.ok) return all;
+  const { paths, reachedCap } = all.value;
+  const repos = await ignoredReposOf(deps, workCopy, all.value);
+  return ok({ paths: paths.slice(0, cap), reachedCap: reachedCap || paths.length > cap, repos });
+};
+
+/** What the look can not tell from a list of files. */
+export interface Unlisted {
+  /** The patches of an open `git am`, which the removal deletes, or null when no `git am` is open. */
+  readonly patches: OpenPatches | null;
+  /** True when the look could not search each folder of the tracked files for a separate git repo. */
+  readonly reposUnsearched: boolean;
+}
+
+/** The lines for `Unlisted`. No line for nothing to say. */
+export const unlistedText = ({ patches, reposUnsearched }: Unlisted, verb: 'deletes' | 'deleted'): readonly string[] => {
+  const lines: string[] = [];
+  if (patches !== null) {
+    const shown = patches.names.slice(0, dismissWords.maxIgnoredShown);
+    const more = patches.reachedCap || patches.names.length > shown.length ? ' and more' : '';
+    lines.push(`The removal ${verb} the patches of the open "git am" in ${patches.folder}: ${shown.join(', ')}${more}.`);
+  }
+  if (reposUnsearched) {
+    lines.push(`${capitalize(program)} did not look for a separate git repo in the folders of the tracked files: the list is too large.`);
+  }
+  return lines;
+};
 
 /** What the one look of `dismiss` found in a work copy. */
 export interface WorkCopyLook extends CopyPlace {
@@ -180,18 +282,36 @@ export interface WorkCopyLook extends CopyPlace {
   readonly branch: string | null;
   /** The reasons for which the removal of the work copy would lose work. */
   readonly stops: readonly DismissStop[];
+  /** The commits that only the work copy names. The free gives each one a name in the clone. */
+  readonly older: readonly KeptCommit[];
   /** The capped list of the ignored files that the removal deletes and that no commit holds. */
-  readonly ignored: IgnoredList;
+  readonly ignored: IgnoredFiles;
+  readonly unlisted: Unlisted;
 }
 
 /** Use the same checks before and after the pane ends. Git removal alone can miss changes to marked files. */
-const readWork = async (deps: Deps, place: CopyPlace): Promise<CliResult<Omit<WorkCopyLook, 'ignored'>>> => {
+const readWork = async (deps: Deps, place: CopyPlace, id: string): Promise<CliResult<Omit<WorkCopyLook, 'ignored'>>> => {
   const read = await readHead(deps, place, COPY_READ);
   if (!read.ok) return read;
   const status = await statusOf(deps, place.workCopy, COPY_READ);
   if (!status.ok) return status;
+  const nested = await nestedReposOf(deps, place.workCopy, COPY_READ);
+  if (!nested.ok) return nested;
+  const aside = await asideCommitsOf(deps, place.workCopy);
+  if (!aside.ok) return aside;
+  const older = await commitsOnlyNamedBy(deps, place.clone, place.workCopy, aside.value, COPY_READ);
+  if (!older.ok) return older;
+  const patches = await openPatchesOf(deps, place.workCopy, COPY_READ);
+  if (!patches.ok) return patches;
   const { head, branch, loose } = read.value;
-  return ok({ ...place, head, branch, stops: [...changedFiles(place.workCopy, status.value), ...loose] });
+  return ok({
+    ...place,
+    head,
+    branch,
+    older: keptCommitsOf(id, older.value),
+    stops: [...changedFiles(place.workCopy, status.value, nested.value.folders), ...loose],
+    unlisted: { patches: patches.value, reposUnsearched: nested.value.reachedCap },
+  });
 };
 
 /**
@@ -219,7 +339,7 @@ export const lookAtWorkCopy = async (
   if (kind.value !== 'dir' || !(await isWorkTreeRoot(deps, workCopy, COPY_READ))) {
     return failure(`the work copy ${workCopy} of the ${roles.worker} ${id} is not a git work tree`, `Move it to another folder to keep its files. ${again}`);
   }
-  const read = await readWork(deps, { clone, workCopy });
+  const read = await readWork(deps, { clone, workCopy }, id);
   if (!read.ok) return read;
   const ignored = await readIgnored(deps, workCopy);
   return ignored.ok ? ok({ ...read.value, ignored: ignored.value }) : ignored;
@@ -300,12 +420,17 @@ export const endAndFree = async <T>(
     const hint =
       `Wait until it waits at its prompt, and run "${commandText(commands.dismiss)} ${flagText(flags.idle)}" again. ` +
       `Or run "${commandText(dismissYesLine(id))}": it ends the session in each state.`;
+    if (hasCode(error, stopNotConfirmed)) progress.done.push('sent the signal TERM to the program of the pane');
+    if (hasCode(error, stopPaneNotClosed)) progress.done.push('ended the program of the pane');
     return err(withStepsLeft(hasCode(error, stopCaseRefused) ? { ...error, hint } : error, id, progress));
   }
   progress.done.push(...stoppedStep(stopped.value));
   progress.left = left;
   const result = await withStateLock(deps, layoutOf(home), () => steps(progress));
-  return result.ok ? ok({ stopped: stopped.value, value: result.value }) : err(withStepsLeft(result.error, id, progress));
+  if (result.ok) return ok({ stopped: stopped.value, value: result.value });
+  // No result holds the drafts, so they are named here.
+  for (const draft of stopDrafts(stopped.value)) deps.warn(deletedDraftLine(draft));
+  return err(withStepsLeft(result.error, id, progress));
 };
 
 /** Delete the last-seen line that the worker owns, and then its record. They go last: each run needs them to find the worker. */
@@ -345,42 +470,110 @@ export const fileListText = (
   };
 };
 
-export const ignoredRemovalText = (ignored: IgnoredList | null, verb: 'deletes' | 'deleted'): string | null => {
-  const list = ignored === null ? null : fileListText(ignored, 'ignored');
-  return list === null ? null : `The removal ${verb} ${list.count}: ${list.names}.`;
+const ignoredRepoText = ({ folders, unsearched }: IgnoredRepos, verb: 'deletes' | 'deleted'): readonly string[] => {
+  const one = folders.length === 1;
+  const more = folders.length - dismissWords.maxIgnoredShown;
+  const names = folders.slice(0, dismissWords.maxIgnoredShown).map((folder) => displayLine(folder)).join(', ');
+  return [
+    ...(folders.length === 0
+      ? []
+      : [
+          `The removal ${verb} ${folders.length} ${one ? 'separate git repo' : 'separate git repos'} in the ignored folders: ${names}${more > 0 ? ` and ${more} more` : ''}.`,
+          ...(verb === 'deletes' ? [`To keep ${one ? 'it' : 'one'}, move it out of the work copy.`] : []),
+        ]),
+    ...(unsearched ? [`${capitalize(program)} could not look for a separate git repo in each ignored folder.`] : []),
+  ];
 };
 
-const capIgnored = ({ paths, reachedCap }: IgnoredList): IgnoredList => ({
+/** The ignored files that the removal deletes, and the separate git repos in the ignored folders. No text for nothing to say. */
+export const ignoredRemovalText = (ignored: IgnoredFiles | null, verb: 'deletes' | 'deleted'): string | null => {
+  if (ignored === null) return null;
+  const list = fileListText(ignored, 'ignored');
+  const facts = [...(list === null ? [] : [`The removal ${verb} ${list.count}: ${list.names}.`]), ...ignoredRepoText(ignored.repos, verb)];
+  return facts.length === 0 ? null : facts.join(' ');
+};
+
+const capIgnored = ({ paths, reachedCap, repos }: IgnoredFiles): IgnoredFiles => ({
+  repos,
   paths: paths.slice(0, dismissWords.maxIgnoredShown),
   reachedCap: reachedCap || paths.length > dismissWords.maxIgnoredShown,
 });
 
-/** Report only absences that the disk confirms. An unreadable path gives no result. */
-const deletedIgnored = async (deps: Deps, workCopy: string, { paths }: IgnoredList): Promise<string | null> => {
+/** The remedy for a removal that ended in the middle. Git does not know the folder then, so its files have no other copy. */
+const partRemovalHint = ({ workCopy }: CopyPlace, id: string): string =>
+  `Copy each file that you want to keep out of ${shellWord(workCopy)}. Then move or delete that folder. ` +
+  `Then run "${commandText(dismissYesLine(id))}" again.`;
+
+/** What a failed removal left, as whole sentences, and the step that finishes the free. */
+interface FailedRemoval {
+  readonly facts: readonly string[];
+  readonly hint: string;
+}
+
+/**
+ * Look at the work copy after a failed removal. Report only absences that the disk confirms: an unreadable path gives no result.
+ * Git deletes its own record of the work copy also when it cannot delete each file, so a folder that is no work tree now, a missing
+ * tracked file or a missing ignored file shows that the removal began. An ignored folder that is still there can lack some files.
+ */
+const lookAfterRemoval = async (
+  deps: Deps, place: CopyPlace, id: string, { paths, reachedCap, repos }: IgnoredFiles, { patches, reposUnsearched }: Unlisted,
+): Promise<FailedRemoval> => {
+  const { workCopy } = place;
   const gone: string[] = [];
+  const folders: string[] = [];
   for (const path of paths) {
     const found = await deps.fs.lstat(resolve(workCopy, path));
-    if (found.ok && found.value === null) gone.push(path);
+    if (!found.ok) continue;
+    if (found.value === null) gone.push(path);
+    else if (found.value === 'dir') folders.push(displayLine(path));
   }
-  return ignoredRemovalText(capIgnored({ paths: gone, reachedCap: false }), 'deleted');
+  const goneRepos: string[] = [];
+  for (const folder of repos.folders) {
+    const found = await deps.fs.lstat(resolve(workCopy, folder, GIT_ENTRY));
+    if (found.ok && found.value === null) goneRepos.push(folder);
+  }
+  const copy = await deps.fs.lstat(workCopy);
+  const isThere = !copy.ok || copy.value !== null;
+  const known = isThere && (await isWorkTreeRoot(deps, workCopy, COPY_READ));
+  const status = known ? await statusOf(deps, workCopy, COPY_READ) : null;
+  const lostTracked = status?.ok === true && status.value.some(({ tree }) => tree === 'D');
+  if (known && gone.length === 0 && goneRepos.length === 0 && !lostTracked) return { facts: [], hint: removalHint(place, id) };
+  const deleted = ignoredRemovalText(capIgnored({ paths: gone, reachedCap: false, repos: { folders: goneRepos, unsearched: repos.unsearched } }), 'deleted');
+  const shown = folders.slice(0, dismissWords.maxIgnoredShown);
+  // Git can delete its own folder of the work copy, with the patches in it, and then fail on the files.
+  const left = patches === null ? null : await deps.fs.lstat(patches.folder);
+  const lostPatches = left?.ok === true && left.value === null ? patches : null;
+  const hintFor = (): string => {
+    if (!isThere) return runAgain(dismissYesLine(id));
+    return known ? removalHint(place, id) : partRemovalHint(place, id);
+  };
+  return {
+    facts: [
+      ...(deleted === null ? [] : [deleted]),
+      ...unlistedText({ patches: lostPatches, reposUnsearched }, 'deleted'),
+      ...(shown.length === 0 ? [] : [`Files in these ignored folders can be gone too: ${shown.join(', ')}.`]),
+      ...(reachedCap ? [`${capitalize(program)} did not check the other ignored files.`] : []),
+      ...(isThere ? [`The files that are left are in ${workCopy}.`] : []),
+    ],
+    hint: hintFor(),
+  };
 };
 
 /** Read the files before removal. If either step fails, put the worker files back. */
 const removeCopy = async (
-  deps: Deps, place: CopyPlace, id: string, kept: KeptFiles | null, progress: Progress,
-): Promise<CliResult<IgnoredList>> => {
+  deps: Deps, place: CopyPlace, id: string, unlisted: Unlisted, kept: KeptFiles | null, progress: Progress,
+): Promise<CliResult<IgnoredFiles>> => {
   // Read one extra path so the failure report can prove that the cap was exceeded.
   const ignored = await readIgnored(deps, place.workCopy, dismissWords.maxIgnoredShown + 1);
   const removed = ignored.ok ? await removeWorkTree(deps, place.clone, place.workCopy) : ignored;
   if (removed.ok) return ignored.ok ? ok(capIgnored(ignored.value)) : ignored;
-  const deleted = ignored.ok ? await deletedIgnored(deps, place.workCopy, ignored.value) : null;
+  const after = ignored.ok ? await lookAfterRemoval(deps, place, id, ignored.value, unlisted) : null;
   const stay = kept === null ? [] : await moveWorkerFilesBack(deps, kept);
-  const where = stay.length === 0 ? '' : ` ${stayText(stay)}`;
   if (stay.length > 0 && stay.length === kept?.moves.length) progress.left = progress.left.filter((step) => step !== moveStep);
   return err({
     ...removed.error,
-    message: `${asSentence(removed.error.message)}${deleted === null ? '' : ` ${deleted}`}${where}`,
-    ...(ignored.ok ? { hint: removalHint(place, id) } : {}),
+    message: [asSentence(removed.error.message), ...(after?.facts ?? []), ...(stay.length === 0 ? [] : [stayText(stay)])].join(' '),
+    ...(after === null ? {} : { hint: after.hint }),
   });
 };
 
@@ -391,8 +584,12 @@ export interface FreedWorker {
   readonly branch: string | null;
   readonly kept: KeptFiles | null;
   readonly remaining: WorkerRemainder | null;
+  /** The commits that only the work copy named, with their new names in the clone. */
+  readonly older: readonly KeptCommit[];
   /** The ignored files at removal, or null if there was no work copy. */
-  readonly ignored: IgnoredList | null;
+  readonly ignored: IgnoredFiles | null;
+  /** As the last look found it, or null if there was no work copy. */
+  readonly unlisted: Unlisted | null;
 }
 
 /**
@@ -405,23 +602,33 @@ export const freeWorker = async (deps: Deps, request: FreeRequest, look: WorkCop
   const last = recordStep(id);
   const left = [...(look === null ? [] : [`remove the work copy ${look.workCopy}`]), moveStep, last];
   const freed = await endAndFree(deps, request, left, async (progress) => {
-    const now = look === null ? ok(null) : await readWork(deps, look);
+    const now = look === null ? ok(null) : await readWork(deps, look, id);
     if (!now.ok) return now;
     const stop = now.value?.stops[0];
     if (stop !== undefined) return failure(stop.reason, stop.remedy);
+    const older = now.value?.older ?? [];
+    if (look !== null) {
+      const saved = await keepCommits(deps, look.clone, older);
+      if (!saved.ok) return saved;
+      if (older.length > 0) progress.done.push(keptCommitText(older));
+    }
     const moved = await moveWorkerFiles(deps, home, id);
     if (!moved.ok) return moved;
     const kept = moved.value;
-    const removed = look === null ? ok(null) : await removeCopy(deps, look, id, kept, progress);
+    const unlisted = now.value?.unlisted ?? null;
+    const removed = look === null || unlisted === null ? ok(null) : await removeCopy(deps, look, id, unlisted, kept, progress);
     if (!removed.ok) return removed;
     progress.done.push(...movedStep(kept), ...(look === null ? [] : [`removed the work copy ${look.workCopy}`]));
     progress.left = [last];
     const gone = await removeLineAndRecord(deps, home, id, progress);
     if (!gone.ok) {
       const deleted = ignoredRemovalText(removed.value, 'deleted');
-      return deleted === null ? gone : err({ ...gone.error, message: `${asSentence(gone.error.message)} ${deleted}` });
+      const facts = [...(deleted === null ? [] : [deleted]), ...(unlisted === null ? [] : unlistedText(unlisted, 'deleted'))];
+      return facts.length === 0 ? gone : err({ ...gone.error, message: [asSentence(gone.error.message), ...facts].join(' ') });
     }
-    return ok({ kept, remaining: gone.value, head: now.value?.head ?? null, branch: now.value?.branch ?? null, ignored: removed.value });
+    return ok({
+      kept, remaining: gone.value, head: now.value?.head ?? null, branch: now.value?.branch ?? null, older, ignored: removed.value, unlisted,
+    });
   });
   return freed.ok ? ok({ stopped: freed.value.stopped, ...freed.value.value }) : freed;
 };

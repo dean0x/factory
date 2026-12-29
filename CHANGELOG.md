@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-29
+
+Commands now find your factory from the project folder that `init` cloned from. A command that ends or deletes something now names it, and `dismiss` keeps the older commits of a work copy.
+
+**To update**
+
+If you have 0.11.0 or 0.11.1, install the new version: `npm install --global @dean0x/factory@latest`. This release changes no agent text, so `factory upgrade` is not necessary. In a factory session that an earlier version started, `shutdown` can name the empty pane of the workers window, for example `%7 (zsh)`. If you come from an earlier version, follow "To update" in the notes of 0.11.0.
+
+If you use the board mod, also run `claude plugin update factory-board@factory`, and then `/reload-plugins` in the Claude Code session.
+
+### Added
+
+- Before `dismiss` removes a work copy, it gives a name under `refs/factory/kept/` to each older commit that only that work copy names. It shows the names, and `--json` lists them in `keptCommits`. They stay in the clone until you delete them.
+- `dismiss` stops for a separate git repo in a folder with tracked files, and names it. It names such a repo in an ignored folder too, but does not stop for it. With `--json`, `ignoredRepos` lists the repos in ignored folders. It also names the patches of an open `git am` that the removal deletes.
+- `send` names each typed draft that its keys delete, or may delete, from the input box. With `--json`, `drafts` lists them.
+- `shutdown`, and `reboot` outside the factory session, name a coordinator that was busy and the other panes that end with the session. With `--json`, `otherPanes` lists the panes, and `workerStates` and `coordinatorState` give the states before the stop.
+- `shutdown`, `reboot`, `restart`, `worker stop` and `dismiss` name a draft that was not sent when they end its session. With `--json`, `drafts` lists the drafts. A warning says when the input box could not be read.
+- `upgrade` and `state repair --undo` name the old backups that they delete. With `--json`, `removedBackups` lists them.
+- `refresh --result` says when a folder question is answered and the session runs again. It also says when the coordinator was not restarted, and names the command.
+
+### Changed
+
+- A command finds the factory also from the project folder that `init` cloned from. If exactly one factory has a clone of that repo, the command uses it and names it in one line on standard error. If more than one can fit, it stops and names the folders. If none fits, the message names up to three of your factory folders.
+- A command in a git hook uses the repo of its current folder, not the repo of the hook. `init` also no longer reads `GIT_DIR` or `GIT_WORK_TREE`.
+
+### Fixed
+
+- When the removal of a work copy fails part way, `dismiss` also names the folders that can lack files, where the other files are, and how to finish.
+- For a commit that no branch holds, `dismiss` gives a command that also works during a rebase.
+- The version of the board mod is now 0.2.1, so `claude plugin update` installs its changes. The version was 0.2.0 before, also after the mod changed.
+- The README of the board mod says how Claude Code 2.1.339 and later install it: at user scope, with no question.
+- The board mod shows the error of a failed command, also if a warning comes before it.
+
 ## [0.11.1] - 2026-12-28
 
 `factory send --clear` now clears only an idle session. The usage bars include the current window, and the messages for child nodes name the right next command.

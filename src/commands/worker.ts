@@ -47,7 +47,7 @@ import type { BoundPane } from '../workers/panes.js';
 import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
 import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
-import { stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
+import { deletedDraftLine, draftFields, stopDrafts, stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
 import { resolveUsageTarget, type UsageCall, type UsageTargetOptions } from '../workers/usage-target.js';
 import { prepareLaunch } from './launch-checks.js';
 import { syncUsageAfterChange } from './usage-trigger.js';
@@ -390,6 +390,7 @@ const stopOutput = (id: string, outcome: StopOutcome): CommandOutput => {
             ? `The process ${outcome.pid} of the pane ${outcome.paneId} ended after ${outcome.way}${stopStateText(outcome)}.`
             : `The process ${outcome.pid} of the pane ${outcome.paneId} ended after ${outcome.way}. The session was ${outcome.state}.`),
           text(outcome.pane === 'closed' ? 'The pane is closed.' : 'tmux closed the pane when the process ended.'),
+          ...stopDrafts(outcome).map((draft) => ({ ...text(deletedDraftLine(draft)), alwaysPrint: true })),
         ],
         json: {
           schema: schemaIds.workerStop,
@@ -399,6 +400,7 @@ const stopOutput = (id: string, outcome: StopOutcome): CommandOutput => {
           pid: outcome.pid,
           way: outcome.way,
           state: outcome.state,
+          ...draftFields(stopDrafts(outcome)),
         },
         warnings: [],
         failed: false,

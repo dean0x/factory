@@ -1,7 +1,7 @@
 import { mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
+import { DIST, makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 let box: Sandbox;
@@ -146,6 +146,54 @@ describe('the home index (built binary, temp HOME and temp XDG_STATE_HOME)', () 
     expect(result.code).toBe(2);
     expect(result.stderr).toContain(join(realRoot, 'web-factory'));
     expect(result.stderr).toContain(join(realRoot, 'second-home'));
+  });
+
+  it('chooses no factory from the project folder when a second one has a clone of the repo, also when git cannot read that clone', async () => {
+    const web = await initWeb();
+    const second = join(box.root, 'second-home');
+    const init = await box.run(['init', '--yes', '--home', second, '--name', 'second', ...owner], withState());
+    expect(init.code).toBe(0);
+    const clone = await realpath(await box.makeProject('second-home/web', 'git@github.com:acme/web.git'));
+    await listProjects({ second: [clone] });
+    const board = () => box.run(['board'], { cwd: web, ...withState() });
+
+    const tie = await board();
+    expect(tie.code).toBe(2);
+    expect(tie.stderr).toContain(join(realRoot, 'web-factory'));
+    expect(tie.stderr).toContain(join(realRoot, 'second-home'));
+
+    await rm(join(clone, '.git', 'HEAD'));
+    const broken = await board();
+    expect(broken.code).toBe(2);
+    expect(broken.stderr).toContain(clone);
+
+    await rm(join(clone, '.git'), { recursive: true });
+    const gone = await board();
+    expect(gone.code, gone.stderr).toBe(0);
+    expect(gone.stderr).toContain(`This folder is a project of the factory folder ${join(realRoot, 'web-factory')}.`);
+  });
+
+  it('lets a git hook of one project act on the factory of the folder that it goes to', { timeout: scaled(120_000) }, async () => {
+    await initWeb();
+    const api = await box.makeProject('api', 'https://github.com/acme/api.git');
+    expect((await box.run(['init', '--yes', ...owner], { cwd: api, ...withState() })).code).toBe(0);
+    const linked = join(box.root, 'linked');
+    expect((await box.git(cloneOfWeb(), ['worktree', 'add', '-q', '-b', 'hooked', linked])).code).toBe(0);
+    const out = join(box.root, 'hook-out.json');
+    const errors = join(box.root, 'hook-errors.txt');
+    // Git gives a hook of a linked work tree the folder of its own repo in GIT_DIR.
+    const hook = [
+      '#!/bin/sh',
+      `cd '${api}' || exit 1`,
+      `XDG_STATE_HOME='${stateHome}' '${process.execPath}' '${DIST}' start --dry-run --json >'${out}' 2>'${errors}'`,
+      '',
+    ].join('\n');
+    await writeFile(join(cloneOfWeb(), '.git', 'hooks', 'post-commit'), hook, { mode: 0o755 });
+
+    const committed = await box.git(linked, ['commit', '--allow-empty', '-q', '-m', 'run the hook']);
+    expect(committed.code, committed.stderr).toBe(0);
+    expect(await box.read(errors)).toContain(`This folder is a project of the factory folder ${join(realRoot, 'api-factory')}.`);
+    expect((JSON.parse(await box.read(out)) as { session: string }).session).toBe('api-factory');
   });
 
   it('ignores a home that no longer exists', async () => {

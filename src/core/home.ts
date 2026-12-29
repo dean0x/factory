@@ -2,7 +2,7 @@ import { dirname, join, resolve } from 'node:path';
 import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { actionTreeWords, commands, commandText, env, files, flags, flagText, places, treeReasons, type CommandText } from '../names.js';
 import type { Deps } from './deps.js';
-import { deepestListedRootOf, findHomeInIndex, indexPathOf, readHomeIndex } from './home-index.js';
+import { deepestListedRootOf, findHomeInIndex, indexPathOf, presentHomes, readHomeIndex } from './home-index.js';
 import { folderKeyOf } from './paths.js';
 import { err, ok } from './result.js';
 
@@ -52,10 +52,21 @@ const envHome = async (deps: Deps, home: string, command: CommandText): Promise<
   );
 };
 
+/** The most factory folders that the hint of a missing home names. */
+const MAX_NAMED_HOMES = 3;
+
+/** The folders to go to, as the last sentence of the hint, or nothing when the list has none. */
+const homesText = (homes: readonly string[]): string => {
+  if (homes.length === 0) return '';
+  const more = homes.length - MAX_NAMED_HOMES;
+  return ` Your ${places.folder}s: ${homes.slice(0, MAX_NAMED_HOMES).join(', ')}${more > 0 ? ` and ${more} more` : ''}.`;
+};
+
 /**
  * The node home: the home flag, else the home variable of the environment, else the folder of the nearest config file
  * above the current folder, else the home index, which matches the current folder to a project path, and then a git work
- * tree of a project (a work tree outside the project that shares its git folder) to that project. `command` is the command
+ * tree of a project (a work tree outside the project that shares its git folder) or the repo that a project is a clone of to that
+ * project. `command` is the command
  * that runs: the remedy line of an error of the home index names it.
  */
 export const locateHome = async (deps: Deps, homeFlag: string | undefined, command: CommandText): Promise<CliResult<string>> => {
@@ -72,7 +83,7 @@ export const locateHome = async (deps: Deps, homeFlag: string | undefined, comma
   const missing = usageError(
     `no ${files.config} found in this folder or in a parent folder, and no ${places.folder} in the ${places.list} lists this folder ` +
       'or the git repo of this folder',
-    `Run "${commandText(commands.init)}" here, or use ${flagText(flags.home)} DIR.`,
+    `Run "${commandText(commands.init)}" here, or use ${flagText(flags.home)} DIR.${homesText(await presentHomes(deps))}`,
   );
   return err({ ...missing.error, [noFactoryHome]: true });
 };

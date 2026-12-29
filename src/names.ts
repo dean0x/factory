@@ -1024,6 +1024,9 @@ export const requestText = {
   keys: { tag: 'tag', version: 'version', request: 'request' },
 } as const;
 
+/** The programs that are a shell, as `#{pane_current_command}` of tmux names them. */
+export const shellPrograms: readonly string[] = ['bash', 'csh', 'dash', 'fish', 'ksh', 'nu', 'sh', 'tcsh', 'zsh'];
+
 /**
  * The names of the tmux windows and the options that identify the session and panes of a node.
  */
@@ -1044,6 +1047,8 @@ export const tmuxNames = {
    * of the summon. The option is unset while the board is in the slot.
    */
   optionSummon: '@slot_summon',
+  /** The pane option that marks the empty pane that a new workers window starts with. */
+  optionSpare: '@factory_spare',
   slotBoard: 'board',
 } as const;
 
@@ -1065,7 +1070,7 @@ export const summonLimits = { defaultFor: '15m', minMinutes: 1, maxMinutes: 120,
  * `choicePointer` is a line that starts with a pointer sign, then digits and a dot. It allows spaces and the box-drawing signs
  * (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
  * The input box has a top rule that can show a session name and a plain bottom rule. The normal prompt sign has a no-break
- * space after it, and the sign of a selected choice has a usual space. The footer of a dialog names the keys Enter and Esc, or
+ * space after it, and the sign of a selected choice has a usual space. The box starts with `!` in shell mode. The footer of a dialog names the keys Enter and Esc, or
  * says that Esc leaves the dialog. `esc to interrupt` below the input box of a busy session is no such footer. The question about
  * an added folder has choices with no digits, and it shows the folder path below its footer, from the `addedFolder` line on.
  */
@@ -1073,8 +1078,10 @@ export const typing = {
   lines: { clear: '/clear', compact: '/compact' },
   keys: { clearLine: 'C-u', enter: 'Enter' },
   maxTextChars: 4_000,
+  /** The time limit of the read of an input box before its session ends. */
+  draftReadMs: 1_000,
   choicePointer: /^[ ─-╿]*[❯>] *[0-9]+\./u,
-  inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u },
+  inputBox: { rule: /^ *─{4,}/u, bottomRule: /^ *─{4,} *$/u, prompt: /^❯(?:\u00a0|$)/u, shellPrompt: /^!/u },
   dialogFooter: { pattern: /\benter\b.*\besc\b|\besc\b.*\benter\b|\besc to (?:cancel|close|dismiss|exit|go back)\b/iu, lines: 3, addedFolder: /^ *Adding: /u },
 } as const;
 

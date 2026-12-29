@@ -24,7 +24,7 @@ import {
   type CommandText,
 } from '../names.js';
 import { sharedRootPaths } from '../state/files.js';
-import { keepText, STAMP_PATTERN, timestampOf } from '../state/kept-texts.js';
+import { keepText, STAMP_PATTERN, timestampOf, type Pruned } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { planFile, type BlockPlan, type FilePlan, type LocalPlan, type MovePlan } from './plan.js';
 import { fileOfRetired, isEditedRetired, withoutRetiredBlocks, type RetiredBlock } from './retired-blocks.js';
@@ -239,19 +239,22 @@ export const backup = async (deps: Deps, home: string, skipBases: readonly strin
 
 /**
  * Remove the oldest backups, so that at most `BACKUPS_KEPT` stay and the current one is one of them.
- * Folders with another name stay. Returns the messages of the failures.
+ * Folders with another name stay.
  */
-export const pruneBackups = async (deps: Deps, home: string, current: string): Promise<readonly string[]> => {
+export const pruneBackups = async (deps: Deps, home: string, current: string): Promise<Pruned> => {
   const { backupsDir } = layoutOf(home);
   const names = await deps.fs.list(backupsDir);
-  if (!names.ok) return [names.error.message];
+  if (!names.ok) return { removed: [], problems: [names.error.message] };
   const older = names.value.filter((name) => BACKUP_NAME.test(name) && join(backupsDir, name) !== current);
+  const removedNames: string[] = [];
   const problems: string[] = [];
-  for (const name of older.slice(0, Math.max(0, older.length - (BACKUPS_KEPT - 1)))) {
+  // The names sort from the oldest to the newest.
+  for (const name of [...older].sort().slice(0, Math.max(0, older.length - (BACKUPS_KEPT - 1)))) {
     const removed = await deps.fs.remove(join(backupsDir, name));
-    if (!removed.ok) problems.push(removed.error.message);
+    if (removed.ok) removedNames.push(name);
+    else problems.push(removed.error.message);
   }
-  return problems;
+  return { removed: removedNames, problems };
 };
 
 /** The backup file of one block: the name that the file held for the block, and the path relative to the home. */

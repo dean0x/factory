@@ -734,7 +734,7 @@ describe('the settings backup that a worker record names', () => {
     const facts = { before: { backup: named }, sha256: 'a'.repeat(64), idle: false };
     expect((await setWorkerSettings(deps, HOME, written.value, facts)).ok).toBe(true);
 
-    expect(await pruneKeptTexts(deps, HOME, [], () => workerSettingsBackupsOf(deps, HOME))).toEqual([]);
+    expect(await pruneKeptTexts(deps, HOME, [], () => workerSettingsBackupsOf(deps, HOME))).toEqual({ removed: others.slice(0, -10), problems: [] });
 
     const left = names.filter((name) => deps.files.has(pathOf(name)));
     expect(left).toEqual([named, ...others.slice(-10)]);
