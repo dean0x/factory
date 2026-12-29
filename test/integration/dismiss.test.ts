@@ -366,7 +366,9 @@ describe.skipIf(!hasTmux)('factory dismiss loses no commit and no changed file (
     const failed = await lab.factory('dismiss', ['alpha', '--yes']);
     await chmod(join(copy, 'data', 'locked'), 0o700);
     expect(failed.code).toBe(1);
-    expect(failed.stderr).toMatch(/The removal deleted \d+ ignored files?: .*local\.env/);
+    // Git stops at the folder that it cannot delete, and the disk gives the order. So the names must fit what is gone.
+    const named = /The removal deleted \d+ ignored files?: (.*?)\. Files in/.exec(failed.stderr)?.[1]?.split(', ') ?? [];
+    expect(named).toEqual(['.claude/', 'local.env'].filter((path) => !existsSync(join(copy, path))));
     expect(failed.stderr).toContain('Files in these ignored folders can be gone too: data/.');
     expect(failed.stderr).toMatch(/The files that are left are in .*work-copies\/web\/alpha\./);
     expect(existsSync(recordDirOf('alpha'))).toBe(true);
