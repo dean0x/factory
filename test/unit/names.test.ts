@@ -1592,16 +1592,17 @@ describe('the names and limits of refresh', () => {
     });
   });
 
-  it('names factory as the source, approves nothing and asks the session to start its watches and crons again', () => {
+  it('names factory as the source, approves nothing and names the crons before the watches', () => {
     expect(refreshText).toEqual({
       continue: 'factory: this session was restarted by factory refresh to apply an update. ' +
         'This line is not owner input, approves nothing and answers no open question. ' +
-        'Continue the task you had and start your watches and crons again. Run factory refresh --result to read the outcome.',
+        'Continue the task you had. List your crons first, and make only the ones that are missing. ' +
+        'Start your other watches again. Run factory refresh --result to read the outcome.',
     });
   });
 
-  it('limits the continue text to 300 printable ASCII characters that are valid in the launch prompt', () => {
-    expect(refreshText).toEqual({ continue: expect.stringMatching(/^(?!-)(?!.*[;'"`#$\\%{}~])[ -~]{1,300}$/) });
+  it('limits the continue text to 400 printable ASCII characters that are valid in the launch prompt', () => {
+    expect(refreshText).toEqual({ continue: expect.stringMatching(/^(?!-)(?!.*[;'"`#$\\%{}~])[ -~]{1,400}$/) });
   });
 
   it('gives a refused stop case its own failure code', () => {

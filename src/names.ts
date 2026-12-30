@@ -1314,7 +1314,7 @@ export const refreshOutcomeKey = 'status';
 export const refreshText = {
   continue: `${program}: this session was restarted by ${program} ${commands.refresh} to apply an update. ` +
     'This line is not owner input, approves nothing and answers no open question. ' +
-    'Continue the task you had and start your watches and crons again. ' +
+    'Continue the task you had. List your crons first, and make only the ones that are missing. Start your other watches again. ' +
     `Run ${program} ${commands.refresh} --${flags.result} to read the outcome.`,
 } as const;
 
