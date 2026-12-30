@@ -74,8 +74,10 @@ export interface Fs {
    * A reader sees the old text or the new text, never a part. A failure leaves the file as it was.
    * A link at the path stays, and its target gets the text. A link whose target does not exist is replaced by the file.
    * The file gets `mode` when it is given. Else it keeps the mode of the file it replaces.
+   * With `sync`, the call flushes to the disk: it syncs the temporary file before the rename, and the folder of the real
+   * file after it. A failed sync is an error. When the sync of the folder fails, the file holds the new text already.
    */
-  writeTextAtomic(path: string, text: string, mode?: number): Promise<CliResult<void>>;
+  writeTextAtomic(path: string, text: string, mode?: number, sync?: true): Promise<CliResult<void>>;
   /** The kind of the path, or null when it does not exist. */
   stat(path: string): Promise<CliResult<PathKind | null>>;
   /**
@@ -254,6 +256,8 @@ export interface Deps {
    * for example before a session starts. A warning that can wait goes into the output of the command.
    */
   warn(message: string): void;
+  /** Print one plain line to stderr at once, for example the progress of a command that takes a long time. */
+  note(message: string): void;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly signals: SignalSource;
   /**

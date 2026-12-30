@@ -89,9 +89,13 @@ export interface FakeDeps extends Deps {
   readonly prompts: string[];
   /** The warnings that were printed at once, before the command returned, in order. */
   readonly warned: string[];
+  /** The plain lines that were printed at once, in order. */
+  readonly noted: string[];
   readonly fetched: string[];
   /** The paths of the atomic writes, in order. */
   readonly atomicWrites: string[];
+  /** The paths of the atomic writes that asked for a flush to the disk, in order. */
+  readonly syncedWrites: string[];
   /**
    * The mode that a write or a folder was created with, or that a chmod set, by path. A path with no mode is not in
    * the map, and `statInfo` then gives 0o600 for a file and 0o700 for a folder.
@@ -152,8 +156,10 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
   const attached: AttachedCall[] = [];
   const prompts: string[] = [];
   const warned: string[] = [];
+  const noted: string[] = [];
   const fetched: string[] = [];
   const atomicWrites: string[] = [];
+  const syncedWrites: string[] = [];
   const modes = new Map<string, number>();
   const mtimes = new Map<string, number>();
   const inodes = new Map<string, number>();
@@ -220,8 +226,10 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     attached,
     prompts,
     warned,
+    noted,
     fetched,
     atomicWrites,
+    syncedWrites,
     modes,
     mtimes,
     invalidUtf8,
@@ -324,11 +332,12 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         if (files.has(at(path))) return failure(`cannot sync ${path}: ENOTDIR`);
         return dirs.has(at(path)) ? ok(undefined) : enoent('sync', path);
       },
-      writeTextAtomic: async (path, text, mode) => {
+      writeTextAtomic: async (path, text, mode, sync) => {
         const target = writeAt(path);
         if (!dirs.has(posix.dirname(target))) return enoent('write', path);
         if (dirs.has(target)) return failure(`cannot write ${path}: EISDIR`);
         atomicWrites.push(path);
+        if (sync === true) syncedWrites.push(path);
         setFile(target, text);
         if (mode !== undefined) modes.set(target, mode);
         return ok(undefined);
@@ -511,6 +520,9 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     },
     warn: (message: string) => {
       warned.push(message);
+    },
+    note: (message: string) => {
+      noted.push(message);
     },
     env: options.env ?? {},
     fetch: async (url) => {

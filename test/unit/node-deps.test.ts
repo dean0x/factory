@@ -8,6 +8,7 @@ import {
   mkdir,
   mkdtemp,
   open,
+  readdir,
   readFile,
   readlink,
   realpath,
@@ -19,7 +20,7 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
@@ -39,6 +40,17 @@ let dir = '';
 let counter = 0;
 
 const fresh = (name: string): string => join(dir, `${(counter += 1)}-${name}`);
+
+/** The class of the open files: a test makes one method of each open file fail or watches it. */
+const handleClass = async (): Promise<FileHandle> => {
+  const probe = fresh('probe');
+  await writeFile(probe, '', 'utf8');
+  const handle = await open(probe);
+  await handle.close();
+  return Object.getPrototypeOf(handle) as FileHandle;
+};
+
+const full = (): Error => Object.assign(new Error('no space left'), { code: 'ENOSPC' });
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'factory-node-deps-'));
@@ -648,6 +660,22 @@ describe('node deps: the terminal', () => {
       expect(written).toBe('warning: a file named?[31m in /x\n');
     });
   });
+
+  describe('note', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('writes one plain line to stderr at once, with a control character in the text made visible', () => {
+      let written = '';
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+        written += String(chunk);
+        return true;
+      });
+      createNodeDeps().note('beta is back\u001b[31m.');
+      expect(written).toBe('beta is back?[31m.\n');
+    });
+  });
 });
 
 describe('node deps: realpath', () => {
@@ -1216,21 +1244,11 @@ describe('node deps: exclusive write', () => {
   });
 
   describe('when the write fails after the file was created', () => {
-    const full = (): Error => Object.assign(new Error('no space left'), { code: 'ENOSPC' });
     const exists = (path: string): Promise<boolean> =>
       stat(path).then(
         () => true,
         () => false,
       );
-
-    /** The class of the open files: a write to a full disk is a failure of the write method after the create succeeded. */
-    const handleClass = async (): Promise<FileHandle> => {
-      const probe = fresh('probe');
-      await writeFile(probe, '', 'utf8');
-      const handle = await open(probe);
-      await handle.close();
-      return Object.getPrototypeOf(handle) as FileHandle;
-    };
 
     afterEach(() => {
       vi.restoreAllMocks();
@@ -1484,6 +1502,92 @@ describe.skipIf(process.platform === 'win32')('node deps: a process that ended b
     vi.stubEnv('PATH', '/nonexistent-folder-of-the-test');
     expect(deps.isRunning(parent)).toEqual({ ok: true, value: true });
     expect(deps.isRunning(zombie)).toEqual({ ok: true, value: true });
+  });
+});
+
+describe('node deps: atomic write with a flush', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const oldFile = async (name: string): Promise<{ readonly folder: string; readonly file: string }> => {
+    const folder = fresh(name);
+    await mkdir(folder);
+    const file = join(folder, 'record.json');
+    await writeFile(file, 'old text', 'utf8');
+    return { folder, file };
+  };
+
+  /** What each sync found: the synced entry, the text of the target and the number of names in its folder. */
+  const watchSyncs = async (target: string) => {
+    const syncs: { readonly kind: string; readonly ino: number; readonly text: string; readonly names: number }[] = [];
+    const prototype = await handleClass();
+    const sync = prototype.sync;
+    vi.spyOn(prototype, 'sync').mockImplementation(async function (this: FileHandle) {
+      const info = await this.stat();
+      syncs.push({
+        kind: info.isDirectory() ? 'folder' : 'file',
+        ino: info.ino,
+        text: await readFile(target, 'utf8'),
+        names: (await readdir(dirname(target))).length,
+      });
+      await sync.call(this);
+    });
+    return syncs;
+  };
+
+  it('syncs the new file before the rename, and the folder after it', async () => {
+    const { folder, file } = await oldFile('flush');
+    const syncs = await watchSyncs(file);
+    expect(await deps.fs.writeTextAtomic(file, 'new text', 0o600, true)).toEqual({ ok: true, value: undefined });
+    expect(syncs).toEqual([
+      { kind: 'file', ino: (await stat(file)).ino, text: 'old text', names: 2 },
+      { kind: 'folder', ino: (await stat(folder)).ino, text: 'new text', names: 1 },
+    ]);
+  });
+
+  it('syncs the folder of the real file when the path is a link', async () => {
+    const { folder, file } = await oldFile('flush-real');
+    const link = fresh('flush-link');
+    await symlink(file, link);
+    const syncs = await watchSyncs(file);
+    expect((await deps.fs.writeTextAtomic(link, 'new text', undefined, true)).ok).toBe(true);
+    expect(syncs.map(({ kind, ino }) => ({ kind, ino }))).toEqual([
+      { kind: 'file', ino: (await stat(file)).ino },
+      { kind: 'folder', ino: (await stat(folder)).ino },
+    ]);
+  });
+
+  it('syncs nothing when the call asks for no flush', async () => {
+    const { file } = await oldFile('no-flush');
+    const syncs = await watchSyncs(file);
+    expect((await deps.fs.writeTextAtomic(file, 'new text', 0o600)).ok).toBe(true);
+    expect(syncs).toEqual([]);
+  });
+
+  it('returns the error of a failed file sync, keeps the old text and leaves no temporary file', async () => {
+    const { folder, file } = await oldFile('file-sync-fails');
+    vi.spyOn(await handleClass(), 'sync').mockRejectedValueOnce(full());
+    expect(await deps.fs.writeTextAtomic(file, 'new text', 0o600, true)).toEqual({
+      ok: false,
+      error: { kind: 'failure', message: `cannot write ${file}: ENOSPC` },
+    });
+    expect(await readFile(file, 'utf8')).toBe('old text');
+    expect(await readdir(folder)).toEqual(['record.json']);
+  });
+
+  it('returns the error of a failed folder sync after the rename, and leaves no temporary file', async () => {
+    const { folder, file } = await oldFile('folder-sync-fails');
+    const prototype = await handleClass();
+    vi.spyOn(prototype, 'sync').mockImplementation(async function (this: FileHandle) {
+      if ((await this.stat()).isDirectory()) throw Object.assign(new Error('input or output'), { code: 'EIO' });
+    });
+    expect(await deps.fs.writeTextAtomic(file, 'new text', 0o600, true)).toEqual({
+      ok: false,
+      error: { kind: 'failure', message: `cannot write ${file}: EIO` },
+    });
+    expect(await readFile(file, 'utf8')).toBe('new text');
+    expect(await readdir(folder)).toEqual(['record.json']);
   });
 });
 
