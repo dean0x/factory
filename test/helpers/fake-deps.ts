@@ -94,8 +94,10 @@ export interface FakeDeps extends Deps {
   readonly fetched: string[];
   /** The paths of the atomic writes, in order. */
   readonly atomicWrites: string[];
-  /** The paths of the atomic writes that asked for a flush to the disk, in order. */
+  /** The paths of the writes, atomic or exclusive, that asked for a flush to the disk, in order. */
   readonly syncedWrites: string[];
+  /** The folders that `syncDirectory` flushed, in order. */
+  readonly syncedFolders: string[];
   /**
    * The mode that a write or a folder was created with, or that a chmod set, by path. A path with no mode is not in
    * the map, and `statInfo` then gives 0o600 for a file and 0o700 for a folder.
@@ -160,6 +162,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
   const fetched: string[] = [];
   const atomicWrites: string[] = [];
   const syncedWrites: string[] = [];
+  const syncedFolders: string[] = [];
   const modes = new Map<string, number>();
   const mtimes = new Map<string, number>();
   const inodes = new Map<string, number>();
@@ -230,6 +233,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     fetched,
     atomicWrites,
     syncedWrites,
+    syncedFolders,
     modes,
     mtimes,
     invalidUtf8,
@@ -319,18 +323,21 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         setFile(path, text);
         return ok(undefined);
       },
-      writeTextExclusive: async (path, text, mode) => {
+      writeTextExclusive: async (path, text, mode, sync) => {
         const target = at(path);
         // A file, a folder and a link at the path all count as existing.
         if (kindOf(target) !== null || isLink(path)) return ok(false);
         if (!dirs.has(posix.dirname(target))) return enoent('write', path);
+        if (sync === true) syncedWrites.push(path);
         setFile(target, text);
         modes.set(target, mode);
         return ok(true);
       },
       syncDirectory: async (path) => {
         if (files.has(at(path))) return failure(`cannot sync ${path}: ENOTDIR`);
-        return dirs.has(at(path)) ? ok(undefined) : enoent('sync', path);
+        if (!dirs.has(at(path))) return enoent('sync', path);
+        syncedFolders.push(path);
+        return ok(undefined);
       },
       writeTextAtomic: async (path, text, mode, sync) => {
         const target = writeAt(path);

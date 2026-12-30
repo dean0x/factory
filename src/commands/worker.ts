@@ -213,8 +213,8 @@ const keptBareCopy = (error: CliError, plan: NewCopyPlan, idIsFree: boolean): Cl
   ]);
 
 /**
- * The error of a failed record write. The record of this worker exists when only its inbox folder failed: the worker is then kept as a
- * whole. A record of another worker with the same id has another folder.
+ * The error of a failed record write. The record of this worker exists when only its inbox folder or a flush to the disk failed: the
+ * worker is then kept as a whole. A record of another worker with the same id has another folder.
  */
 const recordWriteError = async (deps: Deps, home: string, error: CliError, plan: NewWorkerPlan): Promise<CliError> => {
   const written = await readWorkerRecord(deps, home, plan.id);

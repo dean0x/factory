@@ -292,7 +292,8 @@ export const requireRecord = async (
  * Write the record of a new worker, with the time of the clock, into a file of its own. The file is made with the exclusive
  * call, so a second write for the same id fails (exit 1) and the first record stays as it was, also when two commands race.
  * The fields are checked against the schema before any path is touched, and a failure never repeats a value. The folder of
- * the worker and its inbox folder are made too. A failure after the record exists leaves the record. The value is the record.
+ * the worker and its inbox folder are made too. The record, the folder of the worker and the workers folder are flushed to the
+ * disk. A failure after the record exists leaves the record. The value is the record.
  */
 export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWorker): Promise<CliResult<WorkerRecord>> => {
   const record: WorkerRecord = { ...worker, createdAt: deps.now().toISOString() };
@@ -303,11 +304,17 @@ export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWor
   const paths = workerPathsOf(home, record.id);
   const folder = await deps.fs.mkdir(paths.dir, workerRecord.folderMode);
   if (!folder.ok) return folder;
-  const created = await deps.fs.writeTextExclusive(paths.recordFile, `${JSON.stringify(checked.data)}\n`, workerRecord.fileMode);
+  const created = await deps.fs.writeTextExclusive(paths.recordFile, `${JSON.stringify(checked.data)}\n`, workerRecord.fileMode, true);
   if (!created.ok) return created;
   if (!created.value) return failure(`cannot record the ${roles.worker} ${record.id}: it has a record already`);
   const inbox = await deps.fs.mkdir(paths.inboxDir, workerRecord.folderMode);
-  return inbox.ok ? ok(record) : inbox;
+  if (!inbox.ok) return inbox;
+  // The flush of a file does not keep its name on the disk. The flush of each folder that got a new name does.
+  for (const made of [paths.dir, layoutOf(home).workersDir]) {
+    const synced = await deps.fs.syncDirectory(made);
+    if (!synced.ok) return synced;
+  }
+  return ok(record);
 };
 
 /** Set the settings facts of a folder record that the caller read. The caller holds the state lock. The file keeps its mode. */
@@ -316,7 +323,7 @@ export const setWorkerSettings = async (
 ): Promise<CliResult<void>> => {
   const next = folderRecordSchema.safeParse(folderFileOf({ ...record, settings }));
   if (!next.success) return failure(`cannot set the settings facts of the ${roles.worker}: ${describeIssues(next.error)}`);
-  return deps.fs.writeTextAtomic(workerPathsOf(home, record.id).recordFile, `${JSON.stringify(next.data)}\n`);
+  return deps.fs.writeTextAtomic(workerPathsOf(home, record.id).recordFile, `${JSON.stringify(next.data)}\n`, undefined, true);
 };
 
 export interface WorkerRemainder {

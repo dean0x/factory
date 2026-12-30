@@ -445,6 +445,19 @@ describe('factory hook: the id of a worker as the session', () => {
       });
     });
 
+    it('writes the pointer one time for two events of one session, and again with a flush for a new session id', async () => {
+      const deps = await makeWorker();
+      deps.syncedWrites.length = 0;
+      const writes = () => deps.atomicWrites.filter((path) => path === paths.lastSessionFile).length;
+      await runHook(deps, ['Stop']);
+      await runHook(deps, ['Stop']);
+      expect(writes()).toBe(1);
+      const restarted: FakeDeps = { ...deps, readStdin: async () => ok(payload('SessionStart', { session_id: NEXT_SESSION })) };
+      await runHook(restarted, ['SessionStart']);
+      expect(writes()).toBe(2);
+      expect(deps.syncedWrites).toEqual([paths.lastSessionFile, paths.lastSessionFile]);
+    });
+
     it('writes no worker pointer for the session of the node', async () => {
       const deps = await makeWorker({ env: { FACTORY_SESSION: NODE_ID } });
       expect((await runHook(deps, ['Stop'])).ok).toBe(true);
@@ -510,6 +523,19 @@ describe('factory hook: the id of a worker as the session', () => {
       expect((await runHook(restarted, ['SessionStart'])).ok).toBe(true);
       expect(deps.files.get(POINTER)).toBe(`${NEXT_SESSION}\n`);
       expect(await ownRead(deps)).toMatchObject({ state: 'valid', sessionId: NEXT_SESSION });
+    });
+
+    it('writes the pointer one time for two events of one session, and again with a flush for a new session id', async () => {
+      const deps = await asNode();
+      deps.syncedWrites.length = 0;
+      const writes = () => deps.atomicWrites.filter((path) => path === POINTER).length;
+      await runHook(deps, ['Stop']);
+      await runHook(deps, ['Stop']);
+      expect(writes()).toBe(1);
+      const restarted: FakeDeps = { ...deps, readStdin: async () => ok(payload('SessionStart', { session_id: NEXT_SESSION })) };
+      await runHook(restarted, ['SessionStart']);
+      expect(writes()).toBe(2);
+      expect(deps.syncedWrites).toEqual([POINTER, POINTER]);
     });
 
     it('writes no coordinator pointer for the session of a worker', async () => {

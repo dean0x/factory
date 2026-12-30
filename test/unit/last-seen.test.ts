@@ -459,6 +459,16 @@ describe('writeLastSeen: two writers at once', () => {
   });
 });
 
+describe('writeLastSeen: the flush', () => {
+  it('asks for no flush of the line', async () => {
+    const deps = createFakeDeps();
+    expect((await writeLastSeen(deps, HOME, ID, event('Stop'))).ok).toBe(true);
+    expect(deps.atomicWrites).toEqual([FILE]);
+    expect(deps.syncedWrites).toEqual([]);
+    expect(deps.syncedFolders).toEqual([]);
+  });
+});
+
 describe('readLastSeen', () => {
   it('gives absent when the folder does not exist', async () => {
     expect(await readValue(createFakeDeps())).toEqual({ state: 'absent' });
@@ -715,6 +725,35 @@ describe('the session pointer of a worker', () => {
       expect(deps.files.get(POINTER)).toBe(`${NEXT}\n`);
     });
 
+    it('writes the pointer one time for one session id, and again for a new id, each time with a flush', async () => {
+      const deps = withWorker();
+      await writeWorkerSession(deps, HOME, WORKER, ID);
+      expect(await writeWorkerSession(deps, HOME, WORKER, ID)).toEqual({ ok: true, value: undefined });
+      expect(deps.atomicWrites).toEqual([POINTER]);
+      await writeWorkerSession(deps, HOME, WORKER, NEXT);
+      expect(deps.atomicWrites).toEqual([POINTER, POINTER]);
+      expect(deps.syncedWrites).toEqual([POINTER, POINTER]);
+    });
+
+    it.each([
+      ['is empty', ''],
+      ['is cut', `${ID.slice(0, 20)}\n`],
+      ['is too large', `${ID}\n${'x'.repeat(lastSeen.pointerMaxBytes)}`],
+    ])('replaces a pointer that %s', async (_name, stored) => {
+      const deps = withWorker();
+      deps.seed(POINTER, stored);
+      expect(await writeWorkerSession(deps, HOME, WORKER, ID)).toEqual({ ok: true, value: undefined });
+      expect(deps.files.get(POINTER)).toBe(`${ID}\n`);
+    });
+
+    it('writes the pointer when the read of the pointer fails', async () => {
+      const deps = withWorker();
+      deps.seed(POINTER, `${ID}\n`);
+      const unread: Deps = { ...deps, fs: { ...deps.fs, readTextLimited: async () => failure('cannot read') } };
+      expect(await writeWorkerSession(unread, HOME, WORKER, ID)).toEqual({ ok: true, value: undefined });
+      expect(deps.syncedWrites).toEqual([POINTER]);
+    });
+
     it.each([
       ['a worker id that is not a slug', 'Fix_Login', ID],
       ['a worker id that climbs out of the folder', '../../escape', ID],
@@ -940,6 +979,23 @@ describe('the session pointer of the coordinator', () => {
       await writeCoordinatorSession(deps, HOME, ID);
       await writeCoordinatorSession(deps, HOME, NEXT);
       expect(deps.files.get(POINTER)).toBe(`${NEXT}\n`);
+    });
+
+    it('writes the pointer one time for one session id, and again for a new id, each time with a flush', async () => {
+      const deps = withRuntime();
+      await writeCoordinatorSession(deps, HOME, ID);
+      expect(await writeCoordinatorSession(deps, HOME, ID)).toEqual({ ok: true, value: undefined });
+      expect(deps.atomicWrites).toEqual([POINTER]);
+      await writeCoordinatorSession(deps, HOME, NEXT);
+      expect(deps.atomicWrites).toEqual([POINTER, POINTER]);
+      expect(deps.syncedWrites).toEqual([POINTER, POINTER]);
+    });
+
+    it('replaces a pointer that is not valid', async () => {
+      const deps = withRuntime();
+      deps.seed(POINTER, '');
+      expect(await writeCoordinatorSession(deps, HOME, ID)).toEqual({ ok: true, value: undefined });
+      expect(deps.files.get(POINTER)).toBe(`${ID}\n`);
     });
 
     it.each([

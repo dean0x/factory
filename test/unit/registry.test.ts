@@ -265,6 +265,43 @@ describe('writeWorkerRecord', () => {
     expect(errorOf(await writeWorkerRecord(broken, HOME, worker())).message).toContain('disk full');
   });
 
+  it('flushes the record, the folder of the worker and the workers folder', async () => {
+    const deps = make();
+    await writeWorkerRecord(deps, HOME, worker());
+    expect(deps.syncedWrites).toEqual([recordPath('web-search')]);
+    expect(deps.syncedFolders).toEqual([`${WORKERS}/web-search`, WORKERS]);
+  });
+
+  it('flushes the folders after the record and the inbox folder are there', async () => {
+    const deps = make();
+    const found: boolean[] = [];
+    const watched: Deps = {
+      ...deps,
+      fs: {
+        ...deps.fs,
+        syncDirectory: async (path) => {
+          found.push(deps.files.has(recordPath('web-search')) && deps.dirs.has(`${WORKERS}/web-search/inbox`));
+          return deps.fs.syncDirectory(path);
+        },
+      },
+    };
+    await writeWorkerRecord(watched, HOME, worker());
+    expect(found).toEqual([true, true]);
+  });
+
+  it.each([
+    ['the folder of the worker', `${WORKERS}/web-search`],
+    ['the workers folder', WORKERS],
+  ])('fails when the flush of %s fails, and keeps the record', async (_name, folder) => {
+    const deps = make();
+    const broken: Deps = {
+      ...deps,
+      fs: { ...deps.fs, syncDirectory: async (path) => (path === folder ? failure('cannot sync') : ok(undefined)) },
+    };
+    expect(errorOf(await writeWorkerRecord(broken, HOME, worker())).message).toContain('cannot sync');
+    expect(deps.files.has(recordPath('web-search'))).toBe(true);
+  });
+
   it('writes with the exclusive call, and never with an overwrite', async () => {
     const deps = make();
     const calls: string[] = [];
@@ -733,6 +770,8 @@ describe('the settings backup that a worker record names', () => {
     if (!written.ok || written.value.folder === undefined) throw new Error('the record was not written');
     const facts = { before: { backup: named }, sha256: 'a'.repeat(64), idle: false };
     expect((await setWorkerSettings(deps, HOME, written.value, facts)).ok).toBe(true);
+    expect(deps.syncedWrites.at(-1)).toBe(workerPathsOf(HOME, 'alpha').recordFile);
+    expect(deps.atomicWrites.at(-1)).toBe(workerPathsOf(HOME, 'alpha').recordFile);
 
     expect(await pruneKeptTexts(deps, HOME, [], () => workerSettingsBackupsOf(deps, HOME))).toEqual({ removed: others.slice(0, -10), problems: [] });
 

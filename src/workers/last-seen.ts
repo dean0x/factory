@@ -254,10 +254,20 @@ const pointerText = (who: string, sessionId: string): CliResult<string> =>
     : failure(`cannot record the session of the ${who}: the session id is not a UUID`);
 
 /**
- * Record the newest session of a worker: the pointer in the folder of the worker holds the session id and a new line. The
- * file is replaced as a whole, so a reader sees the old id or the new id. The write is refused, and nothing changes, for a
- * worker id that is not a slug and a session id that is not a UUID. The write never makes the folder: a launch makes it with the
- * record, and a worker with no folder is dismissed, so its late hook writes nothing.
+ * True when the pointer of the owner holds this session id already, so there is nothing to write. A pointer that can not be read,
+ * or is not valid, does not hold it.
+ */
+const pointerHolds = async (deps: Deps, home: string, owner: PointerOwner, sessionId: string): Promise<boolean> => {
+  const stored = await readPointer(deps, home, owner);
+  return stored.ok && stored.value.state === 'found' && stored.value.sessionId === sessionId;
+};
+
+/**
+ * Record the newest session of a worker: the pointer in the folder of the worker holds the session id and a new line. A pointer
+ * that holds this id already is not written. Else the file is replaced as a whole, with a flush to the disk, so a reader sees the
+ * old id or the new id. The write is refused, and nothing changes, for a worker id that is not a slug and a session id that is not
+ * a UUID. The write never makes the folder: a launch makes it with the record, and a worker with no folder is dismissed, so its
+ * late hook writes nothing.
  */
 export const writeWorkerSession = async (
   deps: Deps,
@@ -271,17 +281,20 @@ export const writeWorkerSession = async (
   const { dir, lastSessionFile } = workerPathsOf(home, workerId);
   const folder = await deps.fs.stat(dir);
   if (!folder.ok) return folder;
-  return folder.value === null ? ok(undefined) : deps.fs.writeTextAtomic(lastSessionFile, text.value, privateFile.fileMode);
+  if (folder.value === null || (await pointerHolds(deps, home, workerPointer(workerId), sessionId))) return ok(undefined);
+  return deps.fs.writeTextAtomic(lastSessionFile, text.value, privateFile.fileMode, true);
 };
 
 /**
- * Record the newest session of the coordinator: the pointer in the run-time folder holds the session id and a new line. The
- * file is replaced as a whole. A session id that is not a UUID is refused, and nothing changes. The caller has written the
- * last-seen line of the session first, under the session marker of the node.
+ * Record the newest session of the coordinator: the pointer in the run-time folder holds the session id and a new line. A pointer
+ * that holds this id already is not written. Else the file is replaced as a whole, with a flush to the disk. A session id that is
+ * not a UUID is refused, and nothing changes. The caller has written the last-seen line of the session first, under the session
+ * marker of the node.
  */
 export const writeCoordinatorSession = async (deps: Deps, home: string, sessionId: string): Promise<CliResult<void>> => {
   const text = pointerText(roles.coordinator, sessionId);
   if (!text.ok) return text;
+  if (await pointerHolds(deps, home, COORDINATOR_POINTER, sessionId)) return ok(undefined);
   return writeInFolder(
     deps,
     {
@@ -289,6 +302,7 @@ export const writeCoordinatorSession = async (deps: Deps, home: string, sessionI
       name: files.coordinatorLastSession,
       mode: privateFile.fileMode,
       folderMode: privateFile.folderMode,
+      sync: true,
     },
     text.value,
   );
