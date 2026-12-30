@@ -1773,6 +1773,18 @@ export const workerHold = {
 } as const;
 
 /**
+ * The stop mark of a worker (design 4.6): one JSON text in `workers/<id>/stopped` of the state folder. `worker stop` writes it,
+ * and the next launch of the worker or its `dismiss` removes it. It holds the id of the newest session and the time of the last
+ * event of that session at the stop. A reader compares the two for equality and never compares clock times. It refuses a file of
+ * more bytes than `maxBytes`. The file name is also a plain word, so it is here and not in `files`.
+ */
+export const workerStopMark = {
+  file: 'stopped',
+  keys: { schema: 'schema', at: 'at', sessionId: 'session_id', eventAt: 'event_at' },
+  maxBytes: 512,
+} as const;
+
+/**
  * The lock of the state repo: every step that changes the files of the state repo and commits them holds it from the ready check
  * to the commit, so two writers never take each other's change. The lock file is `<name><suffix>` in the locks folder of the state
  * folder. A writer tries `attempts` times and waits `waitMs` between two tries, so it waits 4.75 seconds at most, then it stops with
@@ -2139,6 +2151,7 @@ export const schemaIds = {
   usageRefresh: `${program}.usage-refresh/v1`,
   report: `${program}.report/v1`,
   dismiss: `${program}.dismiss/v1`,
+  stopped: `${program}.stopped/v1`,
   nodeChildren: `${program}.node-children/v1`,
   nodeSend: `${program}.node-send/v1`,
   nodeTree: `${program}.node-tree/v1`,

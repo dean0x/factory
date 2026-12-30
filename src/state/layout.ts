@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { dirs, files } from '../names.js';
+import { dirs, files, workerStopMark } from '../names.js';
 
 /** Paths inside the state folder. */
 export const stateRel = {
@@ -144,6 +144,8 @@ export interface WorkerPaths {
   readonly lastSessionFile: string;
   /** The hold word of the worker. No file: the worker has no hold word. */
   readonly holdFile: string;
+  /** The stop mark of the worker. No file: no person stopped the worker. */
+  readonly stoppedFile: string;
   /** The short notes of the worker, separate from its inbox. */
   readonly notesFile: string;
   /** The folder of the messages for the worker. */
@@ -158,6 +160,7 @@ export const workerPathsOf = (home: string, id: string): WorkerPaths => {
     recordFile: join(dir, files.workerRecord),
     lastSessionFile: join(dir, files.workerLastSession),
     holdFile: join(dir, files.workerHold),
+    stoppedFile: join(dir, workerStopMark.file),
     notesFile: join(dir, files.sessionNotes),
     inboxDir: join(dir, dirs.inbox),
   };

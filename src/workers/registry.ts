@@ -231,14 +231,14 @@ export const readCheckedFile = async (
 };
 
 /**
- * Read one file in the folder of a worker, for the record, the pointer to the session and the hold word. The read checks the workers
- * folder, the folder of the worker and the file (`readCheckedFile`). An id that is not a slug is invalid, and no path is touched.
+ * Read one file in the folder of a worker, for the record, the pointer to the session, the hold word and the stop mark. The read
+ * checks the workers folder, the folder of the worker and the file (`readCheckedFile`). An id that is not a slug is invalid, and no path is touched.
  */
 export const readWorkerFile = async (
   deps: Deps,
   home: string,
   id: string,
-  file: { readonly of: 'recordFile' | 'lastSessionFile' | 'holdFile'; readonly what: string; readonly maxBytes: number },
+  file: { readonly of: 'recordFile' | 'lastSessionFile' | 'holdFile' | 'stoppedFile'; readonly what: string; readonly maxBytes: number },
 ): Promise<CliResult<CheckedFileRead>> => {
   if (!isSlug(id)) return ok({ state: 'invalid', reason: `the ${roles.worker} id is not a slug` });
   const paths = workerPathsOf(home, id);
@@ -332,10 +332,10 @@ export interface WorkerRemainder {
   readonly reachedCap: boolean;
 }
 
-/** Remove the pointer, hold word and record. Remove only empty folders. Report the folder and a capped list of entries if it stays. */
+/** Remove the pointer, hold word, stop mark and record. Remove only empty folders. Report the folder and a capped list of entries if it stays. */
 export const removeWorkerRecord = async (deps: Deps, home: string, id: string): Promise<CliResult<WorkerRemainder | null>> => {
   if (!isSlug(id)) return failure(`cannot remove the ${roles.worker}: the id is not a slug`);
-  const { dir: folder, lastSessionFile, holdFile, recordFile, inboxDir } = workerPathsOf(home, id);
+  const { dir: folder, lastSessionFile, holdFile, stoppedFile, recordFile, inboxDir } = workerPathsOf(home, id);
   for (const path of [layoutOf(home).workersDir, folder]) {
     const found = await deps.fs.stat(path);
     if (!found.ok) return found;
@@ -348,7 +348,7 @@ export const removeWorkerRecord = async (deps: Deps, home: string, id: string): 
     const removed = await deps.fs.removeFile(folder);
     return removed.ok ? ok(null) : removed;
   }
-  for (const path of [lastSessionFile, holdFile, recordFile]) {
+  for (const path of [lastSessionFile, holdFile, stoppedFile, recordFile]) {
     const removed = await deps.fs.removeFile(path);
     if (!removed.ok) return removed;
   }

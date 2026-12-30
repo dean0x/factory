@@ -1476,6 +1476,27 @@ describe('dismiss ID --yes: the inbox and the notes move away', () => {
   });
 });
 
+describe('dismiss ID: the stop mark of the worker', () => {
+  const { dir, stoppedFile } = workerPathsOf(HOME, 'alpha');
+  const withMark = async (): Promise<Made> => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    made.deps.seed(stoppedFile, 'a mark\n');
+    return made;
+  };
+
+  it('is not named as an entry that moves', async () => {
+    const made = await withMark();
+    expect(textOf(await outputOf(made, { words: ['alpha'] }))).not.toContain('stopped');
+  });
+
+  it('is removed with the folder of the worker, and moves to no reviews folder', async () => {
+    const made = await withMark();
+    await outputOf(made, { words: ['alpha'], yes: true });
+    expect([...made.deps.files.keys()].filter((path) => path.endsWith('/stopped'))).toEqual([]);
+    expect(made.deps.dirs.has(dir)).toBe(false);
+  });
+});
+
 describe('dismiss ID --yes: the session', () => {
   it.each<[string, HookEvent | null]>([
     ['works', 'UserPromptSubmit'],
