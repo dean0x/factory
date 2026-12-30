@@ -1497,6 +1497,40 @@ describe('dismiss ID: the stop mark of the worker', () => {
   });
 });
 
+describe('dismiss ID: the background counts of the worker', () => {
+  const COUNTS = `${layoutOf(HOME).backgroundDir}/alpha.json`;
+  const OTHERS = `${layoutOf(HOME).backgroundDir}/beta.json`;
+  const withCounts = async (): Promise<Made> => {
+    const made = await make({ workers: [{ id: 'alpha' }, { id: 'beta' }] });
+    made.deps.seed(COUNTS, 'the counts of alpha\n');
+    made.deps.seed(OTHERS, 'the counts of beta\n');
+    return made;
+  };
+
+  it('keeps the file in a dry run', async () => {
+    const made = await withCounts();
+    await outputOf(made, { words: ['alpha'] });
+    expect(made.deps.files.get(COUNTS)).toBe('the counts of alpha\n');
+  });
+
+  it('removes the file of this worker only, and moves it to no reviews folder', async () => {
+    const made = await withCounts();
+    await outputOf(made, { words: ['alpha'], yes: true });
+    expect(made.deps.files.has(COUNTS)).toBe(false);
+    expect([...made.deps.files.values()]).not.toContain('the counts of alpha\n');
+    expect(made.deps.files.get(OTHERS)).toBe('the counts of beta\n');
+  });
+
+  it('keeps the record when the file cannot be removed, so a second run finishes', async () => {
+    const made = await withCounts();
+    const faulty = withFailingRemoves(made.deps, (path) => path === COUNTS);
+    await errorOf({ ...made, deps: faulty }, { words: ['alpha'], yes: true });
+    expect(await recordState(made, 'alpha')).toBe('valid');
+    await outputOf(made, { words: ['alpha'], yes: true });
+    expect(made.deps.files.has(COUNTS)).toBe(false);
+  });
+});
+
 describe('dismiss ID --yes: the session', () => {
   it.each<[string, HookEvent | null]>([
     ['works', 'UserPromptSubmit'],
@@ -2426,6 +2460,14 @@ describe('dismiss ID: a worker with a folder', () => {
     expect(filesUnder(made, folder)).toEqual(new Map([...before, [settingsOf(folder), OLD]]));
     expect(made.git.commands()).toEqual([]);
     expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
+  it('removes the background counts of the worker', async () => {
+    const made = await folderNode();
+    const counts = `${layoutOf(HOME).backgroundDir}/alpha.json`;
+    made.deps.seed(counts, 'the counts of alpha\n');
+    await free(made);
+    expect([...made.deps.files.values()]).not.toContain('the counts of alpha\n');
   });
 
   it('gives the old settings back through a settings file that is a link, and the link stays', async () => {

@@ -37,6 +37,7 @@ import type { PaneRow } from '../launch/tmux.js';
 import { capitalize, commands, commandText, dismissWords, flags, flagText, lastSeen, program, roles, type StopCase } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
+import { removeBackground } from './background.js';
 import { readOwnLastSeen, removeLastSeen } from './last-seen.js';
 import { removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
 import { deletedDraftLine, requireOtherPane, stopDrafts, stopStateText, stopWorker, type StopOutcome } from './stop.js';
@@ -433,7 +434,10 @@ export const endAndFree = async <T>(
   return err(withStepsLeft(result.error, id, progress));
 };
 
-/** Delete the last-seen line that the worker owns, and then its record. They go last: each run needs them to find the worker. */
+/**
+ * Delete the last-seen line that the worker owns, its background counts, and then its record. They go last: each run needs them
+ * to find the worker.
+ */
 export const removeLineAndRecord = async (deps: Deps, home: string, id: string, progress: Progress): Promise<CliResult<WorkerRemainder | null>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
@@ -442,6 +446,8 @@ export const removeLineAndRecord = async (deps: Deps, home: string, id: string, 
     if (!line.ok) return line;
     progress.done.push('deleted the last-seen line');
   }
+  const counts = await removeBackground(deps, home, id);
+  if (!counts.ok) return counts;
   return removeWorkerRecord(deps, home, id);
 };
 
