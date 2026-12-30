@@ -4,7 +4,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commands, commandText, homeTrustWords, roles } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
-import { chooseConversation, type ConversationChoice } from './conversation.js';
+import { chooseConversation, pointerIdOf, recoverableSessionOf, type ConversationChoice } from './conversation.js';
 import { readOwnCoordinatorSession, readOwnLastSeen } from './last-seen.js';
 import { requireWorkerFolder, resumeLine, resumeWorker, type ProxyAnswers } from './launch.js';
 import { listPanes } from './panes.js';
@@ -13,32 +13,48 @@ import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './regi
 /**
  * The recovery after the tmux server was killed (design 4.11, "After a machine restart"): `start` makes the session again, and
  * then the coordinator and each recorded worker run again with the session id that they had. The id comes from the pointer and the
- * last-seen line.
+ * last-seen line. When the line is lost, the pointer alone can give the id (`recoverableSessionOf`).
  * A coordinator or a worker with no usable id never gets a guess: the coordinator starts a new conversation, and a worker is
  * skipped with a warning that names the command to start it by hand.
  */
 
-const coordinatorWarning = (home: string, reason: string): string =>
-  `The earlier conversation of the ${roles.coordinator} is NOT resumed: ${reason} (${layoutOf(home).coordinatorLastSessionFile}). ` +
-  'A new conversation starts.';
+/** The sentence about an id that the pointer holds and that the run does not use. Empty when the pointer gives no id. */
+const unusedText = (pointerId: string | null): string =>
+  pointerId === null ? '' : ` It holds the conversation ${pointerId}, which is not used.`;
+
+export interface CoordinatorChoice extends ConversationChoice {
+  /** The id of the pointer that a new conversation replaces. */
+  readonly unusedId?: string;
+}
+
+const newCoordinator = (home: string, reason: string, pointerId: string | null): CoordinatorChoice => ({
+  resumeId: null,
+  warning:
+    `The earlier conversation of the ${roles.coordinator} is NOT resumed: ${reason} (${layoutOf(home).coordinatorLastSessionFile}).` +
+    `${unusedText(pointerId)} A new conversation starts.`,
+  ...(pointerId === null ? {} : { unusedId: pointerId }),
+});
 
 /**
  * The session that the coordinator resumes (`readOwnCoordinatorSession`). No pointer gives a new conversation with no warning.
- * A pointer or a line that is not valid, and a pointer that can not be read, each give a new conversation and one warning. So does
+ * When the line is lost, the id of the pointer alone can give the session (`recoverableSessionOf`). Else a pointer or a line that
+ * is not valid, and a pointer that can not be read, each give a new conversation and one warning that holds the unused id. So does
  * a session that never got a prompt (`chooseConversation`). This call never fails: a coordinator that can not resume still starts.
  */
-export const coordinatorResumeOf = async (deps: Deps, home: string): Promise<ConversationChoice> => {
+export const coordinatorResumeOf = async (deps: Deps, home: string): Promise<CoordinatorChoice> => {
   const read = await readOwnCoordinatorSession(deps, home);
   if (!read.ok) {
-    return { resumeId: null, warning: coordinatorWarning(home, `the pointer can not be read: ${read.error.message}`) };
+    return newCoordinator(home, `the pointer can not be read: ${read.error.message}`, await pointerIdOf(deps, home, null));
   }
   switch (read.value.state) {
     case 'valid':
       return chooseConversation(deps, { home, workerId: null, line: read.value.line });
     case 'absent':
       return { resumeId: null, warning: null };
-    case 'invalid':
-      return { resumeId: null, warning: coordinatorWarning(home, read.value.reason) };
+    case 'invalid': {
+      const saved = await recoverableSessionOf(deps, { home, workerId: null });
+      return saved.state === 'recoverable' ? saved.choice : newCoordinator(home, read.value.reason, saved.pointerId);
+    }
     default: {
       const unreachable: never = read.value;
       return unreachable;
@@ -52,6 +68,8 @@ export interface RecoveryRequest {
   readonly config: FactoryConfig;
   /** The proxy answers of the run. The caller makes them once, so each proxy is asked once for the whole run. */
   readonly proxyAnswers: ProxyAnswers;
+  /** The id that the pointer of the coordinator held before this run started a new conversation: no worker resumes it. */
+  readonly formerCoordinatorId?: string;
 }
 
 /** The ids of the workers by what happened. A folder with no valid record is named by its folder name. */
@@ -78,9 +96,9 @@ export interface RecoveryRun {
 /** What happened to one worker: an outcome of the report, or `waits` for a worker that did not start again because its pane waits on a folder trust question. */
 type WorkerOutcome = Outcome | 'waits';
 
-const skipWarning = (home: string, id: string, reason: string): string =>
+const skipWarning = (home: string, id: string, reason: string, pointerId: string | null): string =>
   `The ${roles.worker} ${id} is NOT resumed: ${reason}. ` +
-  `Its pointer file is ${workerPathsOf(home, id).lastSessionFile}. Run "${commandText(resumeLine(id))}" to start it again.`;
+  `Its pointer file is ${workerPathsOf(home, id).lastSessionFile}.${unusedText(pointerId)} Run "${commandText(resumeLine(id))}" to start it again.`;
 
 const failedWarning = (id: string, error: CliError): string =>
   `The ${roles.worker} ${id} did not start again: ${asSentence(error.message)} ` +
@@ -88,6 +106,26 @@ const failedWarning = (id: string, error: CliError): string =>
 
 const invalidWarning = (folder: InvalidWorker): string =>
   `The folder ${folder.name} in the folder of the ${roles.worker}s has no valid record: ${folder.reason}. It is NOT resumed.`;
+
+/** The conversation that the recovery of a worker continues, or null for a worker that is skipped, after its warning. */
+const savedChoiceOf = async (deps: Deps, request: RecoveryRequest, id: string): Promise<ConversationChoice | null> => {
+  const { home, formerCoordinatorId } = request;
+  const seen = await readOwnLastSeen(deps, home, id);
+  if (!seen.ok) {
+    const reason = `the last-seen line can not be read: ${seen.error.message}`;
+    deps.warn(skipWarning(home, id, reason, await pointerIdOf(deps, home, id)));
+    return null;
+  }
+  if (seen.value.state === 'valid') return chooseConversation(deps, { home, workerId: id, line: seen.value.line });
+  const saved = await recoverableSessionOf(deps, {
+    home,
+    workerId: id,
+    ...(formerCoordinatorId === undefined ? {} : { formerCoordinatorId }),
+  });
+  if (saved.state === 'recoverable') return saved.choice;
+  deps.warn(skipWarning(home, id, seen.value.reason, saved.pointerId));
+  return null;
+};
 
 /** One worker: read its id strictly, then resume it. Every problem is a warning, so the run goes on. */
 const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: WorkerRecord): Promise<WorkerOutcome> => {
@@ -100,16 +138,9 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
       return 'failed';
     }
   }
-  const seen = await readOwnLastSeen(deps, home, id);
-  if (!seen.ok) {
-    deps.warn(skipWarning(home, id, `the last-seen line can not be read: ${seen.error.message}`));
-    return 'skipped';
-  }
-  if (seen.value.state === 'unknown') {
-    deps.warn(skipWarning(home, id, seen.value.reason));
-    return 'skipped';
-  }
-  const { resumeId, warning } = await chooseConversation(deps, { home, workerId: id, line: seen.value.line });
+  const choice = await savedChoiceOf(deps, request, id);
+  if (choice === null) return 'skipped';
+  const { resumeId, warning } = choice;
   if (warning !== null) deps.warn(warning);
   const launched = await resumeWorker(deps, {
     home,
@@ -133,8 +164,9 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
 /**
  * Resume each recorded worker with the id of its newest session, one worker at a time. The caller has checked the root, tools
  * and session. For each worker, in order of the ids:
- * - the id comes from the pointer and the line of the worker (`readOwnLastSeen`). With no valid line, the worker is skipped with
- *   one warning that names the worker, its pointer file and the command that starts it;
+ * - the id comes from the pointer and the line of the worker (`readOwnLastSeen`). A lost line can leave the id of the pointer
+ *   alone (`recoverableSessionOf`), and one warning names it. Else, with no valid line, the worker is skipped with one warning that
+ *   names the worker, its pointer file, the unused id and the command that starts it;
  * - a session that never got a prompt gives a new conversation and one warning (`chooseConversation`);
  * - the launch writes the hook settings of the worker folder before the pane (`resumeWorker`), asks the proxy of the worker at most
  *   once for the run (`proxyAnswers`) and waits for the session to write its line. A launch that fails, or that is not confirmed,

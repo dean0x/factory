@@ -2024,3 +2024,51 @@ describe('a draft in an input box that ends with its session', () => {
     expect(warnedDrafts(made)).toEqual([workerLine('%10')]);
   });
 });
+
+describe('reboot and restart of a worker whose line is lost', () => {
+  const emptied = async (setup: Setup = {}): Promise<Made> => {
+    const made = await make(setup);
+    made.deps.seed(`${layoutOf(HOME).heartbeatDir}/${SESSION.beta}`, '');
+    return made;
+  };
+
+  it.each([undefined, 'coordinator'] as const)('resumes it by the id of its pointer on reboot, and names it (caller: %s)', async (from) => {
+    const made = await emptied(from === undefined ? {} : { from });
+    const output = await succeeded(reboot(made));
+    expect(output.failed).toBe(false);
+    expect(resumesOf(made)['beta']).toBe(SESSION.beta);
+    expect(made.deps.warned).toContainEqual(expect.stringContaining(`resumes the conversation ${SESSION.beta} by its id only`));
+  });
+
+  it('exits 3 and stops nothing on reboot when a second pointer names the id', async () => {
+    const made = await emptied();
+    made.deps.seed(workerPathsOf(HOME, 'gamma').lastSessionFile, `${SESSION.beta}\n`);
+    expect(exitCodeOf[(await failed(reboot(made))).kind]).toBe(3);
+    expectNothingStopped(made);
+  });
+
+  it('exits 3 and stops nothing on restart, which does not resume by the id only', async () => {
+    const made = await emptied();
+    expect(exitCodeOf[(await failed(restart(made, 'beta'))).kind]).toBe(3);
+    expectNothingStopped(made);
+  });
+
+  it('names the id of the coordinator that it does not use before the new session starts', async () => {
+    const made = await make({ workers: { alpha: {} }, unsaved: [COORDINATOR_SESSION] });
+    must(await writeCoordinatorSession(made.deps, HOME, COORDINATOR_SESSION));
+    const commandsAtWarn: string[][] = [];
+    const warn = made.deps.warn;
+    const deps = {
+      ...made.deps,
+      warn: (message: string) => {
+        if (message.startsWith('The earlier conversation of the coordinator')) commandsAtWarn.push([...made.tmux.commands()]);
+        warn(message);
+      },
+    };
+    const output = await runReboot(deps, { home: HOME });
+    expect(commandsAtWarn).toHaveLength(1);
+    expect(commandsAtWarn[0]?.filter((command) => command.startsWith('new-session'))).toEqual([]);
+    expect(made.deps.warned).toContainEqual(expect.stringContaining(`holds the conversation ${COORDINATOR_SESSION}, which is not used.`));
+    expect(output.ok && output.value.warnings).not.toContainEqual(expect.stringContaining('NOT resumed: '));
+  });
+});

@@ -5,6 +5,7 @@ import type { Deps } from '../core/deps.js';
 import { killSessionArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, env, roles, type CommandName } from '../names.js';
+import { recoverableSessionOf } from './conversation.js';
 import { readOwnCoordinatorSession, readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
 import { readCoordinatorPane, readOtherPanes, type OtherPane } from './panes.js';
 import type { WorkerRecord } from './registry.js';
@@ -59,12 +60,14 @@ export interface TargetCheck {
   readonly panes: readonly PaneRow[];
   /** The workers that start again after the stop. */
   readonly launches: readonly WorkerRecord[];
+  /** True: a worker whose line is lost passes when the launch can resume it by the id of its pointer (`recoverableSessionOf`). */
+  readonly idOnly?: true;
 }
 
 /**
  * The checks before the first stop, which change nothing: the command does not run in the pane of a worker that it ends (exit 2),
  * and each worker that starts again has a session id (exit 3). Without the id, the conversation of the worker would be lost. The
- * value is the line of the session to resume for each worker that starts again.
+ * value is the line of the session to resume for each worker that starts again. A worker that passes by its id only has no line.
  */
 export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, LastSeen>>> => {
   const { home, again, panes, launches } = request;
@@ -75,8 +78,11 @@ export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<Cl
     const seen = await readOwnLastSeen(deps, home, id);
     if (!seen.ok) return seen;
     const line = resumeLineOf(id, seen.value);
-    if (!line.ok) return line;
-    lines.set(id, line.value);
+    if (line.ok) {
+      lines.set(id, line.value);
+      continue;
+    }
+    if (request.idOnly !== true || (await recoverableSessionOf(deps, { home, workerId: id })).state !== 'recoverable') return line;
   }
   return ok(lines);
 };

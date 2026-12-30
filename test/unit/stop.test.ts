@@ -322,6 +322,7 @@ describe('worker stop: a state that is not known', () => {
     ['no pointer', { pointer: false }],
     ['a pointer to a session with no line', { text: null }],
     ['a line that is not valid', { text: 'not json\n' }],
+    ['a line that is empty, which a launch may resume by the id only', { text: '' }],
     ['a line with no event', { event: null }],
   ])('sends TERM and closes the pane for %s', async (_name, change) => {
     const made = make();

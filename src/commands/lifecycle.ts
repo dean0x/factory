@@ -393,7 +393,8 @@ const rebootOutside = async (
  * `reboot`: every recorded worker stops and starts again with its session id. In order: the checks of `start` for the root and the
  * tools (exit 1); the session of the node, which must be the session of this folder when it runs (exit 3); one list of the panes;
  * then the checks before the first stop (`checkTargets`): the pane of the caller (exit 2) and a session id for each recorded worker
- * (exit 3). With no session, nothing stops and the start path recovers the workers as `start` does.
+ * (exit 3), from its line, or from its pointer alone when the line is lost. With no session, nothing stops and the start path
+ * recovers the workers as `start` does.
  * Outside the session, the steps of `start` that change a file come first (the managed blocks rendered again, and the hook
  * settings), before the first stop. Then the session ends as `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane
  * of the caller is a pane of it), only the workers stop and start again, and the coordinator pane stays. A fault after the first
@@ -418,7 +419,7 @@ export const runReboot = async (
   const listed = running === null ? null : await listWorkerRecords(deps, home);
   if (listed !== null && !listed.ok) return listed;
   const checked = await checkTargets(deps, {
-    home, again: commands.reboot, panes: running ?? [], launches: listed === null ? [] : listed.value.workers,
+    home, again: commands.reboot, panes: running ?? [], launches: listed === null ? [] : listed.value.workers, idOnly: true,
   });
   if (!checked.ok) return checked;
   const inside = running !== null && runsInside(deps, running);

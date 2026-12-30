@@ -749,6 +749,13 @@ describe('dismiss ID: the dry run', () => {
     await expectNothingChanged(made, ['alpha']);
   });
 
+  it('says that the state is not known for an empty line, also when the pointer is good', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    made.deps.seed(`${layoutOf(HOME).heartbeatDir}/${made.sessions.get('alpha') ?? ''}`, '');
+    const output = await outputOf(made, { words: ['alpha'] });
+    expect(output.lines).toContainEqual({ level: 'text', text: 'The state of its session is not known. The dismiss ends it.' });
+  });
+
   it.each<[string, HookEvent | null, string]>([
     ['works', 'UserPromptSubmit', 'Its session does not wait at its prompt now: busy. The dismiss ends it.'],
     ['shows a dialog', 'Notification', 'Its session does not wait at its prompt now: waits. The dismiss ends it.'],

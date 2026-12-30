@@ -39,7 +39,7 @@ import { dismissLine } from '../workers/dismiss.js';
 import { readAssignment } from '../workers/assignment.js';
 import { ensureCloneExclude } from '../workers/exclude.js';
 import { holdOf, markWords, writeHold } from '../workers/hold.js';
-import { chooseConversation, type ConversationChoice } from '../workers/conversation.js';
+import { chooseConversation, recoverableSessionOf, type ConversationChoice } from '../workers/conversation.js';
 import { launchWorker, requireWorkerFolder, resumeLine, resumeWorker, type WorkerLaunch } from '../workers/launch.js';
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
@@ -442,14 +442,21 @@ const runStop = async (
 
 /**
  * The session that a resume continues (`readOwnLastSeen`). The caller stops first when a pane of the worker runs
- * (`requireNoLivePane`), so no live pane holds the session. With no valid line, a new conversation starts, with a warning that says
- * that the earlier one is NOT resumed. So does a session that never got a prompt (`chooseConversation`).
+ * (`requireNoLivePane`), so no live pane holds the session. A lost line can leave the id of the pointer alone
+ * (`recoverableSessionOf`). Else, with no valid line, a new conversation starts, with a warning that says that the earlier one is NOT
+ * resumed. An unused id of the pointer is printed at once, because the hook of the new session replaces the pointer. A session that
+ * never got a prompt gets a new conversation too (`chooseConversation`).
  */
 const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ConversationChoice>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
     return ok(await chooseConversation(deps, { home, workerId: id, line: seen.value.line }));
+  }
+  const saved = await recoverableSessionOf(deps, { home, workerId: id });
+  if (saved.state === 'recoverable') return ok(saved.choice);
+  if (saved.pointerId !== null) {
+    deps.warn(`The pointer of the ${roles.worker} ${id} holds the conversation ${saved.pointerId}, which is not used.`);
   }
   return ok({
     resumeId: null,

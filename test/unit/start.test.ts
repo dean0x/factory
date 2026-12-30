@@ -1478,6 +1478,42 @@ describe('start:the recovery after a kill of the server', () => {
     expect(output.lines.map((line) => line.text)).toContain('Started with a new conversation: alpha.');
   });
 
+  describe('a session whose line is lost', () => {
+    const lose = (deps: FakeDeps, sessionId: string): void => deps.seed(`${layoutOf(HOME).heartbeatDir}/${sessionId}`, '');
+
+    it('resumes the coordinator and the worker by the ids of their pointers, and names them', async () => {
+      const made = await seeded({ coordinator: 'owned' });
+      lose(made.deps, COORDINATOR_SESSION);
+      lose(made.deps, SESSION.beta);
+      const output = await succeeded(made.deps);
+      expect(startArgs(made.tmux)).toContain(COORDINATOR_SESSION);
+      expect(resumesOf(made.tmux)).toEqual(SESSION);
+      expect(output.json).toMatchObject({ coordinatorResumed: true, workers: { resumed: ['alpha', 'beta', 'gamma'] } });
+      expect(made.deps.warned).toEqual([
+        expect.stringContaining(`resumes the conversation ${COORDINATOR_SESSION} by its id only`),
+        expect.stringContaining(`resumes the conversation ${SESSION.beta} by its id only`),
+      ]);
+    });
+
+    it('does not give a worker the id that the pointer of the coordinator held before the new coordinator replaced it', async () => {
+      const made = await seeded();
+      must(await writeCoordinatorSession(made.deps, HOME, SESSION.alpha));
+      lose(made.deps, SESSION.alpha);
+      // The hook of the new coordinator replaces the pointer before the workers are read.
+      const run = made.deps.run;
+      const deps: FakeDeps = {
+        ...made.deps,
+        run: async (command, args, options) => {
+          if (command === 'tmux' && args.includes('new-session')) must(await writeCoordinatorSession(made.deps, HOME, COORDINATOR_SESSION));
+          return run(command, args, options);
+        },
+      };
+      const output = await succeeded(deps);
+      expect(output.json).toMatchObject({ coordinatorResumed: false, workers: { resumed: ['beta', 'gamma'], skipped: ['alpha'] } });
+      expect(resumesOf(made.tmux)).toEqual({ beta: SESSION.beta, gamma: SESSION.gamma });
+    });
+  });
+
   describe('a worker with no usable id', () => {
     it.each<[string, Seed]>([
       ['no pointer', { pointers: { beta: null } }],

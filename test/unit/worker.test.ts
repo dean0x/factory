@@ -12,7 +12,7 @@ import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, st
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
-import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
+import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
@@ -2543,5 +2543,38 @@ describe('worker new --in: the folder after the last dismiss of its workers', ()
     expect(await made.deps.fs.lstat(CLAUDE)).toEqual(ok('dir'));
     await dismiss(made, 'alpha');
     expect(await snapshotOf(made)).toEqual(before);
+  });
+});
+
+describe('worker resume: a worker whose line is lost', () => {
+  const LINE_FILE = `${layoutOf(HOME).heartbeatDir}/${ALPHA_SESSION}`;
+
+  it.each([
+    ['an empty line', ''],
+    ['a cut line', '{"schema":"factory'],
+    ['no line', null],
+  ])('resumes the conversation by the id of the pointer, and names it, for %s', async (_name, text) => {
+    const made = await withWorkers({}, { lines: [] });
+    if (text !== null) made.deps.seed(LINE_FILE, text);
+    const output = await resumed(made);
+    const whole = await withWorkers();
+    await resumed(whole);
+    expect(launchWords(made)).toEqual(launchWords(whole));
+    expect(launchWords(made)).toContain(ALPHA_SESSION);
+    expect(made.tmux.typed()).toEqual([]);
+    expect(output.json).toMatchObject({ resumed: true, sessionId: ALPHA_SESSION });
+    expect(output.warnings).toEqual([expect.stringContaining(`resumes the conversation ${ALPHA_SESSION} by its id only`)]);
+  });
+
+  it('starts a new conversation when a second pointer names the id, and prints the id before the pane', async () => {
+    const made = await withWorkers({}, { lines: [] });
+    expect((await writeCoordinatorSession(made.deps, HOME, ALPHA_SESSION)).ok).toBe(true);
+    const panesAtWarn: number[] = [];
+    const warn = made.deps.warn;
+    const output = await resumed({ ...made, deps: { ...made.deps, warn: (message: string) => { panesAtWarn.push(launchWords(made).length); warn(message); } } });
+    expect(launchWords(made)).not.toContain('--resume');
+    expect(output.json).toMatchObject({ resumed: false, sessionId: null });
+    expect(made.deps.warned).toEqual([`The pointer of the worker alpha holds the conversation ${ALPHA_SESSION}, which is not used.`]);
+    expect(panesAtWarn).toEqual([0]);
   });
 });

@@ -90,25 +90,47 @@ const lineOf = (text: string, sessionId: string): CliResult<LastSeenRead> => {
   return ok({ state: 'valid', line: parsed.data });
 };
 
+/** The text of the line file of a session, with the checks of the folder, the kind and the size. */
+const readLineFile = async (deps: Deps, home: string, sessionId: string): Promise<CliResult<CheckedFileRead>> => {
+  const folder = layoutOf(home).heartbeatDir;
+  const file = join(folder, sessionId);
+  const folderKind = await deps.fs.stat(folder);
+  if (!folderKind.ok) return folderKind;
+  if (folderKind.value === null) return ok({ state: 'absent' });
+  if (folderKind.value !== 'dir') return ok({ state: 'invalid', reason: 'the folder is not a folder' });
+  const info = await deps.fs.statInfo(file);
+  if (!info.ok) return info;
+  if (info.value === null) return ok({ state: 'absent' });
+  if (info.value.kind !== 'file') return ok({ state: 'invalid', reason: 'it is not a file' });
+  if (info.value.size > lastSeen.maxBytes) return ok({ state: 'invalid', reason: `larger than ${lastSeen.maxBytes} bytes` });
+  const text = await deps.fs.readTextLimited(file, lastSeen.maxBytes);
+  return text.ok ? ok({ state: 'text', text: text.value }) : text;
+};
+
 /**
  * Read the last-seen line of a session. The read caps the bytes. A session id that is not a UUID is invalid, and no path is
  * touched. The failure is a fault of the file system only.
  */
 export const readLastSeen = async (deps: Deps, home: string, sessionId: string): Promise<CliResult<LastSeenRead>> => {
   if (!isSessionId(sessionId)) return invalid('the session id is not a UUID');
-  const folder = layoutOf(home).heartbeatDir;
-  const file = join(folder, sessionId);
-  const folderKind = await deps.fs.stat(folder);
-  if (!folderKind.ok) return folderKind;
-  if (folderKind.value === null) return ok({ state: 'absent' });
-  if (folderKind.value !== 'dir') return invalid('the folder is not a folder');
-  const info = await deps.fs.statInfo(file);
-  if (!info.ok) return info;
-  if (info.value === null) return ok({ state: 'absent' });
-  if (info.value.kind !== 'file') return invalid('it is not a file');
-  if (info.value.size > lastSeen.maxBytes) return invalid(`larger than ${lastSeen.maxBytes} bytes`);
-  const text = await deps.fs.readTextLimited(file, lastSeen.maxBytes);
-  return text.ok ? lineOf(text.value, sessionId) : text;
+  const read = await readLineFile(deps, home, sessionId);
+  if (!read.ok) return read;
+  return read.value.state === 'text' ? lineOf(read.value.text, sessionId) : ok(read.value);
+};
+
+/** An empty text, or the start of a line: the writer ends each line with a new line, so a cut line has none and is not JSON. */
+const isEmptyOrCut = (text: string): boolean =>
+  text === '' || (text.startsWith('{') && !text.includes('\n') && !parseJsonText(text).ok);
+
+/**
+ * True only when the line of a session is lost in the way of a power loss: the file is gone, empty or cut. A file that can not be
+ * read, and each other text that is not a valid line, is not lost.
+ */
+export const isLineLost = async (deps: Deps, home: string, sessionId: string): Promise<boolean> => {
+  if (!isSessionId(sessionId)) return false;
+  const read = await readLineFile(deps, home, sessionId);
+  if (!read.ok) return false;
+  return read.value.state === 'absent' || (read.value.state === 'text' && isEmptyOrCut(read.value.text));
 };
 
 /**
@@ -323,7 +345,7 @@ export const readWorkerLastSeen = async (deps: Deps, home: string, workerId: str
 };
 
 /** What the pointer holds: a session id, a file that is not valid and the reason, or no file. */
-type PointerRead =
+export type PointerRead =
   | { readonly state: 'found'; readonly sessionId: string }
   | { readonly state: 'invalid'; readonly reason: string }
   | { readonly state: 'absent' };
@@ -361,6 +383,10 @@ const readPointer = async (deps: Deps, home: string, owner: PointerOwner): Promi
     ? ok({ state: 'found', sessionId })
     : ok({ state: 'invalid', reason: 'the pointer does not hold a session id' });
 };
+
+/** The pointer of one owner: of a worker, or of the coordinator for null. */
+export const readSessionPointer = (deps: Deps, home: string, workerId: string | null): Promise<CliResult<PointerRead>> =>
+  readPointer(deps, home, workerId === null ? COORDINATOR_POINTER : workerPointer(workerId));
 
 /** What a command may use of the newest session of a worker: its line, or the reason that there is no valid line. */
 export type OwnSessionRead =
