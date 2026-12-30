@@ -18,7 +18,7 @@ import {
 } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
-import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { runHook } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -455,7 +455,9 @@ describe('factory hook: the id of a worker as the session', () => {
       const restarted: FakeDeps = { ...deps, readStdin: async () => ok(payload('SessionStart', { session_id: NEXT_SESSION })) };
       await runHook(restarted, ['SessionStart']);
       expect(writes()).toBe(2);
-      expect(deps.syncedWrites).toEqual([paths.lastSessionFile, paths.lastSessionFile]);
+      // The background counts are written and flushed at the first Stop only.
+      const counts = `${layoutOf(HOME).backgroundDir}/${WORKER_ID}.json`;
+      expect(deps.syncedWrites).toEqual([paths.lastSessionFile, counts, paths.lastSessionFile]);
     });
 
     it('writes no worker pointer for the session of the node', async () => {
@@ -535,7 +537,7 @@ describe('factory hook: the id of a worker as the session', () => {
       const restarted: FakeDeps = { ...deps, readStdin: async () => ok(payload('SessionStart', { session_id: NEXT_SESSION })) };
       await runHook(restarted, ['SessionStart']);
       expect(writes()).toBe(2);
-      expect(deps.syncedWrites).toEqual([POINTER, POINTER]);
+      expect(deps.syncedWrites).toEqual([POINTER, `${layoutOf(HOME).backgroundDir}/${NODE_ID}.json`, POINTER]);
     });
 
     it('writes no coordinator pointer for the session of a worker', async () => {
@@ -898,6 +900,66 @@ describe('factory hook: the role text of a worker session', () => {
       expect(errorOf(await runHook(deps, ['SessionStart']))).toContain(FOLDER);
       expect((await ranFor(deps)).out).toEqual([]);
     });
+  });
+});
+
+describe('factory hook: the background counts of a Stop event', () => {
+  const COUNTS = `${layoutOf(HOME).backgroundDir}/${NODE_ID}.json`;
+  const POINTER = layoutOf(HOME).coordinatorLastSessionFile;
+  const countsOf = (deps: FakeDeps): unknown => (JSON.parse(deps.files.get(COUNTS) ?? 'null') as { readonly counts: unknown }).counts;
+
+  it('writes the counts of the captured payload', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    expect(await runHook(deps, ['Stop'])).toEqual(SILENT);
+    expect(countsOf(deps)).toEqual({ command: 1, monitor: 1, agent: 1, wakeup: 1, other: 0 });
+  });
+
+  it.each(hookNames.events.filter((event) => event !== 'Stop'))('writes no counts at %s', async (event) => {
+    const lists = { background_tasks: [], session_crons: [] };
+    const deps = make({ stdin: payload(event, lists) });
+    expect(await runHook(deps, [event])).toEqual(SILENT);
+    expect(deps.files.has(COUNTS)).toBe(false);
+  });
+
+  it('keeps the event and the good entries when an entry has a wrong field', async () => {
+    const deps = make({
+      stdin: payload('Stop', {
+        background_tasks: [{ type: 5, status: 'running' }, { type: 'shell', status: 'running' }],
+        session_crons: 'none',
+      }),
+    });
+    expect(await runHook(deps, ['Stop'])).toEqual(SILENT);
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
+    expect(countsOf(deps)).toEqual({ command: 1, monitor: 0, agent: 0, wakeup: null, other: 1 });
+  });
+
+  it('writes the line and the pointer before the counts', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    const paths: string[] = [];
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method === 'writeTextAtomic') paths.push(path);
+    });
+    expect(await runHook(watched, ['Stop'])).toEqual(SILENT);
+    expect(paths).toEqual([FILE, POINTER, COUNTS]);
+  });
+
+  it('prints one line, keeps the record and exits 0 when the counts can not be written', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    const faulty = withFailingWrites(deps, (path) => path === COUNTS);
+    expect(await runLine(['hook', 'Stop'], faulty)).toEqual({ code: 0, out: '', err: `factory hook: cannot write ${COUNTS}: disk full\n` });
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
+    expect(deps.files.get(POINTER)).toBe(`${SESSION}\n`);
+  });
+
+  it('keeps the record and gives one problem with no text of the input when the file system throws', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    const throwing = withFsWatch(deps, (_method, path) => {
+      if (path === COUNTS) throw new Error('placeholder command');
+    });
+    expect(await runHook(throwing, ['Stop'])).toEqual({
+      ok: true, value: { context: null, problems: ['the background counts were not recorded'] },
+    });
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
   });
 });
 

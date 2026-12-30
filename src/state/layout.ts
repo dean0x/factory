@@ -28,6 +28,7 @@ export const stateRel = {
   report: join(dirs.outbox, files.report),
   runtime: dirs.runtime,
   heartbeat: join(dirs.runtime, dirs.heartbeat),
+  background: join(dirs.runtime, dirs.background),
   locks: dirs.locks,
 } as const;
 
@@ -83,6 +84,8 @@ export interface Layout {
   readonly runtimeDir: string;
   /** The last-seen files, one for each session. It is inside the run-time folder. */
   readonly heartbeatDir: string;
+  /** The background counts, one file for each session owner. It is inside the run-time folder. */
+  readonly backgroundDir: string;
   /** The pointer to the newest session of the coordinator: the file that names its last-seen line. It is inside the run-time folder. */
   readonly coordinatorLastSessionFile: string;
   /** The local result of the home trust step. It does not prove trust. */
@@ -126,6 +129,7 @@ export const layoutOf = (home: string): Layout => {
     reportFile: join(stateDir, stateRel.report),
     runtimeDir,
     heartbeatDir: join(stateDir, stateRel.heartbeat),
+    backgroundDir: join(stateDir, stateRel.background),
     coordinatorLastSessionFile: join(runtimeDir, files.coordinatorLastSession),
     homeTrustFile: join(runtimeDir, files.homeTrust),
     locksDir: join(stateDir, stateRel.locks),

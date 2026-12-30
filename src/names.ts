@@ -382,6 +382,8 @@ export const dirs = {
   runtime: 'state',
   /** The folder of the last-seen files, inside the run-time folder: one file for each session. */
   heartbeat: 'heartbeat',
+  /** The folder of the background counts, inside the run-time folder: one file for each session owner, the node or a worker. */
+  background: 'background',
   locks: 'locks',
   claude: '.claude',
   /** The folder of the coordinator session, below the root. It holds the rendered `CLAUDE.md`, and git ignores it. */
@@ -1178,7 +1180,12 @@ export const hookNames = {
   statusline: keys.session.statusline,
   events: ['SessionStart', 'UserPromptSubmit', 'Stop', 'PreCompact', 'Notification', 'PreToolUse'],
   /** The only keys that the hook reads from the input of Claude Code. Every other key of the input is dropped unread. */
-  inputKeys: { sessionId: 'session_id', eventName: 'hook_event_name', notificationType: 'notification_type', source: 'source' },
+  inputKeys: {
+    sessionId: 'session_id', eventName: 'hook_event_name', notificationType: 'notification_type', source: 'source',
+    /** The lists of a `Stop`. Of a task the hook reads `type` and `status` only, and of a schedule `recurring` and `loop` only. */
+    backgroundTasks: 'background_tasks', taskType: 'type', taskStatus: 'status',
+    sessionCrons: 'session_crons', recurring: 'recurring', loop: 'loop',
+  },
   startSources: ['startup', 'resume', 'clear', 'compact'],
   /**
    * The keys of the one JSON object that the hook prints for the start of a worker session: `hookSpecificOutput` holds
@@ -1785,6 +1792,28 @@ export const workerStopMark = {
 } as const;
 
 /**
+ * The background counts of a session (design 4.6): one JSON text in `<id>.json` of the background folder, where the id is that of
+ * the node or of a worker. The hook writes it at a `Stop`, and `dismiss` of the worker removes it. It holds a number for each
+ * kind, or null for a kind that is not known, and never a command, a description, a prompt or a schedule. A reader refuses a
+ * file of more bytes than `maxBytes`.
+ */
+export const backgroundCounts = {
+  keys: { schema: 'schema', sessionId: 'session_id', writtenAt: 'written_at', counts: 'counts' },
+  fileName: (id: string): string => `${id}.json`,
+  kinds: { command: 'command', monitor: 'monitor', agent: 'agent', wakeup: 'wakeup', other: 'other' },
+  /** The words of Claude Code for a task, and the kind of each. Another word is `other`. */
+  taskKinds: { shell: 'command', subagent: 'agent', monitor: 'monitor' },
+  /** The one status word of a task that was seen. A task with another status counts as `other`. */
+  runningStatus: 'running',
+  /** A count stops at this number. */
+  maxCount: 999,
+  maxBytes: 4_096,
+} as const;
+
+/** One kind of background work. */
+export type BackgroundKind = keyof typeof backgroundCounts.kinds;
+
+/**
  * The lock of the state repo: every step that changes the files of the state repo and commits them holds it from the ready check
  * to the commit, so two writers never take each other's change. The lock file is `<name><suffix>` in the locks folder of the state
  * folder. A writer tries `attempts` times and waits `waitMs` between two tries, so it waits 4.75 seconds at most, then it stops with
@@ -2186,6 +2215,7 @@ export const schemaIds = {
   error: `${program}.error/v1`,
   lastSeen: `${program}.last-seen/v1`,
   workerRecord: `${program}.worker/v1`,
+  background: `${program}.background/v1`,
 } as const;
 
 export function capitalize(word: string): string {

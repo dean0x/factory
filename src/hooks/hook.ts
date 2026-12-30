@@ -9,6 +9,7 @@ import { describeIssues } from '../core/zod.js';
 import { commands, env, hookNames, lastSeen, roles, roleText, type HookEvent, type HookStartSource } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { parseJsonText } from '../state/load.js';
+import { countBackground, writeBackground, type BackgroundCounts } from '../workers/background.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../workers/last-seen.js';
 import { readRoleText, roleFaultReason } from '../workers/role-text.js';
 
@@ -16,6 +17,8 @@ import { readRoleText, roleFaultReason } from '../workers/role-text.js';
  * The hook of Claude Code (design 4.6): Claude Code runs `<program> hook <event>` at the events of the fixed list and passes
  * the event as JSON on stdin. The hook reads only the fields in `hookNames.inputKeys`. It does not open the transcript.
  * It records a `Notification` only for a type that means a dialog waits. It records a known source for `SessionStart`.
+ * At a `Stop` it also writes the background counts of the session (`workers/background.ts`), after the last-seen line and the
+ * pointer. A fault of that file is a reason on stderr, and it changes nothing else.
  * Every refusal writes nothing. A person never runs it, and it never fails the session that runs it: the caller turns every
  * result into exit 0.
  * One event prints an output: the `SessionStart` of a worker. Its context is the role text of the worker. When the
@@ -31,6 +34,9 @@ const inputSchema = z.object({
   [keys.eventName]: z.enum(hookNames.events),
   [keys.notificationType]: z.string().optional(),
   [keys.source]: z.enum(hookNames.startSources).optional().catch(undefined),
+  // A list that is missing or of another type gives counts that are not known, and the event still counts.
+  [keys.backgroundTasks]: z.array(z.unknown()).optional().catch(undefined),
+  [keys.sessionCrons]: z.array(z.unknown()).optional().catch(undefined),
 });
 
 const isHookEvent = (word: string | undefined): word is HookEvent => hookNames.events.some((event) => event === word);
@@ -38,13 +44,16 @@ const isHookEvent = (word: string | undefined): word is HookEvent => hookNames.e
 /** The event that carries a type in its input. */
 const typedEvent: HookEvent = 'Notification';
 
+/** The event whose input holds the lists of the background work: the end of a turn. */
+const countEvent: HookEvent = 'Stop';
+
 /** The event that gives a worker its role text. */
 export const startEvent: HookEvent = 'SessionStart';
 
 /**
  * What a hook gives back. The context is the text that a session gets, or null for a hook that prints nothing. Each problem is
  * a line that the caller prints on stderr. A reason of the role text has no text of a file. The
- * line for a failed write of the last-seen line is the message of that failure, which can name a path.
+ * line for a failed write of the last-seen line or of the background counts is the message of that failure, which can name a path.
  */
 export interface HookOutcome {
   readonly context: string | null;
@@ -54,6 +63,7 @@ export interface HookOutcome {
 const SILENT: HookOutcome = { context: null, problems: [] };
 
 const NOT_RECORDED = 'the session was not recorded';
+const COUNTS_NOT_RECORDED = 'the background counts were not recorded';
 
 const out = hookNames.output;
 
@@ -62,11 +72,15 @@ export const hookOutputOf = (context: string) => ({
   [out.hookSpecificOutput]: { [out.hookEventName]: startEvent, [out.additionalContext]: context },
 });
 
-/** What the hook reads from its input: the session id, and the type of a notice (absent for an input with no type). */
+/**
+ * What the hook reads from its input: the session id, the type of a notice (absent for an input with no type), and at a `Stop`
+ * the background counts (null at every other event).
+ */
 interface HookInput {
   readonly sessionId: string;
   readonly notificationType: string | undefined;
   readonly startSource: HookStartSource | undefined;
+  readonly background: BackgroundCounts | null;
 }
 
 /** The fields of the stdin of the hook. The input must name the event that the command line names. */
@@ -84,6 +98,7 @@ const readInput = async (deps: Deps, event: HookEvent): Promise<CliResult<HookIn
     sessionId: parsed.data[keys.sessionId],
     notificationType: parsed.data[keys.notificationType],
     startSource: event === startEvent ? parsed.data[keys.source] : undefined,
+    background: event === countEvent ? countBackground(parsed.data[keys.backgroundTasks], parsed.data[keys.sessionCrons]) : null,
   });
 };
 
@@ -183,6 +198,24 @@ const startOfWorker = async (
 };
 
 /**
+ * Write the background counts of the session. The last-seen line and the pointer are written already, so a fault here is one
+ * problem and no failure of the hook. A throw gives a fixed line, because its message could hold a part of the input.
+ */
+const countsOutcomeOf = async (
+  deps: Deps,
+  identity: SessionIdentity,
+  sessionId: string,
+  counts: BackgroundCounts,
+): Promise<HookOutcome> => {
+  try {
+    const written = await writeBackground(deps, identity.home, identity, sessionId, counts);
+    return written.ok ? SILENT : { context: null, problems: [written.error.message] };
+  } catch {
+    return { context: null, problems: [COUNTS_NOT_RECORDED] };
+  }
+};
+
+/**
  * Record the event as the last-seen line of the session. The factory folder must have a config, and the session marker names the
  * node or a worker (`sessionIdentityOf`). The hook also records the session as the newest session of its owner after the line is
  * written (see `recordSession`).
@@ -206,5 +239,7 @@ export const runHook = async (deps: Deps, args: readonly string[], registry: Rec
   if (identity.value.worker !== null && event === startEvent) return ok(await startOfWorker(deps, registry, identity.value, input.value));
 
   const recorded = await recordSession(deps, identity.value, input.value, event);
-  return recorded.ok ? ok(SILENT) : recorded;
+  if (!recorded.ok) return recorded;
+  const { sessionId, background } = input.value;
+  return ok(background === null ? SILENT : await countsOutcomeOf(deps, identity.value, sessionId, background));
 };
