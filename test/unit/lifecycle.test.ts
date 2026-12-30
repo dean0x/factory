@@ -11,6 +11,7 @@ import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { launchWordsOf } from '../helpers/worker-launch-words.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { writeStopMark } from '../../src/workers/stop-mark.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import {
   createFakeDeps,
@@ -1312,14 +1313,19 @@ describe('the stop mark and the last check of the panes', () => {
     expect(alphaLaunches(made)).toBe(0);
   });
 
-  it.each<[string, (made: Made) => Promise<CliResult<CommandOutput>>]>([
-    ['restart', (made) => restart(made, 'alpha')],
-    ['reboot', reboot],
-  ])('%s starts no pane when the stop mark can not be removed', async (_name, command) => {
+  it('restart starts no pane when the stop mark can not be removed', async () => {
     const made = await make();
     made.deps.seedDir(workerPathsOf(HOME, 'alpha').stoppedFile);
-    const result = await command(made);
-    expect(result.ok ? made.deps.warned.join('\n') + textOf(result.value) : result.error.message).toContain('cannot remove the stop mark');
+    expect((await failed(restart(made, 'alpha'))).message).toContain('cannot remove the stop mark');
+    expect(alphaLaunches(made)).toBe(0);
+  });
+
+  it('reboot starts no pane for a folder at the path of the stop mark, and names it', async () => {
+    const made = await make();
+    made.deps.seedDir(workerPathsOf(HOME, 'alpha').stoppedFile);
+    const output = await succeeded(reboot(made));
+    expect(made.deps.warned.join('\n')).toContain(`the stop mark ${workerPathsOf(HOME, 'alpha').stoppedFile}: it is not a file`);
+    expect(output.json).toMatchObject({ workers: { stopped: ['alpha'] } });
     expect(alphaLaunches(made)).toBe(0);
   });
 });
@@ -1719,6 +1725,26 @@ describe('reboot', () => {
       expect(made.deps.fetched).toHaveLength(2);
       expect(baseUrlsOf(made)).toEqual({ alpha: PROXY_URL, beta: SECOND_PROXY_URL, gamma: PROXY_URL });
     });
+  });
+});
+
+describe('reboot and a stopped worker', () => {
+  const STAYS = 'The worker beta stays stopped. Start it with "factory worker resume beta".';
+
+  it.each([
+    { place: 'outside the session', from: {}, id: 'with a usable id', beta: {} },
+    { place: 'outside the session', from: {}, id: 'with no usable id', beta: { event: null } },
+    { place: 'in the board pane', from: { from: 'board' }, id: 'with no usable id', beta: { event: null } },
+  ] as const)('goes on and leaves a worker $id stopped, $place', async ({ from, beta }) => {
+    const made = await make({ ...from, workers: { alpha: {}, beta: { ...beta, pane: 'none' }, gamma: {} } });
+    must(await writeStopMark(made.deps, HOME, 'beta'));
+    const output = await succeeded(reboot(made));
+    expect(Object.keys(resumesOf(made))).toEqual(['alpha', 'gamma']);
+    expect(output.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], skipped: [], failed: [], stopped: ['beta'] } });
+    expect(textOf(output)).toContain(STAYS);
+    expect(output.failed).toBe(false);
+    expect(output.exitCode ?? 0).toBe(0);
+    expect(made.deps.files.has(workerPathsOf(HOME, 'beta').stoppedFile)).toBe(true);
   });
 });
 

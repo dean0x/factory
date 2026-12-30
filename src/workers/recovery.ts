@@ -1,4 +1,4 @@
-import { asSentence, hasCode, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, hasCode, stopMarkHolds, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
@@ -9,13 +9,14 @@ import { readOwnCoordinatorSession, readOwnLastSeen } from './last-seen.js';
 import { requireWorkerFolder, resumeLine, resumeWorker, type ProxyAnswers } from './launch.js';
 import { listPanes } from './panes.js';
 import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './registry.js';
+import { readStopMark } from './stop-mark.js';
 
 /**
  * The recovery after the tmux server was killed (design 4.11, "After a machine restart"): `start` makes the session again, and
  * then the coordinator and each recorded worker run again with the session id that they had. The id comes from the pointer and the
  * last-seen line. When the line is lost, the pointer alone can give the id (`recoverableSessionOf`).
  * A coordinator or a worker with no usable id never gets a guess: the coordinator starts a new conversation, and a worker is
- * skipped with a warning that names the command to start it by hand.
+ * skipped with a warning that names the command to start it by hand. A worker that a stop mark holds stays stopped.
  */
 
 /** The sentence about an id that the pointer holds and that the run does not use. Empty when the pointer gives no id. */
@@ -82,9 +83,22 @@ export interface RecoveryReport {
   readonly skipped: readonly string[];
   /** The workers whose launch failed or was not confirmed. A pane that the launch made stays. */
   readonly failed: readonly string[];
+  /** The workers that a stop mark holds. Nothing started for them. The key is there only when the list is not empty. */
+  readonly stopped?: readonly string[];
 }
 
 type Outcome = keyof RecoveryReport;
+
+/** True when the stop mark of the worker holds it. A damaged mark holds it too, and one warning names the mark. */
+export const heldByStopMark = async (deps: Deps, home: string, id: string): Promise<boolean> => {
+  const mark = await readStopMark(deps, home, id);
+  if (mark.kind === 'damaged') deps.warn(asSentence(`The ${roles.worker} ${id} counts as stopped because of ${mark.reason}`));
+  return mark.kind !== 'none';
+};
+
+/** The line about a worker that a stop mark holds, with the command that starts it. */
+export const stoppedText = (id: string): string =>
+  `The ${roles.worker} ${id} stays stopped. Start it with "${commandText(resumeLine(id))}".`;
 
 /** What a recovery did: the report that the output prints, and the workers of `failed` whose new pane waits on a folder trust question. */
 export interface RecoveryRun {
@@ -131,6 +145,8 @@ const savedChoiceOf = async (deps: Deps, request: RecoveryRequest, id: string): 
 const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: WorkerRecord): Promise<WorkerOutcome> => {
   const { home, config, proxyAnswers } = request;
   const { id } = record;
+  // The mark comes first: a stopped worker gets no other check, so a lost id of it is no problem of the run.
+  if (await heldByStopMark(deps, home, id)) return 'stopped';
   if (record.folder !== undefined) {
     const checked = await requireWorkerFolder(deps, record);
     if (!checked.ok) {
@@ -149,8 +165,14 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
     retry: resumeLine(id),
     ...(resumeId === null ? {} : { resumeId }),
     proxyAnswers,
+    keepStopped: true,
   });
   if (!launched.ok) {
+    // A person stopped the worker after the read above. This read names a damaged mark.
+    if (hasCode(launched.error, stopMarkHolds)) {
+      await heldByStopMark(deps, home, id);
+      return 'stopped';
+    }
     deps.warn(failedWarning(id, launched.error));
     return hasCode(launched.error, trustQuestionWait) ? 'waits' : 'failed';
   }
@@ -172,24 +194,28 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
  *   once for the run (`proxyAnswers`) and waits for the session to write its line. A launch that fails, or that is not confirmed,
  *   is one warning that names the worker. It is not tried again, and the run goes on. A pane that the launch made stays. A worker
  *   whose pane waits on a folder trust question is one of the failed workers, and `waitsOnTrust` names it too.
- * A folder with no valid record is skipped with a warning. The warnings are printed at once. The failure is a list of the workers
+ * A folder with no valid record is skipped with a warning. A worker that a stop mark holds is in `stopped` and is no failure:
+ * the mark is read at the turn of the worker and again directly before its pane (`keepStopped`), so a worker that a person stops
+ * during the run stays stopped. The warnings are printed at once. The failure is a list of the workers
  * that can not be read, and nothing has started then.
  */
 export const recoverWorkers = async (deps: Deps, request: RecoveryRequest): Promise<CliResult<RecoveryRun>> => {
   const listed = await listWorkerRecords(deps, request.home);
   if (!listed.ok) return listed;
-  const report: Record<Outcome, string[]> = { resumed: [], started: [], skipped: [], failed: [] };
+  const report: Record<Exclude<Outcome, 'stopped'>, string[]> = { resumed: [], started: [], skipped: [], failed: [] };
+  const stopped: string[] = [];
   const waitsOnTrust: string[] = [];
   for (const record of listed.value.workers) {
     const outcome = await recoverWorker(deps, request, record);
-    report[outcome === 'waits' ? 'failed' : outcome].push(record.id);
+    if (outcome === 'stopped') stopped.push(record.id);
+    else report[outcome === 'waits' ? 'failed' : outcome].push(record.id);
     if (outcome === 'waits') waitsOnTrust.push(record.id);
   }
   for (const folder of listed.value.invalid) {
     deps.warn(invalidWarning(folder));
     report.skipped.push(folder.name);
   }
-  return ok({ report, waitsOnTrust });
+  return ok({ report: { ...report, ...(stopped.length === 0 ? {} : { stopped }) }, waitsOnTrust });
 };
 
 /**
@@ -209,10 +235,10 @@ export const workersWithoutPane = async (deps: Deps, home: string, session: stri
 
 /**
  * The one warning of a start that finds its session running: it names each worker with no live pane and the command that starts
- * it. A worker that was stopped on purpose stays stopped.
+ * it. The caller leaves out the workers that a stop mark holds (`stoppedText` names them).
  */
 export const noPaneWarning = (ids: readonly string[]): string =>
   `The session runs already. These ${roles.worker}s have no live pane: ` +
   `${ids.map((id) => `${id} (start it with "${commandText(resumeLine(id))}")`).join(', ')}. ` +
   `"${commandText(commands.start)}" does not start them, because a ${roles.worker} that was stopped on purpose must stay stopped. ` +
-  `To start every ${roles.worker} again, run "${commandText(commands.reboot)}". It stops the running ${roles.worker}s first.`;
+  `To start them with the other ${roles.worker}s, run "${commandText(commands.reboot)}". It stops the running ${roles.worker}s first.`;

@@ -51,8 +51,10 @@ import { coordinatorQuestionWarnings } from '../workers/confirm.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish, withOwnProxies, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
 import {
   coordinatorResumeOf,
+  heldByStopMark,
   noPaneWarning,
   recoverWorkers,
+  stoppedText,
   workersWithoutPane,
   type RecoveryReport,
   type RecoveryRun,
@@ -243,19 +245,32 @@ const recoverSession = async (
   return null;
 };
 
+/** The workers of a session that runs already that have no live pane. */
+interface RunningWorkers {
+  readonly withoutPane: readonly string[];
+  readonly stopped: readonly string[];
+}
+
+const NO_MISSING_WORKERS: RunningWorkers = { withoutPane: [], stopped: [] };
+
 /**
- * What `start` does for a session that runs already: it warns once about the recorded workers that have no live pane. The value is the
- * ids of those workers. It never resumes a worker, because a worker that was stopped on purpose stays stopped. A fault is a warning,
- * and the exit code stays 0.
+ * What `start` does for a session that runs already: it warns once about the recorded workers that have no live pane and no stop
+ * mark. `withoutPane` holds the ids with no live pane, and `stopped` the ids of them that a stop mark holds. It never resumes a
+ * worker, because a worker that was stopped on purpose stays stopped. A fault is a warning, and the exit code stays 0.
  */
-const checkRunningSession = async (deps: Deps, home: string, session: string): Promise<readonly string[]> => {
+const checkRunningSession = async (deps: Deps, home: string, session: string): Promise<RunningWorkers> => {
   const missing = await workersWithoutPane(deps, home, session);
   if (!missing.ok) {
     deps.warn(`The ${roles.worker}s are not checked: ${missing.error.message}. ${missing.error.hint ?? ''}`.trimEnd());
-    return [];
+    return NO_MISSING_WORKERS;
   }
-  if (missing.value.length > 0) deps.warn(noPaneWarning(missing.value));
-  return missing.value;
+  const stopped: string[] = [];
+  for (const id of missing.value) {
+    if (await heldByStopMark(deps, home, id)) stopped.push(id);
+  }
+  const unmarked = missing.value.filter((id) => !stopped.includes(id));
+  if (unmarked.length > 0) deps.warn(noPaneWarning(unmarked));
+  return { withoutPane: missing.value, stopped };
 };
 
 /** What `startAgain` made: the session, the coordinator that resumes, and the workers that run again. */
@@ -312,6 +327,7 @@ const recoveryLines = (plan: StartPlan, recovery: Recovery): readonly OutLine[] 
   ...(plan.resumeId === null ? [] : [coordinatorResumeLine()]),
   ...(recovery === null || recovery.resumed.length === 0 ? [] : [text(`Resumed the ${roles.worker}s: ${recovery.resumed.join(', ')}.`)]),
   ...(recovery === null || recovery.started.length === 0 ? [] : [text(`Started with a new conversation: ${recovery.started.join(', ')}.`)]),
+  ...(recovery?.stopped ?? []).map((id) => text(stoppedText(id))),
 ];
 
 const reachOf = (deps: Deps): Reach => {
@@ -557,7 +573,7 @@ export const runStart = async (
   // The recovery runs only for a session that this run made, and before the person is in the session.
   const recovery = planned === null ? null : (await recoverSession(deps, home, config, answers, planned.replaced))?.report ?? null;
   // A session that runs already names the workers that have no pane.
-  const withoutPane = planned === null ? await checkRunningSession(deps, home, id) : [];
+  const { withoutPane, stopped } = planned === null ? await checkRunningSession(deps, home, id) : NO_MISSING_WORKERS;
   // A session that runs already can hold a coordinator pane that stays after its program ended.
   const ended = planned === null && (await coordinatorEnded(deps, id));
   const attached = await reach(deps, how, id);
@@ -574,6 +590,7 @@ export const runStart = async (
             text(`Started the session ${id} in ${home}. The ${roles.coordinator} runs in the window ${tmuxNames.windowView}.`),
             ...recoveryLines(planned, recovery),
           ]),
+      ...stopped.map((worker) => text(stoppedText(worker))),
       ...(ended ? coordinatorEndedLines(id, home) : []),
       text(arrivalText(how, attached.value, id)),
     ],

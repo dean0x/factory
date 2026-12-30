@@ -281,6 +281,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.reboot,
     summary:
       `Stop every ${roles.worker} and start each one again with its session id. ` +
+      `A ${roles.worker} that you stopped stays stopped. ` +
       `Outside the ${places.session}, the tmux session of the ${roles.node} ends and starts again too.`,
     usage: `${commandText(commands.reboot)} [${flagText(flags.home)} DIR]`,
     options: { [flags.home]: foundHomeOption },

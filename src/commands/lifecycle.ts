@@ -33,8 +33,8 @@ import {
   type StoppedWorker,
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
-import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
-import { listWorkerRecords, requireRecord } from '../workers/registry.js';
+import { recoverWorkers, stoppedText, type RecoveryReport } from '../workers/recovery.js';
+import { listWorkerRecords, requireRecord, type WorkerRecord } from '../workers/registry.js';
 import {
   deletedDraftLine,
   draftFields,
@@ -45,6 +45,7 @@ import {
   type PaneDraft,
   type StopOutcome,
 } from '../workers/stop.js';
+import { readStopMark } from '../workers/stop-mark.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js';
 
@@ -274,7 +275,7 @@ export const runRestart = async (
   return ok(restartOutput({ id, resumeId, stopped: stopped.value, launch: launched.value, notes: newNotes }));
 };
 
-/** The lines about the workers that start again: the ones that run, the ones with no usable id and the ones that failed. */
+/** The lines about the recorded workers: the ones that run, the ones with no usable id, the ones that failed and the ones that stay stopped. */
 const recoveryLines = (workers: RecoveryReport | null): readonly OutLine[] =>
   workers === null
     ? []
@@ -283,6 +284,7 @@ const recoveryLines = (workers: RecoveryReport | null): readonly OutLine[] =>
         ...(workers.started.length === 0 ? [] : [text(`Started with a new conversation: ${listOf(workers.started)}.`)]),
         ...(workers.skipped.length === 0 ? [] : [text(`Not resumed: ${listOf(workers.skipped)}.`)]),
         ...(workers.failed.length === 0 ? [] : [text(`Did not start again: ${listOf(workers.failed)}.`)]),
+        ...(workers.stopped ?? []).map((id) => text(stoppedText(id))),
       ];
 
 /** True when a worker that the run tried to start again did not run. A skipped folder with no record is no fault of the run. */
@@ -389,8 +391,18 @@ const rebootOutside = async (
   });
 };
 
+/** The workers that no stop mark holds. The recovery names a damaged mark, so this read gives no warning. */
+const withoutStopMark = async (deps: Deps, home: string, records: readonly WorkerRecord[]): Promise<readonly WorkerRecord[]> => {
+  const open: WorkerRecord[] = [];
+  for (const record of records) {
+    if ((await readStopMark(deps, home, record.id)).kind === 'none') open.push(record);
+  }
+  return open;
+};
+
 /**
- * `reboot`: every recorded worker stops and starts again with its session id. In order: the checks of `start` for the root and the
+ * `reboot`: every recorded worker stops and starts again with its session id. A worker that a stop mark holds does not start
+ * again, needs no session id and is no failure. In order: the checks of `start` for the root and the
  * tools (exit 1); the session of the node, which must be the session of this folder when it runs (exit 3); one list of the panes;
  * then the checks before the first stop (`checkTargets`): the pane of the caller (exit 2) and a session id for each recorded worker
  * (exit 3), from its line, or from its pointer alone when the line is lost. With no session, nothing stops and the start path
@@ -419,7 +431,11 @@ export const runReboot = async (
   const listed = running === null ? null : await listWorkerRecords(deps, home);
   if (listed !== null && !listed.ok) return listed;
   const checked = await checkTargets(deps, {
-    home, again: commands.reboot, panes: running ?? [], launches: listed === null ? [] : listed.value.workers, idOnly: true,
+    home,
+    again: commands.reboot,
+    panes: running ?? [],
+    launches: listed === null ? [] : await withoutStopMark(deps, home, listed.value.workers),
+    idOnly: true,
   });
   if (!checked.ok) return checked;
   const inside = running !== null && runsInside(deps, running);

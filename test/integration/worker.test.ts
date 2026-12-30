@@ -574,7 +574,7 @@ describe.skipIf(!hasTmux)('factory worker stop and factory worker resume (built 
     expect(isAlive(pid), loadNote()).toBe(false);
   }, STOP_CASE_MS);
 
-  it('writes the stop mark of a worker that stops itself from its own pane', async () => {
+  it('writes the stop mark of a worker that stops itself from its own pane, and a restart leaves it stopped', async () => {
     await writeFile(join(outDir, 'self-stop'), '');
     await startedWorker();
     expect((await sessionStarted()).code).toBe(0);
@@ -589,6 +589,14 @@ describe.skipIf(!hasTmux)('factory worker stop and factory worker resume (built 
       JSON.parse(await readFile(join(box.node, '.factory', ...path), 'utf8')) as Record<string, unknown>;
     const line = await read('state', 'heartbeat', SESSION);
     expect(await read('workers', 'alpha', 'stopped')).toMatchObject({ session_id: SESSION, event_at: line['event_at'] });
+
+    // A machine restart ends the tmux server. The program of the new session must not stop a worker.
+    await unlink(join(outDir, 'self-stop'));
+    await stopServer();
+    const started = await box.run(['start', '--home', box.node], { env: tmuxEnv });
+    expect(started.code, started.stderr).toBe(0);
+    expect(started.stdout).toContain('The worker alpha stays stopped. Start it with "factory worker resume alpha".');
+    expect(await livePanes('alpha')).toEqual([]);
   }, STOP_CASE_MS);
 
   it('resumes a stopped worker with the session of its pointer, and says Resumed after the hook of the new session wrote its line', async () => {

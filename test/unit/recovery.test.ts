@@ -9,6 +9,7 @@ import { chooseProxy, newProxyAnswers, sessionProxyWish } from '../../src/worker
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { coordinatorResumeOf, noPaneWarning, recoverWorkers, workersWithoutPane, type RecoveryReport } from '../../src/workers/recovery.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { writeStopMark } from '../../src/workers/stop-mark.js';
 import type { CheckedOpenRequest } from '../../src/core/deps.js';
 import { CLAUDE_ENV, conversationFile, lastEventOf, seedConversations } from '../helpers/conversation.js';
 import { createFakeDeps, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
@@ -565,12 +566,13 @@ describe('the workers of a session that runs already: the workers with no live p
     expect(await workersWithoutPane(made.deps, HOME, NODE)).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });
 
-  it('writes one warning with each worker, the command that starts it, and the command that starts every worker', () => {
+  it('writes one warning with each worker and the command that starts it, and does not say that reboot starts every worker', () => {
     const warning = noPaneWarning(['alpha', 'gamma']);
     expect(warning).toContain('alpha (start it with "factory worker resume alpha")');
     expect(warning).toContain('gamma (start it with "factory worker resume gamma")');
     expect(warning).toContain('"factory reboot"');
     expect(warning).toContain('stopped on purpose must stay stopped');
+    expect(warning).not.toContain('every worker');
   });
 });
 
@@ -710,5 +712,62 @@ describe('the recovery of a session whose line is lost: the result of today stay
     const result = await recoverWorkers(made.deps, { home: HOME, config: configWith(), proxyAnswers: newProxyAnswers(), formerCoordinatorId: beta });
     expect(result.ok && result.value.report.skipped).toEqual(['beta']);
     expect(workersOf(made)).toEqual(['alpha', 'gamma']);
+  });
+});
+
+describe('the recovery beside a stop mark', () => {
+  const markOf = (id: string): string => workerPathsOf(HOME, id).stoppedFile;
+  const beta = SESSION['beta'] ?? '';
+  const stays = (made: Made): void => {
+    expect(workersOf(made)).toEqual(['alpha', 'gamma']);
+    expect(made.deps.files.has(markOf('beta'))).toBe(true);
+  };
+
+  it.each<[string, Setup]>([
+    ['a worker with a usable id', {}],
+    ['a worker with no usable id', { pointers: { beta: null } }],
+  ])('leaves %s stopped, with no launch and no warning', async (_name, setup) => {
+    const made = await make(setup);
+    must(await writeStopMark(made.deps, HOME, 'beta'));
+
+    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: [], stopped: ['beta'] });
+
+    stays(made);
+    expect(made.deps.warned).toEqual([]);
+  });
+
+  it('leaves a worker with a damaged mark stopped, and names the file and the command', async () => {
+    const made = await make();
+    made.deps.seed(markOf('beta'), 'no mark\n');
+
+    expect((await recovered(made)).stopped).toEqual(['beta']);
+
+    stays(made);
+    expect(made.deps.warned).toEqual([
+      `The worker beta counts as stopped because of the stop mark ${markOf('beta')}: it is not a stop mark.`,
+    ]);
+  });
+
+  it('keeps a worker stopped that a person stops after the run looked at it, directly before its pane', async () => {
+    const config = configWith({ workers: { beta: { proxy: 'local' } } });
+    let stop = (): void => {};
+    const made = await make({
+      fetch: (url) => {
+        stop();
+        return answers(url);
+      },
+    });
+    must(await writeStopMark(made.deps, HOME, 'beta'));
+    const mark = made.deps.files.get(markOf('beta')) ?? '';
+    made.deps.files.delete(markOf('beta'));
+    // The proxy check of beta comes after the first read of its mark and before its pane.
+    stop = () => made.deps.seed(markOf('beta'), mark);
+
+    const report = await recovered(made, config);
+
+    expect(report).toEqual({ resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: [], stopped: ['beta'] });
+    stays(made);
+    expect(resumesOf(made)['beta']).not.toBe(beta);
+    expect(made.deps.warned).toEqual([]);
   });
 });
