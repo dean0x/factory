@@ -227,6 +227,15 @@ describe('refresh runner', () => {
     expect(lab.deps.sleeps).not.toContain(refreshWait.intervalMs);
   });
 
+  it('writes no stop mark for the worker that it stops and starts again', async () => {
+    const lab = await make();
+
+    await finish(lab);
+
+    expect(lab.deps.terminated).toContain(WORKER_PID);
+    expect(lab.deps.syncedWrites.filter((path) => path.endsWith('/stopped'))).toEqual([]);
+  });
+
   it('skips a coordinator whose settings turn every hook off', async () => {
     const lab = await make();
     const file = settingsFileOf(FILES.coordinatorDir);

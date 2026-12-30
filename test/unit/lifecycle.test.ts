@@ -8,6 +8,7 @@ import { ok } from '../../src/core/result.js';
 import { env, roleText, schemaIds, tmuxNames, type HookEvent } from '../../src/names.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
+import { launchWordsOf } from '../helpers/worker-launch-words.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
@@ -1094,12 +1095,12 @@ describe('restart', () => {
     expect(made.deps.files.get(`${inboxDir}/resume.md`)).toBe('the notes');
   });
 
-  it('does one session check and one list of the panes', async () => {
+  it('does one session check, one list of the panes before the stop and one before the new pane', async () => {
     const made = await make();
     await succeeded(restart(made, 'alpha'));
     expect(countOf(made, 'has-session')).toBe(1);
     expect(countOf(made, 'show-options')).toBe(1);
-    expect(paneLists(made)).toBe(1);
+    expect(paneLists(made)).toBe(2);
   });
 
   it('exits 3 and names factory start when no tmux session runs', async () => {
@@ -1283,6 +1284,43 @@ describe('restart', () => {
     expect(countOf(made, 'kill-pane')).toBe(0);
     expect(countOf(made, 'split-window')).toBe(0);
     expect(workerPanes(made)).toHaveLength(3);
+  });
+});
+
+describe('the stop mark and the last check of the panes', () => {
+  const marks = (made: Made): readonly string[] => made.events.filter((event) => event.startsWith('write ') && event.endsWith('/stopped'));
+
+  it.each<[string, (made: Made) => Promise<CliResult<CommandOutput>>]>([
+    ['shutdown', shutdown],
+    ['restart', (made) => restart(made, 'alpha')],
+    ['reboot', reboot],
+  ])('%s writes no stop mark', async (_name, command) => {
+    const made = await make();
+    await succeeded(command(made));
+    expect(made.deps.terminated).toContain(PID.alpha);
+    expect(marks(made)).toEqual([]);
+  });
+
+  /** A live pane with no worker mark that runs the launch of alpha: the stop does not find it, and the launch must. */
+  const unmarked = (): Promise<Made> => make({ otherPanes: [{ session: NODE, command: launchWordsOf(HOME, 'alpha') }] });
+  const alphaLaunches = (made: Made): number => workerPanes(made).filter((pane) => pane.options[tmuxNames.optionWorker] === 'alpha').length;
+
+  it('restart starts no second pane of a worker beside a live pane that runs its launch', async () => {
+    const made = await unmarked();
+    const error = await failed(restart(made, 'alpha'));
+    expect(error.message).toContain('has a live pane already');
+    expect(alphaLaunches(made)).toBe(0);
+  });
+
+  it.each<[string, (made: Made) => Promise<CliResult<CommandOutput>>]>([
+    ['restart', (made) => restart(made, 'alpha')],
+    ['reboot', reboot],
+  ])('%s starts no pane when the stop mark can not be removed', async (_name, command) => {
+    const made = await make();
+    made.deps.seedDir(workerPathsOf(HOME, 'alpha').stoppedFile);
+    const result = await command(made);
+    expect(result.ok ? made.deps.warned.join('\n') + textOf(result.value) : result.error.message).toContain('cannot remove the stop mark');
+    expect(alphaLaunches(made)).toBe(0);
   });
 });
 
