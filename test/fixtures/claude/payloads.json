@@ -1,7 +1,7 @@
 {
   "claude_code_version": "2.1.318",
   "captured_on": "2026-11-04",
-  "capture": "The first four hook payloads (SessionStart, UserPromptSubmit, Stop, PreCompact) were captured from the installed program in print mode (claude -p --model haiku), with a project-level hook in .claude/settings.local.json that copied its stdin to a file. Every session id, prompt id, path and cwd is a placeholder. The real transcript_path names a file under the user Claude folder; the placeholder does not repeat that folder, and no code opens the file.",
+  "capture": "Three hook payloads (SessionStart, UserPromptSubmit, PreCompact) were captured from the installed program in print mode (claude -p --model haiku), with a project-level hook in .claude/settings.local.json that copied its stdin to a file. Every session id, prompt id, path and cwd is a placeholder. The real transcript_path names a file under the user Claude folder; the placeholder does not repeat that folder, and no code opens the file. The payloads in hook_sources come from a later interactive capture, which kept only field names, kinds, fixed words and counts.",
   "hooks": {
     "SessionStart": {
       "session_id": "00000000-0000-4000-8000-000000000001",
@@ -25,12 +25,59 @@
       "cwd": "/placeholder/home/coordinator",
       "prompt_id": "00000000-0000-4000-8000-000000000002",
       "permission_mode": "default",
-      "effort": { "level": "medium" },
+      "effort": {
+        "level": "medium"
+      },
       "hook_event_name": "Stop",
       "stop_hook_active": false,
       "last_assistant_message": "ok",
-      "background_tasks": [],
-      "session_crons": []
+      "background_tasks": [
+        {
+          "id": "task-1",
+          "type": "shell",
+          "status": "running",
+          "description": "placeholder description",
+          "command": "placeholder command"
+        },
+        {
+          "id": "task-2",
+          "type": "subagent",
+          "status": "running",
+          "description": "placeholder description",
+          "agent_type": "general-purpose"
+        },
+        {
+          "id": "task-3",
+          "type": "monitor",
+          "status": "running",
+          "description": "placeholder description",
+          "command": "placeholder command"
+        }
+      ],
+      "session_crons": [
+        {
+          "id": "cron-1",
+          "schedule": "0 0 1 1 *",
+          "recurring": true,
+          "prompt": "placeholder prompt",
+          "next_fire_at": 1
+        },
+        {
+          "id": "cron-2",
+          "schedule": "0 0 1 1 *",
+          "recurring": false,
+          "prompt": "placeholder prompt",
+          "next_fire_at": 1
+        },
+        {
+          "id": "cron-3",
+          "schedule": "0 0 1 1 *",
+          "recurring": false,
+          "prompt": "placeholder prompt",
+          "loop": true,
+          "next_fire_at": 1
+        }
+      ]
     },
     "PreCompact": {
       "session_id": "00000000-0000-4000-8000-000000000001",
@@ -47,7 +94,8 @@
       "cwd": "/placeholder/home/coordinator",
       "hook_event_name": "Notification",
       "message": "Claude needs your permission to use Bash",
-      "notification_type": "permission_prompt"
+      "notification_type": "permission_prompt",
+      "prompt_id": "00000000-0000-4000-8000-000000000002"
     },
     "PreToolUse": {
       "session_id": "00000000-0000-4000-8000-000000000001",
@@ -56,25 +104,40 @@
       "permission_mode": "default",
       "hook_event_name": "PreToolUse",
       "tool_name": "Bash",
-      "tool_input": { "command": "echo ok" },
-      "tool_use_id": "00000000-0000-4000-8000-000000000003"
+      "tool_input": {
+        "command": "echo ok"
+      },
+      "tool_use_id": "00000000-0000-4000-8000-000000000003",
+      "prompt_id": "00000000-0000-4000-8000-000000000002",
+      "effort": {
+        "level": "medium"
+      }
     }
   },
   "hook_sources": {
     "Notification": {
-      "captured": false,
-      "source": "field names and the notification types from the Claude Code hooks docs (https://code.claude.com/docs/en/hooks); the values are made up. An interactive capture replaces it."
+      "captured": true,
+      "source": "field names, kinds and fixed words captured from Claude Code 2.1.358 on 2026-12-31 in an interactive session; the type permission_prompt came about 6 seconds after a question of the model. The other values are made up."
     },
     "PreToolUse": {
-      "captured": false,
-      "source": "field names from the Claude Code hooks docs (https://code.claude.com/docs/en/hooks); the values are made up. An interactive capture replaces it."
+      "captured": true,
+      "source": "field names, kinds and fixed words captured from Claude Code 2.1.358 on 2026-12-31 in an interactive session; the event of a subagent also has agent_id and agent_type. The other values are made up."
+    },
+    "Stop": {
+      "captured": true,
+      "source": "field names, kinds and fixed words captured from Claude Code 2.1.358 on 2026-12-31 in an interactive session; the tasks and the schedules are those of one real Stop. The other values are made up."
     }
   },
   "hook_notes": [
     "No hook payload holds a context percent. The percent comes only from the status line payload.",
     "SessionStart also fires after a compact, with source \"compact\". That payload adds prompt_id and model to the fields above.",
     "The compact command in print mode fires PreCompact and a SessionStart with source \"compact\". It fires neither UserPromptSubmit nor Stop, because it is a local command with no model turn.",
-    "The hook sees FACTORY_HOME and FACTORY_SESSION from the environment of the claude process. A hook in the .claude folder of a subfolder of a git repository and in the .claude folder of a git worktree both fired."
+    "The hook sees FACTORY_HOME and FACTORY_SESSION from the environment of the claude process. A hook in the .claude folder of a subfolder of a git repository and in the .claude folder of a git worktree both fired.",
+    "In 2.1.358 each payload also has scratchpad_dir. Stop and PreToolUse also have context_window and model. The capture did not keep the kinds of these values, so the fixture leaves them out.",
+    "background_tasks lists only running tasks. A task that ended is not in the next Stop. A subagent is still in the list of its own SubagentStop.",
+    "In session_crons, a self-paced wakeup has recurring false and loop true. A one-time cron has recurring false and no loop. After a stop and a resume, the repeated cron and the one-time cron were in the list again. The wakeup and the background tasks were not.",
+    "An interactive manual compact fires PreCompact, then SessionStart with source \"compact\", then PostCompact. TERM fires SessionEnd with reason \"other\" and no other event, in a turn and when idle.",
+    "UserPromptSubmit also fires when a background task or a subagent ends and Claude Code tells the session."
   ],
   "statusline": {
     "captured": false,
@@ -88,8 +151,12 @@
     "payload": {
       "session_id": "00000000-0000-4000-8000-000000000001",
       "transcript_path": "/placeholder/home/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
-      "model": { "display_name": "Haiku" },
-      "cost": { "total_cost_usd": 0.01234 },
+      "model": {
+        "display_name": "Haiku"
+      },
+      "cost": {
+        "total_cost_usd": 0.01234
+      },
       "context_window": {
         "context_window_size": 200000,
         "used_percentage": 8,
@@ -100,8 +167,12 @@
         }
       },
       "rate_limits": {
-        "five_hour": { "used_percentage": 23.5 },
-        "seven_day": { "used_percentage": 41.2 }
+        "five_hour": {
+          "used_percentage": 23.5
+        },
+        "seven_day": {
+          "used_percentage": 41.2
+        }
       }
     }
   }
