@@ -4,6 +4,7 @@ import type { Deps } from '../../src/core/deps.js';
 import { eventState, hookNames, lastSeen, schemaIds, type HookEvent, type HookStartSource } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import {
+  isLineLost,
   neverPrompted,
   promptStateOf,
   readLastSeen,
@@ -603,6 +604,25 @@ describe('readLastSeen', () => {
     };
     await readValue(watched);
     expect(reads).toEqual([FILE]);
+  });
+});
+
+describe('isLineLost: NUL bytes in place of the text', () => {
+  const lostWith = async (text: string): Promise<boolean> => {
+    const deps = createFakeDeps();
+    deps.seed(FILE, text);
+    return isLineLost(deps, HOME, ID);
+  };
+
+  it.each([
+    ['only NUL bytes', '\0'.repeat(64)],
+    ['the start of a line, then NUL bytes', `{"schema":"${'\0'.repeat(40)}`],
+  ])('counts a text of %s as lost', async (_name, text) => {
+    expect(await lostWith(text)).toBe(true);
+  });
+
+  it('does not count a whole line that NUL bytes follow', async () => {
+    expect(await lostWith(`${JSON.stringify(line())}\n\0\0`)).toBe(false);
   });
 });
 

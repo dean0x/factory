@@ -118,9 +118,12 @@ export const readLastSeen = async (deps: Deps, home: string, sessionId: string):
   return read.value.state === 'text' ? lineOf(read.value.text, sessionId) : ok(read.value);
 };
 
-/** An empty text, or the start of a line: the writer ends each line with a new line, so a cut line has none and is not JSON. */
+/**
+ * An empty text, or the start of a line: the writer ends each line with a new line, so a cut line has none and is not JSON. A power
+ * loss can also leave NUL bytes in place of the text, so a text of only NUL bytes is empty.
+ */
 const isEmptyOrCut = (text: string): boolean =>
-  text === '' || (text.startsWith('{') && !text.includes('\n') && !parseJsonText(text).ok);
+  /^\0*$/.test(text) || (text.startsWith('{') && !text.includes('\n') && !parseJsonText(text).ok);
 
 /**
  * True only when the line of a session is lost in the way of a power loss: the file is gone, empty or cut. A file that can not be
