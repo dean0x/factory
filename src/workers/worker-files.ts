@@ -4,7 +4,7 @@ import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import type { IgnoredList } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { commands, commandText, dirs, dismissWords, files, flags, flagText, privateFile, roles } from '../names.js';
+import { commands, commandText, dirs, dismissWords, files, flags, flagText, privateFile, roles, workerStopMark } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { moveToFreePath } from '../upgrade/apply.js';
 
@@ -45,7 +45,9 @@ export const shownOtherFiles = (paths: readonly string[]): InboxList => ({
   paths: paths.slice(0, dismissWords.maxInboxShown), reachedCap: paths.length > dismissWords.maxInboxShown,
 });
 
-const factoryEntries = new Set<string>([files.workerRecord, files.workerLastSession, files.workerHold, files.sessionNotes, dirs.inbox]);
+const factoryEntries = new Set<string>([
+  files.workerRecord, files.workerLastSession, files.workerHold, workerStopMark.file, files.sessionNotes, dirs.inbox,
+]);
 
 /** Read the names of the entries that a dismiss moves, not their contents. */
 export const workerFilesIn = async (deps: Deps, home: string, id: string): Promise<CliResult<WorkerFileList>> => {

@@ -51,8 +51,10 @@ import { coordinatorQuestionWarnings } from '../workers/confirm.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish, withOwnProxies, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
 import {
   coordinatorResumeOf,
+  heldByStopMark,
   noPaneWarning,
   recoverWorkers,
+  stoppedText,
   workersWithoutPane,
   type RecoveryReport,
   type RecoveryRun,
@@ -79,6 +81,8 @@ interface StartPlan {
   readonly warnings: readonly string[];
   /** The id of the earlier session of the coordinator that the start resumes, or null for a new conversation. */
   readonly resumeId: string | null;
+  /** The pointer of the coordinator that a new conversation replaces: its id and the warning that names it. */
+  readonly replaced: { readonly id: string; readonly warning: string } | null;
 }
 
 const missingProjectWarning = (path: string): string =>
@@ -216,6 +220,7 @@ const planStart = async (
     shown: shown.value,
     warnings: [...projects.value.warnings, ...(resume.warning === null ? [] : [resume.warning])],
     resumeId: resume.resumeId,
+    replaced: resume.unusedId === undefined || resume.warning === null ? null : { id: resume.unusedId, warning: resume.warning },
   });
 };
 
@@ -226,26 +231,46 @@ type Recovery = RecoveryReport | null;
  * What `start` does after it made the session, and only then: each recorded worker runs again. A fault is a warning, the value is
  * null, and the exit code stays 0.
  */
-const recoverSession = async (deps: Deps, home: string, config: FactoryConfig, answers: ProxyAnswers): Promise<RecoveryRun | null> => {
-  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
+const recoverSession = async (
+  deps: Deps,
+  home: string,
+  config: FactoryConfig,
+  answers: ProxyAnswers,
+  replaced: StartPlan['replaced'],
+): Promise<RecoveryRun | null> => {
+  const former = replaced === null ? {} : { formerCoordinatorId: replaced.id };
+  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, ...former });
   if (recovered.ok) return recovered.value;
   deps.warn(`The ${roles.worker}s are not resumed: ${recovered.error.message}. ${recovered.error.hint ?? ''}`.trimEnd());
   return null;
 };
 
+/** The workers of a session that runs already that have no live pane. */
+interface RunningWorkers {
+  readonly withoutPane: readonly string[];
+  readonly stopped: readonly string[];
+}
+
+const NO_MISSING_WORKERS: RunningWorkers = { withoutPane: [], stopped: [] };
+
 /**
- * What `start` does for a session that runs already: it warns once about the recorded workers that have no live pane. The value is the
- * ids of those workers. It never resumes a worker, because a worker that was stopped on purpose stays stopped. A fault is a warning,
- * and the exit code stays 0.
+ * What `start` does for a session that runs already: it warns once about the recorded workers that have no live pane and no stop
+ * mark. `withoutPane` holds the ids with no live pane, and `stopped` the ids of them that a stop mark holds. It never resumes a
+ * worker, because a worker that was stopped on purpose stays stopped. A fault is a warning, and the exit code stays 0.
  */
-const checkRunningSession = async (deps: Deps, home: string, session: string): Promise<readonly string[]> => {
+const checkRunningSession = async (deps: Deps, home: string, session: string): Promise<RunningWorkers> => {
   const missing = await workersWithoutPane(deps, home, session);
   if (!missing.ok) {
     deps.warn(`The ${roles.worker}s are not checked: ${missing.error.message}. ${missing.error.hint ?? ''}`.trimEnd());
-    return [];
+    return NO_MISSING_WORKERS;
   }
-  if (missing.value.length > 0) deps.warn(noPaneWarning(missing.value));
-  return missing.value;
+  const stopped: string[] = [];
+  for (const id of missing.value) {
+    if (await heldByStopMark(deps, home, id)) stopped.push(id);
+  }
+  const unmarked = missing.value.filter((id) => !stopped.includes(id));
+  if (unmarked.length > 0) deps.warn(noPaneWarning(unmarked));
+  return { withoutPane: missing.value, stopped };
 };
 
 /** What `startAgain` made: the session, the coordinator that resumes, and the workers that run again. */
@@ -274,17 +299,23 @@ export const startAgain = async (
 ): Promise<CliResult<RestartedSession>> => {
   const plan = await planStart(deps, home, config, answers);
   if (!plan.ok) return plan;
-  const started = await startSession(deps, config.core.node.id, plan.value.steps);
+  const { proxy, resumeId, warnings, replaced, steps } = plan.value;
+  // The hook of the new conversation replaces the pointer, so the unused id shows before the session starts.
+  if (replaced !== null) deps.warn(replaced.warning);
+  const started = await startSession(deps, config.core.node.id, steps);
   if (!started.ok) return started;
-  const workers = await recoverSession(deps, home, config, answers);
-  const { proxy, resumeId, warnings } = plan.value;
+  const workers = await recoverSession(deps, home, config, answers, replaced);
   const questions = await coordinatorQuestionWarnings(deps, { home, config }, launchConfirm.attempts);
   return ok({
     proxy: proxy.label,
     coordinatorResumed: resumeId !== null,
     workers: workers?.report ?? null,
     waitsOnTrust: workers?.waitsOnTrust ?? [],
-    warnings: [...warnings, ...(proxy.warning === undefined ? [] : [proxy.warning]), ...questions],
+    warnings: [
+      ...warnings.filter((warning) => warning !== replaced?.warning),
+      ...(proxy.warning === undefined ? [] : [proxy.warning]),
+      ...questions,
+    ],
   });
 };
 
@@ -296,6 +327,7 @@ const recoveryLines = (plan: StartPlan, recovery: Recovery): readonly OutLine[] 
   ...(plan.resumeId === null ? [] : [coordinatorResumeLine()]),
   ...(recovery === null || recovery.resumed.length === 0 ? [] : [text(`Resumed the ${roles.worker}s: ${recovery.resumed.join(', ')}.`)]),
   ...(recovery === null || recovery.started.length === 0 ? [] : [text(`Started with a new conversation: ${recovery.started.join(', ')}.`)]),
+  ...(recovery?.stopped ?? []).map((id) => text(stoppedText(id))),
 ];
 
 const reachOf = (deps: Deps): Reach => {
@@ -539,9 +571,9 @@ export const runStart = async (
     if (!started.ok) return started;
   }
   // The recovery runs only for a session that this run made, and before the person is in the session.
-  const recovery = planned === null ? null : (await recoverSession(deps, home, config, answers))?.report ?? null;
+  const recovery = planned === null ? null : (await recoverSession(deps, home, config, answers, planned.replaced))?.report ?? null;
   // A session that runs already names the workers that have no pane.
-  const withoutPane = planned === null ? await checkRunningSession(deps, home, id) : [];
+  const { withoutPane, stopped } = planned === null ? await checkRunningSession(deps, home, id) : NO_MISSING_WORKERS;
   // A session that runs already can hold a coordinator pane that stays after its program ended.
   const ended = planned === null && (await coordinatorEnded(deps, id));
   const attached = await reach(deps, how, id);
@@ -558,6 +590,7 @@ export const runStart = async (
             text(`Started the session ${id} in ${home}. The ${roles.coordinator} runs in the window ${tmuxNames.windowView}.`),
             ...recoveryLines(planned, recovery),
           ]),
+      ...stopped.map((worker) => text(stoppedText(worker))),
       ...(ended ? coordinatorEndedLines(id, home) : []),
       text(arrivalText(how, attached.value, id)),
     ],

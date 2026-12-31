@@ -61,6 +61,14 @@ describe('safe write: with the fake file system', () => {
     expect(deps.files.get(FILE)).toBe('old\n');
   });
 
+  it('asks for a flush only when the target names one', async () => {
+    const deps = fakeWithParent();
+    await writeInFolder(deps, TARGET, 'plain\n');
+    expect(deps.syncedWrites).toEqual([]);
+    await writeInFolder(deps, { ...TARGET, sync: true }, 'flushed\n');
+    expect(deps.syncedWrites).toEqual([FILE]);
+  });
+
   it('gives the folder the mode that the caller names, only when it creates the folder', async () => {
     const deps = fakeWithParent();
     await writeInFolder(deps, { ...TARGET, folderMode: 0o700 }, 'text\n');

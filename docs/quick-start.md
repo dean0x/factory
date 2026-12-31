@@ -209,7 +209,7 @@ factory worker resume alpha
 
 `factory status` shows each worker with its state, its work item and its idle state. `factory worker list` shows each worker with its pane, its state and its context percent. If a state is `waits`, a dialog waits for an answer in the pane of that worker.
 
-`factory worker stop alpha` ends the program of the pane and closes the pane. `factory worker resume alpha` starts a stopped worker again in a new pane. It continues the earlier conversation when the worker has a valid last-seen record.
+`factory worker stop alpha` ends the program of the pane and closes the pane. `factory start` and `factory reboot` then leave the worker stopped. `factory worker resume alpha` starts a stopped worker again in a new pane. It continues the earlier conversation when the worker has a valid last-seen record. If that record is lost, the saved session id can be enough.
 
 The work items are on the local board. Place: the factory folder.
 
@@ -278,7 +278,7 @@ The first command shows the plan and changes no file. If it names an uncommitted
 factory reboot
 ```
 
-The command stops every worker and starts each one again with its session id. Outside the factory session, it also ends the tmux session and starts it again. It prints the command that attaches.
+The command stops every worker and starts each one again with its session id. A worker that you stopped with `worker stop` stays stopped. Outside the factory session, it also ends the tmux session and starts it again. It prints the command that attaches.
 
 **Step 6. Look at the panes.** Place: the factory session.
 

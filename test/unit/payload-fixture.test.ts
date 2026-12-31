@@ -204,13 +204,13 @@ describe('payloads.json', () => {
     for (const [event, payload] of Object.entries(parsed.hooks)) expect(payload.hook_event_name).toBe(event);
   });
 
-  it('holds 6 payloads; the 2 new ones are not captured and name a docs source, and the Notification payload carries a type of the list', () => {
+  it('holds 6 payloads; 3 come from the interactive capture, and the Notification payload carries a type of the list', () => {
     const parsed = payloadsFile.parse(fixture);
     expect(Object.keys(parsed.hooks)).toHaveLength(6);
-    expect(Object.keys(parsed.hook_sources).sort()).toEqual(['Notification', 'PreToolUse']);
+    expect(Object.keys(parsed.hook_sources).sort()).toEqual(['Notification', 'PreToolUse', 'Stop']);
     for (const source of Object.values(parsed.hook_sources)) {
-      expect(source.captured).toBe(false);
-      expect(source.source).toContain('https://code.claude.com/docs/en/hooks');
+      expect(source.captured).toBe(true);
+      expect(source.source).toMatch(/captured from Claude Code \d+\.\d+\.\d+ on \d{4}-\d{2}-\d{2}/);
     }
     const type = parsed.hooks['Notification']?.['notification_type'];
     expect(typeof type === 'string' && (hookNames.notificationTypes as readonly string[]).includes(type)).toBe(true);

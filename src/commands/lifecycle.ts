@@ -1,6 +1,6 @@
 import { err, ok } from '../core/result.js';
 import { asSentence, exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import type { CommandOutput, OutLine } from '../cli/output.js';
+import { printable, type CommandOutput, type OutLine } from '../cli/output.js';
 import { shownDraft } from '../comms/typing.js';
 import { loadConfig } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
@@ -33,8 +33,8 @@ import {
   type StoppedWorker,
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
-import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
-import { listWorkerRecords, requireRecord } from '../workers/registry.js';
+import { recoverWorkers, stoppedText, type RecoveryReport } from '../workers/recovery.js';
+import { listWorkerRecords, requireRecord, type WorkerRecord } from '../workers/registry.js';
 import {
   deletedDraftLine,
   draftFields,
@@ -45,17 +45,29 @@ import {
   type PaneDraft,
   type StopOutcome,
 } from '../workers/stop.js';
+import { readStopMark } from '../workers/stop-mark.js';
+import { endListLines, listedJson, readEndList, type EndListRequest } from './end-list.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js';
 
 /**
  * The lifecycle verbs (design 4.11): `shutdown` ends this factory, `restart` stops one worker and starts it again with its session
- * id, and `reboot` does that for every worker. Each one reads the list of the panes of its session once, makes its checks before
- * the first stop (`checkTargets`) and stops only the panes with the mark of a worker.
+ * id, and `reboot` does that for every worker. Each one reads the list of the panes of its session, makes its checks before the
+ * first stop (`checkTargets`) and stops only the panes with the mark of a worker. `shutdown` reads the list again and checks it
+ * again after its list of what ends.
  */
 
 export interface LifecycleOptions {
   readonly home: string | undefined;
+}
+
+export interface ShutdownOptions extends LifecycleOptions {
+  /** Print the list of what ends, and stop nothing. */
+  readonly dryRun?: boolean;
+  /** Stdout holds the JSON document only, so the list of a real run goes to stderr. */
+  readonly json?: boolean;
+  /** A real run prints no list. */
+  readonly quiet?: boolean;
 }
 
 export interface RestartOptions extends LifecycleOptions {
@@ -95,6 +107,18 @@ const endLines = ({ coordinator, otherPanes }: EndReport): readonly OutLine[] =>
   ...otherPaneLines(otherPanes),
 ];
 
+const nothingRuns = (session: string): OutLine => text(`Nothing runs: the tmux session ${session} does not run.`);
+
+/** The result of a real shutdown where no session runs. */
+const nothingToShutDown = (session: string): CommandOutput => ({
+  lines: [nothingRuns(session)],
+  json: {
+    schema: schemaIds.shutdown, session, running: false, workers: [], workerStates: [], coordinatorState: null, otherPanes: [],
+  },
+  warnings: [],
+  failed: false,
+});
+
 /** The report of an end where no session ran. */
 const nothingEnded: EndReport = { stopped: [], coordinator: null, otherPanes: [], coordinatorDraft: null };
 
@@ -125,14 +149,56 @@ const announceEnd = (deps: Deps, session: string, report: EndReport): void => {
 };
 
 /**
+ * The list of what ends, printed at once: it must show before the first stop, and a command in a pane of the session ends before
+ * it returns. A write that fails never stops the shutdown.
+ */
+const showEndList = async (deps: Deps, options: ShutdownOptions, request: EndListRequest): Promise<void> => {
+  if (options.quiet === true) return;
+  const lines = endListLines(request.session, await readEndList(deps, request)).map((line) => printable(line.text));
+  if (options.json === true) {
+    for (const line of lines) deps.note(line);
+    return;
+  }
+  await deps.writeStdout(lines.map((line) => `${line}\n`).join(''));
+};
+
+/**
+ * `shutdown --dry-run`: the list of a real run, and the refusal of a real run when its check before the first stop fails. With
+ * no session (`request` is null), it says that nothing runs. It stops nothing, writes no file of the factory and exits 0.
+ */
+const dryShutdown = async (
+  deps: Deps,
+  session: string,
+  request: EndListRequest | null,
+  refused: CliError | null,
+): Promise<CommandOutput> => {
+  const rows = request === null ? [] : await readEndList(deps, request);
+  const refusal = refused === null ? null : `${asSentence(refused.message)} ${refused.hint ?? ''}`.trim();
+  return {
+    lines: [
+      text('Dry run: nothing stops and no file changes.'),
+      ...(request === null ? [nothingRuns(session)] : endListLines(session, rows)),
+      ...(refusal === null ? [] : [text(`A real run here stops nothing: ${refusal}`)]),
+    ],
+    json: {
+      schema: schemaIds.shutdown, session, running: request !== null, dryRun: true, sessions: listedJson(rows), refusal,
+    },
+    warnings: [],
+    failed: false,
+  };
+};
+
+/**
  * `shutdown`: ends the tmux session of this factory, with each pane in it, and no other session. With no session it says that nothing runs and exits 0. A session of the same
  * name that belongs to another folder, or that has no home option, stays (exit 3). From the pane of a worker, the command stops
  * nothing (exit 2). Else each worker stops, and the session ends by its exact name. From a pane of the session, the report is
- * printed before the session ends (`announceEnd`).
+ * printed before the session ends (`announceEnd`). Before the first stop, it prints the list of what ends (`showEndList`), and
+ * `--dry-run` prints that list and stops nothing (`dryShutdown`). The list takes time, so a real run then reads the panes again
+ * and makes the checks on the new list, which the stop uses. A session that ended in this time is a session that does not run.
  */
 export const runShutdown = async (
   deps: Deps,
-  options: LifecycleOptions,
+  options: ShutdownOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
   const located = await locateHomeFolder(deps, options.home, commands.shutdown);
@@ -144,23 +210,25 @@ export const runShutdown = async (
   const panes = await readPanes(deps, session, home, commandText(commands.shutdown));
   if (!panes.ok) return panes;
   if (panes.value === null) {
-    return ok({
-      lines: [text(`Nothing runs: the tmux session ${session} does not run.`)],
-      json: {
-        schema: schemaIds.shutdown, session, running: false, workers: [], workerStates: [], coordinatorState: null, otherPanes: [],
-      },
-      warnings: [],
-      failed: false,
-    });
+    if (options.dryRun === true) return ok(await dryShutdown(deps, session, null, null));
+    return ok(nothingToShutDown(session));
   }
   const checked = await checkTargets(deps, { home, again: commands.shutdown, panes: panes.value, launches: [] });
+  const request: EndListRequest = { home, session, panes: panes.value };
+  if (options.dryRun === true) return ok(await dryShutdown(deps, session, request, checked.ok ? null : checked.error));
   if (!checked.ok) return checked;
+  await showEndList(deps, options, request);
+  const now = await readPanes(deps, session, home, commandText(commands.shutdown));
+  if (!now.ok) return now;
+  if (now.value === null) return ok(nothingToShutDown(session));
+  const still = await checkTargets(deps, { home, again: commands.shutdown, panes: now.value, launches: [] });
+  if (!still.ok) return still;
   const ended = await endSession(deps, {
     home,
     session,
-    panes: panes.value,
+    panes: now.value,
     command: commands.shutdown,
-    ...(runsInside(deps, panes.value) ? { beforeEnd: (report: EndReport) => announceEnd(deps, session, report) } : {}),
+    ...(runsInside(deps, now.value) ? { beforeEnd: (report: EndReport) => announceEnd(deps, session, report) } : {}),
   });
   if (!ended.ok) return ended;
   const { stopped, otherPanes } = ended.value;
@@ -274,7 +342,7 @@ export const runRestart = async (
   return ok(restartOutput({ id, resumeId, stopped: stopped.value, launch: launched.value, notes: newNotes }));
 };
 
-/** The lines about the workers that start again: the ones that run, the ones with no usable id and the ones that failed. */
+/** The lines about the recorded workers: the ones that run, the ones with no usable id, the ones that failed and the ones that stay stopped. */
 const recoveryLines = (workers: RecoveryReport | null): readonly OutLine[] =>
   workers === null
     ? []
@@ -283,6 +351,7 @@ const recoveryLines = (workers: RecoveryReport | null): readonly OutLine[] =>
         ...(workers.started.length === 0 ? [] : [text(`Started with a new conversation: ${listOf(workers.started)}.`)]),
         ...(workers.skipped.length === 0 ? [] : [text(`Not resumed: ${listOf(workers.skipped)}.`)]),
         ...(workers.failed.length === 0 ? [] : [text(`Did not start again: ${listOf(workers.failed)}.`)]),
+        ...(workers.stopped ?? []).map((id) => text(stoppedText(id))),
       ];
 
 /** True when a worker that the run tried to start again did not run. A skipped folder with no record is no fault of the run. */
@@ -389,11 +458,22 @@ const rebootOutside = async (
   });
 };
 
+/** The workers that no stop mark holds. The recovery names a damaged mark, so this read gives no warning. */
+const withoutStopMark = async (deps: Deps, home: string, records: readonly WorkerRecord[]): Promise<readonly WorkerRecord[]> => {
+  const open: WorkerRecord[] = [];
+  for (const record of records) {
+    if ((await readStopMark(deps, home, record.id)).kind === 'none') open.push(record);
+  }
+  return open;
+};
+
 /**
- * `reboot`: every recorded worker stops and starts again with its session id. In order: the checks of `start` for the root and the
+ * `reboot`: every recorded worker stops and starts again with its session id. A worker that a stop mark holds does not start
+ * again, needs no session id and is no failure. In order: the checks of `start` for the root and the
  * tools (exit 1); the session of the node, which must be the session of this folder when it runs (exit 3); one list of the panes;
  * then the checks before the first stop (`checkTargets`): the pane of the caller (exit 2) and a session id for each recorded worker
- * (exit 3). With no session, nothing stops and the start path recovers the workers as `start` does.
+ * (exit 3), from its line, or from its pointer alone when the line is lost. With no session, nothing stops and the start path
+ * recovers the workers as `start` does.
  * Outside the session, the steps of `start` that change a file come first (the managed blocks rendered again, and the hook
  * settings), before the first stop. Then the session ends as `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane
  * of the caller is a pane of it), only the workers stop and start again, and the coordinator pane stays. A fault after the first
@@ -418,7 +498,11 @@ export const runReboot = async (
   const listed = running === null ? null : await listWorkerRecords(deps, home);
   if (listed !== null && !listed.ok) return listed;
   const checked = await checkTargets(deps, {
-    home, again: commands.reboot, panes: running ?? [], launches: listed === null ? [] : listed.value.workers,
+    home,
+    again: commands.reboot,
+    panes: running ?? [],
+    launches: listed === null ? [] : await withoutStopMark(deps, home, listed.value.workers),
+    idOnly: true,
   });
   if (!checked.ok) return checked;
   const inside = running !== null && runsInside(deps, running);

@@ -382,6 +382,8 @@ export const dirs = {
   runtime: 'state',
   /** The folder of the last-seen files, inside the run-time folder: one file for each session. */
   heartbeat: 'heartbeat',
+  /** The folder of the background counts, inside the run-time folder: one file for each session owner, the node or a worker. */
+  background: 'background',
   locks: 'locks',
   claude: '.claude',
   /** The folder of the coordinator session, below the root. It holds the rendered `CLAUDE.md`, and git ignores it. */
@@ -1178,7 +1180,12 @@ export const hookNames = {
   statusline: keys.session.statusline,
   events: ['SessionStart', 'UserPromptSubmit', 'Stop', 'PreCompact', 'Notification', 'PreToolUse'],
   /** The only keys that the hook reads from the input of Claude Code. Every other key of the input is dropped unread. */
-  inputKeys: { sessionId: 'session_id', eventName: 'hook_event_name', notificationType: 'notification_type', source: 'source' },
+  inputKeys: {
+    sessionId: 'session_id', eventName: 'hook_event_name', notificationType: 'notification_type', source: 'source',
+    /** The lists of a `Stop`. Of a task the hook reads `type` and `status` only, and of a schedule `recurring` and `loop` only. */
+    backgroundTasks: 'background_tasks', taskType: 'type', taskStatus: 'status',
+    sessionCrons: 'session_crons', recurring: 'recurring', loop: 'loop',
+  },
   startSources: ['startup', 'resume', 'clear', 'compact'],
   /**
    * The keys of the one JSON object that the hook prints for the start of a worker session: `hookSpecificOutput` holds
@@ -1307,7 +1314,7 @@ export const refreshOutcomeKey = 'status';
 export const refreshText = {
   continue: `${program}: this session was restarted by ${program} ${commands.refresh} to apply an update. ` +
     'This line is not owner input, approves nothing and answers no open question. ' +
-    'Continue the task you had and start your watches and crons again. ' +
+    'Continue the task you had. List your crons first, and make only the ones that are missing. Start your other watches again. ' +
     `Run ${program} ${commands.refresh} --${flags.result} to read the outcome.`,
 } as const;
 
@@ -1361,6 +1368,32 @@ export const processStart = {
 /** The warning of a take-over of a lock file that is no lock and is older than the stale age of its policy. */
 export const lockStaleWarning = (lockPath: string): string =>
   `the lock file ${lockPath} holds no valid lock and is old: its lock is taken over`;
+
+/**
+ * The list of what `shutdown` ends: the titles of the columns, the words of a cell, and each kind of background work with its
+ * singular and its plural. Each Git read of the list ends at `gitLimitMs` after the first one starts, and `copiesAtOnce` work
+ * copies are read at one time.
+ */
+export const endListWords = {
+  columns: {
+    session: 'SESSION', state: 'STATE', branch: 'BRANCH', changed: 'CHANGED', unpushed: 'NOT ON A REMOTE', draft: 'DRAFT', ends: 'ENDS',
+  },
+  states: { idle: 'idle', busy: 'busy', ended: 'ended' },
+  notKnown: 'not known',
+  none: '-',
+  noBranch: 'no branch',
+  restNotKnown: 'the rest not known',
+  kinds: {
+    command: ['background command', 'background commands'],
+    monitor: ['monitor', 'monitors'],
+    agent: ['agent', 'agents'],
+    wakeup: ['timed wakeup', 'timed wakeups'],
+    other: ['other background task', 'other background tasks'],
+  },
+  temporaryFolders: 'A machine restart can empty the temp folders, for example /tmp. Move the files that you need.',
+  gitLimitMs: 20_000,
+  copiesAtOnce: 4,
+} as const;
 
 /** The words of `worker list`: the titles of the columns, the pane column, the state of a worker and the mark of its context. */
 export const workerListWords = {
@@ -1773,6 +1806,40 @@ export const workerHold = {
 } as const;
 
 /**
+ * The stop mark of a worker (design 4.6): one JSON text in `workers/<id>/stopped` of the state folder. `worker stop` writes it,
+ * and the next launch of the worker or its `dismiss` removes it. It holds the id of the newest session and the time of the last
+ * event of that session at the stop. A reader compares the two for equality and never compares clock times. It refuses a file of
+ * more bytes than `maxBytes`. The file name is also a plain word, so it is here and not in `files`.
+ */
+export const workerStopMark = {
+  file: 'stopped',
+  keys: { schema: 'schema', at: 'at', sessionId: 'session_id', eventAt: 'event_at' },
+  maxBytes: 512,
+} as const;
+
+/**
+ * The background counts of a session (design 4.6): one JSON text in `<id>.json` of the background folder, where the id is that of
+ * the node or of a worker. The hook writes it at a `Stop`, and `dismiss` of the worker removes it. It holds a number for each
+ * kind, or null for a kind that is not known, and never a command, a description, a prompt or a schedule. A reader refuses a
+ * file of more bytes than `maxBytes`.
+ */
+export const backgroundCounts = {
+  keys: { schema: 'schema', sessionId: 'session_id', writtenAt: 'written_at', counts: 'counts' },
+  fileName: (id: string): string => `${id}.json`,
+  kinds: { command: 'command', monitor: 'monitor', agent: 'agent', wakeup: 'wakeup', other: 'other' },
+  /** The words of Claude Code for a task, and the kind of each. Another word is `other`. */
+  taskKinds: { shell: 'command', subagent: 'agent', monitor: 'monitor' },
+  /** The one status word of a task that was seen. A task with another status counts as `other`. */
+  runningStatus: 'running',
+  /** A count stops at this number. */
+  maxCount: 999,
+  maxBytes: 4_096,
+} as const;
+
+/** One kind of background work. */
+export type BackgroundKind = keyof typeof backgroundCounts.kinds;
+
+/**
  * The lock of the state repo: every step that changes the files of the state repo and commits them holds it from the ready check
  * to the commit, so two writers never take each other's change. The lock file is `<name><suffix>` in the locks folder of the state
  * folder. A writer tries `attempts` times and waits `waitMs` between two tries, so it waits 4.75 seconds at most, then it stops with
@@ -2139,6 +2206,7 @@ export const schemaIds = {
   usageRefresh: `${program}.usage-refresh/v1`,
   report: `${program}.report/v1`,
   dismiss: `${program}.dismiss/v1`,
+  stopped: `${program}.stopped/v1`,
   nodeChildren: `${program}.node-children/v1`,
   nodeSend: `${program}.node-send/v1`,
   nodeTree: `${program}.node-tree/v1`,
@@ -2173,6 +2241,7 @@ export const schemaIds = {
   error: `${program}.error/v1`,
   lastSeen: `${program}.last-seen/v1`,
   workerRecord: `${program}.worker/v1`,
+  background: `${program}.background/v1`,
 } as const;
 
 export function capitalize(word: string): string {

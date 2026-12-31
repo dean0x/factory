@@ -70,6 +70,20 @@ describe('factory hook (built binary)', () => {
     expect((await stat(lastSeenFile())).mode & 0o777).toBe(0o600);
   });
 
+  it('writes the background counts at a Stop, in a private file that holds no text of a task or a schedule', async () => {
+    expect(await hook('Stop', JSON.stringify(FIXTURE.hooks.Stop))).toEqual({ code: 0, stdout: '', stderr: '' });
+    const file = join(home, '.factory', 'state', 'background', `${NODE_ID}.json`);
+    const text = await readFile(file, 'utf8');
+    expect(JSON.parse(text)).toMatchObject({
+      schema: 'factory.background/v1',
+      session_id: SESSION,
+      counts: { command: 1, monitor: 1, agent: 1, wakeup: 1, other: 0 },
+    });
+    expect(text).not.toContain('placeholder');
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect((await stat(join(home, '.factory', 'state', 'background'))).mode & 0o777).toBe(0o700);
+  });
+
   it('records the pointer to the newest session of the coordinator in the run-time folder, which the state repo ignores', async () => {
     expect(await hook('SessionStart', JSON.stringify(FIXTURE.hooks.SessionStart))).toEqual({ code: 0, stdout: '', stderr: '' });
     const pointer = join(home, '.factory', 'state', 'coordinator-last-session');

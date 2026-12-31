@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { CliResult } from '../../src/cli/errors.js';
+import { failure, type CliResult } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
@@ -18,7 +18,7 @@ import {
 } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
-import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { runHook } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -445,6 +445,21 @@ describe('factory hook: the id of a worker as the session', () => {
       });
     });
 
+    it('writes the pointer one time for two events of one session, and again with a flush for a new session id', async () => {
+      const deps = await makeWorker();
+      deps.syncedWrites.length = 0;
+      const writes = () => deps.atomicWrites.filter((path) => path === paths.lastSessionFile).length;
+      await runHook(deps, ['Stop']);
+      await runHook(deps, ['Stop']);
+      expect(writes()).toBe(1);
+      const restarted: FakeDeps = { ...deps, readStdin: async () => ok(payload('SessionStart', { session_id: NEXT_SESSION })) };
+      await runHook(restarted, ['SessionStart']);
+      expect(writes()).toBe(2);
+      // The background counts are written and flushed at the first Stop only.
+      const counts = `${layoutOf(HOME).backgroundDir}/${WORKER_ID}.json`;
+      expect(deps.syncedWrites).toEqual([paths.lastSessionFile, counts, paths.lastSessionFile]);
+    });
+
     it('writes no worker pointer for the session of the node', async () => {
       const deps = await makeWorker({ env: { FACTORY_SESSION: NODE_ID } });
       expect((await runHook(deps, ['Stop'])).ok).toBe(true);
@@ -510,6 +525,19 @@ describe('factory hook: the id of a worker as the session', () => {
       expect((await runHook(restarted, ['SessionStart'])).ok).toBe(true);
       expect(deps.files.get(POINTER)).toBe(`${NEXT_SESSION}\n`);
       expect(await ownRead(deps)).toMatchObject({ state: 'valid', sessionId: NEXT_SESSION });
+    });
+
+    it('writes the pointer one time for two events of one session, and again with a flush for a new session id', async () => {
+      const deps = await asNode();
+      deps.syncedWrites.length = 0;
+      const writes = () => deps.atomicWrites.filter((path) => path === POINTER).length;
+      await runHook(deps, ['Stop']);
+      await runHook(deps, ['Stop']);
+      expect(writes()).toBe(1);
+      const restarted: FakeDeps = { ...deps, readStdin: async () => ok(payload('SessionStart', { session_id: NEXT_SESSION })) };
+      await runHook(restarted, ['SessionStart']);
+      expect(writes()).toBe(2);
+      expect(deps.syncedWrites).toEqual([POINTER, `${layoutOf(HOME).backgroundDir}/${NODE_ID}.json`, POINTER]);
     });
 
     it('writes no coordinator pointer for the session of a worker', async () => {
@@ -872,6 +900,104 @@ describe('factory hook: the role text of a worker session', () => {
       expect(errorOf(await runHook(deps, ['SessionStart']))).toContain(FOLDER);
       expect((await ranFor(deps)).out).toEqual([]);
     });
+  });
+});
+
+describe('factory hook: the background counts of a Stop event', () => {
+  const COUNTS = `${layoutOf(HOME).backgroundDir}/${NODE_ID}.json`;
+  const POINTER = layoutOf(HOME).coordinatorLastSessionFile;
+  const countsOf = (deps: FakeDeps): unknown => (JSON.parse(deps.files.get(COUNTS) ?? 'null') as { readonly counts: unknown }).counts;
+
+  it('writes the counts of the captured payload', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    expect(await runHook(deps, ['Stop'])).toEqual(SILENT);
+    expect(countsOf(deps)).toEqual({ command: 1, monitor: 1, agent: 1, wakeup: 1, other: 0 });
+  });
+
+  it.each(hookNames.events.filter((event) => event !== 'Stop'))('writes no counts at %s', async (event) => {
+    const lists = { background_tasks: [], session_crons: [] };
+    const deps = make({ stdin: payload(event, lists) });
+    expect(await runHook(deps, [event])).toEqual(SILENT);
+    expect(deps.files.has(COUNTS)).toBe(false);
+  });
+
+  it('keeps the event and the good entries when an entry has a wrong field', async () => {
+    const deps = make({
+      stdin: payload('Stop', {
+        background_tasks: [{ type: 5, status: 'running' }, { type: 'shell', status: 'running' }],
+        session_crons: 'none',
+      }),
+    });
+    expect(await runHook(deps, ['Stop'])).toEqual(SILENT);
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
+    expect(countsOf(deps)).toEqual({ command: 1, monitor: 0, agent: 0, wakeup: null, other: 1 });
+  });
+
+  it('writes the line and the pointer before the counts', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    const paths: string[] = [];
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method === 'writeTextAtomic') paths.push(path);
+    });
+    expect(await runHook(watched, ['Stop'])).toEqual(SILENT);
+    expect(paths).toEqual([FILE, POINTER, COUNTS]);
+  });
+
+  it('prints one line, keeps the record and exits 0 when the counts can not be written', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    const faulty = withFailingWrites(deps, (path) => path === COUNTS);
+    expect(await runLine(['hook', 'Stop'], faulty)).toEqual({ code: 0, out: '', err: `factory hook: cannot write ${COUNTS}: disk full\n` });
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
+    expect(deps.files.get(POINTER)).toBe(`${SESSION}\n`);
+  });
+
+  it('keeps the record and gives one problem with no text of the input when the file system throws', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    const throwing = withFsWatch(deps, (_method, path) => {
+      if (path === COUNTS) throw new Error('placeholder command');
+    });
+    expect(await runHook(throwing, ['Stop'])).toEqual({
+      ok: true, value: { context: null, problems: ['the background counts were not recorded'] },
+    });
+    expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
+  });
+
+  it.each([
+    ['the write of the pointer fails', false],
+    ['the pointer is written and its flush fails', true],
+  ])('replaces the older counts of the session when %s', async (_name, written) => {
+    const deps = make({ stdin: payload('Stop') });
+    await runHook(deps, ['Stop']);
+    deps.seed(POINTER, 'not a session id\n');
+    const next: FakeDeps = { ...deps, readStdin: async () => ok(payload('Stop', { background_tasks: [], session_crons: [] })) };
+    const faulty: FakeDeps = {
+      ...next,
+      fs: {
+        ...next.fs,
+        writeTextAtomic: async (path, ...rest) => {
+          if (path !== POINTER) return next.fs.writeTextAtomic(path, ...rest);
+          if (written) await next.fs.writeTextAtomic(path, ...rest);
+          return failure(`cannot write ${path}: disk fault`);
+        },
+      },
+    };
+    expect(await runLine(['hook', 'Stop'], faulty)).toEqual({ code: 0, out: '', err: `factory hook: cannot write ${POINTER}: disk fault\n` });
+    expect(countsOf(deps)).toEqual({ command: 0, monitor: 0, agent: 0, wakeup: 0, other: 0 });
+  });
+
+  it('names both faults when the pointer and the counts can not be written', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    const faulty = withFailingWrites(deps, (path) => path === POINTER || path === COUNTS);
+    expect(await runHook(faulty, ['Stop'])).toEqual({
+      ok: true, value: { context: null, problems: [`cannot write ${POINTER}: disk full`, `cannot write ${COUNTS}: disk full`] },
+    });
+  });
+
+  it('writes no counts for a session of another owner', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    await writeLastSeen(deps, HOME, SESSION, { kind: 'event', event: 'SessionStart' }, 'other-node');
+    expect(errorOf(await runHook(deps, ['Stop']))).toContain('other-node');
+    expect(deps.files.has(COUNTS)).toBe(false);
   });
 });
 

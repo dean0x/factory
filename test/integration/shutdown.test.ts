@@ -30,6 +30,24 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
     expect((await lab.box.git(lab.stateOf(), ['log', '--format=%H'])).stdout).toBe(log);
   }, LIFECYCLE_CASE_MS);
 
+  it('lists what ends: the dry run stops nothing, and a real run prints the list first and keeps its JSON', async () => {
+    await lab.node();
+    expect((await lab.event('alpha', 'UserPromptSubmit')).code).toBe(0);
+
+    const dry = await lab.factory('shutdown', ['--dry-run']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain('Dry run: nothing stops and no file changes.\nThis ends the session demo:\n');
+    expect(dry.stdout).toMatch(/^alpha +busy +worker\/alpha +0 files +\d+ commits? /m);
+    expect(await lab.hasSession('demo')).toBe(true);
+    expect(await lab.workerPanes()).toHaveLength(2);
+
+    const result = await lab.factory('shutdown', ['--json']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ running: true, workers: ['alpha', 'beta'] });
+    expect(result.stderr).toMatch(/^alpha +busy +worker\/alpha /m);
+    expect(await lab.hasSession('demo')).toBe(false);
+  }, LIFECYCLE_CASE_MS);
+
   it('names a pane that a person opened, with its program, and no pane that factory opened', async () => {
     await lab.node();
     const made = await lab.tmux(['new-window', '-d', '-t', '=demo:', '-n', 'bench', '-P', '-F', '#{pane_id}', 'sleep', '300']);

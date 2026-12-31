@@ -155,6 +155,7 @@ describe('layout', () => {
       reportFile: '/h/node/.factory/outbox/report.json',
       runtimeDir: '/h/node/.factory/state',
       heartbeatDir: '/h/node/.factory/state/heartbeat',
+      backgroundDir: '/h/node/.factory/state/background',
       coordinatorLastSessionFile: '/h/node/.factory/state/coordinator-last-session',
       homeTrustFile: '/h/node/.factory/state/home-trust-done',
       locksDir: '/h/node/.factory/locks',

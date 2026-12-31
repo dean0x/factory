@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
+import { exitCodeOf, failure, stopPaneNotClosed, type CliError } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
@@ -9,11 +9,12 @@ import { sha256Hex } from '../../src/blocks/managed.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent, type HookStartSource } from '../../src/names.js';
-import { layoutOf } from '../../src/state/layout.js';
+import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
-import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
+import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { readStopMark } from '../../src/workers/stop-mark.js';
 import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import {
@@ -26,6 +27,7 @@ import {
   type FetchHandler,
   type PromptHandler,
   type RunCall,
+  withFailingWrites,
 } from '../helpers/fake-deps.js';
 import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
 import { runWorker } from '../helpers/package-registry.js';
@@ -1547,6 +1549,7 @@ const COORDINATOR_PANE = '%4';
 const ALPHA_SESSION = 'a3f1c2d4-1b2c-4d5e-8f90-123456789abc';
 const NEW_SESSION = 'd6c4f5a7-4e5f-4081-9c23-4567890abcde';
 const SEEN_AT = '2030-01-02T03:04:05.678Z';
+const STOP_MARK = workerPathsOf('/w/node', 'alpha').stoppedFile;
 
 /** The pane of alpha: the launch of alpha made it, so its start command is the launch words. */
 const alphaPane = (change: Partial<PaneFixture> = {}): PaneFixture => ({
@@ -1737,10 +1740,10 @@ describe('worker stop: the stop of one worker', () => {
     });
   }
 
-  it('sends TERM before it closes the pane, and writes no file', async () => {
+  it('sends TERM before it closes the pane, and writes the stop mark and no other file', async () => {
     const made = await withWorkers({ tmux: { panes: [alphaPane()] } });
     await stopped(made);
-    expect(new Map(made.deps.files)).toEqual(made.files);
+    expect(new Map(made.deps.files)).toEqual(new Map([...made.files, [STOP_MARK, expect.any(String)]]));
     expect(made.deps.terminated).toEqual([ALPHA_PID]);
     expect(indexOf(made, 'tmux kill-pane')).toBeGreaterThan(indexOf(made, 'tmux display-message'));
   });
@@ -1804,6 +1807,71 @@ describe('worker stop: the stop of one worker', () => {
     const made = await withWorkers({ tmux: { panes: [alphaPane()] }, env: { TMUX_PANE: COORDINATOR_PANE } });
     await stopped(made);
     expect(made.deps.terminated).toEqual([ALPHA_PID]);
+  });
+});
+
+describe('worker stop: the stop mark', () => {
+  const running = (setup: Setup = {}): Promise<Made> => withWorkers({ tmux: { panes: [alphaPane()] }, ...setup });
+  const markOf = (made: Made): unknown => JSON.parse(made.deps.files.get(STOP_MARK) ?? 'null');
+
+  it.each<[string, Setup]>([
+    ['a running worker', { tmux: { panes: [alphaPane()] } }],
+    ['a worker with no pane', {}],
+    ['a worker whose program has ended', { tmux: { panes: [alphaPane({ dead: true })] } }],
+  ])('marks %s with its session and last event', async (_name, setup) => {
+    const made = await withWorkers(setup);
+    await stopped(made);
+    expect(markOf(made)).toMatchObject({ schema: 'factory.stopped/v1', session_id: ALPHA_SESSION, event_at: SEEN_AT });
+    expect(await readStopMark(made.deps, HOME, 'alpha')).toEqual({ kind: 'stopped' });
+  });
+
+  it('marks a worker whose program ended when the pane does not close', async () => {
+    const made = await running({ tmux: { panes: [alphaPane()], failing: 'kill-pane' } });
+    const error = await stopFailed(made);
+    expect(error.code).toBe(stopPaneNotClosed);
+    expect(made.deps.files.has(STOP_MARK)).toBe(true);
+  });
+
+  it('writes no mark when the process does not end', async () => {
+    const made = await running({ termEndsAfterChecks: stopPoll.attempts + 10 });
+    await stopFailed(made);
+    expect(made.deps.files.has(STOP_MARK)).toBe(false);
+  });
+
+  it('marks before the signal when the worker stops itself, because the command can end with its pane', async () => {
+    const made = await running({ env: { FACTORY_SESSION: 'alpha' } });
+    const atSignal: boolean[] = [];
+    const deps: FakeDeps = { ...made.deps, terminate: (pid) => {
+      atSignal.push(made.deps.files.has(STOP_MARK));
+      return made.deps.terminate(pid);
+    } };
+    await stopped({ ...made, deps });
+    expect(atSignal).toEqual([true]);
+  });
+
+  it.each([['beta'], [undefined]])('marks after the signal when the caller is %s', async (caller) => {
+    const made = await running({ env: { FACTORY_SESSION: caller } });
+    const atSignal: boolean[] = [];
+    const deps: FakeDeps = { ...made.deps, terminate: (pid) => {
+      atSignal.push(made.deps.files.has(STOP_MARK));
+      return made.deps.terminate(pid);
+    } };
+    await stopped({ ...made, deps });
+    expect(atSignal).toEqual([false]);
+  });
+
+  it('stays a success when the mark can not be written, and warns that the next start starts the worker', async () => {
+    const made = await running();
+    const output = await stopped({ ...made, deps: withFailingWrites(made.deps, (path) => path === STOP_MARK) });
+    expect(output.failed).toBe(false);
+    expect(made.deps.terminated).toEqual([ALPHA_PID]);
+    expect(output.warnings.join('\n')).toContain('The next "factory start" starts the worker alpha again.');
+  });
+
+  it('warns about a mark that can not be written after a pane that does not close', async () => {
+    const made = await running({ tmux: { panes: [alphaPane()], failing: 'kill-pane' } });
+    await stopFailed({ ...made, deps: withFailingWrites(made.deps, (path) => path === STOP_MARK) });
+    expect(made.deps.warned.join('\n')).toContain('The next "factory start" starts the worker alpha again.');
   });
 });
 
@@ -1958,6 +2026,40 @@ describe('worker resume: a live pane of the worker', () => {
   });
 });
 
+describe('worker resume: the stop mark and the last check of the panes', () => {
+  const launches = (made: Made): number => made.tmux.commands().filter((command) => command.startsWith('split-window')).length;
+
+  it('starts no pane for a new worker beside a live pane that runs its launch', async () => {
+    const made = make({ tmux: { panes: [{ session: 'demo', command: launchWordsOf(HOME, 'alpha') }] } });
+    const error = await failed(made);
+    expect(error.message).toContain('has a live pane already');
+    expect(launches(made)).toBe(0);
+  });
+
+  it('removes the mark of a stopped worker', async () => {
+    const made = await withWorkers({ tmux: { panes: [alphaPane()] } });
+    await stopped(made);
+    expect(made.deps.files.has(STOP_MARK)).toBe(true);
+    await resumed(made);
+    expect(made.deps.files.has(STOP_MARK)).toBe(false);
+  });
+
+  it('starts no pane beside a live pane with no mark that runs the launch of the worker', async () => {
+    const made = await withWorkers({ tmux: { panes: [alphaPane({ options: {} })] } });
+    const error = await resumeFailed(made);
+    expect(error.message).toContain(`has a live pane already: ${ALPHA_PANE}`);
+    expect(launches(made)).toBe(0);
+  });
+
+  it('starts no pane when the mark can not be removed, and names the file', async () => {
+    const made = await withWorkers();
+    made.deps.seedDir(STOP_MARK);
+    const error = await resumeFailed(made);
+    expect(error.message).toContain(`cannot remove the stop mark ${STOP_MARK}`);
+    expect(launches(made)).toBe(0);
+  });
+});
+
 describe('worker resume: the session of the worker', () => {
   it('starts the program with --resume and the session id of the last-seen line, in a marked pane', async () => {
     const made = await withWorkers();
@@ -2005,7 +2107,7 @@ describe('worker resume: the session of the worker', () => {
   });
 
   it('leaves the panes of another worker alone', async () => {
-    const other = alphaPane({ id: '%9', options: { '@worker': 'beta' }, pid: 4888 });
+    const other = alphaPane({ id: '%9', options: { '@worker': 'beta' }, pid: 4888, command: launchWordsOf(HOME, 'beta') });
     const made = await withWorkers({ tmux: { panes: [alphaPane({ dead: true }), other] } });
     await resumed(made);
     expect(killed(made)).toEqual([`kill-pane -t ${ALPHA_PANE}`]);
@@ -2543,5 +2645,38 @@ describe('worker new --in: the folder after the last dismiss of its workers', ()
     expect(await made.deps.fs.lstat(CLAUDE)).toEqual(ok('dir'));
     await dismiss(made, 'alpha');
     expect(await snapshotOf(made)).toEqual(before);
+  });
+});
+
+describe('worker resume: a worker whose line is lost', () => {
+  const LINE_FILE = `${layoutOf(HOME).heartbeatDir}/${ALPHA_SESSION}`;
+
+  it.each([
+    ['an empty line', ''],
+    ['a cut line', '{"schema":"factory'],
+    ['no line', null],
+  ])('resumes the conversation by the id of the pointer, and names it, for %s', async (_name, text) => {
+    const made = await withWorkers({}, { lines: [] });
+    if (text !== null) made.deps.seed(LINE_FILE, text);
+    const output = await resumed(made);
+    const whole = await withWorkers();
+    await resumed(whole);
+    expect(launchWords(made)).toEqual(launchWords(whole));
+    expect(launchWords(made)).toContain(ALPHA_SESSION);
+    expect(made.tmux.typed()).toEqual([]);
+    expect(output.json).toMatchObject({ resumed: true, sessionId: ALPHA_SESSION });
+    expect(output.warnings).toEqual([expect.stringContaining(`resumes the conversation ${ALPHA_SESSION} by its id only`)]);
+  });
+
+  it('starts a new conversation when a second pointer names the id, and prints the id before the pane', async () => {
+    const made = await withWorkers({}, { lines: [] });
+    expect((await writeCoordinatorSession(made.deps, HOME, ALPHA_SESSION)).ok).toBe(true);
+    const panesAtWarn: number[] = [];
+    const warn = made.deps.warn;
+    const output = await resumed({ ...made, deps: { ...made.deps, warn: (message: string) => { panesAtWarn.push(launchWords(made).length); warn(message); } } });
+    expect(launchWords(made)).not.toContain('--resume');
+    expect(output.json).toMatchObject({ resumed: false, sessionId: null });
+    expect(made.deps.warned).toEqual([`The pointer of the worker alpha holds the conversation ${ALPHA_SESSION}, which is not used.`]);
+    expect(panesAtWarn).toEqual([0]);
   });
 });

@@ -1,4 +1,4 @@
-import { failure, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { codedFailure, failure, stopMarkHolds, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig, ProxyConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { isOwnLocalFile } from '../core/own-local.js';
@@ -9,13 +9,15 @@ import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } fro
 import { tmuxStep } from '../launch/tmux-run.js';
 import { commands, commandText, env, files, keys, roles, roleText, tmuxNames, values, workerRecord } from '../names.js';
 import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
+import { workerPathsOf } from '../state/layout.js';
 import { settleSessionSettings } from '../state/session-settings.js';
 import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
-import { closePane, type BoundPane } from './panes.js';
+import { closePane, readLivePanesOf, type BoundPane } from './panes.js';
 import { requireWorkerFolder, resumeCommand, resumeLine } from './folder.js';
 import { workerFolderOf, type CopyWorkerRecord, type FolderWorkerRecord } from './registry.js';
 import { requireRoleText } from './role-text.js';
 import { closeWorkerPane } from './slot.js';
+import { readStopMark, removeStopMark } from './stop-mark.js';
 
 /**
  * The one path that starts a worker (design 4.6): `worker new`, `worker resume`, and later `restart`, `reboot` and the restore
@@ -135,6 +137,8 @@ export interface WorkerLaunchRequest {
   readonly retry: string;
   /** The answers of the run, for the proxy check. Absent: this launch asks its proxy by itself. */
   readonly proxyAnswers?: ProxyAnswers;
+  /** True: a stop mark holds this launch back and stays (a recovery and a refresh). Absent: the launch ends the stop and removes the mark. */
+  readonly keepStopped?: true;
 }
 
 export interface WorkerLaunch {
@@ -167,6 +171,36 @@ const tryAgain = (workerId: string): string => `"${resumeCommand(workerId)}" to 
 const splitRemedy = (workerId: string): string =>
   `Run "${commandText(commands.layout)}" to make the window ${tmuxNames.windowWorkers} and tile its panes. ` +
   `Then run "${resumeCommand(workerId)}".`;
+
+/**
+ * The last step before the pane. The panes are read again: a live pane of the worker stops the launch, so one conversation has one
+ * process. A launch with `keepStopped` (a recovery or a refresh) then reads the stop mark, and a mark stops it: a person can stop
+ * the worker during the run. Else the stop mark goes, because this launch ends the stop. When the mark can not be removed, no pane starts.
+ */
+const lastChecks = async (
+  deps: Deps,
+  request: { home: string; session: string; workerId: string; keepStopped: boolean },
+): Promise<CliResult<void>> => {
+  const { home, workerId, keepStopped } = request;
+  const live = await readLivePanesOf(deps, request);
+  if (!live.ok) return live;
+  if (live.value.length > 0) {
+    return failure(
+      `the ${roles.worker} ${workerId} has a live pane already: ${live.value.join(', ')}. No pane starts`,
+      `Look at the pane in tmux. End it, then run ${tryAgain(workerId)}.`,
+    );
+  }
+  if (keepStopped && (await readStopMark(deps, home, workerId)).kind !== 'none') {
+    return codedFailure(stopMarkHolds, `a stop mark holds the ${roles.worker} ${workerId}. No pane starts`);
+  }
+  const removed = await removeStopMark(deps, home, workerId);
+  if (removed.ok) return removed;
+  const { stoppedFile } = workerPathsOf(home, workerId);
+  return failure(
+    `cannot remove the stop mark ${stoppedFile}, so no pane starts: ${removed.error.message}`,
+    `Remove ${stoppedFile}. Then run ${tryAgain(workerId)}.`,
+  );
+};
 
 /** Makes the pane in the workers window and returns its id. */
 const startPane = async (
@@ -232,9 +266,11 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  * 4. the argument list, with auto mode, the resume id when there is one, the session name and the prompt when there is one;
  * 5. the hook settings of that folder, which bring the role text to the session: an entry that is not there is written. A line says
  *    when the user turned every hook off there, and the launch goes on;
- * 6. the pane, and the worker mark on the pane id;
- * 7. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
- * 8. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
+ * 6. a second read of the panes, where a live pane of the worker stops the launch, then the removal of the stop mark. With
+ *    `keepStopped`, a stop mark stops the launch instead (`lastChecks`);
+ * 7. the pane, and the worker mark on the pane id;
+ * 8. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
+ * 9. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
  *    needs an own SessionStart, or a later launch event if it has a prompt. A pane that ends is exit 1. A resume that the line
  *    does not confirm is exit 3 with "resume not confirmed", and a pane that shows a folder trust question then gets a remedy that
  *    names the pane and `watch`. Nothing is typed or undone: the pane stays for a person to read.
@@ -279,6 +315,8 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   // The line comes before the pane, so it shows also when the launch is not confirmed.
   if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
   const session = config.core.node.id;
+  const clear = await lastChecks(deps, { home, session, workerId, keepStopped: request.keepStopped === true });
+  if (!clear.ok) return launchError(clear.error);
   const launchedAt = deps.now();
   const pane = await startPane(deps, session, workerId, folder, argv.value);
   if (!pane.ok) return launchError(pane.error);

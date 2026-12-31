@@ -27,7 +27,7 @@ import type { Readable, Writable } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { failure, type CliResult } from '../cli/errors.js';
-import { renderWarnings } from '../cli/output.js';
+import { printable, renderWarnings } from '../cli/output.js';
 import { ok } from './result.js';
 import {
   MAX_ANSWER_CHARS,
@@ -325,21 +325,25 @@ const writeTargetOf = async (path: string): Promise<string> => {
 /**
  * Write beside the target, then rename. The real path is found one time, and the write uses only that path.
  * The temporary file is new, has a name that others cannot guess, and has its final mode from the start.
+ * With `sync`, the order is: temporary file, sync, rename, sync of the folder.
  */
-const writeAtomic = (path: string, text: string, mode: number | undefined): Promise<CliResult<void>> =>
+const writeAtomic = (path: string, text: string, mode: number | undefined, sync?: true): Promise<CliResult<void>> =>
   attempt('write', path, async () => {
     const target = await writeTargetOf(path);
     const temporary = `${target}.tmp-${process.pid}-${randomBytes(TEMPORARY_SUFFIX_BYTES).toString('hex')}`;
+    const info = await stat(target).catch(() => null);
+    const finalMode = mode ?? (info?.isFile() === true ? info.mode & 0o777 : undefined);
+    // A create that fails removes its own file, and a file that exists already is not touched.
+    const created = await createExclusive(temporary, text, finalMode ?? DEFAULT_FILE_MODE, sync);
+    if (!created) throw Object.assign(new Error(`${temporary} exists already`), { code: 'EEXIST' });
     try {
-      const info = await stat(target).catch(() => null);
-      const finalMode = mode ?? (info?.isFile() === true ? info.mode & 0o777 : undefined);
-      await writeFile(temporary, text, { encoding: 'utf8', flag: 'wx', mode: finalMode ?? DEFAULT_FILE_MODE });
       if (finalMode !== undefined) await chmod(temporary, finalMode);
       await rename(temporary, target);
     } catch (cause) {
       await rm(temporary, { force: true }).catch(() => undefined);
       throw cause;
     }
+    if (sync === true) await syncDirectory(dirname(target));
   });
 
 /**
@@ -377,6 +381,16 @@ const createExclusive = async (path: string, text: string, mode: number, sync?: 
     await handle.close().catch(() => undefined);
     await removeCreated(path, created);
     throw cause;
+  }
+};
+
+/** Flush a file that exists to the disk. The open is for reads only, so no data changes. */
+const syncFile = async (path: string): Promise<void> => {
+  const handle = await open(path, CHECKED_OPEN_FLAGS);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
   }
 };
 
@@ -431,6 +445,7 @@ const nodeFs: Fs = {
   },
   writeText: (path, text) => attempt('write', path, () => writeFile(path, text, 'utf8')),
   writeTextExclusive: (path, text, mode, sync) => attempt('write', path, () => createExclusive(path, text, mode, sync)),
+  syncFile: (path) => attempt('sync', path, () => syncFile(path)),
   syncDirectory: (path) => attempt('sync', path, () => syncDirectory(path)),
   writeTextAtomic: writeAtomic,
   stat: async (path) => {
@@ -796,6 +811,9 @@ export const createNodeDeps = (): Deps => ({
     }),
   warn: (message) => {
     process.stderr.write(renderWarnings([message]));
+  },
+  note: (message) => {
+    process.stderr.write(`${printable(message)}\n`);
   },
   env: process.env,
   signals: process,

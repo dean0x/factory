@@ -18,11 +18,12 @@ import {
   type WorkerLaunchRequest,
   type WorkerResumeRequest,
 } from '../../src/workers/launch.js';
+import { launchWordsOf } from '../helpers/worker-launch-words.js';
 import { createFakeDeps, exited, type FakeDeps, type FetchHandler, type RunCall } from '../helpers/fake-deps.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, seedSetupText, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { recordedScreen } from '../helpers/screens.js';
-import { tmuxHandler, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
+import { tmuxHandler, type TmuxFixture, type TmuxLog, type PaneFixture } from '../helpers/tmux-fake.js';
 import { atWait, endsPane, startsSession, withProgram, type Program } from '../helpers/worker-program.js';
 
 const HOME = '/h/node';
@@ -176,6 +177,11 @@ const launched = (
   change: Partial<WorkerLaunchRequest> = {},
 ): Promise<WorkerLaunch> => launchedBy(made, expected, () => launchWorker(made.deps, request(change)));
 
+/** Ends the newest pane of a launch, as a stop does: a worker with a live pane is not launched again. */
+const endPaneOfLaunch = async (made: Made): Promise<void> => {
+  await made.deps.run('tmux', ['kill-pane', '-t', made.tmux.panes().at(-1)?.id ?? '']);
+};
+
 const panesOf = (made: Made): number => made.tmux.panes().length;
 const START_PANES = 3;
 
@@ -219,6 +225,7 @@ describe('the settings backup of a folder worker', () => {
 
     const saved = await readWorkerRecord(deps, HOME, 'alpha');
     if (!saved.ok || saved.value.state !== 'valid') throw new Error('expected the record');
+    await endPaneOfLaunch(made);
     await launched(made, { proxy: null }, { ...change, worker: saved.value.record });
     expect([...deps.files.keys()].filter((path) => path.startsWith(`${layoutOf(HOME).backupsDir}/`))).toEqual([backup]);
   });
@@ -295,6 +302,8 @@ describe('the launch of a worker: the pane and the argument list', () => {
       INBOX,
     ]);
     expect(made.tmux.commands()).toEqual([
+      expect.stringMatching(/^list-panes -s -t =demo/),
+      expect.stringMatching(/^list-panes -s -t =demo/),
       `split-window -d -P -F #{pane_id} -t =demo:workers -c ${COPY} -- ${wordsOf(made.tmux).join(' ')}`,
       `set-option -p -t ${FIRST_NEW_PANE} @worker alpha`,
       'select-layout -t =demo:workers tiled',
@@ -365,8 +374,8 @@ describe('the launch of a worker: the pane and the argument list', () => {
     const made = make({ tmux: { sessions: {} } });
     const error = await failed(made);
     expect(error.kind).toBe('failure');
-    expect(error.message).toContain('split-window');
-    expect(made.events).toEqual(['tmux split-window']);
+    expect(error.message).toContain('list-panes');
+    expect(made.events).toEqual(['tmux list-panes']);
     expect(panesOf(made)).toBe(0);
   });
 
@@ -375,7 +384,7 @@ describe('the launch of a worker: the pane and the argument list', () => {
     const error = await failed(made);
     expect(error.kind).toBe('failure');
     expect(error.message).not.toContain('zzz-odd-output');
-    expect(made.events).toEqual(['tmux split-window']);
+    expect(made.events).toEqual(['tmux list-panes', 'tmux list-panes', 'tmux split-window']);
   });
 });
 
@@ -398,10 +407,14 @@ describe('the launch of a worker: the window workers stays tiled', () => {
     await launched(made, { proxy: null });
     await launched(made, { proxy: null }, { worker: { id: 'beta', workCopy: COPY_BETA } });
     expect(made.events).toEqual([
+      'tmux list-panes',
+      'tmux list-panes',
       'tmux split-window',
       'tmux set-option',
       'tmux select-layout',
       'tmux display-message',
+      'tmux list-panes',
+      'tmux list-panes',
       'tmux split-window',
       'tmux set-option',
       'tmux select-layout',
@@ -444,7 +457,7 @@ describe('the launch of a worker: the proxy', () => {
     const outcome = await launched(made, { proxy: null });
     expect(outcome.proxy).toBeNull();
     expect(made.deps.fetched).toEqual([]);
-    expect(made.events).toEqual(['tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
+    expect(made.events).toEqual(['tmux list-panes', 'tmux list-panes', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
   });
 
   it('checks the proxy of the session once before the pane, and passes its URL', async () => {
@@ -452,7 +465,7 @@ describe('the launch of a worker: the proxy', () => {
     const outcome = await launched(made, { proxy: LOCAL_URL }, { config: configWith({ session: 'local' }) });
     expect(outcome.proxy).toBe('local (127.0.0.1:8080)');
     expect(made.deps.fetched).toEqual([`${LOCAL_URL}/health`]);
-    expect(made.events).toEqual(['fetch', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
+    expect(made.events).toEqual(['fetch', 'tmux list-panes', 'tmux list-panes', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
   });
 
   it('prefers the proxy of the worker over the proxy of the session', async () => {
@@ -526,6 +539,7 @@ describe('the launch of a worker: the proxy', () => {
       const config = configWith({ session: 'local', workers: { beta: { proxy: 'other' } } });
       await launched(made, { proxy: LOCAL_URL }, { config, proxyAnswers: answersOfRun });
       await launched(made, { proxy: OTHER_URL }, { config, proxyAnswers: answersOfRun, ...second() });
+      await endPaneOfLaunch(made);
       await launched(made, { proxy: OTHER_URL }, { config, proxyAnswers: answersOfRun, ...second() });
       expect(made.deps.fetched).toEqual([`${LOCAL_URL}/health`, `${OTHER_URL}/up`]);
     });
@@ -717,7 +731,7 @@ describe('the launch of a worker: a launch with a resume id', () => {
     expect(words.filter((word) => word === '--resume')).toHaveLength(1);
     expect(words[words.indexOf('--resume') + 1]).toBe(UUID);
     expect(words.indexOf('--resume')).toBeLessThan(words.indexOf('--add-dir'));
-    expect(made.events).toEqual(['tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
+    expect(made.events).toEqual(['tmux list-panes', 'tmux list-panes', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
     expect(readPanes(made)).toEqual([FIRST_NEW_PANE]);
   });
 
@@ -734,7 +748,7 @@ describe('the launch of a worker: a launch with a resume id', () => {
   it('checks the proxy before the pane for a resume, too', async () => {
     const made = make();
     await launched(made, { proxy: LOCAL_URL }, { resumeId: UUID, config: configWith({ session: 'local' }) });
-    expect(made.events).toEqual(['fetch', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
+    expect(made.events).toEqual(['fetch', 'tmux list-panes', 'tmux list-panes', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
   });
 
   it('waits before each check, and confirms at the check where the SessionStart line of the new session shows', async () => {
@@ -1147,6 +1161,67 @@ describe('the resume of a worker: the shared launch of a stopped worker', () => 
   });
 });
 
+describe('the launch of a worker: the last check of the panes and the stop mark', () => {
+  const { stoppedFile } = workerPathsOf(HOME, 'alpha');
+  const OTHER_PANE = '%20';
+  const withPane = (change: Partial<PaneFixture>): Made =>
+    make({ tmux: { panes: [{ id: OTHER_PANE, session: 'demo', ...change }] } });
+  const splits = (made: Made): number => made.tmux.commands().filter((command) => command.startsWith('split-window')).length;
+
+  it.each<[string, Partial<PaneFixture>]>([
+    ['a live pane with the mark of the worker', { options: { '@worker': 'alpha' } }],
+    ['a live pane with no mark that runs the launch of the worker', { command: launchWordsOf(HOME, 'alpha') }],
+  ])('starts no pane beside %s, and keeps the stop mark', async (_name, change) => {
+    const made = withPane(change);
+    made.deps.seed(stoppedFile, 'a mark\n');
+    const error = await failed(made);
+    expect(error.message).toContain(`the worker alpha has a live pane already: ${OTHER_PANE}`);
+    expect(splits(made)).toBe(0);
+    expect(made.deps.files.has(stoppedFile)).toBe(true);
+  });
+
+  it.each<[string, Partial<PaneFixture>]>([
+    ['a pane of the worker whose program ended', { options: { '@worker': 'alpha' }, command: launchWordsOf(HOME, 'alpha'), dead: true }],
+    ['a live pane of another worker', { options: { '@worker': 'beta' }, command: launchWordsOf(HOME, 'beta') }],
+  ])('launches beside %s', async (_name, change) => {
+    await launched(withPane(change), { proxy: null });
+  });
+
+  it('starts no pane when the panes can not be read', async () => {
+    const made = make({ tmux: { failing: 'list-panes' } });
+    const error = await failed(made);
+    expect(error.message).toContain('list-panes');
+    expect(splits(made)).toBe(0);
+  });
+
+  it('removes the stop mark before the pane', async () => {
+    const made = make();
+    made.deps.seed(stoppedFile, 'a mark\n');
+    const seen: boolean[] = [];
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (args[0] === 'split-window') seen.push(made.deps.files.has(stoppedFile));
+      return made.deps.run(command, args, options);
+    } };
+    await launchedBy(made, { proxy: null }, () => launchWorker(deps, request()));
+    expect(seen).toEqual([false]);
+  });
+
+  it('starts no pane when the stop mark can not be removed, and names the file', async () => {
+    const made = make();
+    made.deps.seedDir(stoppedFile);
+    const error = await failed(made);
+    expect(error.message).toContain(`cannot remove the stop mark ${stoppedFile}`);
+    expect(splits(made)).toBe(0);
+  });
+
+  it('keeps the stop mark when a check before the pane fails', async () => {
+    const made = make({ work: [] });
+    made.deps.seed(stoppedFile, 'a mark\n');
+    await failed(made);
+    expect(made.deps.files.has(stoppedFile)).toBe(true);
+  });
+});
+
 describe('the launch of a worker: a failure after the pane exists', () => {
   it('closes the pane by its id when the mark can not be set, and fails', async () => {
     const made = make({ tmux: { failing: 'set-option' } });
@@ -1156,7 +1231,7 @@ describe('the launch of a worker: a failure after the pane exists', () => {
     expect(error.message).toContain('set-option');
     expect(error.message).toContain(FIRST_NEW_PANE);
     expect(error.hint).toBe('Run "factory worker resume alpha" to try again.');
-    expect(made.events).toEqual(['tmux split-window', 'tmux set-option', 'tmux kill-pane']);
+    expect(made.events).toEqual(['tmux list-panes', 'tmux list-panes', 'tmux split-window', 'tmux set-option', 'tmux kill-pane']);
     expect(made.tmux.calls.at(-1)?.args).toEqual(['kill-pane', '-t', FIRST_NEW_PANE]);
     expect(panesOf(made)).toBe(START_PANES);
   });

@@ -1,4 +1,6 @@
-import { failure, hasCode, paneNotFound, stopCaseRefused, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
+import {
+  failure, hasCode, paneNotFound, stopCaseRefused, stopMarkHolds, trustQuestionWait, type CliError, type CliResult,
+} from '../cli/errors.js';
 import { displayLine } from '../cli/output.js';
 import { coordinatorLaunchWords } from '../commands/start.js';
 import type { FactoryConfig } from '../config/schema.js';
@@ -199,8 +201,14 @@ const resumeStoppedWorker = async (
     home, config, retry, worker, proxyAnswers, deadPanes: bound.value.dead,
     ...(resumeId === null ? {} : { resumeId }),
     prompt: refreshText.continue,
+    keepStopped: true,
   });
   if (!launched.ok) {
+    // A person stopped the worker during the run, so it stays stopped.
+    if (hasCode(launched.error, stopMarkHolds)) {
+      const { message } = launched.error;
+      return ok(skippedRefresh(roles.worker, id, { message, hint: `Run "${commandText(retry)}".` }));
+    }
     const error = hasCode(launched.error, trustQuestionWait) ? launched.error : failure(launched.error.message).error;
     return ok(sessionFault(roles.worker, id, error, remedy));
   }

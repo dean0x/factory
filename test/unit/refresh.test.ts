@@ -9,6 +9,7 @@ import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../.
 import { claimRefreshRun, readRefreshRun, scheduleRefreshRun, updateRefreshRun } from '../../src/workers/refresh-record.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
+import { CLAUDE_ENV, seedConversations } from '../helpers/conversation.js';
 import { createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { seedListedNode } from '../helpers/listed-node.js';
@@ -46,6 +47,8 @@ interface Setup {
   readonly workerEvent?: HookEvent;
   /** A worker beta with this folder of the user, and a live pane. The home folder of the user is `/owner`. */
   readonly betaFolder?: string;
+  /** True: the disk holds the conversation of beta. */
+  readonly betaConversation?: boolean;
 }
 
 const make = async (setup: Setup = {}) => {
@@ -65,6 +68,7 @@ const make = async (setup: Setup = {}) => {
     env: {
       ...STATE_ENV, PATH: '/bin:/path with spaces', TMUX_PANE: setup.inside === true ? coordinator?.id : OTHER_PANE.id,
       ...(setup.betaFolder === undefined ? {} : { HOME: '/owner' }),
+      ...(setup.betaConversation === true ? CLAUDE_ENV : {}),
     },
   });
   const deps: FakeDeps = {
@@ -114,6 +118,7 @@ const make = async (setup: Setup = {}) => {
     value(await writeWorkerSession(deps, HOME, 'beta', BETA));
     value(await writeLastSeen(deps, HOME, BETA, { kind: 'event', event: 'Stop' }, 'beta'));
   }
+  if (setup.betaConversation === true) seedConversations(deps, BETA);
   const run = async (...args: string[]) => {
     const sink = captureSink();
     const code = await runCli(['refresh', '--home', HOME, ...args], deps, sink);
@@ -500,6 +505,39 @@ describe('refresh', () => {
     expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ workerIds: ['alpha'] });
     expect(lab.deps.terminated).toContain(ALPHA_PANE.pid);
     expect(lab.deps.terminated).not.toContain(BETA_PANE.pid);
+  });
+
+  it.each([
+    { lost: 'empty', lose: (lab: Lab, line: string) => lab.deps.seed(line, '') },
+    { lost: 'gone', lose: (lab: Lab, line: string) => lab.deps.files.delete(line) },
+  ])('names worker resume for a line that is $lost while the conversation is on disk', async ({ lose }) => {
+    const lab = await make({ betaFolder: '/owner/work', betaConversation: true });
+    lose(lab, join(FILES.heartbeatDir, BETA));
+    const skip = 'The worker beta is not restarted: The last-seen line of the worker beta is lost, but its conversation is on disk. ' +
+      'Run "factory worker stop beta". Then run "factory worker resume beta" to continue that conversation.';
+
+    const dry = await lab.run('--dry-run');
+    expect(dry.code, dry.err).toBe(0);
+    expect(dry.err).toContain(skip);
+    expectNoAct(lab);
+
+    const result = await lab.run();
+    expect(result.out).toContain(skip);
+    expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ workerIds: ['alpha'] });
+    expect(lab.deps.terminated).not.toContain(BETA_PANE.pid);
+    expect(lab.changes().filter(({ args }) => args.includes(BETA_PANE.id))).toEqual([]);
+  });
+
+  it('keeps the usual text for a lost line with no conversation on disk', async () => {
+    const lab = await make({ betaFolder: '/owner/work' });
+    lab.deps.files.delete(join(FILES.heartbeatDir, BETA));
+
+    const dry = await lab.run('--dry-run');
+
+    expect(dry.err).toContain('The worker beta is not restarted: it has no session id: ');
+    expect(dry.err).toContain('Check its pane. Run "factory refresh" again.');
+    expect(dry.err).not.toContain('worker resume');
+    expectNoAct(lab);
   });
 
   it('starts the runner without a terminal when the settings need a write', async () => {

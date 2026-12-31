@@ -16,6 +16,8 @@ export interface FolderTarget {
   readonly mode: number;
   /** The permission bits of the folder, when this call creates it. */
   readonly folderMode?: number;
+  /** `writeInFolder` flushes the file to the disk (see `writeTextAtomic`). No other call of this module reads it. */
+  readonly sync?: true;
 }
 
 /**
@@ -24,7 +26,7 @@ export interface FolderTarget {
  */
 export const writeInFolder = async (deps: Deps, target: FolderTarget, text: string): Promise<CliResult<void>> => {
   const made = await deps.fs.mkdir(target.folder, target.folderMode);
-  return made.ok ? deps.fs.writeTextAtomic(join(target.folder, target.name), text, target.mode) : made;
+  return made.ok ? deps.fs.writeTextAtomic(join(target.folder, target.name), text, target.mode, target.sync) : made;
 };
 
 /**

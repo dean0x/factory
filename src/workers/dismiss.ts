@@ -4,6 +4,7 @@ import { displayLine, visibleLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import {
+  COPY_READ,
   commitNamedOf,
   commitsOnlyNamedBy,
   GIT_ENTRY,
@@ -37,6 +38,7 @@ import type { PaneRow } from '../launch/tmux.js';
 import { capitalize, commands, commandText, dismissWords, flags, flagText, lastSeen, program, roles, type StopCase } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
+import { removeBackground } from './background.js';
 import { readOwnLastSeen, removeLastSeen } from './last-seen.js';
 import { removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
 import { deletedDraftLine, requireOtherPane, stopDrafts, stopStateText, stopWorker, type StopOutcome } from './stop.js';
@@ -203,8 +205,6 @@ export const stashNoteOf = async (deps: Deps, clone: string): Promise<CliResult<
   if (stash.value === 0) return ok(null);
   return ok(`the stash of the repo holds ${stash.value} ${stash.value === 1 ? 'entry' : 'entries'}, and every work copy of the project shares it`);
 };
-
-const COPY_READ = { fileMonitorOff: true } as const;
 
 /**
  * The names of a work copy that can be the last name of a commit: a merge names the changes that it put aside with the first one, and
@@ -433,7 +433,10 @@ export const endAndFree = async <T>(
   return err(withStepsLeft(result.error, id, progress));
 };
 
-/** Delete the last-seen line that the worker owns, and then its record. They go last: each run needs them to find the worker. */
+/**
+ * Delete the last-seen line that the worker owns, its background counts, and then its record. They go last: each run needs them
+ * to find the worker.
+ */
 export const removeLineAndRecord = async (deps: Deps, home: string, id: string, progress: Progress): Promise<CliResult<WorkerRemainder | null>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
@@ -442,6 +445,8 @@ export const removeLineAndRecord = async (deps: Deps, home: string, id: string, 
     if (!line.ok) return line;
     progress.done.push('deleted the last-seen line');
   }
+  const counts = await removeBackground(deps, home, id);
+  if (!counts.ok) return counts;
   return removeWorkerRecord(deps, home, id);
 };
 

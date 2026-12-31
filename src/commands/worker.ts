@@ -1,6 +1,6 @@
 import { join, relative, resolve } from 'node:path';
 import { boardWorkItems } from '../board/work-items.js';
-import { usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, hasCode, stopPaneNotClosed, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import { loadConfig } from '../config/load.js';
 import { durationMinutes, isSlug } from '../config/primitives.js';
@@ -18,6 +18,7 @@ import {
   commandLines,
   commands,
   commandText,
+  env,
   files,
   flags,
   flagText,
@@ -39,7 +40,7 @@ import { dismissLine } from '../workers/dismiss.js';
 import { readAssignment } from '../workers/assignment.js';
 import { ensureCloneExclude } from '../workers/exclude.js';
 import { holdOf, markWords, writeHold } from '../workers/hold.js';
-import { chooseConversation, type ConversationChoice } from '../workers/conversation.js';
+import { chooseConversation, recoverableSessionOf, type ConversationChoice } from '../workers/conversation.js';
 import { launchWorker, requireWorkerFolder, resumeLine, resumeWorker, type WorkerLaunch } from '../workers/launch.js';
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
@@ -47,6 +48,7 @@ import type { BoundPane } from '../workers/panes.js';
 import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
 import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
+import { writeStopMark } from '../workers/stop-mark.js';
 import { deletedDraftLine, draftFields, stopDrafts, stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
 import { resolveUsageTarget, type UsageCall, type UsageTargetOptions } from '../workers/usage-target.js';
 import { prepareLaunch } from './launch-checks.js';
@@ -213,8 +215,8 @@ const keptBareCopy = (error: CliError, plan: NewCopyPlan, idIsFree: boolean): Cl
   ]);
 
 /**
- * The error of a failed record write. The record of this worker exists when only its inbox folder failed: the worker is then kept as a
- * whole. A record of another worker with the same id has another folder.
+ * The error of a failed record write. The record of this worker exists when only its inbox folder or a flush to the disk failed: the
+ * worker is then kept as a whole. A record of another worker with the same id has another folder.
  */
 const recordWriteError = async (deps: Deps, home: string, error: CliError, plan: NewWorkerPlan): Promise<CliError> => {
   const written = await readWorkerRecord(deps, home, plan.id);
@@ -361,13 +363,13 @@ const runNew = async (
   });
 };
 
-const stopOutput = (id: string, outcome: StopOutcome): CommandOutput => {
+const stopOutput = (id: string, outcome: StopOutcome, warnings: readonly string[]): CommandOutput => {
   switch (outcome.kind) {
     case 'no-pane':
       return {
-        lines: [text(`The ${roles.worker} ${id} has no pane. Nothing runs, and nothing changed.`)],
+        lines: [text(`The ${roles.worker} ${id} has no pane. Nothing runs.`)],
         json: { schema: schemaIds.workerStop, id, outcome: outcome.kind },
-        warnings: [],
+        warnings,
         failed: false,
       };
     case 'closed-dead':
@@ -379,7 +381,7 @@ const stopOutput = (id: string, outcome: StopOutcome): CommandOutput => {
           ),
         ],
         json: { schema: schemaIds.workerStop, id, outcome: outcome.kind, panes: outcome.paneIds },
-        warnings: [],
+        warnings,
         failed: false,
       };
     case 'stopped':
@@ -402,7 +404,7 @@ const stopOutput = (id: string, outcome: StopOutcome): CommandOutput => {
           state: outcome.state,
           ...draftFields(stopDrafts(outcome)),
         },
-        warnings: [],
+        warnings,
         failed: false,
       };
     default: {
@@ -412,9 +414,18 @@ const stopOutput = (id: string, outcome: StopOutcome): CommandOutput => {
   }
 };
 
+/** Writes the stop mark. The value is the warnings: a mark that can not be written does not undo the stop. */
+const markStopped = async (deps: Deps, home: string, id: string): Promise<readonly string[]> => {
+  const written = await writeStopMark(deps, home, id);
+  return written.ok
+    ? []
+    : [`${asSentence(written.error.message)} The next "${commandText(commands.start)}" starts the ${roles.worker} ${id} again.`];
+};
+
 /**
- * `worker stop ID`: ends the program of the pane of the worker and closes the pane (`stopWorker`). The id must have a record.
- * A worker with no pane is not a fault: nothing runs, and nothing changes.
+ * `worker stop ID`: ends the program of the pane of the worker and closes the pane (`stopWorker`), then writes the stop mark of the
+ * worker. The id must have a record. A worker with no pane is not a fault: nothing runs, and only the mark is written. A stop that
+ * did not end the program writes no mark, with one case: a worker that stops itself.
  */
 const runStop = async (
   deps: Deps,
@@ -434,22 +445,37 @@ const runStop = async (
   if (!loaded.ok) return loaded;
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerStop));
   if (!record.ok) return record;
+  // A worker that stops itself can end this command with its pane, so its mark is written before the signal too. The write after
+  // the stop reports a fault. A stop that then fails needs no undo: the next event of the session cancels the mark.
+  if (deps.env[env.session] === id) await writeStopMark(deps, home, id);
   const stopped = await stopWorker(deps, { home, session: loaded.value.core.node.id, workerId: id });
-  if (!stopped.ok) return stopped;
+  if (!stopped.ok) {
+    // The pane stays, but the program has ended.
+    if (hasCode(stopped.error, stopPaneNotClosed)) for (const warning of await markStopped(deps, home, id)) deps.warn(warning);
+    return stopped;
+  }
+  const warnings = await markStopped(deps, home, id);
   if (stopped.value.kind !== 'no-pane') await syncUsageAfterChange(deps, home, loaded.value, target);
-  return ok(stopOutput(id, stopped.value));
+  return ok(stopOutput(id, stopped.value, warnings));
 };
 
 /**
  * The session that a resume continues (`readOwnLastSeen`). The caller stops first when a pane of the worker runs
- * (`requireNoLivePane`), so no live pane holds the session. With no valid line, a new conversation starts, with a warning that says
- * that the earlier one is NOT resumed. So does a session that never got a prompt (`chooseConversation`).
+ * (`requireNoLivePane`), so no live pane holds the session. A lost line can leave the id of the pointer alone
+ * (`recoverableSessionOf`). Else, with no valid line, a new conversation starts, with a warning that says that the earlier one is NOT
+ * resumed. An unused id of the pointer is printed at once, because the hook of the new session replaces the pointer. A session that
+ * never got a prompt gets a new conversation too (`chooseConversation`).
  */
 const chooseSession = async (deps: Deps, home: string, id: string): Promise<CliResult<ConversationChoice>> => {
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return seen;
   if (seen.value.state === 'valid') {
     return ok(await chooseConversation(deps, { home, workerId: id, line: seen.value.line }));
+  }
+  const saved = await recoverableSessionOf(deps, { home, workerId: id });
+  if (saved.state === 'recoverable') return ok(saved.choice);
+  if (saved.pointerId !== null) {
+    deps.warn(`The pointer of the ${roles.worker} ${id} holds the conversation ${saved.pointerId}, which is not used.`);
   }
   return ok({
     resumeId: null,

@@ -1,10 +1,11 @@
-import { err, ok } from '../core/result.js';
+import { err, ok, type Err } from '../core/result.js';
 import { failure, notReady, type CliError, type CliResult } from '../cli/errors.js';
 import { readEndingDraft } from '../comms/typing.js';
 import type { Deps } from '../core/deps.js';
 import { killSessionArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, env, roles, type CommandName } from '../names.js';
+import { recoverableSessionOf } from './conversation.js';
 import { readOwnCoordinatorSession, readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
 import { readCoordinatorPane, readOtherPanes, type OtherPane } from './panes.js';
 import type { WorkerRecord } from './registry.js';
@@ -25,8 +26,9 @@ import type { StopCase } from '../names.js';
 
 /**
  * The shared steps of `shutdown`, `restart` and `reboot` (design 4.11, "The lifecycle verbs"). A command reads the list of the
- * panes of its session once. Before the first stop, `checkTargets` checks the pane of the caller and the session ids of the workers
- * that start again. Then each worker stops one at a time with the list (`stopWorkers`). A stop can fail (a process that does not
+ * panes of its session, and `shutdown` reads it again after its list of what ends. Before the first stop, `checkTargets` checks
+ * the pane of the caller and the session ids of the workers that start again. Then each worker stops one at a time with the last
+ * list (`stopWorkers`). A stop can fail (a process that does not
  * end, a pane that changed): the error then names the workers that stopped before it (`withStopped`). A command that ends the
  * session stops the program of the coordinator pane the same way, before the session ends (`endSession`).
  */
@@ -50,6 +52,14 @@ const resumeLineOf = (id: string, seen: OwnSessionRead): CliResult<LastSeen> =>
         `To start it with a new conversation, end its pane. Then run "${commandText(commandLines.workerResume)} ${id}".`,
       );
 
+/** The refusal for a lost line whose conversation `worker resume` can continue by its id: the command does not resume by the id. */
+export const lostLine = (id: string): Err<CliError> =>
+  notReady(
+    `The last-seen line of the ${roles.worker} ${id} is lost, but its conversation is on disk.`,
+    `Run "${commandText(commandLines.workerStop)} ${id}". ` +
+      `Then run "${commandText(commandLines.workerResume)} ${id}" to continue that conversation.`,
+  );
+
 export interface TargetCheck {
   /** The factory folder: an absolute path. */
   readonly home: string;
@@ -59,12 +69,15 @@ export interface TargetCheck {
   readonly panes: readonly PaneRow[];
   /** The workers that start again after the stop. */
   readonly launches: readonly WorkerRecord[];
+  /** True: a worker whose line is lost passes when the launch can resume it by the id of its pointer (`recoverableSessionOf`). */
+  readonly idOnly?: true;
 }
 
 /**
  * The checks before the first stop, which change nothing: the command does not run in the pane of a worker that it ends (exit 2),
  * and each worker that starts again has a session id (exit 3). Without the id, the conversation of the worker would be lost. The
- * value is the line of the session to resume for each worker that starts again.
+ * value is the line of the session to resume for each worker that starts again. A worker that passes by its id only has no line.
+ * Without `idOnly`, a worker that could pass by its id is refused too, and the remedy names `worker resume` (`lostLine`).
  */
 export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, LastSeen>>> => {
   const { home, again, panes, launches } = request;
@@ -75,8 +88,12 @@ export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<Cl
     const seen = await readOwnLastSeen(deps, home, id);
     if (!seen.ok) return seen;
     const line = resumeLineOf(id, seen.value);
-    if (!line.ok) return line;
-    lines.set(id, line.value);
+    if (line.ok) {
+      lines.set(id, line.value);
+      continue;
+    }
+    if ((await recoverableSessionOf(deps, { home, workerId: id })).state !== 'recoverable') return line;
+    if (request.idOnly !== true) return lostLine(id);
   }
   return ok(lines);
 };
@@ -85,7 +102,7 @@ export interface StopAllRequest {
   readonly home: string;
   /** The tmux session of the node: the id of the node. */
   readonly session: string;
-  /** The list of the panes of the session, from the one list call of the command. */
+  /** The list of the panes of the session, from the last list call of the command before the stop. */
   readonly panes: readonly PaneRow[];
 }
 

@@ -67,3 +67,12 @@ describe('fake deps: run with the terminal', () => {
     expect(seen).toEqual(['npm']);
   });
 });
+
+describe('fake deps: the lines that a command prints at once', () => {
+  it('keeps a note apart from the warnings', () => {
+    const deps = createFakeDeps();
+    deps.note('alpha is back.');
+    deps.warn('beta is not back.');
+    expect({ noted: deps.noted, warned: deps.warned }).toEqual({ noted: ['alpha is back.'], warned: ['beta is not back.'] });
+  });
+});

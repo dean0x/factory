@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+`shutdown` now lists what ends before it stops a session. A worker that you stopped stays stopped. After a sudden power loss, Factory can find a conversation again.
+
+**To update**
+
+Install the new version: `npm install --global @dean0x/factory@latest`. This release changes no agent text, so `factory upgrade` is not necessary. Workers that you stopped with 0.12.0 come back one time, at the next `start` that resumes workers or at the next `reboot`. To keep such a worker stopped, run `factory worker stop ID` for it before that.
+
+### Added
+
+- `shutdown` lists what ends before the first stop: the state of each session, its branch, changed files, commits that are on no remote, a draft that was not sent and the background work. `shutdown --dry-run` shows the same list and stops nothing.
+- At the end of each turn, Factory counts the background commands, monitors, agents and timed wakeups of a session. It keeps kinds and numbers only. The list of `shutdown` shows these counts. They are from the end of the last full turn, so the list can name work that already ended.
+
+### Changed
+
+- A worker that you stop with `worker stop` stays stopped. `start` leaves it stopped and names `factory worker resume ID`.
+- `reboot` leaves a stopped worker stopped. With `--json`, `start` and `reboot` list these workers in `workers.stopped`.
+- Before Factory starts a worker, it reads the panes again. If the worker has a live pane, no second pane starts.
+- The line that `refresh` gives a session tells it to list its crons first, and to make only the missing ones.
+- `dismiss` also removes the stop mark and the background counts of the worker.
+
+### Fixed
+
+- A last-seen line that a power loss left empty, cut or gone no longer loses the conversation. `start`, `reboot` and `worker resume` resume it by the saved session id, when Factory finds that conversation and no other session has the id.
+- `restart` and `refresh` do not resume such a line. They name `factory worker stop ID` and `factory worker resume ID`, which continue the conversation. `restart` stops nothing. `refresh` leaves that worker as it is and restarts the others.
+- Factory flushes the worker record and the saved session ids to the disk, so a power loss is less likely to damage them.
+- Before `start`, `reboot` or `worker resume` starts a new conversation in place of a saved one, it prints the saved session id that it does not use.
+
 ## [0.12.0] - 2026-12-29
 
 Commands now find your factory from the project folder that `init` cloned from. A command that ends or deletes something now names it, and `dismiss` keeps the older commits of a work copy.

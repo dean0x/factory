@@ -5,9 +5,13 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { dirs, hookNames, localSettingsFile, maxFileBytes } from '../../src/names.js';
 import {
   readHookSettings,
+  readLiveCoordinator,
   requireOwnHooks,
 } from '../../src/workers/session-checks.js';
+import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
+import { psPanes } from '../helpers/ps-fake.js';
+import { seedOwnHooks } from '../helpers/role-delivery.js';
 
 const NOW = new Date('2030-01-02T03:04:05.678Z');
 
@@ -140,5 +144,21 @@ describe('the hook settings of a session folder', () => {
 
   it('reads an absent file as plain with no own hook', async () => {
     expect(valueOf(await readHookSettings(make(), FOLDER))).toMatchObject({ state: 'plain', idleCompaction: null, hasOwnHook: false });
+  });
+});
+
+describe('the live check of a session whose line is lost', () => {
+  const HOME = '/h/node';
+  const SESSION = '0b6c1f9e-2d3a-4b5c-8d7e-9f0a1b2c3d4e';
+
+  it('gives an unknown state for an empty line, also when the pointer is good', async () => {
+    const deps = createFakeDeps({ run: psPanes() });
+    seedOwnHooks(deps, layoutOf(HOME).coordinatorDir);
+    deps.seed(layoutOf(HOME).coordinatorLastSessionFile, `${SESSION}\n`);
+    deps.seed(`${layoutOf(HOME).heartbeatDir}/${SESSION}`, '');
+    expect(valueOf(await readLiveCoordinator(deps, HOME, 4242))).toEqual({
+      state: 'unknown',
+      reason: expect.stringContaining('the last-seen line is not valid'),
+    });
   });
 });

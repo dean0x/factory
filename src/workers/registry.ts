@@ -231,14 +231,14 @@ export const readCheckedFile = async (
 };
 
 /**
- * Read one file in the folder of a worker, for the record, the pointer to the session and the hold word. The read checks the workers
- * folder, the folder of the worker and the file (`readCheckedFile`). An id that is not a slug is invalid, and no path is touched.
+ * Read one file in the folder of a worker, for the record, the pointer to the session, the hold word and the stop mark. The read
+ * checks the workers folder, the folder of the worker and the file (`readCheckedFile`). An id that is not a slug is invalid, and no path is touched.
  */
 export const readWorkerFile = async (
   deps: Deps,
   home: string,
   id: string,
-  file: { readonly of: 'recordFile' | 'lastSessionFile' | 'holdFile'; readonly what: string; readonly maxBytes: number },
+  file: { readonly of: 'recordFile' | 'lastSessionFile' | 'holdFile' | 'stoppedFile'; readonly what: string; readonly maxBytes: number },
 ): Promise<CliResult<CheckedFileRead>> => {
   if (!isSlug(id)) return ok({ state: 'invalid', reason: `the ${roles.worker} id is not a slug` });
   const paths = workerPathsOf(home, id);
@@ -292,7 +292,8 @@ export const requireRecord = async (
  * Write the record of a new worker, with the time of the clock, into a file of its own. The file is made with the exclusive
  * call, so a second write for the same id fails (exit 1) and the first record stays as it was, also when two commands race.
  * The fields are checked against the schema before any path is touched, and a failure never repeats a value. The folder of
- * the worker and its inbox folder are made too. A failure after the record exists leaves the record. The value is the record.
+ * the worker and its inbox folder are made too. The record, the folder of the worker and the workers folder are flushed to the
+ * disk. A failure after the record exists leaves the record. The value is the record.
  */
 export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWorker): Promise<CliResult<WorkerRecord>> => {
   const record: WorkerRecord = { ...worker, createdAt: deps.now().toISOString() };
@@ -303,11 +304,17 @@ export const writeWorkerRecord = async (deps: Deps, home: string, worker: NewWor
   const paths = workerPathsOf(home, record.id);
   const folder = await deps.fs.mkdir(paths.dir, workerRecord.folderMode);
   if (!folder.ok) return folder;
-  const created = await deps.fs.writeTextExclusive(paths.recordFile, `${JSON.stringify(checked.data)}\n`, workerRecord.fileMode);
+  const created = await deps.fs.writeTextExclusive(paths.recordFile, `${JSON.stringify(checked.data)}\n`, workerRecord.fileMode, true);
   if (!created.ok) return created;
   if (!created.value) return failure(`cannot record the ${roles.worker} ${record.id}: it has a record already`);
   const inbox = await deps.fs.mkdir(paths.inboxDir, workerRecord.folderMode);
-  return inbox.ok ? ok(record) : inbox;
+  if (!inbox.ok) return inbox;
+  // The flush of a file does not keep its name on the disk. The flush of each folder that got a new name does.
+  for (const made of [paths.dir, layoutOf(home).workersDir]) {
+    const synced = await deps.fs.syncDirectory(made);
+    if (!synced.ok) return synced;
+  }
+  return ok(record);
 };
 
 /** Set the settings facts of a folder record that the caller read. The caller holds the state lock. The file keeps its mode. */
@@ -316,7 +323,7 @@ export const setWorkerSettings = async (
 ): Promise<CliResult<void>> => {
   const next = folderRecordSchema.safeParse(folderFileOf({ ...record, settings }));
   if (!next.success) return failure(`cannot set the settings facts of the ${roles.worker}: ${describeIssues(next.error)}`);
-  return deps.fs.writeTextAtomic(workerPathsOf(home, record.id).recordFile, `${JSON.stringify(next.data)}\n`);
+  return deps.fs.writeTextAtomic(workerPathsOf(home, record.id).recordFile, `${JSON.stringify(next.data)}\n`, undefined, true);
 };
 
 export interface WorkerRemainder {
@@ -325,10 +332,10 @@ export interface WorkerRemainder {
   readonly reachedCap: boolean;
 }
 
-/** Remove the pointer, hold word and record. Remove only empty folders. Report the folder and a capped list of entries if it stays. */
+/** Remove the pointer, hold word, stop mark and record. Remove only empty folders. Report the folder and a capped list of entries if it stays. */
 export const removeWorkerRecord = async (deps: Deps, home: string, id: string): Promise<CliResult<WorkerRemainder | null>> => {
   if (!isSlug(id)) return failure(`cannot remove the ${roles.worker}: the id is not a slug`);
-  const { dir: folder, lastSessionFile, holdFile, recordFile, inboxDir } = workerPathsOf(home, id);
+  const { dir: folder, lastSessionFile, holdFile, stoppedFile, recordFile, inboxDir } = workerPathsOf(home, id);
   for (const path of [layoutOf(home).workersDir, folder]) {
     const found = await deps.fs.stat(path);
     if (!found.ok) return found;
@@ -341,7 +348,7 @@ export const removeWorkerRecord = async (deps: Deps, home: string, id: string): 
     const removed = await deps.fs.removeFile(folder);
     return removed.ok ? ok(null) : removed;
   }
-  for (const path of [lastSessionFile, holdFile, recordFile]) {
+  for (const path of [lastSessionFile, holdFile, stoppedFile, recordFile]) {
     const removed = await deps.fs.removeFile(path);
     if (!removed.ok) return removed;
   }

@@ -18,6 +18,7 @@ import { SHARE_LIST_PART, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { writeStopMark } from '../../src/workers/stop-mark.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import {
   createFakeDeps,
@@ -1283,6 +1284,17 @@ describe('start:the recovery after a kill of the server', () => {
       expect(killsOf(made.tmux)).toEqual([]);
     });
 
+    it('leaves a stopped worker stopped, and names the command that starts it', async () => {
+      const made = await seeded();
+      must(await writeStopMark(made.deps, HOME, 'beta'));
+      const output = await succeeded(made.deps);
+      expect(Object.keys(resumesOf(made.tmux))).toEqual(['alpha', 'gamma']);
+      expect(output.lines.map((line) => line.text)).toContain('The worker beta stays stopped. Start it with "factory worker resume beta".');
+      expect(output.json).toMatchObject({ workers: { resumed: ['alpha', 'gamma'], skipped: [], failed: [], stopped: ['beta'] } });
+      expect(output.failed).toBe(false);
+      expect(made.deps.warned).toEqual([]);
+    });
+
     it('resumes the workers one at a time, after the session is made and before the person is attached', async () => {
       const attachedAtWaits: number[] = [];
       const program: Program = async (wait) => {
@@ -1382,6 +1394,32 @@ describe('start:the recovery after a kill of the server', () => {
       expect(json['workersWithoutPane']).toEqual(['alpha', 'gamma']);
     });
 
+    it('names a stopped worker on its own line, and leaves it out of the warning', async () => {
+      const made = await seeded({ tmux: { sessions: RUNNING, panes: [paneOf('beta')] } });
+      must(await writeStopMark(made.deps, HOME, 'alpha'));
+      const output = await succeeded(made.deps);
+      expect(made.deps.warned).toHaveLength(1);
+      expect(made.deps.warned[0]).toContain('"factory worker resume gamma"');
+      expect(made.deps.warned[0]).not.toContain('alpha');
+      expect(output.lines.map((line) => line.text)).toContain('The worker alpha stays stopped. Start it with "factory worker resume alpha".');
+      expect(output.json).toMatchObject({ workersWithoutPane: ['alpha', 'gamma'] });
+      expect(splitsOf(made.deps)).toBe(0);
+    });
+
+    it('prints no warning when a stop mark holds each worker with no live pane, and names a damaged mark', async () => {
+      const made = await seeded({ tmux: { sessions: RUNNING, panes: [paneOf('beta')] } });
+      must(await writeStopMark(made.deps, HOME, 'alpha'));
+      made.deps.seed(workerPathsOf(HOME, 'gamma').stoppedFile, 'no mark\n');
+      const output = await succeeded(made.deps);
+      expect(made.deps.warned).toEqual([
+        `The worker gamma counts as stopped because of the stop mark ${workerPathsOf(HOME, 'gamma').stoppedFile}: it is not a stop mark.`,
+      ]);
+      expect(output.lines.map((line) => line.text)).toEqual(expect.arrayContaining([
+        'The worker alpha stays stopped. Start it with "factory worker resume alpha".',
+        'The worker gamma stays stopped. Start it with "factory worker resume gamma".',
+      ]));
+    });
+
     it('counts a pane whose program ended as no live pane', async () => {
       const made = await seeded({ tmux: { sessions: RUNNING, panes: [paneOf('alpha', true), paneOf('beta'), paneOf('gamma')] } });
       const output = await succeeded(made.deps);
@@ -1476,6 +1514,42 @@ describe('start:the recovery after a kill of the server', () => {
     expect(output.json).toMatchObject({ coordinatorResumed: false, workers: { resumed: ['beta', 'gamma'], started: ['alpha'], skipped: [], failed: [] } });
     expect(made.deps.warned).toContainEqual(expect.stringContaining('A new conversation starts for the coordinator: '));
     expect(output.lines.map((line) => line.text)).toContain('Started with a new conversation: alpha.');
+  });
+
+  describe('a session whose line is lost', () => {
+    const lose = (deps: FakeDeps, sessionId: string): void => deps.seed(`${layoutOf(HOME).heartbeatDir}/${sessionId}`, '');
+
+    it('resumes the coordinator and the worker by the ids of their pointers, and names them', async () => {
+      const made = await seeded({ coordinator: 'owned' });
+      lose(made.deps, COORDINATOR_SESSION);
+      lose(made.deps, SESSION.beta);
+      const output = await succeeded(made.deps);
+      expect(startArgs(made.tmux)).toContain(COORDINATOR_SESSION);
+      expect(resumesOf(made.tmux)).toEqual(SESSION);
+      expect(output.json).toMatchObject({ coordinatorResumed: true, workers: { resumed: ['alpha', 'beta', 'gamma'] } });
+      expect(made.deps.warned).toEqual([
+        expect.stringContaining(`resumes the conversation ${COORDINATOR_SESSION} by its id only`),
+        expect.stringContaining(`resumes the conversation ${SESSION.beta} by its id only`),
+      ]);
+    });
+
+    it('does not give a worker the id that the pointer of the coordinator held before the new coordinator replaced it', async () => {
+      const made = await seeded();
+      must(await writeCoordinatorSession(made.deps, HOME, SESSION.alpha));
+      lose(made.deps, SESSION.alpha);
+      // The hook of the new coordinator replaces the pointer before the workers are read.
+      const run = made.deps.run;
+      const deps: FakeDeps = {
+        ...made.deps,
+        run: async (command, args, options) => {
+          if (command === 'tmux' && args.includes('new-session')) must(await writeCoordinatorSession(made.deps, HOME, COORDINATOR_SESSION));
+          return run(command, args, options);
+        },
+      };
+      const output = await succeeded(deps);
+      expect(output.json).toMatchObject({ coordinatorResumed: false, workers: { resumed: ['beta', 'gamma'], skipped: ['alpha'] } });
+      expect(resumesOf(made.tmux)).toEqual({ beta: SESSION.beta, gamma: SESSION.gamma });
+    });
   });
 
   describe('a worker with no usable id', () => {

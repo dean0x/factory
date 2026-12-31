@@ -37,6 +37,12 @@ export interface GitReadOptions {
   readonly fileMonitorOff?: boolean;
 }
 
+/**
+ * The options of each read of a work copy: they turn off the file monitor only. Git can still start other programs that the
+ * config of the repo names, for example a filter.
+ */
+export const COPY_READ: GitReadOptions = { fileMonitorOff: true };
+
 /** The first words of a git command in the folder `dir`. */
 const gitIn = (dir: string, { fileMonitorOff }: GitReadOptions): readonly string[] => [
   '-C', dir,
@@ -562,6 +568,19 @@ export const headBranchOf = async (deps: Deps, dir: string, options?: GitReadOpt
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
   const ref = result.value.stdout.trim();
   return ref.startsWith(BRANCH_REFS) ? ok(ref.slice(BRANCH_REFS.length)) : failure(`cannot ${what}: HEAD does not name a branch`);
+};
+
+/**
+ * The count of commits of HEAD that no local copy of a remote branch holds. It starts at HEAD only, so the branches of the other
+ * work copies of the repo do not count, and nothing is fetched. A failed read is a failure, never 0.
+ */
+export const unpushedCountOf = async (deps: Deps, dir: string, options?: GitReadOptions): Promise<CliResult<number>> => {
+  const what = `count the commits of ${dir} that are on no remote`;
+  const result = await gitAt(deps, dir, options)(['rev-list', '--count', HEAD_REV, '--not', '--remotes']);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+  const count = result.value.stdout.trim();
+  return /^\d+$/.test(count) ? ok(Number(count)) : failure(`cannot ${what}: git did not print a count`);
 };
 
 /** True when a local branch, or the local copy of a remote branch, holds the commit in the repo of `dir`. */

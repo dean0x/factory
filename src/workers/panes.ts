@@ -107,6 +107,27 @@ export const readPanes = async (
   return listPanes(deps, id);
 };
 
+/**
+ * The ids of the live panes of the session that run the worker now: a pane with the mark of the worker, and a pane whose start
+ * command is the launch of the worker, which can have no mark yet. Two list calls. A call that fails is a failure.
+ */
+export const readLivePanesOf = async (
+  deps: Deps, request: { readonly home: string; readonly session: string; readonly workerId: string },
+): Promise<CliResult<readonly string[]>> => {
+  const { home, session, workerId } = request;
+  const marked = await listPanes(deps, session);
+  if (!marked.ok) return marked;
+  const listed = await tmuxStep(deps, sessionPaneListArgs(session));
+  if (!listed.ok) return listed;
+  const started = parseSessionPanes(listed.value);
+  if (!started.ok) return failure(`cannot read the panes of the session ${session}: ${started.error}`);
+  const ids = [
+    ...marked.value.filter((row) => !row.dead && row.worker === workerId),
+    ...started.value.filter((pane) => !pane.dead && startsWorker(pane.startCommand, home, workerId)),
+  ].map((pane) => pane.paneId);
+  return ok([...new Set(ids)]);
+};
+
 /** What a read of a pane that must belong to a worker finds. */
 export interface BoundPane {
   readonly paneId: string;

@@ -62,6 +62,12 @@ const fakeClaude = (dir: string): string =>
     'fi',
     INPUT_BOX,
     'echo launched >> "$dir/launches"',
+    // With the file `self-stop`, the program stops its own worker from its pane, when the test says that the session has started.
+    'if [ -e "$dir/self-stop" ]; then',
+    '  step=0',
+    `  while [ ! -e "$dir/self-stop-go" ] && [ "$step" -lt ${POLL_STEPS} ]; do sleep ${POLL_STEP_MS / 1000}; step=$((step + 1)); done`,
+    `  '${process.execPath}' '${DIST}' worker stop "$FACTORY_SESSION" --home "$FACTORY_HOME" > "$dir/self-stop.out" 2>&1`,
+    'fi',
     'exec sleep 300',
     '',
   ].join('\n');
@@ -566,6 +572,31 @@ describe.skipIf(!hasTmux)('factory worker stop and factory worker resume (built 
     expect((await workerPanes()).filter((line) => line.endsWith(' alpha'))).toEqual([]);
     for (let step = 0; step < STOP_STEPS && isAlive(pid); step += 1) await sleep(POLL_STEP_MS);
     expect(isAlive(pid), loadNote()).toBe(false);
+  }, STOP_CASE_MS);
+
+  it('writes the stop mark of a worker that stops itself from its own pane, and a restart leaves it stopped', async () => {
+    await writeFile(join(outDir, 'self-stop'), '');
+    await startedWorker();
+    expect((await sessionStarted()).code).toBe(0);
+    const { pid } = await livePaneOf('alpha');
+    expect(pid).toBeGreaterThan(1);
+
+    await writeFile(join(outDir, 'self-stop-go'), '');
+    for (let step = 0; step < POLL_STEPS && isAlive(pid); step += 1) await sleep(POLL_STEP_MS);
+    expect(isAlive(pid), loadNote()).toBe(false);
+
+    const read = async (...path: string[]): Promise<Record<string, unknown>> =>
+      JSON.parse(await readFile(join(box.node, '.factory', ...path), 'utf8')) as Record<string, unknown>;
+    const line = await read('state', 'heartbeat', SESSION);
+    expect(await read('workers', 'alpha', 'stopped')).toMatchObject({ session_id: SESSION, event_at: line['event_at'] });
+
+    // A machine restart ends the tmux server. The program of the new session must not stop a worker.
+    await unlink(join(outDir, 'self-stop'));
+    await stopServer();
+    const started = await box.run(['start', '--home', box.node], { env: tmuxEnv });
+    expect(started.code, started.stderr).toBe(0);
+    expect(started.stdout).toContain('The worker alpha stays stopped. Start it with "factory worker resume alpha".');
+    expect(await livePanes('alpha')).toEqual([]);
   }, STOP_CASE_MS);
 
   it('resumes a stopped worker with the session of its pointer, and says Resumed after the hook of the new session wrote its line', async () => {

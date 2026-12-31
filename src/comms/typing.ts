@@ -223,18 +223,25 @@ const readBoxDraft = async (readTmux: ReadTmux, pane: string): Promise<BoxDraft 
   return box?.kind === 'normal' ? box.draft : null;
 };
 
-/**
- * The text in the input box of a pane whose session ends next, or null. A read that fails or takes longer than its limit, and a
- * screen that shows something but no input box, can hide a draft: then a warning says so at once. tmux gives the screen of the
- * program also while the pane is in a mode of tmux.
- */
-export const readEndingDraft = async (deps: Deps, pane: string): Promise<string | null> => {
+/** What one look for a draft found. Not known: the read failed, or the screen shows something but no input box. */
+export type DraftLook = { readonly known: true; readonly text: string | null } | { readonly known: false };
+
+/** One read of the input box for a draft, with the time limit of a draft. tmux gives the screen of the program also while the pane is in a mode of tmux. */
+export const lookForDraft = async (deps: Deps, pane: string): Promise<DraftLook> => {
   const read = await quietStep(deps, styledCaptureArgs(pane), typing.draftReadMs);
   const box = read.ok ? boxOf(read.value) : null;
-  if (box !== null && box.kind !== 'no-box') return box.draft?.text ?? null;
-  if (!read.ok || read.value.trim() !== '') {
-    deps.warn(`The input box of ${pane} could not be read. If it holds a draft, the draft ends with the session.`);
-  }
+  if (box !== null && box.kind !== 'no-box') return { known: true, text: box.draft?.text ?? null };
+  return read.ok && read.value.trim() === '' ? { known: true, text: null } : { known: false };
+};
+
+/**
+ * The text in the input box of a pane whose session ends next, or null. A read that fails or takes longer than its limit, and a
+ * screen that shows something but no input box, can hide a draft: then a warning says so at once.
+ */
+export const readEndingDraft = async (deps: Deps, pane: string): Promise<string | null> => {
+  const look = await lookForDraft(deps, pane);
+  if (look.known) return look.text;
+  deps.warn(`The input box of ${pane} could not be read. If it holds a draft, the draft ends with the session.`);
   return null;
 };
 

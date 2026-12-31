@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { dirs, files } from '../names.js';
+import { dirs, files, workerStopMark } from '../names.js';
 
 /** Paths inside the state folder. */
 export const stateRel = {
@@ -28,6 +28,7 @@ export const stateRel = {
   report: join(dirs.outbox, files.report),
   runtime: dirs.runtime,
   heartbeat: join(dirs.runtime, dirs.heartbeat),
+  background: join(dirs.runtime, dirs.background),
   locks: dirs.locks,
 } as const;
 
@@ -83,6 +84,8 @@ export interface Layout {
   readonly runtimeDir: string;
   /** The last-seen files, one for each session. It is inside the run-time folder. */
   readonly heartbeatDir: string;
+  /** The background counts, one file for each session owner. It is inside the run-time folder. */
+  readonly backgroundDir: string;
   /** The pointer to the newest session of the coordinator: the file that names its last-seen line. It is inside the run-time folder. */
   readonly coordinatorLastSessionFile: string;
   /** The local result of the home trust step. It does not prove trust. */
@@ -126,6 +129,7 @@ export const layoutOf = (home: string): Layout => {
     reportFile: join(stateDir, stateRel.report),
     runtimeDir,
     heartbeatDir: join(stateDir, stateRel.heartbeat),
+    backgroundDir: join(stateDir, stateRel.background),
     coordinatorLastSessionFile: join(runtimeDir, files.coordinatorLastSession),
     homeTrustFile: join(runtimeDir, files.homeTrust),
     locksDir: join(stateDir, stateRel.locks),
@@ -144,6 +148,8 @@ export interface WorkerPaths {
   readonly lastSessionFile: string;
   /** The hold word of the worker. No file: the worker has no hold word. */
   readonly holdFile: string;
+  /** The stop mark of the worker. No file: no person stopped the worker. */
+  readonly stoppedFile: string;
   /** The short notes of the worker, separate from its inbox. */
   readonly notesFile: string;
   /** The folder of the messages for the worker. */
@@ -158,6 +164,7 @@ export const workerPathsOf = (home: string, id: string): WorkerPaths => {
     recordFile: join(dir, files.workerRecord),
     lastSessionFile: join(dir, files.workerLastSession),
     holdFile: join(dir, files.workerHold),
+    stoppedFile: join(dir, workerStopMark.file),
     notesFile: join(dir, files.sessionNotes),
     inboxDir: join(dir, dirs.inbox),
   };

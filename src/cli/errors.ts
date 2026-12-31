@@ -41,8 +41,11 @@ export const stopPaneNotClosed = 'stop-pane-not-closed';
 /** The code of a pane read that confirms the pane is absent. */
 export const paneNotFound = 'pane-not-found';
 
+/** The code of a launch that a stop mark held back, directly before its pane. */
+export const stopMarkHolds = 'stop-mark-holds';
+
 /** An error that a caller can tell apart from the other errors without its text. */
-export type FailureCode = typeof trustQuestionWait | typeof stopCaseRefused | typeof stopNotConfirmed | typeof stopPaneNotClosed | typeof paneNotFound;
+export type FailureCode = typeof trustQuestionWait | typeof stopCaseRefused | typeof stopNotConfirmed | typeof stopPaneNotClosed | typeof paneNotFound | typeof stopMarkHolds;
 
 export type CliResult<T> = Result<T, CliError>;
 
