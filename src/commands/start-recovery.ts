@@ -3,8 +3,10 @@ import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import type { TmuxArgs } from '../launch/tmux.js';
-import { commandLines, commands, commandText, places, program, recoveryText, roles, tmuxNames } from '../names.js';
-import { coordinatorWaitWarning, watchCoordinator, type LaunchLook } from '../workers/confirm.js';
+import {
+  commandLines, commands, commandText, openSessionText, places, program, recoveryText, roles, tmuxNames,
+} from '../names.js';
+import { coordinatorWaitWarning, showsTrustQuestion, watchCoordinator, type LaunchLook } from '../workers/confirm.js';
 import { withOwnProxies, type ProxyAnswers } from '../workers/launch.js';
 import { readCoordinatorPane } from '../workers/panes.js';
 import {
@@ -20,14 +22,16 @@ import {
   type RunRequest,
   type SessionRead,
 } from '../workers/recovery.js';
+import { coordinatorNow, openSessionsNow, runStateOf, workersNow } from '../workers/recovery-now.js';
+import { paneSessionLine, type PaneSession, type RunState } from '../workers/recovery-open.js';
 import {
   finishRecoveryRun,
   openRecoveryRows,
   readRecoveryRun,
   recoveryRowOf,
-  recoveryRunIsLive,
   updateRecoveryRow,
   type RecoveryOwner,
+  type RecoveryRecord,
   type RecoveryRow,
 } from '../workers/recovery-record.js';
 import { listWorkerRecords } from '../workers/registry.js';
@@ -333,15 +337,46 @@ const busyWarning = (checked: boolean): string =>
       `Run "${commandText(commands.start)}" again. To start one ${roles.worker} now, run "${commandText(commandLines.workerResume)} ID".`;
 
 /**
+ * The open sessions with a live pane that are not back: they wait at a question or a dialog, or no event confirms them. A session
+ * that is back and only needs a look is not one of them. While the run of the record works, it reports them itself.
+ */
+const heldSessions = async (
+  deps: Deps, home: string, config: FactoryConfig, record: RecoveryRecord, run: RunState,
+): Promise<readonly PaneSession[]> => {
+  if (run === 'live') return [];
+  const node = config.core.node.id;
+  const ids = record.rows.flatMap(({ role, id }) => (role === roles.worker ? [id] : []));
+  const coordinator = await coordinatorNow(deps, home, node, true);
+  if (!coordinator.ok) deps.warn(openSessionText.coordinatorUnchecked(record.command, coordinator.error.message));
+  const workers = await workersNow(deps, home, node, ids);
+  // A list of the panes that can not be read is named by the check of the workers.
+  const now = { coordinator: coordinator.ok ? coordinator.value : null, workers: workers.ok ? workers.value : new Map() };
+  const open = await openSessionsNow(deps, home, record, now, run);
+  return open.flatMap((session) => (session.kind === 'waits' || session.kind === 'unconfirmed' ? [session] : []));
+};
+
+/**
+ * Name each held session with its pane, and give each one for `comeBackExit`. A folder question of the coordinator gets no line
+ * here: the check of the caller names it, with its remedy.
+ */
+const nameHeld = async (deps: Deps, held: readonly PaneSession[]): Promise<readonly boolean[]> => {
+  for (const session of held) {
+    if (session.role === roles.coordinator && (await showsTrustQuestion(deps, session.paneId))) continue;
+    deps.warn(paneSessionLine(session));
+  }
+  return held.map(({ kind }) => kind === 'waits');
+};
+
+/**
  * Finish the open rows of the record while the session runs: the workers of these rows that have no live pane and no stop mark.
- * It never launches the coordinator. With no open worker row, or a damaged record, it claims and changes nothing. With no record to
- * trust or to write, and while another run holds it, it launches nothing and says so.
+ * It never launches the coordinator. A session of an open row that has a live pane and is not back (`heldSessions`) gets no launch:
+ * it is named with its pane and counts as not back. With no open row, or a damaged record, it claims and changes nothing. With no
+ * record to trust or to write, and while another run holds it, it launches nothing and says so.
  * When the record cannot be written, or nothing shows if its run still works, the open sessions count as not back.
  */
 export const finishOpenRows = async (
   deps: Deps, { home, config, answers, noContinue, idle, coordinatorEnded }: RunningStart,
 ): Promise<SecondStart> => {
-  if (idle.length === 0 && !coordinatorEnded) return nothingLaunched();
   const noLaunch = (reason: string): void =>
     deps.warn(asSentence(`This ${commands.start} starts no ${roles.worker} from the recovery record, because ${reason}`));
   // This check comes before each read of the files that a tracked state folder could hold.
@@ -352,16 +387,21 @@ export const finishOpenRows = async (
   }
   const read = await readRecoveryRun(deps, home);
   if (read.state !== 'valid') return nothingLaunched();
+  const state = await runStateOf(deps, read.record);
+  const held = await heldSessions(deps, home, config, read.record, state);
+  // Each end that no other run takes over names the held sessions and counts them.
+  const ending = async (absent: readonly boolean[] = [], elsewhere: readonly string[] = []): Promise<SecondStart> =>
+    nothingLaunched([...absent, ...(await nameHeld(deps, held))], elsewhere);
+  if (idle.length === 0 && !coordinatorEnded) return ending();
   const open = openRecoveryRows(read.record);
   const coordinator = coordinatorEnded && open.some((row) => row.role === roles.coordinator) ? [false] : [];
   const openWorkers = open.filter((row) => row.role === roles.worker).map((row) => row.id);
-  if (openWorkers.length === 0) return nothingLaunched(coordinator);
+  if (openWorkers.length === 0) return ending(coordinator);
   const ids = idle.filter((id) => openWorkers.includes(id));
   if (ids.length === 0) {
-    const live = await recoveryRunIsLive(deps, read.record);
-    if (live.ok && !live.value) return nothingLaunched(coordinator);
-    deps.warn(busyWarning(live.ok));
-    return nothingLaunched(live.ok ? [] : coordinator, openWorkers);
+    if (state === 'ended') return ending(coordinator);
+    deps.warn(busyWarning(state === 'live'));
+    return ending(state === 'live' ? [] : coordinator, openWorkers);
   }
   // The pointer that a new coordinator replaced stays in its row, so no worker resumes that conversation.
   const former = recoveryRowOf(read.record.rows, { role: roles.coordinator, id: config.core.node.id })?.unused_id;
@@ -373,16 +413,18 @@ export const finishOpenRows = async (
   const claim = await claimRecovery(deps, home, { command: commands.start, sessionRuns: true, noContinue, reads });
   if (!claim.ok) {
     noLaunch(`the record cannot be written: ${claim.error.message}`);
-    return nothingLaunched([...ids.map(() => false), ...coordinator]);
+    return ending([...ids.map(() => false), ...coordinator]);
   }
   if (claim.value.kind === 'live') {
     deps.warn(busyWarning(claim.value.checked));
+    // A run that works now reports its sessions itself.
     if (claim.value.checked) return nothingLaunched([], openWorkers);
     // A run that cannot be checked is perhaps gone, so the caller still names its workers, and they count as not back.
-    return nothingLaunched([...ids.map(() => false), ...coordinator]);
+    return ending([...ids.map(() => false), ...coordinator]);
   }
   const { run } = claim.value;
+  const notBack = await nameHeld(deps, held);
   const own = await withOwnProxies(deps, home, config);
   const workers = await finishing(deps, home, run, () => resumeWorkers(deps, { home, config: own, proxyAnswers: answers, run }));
-  return { planned: ids, elsewhere: [], run: workers, absent: [...absentWorkers(workers), ...coordinator] };
+  return { planned: ids, elsewhere: [], run: workers, absent: [...absentWorkers(workers), ...coordinator, ...notBack] };
 };

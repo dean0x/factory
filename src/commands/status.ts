@@ -8,12 +8,10 @@ import type { RecipeRegistry } from '../recipes/index.js';
 import { readNodeFacts, reportDocOf, type NodeFacts } from '../report/build.js';
 import { writeReportFile } from '../report/outbox.js';
 import { cleanRefreshText, readRefreshRun, refreshActingRemedy, refreshResultCommand } from '../workers/refresh-record.js';
-import { readOwnCoordinatorSession } from '../workers/last-seen.js';
-import { readCoordinatorPane } from '../workers/panes.js';
-import { openSessionsOf, openSessionWarnings, type RunState, type SessionNow } from '../workers/recovery-open.js';
-import { readRecoveryRun, recoveryRunIsLive, type RecoveryRecord } from '../workers/recovery-record.js';
+import { coordinatorNow, openSessionsNow, runStateOf } from '../workers/recovery-now.js';
+import { openSessionWarnings, type SessionNow } from '../workers/recovery-open.js';
+import { readRecoveryRun } from '../workers/recovery-record.js';
 import { boardRowOf, shownStateOf, workerPlaceOf, type WorkerStatus } from '../workers/status.js';
-import { readStopMark } from '../workers/stop-mark.js';
 import { evidenceOf, type WorkItem, type WorkItemPort } from '../workers/work-items.js';
 import { openBoard } from './board-open.js';
 import { coordinatorEndedRemedy } from './start.js';
@@ -68,29 +66,12 @@ const refreshWarning = async (deps: Deps, home: string): Promise<string | null> 
   return cleanRefreshText(`refresh run ${runId}: ${status}${faults}${notices}.${action} Run "${refreshResultCommand}" to see the result.`, token);
 };
 
-/** The live pane and the own line of the coordinator now. The failure is a pane that can not be read. */
-const coordinatorNow = async (deps: Deps, home: string, node: string, sessionRuns: boolean): Promise<CliResult<SessionNow>> => {
-  const pane = sessionRuns ? await readCoordinatorPane(deps, node) : ok(null);
-  if (!pane.ok) return pane;
-  const seen = await readOwnCoordinatorSession(deps, home);
-  return ok({
-    paneId: pane.value === null || pane.value.dead ? null : pane.value.paneId,
-    line: seen.ok && seen.value.state === 'valid' ? seen.value.line : null,
-  });
-};
-
 /** The workers of the table as the recovery record looks at them: the live pane and the own line of each. */
 const workersNow = ({ status: { entries, lines } }: NodeFacts): ReadonlyMap<string, SessionNow> =>
   new Map(entries.map(({ id, running, pane }) => {
     const read = lines.get(id);
     return [id, { paneId: running ? pane : null, line: read?.kind === 'line' ? read.line : null }];
   }));
-
-const runStateOf = async (deps: Deps, record: RecoveryRecord): Promise<RunState> => {
-  const live = await recoveryRunIsLive(deps, record);
-  if (!live.ok) return 'unchecked';
-  return live.value ? 'live' : 'ended';
-};
 
 /**
  * The sessions of the last recovery that are still open (design 4.11), decided at each read. It writes nothing, and it changes
@@ -109,12 +90,7 @@ const recoveryWarnings = async (deps: Deps, home: string, facts: NodeFacts): Pro
     ? []
     : [displayLine(openSessionText.coordinatorUnchecked(record.command, coordinator.error.message))];
   const now = { coordinator: coordinator?.ok === true ? coordinator.value : null, workers: workersNow(facts) };
-  const open = [];
-  for (const session of openSessionsOf(record, now, run)) {
-    // A stop mark closes the row of a worker, and so does a damaged mark.
-    if (session.role === roles.worker && (await readStopMark(deps, home, session.id)).kind !== 'none') continue;
-    open.push(session);
-  }
+  const open = await openSessionsNow(deps, home, record, now, run);
   const context = { command: record.command, run, sessionRuns: running, coordinatorRemedy: coordinatorEndedRemedy(node, home) };
   return [...unchecked, ...openSessionWarnings(open, context)];
 };

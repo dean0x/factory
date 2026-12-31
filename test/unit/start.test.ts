@@ -2103,6 +2103,104 @@ describe('start:the recovery after a kill of the server', () => {
         const made = await seeded({ workers: [], tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'] } });
         expect((await succeeded(made.deps)).failed).toBe(false);
       });
+
+      /** A first start in which the pane of alpha runs, and its session confirms nothing. The next start finds it so. */
+      const heldAlpha = async (screen?: string, seed: Seed = {}): Promise<Made & { readonly pane: string }> => {
+        const program: Program = async (wait) => {
+          if (wait.resumeId !== SESSION.alpha) await takesLine(wait);
+        };
+        const made = await seeded({ program, ...(screen === undefined ? {} : { tmux: { newPaneScreen: screen } }), ...seed });
+        await succeeded(made.deps);
+        made.deps.warned.splice(0);
+        made.deps.noted.splice(0);
+        return { ...made, pane: paneOfWorker(made.tmux, 'alpha')?.id ?? '' };
+      };
+
+      it.each<[string, string | undefined, number | undefined, (pane: string) => string]>([
+        ['waits at a folder question', recordedScreen('trust'), exitCodeOf['not-ready'],
+          (pane) => `alpha: waits at a question in ${pane}. Answer it there.`],
+        ['waits at another dialog', recordedScreen('permission'), exitCodeOf['not-ready'],
+          (pane) => `alpha: waits at a question in ${pane}. Answer it there.`],
+        ['is not confirmed', undefined, undefined,
+          (pane) => `alpha: not confirmed, but its pane ${pane} runs. Look at it there.`],
+      ])('names a worker with a live pane that %s, launches nothing and exits as not back', async (_name, screen, exitCode, line) => {
+        const made = await heldAlpha(screen);
+        const stored = made.deps.files.get(RECORD);
+        const before = splits(made.tmux);
+        const output = await succeeded(made.deps);
+        expect(made.deps.warned).toEqual([line(made.pane)]);
+        expect(output.failed).toBe(true);
+        expect(output.exitCode).toBe(exitCode);
+        expect(splits(made.tmux)).toBe(before);
+        expect(made.deps.files.get(RECORD)).toBe(stored);
+      });
+
+      it('exits 0 and names nothing for a question that was answered', async () => {
+        const made = await heldAlpha(recordedScreen('trust'));
+        expect(rowOf(made.deps, 'alpha')?.result).toBe('waits');
+        must(await writeLastSeen(made.deps, HOME, SESSION.alpha, { kind: 'event', event: 'UserPromptSubmit' }, 'alpha'));
+        const output = await succeeded(made.deps);
+        expect(made.deps.warned).toEqual([]);
+        expect(output.failed).toBe(false);
+      });
+
+      it('exits 0 for a worker at a question while the run of the record is at work', async () => {
+        const made = await heldAlpha(recordedScreen('trust'));
+        made.deps.seed(RECORD, `${JSON.stringify({ ...recordOf(made.deps), state: 'running', runner: RUNNER })}\n`);
+        const output = await succeeded(made.deps);
+        expect(made.deps.warned).toEqual([]);
+        expect(output.failed).toBe(false);
+      });
+
+      it('names a worker at a question and exits 0 after an attach', async () => {
+        const made = await heldAlpha(recordedScreen('trust'), { tty: true });
+        const output = await succeeded(made.deps);
+        expect(made.deps.warned).toEqual([`alpha: waits at a question in ${made.pane}. Answer it there.`]);
+        expect(output.failed).toBe(false);
+      });
+
+      it('launches the open rows with no pane, and counts a worker at a question that has one', async () => {
+        let broken = true;
+        const program: Program = async (wait) => {
+          if (wait.resumeId === SESSION.alpha) return;
+          if (broken && wait.resumeId === SESSION.beta) return endsPane(wait);
+          await takesLine(wait);
+        };
+        const made = await seeded({ program, tmux: { newPaneScreen: recordedScreen('trust') } });
+        await succeeded(made.deps);
+        made.deps.warned.splice(0);
+        made.deps.noted.splice(0);
+        broken = false;
+        const output = await succeeded(made.deps);
+        const pane = paneOfWorker(made.tmux, 'alpha')?.id ?? '';
+        expect(made.deps.noted).toEqual(['1 of 1: beta is back. It was idle.']);
+        expect(made.deps.warned).toEqual([`alpha: waits at a question in ${pane}. Answer it there.`]);
+        expect(output.exitCode).toBe(exitCodeOf['not-ready']);
+      });
+
+      it.each<[string, Setup['tmux'], number | undefined, RegExp]>([
+        ['waits at a dialog', { coordinatorScreen: recordedScreen('permission') }, exitCodeOf['not-ready'],
+          /^The coordinator: waits at a question in %\d+\. Answer it there\.$/],
+        ['is not confirmed', {}, undefined, /^The coordinator: not confirmed, but its pane %\d+ runs\. Look at it there\.$/],
+      ])('names a coordinator with a live pane that %s, and starts no second one', async (_name, tmux, exitCode, line) => {
+        const made = await seeded({ workers: [], coordinatorProgram: 'silent', ...(tmux === undefined ? {} : { tmux }) });
+        await succeeded(made.deps);
+        made.deps.warned.splice(0);
+        const output = await succeeded(made.deps);
+        expect(made.deps.warned).toEqual([expect.stringMatching(line)]);
+        expect(output.failed).toBe(true);
+        expect(output.exitCode).toBe(exitCode);
+        expect(newSessions(made.tmux)).toBe(1);
+      });
+
+      it('names a coordinator at a folder question one time', async () => {
+        const made = await seeded({ workers: [], coordinatorProgram: 'silent', tmux: { coordinatorScreen: recordedScreen('trust') } });
+        await succeeded(made.deps);
+        made.deps.warned.splice(0);
+        const output = await succeeded(made.deps);
+        expect([...made.deps.warned, ...output.warnings]).toEqual([expect.stringContaining('The coordinator waits on a folder question.')]);
+        expect(output.exitCode).toBe(exitCodeOf['not-ready']);
+      });
     });
 
     const trust = recordedScreen('trust');

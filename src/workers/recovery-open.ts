@@ -33,9 +33,11 @@ type NoPaneKind = 'not-started' | 'not-back' | 'no-id';
 /** What keeps a session with a live pane open. */
 type PaneKind = 'starting' | 'unconfirmed' | 'waits' | 'id-only' | 'unproven';
 
+/** An open session with a live pane. */
+export type PaneSession = RecoveryOwner & { readonly kind: PaneKind; readonly paneId: string };
+
 /** A session that is not back, or one that a person must look at. */
-export type OpenSession = RecoveryOwner &
-  ({ readonly kind: NoPaneKind } | { readonly kind: PaneKind; readonly paneId: string });
+export type OpenSession = (RecoveryOwner & { readonly kind: NoPaneKind }) | PaneSession;
 
 /** True when the run of the record launched the session, not an earlier run whose time the row carries over. */
 const launchedByRun = ({ launched_at: launchedAt }: RecoveryRow, record: RecoveryRecord): boolean =>
@@ -170,14 +172,8 @@ const noIdStep = ({ id }: RecoveryOwner, { run, sessionRuns }: OpenContext): str
   return run === 'live' ? openSessionText.noId : openSessionText.noIdStartFirst(commandText(commands.start), resume);
 };
 
-const detailOf = (session: OpenSession, context: OpenContext): string => {
+const paneDetailOf = (session: PaneSession): string => {
   switch (session.kind) {
-    case 'not-started':
-      return openSessionText.notStarted;
-    case 'not-back':
-      return notBackStep(session, context);
-    case 'no-id':
-      return noIdStep(session, context);
     case 'starting':
       return openSessionText.starting(session.paneId);
     case 'unconfirmed':
@@ -189,19 +185,34 @@ const detailOf = (session: OpenSession, context: OpenContext): string => {
     case 'unproven':
       return openSessionText.unproven(session.paneId);
     default: {
-      const unreachable: never = session;
+      const unreachable: never = session.kind;
       return unreachable;
     }
   }
 };
 
+const detailOf = (session: OpenSession, context: OpenContext): string => {
+  switch (session.kind) {
+    case 'not-started':
+      return openSessionText.notStarted;
+    case 'not-back':
+      return notBackStep(session, context);
+    case 'no-id':
+      return noIdStep(session, context);
+    default:
+      return paneDetailOf(session);
+  }
+};
+
+const lineFor = ({ role, id }: RecoveryOwner, detail: string): string =>
+  `${role === roles.coordinator ? openSessionText.coordinator : id}: ${detail}`;
+
+/** The line about one open session with a live pane. It needs no word about the run or the session. */
+export const paneSessionLine = (session: PaneSession): string => lineFor(session, paneDetailOf(session));
+
 /** One warning with the count, then one for each open session. With none, no warning. */
 export const openSessionWarnings = (open: readonly OpenSession[], context: OpenContext): readonly string[] => {
   if (open.length === 0) return [];
   const head = openSessionText.head[context.run](context.command, open.length);
-  const lines = open.map((session) => {
-    const who = session.role === roles.coordinator ? openSessionText.coordinator : session.id;
-    return `${who}: ${detailOf(session, context)}`;
-  });
-  return [head, ...lines];
+  return [head, ...open.map((session) => lineFor(session, detailOf(session, context)))];
 };
