@@ -29,6 +29,9 @@ export const withErrorFacts = (error: CliError, facts: readonly string[], detail
 /** The code of a resume that is not confirmed because its pane waits on a folder trust question. */
 export const trustQuestionWait = 'trust-question-wait';
 
+/** The code of a launch that is not confirmed because its pane waits at a dialog that is not the folder trust question. */
+export const dialogWait = 'dialog-wait';
+
 /** The code of a stop that the allowed stop cases do not permit. */
 export const stopCaseRefused = 'stop-case-refused';
 
@@ -45,7 +48,7 @@ export const paneNotFound = 'pane-not-found';
 export const stopMarkHolds = 'stop-mark-holds';
 
 /** An error that a caller can tell apart from the other errors without its text. */
-export type FailureCode = typeof trustQuestionWait | typeof stopCaseRefused | typeof stopNotConfirmed | typeof stopPaneNotClosed | typeof paneNotFound | typeof stopMarkHolds;
+export type FailureCode = typeof trustQuestionWait | typeof dialogWait | typeof stopCaseRefused | typeof stopNotConfirmed | typeof stopPaneNotClosed | typeof paneNotFound | typeof stopMarkHolds;
 
 export type CliResult<T> = Result<T, CliError>;
 

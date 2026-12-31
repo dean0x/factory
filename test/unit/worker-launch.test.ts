@@ -10,6 +10,7 @@ import { launchConfirm, refreshText, roleText, type HookEvent } from '../../src/
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { readWorkerRecord, writeWorkerRecord } from '../../src/workers/registry.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
+import { lookAtLaunch } from '../../src/workers/confirm.js';
 import {
   launchWorker,
   newProxyAnswers,
@@ -1017,19 +1018,30 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
 
   it.each([
     ['earlier conversation text with "trusted" and "trust", and no "folder" on those lines', 'The work copy is trusted now.\nTrust comes from the git root.\n> '],
-    ['"trust" and "folder" on two different lines', 'Do you trust it?\nThe folder is the work copy.\n> 1. Yes\n  2. No\n'],
-    ['an earlier question above the rule of another dialog', `${recordedScreen('add-folder')}────────\n Proceed?\n ❯ 1. Yes\n   2. No\n`],
     ['the question in the talk above an input box', `${recordedScreen('trust')}\n────────\n❯\u00a0\n────────\n`],
-    ['an earlier quote above unrelated choices', 'Earlier answer: "Yes, I trust this folder".\nProceed?\n> 1. Yes\n  2. No\n'],
-    ['"trusted" and "folder" above choices', 'The trusted folder list is empty.\n> 1. Yes\n  2. No\n'],
-    ['"trust" and "folders" above choices', 'Do you trust these folders?\n> 1. Yes\n  2. No\n'],
-    ['"untrusted" and "subfolder" above choices', 'An untrusted subfolder stays closed.\n> 1. Yes\n  2. No\n'],
   ])('keeps the "resume not confirmed" result (exit 3) when the screen shows %s', async (_words, screen) => {
     const made = make({ tmux: { newPaneScreen: screen }, program: noLine });
     const error = await failed(made, { resumeId: UUID });
     expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.code).toBeUndefined();
     expect(error.message).toContain(NOT_CONFIRMED);
     expect(error.hint).toContain('"factory worker summon alpha"');
+    expect(error.hint).not.toContain('trust');
+  });
+
+  it.each([
+    ['"trust" and "folder" on two different lines', 'Do you trust it?\nThe folder is the work copy.\n> 1. Yes\n  2. No\n'],
+    ['an earlier question above the rule of another dialog', `${recordedScreen('add-folder')}────────\n Proceed?\n ❯ 1. Yes\n   2. No\n`],
+    ['an earlier quote above unrelated choices', 'Earlier answer: "Yes, I trust this folder".\nProceed?\n> 1. Yes\n  2. No\n'],
+    ['"trusted" and "folder" above choices', 'The trusted folder list is empty.\n> 1. Yes\n  2. No\n'],
+    ['"trust" and "folders" above choices', 'Do you trust these folders?\n> 1. Yes\n  2. No\n'],
+    ['"untrusted" and "subfolder" above choices', 'An untrusted subfolder stays closed.\n> 1. Yes\n  2. No\n'],
+  ])('reports another dialog, not a folder question, when the screen shows %s', async (_words, screen) => {
+    const made = make({ tmux: { newPaneScreen: screen }, program: noLine });
+    const error = await failed(made, { resumeId: UUID });
+    expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.code).toBe('dialog-wait');
+    expect(error.message).toContain(`the pane ${FIRST_NEW_PANE} of the worker alpha waits at a dialog`);
     expect(error.hint).not.toContain('trust');
   });
 
@@ -1088,6 +1100,90 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
     expect(outcome.paneId).toBe(FIRST_NEW_PANE);
     expect(made.deps.sleeps).toEqual([launchConfirm.intervalMs]);
     expect(captures(made)).toBe(0);
+  });
+});
+
+describe('the launch of a worker: a launch whose pane shows a dialog that is not the folder question', () => {
+  const RESUME_SUMMARY = 'This session is 2 days old.\n❯ 1. Resume from summary\n  2. Resume the full session\n\nenter to confirm · esc to cancel\n';
+  const DIALOG_REMEDY = `Run "factory worker summon alpha" to look at the pane ${FIRST_NEW_PANE}. The owner answers the dialog there. ` +
+    'Factory does not answer it. If the pane shows no dialog and the earlier conversation did not load, run "factory worker stop alpha", ' +
+    `delete the file ${POINTER}, and run "factory worker resume alpha" to start a new conversation.`;
+  const noLine: Program = () => undefined;
+
+  it.each([
+    ['a permission question', recordedScreen('permission')],
+    ['a question of the session', recordedScreen('question')],
+    ['the question about the summary of a long conversation', RESUME_SUMMARY],
+  ])('names the pane at %s, types nothing and keeps the pane', async (_name, screen) => {
+    const made = make({ tmux: { newPaneScreen: screen }, program: noLine });
+    const error = await failed(made, { resumeId: UUID });
+    expectLaunchRule(made, { proxy: null });
+    expect(error).toEqual({
+      kind: 'not-ready',
+      code: 'dialog-wait',
+      message: `resume not confirmed: the pane ${FIRST_NEW_PANE} of the worker alpha waits at a dialog, ` +
+        'so its session wrote no SessionStart line within 10 seconds (the worker has no last-seen line)',
+      hint: DIALOG_REMEDY,
+    });
+    expect(made.tmux.typed()).toEqual([]);
+    expect(made.events).not.toContain('tmux send-keys');
+    expect(made.events).not.toContain('tmux kill-pane');
+    expect(panesOf(made)).toBe(START_PANES + 1);
+  });
+
+  it('does not confirm a continue line that a dialog holds after the session started', async () => {
+    const made = make({ tmux: { newPaneScreen: RESUME_SUMMARY } });
+    const error = await failed(made, { resumeId: UUID, prompt: refreshText.continue });
+    expect(error.code).toBe('dialog-wait');
+    expect(error.message).toBe(
+      `resume not confirmed: the pane ${FIRST_NEW_PANE} of the worker alpha waits at a dialog, so factory cannot confirm its continue line`,
+    );
+    expect(made.deps.sleeps).toHaveLength(launchConfirm.attempts);
+    expect(made.tmux.typed()).toEqual([]);
+  });
+});
+
+describe('the launch of a worker: one look at the pane of a launch, with no wait', () => {
+  const noLine: Program = () => undefined;
+
+  /** A resume that no check confirmed, so its pane stays. The look reads the same launch again. */
+  const unconfirmed = async (setup: Setup = {}) => {
+    const made = make({ program: noLine, ...setup });
+    const launchedAt = made.deps.now();
+    await launchWorker(made.deps, request({ resumeId: UUID }));
+    const waits = made.deps.sleeps.length;
+    const look = () => lookAtLaunch(made.deps, {
+      home: HOME, paneId: FIRST_NEW_PANE, workerId: 'alpha', resuming: true, agent: AGENT, launchedAt,
+    });
+    return { made, look, waits };
+  };
+
+  it('confirms a session that wrote its line', async () => {
+    const { made, look, waits } = await unconfirmed();
+    await startsSession(HOME, 'alpha')({ count: 0, deps: made.deps, pane: FIRST_NEW_PANE, resumeId: UUID });
+    expect(await look()).toEqual({ ok: true, value: { kind: 'confirmed' } });
+    expect(made.deps.sleeps).toHaveLength(waits);
+  });
+
+  it.each([
+    ['folder-question', 'the folder question', recordedScreen('trust')],
+    ['dialog', 'another dialog', recordedScreen('permission')],
+  ])('gives %s for %s, and types nothing', async (kind, _name, screen) => {
+    const { made, look, waits } = await unconfirmed({ tmux: { newPaneScreen: screen } });
+    expect(await look()).toEqual({ ok: true, value: { kind } });
+    expect(made.deps.sleeps).toHaveLength(waits);
+    expect(made.tmux.typed()).toEqual([]);
+  });
+
+  it('gives not-yet with the reason for a session that wrote no line', async () => {
+    const { look } = await unconfirmed();
+    expect(await look()).toEqual({ ok: true, value: { kind: 'not-yet', reason: 'the worker has no last-seen line' } });
+  });
+
+  it('gives ended for a pane that is gone', async () => {
+    const { made, look } = await unconfirmed();
+    await endsPane({ count: 0, deps: made.deps, pane: FIRST_NEW_PANE, resumeId: UUID });
+    expect(await look()).toEqual({ ok: true, value: { kind: 'ended', life: 'gone' } });
   });
 });
 

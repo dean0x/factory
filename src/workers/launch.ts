@@ -272,8 +272,9 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  * 8. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
  * 9. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
  *    needs an own SessionStart, or a later launch event if it has a prompt. A pane that ends is exit 1. A resume that the line
- *    does not confirm is exit 3 with "resume not confirmed", and a pane that shows a folder trust question then gets a remedy that
- *    names the pane and `watch`. Nothing is typed or undone: the pane stays for a person to read.
+ *    does not confirm is exit 3 with "resume not confirmed". A pane that then shows a folder trust question gets a remedy that
+ *    names the pane and `watch`, and a pane that shows another dialog gets a remedy that names the pane and `worker summon`.
+ *    Each of the two has its own failure code. Nothing is typed or undone: the pane stays for a person to read.
  * The caller makes the record, and the work copy if there is one, and it checks that the tmux session is its own.
  */
 export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Promise<CliResult<WorkerLaunch>> => {

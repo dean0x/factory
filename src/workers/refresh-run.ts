@@ -8,17 +8,17 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { respawnPaneArgs, type LiveCoordinatorPane, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commands, commandText, env, lastSeen, launchConfirm, refreshText, refreshWait, roles, stopCaseOfState } from '../names.js';
+import { commands, commandText, env, lastSeen, refreshText, refreshWait, roles, stopCaseOfState } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { wordsOfStartCommand } from './binding.js';
-import { coordinatorQuestion, showsTrustQuestion } from './confirm.js';
+import { confirmCoordinator, coordinatorDialog, coordinatorQuestion } from './confirm.js';
 import { chooseConversation } from './conversation.js';
 import {
-  promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, type LastSeen,
+  eventAfter, promptStateOf, readOwnLastSeen, type LastSeen,
 } from './last-seen.js';
 import { chooseProxy, newProxyAnswers, resumeLine, resumeWorker, sessionProxyWish, workerProxyWish } from './launch.js';
 import { checkTargets } from './lifecycle.js';
-import { readCoordinatorPane, readPanes, requireBoundPane, requireCoordinatorPane } from './panes.js';
+import { readPanes, requireBoundPane, requireCoordinatorPane } from './panes.js';
 import {
   claimRefreshRun, readOwnRefreshRun, readRefreshRun, refreshCoordinatorRemedy, refreshNoticeLimit, refreshResultCommand, skippedRefresh, updateRefreshRun,
   type RefreshFault, type RefreshOutcome, type RefreshRole, type RefreshRunChange, type RefreshRunRecord,
@@ -217,30 +217,8 @@ const resumeStoppedWorker = async (
   return ok(withNotices(outcome, launched.value.warnings));
 };
 
-const eventAfter = (line: LastSeen, time: number): boolean => Date.parse(line[keys.eventAt] ?? '') > time;
 const coordinatorIdle = (line: LastSeen, run: RefreshRunRecord): boolean =>
   promptStateOf(line, 'required') === 'prompt' && (!run.coordinatorPane || (line[keys.event] === 'Stop' && eventAfter(line, run.startedAtMs)));
-
-const confirmCoordinator = async (
-  deps: Deps, target: RefreshTarget, pane: LiveCoordinatorPane, launchedAt: number,
-): Promise<CliResult<void>> => {
-  const node = nodeOf(target);
-  for (let check = 0; check < launchConfirm.attempts; check += 1) {
-    await deps.sleep(launchConfirm.intervalMs);
-    const current = await readCoordinatorPane(deps, node);
-    if (!current.ok) return current;
-    if (current.value?.paneId !== pane.paneId || current.value.dead || current.value.pid === pane.pid) {
-      return failure(`the ${roles.coordinator} pane did not start again`);
-    }
-    const seen = await readOwnCoordinatorSession(deps, target.home);
-    if (!seen.ok) return seen;
-    if (seen.value.state !== 'valid' || !eventAfter(seen.value.line, launchedAt)) continue;
-    const event = seen.value.line[keys.event];
-    if (event === 'Notification' && await showsTrustQuestion(deps, pane.paneId)) return coordinatorQuestion(pane.paneId, target);
-    if (event === 'UserPromptSubmit' || event === 'PreToolUse' || event === 'Stop' || event === 'Notification') return ok(undefined);
-  }
-  return await showsTrustQuestion(deps, pane.paneId) ? coordinatorQuestion(pane.paneId, target) : failure(`the ${roles.coordinator} resume or its continue line was not confirmed`);
-};
 
 const respawnCoordinator = async (
   deps: Deps, target: RefreshTarget, pane: LiveCoordinatorPane, words: readonly string[],
@@ -249,7 +227,16 @@ const respawnCoordinator = async (
   if (!args.ok) return failure(args.error);
   const launchedAt = deps.now().getTime();
   const spawned = await tmuxStep(deps, args.value);
-  return spawned.ok ? confirmCoordinator(deps, target, pane, launchedAt) : spawned;
+  if (!spawned.ok) return spawned;
+  const confirmed = await confirmCoordinator(deps, { ...target, paneId: pane.paneId, launchedAt, replacedPid: pane.pid });
+  if (!confirmed.ok) return confirmed;
+  switch (confirmed.value.kind) {
+    case 'confirmed': return ok(undefined);
+    case 'folder-question': return coordinatorQuestion(pane.paneId, target);
+    case 'dialog': return coordinatorDialog(pane.paneId);
+    case 'not-yet': return failure(`the ${roles.coordinator} resume or its continue line was not confirmed`);
+    case 'ended': return failure(`the ${roles.coordinator} pane did not start again`);
+  }
 };
 
 /** Stop and respawn only the original coordinator pane. Null means it is not yet idle. */
