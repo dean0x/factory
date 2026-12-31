@@ -20,7 +20,7 @@ export interface SavedSession {
 }
 
 /** The owner of a session in a text: the worker by its id, or the coordinator. */
-const ownerName = (workerId: string | null): string =>
+export const ownerName = (workerId: string | null): string =>
   workerId === null ? `the ${roles.coordinator}` : `the ${roles.worker} ${workerId}`;
 
 /**

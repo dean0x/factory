@@ -1249,6 +1249,9 @@ export const sessionStartState = {
   compact: 'busy',
 } as const satisfies Readonly<Record<HookStartSource, HookState>>;
 
+/** The source of a session start after a compact. */
+export const compactStartSource: HookStartSource = 'compact';
+
 /** The sources of a session start that begin an empty conversation. */
 export const emptyStartSources: readonly HookStartSource[] = ['startup', 'clear'];
 

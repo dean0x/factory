@@ -64,9 +64,8 @@ export type LastSeen = z.infer<typeof lastSeenSchema>;
 /** True when the event of the line is after the time, in milliseconds. A line with no event time gives false. */
 export const eventAfter = (line: LastSeen, time: number): boolean => Date.parse(line[keys.eventAt] ?? '') > time;
 
-
 /** The stored finish time, or the event time if an older line ended with Stop. */
-const lastFinishOf = (line: LastSeen): string | null =>
+export const lastFinishOf = (line: LastSeen): string | null =>
   line[keys.finishedAt] ?? (line[keys.event] === workerActivity.finishEvent ? line[keys.eventAt] : null);
 
 /** What a read finds: a valid line, a file that is not valid and the reason, or no file. */
