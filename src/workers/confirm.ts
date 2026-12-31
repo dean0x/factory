@@ -196,7 +196,7 @@ export const coordinatorQuestion = (paneId: string, { home, config }: Coordinato
 /** The coordinator pane waits at a dialog that is not the folder question: a check verdict (exit 3) with the code `dialogWait`. */
 export const coordinatorDialog = (paneId: string) => codedNotReady(dialogWait,
   `the ${roles.coordinator} waits at a dialog in the pane ${paneId}`,
-  `Answer the dialog in pane ${paneId}. Factory does not answer it.`);
+  `Answer the dialog in pane ${paneId}. ${capitalize(program)} does not answer it.`);
 
 /**
  * Looks for a folder question in the coordinator pane after a start, at most `checks` times. It ends at a question, at a normal
