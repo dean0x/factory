@@ -9,7 +9,7 @@ This page tells you what Factory costs, what it writes, what it sends to other c
 - Before a new coordinator starts, `factory start` can open one short Claude Code session in the factory folder. It gives you the question if you trust the folder. `factory init` can open it too. Your SessionStart hooks and MCP servers run once in that session.
 - A worker that runs keeps its session open until you stop it, dismiss it or shut the factory down.
 - After a restart, `factory start` and `factory reboot` send one line to each session that was busy or lost background work. Each line starts a model turn. A run sends at most one line to each session. So `factory reboot` starts model turns in busy sessions. `--no-continue` sends no line.
-- `factory start` and `factory reboot` wait for the sessions: at most about 10 seconds for each worker, plus 30 seconds.
+- `factory start` and `factory reboot` wait for the sessions: at most about 10 seconds for each worker and for the coordinator, plus 30 seconds.
 - The token numbers in the README are characters divided by 4, rounded up. They count the text that a command prints on a fixed sample. The [token budget](token-budget.md) has the rule and the numbers. The numbers for the work by hand are [estimates](design.md#3-scripts-that-save-tokens).
 
 ## What it writes
@@ -69,7 +69,7 @@ When you push the config repo, only `factory.yaml`, `.gitignore` and `setup/` go
 - `refresh` cannot see a draft that you did not send, or a menu that sends no hook event. Save your drafts first. Do not type in the panes until it ends.
 - After a restart, Claude Code can ask again if it may use a folder. The session waits until you answer in its pane. `start` and `reboot` name the pane.
 - A session that never got a prompt starts a new conversation.
-- If you go back to Factory 0.12.0, its `start` also starts the workers that you stopped. Its `dismiss` leaves the file `.factory/state/background/ID.json` in place.
+- If you go back to Factory 0.12.0, its `start` and `reboot` also start the workers that you stopped. Its `dismiss` leaves the file `.factory/state/background/ID.json` in place.
 
 ## The board mod
 
