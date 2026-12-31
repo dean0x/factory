@@ -1376,6 +1376,9 @@ export const recoveryText = {
   back: (who: string, after: string): string => `${who} is back. ${after}`,
   backNew: (who: string): string => `${who} started with a new conversation.`,
   stopped: (who: string, command: string): string => `${who} stays stopped. Start it with "${command}".`,
+  /** A worker that has no part in the run of a reboot, so the reboot did not start it. */
+  madeDuringReboot: (id: string, command: string): string =>
+    `The ${roles.worker} ${id} was made during this ${commands.reboot}, so it did not start again. Run "${command}".`,
   waitsAtQuestion: (who: string, paneId: string): string => `${who} waits at a question in ${paneId}. Answer it there.`,
   waitsAtDialog: (who: string, paneId: string): string => `${who} waits at a dialog in ${paneId}. Answer it there.`,
   notBack: (who: string): string => `${who} is not back.`,

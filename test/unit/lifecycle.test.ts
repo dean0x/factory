@@ -2789,6 +2789,68 @@ describe('reboot and the record of the recovery', () => {
     });
   });
 
+  describe('a worker that is made during the reboot', () => {
+    const NEW_WORKER =
+      'The worker gamma was made during this reboot, so it did not start again. Run "factory worker resume gamma".';
+    const NOT_CHECKED = 'The workers are not checked: tmux list-panes failed (exit code 1): no answer.';
+
+    /** A reboot of alpha and beta. `atStop` runs at the stop of the session, after the claim of the record. */
+    const rebootWith = async (setup: Setup, atStop: (made: Made) => Promise<void>, before: (made: Made) => Promise<void> = async () => {}) => {
+      const made = await busy({ workers: { alpha: BUSY.alpha, beta: BUSY.beta }, ...setup });
+      await before(made);
+      const deps = atCall(made.deps, (args) => args[0] === 'kill-session', () => atStop(made));
+      return { made, output: await succeeded(runReboot(deps, { home: HOME })) };
+    };
+    const makeGamma = (made: Made): Promise<void> => seedWorker(made.deps, 'gamma', {}, true);
+
+    it('names it with the command that starts it, and exits 1', async () => {
+      const { made, output } = await rebootWith({}, makeGamma);
+      expect(made.deps.warned).toEqual([NEW_WORKER]);
+      expect(output.failed).toBe(true);
+      expect(output.exitCode).toBeUndefined();
+      expect(Object.keys(resumesOf(made))).toEqual(['alpha', 'beta']);
+    });
+
+    it.each<[string, Setup, (made: Made) => Promise<void>]>([
+      ['no worker is made', {}, async () => {}],
+      ['the new worker has a stop mark', {}, async (made) => {
+        await makeGamma(made);
+        must(await writeStopMark(made.deps, HOME, 'gamma'));
+      }],
+      ['the run has no record, so the new worker starts too', { tracked: ['.factory/lessons.md'] }, makeGamma],
+    ])('says nothing of it and exits 0, when %s', async (_name, setup, atStop) => {
+      const { made, output } = await rebootWith(setup, atStop);
+      expect(made.deps.warned.filter((line) => line.includes('was made during this reboot'))).toEqual([]);
+      expect(output.failed).toBe(false);
+    });
+
+    it.each<[string, Setup]>([
+      ['has a record', {}],
+      ['has no record', { tracked: ['.factory/lessons.md'] }],
+    ])('does not name a second time a worker that the run launched and that ended again, when the run %s', async (_name, setup) => {
+      const program: Program = async (wait) => {
+        if (wait.resumeId === SESSION.beta) return endsPane(wait);
+        await startsSessions(HOME, byResume)(wait);
+      };
+      const { made, output } = await rebootWith({ ...setup, program }, async () => {});
+      expect(made.deps.warned.filter((line) => line.includes('was made during this reboot'))).toEqual([]);
+      expect(made.deps.warned.filter((line) => line.includes('beta'))).toHaveLength(1);
+      expect(output.failed).toBe(true);
+    });
+
+    it('says that the workers are not checked, when the panes cannot be read after the start', async () => {
+      const made = await busy();
+      // The run is marked as done when the start ends, so only a later read of the panes fails.
+      const deps: FakeDeps = { ...made.deps, run: async (command, args, options) =>
+        command === 'tmux' && args[0] === 'list-panes' && recordOf(made.deps).state === 'done'
+          ? exited(1, '', 'no answer\n')
+          : made.deps.run(command, args, options) };
+      const output = await succeeded(runReboot(deps, { home: HOME }));
+      expect(made.deps.warned).toEqual([NOT_CHECKED]);
+      expect(output.failed).toBe(false);
+    });
+  });
+
   describe('a run that fails', () => {
     it.each<[string, 'coordinator' | undefined, readonly string[]]>([
       ['outside the session', undefined, [NODE, 'alpha', 'beta', 'gamma']],

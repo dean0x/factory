@@ -8,7 +8,7 @@ import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { MAX_LOST_ITEMS, namedItems } from '../core/root-paths.js';
 import { attachHint, type PaneRow } from '../launch/tmux.js';
-import { commands, commandText, flags, flagText, homeTrustWords, roles, schemaIds, tmuxNames } from '../names.js';
+import { commands, commandText, flags, flagText, homeTrustWords, recoveryText, roles, schemaIds, tmuxNames } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import {
   newProxyAnswers,
@@ -19,6 +19,7 @@ import {
 } from '../workers/launch.js';
 import { coordinatorQuestionWarnings } from '../workers/confirm.js';
 import { chooseConversation } from '../workers/conversation.js';
+import { resumeCommand } from '../workers/folder.js';
 import {
   checkTargets,
   endSession,
@@ -34,7 +35,8 @@ import {
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
 import {
-  coordinatorResumeOf, decideAgain, recoverWorkers, stoppedText, type ClaimedRun, type RecoveryReport,
+  coordinatorResumeOf, decideAgain, heldByStopMark, recoverWorkers, stoppedText, workersWithoutPane, type ClaimedRun,
+  type RecoveryReport,
 } from '../workers/recovery.js';
 import { listWorkerRecords, requireRecord, type WorkerRecord } from '../workers/registry.js';
 import {
@@ -434,6 +436,28 @@ const endAndDecide = async (
 };
 
 /**
+ * The workers that a reboot from outside left out, each one with a warning: it has no live pane, no part in the run and no stop
+ * mark, so it was made during the reboot. With no record, the start launches each listed worker, so there is none. A list or a
+ * read of the panes that fails gets a warning.
+ */
+const leftOutWorkers = async (deps: Deps, home: string, session: string, run: ClaimedRun | null): Promise<readonly string[]> => {
+  if (run === null) return [];
+  const missing = await workersWithoutPane(deps, home, session);
+  if (!missing.ok) {
+    deps.warn(`The ${roles.worker}s are not checked: ${missing.error.message}. ${missing.error.hint ?? ''}`.trimEnd());
+    return [];
+  }
+  const planned = new Set(run.sessions.flatMap(({ read: { facts } }) => (facts.role === roles.worker ? [facts.id] : [])));
+  const leftOut: string[] = [];
+  for (const id of missing.value) {
+    if (planned.has(id) || (await heldByStopMark(deps, home, id))) continue;
+    deps.warn(recoveryText.madeDuringReboot(id, resumeCommand(id)));
+    leftOut.push(id);
+  }
+  return leftOut;
+};
+
+/**
  * The reboot from outside the session: the session ends as `shutdown` ends it (with no session, nothing ends), and the start path
  * makes it again with the recovery of the coordinator and the workers.
  */
@@ -451,6 +475,7 @@ const rebootOutside = async (
   if (!started.ok) return faultAfterEnd(deps, ended, started.error);
   const { stopped, otherPanes } = ended;
   const { proxy, coordinatorResumed, coordinatorEnded, workers, absent, warnings } = started.value;
+  const leftOut = await leftOutWorkers(deps, home, session, stops.value.run);
   return ok({
     lines: [
       ...stoppedLines(stopped),
@@ -478,7 +503,7 @@ const rebootOutside = async (
       ...(coordinatorEnded ? { coordinatorEnded: true } : {}),
     },
     warnings,
-    ...comeBackExit(absent),
+    ...comeBackExit([...absent, ...leftOut.map(() => false)]),
   });
 };
 
@@ -502,7 +527,8 @@ const withoutStopMark = async (deps: Deps, home: string, records: readonly Worke
  * settings). Then the run claims the record of the recovery, before the first stop (`claimReboot`). Then the session ends as
  * `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane of the caller is a pane of it), only the
  * workers stop and start again, and the coordinator pane stays. After the stops, each session is decided again (`decideAgain`), so
- * a session gets a line for what it did up to its stop. With `--no-continue`, none gets a line.
+ * a session gets a line for what it did up to its stop. With `--no-continue`, none gets a line. A worker that is made during a
+ * reboot from outside does not start: the output names it, and it counts as not back.
  * A fault after the first stop names the workers that stopped, and its remedy finishes the reboot (`rebootFault`). A session that
  * did not come back gives the exit code 1, or 3 when each such session waits at a question or a dialog (`comeBackExit`).
  */
