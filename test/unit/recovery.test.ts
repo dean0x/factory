@@ -5,6 +5,7 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { launchConfirm, roleText, schemaIds, tmuxNames, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
+import { splitWorkerPaneArgs } from '../../src/launch/tmux.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish } from '../../src/workers/launch.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeBackground } from '../../src/workers/background.js';
@@ -892,6 +893,27 @@ const atSplit = (made: Made, before: () => Promise<void> | void): Made => ({
   },
 });
 
+/** The deps that call `during` one time, during the first write of the record from now on. */
+const atRecordWrite = (made: Made, during: () => Promise<void>): Made => {
+  let calls = 0;
+  return {
+    ...made,
+    deps: {
+      ...made.deps,
+      fs: {
+        ...made.deps.fs,
+        writeTextAtomic: async (path, ...rest) => {
+          if (path === RECORD && calls === 0) {
+            calls += 1;
+            await during();
+          }
+          return made.deps.fs.writeTextAtomic(path, ...rest);
+        },
+      },
+    },
+  };
+};
+
 describe('a recovery that holds the record', () => {
   it('has the row on disk as sent, with the launch time, when the pane of that session starts', async () => {
     const made = await make({ program: takesLine });
@@ -1040,6 +1062,42 @@ describe('a recovery that holds the record', () => {
     expect(result.report.stopped).toEqual(['alpha']);
     expect(rowsBy(made)['alpha']).toMatchObject({ line: 'none', result: 'stopped' });
     expect(made.deps.noted).toEqual(['1 of 1: alpha stays stopped. Start it with "factory worker resume alpha".']);
+  });
+
+  it('keeps a worker stopped that a person stops during the write that marks its line as sent', async () => {
+    const made = await make();
+    await busy(made, 'alpha');
+    const claim = await claimed(made, ['alpha']);
+    const during = atRecordWrite(made, async () => must(await writeStopMark(made.deps, HOME, 'alpha')));
+    const result = await run(during, claim);
+    expect(splits(made)).toBe(0);
+    expect(result.report.stopped).toEqual(['alpha']);
+    expect(rowsBy(made)['alpha']).toMatchObject({ line: 'sent', result: 'stopped' });
+    expect(made.deps.files.has(workerPathsOf(HOME, 'alpha').stoppedFile)).toBe(true);
+    expect(made.deps.warned).toEqual([]);
+    expect(made.deps.noted).toEqual(['1 of 1: alpha stays stopped. Start it with "factory worker resume alpha".']);
+  });
+
+  it('starts no second pane when a live pane comes during the write that marks the line as sent', async () => {
+    const made = await make();
+    await busy(made, 'alpha');
+    const claim = await claimed(made, ['alpha']);
+    const during = atRecordWrite(made, async () => {
+      const args = splitWorkerPaneArgs({ id: NODE, cwd: `${COPIES}/alpha`, command: launchWordsOf(HOME, 'alpha') });
+      if (!args.ok) throw new Error(args.error);
+      await made.deps.run('tmux', args.value);
+    });
+    const result = await run(during, claim);
+    // The one split is the split of the other launch.
+    expect(splits(made)).toBe(1);
+    expect(result.report.failed).toEqual(['alpha']);
+    expect(result.waits).toEqual([]);
+    expect(rowsBy(made)['alpha']).toMatchObject({ line: 'sent', result: 'not-back' });
+    expect(made.deps.warned).toEqual([
+      'The worker alpha did not start again: the worker alpha has a live pane already: %3. No pane starts. ' +
+        'Look at the pane in tmux. End it, then run "factory worker resume alpha" to try again.',
+    ]);
+    expect(made.deps.noted).toEqual(['1 of 1: alpha is not back.']);
   });
 });
 

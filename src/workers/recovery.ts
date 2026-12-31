@@ -435,6 +435,8 @@ type Saved = 'written' | 'not-owner' | 'failed';
  */
 const ledgerOf = (deps: Deps, { home, run }: RecoveryRequest, total: number) => {
   const endings = new Map<string, Ending>();
+  /** The workers whose line this run wrote as `sent`. The record lets no such line go back. */
+  const sent = new Set<string>();
   let taken = false;
 
   const save = async (id: string, change: Parameters<typeof updateRecoveryRow>[4], after = ''): Promise<Saved> => {
@@ -445,7 +447,10 @@ const ledgerOf = (deps: Deps, { home, run }: RecoveryRequest, total: number) => 
       deps.warn(`The recovery record is not up to date for the ${roles.worker} ${id}: ${asSentence(written.error.message)}${after}`);
       return 'failed';
     }
-    if (written.value.kind === 'written') return 'written';
+    if (written.value.kind === 'written') {
+      if (change.line === 'sent') sent.add(id);
+      return 'written';
+    }
     taken = true;
     deps.warn(`Another recovery holds the record now, so no more ${roles.worker}s start in this run.`);
     return 'not-owner';
@@ -455,8 +460,8 @@ const ledgerOf = (deps: Deps, { home, run }: RecoveryRequest, total: number) => 
   const settle = async ({ record, row, planned }: Turn, ending: Ending): Promise<void> => {
     const { id } = record;
     endings.set(id, ending);
-    // A stopped worker gets no line, also when it was stopped after the claim.
-    const dropped = ending.result === 'stopped' && row.line === 'owed' ? { line: 'none' as const } : {};
+    // A stopped worker gets no line, also when it was stopped after the claim. A line that is `sent` already stays.
+    const dropped = ending.result === 'stopped' && row.line === 'owed' && !sent.has(id) ? { line: 'none' as const } : {};
     if (row.result !== ending.result) await save(id, { result: ending.result, ...dropped });
     deps.note(recoveryText.progress(endings.size, total, recoveryEndLine(id, row, planned.reason, ending)));
   };
@@ -675,8 +680,9 @@ const reportOf = (ids: readonly string[], endings: ReadonlyMap<string, Ending>, 
  * - the launch writes the hook settings of the worker folder before the pane (`resumeWorker`), asks the proxy of the worker at most
  *   once for the run (`proxyAnswers`) and waits for the session to write its line. A launch that fails is not tried again, and the
  *   run goes on. A pane that the launch made stays;
- * - an owed line becomes `sent` in the record directly before the pane. When that write fails, the launch has no line. When
- *   another run holds the record, no pane starts and the run launches nothing more.
+ * - an owed line becomes `sent` in the record before the pane. When that write fails, the launch has no line. When
+ *   another run holds the record, no pane starts and the run launches nothing more. The panes and the stop mark are read again
+ *   after the write, and when they stop the launch, the line stays `sent`.
  * A launch that is not confirmed gets the shared look (`sharedLook`). The warnings of the launches that failed come after it.
  * A worker that waits at a folder question or at another dialog is one of the failed workers, and `waits` names it too. Each
  * worker gets one progress line as it ends. With a run, its result also goes to the record, and the caller marks the run as done.
