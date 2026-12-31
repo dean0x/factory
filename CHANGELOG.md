@@ -13,13 +13,13 @@ Install the new version: `npm install --global @dean0x/factory@latest`. This rel
 - `shutdown` lists what ends before the first stop: the state of each session, its branch, changed files, commits that are on no remote, a draft that was not sent and the background work. `shutdown --dry-run` shows the same list and stops nothing.
 - At the end of each turn, Factory counts the background commands, monitors, agents and timed wakeups of a session. It keeps kinds and numbers only. The list of `shutdown` shows these counts. They are from the end of the last full turn, so the list can name work that already ended.
 - After a restart, `start` and `reboot` send one line to a session that was in the middle of a turn or lost background work. The line has fixed text, kinds and numbers, and it approves nothing. A session gets at most one line for each last event. `--no-continue` sends no line.
-- `start` and `reboot` print one line for each session as its start ends. They keep a record in `.factory/state/recovery-run.json`. `status` names each session of it that is not back, or that you must look at.
+- `start` and `reboot` print one line for each session as its start ends. They keep a record in `.factory/state/recovery-run.json`. `status` names each session of it that is not back, or that you must look at. A run that cannot keep the record prints the same lines and sends no line to a session.
 - `start` names each child node that does not run, with the command that starts it.
 
 ### Changed
 
 - `factory start` and `factory reboot` no longer start a worker that a person stopped with `worker stop`. They name `factory worker resume ID`. With `--json`, they list these workers in `workers.stopped`.
-- Without an attach, `start` now exits with code 1 when a session did not come back or a recorded worker has no usable id. It exits with code 3 when each of these sessions waits at a question or a dialog. This applies to a new session and, for the open sessions of the last recovery, to a session that runs. Before, `start` exited with code 0.
+- Without an attach, `start` now exits with code 1 when a session did not come back or a recorded worker has no usable id. It exits with code 3 when each of these sessions waits at a question or a dialog. This applies to a new session and, for the open sessions of the last recovery, to a session that runs. In a session that runs, a session with a live pane counts when it waits or no event confirms it. Before, `start` exited with code 0.
 - `reboot` uses these codes also for the coordinator, outside the session, and for a recorded worker with no usable id. Before, only a worker that did not start again changed the code.
 - A second `start` starts the open workers of the last recovery, when they have no live pane and no stop mark.
 - While another `start` or `reboot` is at work, `reboot` stops nothing and starts nothing, and `start` starts no session and no worker.

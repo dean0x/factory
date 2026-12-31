@@ -323,7 +323,7 @@ In these cases no session gets a line, and a warning gives the reason:
 - The record is damaged. Factory replaces it, and only this run sends no line.
 - Factory cannot check if an earlier recovery still runs, and no session runs.
 
-In the first three cases, the run writes no record. Then `start` and `reboot` print no line for each session, and `status` shows nothing of that run.
+In the first three cases, the run writes no record. `start` and `reboot` still print one line for each session and use the same exit codes. They read no background count, so the line for a session that only lost background work says `It was idle.` `status` shows nothing of that run.
 
 **The record.** `start` and `reboot` write `.factory/state/recovery-run.json`. For each session it holds ids, times, counts and fixed words, such as the result. It holds no text of a session. The next recovery replaces it, and `status` reads it. If another `start` or `reboot` of this factory is still at work, `start` starts no session and exits with code 1.
 
@@ -335,7 +335,9 @@ One run asks each proxy once.
 
 When the session runs already, `start` finishes the open workers of the last recovery. A worker is open when the record shows that it is not back: it did not start yet, did not come back, waits, or had no usable id. `start` starts each open worker that has no live pane and no stop mark, with its line under the rules above. It never starts the coordinator. It starts no other worker. It warns once and names each other recorded worker that has no live pane and no stop mark, with the command that starts it (`factory worker resume ID`). It names each stopped worker on a line of its own. With `--json`, `workersWithoutPane` lists both kinds.
 
-While another recovery is at work, this `start` starts no worker and says so. It also starts none from the record when it cannot check if that recovery still runs, or when the Git check of `.factory/state/` does not pass. The exit code of this `start` counts only the sessions of open rows. An ended coordinator counts when its row is open. An open worker counts also when `start` cannot check if the earlier recovery still runs.
+A session with a live pane is not started again. If it waits at a question or a dialog, or if no event confirms it, `start` names it with its pane and counts it as not back. `start` decides this as `status` does, so a question that you answered does not count. A session that is back and only needs a look does not count.
+
+While another recovery is at work, this `start` starts no worker and says so. It also starts none from the record when it cannot check if that recovery still runs, or when the Git check of `.factory/state/` does not pass. The exit code of this `start` counts only sessions of the last recovery: the open workers, an ended coordinator whose row is open, and the sessions with a live pane that are not back. While another recovery is at work, the sessions with a live pane do not count. An open worker counts also when `start` cannot check if the earlier recovery still runs.
 
 With `--json`, `coordinatorResumed` is `true` only when the coordinator is back. `coordinatorEnded` is `true` when the coordinator pane no longer runs its program, and the key is there only then.
 
@@ -491,7 +493,7 @@ warning: delta: waits at a question in %8. Answer it there.
 | `resumed from its id, and what it did before is not known.` | Look at the pane and check its work. |
 | `no event shows that the line to continue arrived.` | Look at the pane. |
 
-A session is no longer open after it does something new, after you stop it, or after you dismiss it. A session that waited, that resumed from its id, or whose line has no proof needs more than its start. For example, a turn must finish. With no open session, `status` adds no line. These warnings do not change the exit code, the `--json` object or the report file. A damaged record gives one warning.
+A session is no longer open after it does something new, after you stop it, or after you dismiss it. A session that waited, that resumed from its id, or whose line has no proof needs more than its start. For example, a turn must finish. A session that came back, or that started a new conversation, can lose its pane before it works. It stays open, and the line for such a worker names `factory worker resume ID` while the tmux session runs. A new conversation with a live pane stays open until it writes its start. With no open session, `status` adds no line. These warnings do not change the exit code, the `--json` object or the report file. A damaged record gives one warning.
 
 `status --json` prints the object `factory.status/v1` with the keys `schema`, `home`, `running`, `workers` and `invalid`. Each worker holds `id`, `project`, `pane`, `dead`, `state`, `contextPct`, `mark`, `workItem`, `idle` and the eleven keys of the worker row (see "List the workers"). `state` is `stopped` for a worker with no live pane, and `sessionState` keeps the raw state of the last hook event. `workItem` holds the evidence of the board and nothing else: `state` (`known` or `unknown`) and, for a known work item, `item`, `closed`, `parked` and `mergedPrHeads`. The eleven keys of the worker row are `itemId`, `itemTitle`, `itemStatus`, `stage`, `stageAt`, `parkedCount`, `paneLive`, `sessionState`, `activityAt`, `stalled` and `hold`. Their null rules, their word sets and the rule of `stalled` are the same as in "List the workers". The title, the stage and the stage time of the item are in the worker row only. They are display data.
 
