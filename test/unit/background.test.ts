@@ -49,7 +49,7 @@ const write = async (deps: Deps, counts: BackgroundCounts = SOME, session = SESS
   if (!written.ok) throw new Error(written.error.message);
 };
 
-const read = (deps: Deps, session = SESSION): Promise<BackgroundCounts> => readBackground(deps, HOME, 'alpha', session);
+const read = async (deps: Deps, session = SESSION): Promise<BackgroundCounts> => (await readBackground(deps, HOME, 'alpha', session)).counts;
 
 const fileText = (change: Record<string, unknown> = {}): string =>
   `${JSON.stringify({ schema: schemaIds.background, session_id: SESSION, written_at: AT, counts: SOME, ...change })}\n`;
@@ -135,7 +135,7 @@ describe('the file of a Stop event', () => {
   ])('keeps the Stop event and gives not known with %s', async (_name, fields) => {
     const deps = await stopped(fields);
     expect(deps.files.get(`${layoutOf(HOME).heartbeatDir}/${SESSION}`)).toContain('"event":"Stop"');
-    expect(await readBackground(deps, HOME, NODE_ID, SESSION)).toEqual(UNKNOWN);
+    expect((await readBackground(deps, HOME, NODE_ID, SESSION)).counts).toEqual(UNKNOWN);
     expect([...deps.files.values()].join('')).not.toContain('the-');
   });
 });
@@ -148,11 +148,24 @@ describe('writeBackground', () => {
     return deps;
   };
 
-  it('writes nothing when the session and the counts are those of the file', async () => {
+  it.each([
+    ['each count is 0', NONE],
+    ['each count is 0 or not known', { ...NONE, wakeup: null }],
+    ['no count is known', UNKNOWN],
+  ])('writes nothing when the session and the counts are those of the file and %s', async (_name, counts) => {
+    const text = fileText({ counts });
+    const deps = seeded(text);
+    await write(deps, counts);
+    expect(deps.files.get(FILE)).toBe(text);
+    expect(deps.syncedWrites).toEqual([]);
+  });
+
+  it('writes the same counts again when a count is above 0, so the file has the time of this turn', async () => {
     const deps = seeded();
     await write(deps);
-    expect(deps.files.get(FILE)).toBe(fileText());
-    expect(deps.syncedWrites).toEqual([]);
+    expect(lastWrite(deps)).toBe(deps.now().toISOString());
+    expect(await read(deps)).toEqual(SOME);
+    expect(deps.syncedWrites).toEqual([FILE]);
   });
 
   it.each([
@@ -195,11 +208,11 @@ describe('writeBackground', () => {
       await writeFile(target, fileText());
       await symlink(target, file);
       const deps = createNodeDeps();
-      expect(await readBackground(deps, home, NODE_ID, SESSION)).toEqual(UNKNOWN);
+      expect((await readBackground(deps, home, NODE_ID, SESSION)).counts).toEqual(UNKNOWN);
       const written = await writeBackground(deps, home, { marker: NODE_ID, worker: null }, SESSION, NONE);
       expect(written.ok).toBe(true);
       expect(await readFile(target, 'utf8')).toBe(fileText());
-      expect(await readBackground(deps, home, NODE_ID, SESSION)).toEqual(NONE);
+      expect((await readBackground(deps, home, NODE_ID, SESSION)).counts).toEqual(NONE);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -265,6 +278,21 @@ describe('readBackground', () => {
 
   it('gives the counts of a file of this session', async () => {
     expect(await reading(fileText())).toEqual(SOME);
+  });
+
+  it('gives the time of the write of a file of this session', async () => {
+    const deps = worker();
+    deps.seed(FILE, fileText());
+    expect(await readBackground(deps, HOME, 'alpha', SESSION)).toEqual({ counts: SOME, writtenAt: '2030-01-02T03:04:05.678Z' });
+  });
+
+  it.each([
+    ['another session id', fileText({ session_id: OTHER })],
+    ['a damaged file', '{'],
+  ])('gives no time of a write for %s', async (_name, text) => {
+    const deps = worker();
+    deps.seed(FILE, text);
+    expect((await readBackground(deps, HOME, 'alpha', SESSION)).writtenAt).toBeNull();
   });
 
   it('gives not known with no file', async () => {

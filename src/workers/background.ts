@@ -30,8 +30,16 @@ export interface BackgroundOwner {
   readonly worker: string | null;
 }
 
-/** What a reader gets when there is no file that it can use. */
-const UNKNOWN: BackgroundCounts = { [command]: null, [monitor]: null, [agent]: null, [wakeup]: null, [other]: null };
+/** The counts that a reader gets when there is no file that it can use: no kind is known. */
+export const unknownCounts: BackgroundCounts = {
+  [command]: null, [monitor]: null, [agent]: null, [wakeup]: null, [other]: null,
+};
+
+/** What a read of the counts finds. `writtenAt` is the time of the write, or null when there is no file that can be used. */
+export interface BackgroundRead {
+  readonly counts: BackgroundCounts;
+  readonly writtenAt: string | null;
+}
 
 /** A number for each kind, or null for a kind that is not known. No other key. */
 export const backgroundCountsSchema = z.record(z.enum(backgroundCounts.kinds), z.number().int().min(0).max(backgroundCounts.maxCount).nullable());
@@ -120,18 +128,22 @@ const readStored = async (deps: Deps, home: string, id: string): Promise<z.infer
 };
 
 /**
- * The counts of the owner `id` for this session. Every kind is not known when there is no file, when the file is refused, and when
- * it belongs to another session.
+ * The counts of the owner `id` for this session, and the time of their write. Every kind is not known when there is no file, when
+ * the file is refused, and when it belongs to another session.
  */
-export const readBackground = async (deps: Deps, home: string, id: string, sessionId: string): Promise<BackgroundCounts> => {
+export const readBackground = async (deps: Deps, home: string, id: string, sessionId: string): Promise<BackgroundRead> => {
   const stored = await readStored(deps, home, id);
-  return stored !== null && stored[keys.sessionId] === sessionId ? stored[keys.counts] : UNKNOWN;
+  return stored !== null && stored[keys.sessionId] === sessionId
+    ? { counts: stored[keys.counts], writtenAt: stored[keys.writtenAt] }
+    : { counts: unknownCounts, writtenAt: null };
 };
 
 /**
- * Write the counts of a session, with a flush, when the session or a count differs from the file. A file that is not valid is
- * replaced, and a link at the path goes while its target stays. A worker with no folder is dismissed, so nothing is written.
- * A background folder that is not a folder is a failure, and nothing is written.
+ * Write the counts of a session, with a flush. A count above 0 is written also when the file holds the same counts, because the
+ * time of the write shows that the count is from this turn. Nothing is written when the session and each count are those of the
+ * file and no count is above 0. A file that is not valid is replaced, and a link at the path goes while its target stays. A
+ * worker with no folder is dismissed, so nothing is written. A background folder that is not a folder is a failure, and nothing
+ * is written.
  */
 export const writeBackground = async (
   deps: Deps,
@@ -152,7 +164,7 @@ export const writeBackground = async (
   const stored = await readStored(deps, home, marker);
   const same = stored !== null && stored[keys.sessionId] === sessionId &&
     Object.values(backgroundCounts.kinds).every((kind) => stored[keys.counts][kind] === counts[kind]);
-  if (same) return ok(undefined);
+  if (same && Object.values(counts).every((count) => (count ?? 0) === 0)) return ok(undefined);
   const path = fileOf(home, marker);
   const kind = await deps.fs.lstat(path);
   if (!kind.ok) return kind;
