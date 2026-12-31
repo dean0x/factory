@@ -88,6 +88,8 @@ export interface Layout {
   readonly backgroundDir: string;
   /** The pointer to the newest session of the coordinator: the file that names its last-seen line. It is inside the run-time folder. */
   readonly coordinatorLastSessionFile: string;
+  /** The record of the newest recovery, in the run-time folder. */
+  readonly recoveryRunFile: string;
   /** The local result of the home trust step. It does not prove trust. */
   readonly homeTrustFile: string;
   readonly locksDir: string;
@@ -131,6 +133,7 @@ export const layoutOf = (home: string): Layout => {
     heartbeatDir: join(stateDir, stateRel.heartbeat),
     backgroundDir: join(stateDir, stateRel.background),
     coordinatorLastSessionFile: join(runtimeDir, files.coordinatorLastSession),
+    recoveryRunFile: join(runtimeDir, files.recoveryRun),
     homeTrustFile: join(runtimeDir, files.homeTrust),
     locksDir: join(stateDir, stateRel.locks),
   };

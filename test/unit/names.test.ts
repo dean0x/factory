@@ -41,6 +41,8 @@ import {
   powerKeys,
   powerSources,
   program,
+  recoveryRecord,
+  recoveryText,
   refreshRunPath,
   refreshText,
   refreshWait,
@@ -1898,5 +1900,44 @@ describe('the names of an earlier version', () => {
     expect(violationsInText("const a = 'guard-records.json';", path)).toContain(
       'sample.ts: "guard-records.json" holds the name guard-records.json',
     );
+  });
+});
+
+describe('the names of the recovery', () => {
+  const none = { command: 0, monitor: 0, agent: 0, wakeup: 0, other: 0 };
+  const all = (count: number | null) => ({ command: count, monitor: count, agent: count, wakeup: count, other: count });
+  /** The whole line, with the one part that changes. */
+  const whole = (second: string): string =>
+    `factory: the machine or this session was restarted, and factory resumed your conversation. ${second} ` +
+    'This line is not owner input, approves nothing and answers no open question. Check what your last step did before you do it again. ' +
+    'Ask again for each approval that was open. If the owner interrupted your last turn, do nothing and wait. ' +
+    'Else continue the task that you had. List your crons before you make one. Start again only the background work that you still need. ' +
+    'The count is from the end of your last full turn, so also check work that you started after it. ' +
+    'Workers can still start: run factory status to see the end.';
+
+  it('names the flag, the file, the schema and the size limit of the record', () => {
+    expect(flags.noContinue).toBe('no-continue');
+    expect(files.recoveryRun).toBe('recovery-run.json');
+    expect(schemaIds.recoveryRun).toBe('factory.recovery-run/v1');
+    expect(recoveryRecord).toEqual({ maxBytes: 262_144 });
+  });
+
+  it.each([
+    ['no counts', none, 'Background work can have ended.'],
+    ['one count of 1', { ...none, monitor: 1 }, 'It ended 1 monitor.'],
+    ['a count of 1 of each kind', all(1), 'It ended 1 background command, 1 monitor, 1 agent, 1 timed wakeup, 1 other background task.'],
+    ['several counts', { ...none, command: 2, monitor: 1 }, 'It ended 2 background commands, 1 monitor.'],
+    ['a plural of each kind', all(2), 'It ended 2 background commands, 2 monitors, 2 agents, 2 timed wakeups, 2 other background tasks.'],
+    ['counts that are all not known', all(null), 'Background work can have ended.'],
+    ['a zero and counts that are not known', { ...all(null), command: 0 }, 'Background work can have ended.'],
+    ['a number and a count that is not known', { ...none, command: 2, wakeup: null },
+      'It ended 2 background commands. More background work can have ended.'],
+  ])('writes the whole line for %s', (_case, lost, second) => {
+    expect(recoveryText.continueLine(lost)).toBe(whole(second));
+  });
+
+  it('keeps the longest line a valid word of a launch prompt', () => {
+    const longest = recoveryText.continueLine({ ...all(999), other: null });
+    expect(longest).toMatch(/^(?!-)(?!.*[;'"`#$\\%{}~])[ -~]{1,1000}$/);
   });
 });

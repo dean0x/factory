@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { failure, type CliResult } from '../../src/cli/errors.js';
-import { endListLines, readEndList, type EndListRequest } from '../../src/commands/end-list.js';
+import { endListLines, listedJson, readEndList, type EndListRequest } from '../../src/commands/end-list.js';
 import type { Deps, RunOptions, RunOutput } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
@@ -226,6 +226,43 @@ describe('the list of what ends with the session', () => {
   it('keeps a row for a worker pane with no record', async () => {
     const made = await make({ workers: [], panes: [workerPane('alpha', { id: '%10', screen: EMPTY_BOX })] });
     expect((await cellsOf(made, 'alpha')).slice(2, 5)).toEqual(['not known', 'not known', 'not known']);
+  });
+});
+
+describe('the rows of the list for a JSON document', () => {
+  it('gives the whole row of the coordinator, of a worker with counts, with failed reads and in a folder', async () => {
+    const made = await make({
+      panes: [
+        workerPane('alpha', { id: '%10', screen: EMPTY_BOX }),
+        workerPane('beta', { id: '%11', screen: EMPTY_BOX }),
+        workerPane('gamma', { id: '%12', screen: draftScreen('a secret idea') }),
+      ],
+      copies: {
+        [COPY('alpha')]: { branch: 'worker/alpha', status: ' M a.ts\0?? b.ts\0 M c.ts\0', unpushed: '2' },
+        [COPY('beta')]: {},
+      },
+      events: { [NODE]: 'Stop', alpha: 'UserPromptSubmit' },
+    });
+    must(await writeWorkerRecord(made.deps, HOME, { id: 'gamma', folder: '/owner/work' }));
+    await counts(made, NODE, [task('monitor')], []);
+    await counts(made, 'alpha', [task('shell'), task('shell')], []);
+    const notKnown = { command: null, monitor: null, agent: null, wakeup: null, other: null };
+
+    expect(listedJson(await readEndList(made.deps, made.request))).toEqual([
+      {
+        session: 'coordinator', pane: '%13', state: 'idle', draft: false,
+        background: { command: 0, monitor: 1, agent: 0, wakeup: 0, other: 0 },
+      },
+      {
+        session: 'alpha', pane: '%10', state: 'busy', branch: { name: 'worker/alpha' }, changedFiles: 3, unpushedCommits: 2,
+        draft: false, background: { command: 2, monitor: 0, agent: 0, wakeup: 0, other: 0 },
+      },
+      {
+        session: 'beta', pane: '%11', state: 'unknown', branch: null, changedFiles: null, unpushedCommits: null,
+        draft: false, background: notKnown,
+      },
+      { session: 'gamma', pane: '%12', state: 'unknown', draft: true, background: notKnown },
+    ]);
   });
 });
 

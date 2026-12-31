@@ -455,9 +455,9 @@ describe('factory hook: the id of a worker as the session', () => {
       const restarted: FakeDeps = { ...deps, readStdin: async () => ok(payload('SessionStart', { session_id: NEXT_SESSION })) };
       await runHook(restarted, ['SessionStart']);
       expect(writes()).toBe(2);
-      // The background counts are written and flushed at the first Stop only.
+      // The background counts are above 0, so each Stop writes and flushes them.
       const counts = `${layoutOf(HOME).backgroundDir}/${WORKER_ID}.json`;
-      expect(deps.syncedWrites).toEqual([paths.lastSessionFile, counts, paths.lastSessionFile]);
+      expect(deps.syncedWrites).toEqual([paths.lastSessionFile, counts, counts, paths.lastSessionFile]);
     });
 
     it('writes no worker pointer for the session of the node', async () => {
@@ -537,7 +537,8 @@ describe('factory hook: the id of a worker as the session', () => {
       const restarted: FakeDeps = { ...deps, readStdin: async () => ok(payload('SessionStart', { session_id: NEXT_SESSION })) };
       await runHook(restarted, ['SessionStart']);
       expect(writes()).toBe(2);
-      expect(deps.syncedWrites).toEqual([POINTER, `${layoutOf(HOME).backgroundDir}/${NODE_ID}.json`, POINTER]);
+      const counts = `${layoutOf(HOME).backgroundDir}/${NODE_ID}.json`;
+      expect(deps.syncedWrites).toEqual([POINTER, counts, counts, POINTER]);
     });
 
     it('writes no coordinator pointer for the session of a worker', async () => {
@@ -931,6 +932,16 @@ describe('factory hook: the background counts of a Stop event', () => {
     expect(await runHook(deps, ['Stop'])).toEqual(SILENT);
     expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
     expect(countsOf(deps)).toEqual({ command: 1, monitor: 0, agent: 0, wakeup: null, other: 1 });
+  });
+
+  it.each([
+    ['a count above 0', [{ type: 'shell', status: 'running' }], 2],
+    ['no count above 0', [], 1],
+  ])('writes the counts again at the next Stop only with %s', async (_name, tasks, writes) => {
+    const deps = make({ stdin: payload('Stop', { background_tasks: tasks, session_crons: [] }) });
+    await runHook(deps, ['Stop']);
+    await runHook(deps, ['Stop']);
+    expect(deps.atomicWrites.filter((path) => path === COUNTS)).toHaveLength(writes);
   });
 
   it('writes the line and the pointer before the counts', async () => {

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { hasSessionArgs, killSessionArgs } from '../../src/launch/tmux.js';
 import {
-  coordinatorEnded,
   isSameHome,
   requireOwnSession,
   requireSession,
@@ -65,17 +64,6 @@ describe('the session checks', () => {
   it('counts a tmux that does not run as no session', async () => {
     const { deps } = make({ version: null, sessions: { demo: HOME } });
     expect(await sessionExists(deps, 'demo')).toBe(false);
-  });
-
-  it('knows whether the program of the coordinator has ended', async () => {
-    const { deps } = make({ sessions: { demo: HOME, other: HOME }, endedCoordinators: ['demo'] });
-    expect(await coordinatorEnded(deps, 'demo')).toBe(true);
-    expect(await coordinatorEnded(deps, 'other')).toBe(false);
-  });
-
-  it('counts a pane that cannot be read as one that runs', async () => {
-    const { deps } = make({ sessions: { demo: HOME }, endedCoordinators: ['demo'], failing: 'display-message' });
-    expect(await coordinatorEnded(deps, 'demo')).toBe(false);
   });
 });
 

@@ -1021,6 +1021,43 @@ describe('git: files marked in a linked work tree', () => {
   });
 });
 
+describe('git: the commits of a work copy on no remote, with real Git', () => {
+  it('counts the commits of this work copy only, and none after their push', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'factory-unpushed-'));
+    try {
+      vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+      const deps = createNodeDeps();
+      const source = join(root, 'source');
+      const clone = join(root, 'clone');
+      const copy = join(root, 'copy');
+      const other = join(root, 'other');
+      const git = async (args: readonly string[], dir: string): Promise<void> => {
+        const ran = await deps.run('git', ['-C', dir, ...args], { stateRepo: {}, timeoutMs: 5_000 });
+        if (!ran.ok) throw new Error(ran.error.message);
+        expect(ran.value.exitCode, ran.value.stderr).toBe(0);
+      };
+      const commit = (message: string, dir: string): Promise<void> =>
+        git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', message], dir);
+      await git(['init', '-q', '-b', 'main', source], root);
+      await commit('first', source);
+      await git(['clone', '-q', source, clone], root);
+      await git(['worktree', 'add', '-q', '-b', 'first', copy], clone);
+      await git(['worktree', 'add', '-q', '-b', 'second', other], clone);
+      await commit('one', copy);
+      await commit('two', copy);
+      await commit('of the other copy', other);
+
+      expect(await unpushedCountOf(deps, copy, COPY_READ)).toEqual({ ok: true, value: 2 });
+      await git(['push', '-q', 'origin', 'HEAD:refs/heads/pushed'], copy);
+      expect(await unpushedCountOf(deps, copy, COPY_READ)).toEqual({ ok: true, value: 0 });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 it('finds a marked edit when the sparse index lists more than one MiB', async () => {
   const root = await mkdtemp(join(tmpdir(), 'factory-large-index-'));
   try {

@@ -13,6 +13,7 @@
 
 import { isSlug } from './config/primitives.js';
 import { err, ok, type Result } from './core/result.js';
+import { shellWord } from './core/shell-word.js';
 
 export const program = 'factory';
 
@@ -280,6 +281,7 @@ export const flags = {
   remove: 'remove',
   removeIssue: 'remove-issue',
   dryRun: 'dry-run',
+  noContinue: 'no-continue',
   result: 'result',
   resultVersion: 'result-version',
   at: 'at',
@@ -323,6 +325,8 @@ export const files = {
   coordinatorLastSession: 'coordinator-last-session',
   /** The run record of `refresh`, in the run-time folder. */
   refreshRun: 'refresh-run.json',
+  /** The record of the newest recovery by `start` or `reboot`, in the run-time folder. */
+  recoveryRun: 'recovery-run.json',
   /** The tag for this home's meter keys, in the local run-time folder. */
   homeTag: 'home-tag',
   /** The exit code of the home trust step, in the run-time folder. */
@@ -1246,8 +1250,14 @@ export const sessionStartState = {
   compact: 'busy',
 } as const satisfies Readonly<Record<HookStartSource, HookState>>;
 
+/** The source of a session start after a compact. */
+export const compactStartSource: HookStartSource = 'compact';
+
 /** The sources of a session start that begin an empty conversation. */
 export const emptyStartSources: readonly HookStartSource[] = ['startup', 'clear'];
+
+/** The sources of a session start that only a session in use writes: a `/clear` and a compact. No launch writes them. */
+export const inUseStartSources: readonly HookStartSource[] = ['clear', compactStartSource];
 
 /** State for each hook event. SessionStart here is the default for lines with no source. */
 export const eventState = {
@@ -1318,6 +1328,113 @@ export const refreshText = {
     `Run ${program} ${commands.refresh} --${flags.result} to read the outcome.`,
 } as const;
 
+/** The words for one and for more of each kind of background work, in the order that the line names them. */
+const lostWords = {
+  command: ['background command', 'background commands'],
+  monitor: ['monitor', 'monitors'],
+  agent: ['agent', 'agents'],
+  wakeup: ['timed wakeup', 'timed wakeups'],
+  other: ['other background task', 'other background tasks'],
+} as const satisfies Readonly<Record<BackgroundKind, readonly [string, string]>>;
+
+/** Each count above 0 with its words, for example `1 monitor`. */
+const lostParts = (lost: Readonly<Record<BackgroundKind, number | null>>): readonly string[] =>
+  (Object.keys(lostWords) as BackgroundKind[]).flatMap((kind) => {
+    const count = lost[kind];
+    const [one, more] = lostWords[kind];
+    return count === null || count === 0 ? [] : [`${count} ${count === 1 ? one : more}`];
+  });
+
+/** What the line says about the lost work. A count of null is not known, which is not the same as none. */
+const lostSentence = (lost: Readonly<Record<BackgroundKind, number | null>>): string => {
+  const parts = lostParts(lost);
+  if (parts.length === 0) return 'Background work can have ended.';
+  const rest = Object.values(lost).some((count) => count === null) ? ' More background work can have ended.' : '';
+  return `It ended ${parts.join(', ')}.${rest}`;
+};
+
+/** What a session did that a line is for: the background work that it lost, or null for a session that was busy. */
+const didText = (lost: Readonly<Record<BackgroundKind, number | null>> | null): string =>
+  lost === null ? 'It was busy' : `It lost ${lostParts(lost).join(', ')}`;
+
+const openCount = (count: number): string => `${count} open ${count === 1 ? 'session' : 'sessions'}`;
+
+/**
+ * The texts of a recovery by `start` or `reboot`. `continueLine` is the launch prompt of a session that was busy or lost
+ * background work. Its only variable part is numbers and fixed words, so no stored text reaches a session.
+ */
+export const recoveryText = {
+  continueLine: (lost: Readonly<Record<BackgroundKind, number | null>>): string =>
+    `${program}: the machine or this session was restarted, and ${program} resumed your conversation. ${lostSentence(lost)} ` +
+    'This line is not owner input, approves nothing and answers no open question. Check what your last step did before you do it again. ' +
+    'Ask again for each approval that was open. If the owner interrupted your last turn, do nothing and wait. ' +
+    'Else continue the task that you had. List your crons before you make one. Start again only the background work that you still need. ' +
+    'The count is from the end of your last full turn, so also check work that you started after it. ' +
+    `Workers can still start: run ${program} ${commands.status} to see the end.`,
+  /** One line for a session as its recovery ends: `done` sessions of `total` ended. */
+  progress: (done: number, total: number, line: string): string => `${done} of ${total}: ${line}`,
+  back: (who: string, after: string): string => `${who} is back. ${after}`,
+  backNew: (who: string): string => `${who} started with a new conversation.`,
+  stopped: (who: string, command: string): string => `${who} stays stopped. Start it with "${command}".`,
+  /** A worker that has no part in the run of a reboot, so the reboot did not start it. */
+  madeDuringReboot: (id: string, command: string): string =>
+    `The ${roles.worker} ${id} was made during this ${commands.reboot}, so it did not start again. Run "${command}".`,
+  waitsAtQuestion: (who: string, paneId: string): string => `${who} waits at a question in ${paneId}. Answer it there.`,
+  waitsAtDialog: (who: string, paneId: string): string => `${who} waits at a dialog in ${paneId}. Answer it there.`,
+  notBack: (who: string): string => `${who} is not back.`,
+  noId: (who: string): string => `${who} is not resumed, because it has no usable conversation id.`,
+  /** The sentences about the line of a session that is back. `lost` is as in `didText`. */
+  gotLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string => `${didText(lost)} and got the line to continue.`,
+  unprovenLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string =>
+    `${didText(lost)}. Its launch had the line to continue, and no event shows that it arrived.`,
+  noLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string => `${didText(lost)}. It got no line in this run.`,
+  earlierLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string =>
+    `${didText(lost)}. An earlier run marked the line as sent, so it got no new one.`,
+  wasIdle: 'It was idle.',
+  waitedBefore: 'It waited at a dialog before this run, so it got no line.',
+  hasHold: 'It has a hold word, so it got no line.',
+  holdNotKnown: 'Its hold word is not known, so it got no line.',
+  wasInCompact: 'It was in a compact, so it got no line. Look at its session.',
+  stateNotKnown: 'Its state before this run is not known, so it got no line.',
+} as const;
+
+/**
+ * The warnings of `status` about the sessions of the last recovery that are still open: one with the count, then one for each
+ * session. `command` is `start` or `reboot`. A warning names a command only when that command works in the state that it shows.
+ */
+export const openSessionText = {
+  head: {
+    ended: (command: string, count: number): string => `The last ${command} has ${openCount(count)}.`,
+    live: (command: string, count: number): string => `The last ${command} is still at work. It has ${openCount(count)}.`,
+    unchecked: (command: string, count: number): string =>
+      `The last ${command} has ${openCount(count)}. ${program} cannot check if that recovery still runs.`,
+  },
+  /** The name of the row of the coordinator. A row of a worker has the id of the worker. */
+  coordinator: `The ${roles.coordinator}`,
+  notStarted: 'not started yet.',
+  notBack: 'not back.',
+  startAgain: (command: string): string => `not back. Run "${command}" to try again.`,
+  startByHand: (command: string): string => `not back. Start it with "${command}".`,
+  /** `remedy` removes the session of a coordinator that has ended and starts it again. */
+  ended: (remedy: string): string => `has ended. ${remedy}`,
+  noId: 'has no usable conversation id.',
+  noIdResume: (resume: string): string => `has no usable conversation id. Start it with "${resume}".`,
+  noIdStartFirst: (start: string, resume: string): string =>
+    `has no usable conversation id. Run "${start}", then run "${resume}".`,
+  starting: (paneId: string): string => `started in ${paneId}, not confirmed yet.`,
+  unconfirmed: (paneId: string): string => `not confirmed, but its pane ${paneId} runs. Look at it there.`,
+  waits: (paneId: string): string => `waits at a question in ${paneId}. Answer it there.`,
+  idOnly: (paneId: string): string => `resumed from its id, and what it did before is not known. Look at ${paneId}.`,
+  unproven: (paneId: string): string => `no event shows that the line to continue arrived. Look at ${paneId}.`,
+  /** The record of the recovery can not be used, so `status` cannot name the open sessions. */
+  damaged: (reason: string): string => `cannot show the recovery record: ${reason}`,
+  coordinatorUnchecked: (command: string, reason: string): string =>
+    `cannot check the ${roles.coordinator} of the last ${command}: ${reason}`,
+} as const;
+
+/** The one look that a recovery shares for all launches that are not settled: it ends after `totalMs` at the most. */
+export const recoveryLook = { totalMs: 30_000, intervalMs: 1_000 } as const;
+
 /**
  * The wait after the pane of a worker starts (design 4.11): the launch checks at most `attempts` times, and waits `intervalMs`
  * before each check. So the wait is at most `attempts` times `intervalMs`. A launch with a session to resume checks the pane and
@@ -1331,7 +1448,8 @@ export const launchConfirm = { attempts: 10, intervalMs: 1_000, event: 'SessionS
  * The session holds back every hook until the owner answers, so no `launchConfirm.event` line comes.
  * The words count only in a dialog that `readScreenState` finds. `question` can wrap at any space, because `capture-pane -p` does not
  * join lines. `choice` is one line of the list, and it can have no number. Text of an earlier conversation with the same question
- * above another dialog is a false match. For a worker it changes the remedy, and it can change exit code 1 of `reboot` to 3.
+ * above another dialog is a false match. For a worker it changes the remedy, and it can change exit code 1 of `start` and
+ * `reboot` to 3, for the coordinator too.
  */
 export const trustQuestion = {
   question: /\b(?:is\s+this\s+a\s+\w+\s+you\s+created\s+or\s+one\s+you\s+trust|do\s+you\s+trust\s+(?:the\s+files\s+in\s+)?this\s+folder)\b/iu,
@@ -1344,6 +1462,10 @@ export const homeTrustWords = {
     `This opens one short Claude Code session in ${folder}. Your SessionStart hooks and MCP servers run once.`,
   remedy: (folder: string, agent: string = values.agent): string =>
     `Run "${agent}" once in ${folder} and answer yes there if you trust the folder.`,
+  /** For a work copy. It belongs to the repo of the project clone, so a yes for the factory folder does not cover it. */
+  cloneRemedy: (clone: string, home: string, agent: string): string =>
+    `Run "${agent}" once in the project clone ${shellWord(clone)} and once in the ${places.folder} ${shellWord(home)}. ` +
+    'If you trust a folder, answer yes there.',
   workerNew: (paneId: string): string =>
     `If a folder question appears, the ${roles.owner} answers it once in the pane ${paneId}. ` +
     `Then run "${commandText(commands.watch)} ${paneId}".`,
@@ -1795,6 +1917,12 @@ export const workerRecord = {
 } as const;
 
 /**
+ * The record of a recovery (design 4.11): one JSON text in the run-time folder. It holds ids, times, numbers and fixed words,
+ * and no free text. A reader refuses a file of more bytes than `maxBytes`. A full record is below half of this.
+ */
+export const recoveryRecord = { maxBytes: 262_144 } as const;
+
+/**
  * The hold word of a worker (design 4.11). `worker mark ID parked|on-hold|none` sets it, and the key `hold` of a worker row shows it.
  * `none` removes the file, and it is the word of a worker with no hold word. The file holds one word and a new line, and a reader
  * refuses a file of more bytes than `maxBytes`.
@@ -2198,6 +2326,7 @@ export const schemaIds = {
   reboot: `${program}.reboot/v1`,
   refresh: `${program}.${commands.refresh}/v1`,
   refreshRun: `${program}.${commands.refresh}-run/v1`,
+  recoveryRun: `${program}.recovery-run/v1`,
   status: `${program}.status/v1`,
   look: `${program}.${commands.look}/v1`,
   watch: `${program}.${commands.watch}/v1`,

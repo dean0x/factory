@@ -4,6 +4,7 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFil
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { scaled } from './load.js';
+import { shellWord } from '../../src/core/shell-word.js';
 
 export const DIST = join(__dirname, '..', '..', 'dist', 'factory.js');
 
@@ -87,6 +88,17 @@ export const tmuxSocketOf = (root: string): string => join(tmuxDirOf(root), `tmu
 
 /** The shell line of a fake agent that shows an empty input box, so a start does not wait for a folder question. */
 export const INPUT_BOX = "printf '%s\\n' '────────' '❯\u00a0' '────────'";
+
+/**
+ * The shell lines of a fake agent that runs the SessionStart hook for a coordinator with no `--resume`, with a new session id, as
+ * the program does. `start` waits for that hook. `node` is the session marker of the coordinator.
+ */
+export const coordinatorStartHook = (node: string): readonly string[] => [
+  `case " $* " in *" --resume "*) ;; *) if [ "$FACTORY_SESSION" = ${node} ]; then`,
+  `  printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"startup"}' "$(${shellWord(process.execPath)} -p 'crypto.randomUUID()')" |`,
+  `    ${shellWord(process.execPath)} ${shellWord(DIST)} hook SessionStart`,
+  'fi ;; esac',
+];
 
 /** What the fake agent prints for `--version` in every sandbox: the oldest version that has the messages between sessions. */
 export const FAKE_AGENT_VERSION = '2.1.224 (Claude Code)';

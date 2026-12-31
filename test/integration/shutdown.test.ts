@@ -33,11 +33,13 @@ describe.skipIf(!hasTmux)('factory shutdown (built binary, separate tmux server)
   it('lists what ends: the dry run stops nothing, and a real run prints the list first and keeps its JSON', async () => {
     await lab.node();
     expect((await lab.event('alpha', 'UserPromptSubmit')).code).toBe(0);
+    const copy = join(lab.box.node, 'work-copies', 'web', 'alpha');
+    expect((await lab.box.git(copy, ['commit', '--allow-empty', '-q', '-m', 'work on no remote'])).code).toBe(0);
 
     const dry = await lab.factory('shutdown', ['--dry-run']);
     expect(dry.code, dry.stderr).toBe(0);
     expect(dry.stdout).toContain('Dry run: nothing stops and no file changes.\nThis ends the session demo:\n');
-    expect(dry.stdout).toMatch(/^alpha +busy +worker\/alpha +0 files +\d+ commits? /m);
+    expect(dry.stdout).toMatch(/^alpha +busy +worker\/alpha +0 files +1 commit /m);
     expect(await lab.hasSession('demo')).toBe(true);
     expect(await lab.workerPanes()).toHaveLength(2);
 

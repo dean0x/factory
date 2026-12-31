@@ -1,4 +1,4 @@
-import { unlink, writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { expectLaunchRule, hasTmux, isAlive, LIFECYCLE_CASE_MS, SESSIONS, useLab, waitUntilEnded, type Marker } from './lifecycle-lab.js';
@@ -50,6 +50,34 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     expect(isAlive(bystander)).toBe(true);
   }, LIFECYCLE_CASE_MS);
 
+  it('sends the continue line to a busy worker only, and the record of the run says so', async () => {
+    await lab.node();
+    expect((await lab.event('alpha', 'UserPromptSubmit')).code).toBe(0);
+
+    const result = await lab.factory('reboot');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Stopped the workers: alpha (it was busy), beta.');
+    expect(result.stderr).toContain('alpha is back. It was busy and got the line to continue.');
+    expect(result.stderr).toContain('beta is back. It was idle.');
+
+    const lineWords = async (marker: Marker): Promise<number> =>
+      (await lab.argvOf(marker)).filter((word) => word.startsWith('factory: ')).length;
+    expect(await lineWords('alpha')).toBe(1);
+    expect(await lineWords('beta')).toBe(0);
+    expect(await lineWords('demo')).toBe(0);
+    const record = JSON.parse(await readFile(join(lab.stateOf(), 'state', 'recovery-run.json'), 'utf8')) as {
+      readonly command: string;
+      readonly state: string;
+      readonly rows: readonly { readonly id: string; readonly line: string; readonly result: string }[];
+    };
+    expect({ command: record.command, state: record.state }).toEqual({ command: 'reboot', state: 'done' });
+    expect(record.rows.map(({ id, line, result: ended }) => ({ id, line, result: ended }))).toEqual([
+      { id: 'demo', line: 'none', result: 'back' },
+      { id: 'alpha', line: 'sent', result: 'back' },
+      { id: 'beta', line: 'none', result: 'back' },
+    ]);
+  }, LIFECYCLE_CASE_MS);
+
   it('stops and starts only the workers, and keeps the session and the coordinator pane, when it runs in a pane of the session', async () => {
     await lab.node();
     const coordinator = await lab.coordinatorPane();
@@ -94,6 +122,7 @@ describe.skipIf(!hasTmux)('factory reboot (built binary, separate tmux server)',
     await writeFile(join(lab.outDir, 'trust-question-demo'), '');
 
     const result = await lab.factory('reboot');
+    expect(result.code, result.stderr).toBe(3);
     const pane = await lab.coordinatorPane();
     expect(result.stderr).toContain(`The coordinator waits on a folder question. Answer the folder question in pane ${pane}.`);
   }, LIFECYCLE_CASE_MS);

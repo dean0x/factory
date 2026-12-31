@@ -442,7 +442,7 @@ describe('worker new: the work, in order', () => {
     expect(plainText(output)).toBe(
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\nIt runs in the pane %3 of the window workers.\n' +
         'If a folder question appears, the owner answers it once in the pane %3. Then run "factory watch %3". ' +
-        `Run "claude" once in ${HOME} and answer yes there if you trust the folder.\n`,
+        `Run "claude" once in the project clone /w/node/web and once in the factory folder ${HOME}. If you trust a folder, answer yes there.\n`,
     );
     expect(output.json).toEqual({
       schema: 'factory.worker-new/v1',
@@ -473,9 +473,11 @@ describe('worker new: a node on a layer of 2 or more holds workers', () => {
 });
 
 describe('worker new: the output is short', () => {
-  it('names the home trust step and the watch command', async () => {
+  it('names the trust step for the project clone and the factory folder, and the watch command', async () => {
     const output = await succeeded(make());
-    expect(plainText(output)).toContain(`Run "claude" once in ${HOME} and answer yes there if you trust the folder.`);
+    expect(plainText(output)).toContain(
+      `Run "claude" once in the project clone /w/node/web and once in the factory folder ${HOME}. If you trust a folder, answer yes there.`,
+    );
     expect(plainText(output)).toContain('Then run "factory watch %3".');
   });
 
@@ -534,7 +536,7 @@ describe('worker new --assignment: the source check and the copy', () => {
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\n' +
         'It runs in the pane %3 of the window workers.\n' +
         'If a folder question appears, the owner answers it once in the pane %3. Then run "factory watch %3". ' +
-        `Run "claude" once in ${HOME} and answer yes there if you trust the folder.\n` +
+        `Run "claude" once in the project clone /w/node/web and once in the factory folder ${HOME}. If you trust a folder, answer yes there.\n` +
         'Copied the assignment to .factory/workers/alpha/inbox/assignment.md.\n',
     );
     expect(withFile.json).toMatchObject({ assignment: ASSIGNMENT });
@@ -716,7 +718,9 @@ describe('worker new --in', () => {
     expect(gitCalls.map((call) => call.args[2]).filter((verb) => !['ls-files', 'check-ignore', 'rev-parse'].includes(verb ?? ''))).toEqual([]);
     expect(made.events.slice(before.events).some((event) => event.includes(EXCLUDE))).toBe(false);
     expect(result.text).toContain(`Settings file: ${FOLDER_SETTINGS}.`);
-    expect(result.text).toContain(`Run "claude" once in ${FOLDER}`);
+    expect(result.text).toContain(`Run "claude" once in ${FOLDER} and answer yes there if you trust the folder.`);
+    expect(result.text).not.toContain(`Run "claude" once in ${HOME}`);
+    expect(result.text).not.toContain('project clone');
     expect(result.text).not.toContain('Replaced');
   });
 
@@ -1860,18 +1864,60 @@ describe('worker stop: the stop mark', () => {
     expect(atSignal).toEqual([false]);
   });
 
-  it('stays a success when the mark can not be written, and warns that the next start starts the worker', async () => {
-    const made = await running();
-    const output = await stopped({ ...made, deps: withFailingWrites(made.deps, (path) => path === STOP_MARK) });
+  const MARK_FILE = '/w/node/.factory/workers/alpha/stopped';
+  const NOT_WRITTEN = `cannot write ${MARK_FILE}: disk full. The worker alpha has no stop mark, so "factory reboot", or ` +
+    '"factory start" after the tmux session of the node ended, starts it again. To keep it stopped, correct the cause ' +
+    'that the error names, then run "factory worker stop alpha" again.';
+
+  /** A successful stop with one warning. */
+  const stoppedWithWarning = async (made: Made, warning: string): Promise<void> => {
+    const output = await stopped(made);
     expect(output.failed).toBe(false);
     expect(made.deps.terminated).toEqual([ALPHA_PID]);
-    expect(output.warnings.join('\n')).toContain('The next "factory start" starts the worker alpha again.');
+    expect(output.warnings).toEqual([warning]);
+  };
+
+  it('says that the worker can start again when no mark holds, and a second stop writes the mark', async () => {
+    const made = await running();
+
+    await stoppedWithWarning({ ...made, deps: withFailingWrites(made.deps, (path) => path === MARK_FILE) }, NOT_WRITTEN);
+
+    expect((await stopped(made)).warnings).toEqual([]);
+    expect(await readStopMark(made.deps, HOME, 'alpha')).toEqual({ kind: 'stopped' });
+  });
+
+  it('says that the worker is marked, but that a power loss can remove the mark, when the mark is on the disk', async () => {
+    const made = await running();
+    // The new text is in the file, and only the flush of the folder fails.
+    const deps: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, writeTextAtomic: async (path, text, mode, sync) => {
+      const written = await made.deps.fs.writeTextAtomic(path, text, mode, sync);
+      return path === MARK_FILE ? failure(`cannot write ${path}: the folder was not flushed`) : written;
+    } } };
+
+    await stoppedWithWarning(
+      { ...made, deps },
+      `cannot write ${MARK_FILE}: the folder was not flushed. The worker alpha is marked as stopped, but a power loss can ` +
+        'remove the mark. To make the mark safe, correct the cause that the error names, then run ' +
+        '"factory worker stop alpha" again.',
+    );
+  });
+
+  it('says that the worker counts as stopped while the mark is damaged', async () => {
+    const made = await running();
+    made.deps.seedDir(MARK_FILE);
+
+    await stoppedWithWarning(
+      made,
+      `cannot write ${MARK_FILE}: EISDIR. The worker alpha counts as stopped because of the stop mark ${MARK_FILE}: ` +
+        'it is not a file. While this fault stays, "factory start" and "factory reboot" leave it stopped. To keep it ' +
+        'stopped, correct the cause that the error names, then run "factory worker stop alpha" again.',
+    );
   });
 
   it('warns about a mark that can not be written after a pane that does not close', async () => {
     const made = await running({ tmux: { panes: [alphaPane()], failing: 'kill-pane' } });
-    await stopFailed({ ...made, deps: withFailingWrites(made.deps, (path) => path === STOP_MARK) });
-    expect(made.deps.warned.join('\n')).toContain('The next "factory start" starts the worker alpha again.');
+    await stopFailed({ ...made, deps: withFailingWrites(made.deps, (path) => path === MARK_FILE) });
+    expect(made.deps.warned).toEqual([NOT_WRITTEN]);
   });
 });
 
@@ -2294,6 +2340,9 @@ describe('worker resume: the command says Resumed only when the session wrote it
       const error = await notConfirmed(made);
       expect(error.message).toContain(`the pane ${FIRST_NEW_PANE} of the worker alpha waits on a folder trust question`);
       expect(error.hint).toContain(`The owner answers each folder trust question in the pane ${FIRST_NEW_PANE}. Then run "factory watch ${FIRST_NEW_PANE}".`);
+      expect(error.hint).toContain(
+        `Run "claude" once in the project clone /w/node/web and once in the factory folder ${HOME}. If you trust a folder, answer yes there.`,
+      );
       expect(made.tmux.typed()).toEqual([]);
     },
   );

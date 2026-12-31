@@ -157,6 +157,7 @@ describe('layout', () => {
       heartbeatDir: '/h/node/.factory/state/heartbeat',
       backgroundDir: '/h/node/.factory/state/background',
       coordinatorLastSessionFile: '/h/node/.factory/state/coordinator-last-session',
+      recoveryRunFile: '/h/node/.factory/state/recovery-run.json',
       homeTrustFile: '/h/node/.factory/state/home-trust-done',
       locksDir: '/h/node/.factory/locks',
     });

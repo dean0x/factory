@@ -45,10 +45,10 @@ import { launchWorker, requireWorkerFolder, resumeLine, resumeWorker, type Worke
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
-import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
+import { branchOf, cloneOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
 import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
-import { writeStopMark } from '../workers/stop-mark.js';
+import { readStopMark, writeStopMark } from '../workers/stop-mark.js';
 import { deletedDraftLine, draftFields, stopDrafts, stopStateText, stopWorker, type StopOutcome } from '../workers/stop.js';
 import { resolveUsageTarget, type UsageCall, type UsageTargetOptions } from '../workers/usage-target.js';
 import { prepareLaunch } from './launch-checks.js';
@@ -138,7 +138,7 @@ const planCopy = (home: string, config: FactoryConfig, id: string, projectId: st
   return ok({
     id,
     project: project.id,
-    clone: resolve(home, project.path),
+    clone: cloneOf(home, project),
     workCopy: workCopyOf(home, project.id, id),
     branch: branchOf(id),
   });
@@ -345,6 +345,10 @@ const runNew = async (
   const { paneId, proxy, warnings } = made.value;
   const copy = assignment.value === null ? null : assignmentFileOf(home, id);
   const where = plan.folder === undefined ? `${relative(home, plan.workCopy)} on the branch ${plan.branch}` : plan.folder;
+  const { agent } = config.core.session;
+  const trustStep = plan.folder === undefined
+    ? homeTrustWords.cloneRemedy(plan.clone, home, agent)
+    : homeTrustWords.remedy(plan.folder, agent);
   const location = plan.folder === undefined
     ? { project: plan.project, workCopy: plan.workCopy, branch: plan.branch }
     : { project: null, folder: plan.folder };
@@ -353,7 +357,7 @@ const runNew = async (
     lines: [
       text(`Made the ${roles.worker} ${id} in ${where}.`),
       text(`It runs in the pane ${paneId} of the window ${tmuxNames.windowWorkers}.`),
-      text(`${homeTrustWords.workerNew(paneId)} ${homeTrustWords.remedy(plan.folder ?? home, config.core.session.agent)}`),
+      text(`${homeTrustWords.workerNew(paneId)} ${trustStep}`),
       ...(settings?.lines ?? []),
       ...(copy === null ? [] : [text(`Copied the assignment to ${relative(home, copy)}.`)]),
     ],
@@ -414,12 +418,33 @@ const stopOutput = (id: string, outcome: StopOutcome, warnings: readonly string[
   }
 };
 
+/** What is left after a write of the stop mark that failed, from a read of the mark, and the step that is correct then. */
+const unwrittenMarkText = async (deps: Deps, home: string, id: string): Promise<string> => {
+  const mark = await readStopMark(deps, home, id);
+  const worker = `The ${roles.worker} ${id}`;
+  const start = `"${commandText(commands.start)}"`;
+  const reboot = `"${commandText(commands.reboot)}"`;
+  const remedy = `correct the cause that the error names, then run "${commandText(`${commandLines.workerStop} ${id}`)}" again.`;
+  switch (mark.kind) {
+    case 'stopped':
+      return `${worker} is marked as stopped, but a power loss can remove the mark. To make the mark safe, ${remedy}`;
+    case 'damaged':
+      return `${asSentence(`${worker} counts as stopped because of ${mark.reason}`)} While this fault stays, ` +
+        `${start} and ${reboot} leave it stopped. To keep it stopped, ${remedy}`;
+    case 'none':
+      return `${worker} has no stop mark, so ${reboot}, or ${start} after the tmux session of the ${roles.node} ended, ` +
+        `starts it again. To keep it stopped, ${remedy}`;
+    default: {
+      const unreachable: never = mark;
+      return unreachable;
+    }
+  }
+};
+
 /** Writes the stop mark. The value is the warnings: a mark that can not be written does not undo the stop. */
 const markStopped = async (deps: Deps, home: string, id: string): Promise<readonly string[]> => {
   const written = await writeStopMark(deps, home, id);
-  return written.ok
-    ? []
-    : [`${asSentence(written.error.message)} The next "${commandText(commands.start)}" starts the ${roles.worker} ${id} again.`];
+  return written.ok ? [] : [`${asSentence(written.error.message)} ${await unwrittenMarkText(deps, home, id)}`];
 };
 
 /**

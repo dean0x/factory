@@ -204,6 +204,21 @@ const scanRepo = async (deps: Deps, home: string, projectPaths: readonly string[
   return { findings, tracked, capped };
 };
 
+/**
+ * Why a run may not use the files that the program keeps in the state folder, or null: git tracks a path of the folder, or nothing
+ * shows that it tracks none. A tracked file can come with a commit of another person.
+ */
+export const stateTrackedReason = async (deps: Deps, home: string): Promise<string | null> => {
+  const folder = `${dirs.state}/`;
+  const unchecked = (reason: string): string => `git cannot check if it tracks a path of ${folder}: ${reason}`;
+  const listed = await listTracked(deps, home);
+  if (!listed.ok) return unchecked(listed.error.message);
+  if (listed.value === null) return unchecked(`git cannot list the files that git tracks in ${home}`);
+  const { paths, reachedCap } = listed.value;
+  if (trackedProblems(paths, []).some(({ kind }) => kind === 'state-folder')) return `git tracks a path of the folder ${folder}`;
+  return reachedCap ? unchecked(`it tracks more than ${trackedFiles.maxCount} files`) : null;
+};
+
 // ---- The tracked text files: file URLs and user folder paths ----
 
 const named = (paths: readonly string[], one: string, many: string): string =>

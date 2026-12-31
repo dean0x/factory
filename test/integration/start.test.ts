@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, readdir, readFile, realpath, rm, stat, symlink, un
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { claudeFolderOf, DIST, INPUT_BOX, homeTrustWarning, makeSandbox, removeOpenSandboxes, saveConversation, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { claudeFolderOf, coordinatorStartHook, DIST, INPUT_BOX, homeTrustWarning, makeSandbox, removeOpenSandboxes, saveConversation, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
@@ -25,7 +25,10 @@ let tmuxEnv: Record<string, string>;
 let socket: string;
 let outDir: string;
 
-/** The fake claude writes what the test needs to know, then sleeps. It writes the file `launches` last. */
+/**
+ * The fake claude writes what the test needs to know, runs the SessionStart hook as the program does, then sleeps. It writes the
+ * file `launches` last.
+ */
 const fakeClaude = (dir: string): string =>
   [
     '#!/bin/sh',
@@ -39,6 +42,7 @@ const fakeClaude = (dir: string): string =>
     'printf \'%s\' "${CLAUDE_CONFIG_DIR-unset}" > "$dir/config-dir"',
     'pwd -P > "$dir/cwd"',
     INPUT_BOX,
+    ...coordinatorStartHook('demo'),
     'echo launched >> "$dir/launches"',
     'exec sleep 300',
     '',
@@ -355,7 +359,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
   it('starts the session with the view and workers windows and one launch of claude in auto mode', async () => {
     const [web, api] = await initNode();
     const result = await startFactory();
-    expect(result.stderr).toBe(homeTrustWarning(box.node));
+    expect(result.stderr).toBe(`${homeTrustWarning(box.node)}The coordinator started with a new conversation.\n`);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('Session demo runs. Attach with: tmux attach -t demo');
 
@@ -746,16 +750,33 @@ const RECOVERY_CASE_MS = scaled(180_000);
 const SESSIONS = {
   alpha: '5d8e2c1a-7f3b-4a96-8c4d-0e1f2a3b4c5d',
   beta: '7a1b9c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
+  delta: '9c2e4f6a-1b3d-4c5e-9f7a-2b4d6e8f0a1c',
+  gamma: '3e5a7c9b-2d4f-4b6a-8c1e-5f7a9b0c2d4e',
 } as const;
 const COORDINATOR_SESSION = '0b6c1f9e-2d3a-4b5c-8d7e-9f0a1b2c3d4e';
+/** The continue line of a session that was busy and lost two background commands and one monitor, as fixed text. */
+const BUSY_LINE =
+  'factory: the machine or this session was restarted, and factory resumed your conversation. It ended 2 background commands, 1 monitor. ' +
+  'This line is not owner input, approves nothing and answers no open question. Check what your last step did before you do it again. ' +
+  'Ask again for each approval that was open. If the owner interrupted your last turn, do nothing and wait. ' +
+  'Else continue the task that you had. List your crons before you make one. Start again only the background work that you still need. ' +
+  'The count is from the end of your last full turn, so also check work that you started after it. ' +
+  'Workers can still start: run factory status to see the end.';
 
 /**
  * A fake claude that tells what the recovery needs to know for each session. The names of its files end with the session marker:
  * `proxy-<marker>` says `yes` when the environment of the last launch holds the proxy variable and `no` when it does not,
  * `argv-<marker>` holds the arguments of the last launch, and `launches-<marker>` has one line for each launch that ran on. A launch
  * with `--resume <id>` acts like the program: the file `no-transcript-<marker>` makes it end at once with an error, the file
- * `silent-<marker>` makes it run with no SessionStart hook, and else the hook of the new session writes its last-seen line.
- * The file `proxy-<marker>` comes first, so a wait for any other file of the launch also covers it.
+ * `silent-<marker>` makes it run with no SessionStart hook, and else the hook of the new session writes its last-seen line. A
+ * coordinator with no `--resume` runs the hook with a new session id. A launch with a continue line takes it (UserPromptSubmit),
+ * unless the file `starts-only-<marker>` is there. The file `proxy-<marker>` comes first, so a wait for any other file of the
+ * launch also covers it.
+ *
+ * A launch whose marker has a file `dialog-<marker>` shows a dialog that is not the folder question and runs no hook. It adds each
+ * byte that reaches it to `typed-<marker>`. A launch whose marker has a file `lock-state-<marker>` waits for the second launch of
+ * the coordinator, then takes the write bit from the run-time folder of the state, before its hooks run. So no later write of the
+ * recovery record can succeed, and the test gives the bit back.
  */
 const recoveringClaude = (dir: string): string =>
   [
@@ -764,17 +785,36 @@ const recoveringClaude = (dir: string): string =>
     'if [ -n "${ANTHROPIC_BASE_URL+x}" ]; then echo yes > "$dir/proxy-$FACTORY_SESSION"; else echo no > "$dir/proxy-$FACTORY_SESSION"; fi',
     'printf \'%s\\n\' "$@" > "$dir/argv-$FACTORY_SESSION"',
     'resume=""',
+    'line=no',
     'prev=""',
     'for arg in "$@"; do',
     '  if [ "$prev" = "--resume" ]; then resume="$arg"; fi',
+    '  case "$arg" in "factory: "*) line=yes ;; esac',
     '  prev="$arg"',
     'done',
     'if [ -n "$resume" ] && [ -e "$dir/no-transcript-$FACTORY_SESSION" ]; then',
     '  echo "No conversation found with session ID: $resume" >&2',
     '  exit 1',
     'fi',
-    'if [ -n "$resume" ] && [ ! -e "$dir/silent-$FACTORY_SESSION" ]; then',
-    `  printf '{"session_id":"%s","hook_event_name":"SessionStart"}' "$resume" | '${process.execPath}' '${DIST}' hook SessionStart`,
+    'if [ -e "$dir/dialog-$FACTORY_SESSION" ]; then',
+    "  printf '%s\\n' '────────' ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' '' ' Enter to confirm · Esc to cancel'",
+    '  stty raw -echo',
+    '  echo launched >> "$dir/launches-$FACTORY_SESSION"',
+    '  exec cat >> "$dir/typed-$FACTORY_SESSION"',
+    'fi',
+    'if [ -e "$dir/lock-state-$FACTORY_SESSION" ]; then',
+    '  step=0',
+    `  while [ "$(wc -l < "$dir/launches-demo")" -lt 2 ] && [ "$step" -lt ${POLL_STEPS} ]; do sleep ${POLL_STEP_MS / 1000}; step=$((step + 1)); done`,
+    '  chmod 500 "$FACTORY_HOME/.factory/state"',
+    'fi',
+    'session=$resume',
+    `if [ -z "$session" ] && [ "$FACTORY_SESSION" = demo ]; then session=$('${process.execPath}' -p 'crypto.randomUUID()'); fi`,
+    'hook() {',
+    `  printf '{"session_id":"%s","hook_event_name":"%s"}' "$session" "$1" | '${process.execPath}' '${DIST}' hook "$1"`,
+    '}',
+    'if [ -n "$session" ] && [ ! -e "$dir/silent-$FACTORY_SESSION" ]; then',
+    '  hook SessionStart',
+    '  if [ "$line" = yes ] && [ ! -e "$dir/starts-only-$FACTORY_SESSION" ]; then hook UserPromptSubmit; fi',
     'fi',
     INPUT_BOX,
     'echo launched >> "$dir/launches-$FACTORY_SESSION"',
@@ -784,14 +824,18 @@ const recoveringClaude = (dir: string): string =>
 
 const stateOf = (): string => join(box.node, '.factory');
 
+/** One hook event of a session, as Claude Code sends it. */
+const hookEvent = (marker: string, session: string, name: string, input: Readonly<Record<string, unknown>> = {}): Promise<RunResult> =>
+  box.run(['hook', name], {
+    cwd: box.node,
+    env: { FACTORY_HOME: box.node, FACTORY_SESSION: marker },
+    input: JSON.stringify({ session_id: session, hook_event_name: name, ...input }),
+  });
+
 /** The SessionStart hook of a session: it writes the pointer and the last-seen line, as the hook of the program does. */
 const sessionStarted = async (marker: string, session: string): Promise<RunResult> => {
   await saveConversation(box, session);
-  return box.run(['hook', 'SessionStart'], {
-    cwd: box.node,
-    env: { FACTORY_HOME: box.node, FACTORY_SESSION: marker },
-    input: JSON.stringify({ session_id: session, hook_event_name: 'SessionStart' }),
-  });
+  return hookEvent(marker, session, 'SessionStart');
 };
 
 /** The arguments of the last launch of the program with this session marker. */
@@ -828,10 +872,39 @@ const workerPanes = async (): Promise<string[]> =>
 const hasWorkerPane = async (id: string): Promise<boolean> => (await workerPanes()).some((line) => line.endsWith(` ${id}`));
 
 const pointerOf = (id: string): string => join(stateOf(), 'workers', id, 'last-session');
+const coordinatorPointer = (): string => join(stateOf(), 'state', 'coordinator-last-session');
+
+const recordFile = (): string => join(stateOf(), 'state', 'recovery-run.json');
+
+/** The parts of the recovery record that these cases read. */
+const recordOf = async () =>
+  JSON.parse(await readFile(recordFile(), 'utf8')) as {
+    readonly command: string;
+    readonly state: string;
+    readonly rows: readonly {
+      readonly id: string;
+      readonly session_id: string | null;
+      readonly before: string;
+      readonly line: string;
+      readonly result: string;
+      readonly lost: Readonly<Record<string, number | null>>;
+    }[];
+  };
+
+/** The words of the launch of a session that are a continue line. */
+const linesOf = async (marker: string): Promise<string[]> => (await argvOf(marker)).filter((word) => word.startsWith('factory: '));
+
+/** Make one more worker with its first launch, and give its session a line. */
+const addWorker = async (id: keyof typeof SESSIONS, ...where: readonly string[]): Promise<void> => {
+  const made = await box.run(['worker', 'new', '--home', box.node, id, ...where, '--yes'], { env: tmuxEnv });
+  expect(made.code, made.stderr).toBe(0);
+  await waitForFile(`launches-${id}`);
+  expect((await sessionStarted(id, SESSIONS[id])).code).toBe(0);
+};
 
 /**
  * Make the node, start its session, and make the workers alpha and beta. The fake claude is the one that acts on `--resume`.
- * The programs of the first launches write no line, so the test calls `sessionStarted` for each session that has one.
+ * The programs of the first worker launches write no line, so the test calls `sessionStarted` for each session that has one.
  */
 const recoveringNode = async (): Promise<void> => {
   const source = await box.makeProject('web');
@@ -854,12 +927,22 @@ const recoveringNode = async (): Promise<void> => {
   }
 };
 
-/** The node of `recoveringNode`, with a session for each worker, and then the tmux server is gone: only `start` can bring the session back. */
-const killedServer = async ({ coordinator = true }: { coordinator?: boolean } = {}): Promise<void> => {
+/**
+ * The node of `recoveringNode`, with a session for each worker, and then the tmux server is gone: only `start` can bring the
+ * session back. `before` runs while the server still runs.
+ */
+const killedServer = async (
+  { coordinator = true, before }: { coordinator?: boolean; before?: () => Promise<void> } = {},
+): Promise<void> => {
   await recoveringNode();
   expect((await sessionStarted('alpha', SESSIONS.alpha)).code).toBe(0);
   expect((await sessionStarted('beta', SESSIONS.beta)).code).toBe(0);
   if (coordinator) expect((await sessionStarted('demo', COORDINATOR_SESSION)).code).toBe(0);
+  else await unlink(coordinatorPointer());
+  await before?.();
+  // The server that ends is the server of this test.
+  const running = await tmux(['display-message', '-p', '#{socket_path}']);
+  expect(await realpath(running.stdout.trim())).toBe(await realpath(socket));
   await stopServer();
 };
 
@@ -869,7 +952,11 @@ describe.skipIf(!hasTmux)(
     it('resumes the coordinator and each worker with its own session id despite the folder warning', async () => {
       await killedServer();
       const again = await startFactory();
-      expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
+      expect({ code: again.code, stderr: again.stderr }).toEqual({
+        code: 0,
+        stderr: `${homeTrustWarning(box.node)}1 of 2: alpha is back. It was idle.\n2 of 2: beta is back. It was idle.\n` +
+          'The coordinator is back. It was idle.\n',
+      });
       expect(again.stdout).toContain('The coordinator resumes its earlier conversation.');
       expect(again.stdout).toContain('Resumed the workers: alpha, beta.');
       expect(resumeIdOf(await argvOf('demo'))).toBe(COORDINATOR_SESSION);
@@ -884,7 +971,11 @@ describe.skipIf(!hasTmux)(
     it('starts a new conversation for the coordinator when it has no pointer', async () => {
       await killedServer({ coordinator: false });
       const again = await startFactory();
-      expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
+      expect({ code: again.code, stderr: again.stderr }).toEqual({
+        code: 0,
+        stderr: `${homeTrustWarning(box.node)}1 of 2: alpha is back. It was idle.\n2 of 2: beta is back. It was idle.\n` +
+          'The coordinator started with a new conversation.\n',
+      });
       expect(again.stdout).not.toContain('The coordinator resumes');
       // The first launch of the setup also wrote files with no `--resume` and no proxy: only the second launch can pass the checks.
       await waitForLaunches('demo', 2);
@@ -895,7 +986,7 @@ describe.skipIf(!hasTmux)(
 
     it('starts a new conversation for the coordinator, with one warning that names the pointer file, for a pointer that holds no session id', async () => {
       await killedServer({ coordinator: false });
-      const pointer = join(stateOf(), 'state', 'coordinator-last-session');
+      const pointer = coordinatorPointer();
       await writeFile(pointer, 'junk\n', { mode: 0o600 });
       const again = await startFactory();
       expect(again.code, again.stderr).toBe(0);
@@ -909,12 +1000,169 @@ describe.skipIf(!hasTmux)(
       expect((await tmux(['has-session', '-t', '=demo'])).code).toBe(0);
     }, RECOVERY_CASE_MS);
 
-    it('skips a worker that has no pointer with one warning, resumes the other worker, keeps the session and exits 0', async () => {
+    it('brings each session back with its id, sends one line to the busy worker only, keeps a stopped worker stopped, and launches nothing at a second start', async () => {
+      const folder = join(box.root, 'own-folder');
+      const markFile = (): string => join(stateOf(), 'workers', 'gamma', 'stopped');
+      await mkdir(folder);
+      await killedServer({
+        before: async () => {
+          await addWorker('gamma', '--project', 'web');
+          // A folder of the person: factory made no work copy for this worker.
+          await addWorker('delta', '--in', folder);
+          const stopped = await box.run(['worker', 'stop', '--home', box.node, 'gamma'], { env: tmuxEnv });
+          expect(stopped.code, stopped.stderr).toBe(0);
+          // The last full turn of alpha had two background commands and one monitor. Then a new prompt made it busy.
+          const task = (type: string) => ({ type, status: 'running' });
+          expect((await hookEvent('alpha', SESSIONS.alpha, 'Stop', {
+            background_tasks: [task('shell'), task('shell'), task('monitor')],
+            session_crons: [],
+          })).code).toBe(0);
+          expect((await hookEvent('alpha', SESSIONS.alpha, 'UserPromptSubmit')).code).toBe(0);
+        },
+      });
+      const mark = await readFile(markFile(), 'utf8');
+
+      const again = await startFactory();
+
+      expect({ code: again.code, stderr: again.stderr }).toEqual({
+        code: 0,
+        stderr: `${homeTrustWarning(box.node)}1 of 4: alpha is back. It was busy and got the line to continue.\n` +
+          '2 of 4: beta is back. It was idle.\n3 of 4: delta is back. It was idle.\n' +
+          '4 of 4: gamma stays stopped. Start it with "factory worker resume gamma".\nThe coordinator is back. It was idle.\n',
+      });
+      const launched = ['demo', 'alpha', 'beta', 'delta'] as const;
+      for (const marker of launched) await waitForLaunches(marker, 2);
+      expect(resumeIdOf(await argvOf('demo'))).toBe(COORDINATOR_SESSION);
+      for (const id of ['alpha', 'beta', 'delta'] as const) expect(resumeIdOf(await argvOf(id))).toBe(SESSIONS[id]);
+      expect(await linesOf('alpha')).toEqual([BUSY_LINE]);
+      for (const marker of ['demo', 'beta', 'delta']) expect(await linesOf(marker)).toEqual([]);
+      const paths = await tmux(['list-panes', '-t', '=demo:workers', '-F', '#{@worker} #{pane_current_path}']);
+      expect(paths.stdout.split('\n')).toContain(`delta ${await realpath(folder)}`);
+      expect(await hasWorkerPane('gamma')).toBe(false);
+      expect(await readFile(markFile(), 'utf8')).toBe(mark);
+      await waitForLaunches('gamma', 1);
+      expect(await readFile(join(outDir, 'launches-gamma'), 'utf8')).toBe('launched\n');
+
+      const record = await recordOf();
+      expect({ command: record.command, state: record.state }).toEqual({ command: 'start', state: 'done' });
+      expect(record.rows.map(({ id, session_id, before, line, result }) => [id, session_id, before, line, result])).toEqual([
+        ['demo', COORDINATOR_SESSION, 'prompt', 'none', 'back'],
+        ['alpha', SESSIONS.alpha, 'busy', 'sent', 'back'],
+        ['beta', SESSIONS.beta, 'prompt', 'none', 'back'],
+        ['delta', SESSIONS.delta, 'prompt', 'none', 'back'],
+        ['gamma', null, 'unknown', 'none', 'stopped'],
+      ]);
+      expect(record.rows[1]?.lost).toEqual({ command: 2, monitor: 1, agent: 0, wakeup: 0, other: 0 });
+
+      const panes = await paneSnapshot();
+      const stored = await readFile(recordFile(), 'utf8');
+      const argv = await Promise.all(launched.map(argvOf));
+      const second = await startFactory();
+      expect({ code: second.code, stderr: second.stderr }).toEqual({ code: 0, stderr: '' });
+      expect(second.stdout).toContain('The worker gamma stays stopped. Start it with "factory worker resume gamma".');
+      // A launch makes its pane before the command ends, so the same panes mean that nothing was launched.
+      expect(await paneSnapshot()).toBe(panes);
+      expect(await readFile(recordFile(), 'utf8')).toBe(stored);
+      expect(await Promise.all(launched.map(argvOf))).toEqual(argv);
+    }, RECOVERY_CASE_MS);
+
+    it('names the pane of a worker that shows a dialog, types nothing in it and exits 3', async () => {
+      await killedServer();
+      await writeFile(join(outDir, 'dialog-beta'), '');
+
+      const again = await startFactory();
+
+      expect(again.code, again.stderr).toBe(3);
+      const pane = (await workerPanes()).find((line) => line.endsWith(' beta'))?.split(' ')[0] ?? '';
+      expect(pane).toMatch(/^%\d+$/);
+      expect(again.stderr).toContain(`2 of 2: beta waits at a dialog in ${pane}. Answer it there.\n`);
+      expect(again.stdout).toContain('Resumed the workers: alpha.');
+      expect((await recordOf()).rows.map(({ id, result }) => [id, result])).toEqual([['demo', 'back'], ['alpha', 'back'], ['beta', 'waits']]);
+      await waitForLaunches('beta', 2);
+      // The key of the test is the first byte that the program ever reads, so factory typed nothing before it.
+      expect((await tmux(['send-keys', '-t', pane, '-l', 'x'])).code).toBe(0);
+      expect(await waitForFile('typed-beta')).toBe('x');
+    }, RECOVERY_CASE_MS);
+
+    it('says that a result is not stored, and then launches nothing twice and sends no second line', async () => {
+      const lineFile = join(stateOf(), 'state', 'heartbeat', SESSIONS.beta);
+      const runtime = join(stateOf(), 'state');
+      await killedServer({
+        before: async () => {
+          expect((await hookEvent('beta', SESSIONS.beta, 'UserPromptSubmit')).code).toBe(0);
+        },
+      });
+      const busyLine = await readFile(lineFile, 'utf8');
+      await writeFile(join(outDir, 'lock-state-beta'), '');
+
+      // The folder gets its write bit back also when the run fails, so that the removal of the sandbox works.
+      const first = await startFactory().finally(() => chmod(runtime, 0o700));
+
+      expect(first.code, first.stderr).toBe(0);
+      expect(first.stderr).toContain('warning: The recovery record is not up to date for the worker beta: ');
+      expect(first.stderr).toContain('warning: The recovery record is not marked as done: ');
+      expect(first.stderr).toContain('2 of 2: beta is back. It was busy and got the line to continue.\n');
+      const record = await recordOf();
+      expect({ state: record.state, beta: record.rows.filter(({ id }) => id === 'beta').map(({ line, result }) => [line, result]) })
+        .toEqual({ state: 'running', beta: [['sent', 'pending']] });
+      await waitForLaunches('beta', 2);
+      expect(await linesOf('beta')).toHaveLength(1);
+
+      const panes = await paneSnapshot();
+      const second = await startFactory();
+      expect({ code: second.code, stderr: second.stderr }).toEqual({ code: 0, stderr: '' });
+      expect(await paneSnapshot()).toBe(panes);
+
+      // The worst case for a second line: the launch wrote no event, so the last event is the one that got the line.
+      await unlink(join(outDir, 'lock-state-beta'));
+      const beta = (await workerPanes()).find((line) => line.endsWith(' beta'))?.split(' ')[0] ?? '';
+      expect((await tmux(['kill-pane', '-t', beta])).code).toBe(0);
+      await writeFile(lineFile, busyLine);
+      const third = await startFactory();
+      expect(third.code, third.stderr).toBe(0);
+      expect(third.stderr).toContain('1 of 1: beta is back. It was busy. An earlier run marked the line as sent, so it got no new one.\n');
+      await waitForLaunches('beta', 3);
+      expect(resumeIdOf(await argvOf('beta'))).toBe(SESSIONS.beta);
+      expect(await linesOf('beta')).toEqual([]);
+    }, RECOVERY_CASE_MS);
+
+    it('sends no second line to a session that only started after its line, and says that the line is marked as sent', async () => {
+      await killedServer({
+        before: async () => {
+          expect((await hookEvent('demo', COORDINATOR_SESSION, 'UserPromptSubmit')).code).toBe(0);
+          expect((await hookEvent('alpha', SESSIONS.alpha, 'UserPromptSubmit')).code).toBe(0);
+        },
+      });
+      const busy = ['demo', 'alpha'] as const;
+      for (const marker of busy) await writeFile(join(outDir, `starts-only-${marker}`), '');
+
+      const first = await startFactory();
+      expect(first.code, first.stderr).toBe(0);
+      for (const marker of busy) await waitForLaunches(marker, 2);
+      for (const marker of busy) expect(await linesOf(marker)).toHaveLength(1);
+
+      expect((await tmux(['kill-session', '-t', '=demo'])).code).toBe(0);
+      const second = await startFactory();
+
+      expect(second.code, second.stderr).toBe(0);
+      for (const marker of busy) await waitForLaunches(marker, 3);
+      expect(resumeIdOf(await argvOf('demo'))).toBe(COORDINATOR_SESSION);
+      expect(resumeIdOf(await argvOf('alpha'))).toBe(SESSIONS.alpha);
+      for (const marker of busy) expect(await linesOf(marker)).toEqual([]);
+      expect(second.stderr).toContain('alpha is back. It was busy. An earlier run marked the line as sent, so it got no new one.\n');
+      expect(second.stderr).toContain(
+        'The coordinator is back. It was busy. An earlier run marked the line as sent, so it got no new one.\n',
+      );
+      expect((await recordOf()).rows.filter(({ id }) => id !== 'beta').map(({ id, before, line }) => [id, before, line]))
+        .toEqual([['demo', 'busy', 'sent'], ['alpha', 'busy', 'sent']]);
+    }, RECOVERY_CASE_MS);
+
+    it('skips a worker that has no pointer with one warning, resumes the other worker, keeps the session and exits 1', async () => {
       await killedServer();
       await unlink(pointerOf('beta'));
       const again = await startFactory();
-      expect(again.code, again.stderr).toBe(0);
-      const warnings = again.stderr.split('\n').filter((line) => line.includes('beta'));
+      expect(again.code, again.stderr).toBe(1);
+      const warnings = again.stderr.split('\n').filter((line) => line.startsWith('warning: ') && line.includes('beta'));
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain(pointerOf('beta'));
       expect(warnings[0]).toContain('factory worker resume beta');
@@ -929,12 +1177,12 @@ describe.skipIf(!hasTmux)(
     it.each([
       ['a session that can not be loaded', 'no-transcript-beta'],
       ['a session that writes no line', 'silent-beta'],
-    ])('warns with the worker, does not try again, goes on, keeps the session and exits 0, for %s', async (_name, flag) => {
+    ])('warns with the worker, does not try again, goes on, keeps the session and exits 1, for %s', async (_name, flag) => {
       await killedServer();
       await writeFile(join(outDir, flag), '');
       const again = await startFactory();
-      expect(again.code, again.stderr).toBe(0);
-      expect(again.stderr.split('\n').filter((line) => line.includes('beta'))).toHaveLength(1);
+      expect(again.code, again.stderr).toBe(1);
+      expect(again.stderr.split('\n').filter((line) => line.startsWith('warning: ') && line.includes('beta'))).toHaveLength(1);
       expect(again.stdout).toContain('Resumed the workers: alpha.');
       expect(resumeIdOf(await argvOf('alpha'))).toBe(SESSIONS.alpha);
       await expectRule('alpha');
@@ -942,12 +1190,12 @@ describe.skipIf(!hasTmux)(
       expect((await tmux(['has-session', '-t', '=demo'])).code).toBe(0);
     }, RECOVERY_CASE_MS);
 
-    it('starts no pane for a work copy with a settings file that is not JSON, warns with the file, resumes the other worker and exits 0', async () => {
+    it('starts no pane for a work copy with a settings file that is not JSON, warns with the file, resumes the other worker and exits 1', async () => {
       await killedServer();
       const settings = join(box.node, 'work-copies', 'web', 'beta', '.claude', 'settings.local.json');
       await writeFile(settings, '{ not JSON');
       const again = await startFactory();
-      expect(again.code, again.stderr).toBe(0);
+      expect(again.code, again.stderr).toBe(1);
       expect(again.stderr).toContain('work-copies/web/beta/.claude/settings.local.json');
       expect(again.stdout).toContain('Resumed the workers: alpha.');
       expect(resumeIdOf(await argvOf('alpha'))).toBe(SESSIONS.alpha);

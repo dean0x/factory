@@ -21,7 +21,7 @@ import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
-import { startsSessions, withProgram } from '../helpers/worker-program.js';
+import { startsSessions, withCoordinator, withProgram } from '../helpers/worker-program.js';
 
 const HOME = '/w/node';
 const SESSION = '0b9f3c1e-5d2a-4e7b-9c10-a1b2c3d4e5f6';
@@ -68,7 +68,8 @@ const make = async (config = sampleConfig(), running = true) => {
       return call.args[1] === layout.stateDir ? git.handler(call) : exited(0);
     },
   });
-  const deps = withProgram(base, log, startsSessions(HOME, { [SESSION]: 'alpha' }));
+  const workers = withProgram(base, log, startsSessions(HOME, { [SESSION]: 'alpha' }));
+  const deps = withCoordinator(workers, config.core.node.id);
   for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
   seedConfig(deps, HOME, config);
   seedBlocks(deps, config);

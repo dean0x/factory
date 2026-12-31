@@ -100,7 +100,7 @@ const readEnds = async (deps: Deps, home: string, owner: string, workerId: strin
   const pointer = await readSessionPointer(deps, home, workerId);
   // An empty id is the id of no session, so it gives counts that are not known.
   const sessionId = pointer.ok && pointer.value.state === 'found' ? pointer.value.sessionId : '';
-  return readBackground(deps, home, owner, sessionId);
+  return (await readBackground(deps, home, owner, sessionId)).counts;
 };
 
 /** An ended program has no input box. */

@@ -2,28 +2,39 @@
 
 ## [Unreleased]
 
-`shutdown` now lists what ends before it stops a session. A worker that you stopped stays stopped. After a sudden power loss, Factory can find a conversation again.
+`shutdown` now lists what ends before it stops a session. After a restart, `start` brings the sessions back, and a session that was busy or lost background work goes on by itself. `start` now ends with an error code when a session did not come back. A worker that you stopped stays stopped. After a sudden power loss, Factory can find a conversation again.
 
 **To update**
 
-Install the new version: `npm install --global @dean0x/factory@latest`. This release changes no agent text, so `factory upgrade` is not necessary. Workers that you stopped with 0.12.0 come back one time, at the next `start` that resumes workers or at the next `reboot`. To keep such a worker stopped, run `factory worker stop ID` for it before that.
+Install the new version: `npm install --global @dean0x/factory@latest`. This release changes no agent text, so `factory upgrade` is not necessary. Workers that you stopped with 0.12.0 come back one time, at the next `start` that resumes workers or at the next `reboot`. To keep such a worker stopped, run `factory worker stop ID` for it before that. If a script reads the exit code of `start` or `reboot`, see "Changed". `start` and `reboot` can now start model turns. To prevent that, add `--no-continue`.
 
 ### Added
 
 - `shutdown` lists what ends before the first stop: the state of each session, its branch, changed files, commits that are on no remote, a draft that was not sent and the background work. `shutdown --dry-run` shows the same list and stops nothing.
 - At the end of each turn, Factory counts the background commands, monitors, agents and timed wakeups of a session. It keeps kinds and numbers only. The list of `shutdown` shows these counts. They are from the end of the last full turn, so the list can name work that already ended.
+- After a restart, `start` and `reboot` send one line to a session that was in the middle of a turn or lost background work. The line has fixed text, kinds and numbers, and it approves nothing. A session gets at most one line for each last event. `--no-continue` sends no line.
+- `start` and `reboot` print one line for each session as its start ends. They keep a record in `.factory/state/recovery-run.json`. `status` names each session of it that is not back, or that you must look at. A run that cannot keep the record prints the same lines and sends no line to a session.
+- `start` names each child node that does not run, with the command that starts it.
 
 ### Changed
 
-- A worker that you stop with `worker stop` stays stopped. `start` leaves it stopped and names `factory worker resume ID`.
-- `reboot` leaves a stopped worker stopped. With `--json`, `start` and `reboot` list these workers in `workers.stopped`.
+- `factory start` and `factory reboot` no longer start a worker that a person stopped with `worker stop`. They name `factory worker resume ID`. With `--json`, they list these workers in `workers.stopped`.
+- Without an attach, `start` now exits with code 1 when a session did not come back or a recorded worker has no usable id. It exits with code 3 when each of these sessions waits at a question or a dialog. This applies to a new session and, for the open sessions of the last recovery, to a session that runs. In a session that runs, a session with a live pane counts when it waits or no event confirms it. Before, `start` exited with code 0.
+- `reboot` uses these codes also for the coordinator, outside the session, and for a recorded worker with no usable id. Before, only a worker that did not start again changed the code.
+- A second `start` starts the workers of the last recovery that are still not back, when they have no live pane and no stop mark.
+- A worker that you make while a `reboot` outside the session runs does not start in that `reboot`. `reboot` names it with `factory worker resume ID` and exits with code 1.
+- `start` says that the coordinator has ended also when its pane is gone.
+- While another `start` or `reboot` is at work, `reboot` stops nothing and starts nothing, and `start` starts no session and no worker.
+- With `--json`, `reboot` adds `coordinatorEnded`, and `start` gives it also for a new session. `coordinatorResumed` is now `true` only when the coordinator is back.
+- When a session waits at a dialog that is not the folder question, `worker resume`, `restart` and `refresh` name the dialog. Their exit codes stay. With `--json`, the error of `worker resume` and `restart` then has the code `dialog-wait`.
 - Before Factory starts a worker, it reads the panes again. If the worker has a live pane, no second pane starts.
+- When a worker of a project waits at a folder question, the help text names the project clone and the factory folder, and so does the output of `worker new`. Before, they named only the factory folder.
 - The line that `refresh` gives a session tells it to list its crons first, and to make only the missing ones.
 - `dismiss` also removes the stop mark and the background counts of the worker.
 
 ### Fixed
 
-- A last-seen line that a power loss left empty, cut or gone no longer loses the conversation. `start`, `reboot` and `worker resume` resume it by the saved session id, when Factory finds that conversation and no other session has the id.
+- A last-seen line that a power loss left empty, cut or gone no longer loses the conversation. `start`, `reboot` and `worker resume` resume it by the saved session id, when Factory finds that conversation and no other session has the id. That session gets no line.
 - `restart` and `refresh` do not resume such a line. They name `factory worker stop ID` and `factory worker resume ID`, which continue the conversation. `restart` stops nothing. `refresh` leaves that worker as it is and restarts the others.
 - Factory flushes the worker record and the saved session ids to the disk, so a power loss is less likely to damage them.
 - Before `start`, `reboot` or `worker resume` starts a new conversation in place of a saved one, it prints the saved session id that it does not use.

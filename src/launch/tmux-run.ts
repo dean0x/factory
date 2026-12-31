@@ -3,7 +3,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
 import { commands, commandText, keys, places, roles } from '../names.js';
-import { coordinatorEndedArgs, hasSessionArgs, showHomeArgs, type TmuxArgs } from './tmux.js';
+import { hasSessionArgs, showHomeArgs, type TmuxArgs } from './tmux.js';
 
 const TMUX_TIMEOUT_MS = 15_000;
 const MAX_DETAIL_CHARS = 200;
@@ -33,12 +33,6 @@ export const tmuxStep = async (deps: Deps, args: TmuxArgs): Promise<CliResult<st
 export const sessionExists = async (deps: Deps, id: string): Promise<boolean> => {
   const result = await tmuxCall(deps, hasSessionArgs(id));
   return result.ok && result.value.exitCode === 0;
-};
-
-/** True when the program of the coordinator pane has ended. A pane that cannot be read counts as one that runs. */
-export const coordinatorEnded = async (deps: Deps, id: string): Promise<boolean> => {
-  const result = await tmuxCall(deps, coordinatorEndedArgs(id));
-  return result.ok && result.value.exitCode === 0 && result.value.stdout.trim() === '1';
 };
 
 /** The session is of this home when its option holds this home, also through a link. */

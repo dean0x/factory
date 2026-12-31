@@ -11,7 +11,7 @@ import {
   startSteps,
   type TmuxArgs,
 } from '../../src/launch/tmux.js';
-import { INPUT_BOX, makeSandbox, removeOpenSandboxes, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
+import { coordinatorStartHook, INPUT_BOX, makeSandbox, removeOpenSandboxes, tmuxSocketOf, type RunResult, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 const tmuxVersion = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).stdout ?? '';
@@ -156,6 +156,7 @@ const fakeClaude = (dir: string): string =>
     '#!/bin/sh',
     `printf '%s\\n' "$FACTORY_HOME" >> '${join(dir, 'homes')}'`,
     `pwd -P >> '${join(dir, 'folders')}'`,
+    ...coordinatorStartHook('demo'),
     INPUT_BOX,
     'exec sleep 300',
     '',

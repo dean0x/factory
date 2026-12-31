@@ -40,7 +40,7 @@ import { layoutOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { removeBackground } from './background.js';
 import { readOwnLastSeen, removeLastSeen } from './last-seen.js';
-import { removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
+import { cloneOf, removeWorkerRecord, workCopyOf, type WorkerRemainder } from './registry.js';
 import { deletedDraftLine, requireOtherPane, stopDrafts, stopStateText, stopWorker, type StopOutcome } from './stop.js';
 import { moveWorkerFiles, moveWorkerFilesBack, stayText, type KeptFiles } from './worker-files.js';
 
@@ -332,7 +332,7 @@ export const lookAtWorkCopy = async (
   if (project === undefined) {
     return failure(`the project ${projectId} of the ${roles.worker} ${id} is not in the config of this ${roles.node}`, `Add the project to the config. ${again}`);
   }
-  const clone = resolve(home, project.path);
+  const clone = cloneOf(home, project);
   if (!(await isWorkTreeRoot(deps, clone))) {
     return failure(`the clone of the project ${projectId} (${clone}) is not a git work tree`, `Clone the repo of the project into that folder. ${again}`);
   }

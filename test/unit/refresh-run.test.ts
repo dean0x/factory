@@ -6,6 +6,7 @@ import { failure, type CliResult } from '../../src/cli/errors.js';
 import { paneListArgs } from '../../src/launch/tmux.js';
 import { refreshRunPath, refreshText, refreshWait, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
+import { lookAtCoordinator, watchCoordinator } from '../../src/workers/confirm.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import {
   cancelRefreshRun, claimRefreshRun, readRefreshRun, scheduleRefreshRun, updateRefreshRun, type RefreshWorkerPlan,
@@ -704,6 +705,12 @@ describe('refresh runner', () => {
     const lab = await make({ workerHook, tmux: { newPaneScreen: recordedScreen('add-folder') } });
     const record = await finish(lab);
     expect(record.outcomes).toEqual([expect.objectContaining({ status: 'trust-wait', remedy: expect.stringContaining('answers each folder trust question') })]);
+    expect(record.outcomes).toEqual([expect.objectContaining({
+      remedy: expect.stringContaining(
+        'Run "claude" once in the project clone /test/node/web and once in the factory folder /test/node. ' +
+          'If you trust a folder, answer yes there.',
+      ),
+    })]);
     expect(lab.deps.terminated).toEqual([WORKER_PID]);
     expect(lab.log.typed()).toEqual([]);
   });
@@ -721,6 +728,33 @@ describe('refresh runner', () => {
     expect(remedy).toContain(`pane ${lab.coordinator.id}`);
     expect(remedy).toContain('Check that the coordinator continues its task.');
     expect(refreshExitCode(run)).toBe(3);
+    expect(lab.log.typed()).toEqual([]);
+  });
+
+  it('names the coordinator pane when a dialog holds its continue line, and types nothing', async () => {
+    const lab = await make({ events: {}, coordinatorHook: 'SessionStart' });
+    lab.onRun(async (call) => found(call, 'capture-pane') ? exited(0, recordedScreen('permission')) : undefined);
+    const record = await finish(lab);
+    expect(record.outcomes).toEqual([{
+      role: 'coordinator', id: NODE, status: 'fault',
+      warning: `coordinator ${NODE}: the coordinator waits at a dialog in the pane ${lab.coordinator.id}`,
+      remedy: COORDINATOR_RECOVERY,
+    }]);
+    expect(refreshExitCode(record)).toBe(1);
+    expect(lab.log.typed()).toEqual([]);
+  });
+
+  it.each([null, 'SessionStart'] as const)('names the worker pane when a dialog holds its continue line and hooks give %s', async (workerHook) => {
+    const lab = await make({ workerHook, tmux: { newPaneScreen: recordedScreen('permission') } });
+    const record = await finish(lab);
+    expect(record.outcomes[0]).toEqual({
+      role: 'worker', id: 'alpha', status: 'fault',
+      warning: expect.stringMatching(
+        /^worker alpha: resume not confirmed: the pane %\d+ of the worker alpha waits at a dialog, so factory cannot confirm its continue line$/,
+      ),
+      remedy: WORKER_RECOVERY,
+    });
+    expect(refreshExitCode(record)).toBe(1);
     expect(lab.log.typed()).toEqual([]);
   });
 
@@ -820,5 +854,101 @@ describe('refresh runner', () => {
     });
     expect(value(await actCoordinator(lab.deps, lab.request))).toEqual({ role: 'coordinator', id: NODE, status: 'resumed' });
     expect(lab.atStop[0]).toMatchObject({ acting: NODE, actingRole: 'coordinator' });
+  });
+});
+
+describe('one look at the coordinator pane of a launch, with no wait', () => {
+  /** The pane of the coordinator, whose line has the event, and a launch that started before that line. */
+  const launch = async (event: HookEvent, screen?: string) => {
+    const lab = await make({ events: {} });
+    const launchedAt = lab.deps.now().getTime() - 1;
+    await hook(lab.deps, COORDINATOR, NODE, event);
+    if (screen !== undefined) lab.onRun(async (call) => found(call, 'capture-pane') ? exited(0, screen) : undefined);
+    return { lab, request: { home: HOME, config: CONFIG, paneId: lab.coordinator.id, launchedAt } };
+  };
+
+  it.each(['UserPromptSubmit', 'PreToolUse', 'Stop', 'Notification'] as const)('confirms a session whose line has %s', async (event) => {
+    const { lab, request } = await launch(event);
+    expect(await lookAtCoordinator(lab.deps, request)).toEqual({ ok: true, value: { kind: 'confirmed' } });
+    expect(lab.deps.sleeps).toEqual([]);
+  });
+
+  it.each([
+    ['folder-question', 'Notification', recordedScreen('trust')],
+    ['folder-question', 'SessionStart', recordedScreen('trust')],
+    ['dialog', 'SessionStart', recordedScreen('permission')],
+  ] as const)('gives %s for a line with %s, and types nothing', async (kind, event, screen) => {
+    const { lab, request } = await launch(event, screen);
+    expect(await lookAtCoordinator(lab.deps, request)).toEqual({ ok: true, value: { kind } });
+    expect(lab.deps.sleeps).toEqual([]);
+    expect(lab.log.typed()).toEqual([]);
+  });
+
+  it('gives not-yet for a session that only started', async () => {
+    const { lab, request } = await launch('SessionStart');
+    expect(await lookAtCoordinator(lab.deps, request)).toMatchObject({ ok: true, value: { kind: 'not-yet' } });
+  });
+
+  it('gives not-yet for a line from before the launch', async () => {
+    const { lab, request } = await launch('Stop');
+    expect(await lookAtCoordinator(lab.deps, { ...request, launchedAt: lab.deps.now().getTime() })).toMatchObject({
+      ok: true, value: { kind: 'not-yet' },
+    });
+  });
+
+  it('gives ended for a pane that still runs the program that the launch replaces', async () => {
+    const { lab, request } = await launch('Stop');
+    expect(await lookAtCoordinator(lab.deps, { ...request, replacedPid: COORDINATOR_PID })).toEqual({
+      ok: true, value: { kind: 'ended', life: 'other' },
+    });
+  });
+
+  it('gives ended for a pane that is not the coordinator pane', async () => {
+    const { lab, request } = await launch('Stop');
+    expect(await lookAtCoordinator(lab.deps, { ...request, paneId: '%99' })).toEqual({ ok: true, value: { kind: 'ended', life: 'gone' } });
+  });
+});
+
+describe('the wait for the coordinator of a new session', () => {
+  /** The pane of the coordinator with a launch that started now, and no event of the session yet. */
+  const launch = async (screen?: string) => {
+    const lab = await make({ events: {} });
+    const launchedAt = lab.deps.now().getTime();
+    if (screen !== undefined) lab.onRun(async (call) => found(call, 'capture-pane') ? exited(0, screen) : undefined);
+    return { lab, request: { home: HOME, config: CONFIG, paneId: lab.coordinator.id, launchedAt } };
+  };
+
+  it('confirms a launch with no line by its SessionStart', async () => {
+    const { lab, request } = await launch();
+    lab.onSleep(async () => { await hook(lab.deps, COORDINATOR, NODE, 'SessionStart'); });
+    expect(await watchCoordinator(lab.deps, { ...request, noLine: true })).toEqual({ ok: true, value: { kind: 'confirmed' } });
+    expect(lab.deps.sleeps).toHaveLength(1);
+  });
+
+  it('does not confirm a launch with a line by its SessionStart alone, and says that the session started', async () => {
+    const { lab, request } = await launch();
+    lab.onSleep(async () => { await hook(lab.deps, COORDINATOR, NODE, 'SessionStart'); });
+    expect(await watchCoordinator(lab.deps, request)).toMatchObject({ ok: true, value: { kind: 'not-yet', started: true } });
+    expect(lab.deps.sleeps).toHaveLength(10);
+  });
+
+  it('says that no session started, after 10 waits, for a launch with no line and no event', async () => {
+    const { lab, request } = await launch();
+    lab.onSleep(async () => {});
+    expect(await watchCoordinator(lab.deps, { ...request, noLine: true })).toEqual({
+      ok: true, value: { kind: 'not-yet', reason: 'the session wrote no SessionStart line', started: false },
+    });
+    expect(lab.deps.sleeps).toHaveLength(10);
+  });
+
+  it.each([
+    ['folder-question', recordedScreen('trust')],
+    ['dialog', recordedScreen('permission')],
+  ] as const)('ends at the first look at %s, and types nothing', async (kind, screen) => {
+    const { lab, request } = await launch(screen);
+    lab.onSleep(async () => {});
+    expect(await watchCoordinator(lab.deps, { ...request, noLine: true })).toEqual({ ok: true, value: { kind } });
+    expect(lab.deps.sleeps).toHaveLength(1);
+    expect(lab.log.typed()).toEqual([]);
   });
 });
