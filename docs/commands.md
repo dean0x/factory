@@ -313,17 +313,18 @@ These sessions get no line:
 - A session that resumes by the id of its pointer file only, or that starts a new conversation.
 - A session whose state is not known.
 
-Factory marks the line as sent before it starts the pane. So a session gets at most one line for each last event, also after a second `start` or `reboot`. A line that did not arrive is not sent again, and `status` names that session. `--no-continue` on `start` or `reboot` sends no line, and Factory does not send that line later.
+Factory marks the line as sent before it starts the pane. So a session gets at most one line for each last event, also after a second `start` or `reboot`. A line that did not arrive is not sent again, and `status` names that session. After a line, a session that wrote nothing more, or only started again, gets no second line. `--no-continue` on `start` or `reboot` sends no line, and Factory does not send that line later.
 
 In these cases no session gets a line, and a warning gives the reason:
 
 - Git tracks a path of `.factory/state/`.
 - The factory folder is not the top of a Git work tree, the Git check fails, or Git tracks too many files to check.
+- Factory cannot list the workers before the start. It lists them again, and when that works, each worker still starts.
 - Factory cannot write the record of the recovery.
 - The record is damaged. Factory replaces it, and only this run sends no line.
 - Factory cannot check if an earlier recovery still runs, and no session runs.
 
-In the first three cases, the run writes no record. `start` and `reboot` still print one line for each session and use the same exit codes. They read no background count, so the line for a session that only lost background work says `It was idle.` `status` shows nothing of that run.
+In the first four cases, the run writes no record. `start` and `reboot` still print one line for each session and use the same exit codes. They read no background count, so the line for a session that only lost background work says `It was idle.` `status` shows nothing of that run.
 
 **The record.** `start` and `reboot` write `.factory/state/recovery-run.json`. For each session it holds ids, times, counts and fixed words, such as the result. It holds no text of a session. The next recovery replaces it, and `status` reads it. If another `start` or `reboot` of this factory is still at work, `start` starts no session and exits with code 1.
 
@@ -333,19 +334,23 @@ In the first three cases, the run writes no record. `start` and `reboot` still p
 
 One run asks each proxy once.
 
-When the session runs already, `start` finishes the open workers of the last recovery. A worker is open when the record shows that it is not back: it did not start yet, did not come back, waits, or had no usable id. `start` starts each open worker that has no live pane and no stop mark, with its line under the rules above. It never starts the coordinator. It starts no other worker. It warns once and names each other recorded worker that has no live pane and no stop mark, with the command that starts it (`factory worker resume ID`). It names each stopped worker on a line of its own. With `--json`, `workersWithoutPane` lists both kinds.
+When the session runs already, `start` starts the workers of the last recovery that are still not back (see "Show the status"). Each must have no live pane and no stop mark. Each gets its line under the rules above. `start` never starts the coordinator. It starts no other worker. So a worker that was back and then lost its pane does not start here. It warns once and names each other recorded worker that has no live pane and no stop mark, with the command that starts it (`factory worker resume ID`). It names each stopped worker on a line of its own. With `--json`, `workersWithoutPane` lists both kinds.
+
+If you close the pane of a worker that is not back before it works, the next `start` takes this as a crash and starts it again. To keep a worker stopped, use `factory worker stop ID`. A dialog counts as work, but a folder question does not. So if the pane of a worker at a dialog is gone, `start` only names the worker.
 
 A session with a live pane is not started again. If it waits at a question or a dialog, or if no event confirms it, `start` names it with its pane and counts it as not back. `start` decides this as `status` does, so a question that you answered does not count. A session that is back and only needs a look does not count.
 
-While another recovery is at work, this `start` starts no worker and says so. It also starts none from the record when it cannot check if that recovery still runs, or when the Git check of `.factory/state/` does not pass. The exit code of this `start` counts only sessions of the last recovery: the open workers, an ended coordinator whose row is open, and the sessions with a live pane that are not back. While another recovery is at work, the sessions with a live pane do not count. An open worker counts also when `start` cannot check if the earlier recovery still runs.
+While another recovery is at work, this `start` starts no worker and says so. It also starts none from the record when it cannot check if that recovery still runs, when it cannot read the panes of the workers, when it cannot write the record, or when the Git check of `.factory/state/` does not pass.
 
-With `--json`, `coordinatorResumed` is `true` only when the coordinator is back. `coordinatorEnded` is `true` when the coordinator pane no longer runs its program, and the key is there only then.
+In a session that runs, the exit code counts only sessions of the last recovery: those that are not back, and those with a live pane that wait or that no event confirms. A worker or a coordinator that was back and then ended before it worked does not count. While another recovery is at work, its workers and live panes do not count. When the Git check does not pass, no session counts.
+
+With `--json`, `coordinatorResumed` is `true` only when the coordinator is back. `coordinatorEnded` is `true` when the coordinator has ended: its program ended, or its pane is gone. The key is there only then.
 
 A tmux session of the same name that belongs to another factory folder stops `start` with exit code 3, and the remedy names `factory shutdown` in the folder that owns the session.
 
 A real `start` also makes the folder `.factory/reviews/` if it is missing. A new folder has mode 700. It is for the review results that the coordinator keeps, and for the inbox and the notes of a dismissed worker. No command deletes it, and the state repo ignores it. `--dry-run` makes no folder.
 
-A second `start` starts no second coordinator. It attaches to the session. If the program of the coordinator has ended, `start` says so and names the commands that remove the session and start it again. `--dry-run` prints the tmux calls and starts no session.
+A second `start` starts no second coordinator. It attaches to the session. If the coordinator has ended, because its program ended or its pane is gone, `start` says so and names the commands that remove the session and start it again. `--dry-run` prints the tmux calls and starts no session.
 
 `start` also names each child node that answers and does not run: `The child ID does not run. Start it with "factory start --home DIR".` It starts no child. This check takes at most 5 seconds, and a check that does not end in time names none.
 
@@ -880,7 +885,7 @@ factory worker resume alpha
 
 The new program continues the earlier conversation of the worker, with `--resume`, when the worker has a valid last-seen line. When the line is empty, cut or gone, the command can resume by the id of the pointer file only (see "Start a factory"). Else, with no valid line, the command starts a new conversation and prints one warning. The warning says that the earlier conversation is NOT resumed, why, and that a new conversation starts.
 
-Each command that starts a worker reads the panes again directly before it makes the pane. If a live pane of the worker exists, no pane starts, and the message names that pane. The command then removes the stop mark. If it cannot remove the mark, no pane starts, and the message names the file to remove. `start`, `reboot` and `refresh` do not start a worker that its mark holds, so that mark stays.
+Each command that starts a worker reads the panes again directly before it makes the pane. If a live pane of the worker exists, no pane starts, and the message names that pane. `restart`, `worker new` and `worker resume` then remove the stop mark. If one of them cannot remove it, no pane starts, and the message names the file to remove. `start`, `reboot` and `refresh` remove no mark. They do not start a worker that its mark holds. When later work cancelled a mark, they start the worker, and the old mark stays with no effect.
 
 A resume with `--resume` prints "Resumed" only after the new session proves itself. The command checks up to 10 times, one second apart. At each check, the pane must still run the launch of the worker, and the last-seen line of the worker must hold the event `SessionStart`, written after the start, with the id of the worker as its session marker. The exit codes are these:
 
@@ -978,7 +983,9 @@ Then it ends the session as `shutdown` does and starts it again with the recover
 
 `reboot` brings back each session as `start` does (see "Start a factory"): the same lines, the same line to a session and the same record. It writes the record before the first stop. After the stops, it reads the state of each session again, so a session gets the line for what it did up to its stop. `--no-continue` sends no line. If another `start` or `reboot` of this factory is still at work, `reboot` stops nothing and starts nothing, and exits with code 1. It does the same when the session runs and Factory cannot check that. The message then names the next step.
 
-`reboot` warns for each session that it cannot confirm. If a worker or the coordinator waits at a folder question or at another dialog, `reboot` names the session and pane. Answer it there. After a folder question, run `factory watch %PANE` in the background. `reboot` does not attach, so its exit code always reports the result. It exits with code 1 when a session did not come back or a recorded worker has no usable id. It exits with code 3 when each of these sessions waits at a question or a dialog. Outside the session, the coordinator counts too. Inside the session, the coordinator stays, so it does not count. With `--json`, `coordinatorEnded` is `true` when the pane of the new coordinator no longer runs its program, and the key is there only then.
+If you make a worker while a `reboot` outside the session runs, `reboot` does not start it. It names the worker with the command that starts it, and exits with code 1.
+
+`reboot` warns for each session that it cannot confirm. If a worker or the coordinator waits at a folder question or at another dialog, `reboot` names the session and pane. Answer it there. After a folder question, run `factory watch %PANE` in the background. `reboot` does not attach, so its exit code always reports the result. It exits with code 1 when a session did not come back or a recorded worker has no usable id. It exits with code 3 when each of these sessions waits at a question or a dialog. Outside the session, the coordinator counts too. Inside the session, the coordinator stays, so it does not count. With `--json`, `coordinatorEnded` is `true` when the new coordinator has ended: its program ended, or its pane is gone. The key is there only then.
 
 `factory refresh` applies an update to a factory that runs. It restarts the live workers first, then the coordinator in its own pane. It keeps the tmux session, each conversation and each pane's launch `PATH`. If a pane has no launch `PATH`, refresh leaves that pane open. It does not start workers that have no live pane. A worker that it cannot restart gives a warning, for example a worker with no session id. For a lost last-seen line whose conversation is on disk, the warning names `factory worker stop ID`, then `factory worker resume ID`. The other sessions restart. If the state of a worker or the coordinator is not known, `refresh` leaves that session open and names it. The other sessions can restart. A skip gives exit code 1 on a completed run.
 
