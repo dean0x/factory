@@ -323,7 +323,7 @@ In these cases no session gets a line, and a warning gives the reason:
 - The record is damaged. Factory replaces it, and only this run sends no line.
 - Factory cannot check if an earlier recovery still runs, and no session runs.
 
-In the first three cases there is no record. Then `start` and `reboot` print no line for each session, and `status` names no open session.
+In the first three cases, the run writes no record. Then `start` and `reboot` print no line for each session, and `status` shows nothing of that run.
 
 **The record.** `start` and `reboot` write `.factory/state/recovery-run.json`. For each session it holds ids, times, counts and fixed words, such as the result. It holds no text of a session. The next recovery replaces it, and `status` reads it. If another `start` or `reboot` of this factory is still at work, `start` starts no session and exits with code 1.
 
