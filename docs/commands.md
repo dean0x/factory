@@ -308,7 +308,7 @@ These sessions get no line:
 - A session that was idle and lost no background work that Factory counted.
 - A session that waited at a dialog.
 - A session that was in a compact. `start` names it, so look at it.
-- A worker with a hold word, or with a hold word that Factory cannot read.
+- A worker with a hold word (`parked` or `on-hold`), or with a hold word that Factory cannot read.
 - A stopped worker.
 - A session that resumes by the id of its pointer file only, or that starts a new conversation.
 - A session whose state is not known.
