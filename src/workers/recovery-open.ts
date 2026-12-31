@@ -4,10 +4,10 @@ import { eventAfter, type LastSeen } from './last-seen.js';
 import type { RecoveryOwner, RecoveryRecord, RecoveryRow } from './recovery-record.js';
 
 /**
- * Which sessions of the last recovery are still open (design 4.11), and the warnings about them. A row of the record is about its
- * session at `launched_at`. Each read decides it again from the row, the live pane of the session and its last event, and for an
- * answered question one look at the pane, which the caller does (`atInputBox`). This module reads and writes nothing. A warning
- * holds only fixed words, ids from the registry and pane ids from tmux.
+ * Which sessions of the last recovery are still open (design 4.11), and the warnings about them. Each read decides a row of the
+ * record again from the row, the live pane of the session and its last event, and for an answered question one look at the pane,
+ * which the caller does (`atInputBox`). An event or a finished turn counts only when it is new for the row (`newAfter`). This
+ * module reads and writes nothing. A warning holds only fixed words, ids from the registry and pane ids from tmux.
  */
 
 /** What shows now of one session. */
@@ -41,7 +41,7 @@ export type PaneSession = RecoveryOwner & {
   readonly kind: PaneKind;
   readonly paneId: string;
   /**
-   * Only on a `waits` session whose last event since its launch is `SessionStart`. An answered question can leave only that event,
+   * Only on a `waits` session whose last event is a new `SessionStart`. An answered question can leave only that event,
    * so one look at the pane decides: what the session is when the pane shows the input box, or null for closed.
    */
   readonly atInputBox?: 'unproven' | 'id-only' | null;
@@ -54,21 +54,30 @@ export type OpenSession = (RecoveryOwner & { readonly kind: NoPaneKind }) | Pane
 const launchedByRun = ({ launched_at: launchedAt }: RecoveryRow, record: RecoveryRecord): boolean =>
   launchedAt !== null && Date.parse(launchedAt) >= record.started_at_ms;
 
-/** What the last-seen line shows since the launch of the session. */
+/**
+ * The time after which an event or a finished turn is new for the row: the later of its launch and of the event that the row was
+ * decided from. A row with neither takes the start of the run. A later run can copy a row into its record, so the start of a run
+ * is no limit for a row that has a time of its own.
+ */
+const newAfter = ({ launched_at: launchedAt, event_at: eventAt }: RecoveryRow, record: RecoveryRecord): number => {
+  const times = [launchedAt, eventAt].flatMap((time) => (time === null ? [] : [Date.parse(time)]));
+  return times.length === 0 ? record.started_at_ms : Math.max(...times);
+};
+
+/** What the last-seen line shows that is new for the row. */
 interface Since {
-  /** The last event is after the launch. */
+  /** The last event is new. */
   readonly event: boolean;
-  /** The session did more than start: a later event that is not the start of a launch, or a turn that finished. */
+  /** The session did more than start: a new event that is not the start of a launch, or a new finished turn. */
   readonly worked: boolean;
-  /** The last event is a `SessionStart` after the launch. */
+  /** The last event is a new `SessionStart`. */
   readonly started: boolean;
-  /** The last event is a `Notification` after the launch: a dialog waits now. */
+  /** The last event is a new `Notification`: a dialog waits now. */
   readonly dialog: boolean;
 }
 
-/** A row with no launch takes the start of the run: a later event is of a launch by hand. */
-const sinceLaunch = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null): Since => {
-  const since = row.launched_at === null ? record.started_at_ms : Date.parse(row.launched_at);
+const sinceRow = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null): Since => {
+  const since = newAfter(row, record);
   if (line === null) return { event: false, worked: false, started: false, dialog: false };
   const event = eventAfter(line, since);
   const name = line[lastSeen.keys.event];
@@ -79,8 +88,9 @@ const sinceLaunch = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | 
   return { event, worked, started: event && name === 'SessionStart', dialog: event && name === 'Notification' };
 };
 
-/** Why a person must look at a session that is back, or null. */
-const doubtOf = ({ line, before, event_at: eventAt }: RecoveryRow): 'unproven' | 'id-only' | null => {
+/** Why a person must look at a session that is back, or null. A new conversation has nothing more to prove. */
+const doubtOf = ({ session_id: sessionId, line, before, event_at: eventAt }: RecoveryRow): 'unproven' | 'id-only' | null => {
+  if (sessionId === null) return null;
   if (line === 'sent') return 'unproven';
   // A line with no event also shows nothing of what the session did before.
   return before === 'id-only' || (before === 'unknown' && eventAt === null) ? 'id-only' : null;
@@ -88,17 +98,23 @@ const doubtOf = ({ line, before, event_at: eventAt }: RecoveryRow): 'unproven' |
 
 /**
  * The kind of a row whose session has a live pane, or null for a row that is closed. A pane of a `pending` row can be from before
- * the run: with no launch in the record, or after a `reboot` that did not launch the session. That session did not stop.
+ * the run: with no launch in the record, or after a `reboot` that did not launch the session. That session did not stop. A
+ * `SessionStart` alone ends no doubt (`doubtOf`), so such a session stays open. While the run is live, such a `pending` one
+ * shows as `starting`.
  */
 const withPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null, run: RunState): PaneKind | null => {
-  const { event, worked, dialog } = sinceLaunch(row, record, line);
+  const { event, worked, dialog } = sinceRow(row, record, line);
   switch (row.result) {
     case 'pending': {
       const older = !launchedByRun(row, record) && (row.launched_at === null || record.command === commands.reboot);
-      if (older || event) return null;
-      return run === 'live' ? 'starting' : 'unconfirmed';
+      if (older || worked) return null;
+      if (!event) return run === 'live' ? 'starting' : 'unconfirmed';
+      const doubt = doubtOf(row);
+      return doubt !== null && run === 'live' ? 'starting' : doubt;
     }
     case 'not-back':
+      if (worked) return null;
+      return event ? doubtOf(row) : 'unconfirmed';
     case 'no-id':
     case 'new':
       return event ? null : 'unconfirmed';
@@ -116,24 +132,29 @@ const withPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | nul
 };
 
 /**
- * The kind of a row whose session has no live pane, or null. A session that was back and worked is stopped now, as the table shows
- * it. One that did not work yet stays open while the session of the factory runs. With no session, the table shows each worker as
- * stopped, and the next `start` brings the session back.
+ * The kind of a row whose session has no live pane, or null. A session that worked is stopped now, as the table of `status` shows
+ * it, so its row is closed. A `pending` row stays open while the run is live, and after a `reboot` that did not launch the
+ * session: the work can be from before its stop. A session that was back and did not work yet stays open while the session of the
+ * factory runs. With no session, the table shows each worker as stopped, and the next `start` brings the session back.
  */
 const withoutPane = (
   row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null, run: RunState, sessionRuns: boolean,
 ): NoPaneKind | null => {
+  const { worked } = sinceRow(row, record, line);
   switch (row.result) {
-    case 'pending':
-      return run === 'live' && !launchedByRun(row, record) ? 'not-started' : 'not-back';
+    case 'pending': {
+      const byRun = launchedByRun(row, record);
+      if (run === 'live') return byRun ? 'not-back' : 'not-started';
+      return worked && (byRun || record.command !== commands.reboot) ? null : 'not-back';
+    }
     case 'not-back':
     case 'waits':
-      return 'not-back';
+      return worked ? null : 'not-back';
     case 'no-id':
-      return 'no-id';
+      return worked ? null : 'no-id';
     case 'back':
     case 'new':
-      return !sessionRuns || sinceLaunch(row, record, line).worked ? null : 'ended-early';
+      return !sessionRuns || worked ? null : 'ended-early';
     case 'stopped':
       return null;
     default: {
@@ -154,9 +175,8 @@ const openSessionOf = (
   const kind = withPane(row, record, line, run);
   if (kind === null) return null;
   const session = { ...owner, kind, paneId };
-  if (kind !== 'waits' || !sinceLaunch(row, record, line).started) return session;
-  // A new conversation that started has nothing more to prove.
-  return { ...session, atInputBox: row.session_id === null ? null : doubtOf(row) };
+  if (kind !== 'waits' || !sinceRow(row, record, line).started) return session;
+  return { ...session, atInputBox: doubtOf(row) };
 };
 
 /** The coordinator first, then the workers in the order of their ids. */

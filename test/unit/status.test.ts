@@ -1214,6 +1214,18 @@ describe('status: the open sessions of the last recovery', () => {
     expect(await warningsOf(made)).toEqual(warnings);
   });
 
+  it('keeps a failed launch with a sent line open while its pane shows only the start of the session', async () => {
+    const made = await two();
+    seedRecord(made, [row('beta', { line: 'sent', session_id: sessionOf(2) })]);
+    const start = { kind: 'event', event: 'SessionStart', startSource: 'resume' } as const;
+    expect((await writeLastSeen(made.deps, HOME, sessionOf(2), start, 'beta')).ok).toBe(true);
+
+    expect(await warningsOf(made)).toEqual([
+      'The last start has 1 open session.',
+      'beta: no event shows that the line to continue arrived. Look at %8.',
+    ]);
+  });
+
   describe('a question that a person answered', () => {
     /** An empty input box as a capture with no colour codes gives it. */
     const INPUT_BOX = boxedScreen('❯\u00a0');
