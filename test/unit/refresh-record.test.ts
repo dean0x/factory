@@ -231,4 +231,16 @@ describe('refresh run record', () => {
     value(await updateRefreshRun(deps, HOME, token, { kind: 'outcome', outcome }));
     expect(value(await updateRefreshRun(deps, HOME, token, { kind: 'done' }))).toMatchObject({ state: 'done', acting: null, outcomes: [outcome] });
   });
+
+  it('keeps the two texts and the remedy of a runner that cannot be checked', async () => {
+    const { deps } = make();
+    const runner = await claim(deps);
+    const remedy = 'Run "factory refresh --result" to see the last refresh run.';
+    expect(await refreshRunIsLive({ ...deps, isRunning: () => failure('EPERM') }, runner)).toMatchObject({
+      ok: false, error: { message: 'cannot check if the refresh runner is live', hint: remedy },
+    });
+    expect(await refreshRunIsLive({ ...deps, run: async () => failure('no process start') }, runner)).toMatchObject({
+      ok: false, error: { message: 'cannot check the start of the refresh runner', hint: remedy },
+    });
+  });
 });

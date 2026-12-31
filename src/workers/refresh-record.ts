@@ -147,36 +147,74 @@ export const readRefreshRun = async (deps: Deps, home: string): Promise<CliResul
   return record.success ? ok(record.data) : failure('the refresh run record has invalid fields', RECORD_REMEDY);
 };
 
+/** How the module of a record makes a fault from its message, so it adds its own remedy line. */
+export type RunFault = (message: string) => CliResult<never>;
+
+const refreshFault: RunFault = (message) => failure(message, RESULT_REMEDY);
+
+/** The process that a run record names: its pid and the time that it started. */
+export interface RunProcess {
+  readonly pid: number;
+  readonly startMs: number;
+}
+
+/** True when the process of a run record still runs: its pid runs, and it started at the recorded time. `what` names it in a fault. */
+export const runProcessIsLive = async (
+  deps: Deps, { pid, startMs }: RunProcess, what: string, fail: RunFault = failure,
+): Promise<CliResult<boolean>> => {
+  const running = deps.isRunning(pid);
+  if (!running.ok) return fail(`cannot check if ${what} is live`);
+  if (!running.value) return ok(false);
+  const observed = await processStartOf(deps, pid);
+  return observed.ok ? ok(observed.value === startMs) : fail(`cannot check the start of ${what}`);
+};
+
 /** The claim deadline applies only before a runner claims the record. A live runner keeps its record even at an idle cap. */
 export const refreshRunIsLive = async (deps: Deps, record: RefreshRunRecord): Promise<CliResult<boolean>> => {
   if (record.state === 'scheduled') return ok(deps.now().getTime() < record.deadlines.claimMs);
   if (record.runner === null || record.state === 'failed' || record.state === 'done') return ok(false);
   // A cancelled worker can finish the act already in progress, but can never start a new act.
   if (record.state === 'cancelled' && record.acting === null) return ok(false);
-  const { pid, startMs } = record.runner;
-  const running = deps.isRunning(pid);
-  if (!running.ok) return failure('cannot check if the refresh runner is live', RESULT_REMEDY);
-  if (!running.value) return ok(false);
-  const observed = await processStartOf(deps, pid);
-  return observed.ok ? ok(observed.value === startMs) : failure('cannot check the start of the refresh runner', RESULT_REMEDY);
+  return runProcessIsLive(deps, record.runner, 'the refresh runner', refreshFault);
 };
+
+/** A private JSON record of a run: where it is, what a reader accepts, and what a fault says. */
+export interface RunRecordFile<T> {
+  readonly target: FolderTarget;
+  readonly schema: z.ZodType<T>;
+  readonly maxBytes: number;
+  readonly what: string;
+  readonly fail: RunFault;
+}
+
+/** Check the fields and the size of a record, then replace the file. Call it under the lock of the record only. */
+export type SaveRunRecord<T> = (next: T) => Promise<CliResult<T>>;
+
+/**
+ * Run `work` under the lock of a run record. `work` reads the record, checks it, and writes it with `save`. The lock is free again
+ * when `work` ends.
+ */
+export const withRunRecordLock = async <T, R>(
+  deps: Deps, { target, schema, maxBytes, what, fail }: RunRecordFile<T>, work: (save: SaveRunRecord<T>) => Promise<CliResult<R>>,
+): Promise<CliResult<R>> => withFolderLock(deps, target, RUN_LOCK, async () => work(async (next) => {
+  const record = schema.safeParse(next);
+  if (!record.success) return fail(`cannot save ${what}: it has invalid fields`);
+  const text = `${JSON.stringify(record.data)}\n`;
+  if (Buffer.byteLength(text) > maxBytes) return fail(`cannot save ${what}: it is too large`);
+  const written = await deps.fs.writeTextAtomic(join(target.folder, target.name), text, target.mode, target.sync);
+  return written.ok ? ok(record.data) : written;
+}));
 
 type Change = (current: RefreshRunRecord | null) => Promise<CliResult<RefreshRunRecord>>;
 
 /** Each mutation holds only the record lock. It releases that lock before the runner polls or acts. */
 const changeRecord = async (deps: Deps, home: string, change: Change): Promise<CliResult<RefreshRunRecord>> => {
-  const target = recordTarget(home);
-  return withFolderLock(deps, target, RUN_LOCK, async () => {
+  const file = { target: recordTarget(home), schema: recordSchema, maxBytes: maxFileBytes, what: 'the refresh run record', fail: refreshFault };
+  return withRunRecordLock(deps, file, async (save) => {
     const read = await readRefreshRun(deps, home);
     if (!read.ok) return read;
     const next = await change(read.value);
-    if (!next.ok || next.value === read.value) return next;
-    const record = recordSchema.safeParse(next.value);
-    if (!record.success) return failure('cannot save the refresh run record: it has invalid fields', RESULT_REMEDY);
-    const text = `${JSON.stringify(record.data)}\n`;
-    if (Buffer.byteLength(text) > maxFileBytes) return failure('cannot save the refresh run record: it is too large', RESULT_REMEDY);
-    const written = await deps.fs.writeTextAtomic(join(target.folder, target.name), text, target.mode);
-    return written.ok ? ok(record.data) : written;
+    return !next.ok || next.value === read.value ? next : save(next.value);
   });
 };
 
