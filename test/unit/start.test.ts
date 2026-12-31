@@ -1887,6 +1887,200 @@ describe('start:the recovery after a kill of the server', () => {
       expect(recordOf(made.deps).state).toBe('done');
     });
 
+    describe('a second start', () => {
+      const RUNNER = { pid: 4242, start_ms: 1000 };
+      const none = { command: null, monitor: null, agent: null, wakeup: null, other: null };
+      const splits = (tmux: TmuxLog): number => tmux.commands().filter((command) => command.startsWith('split-window')).length;
+      const paneOfWorker = (tmux: TmuxLog, id: string) => workerPanes(tmux).find((pane) => pane.options[tmuxNames.optionWorker] === id);
+
+      /**
+       * A first start in which the worker alpha did not come back, so its row is open. `fix` removes the fault, and the next
+       * start finds the session running.
+       */
+      const openAlpha = async (seed: Seed = {}): Promise<Made & { readonly fix: () => void }> => {
+        let broken = true;
+        const program: Program = async (wait) => {
+          if (broken && wait.resumeId === SESSION.alpha) return endsPane(wait);
+          return takesLine(wait);
+        };
+        const made = await seeded({ program, ...seed });
+        await succeeded(made.deps);
+        made.deps.warned.splice(0);
+        made.deps.noted.splice(0);
+        return { ...made, fix: () => { broken = false; } };
+      };
+
+      it('launches only the open worker rows with no live pane, never the coordinator, and names the others as today', async () => {
+        const made = await openAlpha();
+        const gamma = paneOfWorker(made.tmux, 'gamma')?.id ?? '';
+        await made.deps.run('tmux', ['kill-pane', '-t', gamma]);
+        const coordinator = rowOf(made.deps, 'demo');
+        made.fix();
+        const before = splits(made.tmux);
+        const output = await succeeded(made.deps);
+        expect(splits(made.tmux)).toBe(before + 1);
+        expect(paneOfWorker(made.tmux, 'alpha')).toBeDefined();
+        expect(newSessions(made.tmux)).toBe(1);
+        expect(made.deps.noted).toEqual(['1 of 1: alpha is back. It was idle.']);
+        expect(made.deps.warned).toEqual([expect.stringContaining('"factory worker resume gamma"')]);
+        expect(made.deps.warned[0]).not.toContain('alpha');
+        expect(output.json).toMatchObject({ started: false, workers: { resumed: ['alpha'], failed: [] }, workersWithoutPane: ['gamma'] });
+        expect(output.lines.map((line) => line.text)).toContain('Resumed the workers: alpha.');
+        expect(output.failed).toBe(false);
+        expect(rowOf(made.deps, 'alpha')?.result).toBe('back');
+        expect(rowOf(made.deps, 'demo')).toEqual(coordinator);
+        expect(recordOf(made.deps).state).toBe('done');
+      });
+
+      it('leaves a stopped worker with an open row stopped', async () => {
+        const made = await openAlpha();
+        must(await writeStopMark(made.deps, HOME, 'alpha'));
+        made.fix();
+        const before = splits(made.tmux);
+        const output = await succeeded(made.deps);
+        expect(splits(made.tmux)).toBe(before);
+        expect(output.lines.map((line) => line.text)).toContain('The worker alpha stays stopped. Start it with "factory worker resume alpha".');
+        expect(output.json).not.toHaveProperty('workers');
+        expect(output.failed).toBe(false);
+      });
+
+      it.each<[string, boolean, readonly string[]]>([
+        ['sends the owed line', false, ['alpha']],
+        ['sends no line with --no-continue', true, []],
+      ])('%s of a worker whose first launch made no pane', async (_name, noContinue, lined) => {
+        const settings = `${COPIES}/alpha/.claude/settings.local.json`;
+        const made = await seeded({ settings: { alpha: '[]' }, busy: ['alpha'], program: takesLine });
+        await succeeded(made.deps);
+        expect(rowOf(made.deps, 'alpha')).toMatchObject({ line: 'owed', result: 'not-back' });
+        made.deps.seed(settings, OWN_SETTINGS);
+        await succeeded(made.deps, { noContinue });
+        expect(linedOf(made.tmux).filter((name) => name !== 'coordinator')).toEqual(lined);
+        expect(rowOf(made.deps, 'alpha')).toMatchObject({ line: noContinue ? 'off' : 'sent', result: 'back' });
+      });
+
+      it('launches with no proxy of a local file that git tracks', async () => {
+        const base = withProxy('stop');
+        const config: FactoryConfig = { ...base, core: { ...base.core, workers: { alpha: { proxy: 'local' } } } };
+        const made = await openAlpha({ config, fetch: answers });
+        made.fix();
+        // The home is a git repo, and from now on that repo tracks the local file.
+        made.deps.seedDir(`${HOME}/.git`);
+        const tracked: FakeDeps = {
+          ...made.deps,
+          run: async (command, args, options) =>
+            command === 'git' && args.includes('ls-files') && args.includes('--') ? exited(0, 'factory.local.yaml\0') : made.deps.run(command, args, options),
+        };
+        await succeeded(tracked);
+        expect(paneOfWorker(made.tmux, 'alpha')?.command).not.toContain(`ANTHROPIC_BASE_URL=${PROXY_URL}`);
+      });
+
+      it.each<[string, (deps: FakeDeps) => FakeDeps, string]>([
+        ['is at work', (deps) => deps, 'Another recovery of this factory folder is at work'],
+        ['cannot be checked', (deps) => ({ ...deps, isRunning: () => failure('EPERM') }), 'factory cannot check if an earlier recovery'],
+      ])('launches nothing while the run of the record %s, and still attaches', async (_name, change, warning) => {
+        const made = await openAlpha({ tty: true });
+        made.fix();
+        const record = recordOf(made.deps);
+        made.deps.seed(RECORD, `${JSON.stringify({ ...record, state: 'running', runner: RUNNER })}\n`);
+        const stored = made.deps.files.get(RECORD);
+        const before = splits(made.tmux);
+        const attached = made.deps.attached.length;
+        const output = await succeeded(change(made.deps));
+        expect(splits(made.tmux)).toBe(before);
+        expect(made.deps.files.get(RECORD)).toBe(stored);
+        expect(made.deps.attached.length).toBe(attached + 1);
+        expect(made.deps.warned.filter((line) => line.startsWith(warning))).toHaveLength(1);
+        expect(output.failed).toBe(false);
+      });
+
+      it.each<[string, Setup, string]>([
+        ['git tracks a path of the state folder', { tracked: ['.factory/lessons.md'] }, 'git tracks a path of the folder .factory/.'],
+        ['the check of git fails', { listFails: true }, 'git cannot check if it tracks a path of .factory/'],
+      ])('launches nothing and says why, when %s', async (_name, setup, reason) => {
+        const made = await seeded({ ...setup, tmux: { sessions: { demo: HOME } } });
+        made.deps.seed(RECORD, `${JSON.stringify({
+          schema: 'factory.recovery-run/v1', command: 'start', started_at_ms: 0, state: 'done', runner: RUNNER,
+          rows: [{
+            role: 'worker', id: 'alpha', session_id: SESSION.alpha, unused_id: null, before: 'busy', event_at: '2029-12-31T10:00:00.000Z',
+            finished_at: null, lost: none, line: 'owed', launched_at: null, result: 'pending',
+          }],
+        })}\n`);
+        await succeeded(made.deps);
+        expect(splits(made.tmux)).toBe(0);
+        expect(made.deps.warned.filter((line) => line.startsWith('This start starts no worker from the recovery record, because '))).toEqual([
+          expect.stringContaining(reason),
+        ]);
+      });
+
+      it('launches nothing, says why and exits 1, when the record cannot be written', async () => {
+        const made = await openAlpha();
+        made.fix();
+        const before = splits(made.tmux);
+        const output = await succeeded(withFailingWrites(made.deps, (path) => path === RECORD));
+        expect(splits(made.tmux)).toBe(before);
+        expect(made.deps.warned).toContainEqual(expect.stringContaining(
+          'This start starts no worker from the recovery record, because the record cannot be written: ',
+        ));
+        expect(output.failed).toBe(true);
+      });
+
+      it('does what it did before for a damaged record', async () => {
+        const made = await openAlpha();
+        made.fix();
+        made.deps.seed(RECORD, 'junk\n');
+        const before = splits(made.tmux);
+        const output = await succeeded(made.deps);
+        expect(splits(made.tmux)).toBe(before);
+        expect(made.deps.files.get(RECORD)).toBe('junk\n');
+        expect(made.deps.warned).toEqual([expect.stringContaining('"factory worker resume alpha"')]);
+        expect(output.failed).toBe(false);
+      });
+
+      it('claims nothing when no row is open', async () => {
+        const made = await seeded({ program: takesLine });
+        await succeeded(made.deps);
+        const stored = made.deps.files.get(RECORD);
+        await made.deps.run('tmux', ['kill-pane', '-t', paneOfWorker(made.tmux, 'beta')?.id ?? '']);
+        const output = await succeeded(made.deps);
+        expect(made.deps.files.get(RECORD)).toBe(stored);
+        expect(output.failed).toBe(false);
+      });
+
+      it.each<[string, Setup['tmux'], number | undefined]>([
+        ['fails again', {}, undefined],
+        ['waits at a question', { newPaneScreen: recordedScreen('trust') }, exitCodeOf['not-ready']],
+      ])('gives the exit code of a worker that %s', async (_name, tmux, exitCode) => {
+        const program: Program = async (wait) => {
+          if (wait.resumeId !== SESSION.alpha) return takesLine(wait);
+          if (tmux?.newPaneScreen === undefined) await endsPane(wait);
+        };
+        const made = await seeded({ program, ...(tmux === undefined ? {} : { tmux }) });
+        await succeeded(made.deps);
+        const pane = paneOfWorker(made.tmux, 'alpha');
+        if (pane !== undefined) await made.deps.run('tmux', ['kill-pane', '-t', pane.id]);
+        const output = await succeeded(made.deps);
+        expect(output.failed).toBe(true);
+        expect(output.exitCode).toBe(exitCode);
+      });
+
+      it.each<[string, Setup, boolean]>([
+        ['prints', {}, true],
+        ['attaches', { tty: true }, false],
+      ])('counts an open coordinator row whose coordinator has ended, when it %s', async (_name, setup, failed) => {
+        const made = await seeded({ ...setup, workers: [], coordinatorProgram: 'silent', tmux: { programEndsAtOnce: true } });
+        await succeeded(made.deps);
+        const output = await succeeded(made.deps);
+        expect(output.lines.map((line) => line.text)).toContain('The coordinator of the session demo has ended.');
+        expect(output.json).toMatchObject({ started: false, coordinatorEnded: true });
+        expect(output.failed).toBe(failed);
+      });
+
+      it('exits 0 for a coordinator that has ended and has no open row', async () => {
+        const made = await seeded({ workers: [], tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'] } });
+        expect((await succeeded(made.deps)).failed).toBe(false);
+      });
+    });
+
     const trust = recordedScreen('trust');
     const silent: Program = () => {};
 

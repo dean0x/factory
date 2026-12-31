@@ -3,9 +3,9 @@ import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import type { TmuxArgs } from '../launch/tmux.js';
-import { commands, commandText, places, recoveryText, roles, tmuxNames } from '../names.js';
+import { commandLines, commands, commandText, places, program, recoveryText, roles, tmuxNames } from '../names.js';
 import { coordinatorWaitWarning, watchCoordinator, type LaunchLook } from '../workers/confirm.js';
-import type { ProxyAnswers } from '../workers/launch.js';
+import { withOwnProxies, type ProxyAnswers } from '../workers/launch.js';
 import { readCoordinatorPane } from '../workers/panes.js';
 import {
   claimRecovery,
@@ -20,7 +20,10 @@ import {
 } from '../workers/recovery.js';
 import {
   finishRecoveryRun,
+  openRecoveryRows,
+  readRecoveryRun,
   recoveryRowOf,
+  recoveryRunIsLive,
   updateRecoveryRow,
   type RecoveryOwner,
   type RecoveryRow,
@@ -30,7 +33,7 @@ import { stateTrackedReason } from './root-content.js';
 
 /**
  * The recovery record in `start`, and in the start path of `reboot` (design 4.11): the claim before a new session, the row of the
- * coordinator around its pane, and the end of the run.
+ * coordinator around its pane, the end of the run, and the open rows that a second start finishes.
  */
 
 /** Resume the workers. A list of the workers that can not be read is one warning, and the value is null. */
@@ -244,3 +247,95 @@ export const absentWorkers = (workers: RecoveryRun | null): readonly boolean[] =
   workers === null
     ? [false]
     : [...workers.report.failed.map((id) => workers.waits.includes(id)), ...workers.noId.map(() => false)];
+
+/** A `start` that finds its session running. */
+export interface RunningRequest {
+  readonly home: string;
+  readonly config: FactoryConfig;
+  readonly answers: ProxyAnswers;
+  readonly noContinue: boolean;
+}
+
+export interface RunningStart extends RunningRequest {
+  /** The recorded workers with no live pane and no stop mark. */
+  readonly idle: readonly string[];
+  /** True when the program of the coordinator pane has ended. */
+  readonly coordinatorEnded: boolean;
+}
+
+/** What `start` did with the open rows of the record, for a session that runs already. */
+export interface SecondStart {
+  /** The workers that this run had a part in, by their rows. */
+  readonly planned: readonly string[];
+  /** The workers of the open rows that another run starts now. */
+  readonly elsewhere: readonly string[];
+  /** The result of the launches, or null when this run had no part or could not list the workers. */
+  readonly run: RecoveryRun | null;
+  /** The sessions of open rows that did not come back, for `comeBackExit`. */
+  readonly absent: readonly boolean[];
+}
+
+const nothingLaunched = (absent: readonly boolean[] = [], elsewhere: readonly string[] = []): SecondStart => ({
+  planned: [], elsewhere, run: null, absent,
+});
+
+/** The warning of a start that finds the record in use. `checked` is false when nothing shows if that run still works. */
+const busyWarning = (checked: boolean): string =>
+  checked
+    ? `Another recovery of this ${places.folder} is at work, so this ${commands.start} starts no ${roles.worker}. ` +
+      `Run "${commandText(commands.start)}" again when it ends.`
+    : `${program} cannot check if an earlier recovery still runs, so this ${commands.start} starts no ${roles.worker}. ` +
+      `Run "${commandText(commands.start)}" again. To start one ${roles.worker} now, run "${commandText(commandLines.workerResume)} ID".`;
+
+/**
+ * Finish the open rows of the record while the session runs: the workers of these rows that have no live pane and no stop mark.
+ * It never launches the coordinator. With no open worker row, or a damaged record, it claims and changes nothing. With no record to
+ * trust or to write, and while another run holds it, it launches nothing and says so.
+ */
+export const finishOpenRows = async (
+  deps: Deps, { home, config, answers, noContinue, idle, coordinatorEnded }: RunningStart,
+): Promise<SecondStart> => {
+  if (idle.length === 0 && !coordinatorEnded) return nothingLaunched();
+  const noLaunch = (reason: string): void =>
+    deps.warn(asSentence(`This ${commands.start} starts no ${roles.worker} from the recovery record, because ${reason}`));
+  // This check comes before each read of the files that a tracked state folder could hold.
+  const untrusted = await stateTrackedReason(deps, home);
+  if (untrusted !== null) {
+    if (idle.length > 0) noLaunch(untrusted);
+    return nothingLaunched();
+  }
+  const read = await readRecoveryRun(deps, home);
+  if (read.state !== 'valid') return nothingLaunched();
+  const open = openRecoveryRows(read.record);
+  const coordinator = coordinatorEnded && open.some((row) => row.role === roles.coordinator) ? [false] : [];
+  const openWorkers = open.filter((row) => row.role === roles.worker).map((row) => row.id);
+  if (openWorkers.length === 0) return nothingLaunched(coordinator);
+  const ids = idle.filter((id) => openWorkers.includes(id));
+  if (ids.length === 0) {
+    const live = await recoveryRunIsLive(deps, read.record);
+    if (live.ok && !live.value) return nothingLaunched(coordinator);
+    deps.warn(busyWarning(live.ok));
+    return nothingLaunched([], openWorkers);
+  }
+  // The pointer that a new coordinator replaced stays in its row, so no worker resumes that conversation.
+  const former = recoveryRowOf(read.record.rows, { role: roles.coordinator, id: config.core.node.id })?.unused_id;
+  const reads: SessionRead[] = [];
+  for (const id of ids) {
+    const owner = { home, role: roles.worker, id };
+    reads.push(await readSessionFacts(deps, former === undefined || former === null ? owner : { ...owner, formerCoordinatorId: former }));
+  }
+  const claim = await claimRecovery(deps, home, { command: commands.start, sessionRuns: true, noContinue, reads });
+  if (!claim.ok) {
+    noLaunch(`the record cannot be written: ${claim.error.message}`);
+    return nothingLaunched([...ids.map(() => false), ...coordinator]);
+  }
+  if (claim.value.kind === 'live') {
+    deps.warn(busyWarning(claim.value.checked));
+    // A run that cannot be checked is perhaps gone, so the caller still names its workers.
+    return nothingLaunched([], claim.value.checked ? openWorkers : []);
+  }
+  const { run } = claim.value;
+  const own = await withOwnProxies(deps, home, config);
+  const workers = await finishing(deps, home, run, () => resumeWorkers(deps, { home, config: own, proxyAnswers: answers, run }));
+  return { planned: ids, elsewhere: [], run: workers, absent: [...absentWorkers(workers), ...coordinator] };
+};

@@ -67,8 +67,11 @@ import {
   bringUpClaimed,
   claimStart,
   finishing,
+  finishOpenRows,
   resumeWorkers,
   type BroughtUp,
+  type RunningRequest,
+  type SecondStart,
   type SessionStart,
 } from './start-recovery.js';
 
@@ -242,32 +245,39 @@ const planStart = async (
   });
 };
 
-/** The workers of a session that runs already that have no live pane. */
-interface RunningWorkers {
+/** What `start` finds and does for a session that runs already. */
+interface RunningSession {
+  /** The recorded workers with no live pane that this run does not start. */
   readonly withoutPane: readonly string[];
+  /** The workers of `withoutPane` that a stop mark holds. */
   readonly stopped: readonly string[];
+  /** True when the program of the coordinator pane has ended. */
+  readonly ended: boolean;
+  readonly second: SecondStart;
 }
 
-const NO_MISSING_WORKERS: RunningWorkers = { withoutPane: [], stopped: [] };
-
 /**
- * What `start` does for a session that runs already: it warns once about the recorded workers that have no live pane and no stop
- * mark. `withoutPane` holds the ids with no live pane, and `stopped` the ids of them that a stop mark holds. It never resumes a
- * worker, because a worker that was stopped on purpose stays stopped. A fault is a warning, and the exit code stays 0.
+ * What `start` does for a session that runs already. It finishes the open rows of the recovery record (`finishOpenRows`). Then it
+ * warns once about the other recorded workers that have no live pane and no stop mark: it never resumes them, because a worker that
+ * was stopped on purpose stays stopped. A fault of the list of the workers is a warning.
  */
-const checkRunningSession = async (deps: Deps, home: string, session: string): Promise<RunningWorkers> => {
+const checkRunningSession = async (deps: Deps, request: RunningRequest): Promise<RunningSession> => {
+  const { home, config } = request;
+  const session = config.core.node.id;
   const missing = await workersWithoutPane(deps, home, session);
-  if (!missing.ok) {
-    deps.warn(`The ${roles.worker}s are not checked: ${missing.error.message}. ${missing.error.hint ?? ''}`.trimEnd());
-    return NO_MISSING_WORKERS;
-  }
+  if (!missing.ok) deps.warn(`The ${roles.worker}s are not checked: ${missing.error.message}. ${missing.error.hint ?? ''}`.trimEnd());
+  const ids = missing.ok ? missing.value : [];
   const stopped: string[] = [];
-  for (const id of missing.value) {
+  for (const id of ids) {
     if (await heldByStopMark(deps, home, id)) stopped.push(id);
   }
-  const unmarked = missing.value.filter((id) => !stopped.includes(id));
-  if (unmarked.length > 0) deps.warn(noPaneWarning(unmarked));
-  return { withoutPane: missing.value, stopped };
+  // A session that runs already can hold a coordinator pane that stays after its program ended.
+  const ended = await coordinatorEnded(deps, session);
+  const idle = ids.filter((id) => !stopped.includes(id));
+  const second = await finishOpenRows(deps, { ...request, idle, coordinatorEnded: ended });
+  const left = idle.filter((id) => !second.planned.includes(id) && !second.elsewhere.includes(id));
+  if (left.length > 0) deps.warn(noPaneWarning(left));
+  return { withoutPane: ids.filter((id) => !second.planned.includes(id)), stopped, ended, second };
 };
 
 /** What the start of a new session needs: the plan, and the run of the record or null for none. */
@@ -622,10 +632,9 @@ export const runStart = async (
     if (!brought.ok) return brought;
     up = { brought: brought.value, resumed: coordinatorIsResumed(planned, brought.value), claimed: run !== null };
   }
-  // A session that runs already names the workers that have no pane.
-  const { withoutPane, stopped } = planned === null ? await checkRunningSession(deps, home, id) : NO_MISSING_WORKERS;
-  // A session that runs already can hold a coordinator pane that stays after its program ended.
-  const endedBefore = planned === null && (await coordinatorEnded(deps, id));
+  const running = planned === null
+    ? await checkRunningSession(deps, { home, config, answers, noContinue: options.noContinue === true })
+    : null;
   const attached = await reach(deps, how, id);
   if (!attached.ok) return attached;
   // A new session with no record has had no look at its coordinator, so give it time to show a question. The attach call
@@ -635,19 +644,22 @@ export const runStart = async (
     ? waitWarnings(up.brought)
     : await coordinatorQuestionWarnings(deps, { home, config }, questionChecks);
   const unlooked = up !== null && !up.claimed && how !== 'attach' && questions.length === 0;
-  const ended = endedBefore || (up?.brought.ended ?? false) || (unlooked && (await coordinatorEnded(deps, id)));
-  const absent = up === null ? [] : [...absentWorkers(up.brought.workers), ...absentCoordinator(up.brought, questions, ended)];
-  const report = up?.brought.workers?.report ?? null;
+  const ended = (running?.ended ?? false) || (up?.brought.ended ?? false) || (unlooked && (await coordinatorEnded(deps, id)));
+  const absent = up === null
+    ? running?.second.absent ?? []
+    : [...absentWorkers(up.brought.workers), ...absentCoordinator(up.brought, questions, ended)];
+  const report = (up === null ? running?.second.run : up.brought.workers)?.report ?? null;
+  const withoutPane = running?.withoutPane ?? [];
+  // A second start gives `workers` only when it had a part in a worker.
+  const launched = up !== null || (running?.second.planned.length ?? 0) > 0;
 
   return ok({
     lines: [
       ...(up === null
         ? []
-        : [
-            text(`Started the session ${id} in ${home}. The ${roles.coordinator} runs in the window ${tmuxNames.windowView}.`),
-            ...recoveryLines(up.resumed, report),
-          ]),
-      ...stopped.map((worker) => text(stoppedText(worker))),
+        : [text(`Started the session ${id} in ${home}. The ${roles.coordinator} runs in the window ${tmuxNames.windowView}.`)]),
+      ...recoveryLines(up?.resumed ?? false, report),
+      ...(running?.stopped ?? []).map((worker) => text(stoppedText(worker))),
       ...(ended ? coordinatorEndedLines(id, home) : []),
       text(arrivalText(how, attached.value, id)),
     ],
@@ -657,7 +669,8 @@ export const runStart = async (
       started: planned !== null,
       attached: attached.value,
       proxy: planned?.proxy.label ?? null,
-      ...(up === null ? {} : { coordinatorResumed: up.resumed, workers: report }),
+      ...(up === null ? {} : { coordinatorResumed: up.resumed }),
+      ...(launched ? { workers: report } : {}),
       ...(withoutPane.length === 0 ? {} : { workersWithoutPane: withoutPane }),
       ...(ended ? { coordinatorEnded: true } : {}),
     },
