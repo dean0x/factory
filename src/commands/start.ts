@@ -491,13 +491,15 @@ export const renderStartFiles = async (
 const hookLines = (hook: HookSettingsOutcome): readonly OutLine[] =>
   hook.kind === 'would-write' ? [...hook.change.split('\n').map(text), text('A real run writes this change.')] : [];
 
+/** What a person does about a coordinator that has ended in a session that runs. `status` gives it too. */
+export const coordinatorEndedRemedy = (id: string, home: string): string =>
+  `Remove the session with "${commandLine(killSessionArgs(id))}". ` +
+  `Then run "${commandText(commands.start)} ${flagText(flags.home)} ${shellWord(home)}" again.`;
+
 /** The warning for a session whose coordinator pane stays after its program ended, with the remedy. A reboot gives the same lines. */
 export const coordinatorEndedLines = (id: string, home: string): readonly OutLine[] => [
   { level: 'warn', text: `The ${roles.coordinator} of the session ${id} has ended.` },
-  text(
-    `The window ${tmuxNames.windowView} shows why. Remove the session with "${commandLine(killSessionArgs(id))}". ` +
-      `Then run "${commandText(commands.start)} ${flagText(flags.home)} ${shellWord(home)}" again.`,
-  ),
+  text(`The window ${tmuxNames.windowView} shows why. ${coordinatorEndedRemedy(id, home)}`),
 ];
 
 /** The last line of the output: where the person is now, or how to get to the session. */
