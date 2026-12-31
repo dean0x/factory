@@ -1700,6 +1700,9 @@ describe('start:the recovery after a kill of the server', () => {
         expect.objectContaining({ role: 'worker', line: 'owed', result: 'pending', launched_at: null }),
       ]);
       expect(linedOf(made.tmux)).toEqual(['coordinator', 'alpha']);
+      const words = startArgs(made.tmux);
+      const at = words.indexOf('--resume');
+      expect(words.slice(at, at + 2)).toEqual(['--resume', COORDINATOR_SESSION]);
       expect(recordOf(made.deps).state).toBe('done');
       expect(rowOf(made.deps, 'demo')?.result).toBe('back');
     });
@@ -2057,10 +2060,14 @@ describe('start:the recovery after a kill of the server', () => {
         expect(paneOfWorker(made.tmux, 'alpha')?.command).not.toContain(`ANTHROPIC_BASE_URL=${PROXY_URL}`);
       });
 
-      it.each<[string, (deps: FakeDeps) => FakeDeps, string]>([
-        ['is at work', (deps) => deps, 'Another recovery of this factory folder is at work'],
-        ['cannot be checked', (deps) => ({ ...deps, isRunning: () => failure('EPERM') }), 'factory cannot check if an earlier recovery'],
-      ])('launches nothing while the run of the record %s, and still attaches', async (_name, change, warning) => {
+      it.each<[string, (deps: FakeDeps) => FakeDeps, readonly string[]]>([
+        ['is at work', (deps) => deps, [AT_WORK]],
+        ['cannot be checked', (deps) => ({ ...deps, isRunning: () => failure('EPERM') }), [
+          'factory cannot check if an earlier recovery still runs, so this start starts no worker. Run "factory start" again. ' +
+            'To start one worker now, run "factory worker resume ID".',
+          noLivePane('alpha'),
+        ]],
+      ])('launches nothing while the run of the record %s, and still attaches', async (_name, change, warnings) => {
         const made = await openAlpha({ tty: true });
         made.fix();
         const record = recordOf(made.deps);
@@ -2072,7 +2079,7 @@ describe('start:the recovery after a kill of the server', () => {
         expect(splits(made.tmux)).toBe(before);
         expect(made.deps.files.get(RECORD)).toBe(stored);
         expect(made.deps.attached.length).toBe(attached + 1);
-        expect(made.deps.warned.filter((line) => line.startsWith(warning))).toHaveLength(1);
+        expect(made.deps.warned).toEqual(warnings);
         expect(output.failed).toBe(false);
       });
 
@@ -2180,11 +2187,6 @@ describe('start:the recovery after a kill of the server', () => {
         expect(output.lines.map((line) => line.text)).toContain('The coordinator of the session demo has ended.');
         expect(output.json).toMatchObject({ started: false, coordinatorEnded: true });
         expect(output.failed).toBe(failed);
-      });
-
-      it('exits 0 for a coordinator that has ended and has no open row', async () => {
-        const made = await seeded({ workers: [], tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'] } });
-        expect((await succeeded(made.deps)).failed).toBe(false);
       });
 
       /** A first start in which the pane of alpha runs, and its session confirms nothing. The next start finds it so. */
@@ -2388,19 +2390,53 @@ describe('start:the recovery after a kill of the server', () => {
         expect(output.failed).toBe(false);
       });
 
-      it('exits 0 for an ended coordinator whose session worked after its row', async () => {
-        const made = await seeded({
-          coordinator: 'owned', busy: ['coordinator'], workers: [], tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'] },
-        });
+      /** A session that runs with a coordinator pane that has ended, and a record with only the row of the coordinator. */
+      const endedCoordinator = async (result: 'back' | 'not-back', seed: Seed = {}): Promise<Made> => {
+        const made = await seeded({ workers: [], tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'] }, ...seed });
         made.deps.seed(RECORD, `${JSON.stringify({
           schema: 'factory.recovery-run/v1', command: 'start', started_at_ms: 0, state: 'done', runner: RUNNER,
           rows: [{
             role: 'coordinator', id: 'demo', session_id: COORDINATOR_SESSION, unused_id: null, before: 'busy',
-            event_at: '2029-12-31T10:00:00.000Z', finished_at: null, lost: none, line: 'none', launched_at: null, result: 'not-back',
+            event_at: '2029-12-31T10:00:00.000Z', finished_at: null, lost: none, line: 'none', launched_at: null, result,
           }],
         })}\n`);
+        return made;
+      };
+
+      it.each<[string, 'back' | 'not-back', Seed]>([
+        ['was back before it ended', 'back', {}],
+        ['has a session that worked after its row', 'not-back', { coordinator: 'owned', busy: ['coordinator'] }],
+      ])('exits 0 for an ended coordinator that %s', async (_name, result, seed) => {
+        const made = await endedCoordinator(result, seed);
         const output = await succeeded(made.deps);
         expect(output.json).toMatchObject({ coordinatorEnded: true });
+        expect(output.failed).toBe(false);
+      });
+
+      it('exits 1 for an ended coordinator that is not back', async () => {
+        const made = await endedCoordinator('not-back');
+        expect((await succeeded(made.deps)).failed).toBe(true);
+      });
+
+      it('does not give an open worker the id that the new coordinator replaced', async () => {
+        const made = await seeded();
+        must(await writeCoordinatorSession(made.deps, HOME, SESSION.alpha));
+        made.deps.seed(`${layoutOf(HOME).heartbeatDir}/${SESSION.alpha}`, '');
+        await succeeded(made.deps);
+        const before = splits(made.tmux);
+        const output = await succeeded(made.deps);
+        expect(splits(made.tmux)).toBe(before);
+        expect(resumesOf(made.tmux)).toEqual({ beta: SESSION.beta, gamma: SESSION.gamma });
+        expect(output.failed).toBe(true);
+      });
+
+      it('exits 0 and names nothing for a session that is back and only needs a look', async () => {
+        const made = await seeded({ coordinator: 'owned', busy: ['coordinator'], workers: [], coordinatorProgram: 'starts-only' });
+        await succeeded(made.deps);
+        expect(rowOf(made.deps, 'demo')).toMatchObject({ line: 'sent', result: 'back' });
+        made.deps.warned.splice(0);
+        const output = await succeeded(made.deps);
+        expect(made.deps.warned).toEqual([]);
         expect(output.failed).toBe(false);
       });
 
