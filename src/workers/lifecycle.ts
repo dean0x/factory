@@ -26,8 +26,9 @@ import type { StopCase } from '../names.js';
 
 /**
  * The shared steps of `shutdown`, `restart` and `reboot` (design 4.11, "The lifecycle verbs"). A command reads the list of the
- * panes of its session once. Before the first stop, `checkTargets` checks the pane of the caller and the session ids of the workers
- * that start again. Then each worker stops one at a time with the list (`stopWorkers`). A stop can fail (a process that does not
+ * panes of its session, and `shutdown` reads it again after its list of what ends. Before the first stop, `checkTargets` checks
+ * the pane of the caller and the session ids of the workers that start again. Then each worker stops one at a time with the last
+ * list (`stopWorkers`). A stop can fail (a process that does not
  * end, a pane that changed): the error then names the workers that stopped before it (`withStopped`). A command that ends the
  * session stops the program of the coordinator pane the same way, before the session ends (`endSession`).
  */
@@ -91,7 +92,7 @@ export interface StopAllRequest {
   readonly home: string;
   /** The tmux session of the node: the id of the node. */
   readonly session: string;
-  /** The list of the panes of the session, from the one list call of the command. */
+  /** The list of the panes of the session, from the last list call of the command before the stop. */
   readonly panes: readonly PaneRow[];
 }
 

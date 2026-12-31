@@ -835,7 +835,7 @@ The role text, the settings file, the folder and the proxy of a launch are check
 
 `shutdown` stops each worker in each state, stops the coordinator with `kill -TERM` and the same bounded wait, and then ends the tmux session by its exact name. Run in the coordinator pane, it does not stop its own pane: it prints its report first, and then ends the session. A coordinator that does not end in the wait gives exit code 1, and the session stays. If a session of the same name belongs to another factory folder, it ends nothing and exits with code 3. The remedy is `factory shutdown` in the folder that owns the session. With no session it says that nothing runs and exits with code 0. The stop reports of `shutdown`, `restart` and `reboot` say if a stopped session was busy or its state was unknown.
 
-**The list before the stop.** When the checks above pass, `shutdown` prints a list of what ends, before the first stop. Then it goes on, and it asks no question. `restart` and `reboot` print no list.
+**The list before the stop.** When the checks above pass, `shutdown` prints a list of what ends, before the first stop. Then it goes on, and it asks no question. `restart` and `reboot` print no list. After the list, `shutdown` reads the panes again and stops what runs then, so it also stops a worker that started during the list.
 
 ```
 This ends the session demo:
@@ -882,7 +882,7 @@ A value that is not known is `null`. The coordinator and a worker in a folder of
 `shutdown`, and `reboot` outside the session, also name what ends with the session:
 
 - `Stopped the coordinator (it was busy).` or `Stopped the coordinator (state not known).` There is no such line for a coordinator that waited at its prompt, or for `shutdown` in the coordinator pane.
-- `Panes that end with the session: %7 (vim), %9 (zsh).` These are the live panes that are not panes of Factory, each with the program in front. The list also has the first pane of the workers window if a program runs in it, a worker that started during the command, and a coordinator pane that is not in its usual place. After 20 names, the line ends with `and N more`.
+- `Panes that end with the session: %7 (vim), %9 (zsh).` These are the live panes that are not panes of Factory, each with the program in front. The list also has the first pane of the workers window if a program runs in it, a worker that started after the last read of the panes, and a coordinator pane that is not in its usual place. After 20 names, the line ends with `and N more`.
 - `The list of the other panes of the session could not be read.` The session ends also then.
 
 If the coordinator got the signal and the session then does not end, the error says if the coordinator was busy.

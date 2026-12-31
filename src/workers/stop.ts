@@ -35,7 +35,7 @@ export interface StopRequest {
   /** The id of the worker: a slug. The caller has checked that the worker has a record. */
   readonly workerId: string;
   /**
-   * The list of the panes of the session, from the one list call of a caller that stops more than one worker. The caller has
+   * The list of the panes of the session, from one list call of a caller that stops more than one worker. The caller has
    * checked that the session runs and belongs to this folder. A call with no list reads the session and the list by itself.
    */
   readonly panes?: readonly PaneRow[];

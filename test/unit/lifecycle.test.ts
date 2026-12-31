@@ -723,12 +723,65 @@ describe('shutdown', () => {
     });
   });
 
-  it('does one session check and one list of the panes for three workers', async () => {
+  it('does a session check and a list of the panes before its list and again before the first stop', async () => {
     const made = await make();
     await succeeded(shutdown(made));
-    expect(countOf(made, 'has-session')).toBe(1);
-    expect(countOf(made, 'show-options')).toBe(1);
-    expect(paneLists(made)).toBe(1);
+    expect(countOf(made, 'has-session')).toBe(2);
+    expect(countOf(made, 'show-options')).toBe(2);
+    expect(paneLists(made)).toBe(2);
+  });
+
+  describe('when the panes change while the list is written', () => {
+    const changedWhileListing = (made: Made, args: readonly string[], setup: Setup = {}) => {
+      const deps: FakeDeps = { ...made.deps, writeStdout: async (text) => {
+        expect((await made.deps.run('tmux', [...args])).ok).toBe(true);
+        return made.deps.writeStdout(text);
+      } };
+      return runShutdown(deps, { home: HOME, ...setup });
+    };
+    const UNMARKED: PaneFixture = { session: NODE, id: '%20', pid: 4200 };
+    const markAs = (pane: string, id: Id) => ['set-option', '-p', '-t', pane, tmuxNames.optionWorker, id];
+
+    it('stops a worker that started in this time, and names it in the report', async () => {
+      const made = await make({ workers: { alpha: {}, gamma: { pane: 'none' } }, otherPanes: [UNMARKED] });
+      const output = await succeeded(changedWhileListing(made, markAs('%20', 'gamma')));
+      expect(made.deps.terminated).toContain(4200);
+      expect(output.json).toMatchObject({ workers: ['alpha', 'gamma'], otherPanes: [] });
+    });
+
+    it('stops the other workers and exits 0 when the pane of a worker is gone', async () => {
+      const made = await make();
+      const output = await succeeded(changedWhileListing(made, ['kill-pane', '-t', PANE.beta]));
+      expect(output.failed).toBe(false);
+      expect(output.json).toMatchObject({ running: true, workers: ['alpha', 'gamma'] });
+      expect(made.tmux.sessions().has(NODE)).toBe(false);
+    });
+
+    it('says that nothing runs and exits 0 when the session ended', async () => {
+      const made = await make();
+      const output = await succeeded(changedWhileListing(made, ['kill-session', '-t', `=${NODE}`]));
+      expect(textOf(output)).toBe(`Nothing runs: the tmux session ${NODE} does not run.`);
+      expect(output.failed).toBe(false);
+      expect(output.json).toMatchObject({ running: false, workers: [] });
+      expect(made.deps.terminated).toEqual([]);
+    });
+
+    it('exits 3 and stops nothing when another factory owns the session', async () => {
+      const made = await make();
+      const error = await failed(changedWhileListing(made, ['set-option', '-t', `=${NODE}:`, tmuxNames.optionHome, OTHER_HOME]));
+      expect(exitCodeOf[error.kind]).toBe(3);
+      expect(error.hint).toContain('Run "factory shutdown" in the factory folder that owns the session');
+      expectNothingStopped(made);
+    });
+
+    it('exits 2 and stops nothing when the pane of the caller is now the pane of a worker', async () => {
+      const made = await make({ from: 'board' });
+      const board = made.tmux.panes().find((pane) => pane.options[tmuxNames.optionSlot] !== undefined)?.id ?? '';
+      const error = await failed(changedWhileListing(made, markAs(board, 'alpha')));
+      expect(exitCodeOf[error.kind]).toBe(2);
+      expect(error.message).toContain('from its own pane');
+      expectNothingStopped(made);
+    });
   });
 
   it('stops a worker whose state is not known too', async () => {

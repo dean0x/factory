@@ -52,8 +52,9 @@ import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js'
 
 /**
  * The lifecycle verbs (design 4.11): `shutdown` ends this factory, `restart` stops one worker and starts it again with its session
- * id, and `reboot` does that for every worker. Each one reads the list of the panes of its session once, makes its checks before
- * the first stop (`checkTargets`) and stops only the panes with the mark of a worker.
+ * id, and `reboot` does that for every worker. Each one reads the list of the panes of its session, makes its checks before the
+ * first stop (`checkTargets`) and stops only the panes with the mark of a worker. `shutdown` reads the list again and checks it
+ * again after its list of what ends.
  */
 
 export interface LifecycleOptions {
@@ -107,6 +108,16 @@ const endLines = ({ coordinator, otherPanes }: EndReport): readonly OutLine[] =>
 ];
 
 const nothingRuns = (session: string): OutLine => text(`Nothing runs: the tmux session ${session} does not run.`);
+
+/** The result of a real shutdown where no session runs. */
+const nothingToShutDown = (session: string): CommandOutput => ({
+  lines: [nothingRuns(session)],
+  json: {
+    schema: schemaIds.shutdown, session, running: false, workers: [], workerStates: [], coordinatorState: null, otherPanes: [],
+  },
+  warnings: [],
+  failed: false,
+});
 
 /** The report of an end where no session ran. */
 const nothingEnded: EndReport = { stopped: [], coordinator: null, otherPanes: [], coordinatorDraft: null };
@@ -182,7 +193,8 @@ const dryShutdown = async (
  * name that belongs to another folder, or that has no home option, stays (exit 3). From the pane of a worker, the command stops
  * nothing (exit 2). Else each worker stops, and the session ends by its exact name. From a pane of the session, the report is
  * printed before the session ends (`announceEnd`). Before the first stop, it prints the list of what ends (`showEndList`), and
- * `--dry-run` prints that list and stops nothing (`dryShutdown`).
+ * `--dry-run` prints that list and stops nothing (`dryShutdown`). The list takes time, so a real run then reads the panes again
+ * and makes the checks on the new list, which the stop uses. A session that ended in this time is a session that does not run.
  */
 export const runShutdown = async (
   deps: Deps,
@@ -199,26 +211,24 @@ export const runShutdown = async (
   if (!panes.ok) return panes;
   if (panes.value === null) {
     if (options.dryRun === true) return ok(await dryShutdown(deps, session, null, null));
-    return ok({
-      lines: [nothingRuns(session)],
-      json: {
-        schema: schemaIds.shutdown, session, running: false, workers: [], workerStates: [], coordinatorState: null, otherPanes: [],
-      },
-      warnings: [],
-      failed: false,
-    });
+    return ok(nothingToShutDown(session));
   }
   const checked = await checkTargets(deps, { home, again: commands.shutdown, panes: panes.value, launches: [] });
   const request: EndListRequest = { home, session, panes: panes.value };
   if (options.dryRun === true) return ok(await dryShutdown(deps, session, request, checked.ok ? null : checked.error));
   if (!checked.ok) return checked;
   await showEndList(deps, options, request);
+  const now = await readPanes(deps, session, home, commandText(commands.shutdown));
+  if (!now.ok) return now;
+  if (now.value === null) return ok(nothingToShutDown(session));
+  const still = await checkTargets(deps, { home, again: commands.shutdown, panes: now.value, launches: [] });
+  if (!still.ok) return still;
   const ended = await endSession(deps, {
     home,
     session,
-    panes: panes.value,
+    panes: now.value,
     command: commands.shutdown,
-    ...(runsInside(deps, panes.value) ? { beforeEnd: (report: EndReport) => announceEnd(deps, session, report) } : {}),
+    ...(runsInside(deps, now.value) ? { beforeEnd: (report: EndReport) => announceEnd(deps, session, report) } : {}),
   });
   if (!ended.ok) return ended;
   const { stopped, otherPanes } = ended.value;
