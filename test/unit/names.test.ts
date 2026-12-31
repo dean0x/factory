@@ -1000,6 +1000,16 @@ describe('the name of the worker window in the docs that a user reads', () => {
   });
 });
 
+describe('the dry run flag of shutdown in the command page', () => {
+  /** The flag right after the command name, so the flag of `start` or `refresh` does not count. */
+  const SHUTDOWN_DRY_RUN = /factory shutdown \[?--dry-run\b/;
+
+  it('names the flag of shutdown, and not only the flag of another command', () => {
+    expect('`factory start --dry-run` `factory refresh [--dry-run]` `factory shutdown`').not.toMatch(SHUTDOWN_DRY_RUN);
+    expect(readFileSync(join(__dirname, '..', '..', 'docs', 'commands.md'), 'utf8')).toMatch(SHUTDOWN_DRY_RUN);
+  });
+});
+
 describe('the install command takes the package from the npm registry', () => {
   /** The README and the guide install the published package. No install command builds from a clone or gives npm a git URL. */
   const INSTALL_DOCS = ['README.md', 'docs/quick-start.md'];
