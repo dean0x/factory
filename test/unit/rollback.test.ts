@@ -5,7 +5,10 @@ import { z } from 'zod';
 import { backgroundCounts, hookNames, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeLastSeen } from '../../src/workers/last-seen.js';
+import { claimRecoveryRun } from '../../src/workers/recovery-record.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { writeStopMark } from '../../src/workers/stop-mark.js';
+import { ok } from '../../src/core/result.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
 import { runHook } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
@@ -43,6 +46,15 @@ const lastSeenOf0120 = z
 /** The largest line file that 0.12.0 reads. */
 const maxBytesOf0120 = 4_096;
 
+/**
+ * The entries of a worker folder that 0.12.0 knows, frozen as above. Each other entry is a file of the person to it: it reads
+ * none, and its `dismiss` moves it to the reviews folder before it removes the folder.
+ */
+const workerEntriesOf0120 = ['hold-word', 'inbox', 'last-session', 'notes.md', 'worker.json'];
+
+/** The largest pointer file that 0.12.0 reads. It takes one new line from the end, and the rest must be a session id. */
+const maxPointerBytesOf0120 = 64;
+
 const HOME = '/h/factory';
 const NODE_ID = sampleConfig().core.node.id;
 const WORKER_ID = 'fix-login';
@@ -70,8 +82,11 @@ const INPUTS = hookNames.events.flatMap((event) =>
 const make = async (marker: string, stdin: string): Promise<FakeDeps> => {
   const deps = createFakeDeps({
     cwd: '/w',
+    os: 'darwin',
     env: { XDG_STATE_HOME: '/state', FACTORY_HOME: HOME, FACTORY_SESSION: marker },
     stdin,
+    // The start time of the process of a recovery, for its record.
+    run: () => ok({ exitCode: 0, stdout: 'Sun Nov 22 12:00:00 2026', stderr: '' }),
   });
   seedConfig(deps, HOME);
   if (marker === WORKER_ID) {
@@ -131,5 +146,40 @@ describe('the last-seen line of this version, read by 0.12.0', () => {
 
     expect(lastSeenOf0120.safeParse(line).success).toBe(true);
     expect(lastSeenOf0120.safeParse({ ...line, background: {} }).success).toBe(false);
+  });
+});
+
+describe('the new files of this version, on a way back to 0.12.0', () => {
+  it('puts them where 0.12.0 reads nothing, and keeps the pointer that 0.12.0 reads', async () => {
+    const deps = await make(WORKER_ID, JSON.stringify({ ...FIXTURE.hooks.Stop, ...BACKGROUND_LISTS }));
+    const before = new Set(deps.files.keys());
+
+    expect((await runHook(deps, ['Stop'])).ok).toBe(true);
+    expect((await writeStopMark(deps, HOME, WORKER_ID)).ok).toBe(true);
+    const claim = await claimRecoveryRun(deps, HOME, {
+      command: 'start',
+      sessionRuns: false,
+      rows: () => [{
+        role: 'worker', id: WORKER_ID, session_id: SESSION, unused_id: null, before: 'busy', event_at: '2030-01-02T03:04:05.678Z',
+        finished_at: null, lost: { command: 1, monitor: 0, agent: 0, wakeup: 0, other: 0 }, line: 'owed', launched_at: null,
+        result: 'pending',
+      }],
+    });
+    expect(claim.ok ? claim.value.kind : claim.error.message).toBe('claimed');
+
+    const written = [...deps.files.keys()].filter((path) => path.startsWith(`${HOME}/`) && !before.has(path)).sort();
+    expect(written).toEqual([
+      '/h/factory/.factory/state/background/fix-login.json',
+      '/h/factory/.factory/state/heartbeat/00000000-0000-4000-8000-000000000001',
+      '/h/factory/.factory/state/recovery-run.json',
+      '/h/factory/.factory/workers/fix-login/last-session',
+      '/h/factory/.factory/workers/fix-login/stopped',
+    ]);
+    // 0.12.0 takes each entry of the workers folder for a worker, so each new file of a worker is inside its folder.
+    const inWorker = [...deps.files.keys()].flatMap((path) => path.split('/h/factory/.factory/workers/fix-login/')[1] ?? []);
+    expect(inWorker.filter((name) => !workerEntriesOf0120.includes(name))).toEqual(['stopped']);
+    const pointer = deps.files.get('/h/factory/.factory/workers/fix-login/last-session') ?? '';
+    expect(Buffer.byteLength(pointer)).toBeLessThanOrEqual(maxPointerBytesOf0120);
+    expect(pointer).toBe('00000000-0000-4000-8000-000000000001\n');
   });
 });
