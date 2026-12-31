@@ -62,6 +62,7 @@ import { roleTextSizeWarning } from '../workers/role-text.js';
 import { renderRoleBlocks, requireCoordinatorFolder, requireSessionPath, toolProblems } from './launch-checks.js';
 import { comeBackExit } from './recovery-exit.js';
 import { reportRoot, scanRoot } from './root-content.js';
+import { stoppedChildLines } from './start-children.js';
 import {
   absentWorkers,
   bringUpClaimed,
@@ -635,6 +636,8 @@ export const runStart = async (
   const running = planned === null
     ? await checkRunningSession(deps, { home, config, answers, noContinue: options.noContinue === true })
     : null;
+  // A parent names each child that does not run, while the person still reads this terminal.
+  for (const line of await stoppedChildLines(deps, config.core.children, registry)) deps.note(line);
   const attached = await reach(deps, how, id);
   if (!attached.ok) return attached;
   // A new session with no record has had no look at its coordinator, so give it time to show a question. The attach call

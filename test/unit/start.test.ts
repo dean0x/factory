@@ -2843,3 +2843,64 @@ describe('start: the managed blocks', () => {
     expect(await deps.fs.lstat(CLAUDE_FILE)).toEqual({ ok: true, value: 'link' });
   });
 });
+
+describe('start: the children of a parent', () => {
+  const child = (id: string): FactoryConfig => ({ ...sampleConfig(), core: { ...sampleConfig().core, node: { id, layer: 1 } } });
+  const parent = (): FactoryConfig => {
+    const base = sampleConfig();
+    const children = ['down', 'up', 'silent'].map((id) => ({ id, address: `file:///w/${id}` }));
+    return { ...base, core: { ...base.core, node: { ...base.core.node, layer: 2 }, children } };
+  };
+  const DOWN = 'The child down does not run. Start it with "factory start --home /w/down".';
+
+  /** A parent with a child that does not run, one that runs and one with no config file. */
+  const family = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
+    const made = make({ config: parent(), ...setup, tmux: { sessions: { up: '/w/up' }, ...setup.tmux } });
+    for (const id of ['down', 'up']) seedConfig(made.deps, `/w/${id}`, child(id));
+    return made;
+  };
+
+  const orderOf = async (deps: FakeDeps) => {
+    const events: string[] = [];
+    const output = await succeeded({
+      ...deps,
+      note: (message) => { events.push(message); },
+      runAttached: async (command, args, options) => {
+        events.push('attach');
+        return deps.runAttached(command, args, options);
+      },
+    });
+    return { events, output };
+  };
+
+  it('names each child whose session does not run, with the command that starts it, before the attach', async () => {
+    const { events, output } = await orderOf(family({ tty: true }).deps);
+    expect(events).toEqual(['The coordinator started with a new conversation.', DOWN, 'attach']);
+    expect(output.failed).toBe(false);
+  });
+
+  it('names them also when the session runs already', async () => {
+    const { events } = await orderOf(family({ tty: true, tmux: { sessions: { up: '/w/up', demo: HOME } } }).deps);
+    expect(events).toEqual([DOWN, 'attach']);
+  });
+
+  it('goes on, with the same result, when the check of a child does not end', async () => {
+    const { deps } = family({ tty: true });
+    const stuck: FakeDeps = {
+      ...deps,
+      // The time limit of the check passes at once.
+      sleep: async (ms, signal) => (signal === undefined ? deps.sleep(ms) : undefined),
+      fs: { ...deps.fs, statInfo: async (path) => (path.startsWith('/w/down/') ? new Promise<never>(() => {}) : deps.fs.statInfo(path)) },
+    };
+    const { events, output } = await orderOf(stuck);
+    expect(events).toEqual(['The coordinator started with a new conversation.', 'attach']);
+    expect(output.failed).toBe(false);
+  });
+
+  it('checks no child in a dry run', async () => {
+    const { deps, tmux } = family();
+    await succeeded(deps, { dryRun: true });
+    expect(tmux.commands().filter((command) => command.startsWith('has-session'))).toEqual(['has-session -t =demo']);
+    expect(deps.noted).toEqual([]);
+  });
+});
