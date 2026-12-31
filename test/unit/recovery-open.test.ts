@@ -268,7 +268,7 @@ describe('the one rule for an open session', () => {
   });
 
   it('any result with a stop mark, also a damaged one: closed', async () => {
-    const home = '/home/factory';
+    const home = '/home/me/factory';
     const deps = createFakeDeps();
     const rows = [row({ id: 'beta' }), row({ id: 'delta', ...waits })];
     const workers = new Map<string, SessionNow>([['beta', { paneId: null, line: null }], ['delta', { paneId: pane, line: null }]]);
