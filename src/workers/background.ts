@@ -88,6 +88,15 @@ export const countBackground = (
 
 const fileOf = (home: string, id: string): string => join(layoutOf(home).backgroundDir, backgroundCounts.fileName(id));
 
+/**
+ * True when the background folder does not exist yet, or is a folder itself. A link to a folder is not one, so no write and no
+ * removal goes through it.
+ */
+const isOwnFolder = async (deps: Deps, home: string): Promise<CliResult<boolean>> => {
+  const kind = await deps.fs.lstat(layoutOf(home).backgroundDir);
+  return kind.ok ? ok(kind.value === null || kind.value === 'dir') : kind;
+};
+
 /** The content of a file that is valid, or null for no file, a link, a file that is not valid and a fault of the file system. */
 const readStored = async (deps: Deps, home: string, id: string): Promise<z.infer<typeof fileSchema> | null> => {
   if (!isSlug(id)) return null;
@@ -119,6 +128,7 @@ export const readBackground = async (deps: Deps, home: string, id: string, sessi
 /**
  * Write the counts of a session, with a flush, when the session or a count differs from the file. A file that is not valid is
  * replaced, and a link at the path goes while its target stays. A worker with no folder is dismissed, so nothing is written.
+ * A background folder that is not a folder is a failure, and nothing is written.
  */
 export const writeBackground = async (
   deps: Deps,
@@ -133,6 +143,9 @@ export const writeBackground = async (
     if (!folder.ok) return folder;
     if (folder.value === null) return ok(undefined);
   }
+  const own = await isOwnFolder(deps, home);
+  if (!own.ok) return own;
+  if (!own.value) return failure(`cannot record the background counts: ${layoutOf(home).backgroundDir} is not a folder`);
   const stored = await readStored(deps, home, marker);
   const same = stored !== null && stored[keys.sessionId] === sessionId &&
     Object.values(backgroundCounts.kinds).every((kind) => stored[keys.counts][kind] === counts[kind]);
@@ -164,8 +177,13 @@ export const writeBackground = async (
   );
 };
 
-/** Remove the file of the owner `id`. No file is no fault. A folder at the path is a failure, and it stays. */
+/**
+ * Remove the file of the owner `id`. No file is no fault. A folder at the path is a failure, and it stays. A background folder
+ * that is not a folder is no fault, and nothing is touched: a failure would stop `dismiss`.
+ */
 export const removeBackground = async (deps: Deps, home: string, id: string): Promise<CliResult<void>> => {
   if (!isSlug(id)) return failure('cannot remove the background counts: the id is not a slug');
-  return deps.fs.removeFile(fileOf(home, id));
+  const own = await isOwnFolder(deps, home);
+  if (!own.ok) return own;
+  return own.value ? deps.fs.removeFile(fileOf(home, id)) : ok(undefined);
 };

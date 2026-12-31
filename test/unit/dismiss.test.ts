@@ -1529,6 +1529,14 @@ describe('dismiss ID: the background counts of the worker', () => {
     await outputOf(made, { words: ['alpha'], yes: true });
     expect(made.deps.files.has(COUNTS)).toBe(false);
   });
+
+  it('finishes when the counts folder is a link, and removes nothing through it', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], links: { [layoutOf(HOME).backgroundDir]: '/elsewhere' } });
+    made.deps.seed(COUNTS, 'the counts of alpha\n');
+    await outputOf(made, { words: ['alpha'], yes: true });
+    expect(await recordState(made, 'alpha')).toBe('absent');
+    expect(made.deps.files.get(COUNTS)).toBe('the counts of alpha\n');
+  });
 });
 
 describe('dismiss ID --yes: the session', () => {

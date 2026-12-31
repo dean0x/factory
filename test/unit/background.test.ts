@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -200,6 +200,56 @@ describe('writeBackground', () => {
       expect(written.ok).toBe(true);
       expect(await readFile(target, 'utf8')).toBe(fileText());
       expect(await readBackground(deps, home, NODE_ID, SESSION)).toEqual(NONE);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the background folder that is not a folder', () => {
+  /** A real node whose background folder is a link to another folder, which holds a file of the same name. */
+  const withLinkedFolder = async (run: (home: string, outside: string) => Promise<void>): Promise<void> => {
+    const home = await mkdtemp(join(tmpdir(), 'factory-background-'));
+    try {
+      const { backgroundDir } = layoutOf(home);
+      const elsewhere = join(home, 'elsewhere');
+      const outside = join(elsewhere, `${NODE_ID}.json`);
+      await mkdir(elsewhere);
+      await mkdir(dirname(backgroundDir), { recursive: true });
+      await writeFile(outside, fileText());
+      await symlink(elsewhere, backgroundDir);
+      await run(home, outside);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  };
+
+  it('fails a write through a link to a folder, and the file there stays', async () => {
+    await withLinkedFolder(async (home, outside) => {
+      const written = await writeBackground(createNodeDeps(), home, { marker: NODE_ID, worker: null }, SESSION, NONE);
+      expect(written).toMatchObject({
+        ok: false,
+        error: { message: `cannot record the background counts: ${layoutOf(home).backgroundDir} is not a folder` },
+      });
+      expect(await readFile(outside, 'utf8')).toBe(fileText());
+    });
+  });
+
+  it('removes nothing through a link to a folder, with no fault', async () => {
+    await withLinkedFolder(async (home, outside) => {
+      expect(await removeBackground(createNodeDeps(), home, NODE_ID)).toEqual({ ok: true, value: undefined });
+      expect(await readFile(outside, 'utf8')).toBe(fileText());
+    });
+  });
+
+  it('removes nothing when a file is at the folder path, with no fault', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'factory-background-'));
+    try {
+      const { backgroundDir } = layoutOf(home);
+      await mkdir(dirname(backgroundDir), { recursive: true });
+      await writeFile(backgroundDir, 'a file');
+      expect(await removeBackground(createNodeDeps(), home, NODE_ID)).toEqual({ ok: true, value: undefined });
+      expect(await readFile(backgroundDir, 'utf8')).toBe('a file');
     } finally {
       await rm(home, { recursive: true, force: true });
     }
