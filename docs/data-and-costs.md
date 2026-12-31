@@ -23,6 +23,8 @@ This page tells you what Factory costs, what it writes, what it sends to other c
 - Factory writes a file in `~/.claude` only when you give that folder to a worker with `worker new --in`.
 - The repo that you give to `init` stays as it was. Factory clones it.
 - `factory.local.yaml`, `.factory/` and `coordinator/` stay on your machine. The share list in `.gitignore` names them. `factory doctor` fails when git tracks one of them.
+- At the end of each turn, the hook counts the background work of the session and writes `.factory/state/background/ID.json`. From the lists of Claude Code it reads only the `type` and `status` of each task, and `recurring` and `loop` of each schedule. Beside the session id and a time, the file holds kinds and numbers only. It holds no command, description, prompt or schedule.
+- `worker stop` writes a stop mark, `.factory/workers/ID/stopped`, with the session id and two times. `start` and `reboot` then leave that worker stopped.
 
 ## What it sends
 
@@ -48,7 +50,7 @@ When you push the config repo, only `factory.yaml`, `.gitignore` and `setup/` go
 ## What it deletes
 
 - `factory dismiss ID` is a dry run. It shows what a free deletes.
-- `factory dismiss ID --yes` removes the work copy, with the files that git ignores there. It also deletes the record of the worker. Its inbox, notes and other worker files move to a reviews folder. The output names the destination and any files that stay in the worker folder. Copy each ignored file that you want to keep first.
+- `factory dismiss ID --yes` removes the work copy, with the files that git ignores there. It also deletes the record of the worker, its stop mark and its background counts. Its inbox, notes and other worker files move to a reviews folder. The output names the destination and any files that stay in the worker folder. Copy each ignored file that you want to keep first.
 - A changed or untracked file stops the free. So does a separate git repo in a folder with tracked files, and a detached HEAD that no branch holds. The free does not look for work that is not pushed. An open item gives a warning.
 - Before the free removes the work copy, it gives a name under `refs/factory/kept/` to each older commit that only the work copy names. The names stay in the clone until you delete them. See [Dismiss a worker](commands.md#dismiss-a-worker).
 - The branch always stays.
@@ -60,6 +62,7 @@ When you push the config repo, only `factory.yaml`, `.gitignore` and `setup/` go
 
 - `restart`, `reboot`, `refresh` and `shutdown` end sessions. The background tasks, crons and watches of each ended session end too.
 - `shutdown`, and `reboot` outside the factory session, also end each other pane of the tmux session. They name those panes.
+- `shutdown` first lists what ends: the background work of each session, and the work that is not on a remote. `shutdown --dry-run` shows the list and stops nothing.
 - `refresh` cannot see a draft that you did not send, or a menu that sends no hook event. Save your drafts first. Do not type in the panes until it ends.
 - After a restart, Claude Code can ask again if it may use a folder. The session waits until you answer in its pane. `start` and `reboot` name the pane.
 - A session that never got a prompt starts a new conversation.

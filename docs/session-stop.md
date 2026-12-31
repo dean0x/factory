@@ -2,7 +2,7 @@
 
 This file holds the rule for the word "safe" and the table of the ways to stop a session (design section 4.11). The rule comes first. The table follows it. `scripts/check-session-stop.sh` checks this file.
 
-The stop reports of `dismiss`, `restart`, `reboot` and `shutdown` say if a stopped session was busy or its state was unknown.
+The stop reports of `dismiss`, `restart`, `reboot` and `shutdown` say if a stopped session was busy or its state was unknown. `shutdown` also lists what ends before the first stop.
 After you dismiss a worker, an `ended` report from `factory watch` is normal.
 
 ## The rule for safe
@@ -168,6 +168,13 @@ More results from the same day:
 - A text with an emoji of several joined characters arrives whole.
 - A sent text that starts with `1.` looks like a selected choice. The input box has a no-break space after its prompt sign, and a selected choice has a usual space.
 - A dialog can replace the input box. The screen fixtures are in `test/fixtures/claude/screens/`. The folder question fixtures cover the first start (`trust.txt`) and an added folder (`add-folder.txt`). `readScreenState` identifies dialogs for both pane checks and typed input.
+
+## What Factory records for a stop
+
+The facts of the table do not come from these records.
+
+- **Background counts.** At each `Stop` event, the hook writes `.factory/state/background/ID.json`. ID is the worker id, or the node id for the coordinator. Of each entry of `background_tasks` it reads only `type` and `status`. Of each entry of `session_crons` it reads only `recurring` and `loop`. Beside the session id and a time, the file holds kinds and numbers only. It holds no command, description, prompt or schedule. The list of `shutdown` shows these counts. They are from the end of the last full turn. After a resume they stay the same until the next turn ends, so the list can name work that already ended.
+- **The stop mark.** `factory worker stop` writes `.factory/workers/ID/stopped`. It holds the session id, the time of the last event of that session and the time of the stop. `start` and `reboot` then leave the worker stopped (see [Stop a worker](commands.md#stop-a-worker)).
 
 ## Not tested
 
