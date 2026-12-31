@@ -15,8 +15,8 @@ import type { RecoveryOwner, RecoveryRow } from './recovery-record.js';
  * that was sent, or held back by a person, is kept in the row, so one event of a session never gives two lines. That also holds
  * for a row with no conversation: its `unused_id` and `event_at` name the event whose line is settled.
  *
- * A session that only started after a sent line gives no proof that the line arrived. Its row then keeps the facts of the run
- * that sent the line, so no later run takes the session as idle.
+ * A session with no event after a sent line, or with only a start after it, gives no proof that the line arrived. Its row then
+ * keeps the facts of the run that sent the line, so no later run takes the session as idle.
  */
 
 /** What the run knows of the conversation of a session. */
@@ -142,7 +142,7 @@ const reasonOf = (row: Pick<RecoveryRow, 'before' | 'lost'>, compact: boolean, h
 };
 
 /**
- * The reason for a session that only started after a sent line: what the earlier row says that it did, but a hold of now wins.
+ * The reason for a session with no proof of a sent line: what the earlier row says that it did, but a hold of now wins.
  * When that row names no busy session and no lost work, the state is not known.
  */
 const sentReasonOf = ({ before, lost }: RecoveryRow, hold: HoldRead): RecoveryReason => {
@@ -187,7 +187,7 @@ const lineRow = (
   const kept = settledOf(earlier, sessionId);
   // A line with no finish time shows no turn that finished after the sent line.
   const onlyStarted = isLaunchStart(line) && (seen.finished_at === null || seen.finished_at === kept?.finishedAt);
-  if (earlier !== undefined && kept?.word === 'sent' && onlyStarted) {
+  if (earlier !== undefined && kept?.word === 'sent' && (onlyStarted || kept.eventAt === seen.event_at)) {
     const { before, event_at: eventAt, finished_at: finishedAt, lost } = earlier;
     const why = sentReasonOf(earlier, facts.hold);
     const row: RecoveryRow = { ...seen, before, event_at: eventAt, finished_at: finishedAt, lost, line: kept.word };

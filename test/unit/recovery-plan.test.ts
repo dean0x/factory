@@ -396,6 +396,18 @@ describe('a sent line and then only a start of the session', () => {
   });
 
   it.each([
+    ['busy', busy, factsOf(), 'busy'],
+    ['lost work', lost, factsOf({ line: stoppedTurn }), 'lost'],
+  ])('keeps the facts of a sent line for %s when its launch wrote no event, over two restarts', async (_name, row, facts, reason) => {
+    // The launch with the line came after the last event, so the counts are older than that launch.
+    const earlier: RecoveryRow = { ...row, launched_at: NEXT };
+    const first = plan(facts, earlier);
+    expect([first.row, first.reason]).toEqual([earlier, reason]);
+    expect(await claimOf(first.row)).toEqual([first.row]);
+    expect(plan(facts, first.row).row).toEqual(earlier);
+  });
+
+  it.each([
     ['a turn that finished later', busy, started({ finished: NEXT }), 'prompt', 'none'],
     ['a start after a clear', busy, started({ source: 'clear' }), 'prompt', 'none'],
     ['a start after a compact', busy, started({ source: 'compact' }), 'unknown', 'none'],
