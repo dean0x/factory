@@ -1168,6 +1168,20 @@ describe('status: the open sessions of the last recovery', () => {
       row('alpha', { result: 'stopped' }),
       row('beta', { result: 'back' }),
     ]);
+    // The new conversation of the coordinator wrote its start.
+    expect((await writeCoordinatorSession(made.deps, HOME, COORDINATOR_SESSION)).ok).toBe(true);
+    await eventOf(made, COORDINATOR_SESSION, NODE, 'SessionStart');
+    expect(await warningsOf(made)).toEqual([]);
+  });
+
+  it('keeps a session that was back and lost its pane open until it worked', async () => {
+    const made = await seeded([row('alpha', { result: 'back' })]);
+    expect(await warningsOf(made)).toEqual([
+      'The last start has 1 open session.',
+      'alpha: not back. Start it with "factory worker resume alpha".',
+    ]);
+
+    await eventOf(made, sessionOf(1), 'alpha', 'Stop');
     expect(await warningsOf(made)).toEqual([]);
   });
 

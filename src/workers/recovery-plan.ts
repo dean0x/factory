@@ -105,6 +105,7 @@ const idOnlyRow = (owner: RecoveryOwner, sessionId: string, earlier: RecoveryRow
   return {
     ...blankRow(owner, earlier),
     session_id: sessionId,
+    before: 'id-only',
     ...(kept === null ? {} : { event_at: kept.eventAt, finished_at: kept.finishedAt, line: kept.word }),
   };
 };

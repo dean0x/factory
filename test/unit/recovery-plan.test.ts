@@ -219,7 +219,7 @@ const CASES: readonly Case[] = [
   {
     name: 'a session that resumes by its id only',
     facts: factsOf({ conversation: { kind: 'id-only', sessionId: SESSION }, hold: { kind: 'hold', hold: 'parked' } }),
-    row: { ...BLANK, session_id: SESSION },
+    row: { ...BLANK, session_id: SESSION, before: 'id-only' },
     reason: 'id-only',
   },
   {

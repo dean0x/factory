@@ -27,8 +27,8 @@ export interface SessionsNow {
 /** Whether the run of the record still works. `unchecked`: nothing shows it. */
 export type RunState = 'live' | 'ended' | 'unchecked';
 
-/** What keeps a session with no live pane open. */
-type NoPaneKind = 'not-started' | 'not-back' | 'no-id';
+/** What keeps a session with no live pane open. `ended-early`: it was back, and its pane ended before the session worked. */
+type NoPaneKind = 'not-started' | 'not-back' | 'ended-early' | 'no-id';
 
 /** What keeps a session with a live pane open. */
 type PaneKind = 'starting' | 'unconfirmed' | 'waits' | 'id-only' | 'unproven';
@@ -68,7 +68,8 @@ const sinceLaunch = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | 
 /** Why a person must look at a session that is back, or null. */
 const doubtOf = ({ line, before, event_at: eventAt }: RecoveryRow): 'unproven' | 'id-only' | null => {
   if (line === 'sent') return 'unproven';
-  return before === 'unknown' && eventAt === null ? 'id-only' : null;
+  // A line with no event also shows nothing of what the session did before.
+  return before === 'id-only' || (before === 'unknown' && eventAt === null) ? 'id-only' : null;
 };
 
 /**
@@ -85,12 +86,12 @@ const withPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | nul
     }
     case 'not-back':
     case 'no-id':
+    case 'new':
       return event ? null : 'unconfirmed';
     case 'waits':
       return dialog || !worked ? 'waits' : null;
     case 'back':
       return worked ? null : doubtOf(row);
-    case 'new':
     case 'stopped':
       return null;
     default: {
@@ -100,8 +101,11 @@ const withPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | nul
   }
 };
 
-/** The kind of a row whose session has no live pane, or null. A session that was back is stopped now, as the table shows it. */
-const withoutPane = (row: RecoveryRow, record: RecoveryRecord, run: RunState): NoPaneKind | null => {
+/**
+ * The kind of a row whose session has no live pane, or null. A session that was back and worked is stopped now, as the table shows
+ * it. One that did not work yet stays open.
+ */
+const withoutPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null, run: RunState): NoPaneKind | null => {
   switch (row.result) {
     case 'pending':
       return run === 'live' && !launchedByRun(row, record) ? 'not-started' : 'not-back';
@@ -112,6 +116,7 @@ const withoutPane = (row: RecoveryRow, record: RecoveryRecord, run: RunState): N
       return 'no-id';
     case 'back':
     case 'new':
+      return sinceLaunch(row, record, line).worked ? null : 'ended-early';
     case 'stopped':
       return null;
     default: {
@@ -124,7 +129,7 @@ const withoutPane = (row: RecoveryRow, record: RecoveryRecord, run: RunState): N
 const openSessionOf = (row: RecoveryRow, record: RecoveryRecord, { paneId, line }: SessionNow, run: RunState): OpenSession | null => {
   const owner = { role: row.role, id: row.id };
   if (paneId === null) {
-    const kind = withoutPane(row, record, run);
+    const kind = withoutPane(row, record, line, run);
     return kind === null ? null : { ...owner, kind };
   }
   const kind = withPane(row, record, line, run);
@@ -156,12 +161,13 @@ export interface OpenContext {
 
 /**
  * The step for a session that is not back and has no live pane. While the run works, there is none. `start` launches it, but not
- * a coordinator of a session that runs, and no worker while an earlier run can not be checked and the session runs.
+ * a coordinator of a session that runs. In a session that runs, `start` also launches no worker that was back (`wasBack`), and
+ * none while an earlier run can not be checked.
  */
-const notBackStep = ({ role, id }: RecoveryOwner, { run, sessionRuns, coordinatorRemedy }: OpenContext): string => {
+const notBackStep = ({ role, id }: RecoveryOwner, { run, sessionRuns, coordinatorRemedy }: OpenContext, wasBack: boolean): string => {
   if (run === 'live') return openSessionText.notBack;
   if (sessionRuns && role === roles.coordinator) return openSessionText.ended(coordinatorRemedy);
-  if (sessionRuns && run === 'unchecked') return openSessionText.startByHand(resumeCommand(id));
+  if (sessionRuns && (wasBack || run === 'unchecked')) return openSessionText.startByHand(resumeCommand(id));
   return openSessionText.startAgain(commandText(commands.start));
 };
 
@@ -196,7 +202,8 @@ const detailOf = (session: OpenSession, context: OpenContext): string => {
     case 'not-started':
       return openSessionText.notStarted;
     case 'not-back':
-      return notBackStep(session, context);
+    case 'ended-early':
+      return notBackStep(session, context, session.kind === 'ended-early');
     case 'no-id':
       return noIdStep(session, context);
     default:

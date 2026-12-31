@@ -31,8 +31,8 @@ const rowSchema = z.strictObject({
   session_id: sessionId.nullable(),
   /** The id that the pointer of this owner holds and that the run does not use. */
   unused_id: sessionId.nullable(),
-  /** What the session did before the run. */
-  before: z.enum(['prompt', 'busy', 'waits', 'unknown']),
+  /** What the session did before the run. `id-only`: its line is lost, and its pointer alone gives the conversation. */
+  before: z.enum(['prompt', 'busy', 'waits', 'unknown', 'id-only']),
   event_at: time.nullable(),
   finished_at: time.nullable(),
   lost: backgroundCountsSchema.readonly(),

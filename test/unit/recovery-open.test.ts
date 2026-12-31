@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { schemaIds, type HookEvent, type HookStartSource } from '../../src/names.js';
+import { unknownCounts } from '../../src/workers/background.js';
 import type { LastSeen } from '../../src/workers/last-seen.js';
 import { openSessionsOf, openSessionWarnings, type RunState, type SessionNow } from '../../src/workers/recovery-open.js';
+import { planRecovery } from '../../src/workers/recovery-plan.js';
 import type { RecoveryRecord, RecoveryRow } from '../../src/workers/recovery-record.js';
 
 const SESSION = '00000000-0000-4000-8000-000000000001';
@@ -17,8 +19,9 @@ const row = (change: Partial<RecoveryRow> = {}): RecoveryRow => ({
   lost: NOTHING, line: 'none', launched_at: LAUNCHED, result: 'not-back', ...change,
 });
 const coordinator = (change: Partial<RecoveryRow> = {}): RecoveryRow => row({ role: 'coordinator', id: 'node', ...change });
-const idOnly: Partial<RecoveryRow> = { result: 'back', before: 'unknown', event_at: null };
+const idOnly: Partial<RecoveryRow> = { result: 'back', before: 'id-only', event_at: null };
 const unproven: Partial<RecoveryRow> = { result: 'back', line: 'sent' };
+const newConversation: Partial<RecoveryRow> = { result: 'new', session_id: null };
 
 const recordOf = (rows: readonly RecoveryRow[], command: RecoveryRecord['command'] = 'start'): RecoveryRecord => ({
   schema: schemaIds.recoveryRun, command, started_at_ms: STARTED, state: 'done', runner: { pid: 1, start_ms: 1 }, rows,
@@ -88,6 +91,20 @@ describe('an open row and its line', () => {
     ['no usable id in a live run with no session', { row: { result: 'no-id', session_id: null }, sessionRuns: false, run: 'live' }, 'beta: has no usable conversation id.'],
     ['a session that was resumed from its id alone', { row: idOnly, pane: '%8' }, 'beta: resumed from its id, and what it did before is not known. Look at %8.'],
     ['a line with no proof', { row: unproven, pane: '%8' }, 'beta: no event shows that the line to continue arrived. Look at %8.'],
+    ['a session that was back, lost its pane and never worked', { row: { result: 'back' } }, 'beta: not back. Start it with "factory worker resume beta".'],
+    ['a session that only started and lost its pane', { row: unproven, event: ['SessionStart', 60] }, 'beta: not back. Start it with "factory worker resume beta".'],
+    ['a new conversation that lost its pane before it worked', { row: newConversation }, 'beta: not back. Start it with "factory worker resume beta".'],
+    ['a new conversation that lost its pane and its session', { row: newConversation, sessionRuns: false }, 'beta: not back. Run "factory start" to try again.'],
+    ['a launch of the live run that was back and lost its pane', { row: { result: 'back' }, run: 'live' }, 'beta: not back.'],
+    [
+      'a launch that was back and lost its pane, in a run that cannot be checked', { row: { result: 'back' }, run: 'unchecked' },
+      'beta: not back. Start it with "factory worker resume beta".',
+    ],
+    ['a new conversation with a pane and no event', { row: newConversation, pane: '%8' }, 'beta: not confirmed, but its pane %8 runs. Look at it there.'],
+    [
+      'a new conversation with an event from before its launch', { row: newConversation, pane: '%8', event: ['Stop', -60] },
+      'beta: not confirmed, but its pane %8 runs. Look at it there.',
+    ],
   ])('%s', (_name, given, line) => {
     expect(linesOf(given)).toEqual([line]);
   });
@@ -99,6 +116,11 @@ describe('an open row and its line', () => {
     ['a coordinator that the live run did not start', { row: { result: 'pending', launched_at: null }, run: 'live' }, 'The coordinator: not started yet.'],
     ['a coordinator that waits', { row: { result: 'waits' }, pane: '%1' }, 'The coordinator: waits at a question in %1. Answer it there.'],
     ['a coordinator with a line with no proof', { row: unproven, pane: '%1' }, 'The coordinator: no event shows that the line to continue arrived. Look at %1.'],
+    ['a coordinator that was back and ended before it worked', { row: { result: 'back' } }, `The coordinator: has ended. ${REMEDY}`],
+    [
+      'a new coordinator that lost its pane and its session', { row: newConversation, sessionRuns: false },
+      'The coordinator: not back. Run "factory start" to try again.',
+    ],
   ])('%s', (_name, given, line) => {
     expect(coordinatorLines(given)).toEqual([line]);
   });
@@ -109,6 +131,7 @@ describe('what closes a row with a live pane', () => {
 
   it.each<readonly [string, Case]>([
     ['the SessionStart of a slow session', { event: ['SessionStart', 60] }],
+    ['the SessionStart of a new conversation', { row: newConversation, event: ['SessionStart', 60] }],
     ['a later prompt of a pending row', { row: { result: 'pending' }, event: ['UserPromptSubmit', 60] }],
     ['a later prompt after a question', { row: { result: 'waits' }, event: ['UserPromptSubmit', 60] }],
     ['a later turn end of a session resumed from its id', { row: idOnly, event: ['Stop', 60] }],
@@ -155,14 +178,26 @@ describe('rows that are not open', () => {
   it.each<readonly [string, Case]>([
     ['back with no line', { row: { result: 'back' }, pane: '%8' }],
     ['back after a compact', { row: { result: 'back', before: 'unknown' }, pane: '%8' }],
-    ['new', { row: { result: 'new', session_id: null }, pane: '%8' }],
     ['stopped', { row: { result: 'stopped' }, pane: '%8' }],
-    ['back with no pane', { row: idOnly }],
-    ['back with a line and no pane', { row: unproven }],
-    ['new with no pane', { row: { result: 'new', session_id: null } }],
+    ['back, worked and then lost its pane', { row: idOnly, event: ['Stop', 60], finished: 60 }],
+    ['back, got a later prompt and then lost its pane', { row: unproven, event: ['UserPromptSubmit', 60] }],
+    ['back, worked, started again and then lost its pane', { row: { result: 'back' }, event: ['SessionStart', 90], source: 'resume', finished: 60 }],
+    ['new, got a prompt and then lost its pane', { row: newConversation, event: ['UserPromptSubmit', 60] }],
     ['stopped with no pane', { row: { result: 'stopped' } }],
   ])('%s', (_name, given) => {
     expect(linesOf(given)).toEqual([]);
+  });
+
+  it('names a session resumed from its id that keeps a line that a person held back', () => {
+    const facts = {
+      role: 'worker' as const, id: 'beta', stopped: false as const, conversation: { kind: 'id-only' as const, sessionId: SESSION },
+      hold: { kind: 'hold' as const, hold: 'none' as const }, counts: { counts: unknownCounts, writtenAt: null },
+    };
+    const planned = planRecovery(facts, row({ result: 'back', line: 'off' }), { noContinue: false }).row;
+    expect(planned.line).toBe('off');
+    expect(linesOf({ pane: '%8', row: { ...planned, result: 'back', launched_at: LAUNCHED } })).toEqual([
+      'beta: resumed from its id, and what it did before is not known. Look at %8.',
+    ]);
   });
 
   it('a row of a worker with no record now', () => {
