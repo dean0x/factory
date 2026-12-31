@@ -805,7 +805,7 @@ factory worker resume alpha
 
 The new program continues the earlier conversation of the worker, with `--resume`, when the worker has a valid last-seen line. When the line is empty, cut or gone, the command can resume by the id of the pointer file only (see "Start a factory"). Else, with no valid line, the command starts a new conversation and prints one warning. The warning says that the earlier conversation is NOT resumed, why, and that a new conversation starts.
 
-Each command that starts a worker reads the panes again directly before it makes the pane. If a live pane of the worker exists, no pane starts, and the message names that pane. The command then removes the stop mark. If it cannot remove the mark, no pane starts, and the message names the file to remove. `start` and `reboot` do not start a worker that its mark holds, so that mark stays.
+Each command that starts a worker reads the panes again directly before it makes the pane. If a live pane of the worker exists, no pane starts, and the message names that pane. The command then removes the stop mark. If it cannot remove the mark, no pane starts, and the message names the file to remove. `start`, `reboot` and `refresh` do not start a worker that its mark holds, so that mark stays.
 
 A resume with `--resume` prints "Resumed" only after the new session proves itself. The command checks up to 10 times, one second apart. At each check, the pane must still run the launch of the worker, and the last-seen line of the worker must hold the event `SessionStart`, written after the start, with the id of the worker as its session marker. The exit codes are these:
 

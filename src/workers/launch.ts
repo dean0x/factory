@@ -137,7 +137,7 @@ export interface WorkerLaunchRequest {
   readonly retry: string;
   /** The answers of the run, for the proxy check. Absent: this launch asks its proxy by itself. */
   readonly proxyAnswers?: ProxyAnswers;
-  /** True: a stop mark holds this launch back and stays (a recovery). Absent: the launch ends the stop and removes the mark. */
+  /** True: a stop mark holds this launch back and stays (a recovery and a refresh). Absent: the launch ends the stop and removes the mark. */
   readonly keepStopped?: true;
 }
 
@@ -174,8 +174,8 @@ const splitRemedy = (workerId: string): string =>
 
 /**
  * The last step before the pane. The panes are read again: a live pane of the worker stops the launch, so one conversation has one
- * process. A launch with `keepStopped` then reads the stop mark, and a mark stops it: a person can stop the worker during the run.
- * Else the stop mark goes, because this launch ends the stop. When the mark can not be removed, no pane starts.
+ * process. A launch with `keepStopped` (a recovery or a refresh) then reads the stop mark, and a mark stops it: a person can stop
+ * the worker during the run. Else the stop mark goes, because this launch ends the stop. When the mark can not be removed, no pane starts.
  */
 const lastChecks = async (
   deps: Deps,

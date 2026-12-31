@@ -12,6 +12,7 @@ import {
 } from '../../src/workers/refresh-record.js';
 import { actCoordinator, actWorker, pollOnce, refreshExitCode, runRefresh } from '../../src/workers/refresh-run.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { readStopMark, writeStopMark } from '../../src/workers/stop-mark.js';
 import { CLAUDE_ENV, conversationFile, seedConversations } from '../helpers/conversation.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
@@ -234,6 +235,24 @@ describe('refresh runner', () => {
 
     expect(lab.deps.terminated).toContain(WORKER_PID);
     expect(lab.deps.syncedWrites.filter((path) => path.endsWith('/stopped'))).toEqual([]);
+  });
+
+  it('leaves a worker stopped when its stop mark comes during the restart', async () => {
+    const lab = await make();
+    lab.onSleep(async () => {
+      if (!lab.deps.terminated.includes(WORKER_PID) || resumes(lab).length !== 0) return;
+      value(await writeStopMark(lab.deps, HOME, 'alpha'));
+    });
+
+    const record = await finish(lab);
+
+    expect(record.outcomes[0]).toEqual({
+      role: 'worker', id: 'alpha', status: 'skipped',
+      warning: 'The worker alpha is not restarted: a stop mark holds the worker alpha. No pane starts.',
+      remedy: 'Run "factory worker resume alpha".',
+    });
+    expect(resumes(lab).map(({ args }) => args[0])).toEqual(['respawn-pane']);
+    expect(await readStopMark(lab.deps, HOME, 'alpha')).toEqual({ kind: 'stopped' });
   });
 
   it('skips a coordinator whose settings turn every hook off', async () => {
