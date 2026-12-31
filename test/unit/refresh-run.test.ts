@@ -705,6 +705,12 @@ describe('refresh runner', () => {
     const lab = await make({ workerHook, tmux: { newPaneScreen: recordedScreen('add-folder') } });
     const record = await finish(lab);
     expect(record.outcomes).toEqual([expect.objectContaining({ status: 'trust-wait', remedy: expect.stringContaining('answers each folder trust question') })]);
+    expect(record.outcomes).toEqual([expect.objectContaining({
+      remedy: expect.stringContaining(
+        'Run "claude" once in the project clone /test/node/web and once in the factory folder /test/node. ' +
+          'If you trust a folder, answer yes there.',
+      ),
+    })]);
     expect(lab.deps.terminated).toEqual([WORKER_PID]);
     expect(lab.log.typed()).toEqual([]);
   });

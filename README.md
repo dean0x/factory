@@ -24,10 +24,10 @@ Your coordinator is the session you can least afford to fill up. Factory turns t
 |---|---|---|
 | Check on every worker | 20 to 30 calls, 40,000 to 80,000 tokens | `factory status`, three workers: **42 tokens** |
 | Restart the whole team | About 50 calls, 60,000 to 100,000 tokens | `factory reboot`, three workers: **37 tokens** |
-| Start a new worker | 15 to 20 calls, 20,000 to 30,000 tokens | `factory worker new`: **79 tokens** |
+| Start a new worker | 15 to 20 calls, 20,000 to 30,000 tokens | `factory worker new`: **89 tokens** |
 | Check a pull request and merge it | 12 to 18 calls, 25,000 to 60,000 tokens | `factory check`, `factory pr merge`: **24 tokens** |
 
-Do each one once, and by hand that's 145,000 tokens at the low end. **The answers from Factory add up to about 182.** By my estimate, the whole job with Factory starts at 10,000.
+Do each one once, and by hand that's 145,000 tokens at the low end. **The answers from Factory add up to about 192.** By my estimate, the whole job with Factory starts at 10,000.
 
 [How I counted the work by hand](https://github.com/dean0x/factory/blob/main/docs/design.md#3-scripts-that-save-tokens) · [The size of these answers, each checked by a test](https://github.com/dean0x/factory/blob/main/docs/token-budget.md)
 

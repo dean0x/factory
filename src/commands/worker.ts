@@ -45,7 +45,7 @@ import { launchWorker, requireWorkerFolder, resumeLine, resumeWorker, type Worke
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
-import { branchOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
+import { branchOf, cloneOf, readWorkerRecord, requireRecord, workCopyOf, workerFolderOf, writeWorkerRecord } from '../workers/registry.js';
 import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
 import { readStopMark, writeStopMark } from '../workers/stop-mark.js';
@@ -138,7 +138,7 @@ const planCopy = (home: string, config: FactoryConfig, id: string, projectId: st
   return ok({
     id,
     project: project.id,
-    clone: resolve(home, project.path),
+    clone: cloneOf(home, project),
     workCopy: workCopyOf(home, project.id, id),
     branch: branchOf(id),
   });
@@ -345,6 +345,10 @@ const runNew = async (
   const { paneId, proxy, warnings } = made.value;
   const copy = assignment.value === null ? null : assignmentFileOf(home, id);
   const where = plan.folder === undefined ? `${relative(home, plan.workCopy)} on the branch ${plan.branch}` : plan.folder;
+  const { agent } = config.core.session;
+  const trustStep = plan.folder === undefined
+    ? homeTrustWords.cloneRemedy(plan.clone, home, agent)
+    : homeTrustWords.remedy(plan.folder, agent);
   const location = plan.folder === undefined
     ? { project: plan.project, workCopy: plan.workCopy, branch: plan.branch }
     : { project: null, folder: plan.folder };
@@ -353,7 +357,7 @@ const runNew = async (
     lines: [
       text(`Made the ${roles.worker} ${id} in ${where}.`),
       text(`It runs in the pane ${paneId} of the window ${tmuxNames.windowWorkers}.`),
-      text(`${homeTrustWords.workerNew(paneId)} ${homeTrustWords.remedy(plan.folder ?? home, config.core.session.agent)}`),
+      text(`${homeTrustWords.workerNew(paneId)} ${trustStep}`),
       ...(settings?.lines ?? []),
       ...(copy === null ? [] : [text(`Copied the assignment to ${relative(home, copy)}.`)]),
     ],

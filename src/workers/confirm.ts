@@ -70,8 +70,13 @@ export interface LaunchConfirmRequest extends PaneFailureRequest {
   readonly agent: string;
   /** True when the launch could not add its hooks. Check the pane only. */
   readonly noHookCheck?: true;
-  /** The folder of the user where the session starts. Absent for a work copy: the remedy of a trust question then names the home. */
+  /** The folder of the user where the session starts. Absent for a work copy. */
   readonly folder?: string;
+  /**
+   * The clone of the project of a work copy: the remedy of a trust question names it and the home. Absent for a folder of the user,
+   * and for a project that the config does not list.
+   */
+  readonly clone?: string;
   /** The time before the pane was made. A hook event counts only when it is after this time. */
   readonly launchedAt: Date;
   /** The positional prompt, if the launch has one. */
@@ -287,13 +292,14 @@ const waitsMessage = ({ paneId, workerId, prompt }: LaunchConfirmRequest, where:
  * `watch` can then report the state of the session. This remedy does not confirm a resume.
  */
 const waitsOnTrust = (request: LaunchConfirmRequest, reason: string): CliResult<never> => {
-  const { folder, home, agent, paneId } = request;
+  const { folder, clone, home, agent, paneId } = request;
+  const trustStep = clone === undefined ? homeTrustWords.remedy(folder ?? home, agent) : homeTrustWords.cloneRemedy(clone, home, agent);
   return codedNotReady(
     trustQuestionWait,
     waitsMessage(request, 'on a folder trust question', reason),
     `The ${roles.owner} answers each folder trust question in the pane ${paneId}. ` +
       `Then run "${commandText(commands.watch)} ${paneId}". ` +
-      `${homeTrustWords.remedy(folder ?? home, agent)} ` +
+      `${trustStep} ` +
       `If the ${roles.owner} sees no question in the pane and the earlier conversation did not load, ${recoverySteps(request)}`,
   );
 };

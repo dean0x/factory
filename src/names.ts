@@ -13,6 +13,7 @@
 
 import { isSlug } from './config/primitives.js';
 import { err, ok, type Result } from './core/result.js';
+import { shellWord } from './core/shell-word.js';
 
 export const program = 'factory';
 
@@ -1458,6 +1459,10 @@ export const homeTrustWords = {
     `This opens one short Claude Code session in ${folder}. Your SessionStart hooks and MCP servers run once.`,
   remedy: (folder: string, agent: string = values.agent): string =>
     `Run "${agent}" once in ${folder} and answer yes there if you trust the folder.`,
+  /** For a work copy. It belongs to the repo of the project clone, so a yes for the factory folder does not cover it. */
+  cloneRemedy: (clone: string, home: string, agent: string): string =>
+    `Run "${agent}" once in the project clone ${shellWord(clone)} and once in the ${places.folder} ${shellWord(home)}. ` +
+    'If you trust a folder, answer yes there.',
   workerNew: (paneId: string): string =>
     `If a folder question appears, the ${roles.owner} answers it once in the pane ${paneId}. ` +
     `Then run "${commandText(commands.watch)} ${paneId}".`,

@@ -398,6 +398,17 @@ describe('the recovery of the workers: a launch that fails does not stop the run
     expect(made.tmux.sessions().has(NODE)).toBe(true);
   });
 
+  it('names the project clone and the factory folder for a worker that waits at the folder question', async () => {
+    const made = await make({ workers: ['alpha'], program: () => undefined, tmux: { newPaneScreen: recordedScreen('trust') } });
+    expect((await recovered(made)).failed).toEqual(['alpha']);
+    expect(made.deps.warned).toEqual([
+      expect.stringContaining(
+        'Run "claude" once in the project clone /h/node/web and once in the factory folder /h/node. ' +
+          'If you trust a folder, answer yes there.',
+      ),
+    ]);
+  });
+
   it('keeps the pane of a resume that the line of the new session does not confirm, warns, and goes on', async () => {
     const made = await make({ program: silentFor(SESSION['alpha'] ?? '') });
     expect(await recovered(made)).toEqual({ resumed: ['beta', 'gamma'], started: [], skipped: [], failed: ['alpha'] });

@@ -14,7 +14,7 @@ import { settleSessionSettings } from '../state/session-settings.js';
 import { confirmLaunch, paneFailure, type LaunchConfirmRequest, type PaneFailureRequest } from './confirm.js';
 import { closePane, readLivePanesOf, type BoundPane } from './panes.js';
 import { requireWorkerFolder, resumeCommand, resumeLine } from './folder.js';
-import { workerFolderOf, type CopyWorkerRecord, type FolderWorkerRecord } from './registry.js';
+import { cloneOf, workerFolderOf, type CopyWorkerRecord, type FolderWorkerRecord } from './registry.js';
 import { requireRoleText } from './role-text.js';
 import { closeWorkerPane } from './slot.js';
 import { readStopMark, removeStopMark } from './stop-mark.js';
@@ -137,7 +137,9 @@ export interface WorkerLaunchRequest {
   readonly home: string;
   readonly config: FactoryConfig;
   /** The id and folder of the worker. The pane starts in this folder. */
-  readonly worker: Pick<CopyWorkerRecord, typeof workerRecord.keys.id | 'workCopy' | 'folder'> | FolderWorkerRecord;
+  readonly worker:
+    | Pick<CopyWorkerRecord, typeof workerRecord.keys.id | typeof workerRecord.keys.project | 'workCopy' | 'folder'>
+    | FolderWorkerRecord;
   /** The id of the earlier session to resume: a UUID. Absent for a new worker. */
   readonly resumeId?: string;
   /** One positional prompt for the session. */
@@ -347,9 +349,11 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const tileWarnings = await tilePanes(deps, session);
   const hookCheck = settings.value.kind === 'not-written' ? { noHookCheck: true as const } : {};
   const warnings = [...(proxy.value.warning === undefined ? [] : [proxy.value.warning]), ...tileWarnings];
+  const project = config.recipe.projects.find((candidate) => candidate.id === worker.project);
   const look: LaunchConfirmRequest = {
     ...paneRequest,
     ...(worker.folder === undefined ? {} : { folder }),
+    ...(project === undefined ? {} : { clone: cloneOf(home, project) }),
     ...hookCheck,
     agent: config.core.session.agent,
     launchedAt,

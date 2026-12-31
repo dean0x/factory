@@ -2048,6 +2048,9 @@ describe('restart and reboot of a worker whose new pane waits on a folder trust 
     expect(error.message).toContain('waits on a folder trust question');
     expect(error.message).toContain('The worker alpha stopped and did not start again');
     expect(error.hint).toContain(trustRemedy(newPaneOf(made, 'alpha')));
+    expect(error.hint).toContain(
+      `Run "claude" once in the project clone ${HOME}/web and once in the factory folder ${HOME}. If you trust a folder, answer yes there.`,
+    );
     expect(made.tmux.typed()).toEqual([]);
   });
 

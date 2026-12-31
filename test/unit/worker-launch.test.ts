@@ -117,7 +117,7 @@ const make = (setup: Setup = {}): Made => {
 const request =(change: Partial<WorkerLaunchRequest> = {}): WorkerLaunchRequest => ({
   home: HOME,
   config: configWith(),
-  worker: { id: 'alpha', workCopy: COPY },
+  worker: { id: 'alpha', project: 'web', workCopy: COPY },
   retry: 'worker new',
   ...change,
 });
@@ -398,7 +398,7 @@ describe('the launch of a worker: the window workers stays tiled', () => {
     // Three splits fit in a window that is never tiled. Each launch tiles the window again.
     const made = make({ tmux: { splitsBeforeTile: 3 }, work: IDS.map(copyOf) });
     for (const id of IDS) {
-      await launched(made, { proxy: null }, { worker: { id, workCopy: copyOf(id) } });
+      await launched(made, { proxy: null }, { worker: { id, project: 'web', workCopy: copyOf(id) } });
     }
     expect(made.tmux.panes().filter((pane) => pane.window === 'workers')).toHaveLength(1 + IDS.length);
     expect(made.tmux.layouts()).toEqual({ 'demo:workers': 'tiled' });
@@ -407,7 +407,7 @@ describe('the launch of a worker: the window workers stays tiled', () => {
   it('runs the tile call after the mark of each launch and before the next split', async () => {
     const made = make({ work: [COPY, COPY_BETA] });
     await launched(made, { proxy: null });
-    await launched(made, { proxy: null }, { worker: { id: 'beta', workCopy: COPY_BETA } });
+    await launched(made, { proxy: null }, { worker: { id: 'beta', project: 'web', workCopy: COPY_BETA } });
     expect(made.events).toEqual([
       'tmux list-panes',
       'tmux list-panes',
@@ -523,7 +523,7 @@ describe('the launch of a worker: the proxy', () => {
   });
 
   describe('one request for each proxy in a run', () => {
-    const second = (): Partial<WorkerLaunchRequest> => ({ worker: { id: 'beta', workCopy: COPY_BETA } });
+    const second = (): Partial<WorkerLaunchRequest> => ({ worker: { id: 'beta', project: 'web', workCopy: COPY_BETA } });
 
     it('checks a proxy that two workers share once, when the launches share the answers of the run', async () => {
       const made = make({ work: [COPY, COPY_BETA] });
@@ -1056,7 +1056,33 @@ describe('the launch of a worker: a resume whose pane shows a folder trust quest
     const made = make({ tmux: { newPaneScreen: screen }, program: noLine });
     const error = await failed(made, { resumeId: UUID });
     expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.hint).toBe(
+      `${TRUST_REMEDY} Run "claude" once in the project clone /h/node/web and once in the factory folder /h/node. ` +
+        `If you trust a folder, answer yes there. ${FALLBACK}`,
+    );
+  });
+
+  it('quotes a clone path with a space as one word', async () => {
+    const made = make({ tmux: { newPaneScreen: TRUST_SCREEN }, program: noLine });
+    const config = configWith();
+    const projects = config.recipe.projects.map((project) => ({ ...project, path: 'web app' }));
+    const error = await failed(made, { resumeId: UUID, config: { ...config, recipe: { ...config.recipe, projects } } });
+    expect(error.hint).toContain(`Run "claude" once in the project clone '/h/node/web app' and once in the factory folder /h/node. `);
+  });
+
+  it('names the factory folder alone for a work copy of a project that the config does not list', async () => {
+    const made = make({ tmux: { newPaneScreen: TRUST_SCREEN }, program: noLine });
+    const error = await failed(made, { resumeId: UUID, worker: { id: 'alpha', project: 'gone', workCopy: COPY } });
     expect(error.hint).toBe(`${TRUST_REMEDY} Run "claude" once in ${HOME} and answer yes there if you trust the folder. ${FALLBACK}`);
+  });
+
+  it('names the folder of the user alone for a worker in that folder, not a project clone or the factory folder', async () => {
+    const made = make({ env: { HOME: '/owner' }, work: ['/owner/work'], tmux: { newPaneScreen: TRUST_SCREEN }, program: noLine });
+    made.deps.seedDir('/owner/.claude');
+    const saved = await writeWorkerRecord(made.deps, HOME, { id: 'alpha', folder: '/owner/work' });
+    if (!saved.ok || saved.value.folder === undefined) throw new Error('expected a record of a folder worker');
+    const error = await failed(made, { resumeId: UUID, worker: saved.value });
+    expect(error.hint).toBe(`${TRUST_REMEDY} Run "claude" once in /owner/work and answer yes there if you trust the folder. ${FALLBACK}`);
   });
 
   it('keeps the "resume not confirmed" result (exit 3) when the capture of the screen fails', async () => {
