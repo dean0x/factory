@@ -736,6 +736,17 @@ describe('the recovery beside a stop mark', () => {
     expect(made.deps.warned).toEqual([]);
   });
 
+  it('leaves a folder worker stopped whose folder does not exist, with no warning', async () => {
+    const made = await make({ workers: ['alpha', 'gamma'] });
+    must(await writeWorkerRecord(made.deps, HOME, { id: 'beta', folder: '/owner/gone' }));
+    must(await writeStopMark(made.deps, HOME, 'beta'));
+
+    expect(await recovered(made)).toEqual({ resumed: ['alpha', 'gamma'], started: [], skipped: [], failed: [], stopped: ['beta'] });
+
+    stays(made);
+    expect(made.deps.warned).toEqual([]);
+  });
+
   it('leaves a worker with a damaged mark stopped, and names the file and the command', async () => {
     const made = await make();
     made.deps.seed(markOf('beta'), 'no mark\n');

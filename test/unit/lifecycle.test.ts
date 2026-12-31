@@ -984,6 +984,16 @@ describe('shutdown names what it ends before the first stop', () => {
     expect(made.events.filter((event) => event.startsWith('git '))).toEqual([]);
   });
 
+  it.each<[string, readonly string[]]>([
+    ['--quiet', []],
+    ['--json', [`This ends the session ${NODE}:`]],
+  ])('takes %s from the command line, so no list goes to stdout', async (flag, firstNoted) => {
+    const made = await make(two);
+    expect(await runCli(['shutdown', flag, '--home', HOME], made.deps, captureSink())).toBe(0);
+    expect(made.deps.written).toEqual([]);
+    expect(made.deps.noted.slice(0, 1)).toEqual(firstNoted);
+  });
+
   it('prints no list and stops nothing when the check before the first stop refuses', async () => {
     const made = await make({ ...two, from: 'alpha' });
     expect(exitCodeOf[(await failed(shutdown(made))).kind]).toBe(2);
