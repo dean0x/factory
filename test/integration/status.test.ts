@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { hasTmux, LIFECYCLE_CASE_MS, useLab } from './lifecycle-lab.js';
@@ -47,6 +47,35 @@ describe('factory status (built binary, separate tmux server)', () => {
         ['alpha', 'stopped', null, false],
         ['beta', 'stopped', null, false],
       ]);
+    },
+    LIFECYCLE_CASE_MS,
+  );
+});
+
+describe('factory status: the open sessions of the last recovery (built binary, separate tmux server)', () => {
+  it.skipIf(!hasTmux)(
+    'names a worker that did not come back, start launches it, and the next status says nothing of it',
+    async () => {
+      await lab.node();
+      // A finished turn gives alpha a conversation to resume.
+      for (const name of ['UserPromptSubmit', 'Stop']) expect((await lab.event('alpha', name)).code).toBe(0);
+      expect((await lab.tmux(['kill-server'])).code).toBe(0);
+      const ends = join(lab.outDir, 'exit-alpha');
+      await writeFile(ends, '');
+      const first = await lab.factory('start');
+      expect(first.code, first.stderr).toBe(1);
+
+      const open = await lab.factory('status');
+      expect(open.code, open.stderr).toBe(0);
+      expect(open.stderr).toContain('warning: The last start has 1 open session.\nwarning: alpha: not back. Run "factory start" to try again.\n');
+
+      await rm(ends);
+      const second = await lab.factory('start');
+      expect(second.code, second.stderr).toBe(0);
+      expect(await lab.livePaneOf('alpha')).toBeDefined();
+      const after = await lab.factory('status');
+      expect(after.code, after.stderr).toBe(0);
+      expect(after.stderr).not.toContain('open session');
     },
     LIFECYCLE_CASE_MS,
   );

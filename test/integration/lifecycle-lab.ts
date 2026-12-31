@@ -76,6 +76,8 @@ const fakeClaude = (dir: string): string =>
     `continue_text=${shellWord(refreshText.continue)}`,
     'if [ -n "${ANTHROPIC_BASE_URL+x}" ]; then echo yes > "$dir/proxy-$FACTORY_SESSION"; else echo no > "$dir/proxy-$FACTORY_SESSION"; fi',
     'printf \'%s\\n\' "$@" > "$dir/argv-$FACTORY_SESSION"',
+    // The program of this session ends at once, with no hook event.
+    'if [ -e "$dir/exit-$FACTORY_SESSION" ]; then exit 1; fi',
     'if [ -e "$dir/trust-question-$FACTORY_SESSION" ]; then',
     "  printf '%s\\n' 'Quick safety check: Is this a project you created or one you trust?' '> 1. Yes, I trust this folder' '  2. No, exit'",
     '  echo launched >> "$dir/launches-$FACTORY_SESSION"',
