@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { absolutePath, branchName, isSlug, pathText, slug } from '../config/primitives.js';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
@@ -103,6 +103,9 @@ export type WorkerRead =
 
 /** The branch of a worker. It starts at the head of the clone of the project. */
 export const branchOf = (id: string): string => `${roles.worker}/${id}`;
+
+/** The clone of a project: its folder in the factory folder. */
+export const cloneOf = (home: string, project: { readonly path: string }): string => resolve(home, project.path);
 
 /** The work copy of a worker: `work-copies/<project>/<id>` of the factory folder. */
 export const workCopyOf = (home: string, project: string, id: string): string => join(layoutOf(home).workCopiesDir, project, id);
