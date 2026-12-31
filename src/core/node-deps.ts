@@ -384,6 +384,16 @@ const createExclusive = async (path: string, text: string, mode: number, sync?: 
   }
 };
 
+/** Flush a file that exists to the disk. The open is for reads only, so no data changes. */
+const syncFile = async (path: string): Promise<void> => {
+  const handle = await open(path, CHECKED_OPEN_FLAGS);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+};
+
 /** Some file systems reject directory sync. An open error or a failed sync for any other reason is still an error. */
 const syncDirectory = async (path: string): Promise<void> => {
   const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY);
@@ -435,6 +445,7 @@ const nodeFs: Fs = {
   },
   writeText: (path, text) => attempt('write', path, () => writeFile(path, text, 'utf8')),
   writeTextExclusive: (path, text, mode, sync) => attempt('write', path, () => createExclusive(path, text, mode, sync)),
+  syncFile: (path) => attempt('sync', path, () => syncFile(path)),
   syncDirectory: (path) => attempt('sync', path, () => syncDirectory(path)),
   writeTextAtomic: writeAtomic,
   stat: async (path) => {

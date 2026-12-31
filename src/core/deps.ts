@@ -67,6 +67,8 @@ export interface Fs {
    * the file is synced before it closes. A sync error is handled like a write error.
    */
   writeTextExclusive(path: string, text: string, mode: number, sync?: true): Promise<CliResult<boolean>>;
+  /** Sync a file that exists. It writes no data, and it does not wait for a pipe that has no writer. */
+  syncFile(path: string): Promise<CliResult<void>>;
   /** Sync a plain directory. A file system that does not support directory sync is not an error. */
   syncDirectory(path: string): Promise<CliResult<void>>;
   /**

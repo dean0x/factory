@@ -864,7 +864,7 @@ describe('shutdown names what it ends before the first stop', () => {
   const TEMPORARY = 'A machine restart can empty the temp folders, for example /tmp. Move the files that you need.';
   const DRY = 'Dry run: nothing stops and no file changes.';
   const WRITES: ReadonlySet<string> = new Set<keyof Fs>([
-    'appendLine', 'writeText', 'writeTextExclusive', 'syncDirectory', 'writeTextAtomic', 'chmod', 'mkdir', 'mkdirOne', 'rename',
+    'appendLine', 'writeText', 'writeTextExclusive', 'syncFile', 'syncDirectory', 'writeTextAtomic', 'chmod', 'mkdir', 'mkdirOne', 'rename',
     'remove', 'removeFile', 'removeEmptyDir', 'copyTree',
   ]);
   const two: Setup = { workers: { alpha: { event: 'UserPromptSubmit' }, beta: { screen: draftScreen('a secret idea') } }, copies: true };

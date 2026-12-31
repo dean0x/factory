@@ -46,6 +46,36 @@ const marked = async (deps: FakeDeps = worker()): Promise<FakeDeps> => {
 
 const read = (deps: Deps): Promise<StopMarkRead> => readStopMark(deps, HOME, 'alpha');
 
+/** A copy of the deps that logs each flush, write and removal in order. With `flushFails`, each flush is a failure. */
+const logged = (deps: FakeDeps, flushFails = false): { readonly deps: Deps; readonly log: readonly string[] } => {
+  const log: string[] = [];
+  const flush = (method: 'syncFile' | 'syncDirectory') => async (path: string) => {
+    log.push(`${method} ${path}`);
+    return flushFails ? failure(`cannot sync ${path}: EIO`) : deps.fs[method](path);
+  };
+  return {
+    log,
+    deps: {
+      ...deps,
+      fs: {
+        ...deps.fs,
+        syncFile: flush('syncFile'),
+        syncDirectory: flush('syncDirectory'),
+        writeTextAtomic: async (path, ...rest) => {
+          log.push(`write ${path}`);
+          return deps.fs.writeTextAtomic(path, ...rest);
+        },
+        removeFile: async (path) => {
+          log.push(`remove ${path}`);
+          return deps.fs.removeFile(path);
+        },
+      },
+    },
+  };
+};
+
+const LINE_FLUSHES = [`syncFile ${LINE}`, `syncDirectory ${layoutOf(HOME).heartbeatDir}`];
+
 const markText = (change: Record<string, unknown> = {}): string =>
   `${JSON.stringify({ schema: schemaIds.stopped, at: AT, session_id: SESSION, event_at: AT, ...change })}\n`;
 
@@ -79,6 +109,20 @@ describe('writeStopMark', () => {
     const written = await writeStopMark(faulty, HOME, 'alpha');
     expect(written.ok).toBe(false);
     expect(deps.files.has(MARK)).toBe(false);
+  });
+
+  it('flushes the line that it names, then its folder, before it writes the mark', async () => {
+    const { deps, log } = logged(worker());
+    expect((await writeStopMark(deps, HOME, 'alpha')).ok).toBe(true);
+    expect(log).toEqual([...LINE_FLUSHES, `write ${MARK}`]);
+  });
+
+  it('writes the mark when a flush of the line fails', async () => {
+    const fake = worker();
+    const { deps, log } = logged(fake, true);
+    expect((await writeStopMark(deps, HOME, 'alpha')).ok).toBe(true);
+    expect(log).toEqual([...LINE_FLUSHES, `write ${MARK}`]);
+    expect(fake.files.has(MARK)).toBe(true);
   });
 
   it('refuses an id that is not a slug, and writes nothing', async () => {
@@ -203,6 +247,26 @@ describe('removeStopMark', () => {
     expect((await removeStopMark(deps, HOME, 'alpha')).ok).toBe(true);
     expect(deps.files.has(MARK)).toBe(false);
     expect((await removeStopMark(deps, HOME, 'alpha')).ok).toBe(true);
+  });
+
+  it('flushes the folder of the worker after the removal', async () => {
+    const { deps, log } = logged(await marked());
+    expect((await removeStopMark(deps, HOME, 'alpha')).ok).toBe(true);
+    expect(log).toEqual([`remove ${MARK}`, `syncDirectory ${PATHS.dir}`]);
+  });
+
+  it('removes and flushes nothing when there is no mark', async () => {
+    const { deps, log } = logged(worker());
+    expect((await removeStopMark(deps, HOME, 'alpha')).ok).toBe(true);
+    expect(log).toEqual([]);
+  });
+
+  it('is done when the flush after the removal fails', async () => {
+    const fake = await marked();
+    const { deps, log } = logged(fake, true);
+    expect((await removeStopMark(deps, HOME, 'alpha')).ok).toBe(true);
+    expect(log).toEqual([`remove ${MARK}`, `syncDirectory ${PATHS.dir}`]);
+    expect(fake.files.has(MARK)).toBe(false);
   });
 
   it('is a failure for a folder at the path', async () => {

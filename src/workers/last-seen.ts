@@ -137,6 +137,19 @@ export const isLineLost = async (deps: Deps, home: string, sessionId: string): P
 };
 
 /**
+ * Flush the last-seen file of one session, then its folder, so a power loss does not bring back an older line. It writes no data,
+ * and the folder is flushed also when the flush of the file fails. A session id that is not a UUID is a failure, and no path is
+ * touched.
+ */
+export const flushLastSeen = async (deps: Deps, home: string, sessionId: string): Promise<CliResult<void>> => {
+  if (!isSessionId(sessionId)) return failure('cannot flush a last-seen line: the session id is not a UUID');
+  const folder = layoutOf(home).heartbeatDir;
+  const file = await deps.fs.syncFile(join(folder, sessionId));
+  const parent = await deps.fs.syncDirectory(folder);
+  return file.ok ? parent : file;
+};
+
+/**
  * Remove the last-seen file of one session. A session id that is not a UUID is a failure, and no path is touched. A file or a folder
  * that is not there is removed already. A path of another kind is a failure, and nothing is removed. A link at the file goes, and its
  * target stays.

@@ -333,6 +333,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         modes.set(target, mode);
         return ok(true);
       },
+      syncFile: async (path) => (files.has(at(path)) ? ok(undefined) : enoent('sync', path)),
       syncDirectory: async (path) => {
         if (files.has(at(path))) return failure(`cannot sync ${path}: ENOTDIR`);
         if (!dirs.has(at(path))) return enoent('sync', path);

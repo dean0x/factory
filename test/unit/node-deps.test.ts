@@ -1283,6 +1283,31 @@ describe('node deps: exclusive write', () => {
         : { ok: false, error: { kind: 'failure', message: `cannot sync ${folder}: EIO` } });
     });
 
+    it('flushes a file and does not change its text', async () => {
+      const file = fresh('sync-file');
+      await writeFile(file, 'text', 'utf8');
+      const sync = vi.spyOn(await handleClass(), 'sync');
+      expect(await deps.fs.syncFile(file)).toEqual({ ok: true, value: undefined });
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(await readFile(file, 'utf8')).toBe('text');
+    });
+
+    it('returns the error of a file flush that fails', async () => {
+      const file = fresh('sync-file-full');
+      await writeFile(file, 'text', 'utf8');
+      vi.spyOn(await handleClass(), 'sync').mockRejectedValueOnce(full());
+      expect(await deps.fs.syncFile(file)).toEqual({
+        ok: false,
+        error: { kind: 'failure', message: `cannot sync ${file}: ENOSPC` },
+      });
+    });
+
+    it('makes no file for a flush of a path that does not exist', async () => {
+      const file = fresh('sync-file-none');
+      expect(await deps.fs.syncFile(file)).toMatchObject({ ok: false });
+      expect(await exists(file)).toBe(false);
+    });
+
     it('leaves a file that another process put at the path in the meantime', async () => {
       const file = fresh('exclusive-replaced.lock');
       vi.spyOn(await handleClass(), 'writeFile').mockImplementationOnce(async () => {

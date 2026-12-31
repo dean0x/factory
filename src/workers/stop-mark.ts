@@ -6,7 +6,7 @@ import { ok } from '../core/result.js';
 import { lastSeen, roles, schemaIds, workerRecord, workerStopMark } from '../names.js';
 import { workerPathsOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
-import { readLastSeen, readSessionPointer } from './last-seen.js';
+import { flushLastSeen, readLastSeen, readSessionPointer } from './last-seen.js';
 import { readWorkerFile } from './registry.js';
 
 /**
@@ -81,17 +81,21 @@ export const readStopMark = async (deps: Deps, home: string, id: string): Promis
 
 /**
  * Write the stop mark of a worker, with a flush. The mark holds the newest session and its last event as the files show them now.
- * When a fault of the file system hides them, nothing is written: the mark would not hold after the fault.
+ * When a fault of the file system hides them, nothing is written: the mark would not hold after the fault. The line that the mark
+ * names is flushed first, and a flush of that line that fails does not stop the mark.
  */
 export const writeStopMark = async (deps: Deps, home: string, id: string): Promise<CliResult<void>> => {
   if (!isSlug(id)) return failure(`cannot mark the ${roles.worker} as stopped: the id is not a slug`);
   const newest = await newestOf(deps, home, id);
   if (!newest.ok) return newest;
+  const { sessionId, eventAt } = newest.value;
+  // After a power loss, an older line would cancel the mark.
+  if (sessionId !== null && eventAt !== null) await flushLastSeen(deps, home, sessionId);
   const mark: z.infer<typeof markSchema> = {
     [keys.schema]: schemaIds.stopped,
     [keys.at]: deps.now().toISOString(),
-    [keys.sessionId]: newest.value.sessionId,
-    [keys.eventAt]: newest.value.eventAt,
+    [keys.sessionId]: sessionId,
+    [keys.eventAt]: eventAt,
   };
   const { stoppedFile } = workerPathsOf(home, id);
   const kind = await deps.fs.lstat(stoppedFile);
@@ -104,8 +108,19 @@ export const writeStopMark = async (deps: Deps, home: string, id: string): Promi
   return deps.fs.writeTextAtomic(stoppedFile, `${JSON.stringify(mark)}\n`, workerRecord.fileMode, true);
 };
 
-/** Remove the stop mark of a worker. No mark is no fault. A folder at the path is a failure, and it stays. */
+/**
+ * Remove the stop mark of a worker, then flush the folder of the worker. No mark is no fault, and nothing is flushed. A folder at
+ * the path is a failure, and it stays.
+ */
 export const removeStopMark = async (deps: Deps, home: string, id: string): Promise<CliResult<void>> => {
   if (!isSlug(id)) return failure(`cannot remove the stop mark of the ${roles.worker}: the id is not a slug`);
-  return deps.fs.removeFile(workerPathsOf(home, id).stoppedFile);
+  const { dir, stoppedFile } = workerPathsOf(home, id);
+  const kind = await deps.fs.lstat(stoppedFile);
+  if (!kind.ok) return kind;
+  if (kind.value === null) return ok(undefined);
+  const removed = await deps.fs.removeFile(stoppedFile);
+  if (!removed.ok) return removed;
+  // The mark is gone already, so a flush that fails is no failure of the removal.
+  await deps.fs.syncDirectory(dir);
+  return ok(undefined);
 };
