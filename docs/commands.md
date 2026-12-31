@@ -10,9 +10,9 @@ A node is a folder with a config file, a layer and an owner. A node on layer 1 o
 | --- | --- |
 | `factory init` | Make a factory, or register a received or moved one. It writes `factory.yaml`, `factory.local.yaml`, `.gitignore`, `setup/coordinator.md`, `setup/roles/worker.md`, `coordinator/CLAUDE.md` and `.factory/`, and it clones each project. It makes the first commit in the state repo and the first commit in the config repo. Its last step is the entry in the factory list. It also writes the hook settings of the coordinator. It asks no question. |
 | `factory start` | Start the tmux session of the factory, with the windows `view` and `workers`, or attach to it. It writes the hook settings of the coordinator when an entry is missing. `--dry-run` starts nothing. |
-| `factory shutdown` | End this factory: stop each worker and end its tmux session, with each pane in it. It exits with code 0 when no session runs. See "Shut down, restart and reboot". |
+| `factory shutdown [--dry-run]` | End this factory: stop each worker and end its tmux session, with each pane in it. It first prints a list of what ends. `--dry-run` shows that list and stops nothing. It exits with code 0 when no session runs. See "Shut down, restart and reboot". |
 | `factory restart ID` | Stop one worker and start it again with its session id. The other workers keep their panes. See "Shut down, restart and reboot". |
-| `factory reboot` | Stop every worker and start each recorded worker again with its session id. Outside the session it also ends the session and starts it again. See "Shut down, restart and reboot". |
+| `factory reboot` | Stop every worker and start each recorded worker again with its session id. A worker that you stopped stays stopped. Outside the session it also ends the session and starts it again. See "Shut down, restart and reboot". |
 | `factory refresh [--dry-run\|--result\|--cancel]` | Restart the live workers, then the coordinator, at their idle prompts. The tmux session stays. See "Shut down, restart and reboot". |
 | `factory status` | List each worker with its state, its work item and its idle state. It writes the report file of this node. See "Show the status". |
 | `factory look [ID] [--full]` | Show live Claude Code sessions and their last answers. See [Look at live sessions](#look-at-live-sessions). |
@@ -27,7 +27,7 @@ A node is a folder with a config file, a layer and an owner. A node on layer 1 o
 | `factory worker mark ID parked\|on-hold\|none` | Set the hold word of a worker, `parked` or `on-hold`, or clear it with `none`. It writes only the hold file of the worker. See "List the workers". |
 | `factory send ID --clear "text"` or `factory send ID --compact` | Clear a session and send text, or send a compact. |
 | `factory send "$TMUX_PANE" --compact` | Queue a compact in this pane. |
-| `factory worker stop ID` | End the program of the pane of the worker with `kill -TERM`, and close the pane. It stops a session in each state, also from its own pane. See "Stop a worker". |
+| `factory worker stop ID` | End the program of the pane of the worker with `kill -TERM`, and close the pane. It stops a session in each state, also from its own pane. `start` and `reboot` then leave the worker stopped. See "Stop a worker". |
 | `factory worker resume ID` | Start a stopped worker again in a new pane. It continues the earlier conversation of the worker, and it says "Resumed" only after the new session wrote its SessionStart line. See "Resume a worker". |
 | `factory worker summon ID [--for TIME]` | Show the pane of the worker in the slot of the window `view` for `TIME` (default 15m, from 1m to 2h). The board comes back by itself. See "Summon a worker". |
 | `factory layout` | Make the window `workers` if it is missing, tile its panes, and put the board back in the slot of the window `view` after a summon. See "Make the windows again". |
@@ -51,7 +51,7 @@ A node is a folder with a config file, a layer and an owner. A node on layer 1 o
 | `factory pr merge PR [--wait [--retry]] [--repo OWNER/NAME]` | Merge at one head and record the merge if there is a board item. See [Merge a pull request](#merge-a-pull-request). |
 | `factory pr watch PR [--head SHA] [--project ID] [--retry]` | Watch the checks of one pull request at one head. Use `--retry` to start a job again if it got no runner. See "Watch a pull request". |
 | `factory upgrade [--dry-run] [--tree\|--overwrite NAME...]` | Migrate the config and state. Update managed blocks and template files. See [Upgrade a factory](#upgrade-a-factory). |
-| `factory hook EVENT` | For Claude Code, not for people. It records when a session was last seen, for the events `SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`, `PreToolUse` and `Notification`. It records `Notification` only for the types `permission_prompt` and `elicitation_dialog`. If `FACTORY_HOME` is not set, it reads no input, writes nothing and prints nothing. It writes the line under a lock file in the same folder, and it skips the write when it gets no lock within 300 ms. For a worker it then also records the newest session in `.factory/workers/ID/last-session`. It exits with code 0 on every path. It prints to stdout in one case only: the event `SessionStart` of a worker session. It then prints one JSON object with the role text of the worker. If the setup text has a fault, the object holds the worker text of the package and one line that names the fault. If the config or the input can not be used, it prints no text. See "The role text of a worker". |
+| `factory hook EVENT` | For Claude Code, not for people. It records when a session was last seen, for the events `SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`, `PreToolUse` and `Notification`. It records `Notification` only for the types `permission_prompt` and `elicitation_dialog`. If `FACTORY_HOME` is not set, it reads no input, writes nothing and prints nothing. It writes the line under a lock file in the same folder, and it skips the write when it gets no lock within 300 ms. For a worker it then also records the newest session in `.factory/workers/ID/last-session`. It writes that file only when the session id is new. At `Stop` it also counts the background work of the session, in `.factory/state/background/ID.json`. ID is the worker id, or the node id for the coordinator. The file holds a number for each kind, and no command, prompt, name or schedule. It exits with code 0 on every path. It prints to stdout in one case only: the event `SessionStart` of a worker session. It then prints one JSON object with the role text of the worker. If the setup text has a fault, the object holds the worker text of the package and one line that names the fault. If the config or the input can not be used, it prints no text. See "The role text of a worker". |
 | `factory hook statusline` | Show the node id, layer and context percent or owner output. Claude Code calls it. See [Status line](#status-line). |
 | `factory node children` | List the child nodes, with the layer and the state of each. |
 | `factory node add-child PATH` | Add a child node on any layer. |
@@ -271,6 +271,17 @@ When the entries are in place, `start` does not change the file. `--dry-run` sho
 
 If the tmux server stops, for example after a machine restart, `start` also resumes the recorded workers. If the coordinator has a valid last-seen line, it resumes with the session id from `.factory/state/coordinator-last-session`. Else it starts a new conversation. Each worker resumes with the session id of its last-seen line, under the rules of `worker resume`.
 
+A sudden power loss can leave a last-seen line empty, cut or gone. Then `start`, `reboot` and `worker resume` resume the session by the id in its pointer file only, and send no text to it. One warning names the session and the id. The pointer file is `coordinator-last-session` or `workers/ID/last-session`. All these facts must be true:
+
+- The line is empty, cut or gone.
+- The pointer file of that session is valid.
+- Factory finds the conversation of that id on disk.
+- No other pointer file names that id.
+
+If one of these facts is not true, Factory does not use the pointer file alone. The coordinator starts a new conversation, `start` skips the worker, and `worker resume` starts a new conversation. If the pointer file holds an id that Factory does not use, a warning names that id first. `restart` and `refresh` do not use the pointer file alone.
+
+A worker that you stopped with `worker stop` stays stopped. `start` and `reboot` print `The worker ID stays stopped. Start it with "factory worker resume ID".` for it. With `--json`, `workers.stopped` lists these workers, and the key is there only when the list is not empty. Such a worker is not in `failed` or `skipped` and changes no exit code.
+
 Claude Code saves a conversation at the first prompt. If the last session of the coordinator or a worker never got a prompt, `start`, `restart`, `reboot`, `refresh` and `worker resume` start a new conversation. One line names the old session id and the folder that they searched. The hook of the new session saves the new id. If the session had a prompt, but its conversation is not found or cannot be read, the command keeps the id and tries to resume it. It names the cause and the file to delete for a new conversation. With `start --json` and `reboot --json`, `workers.started` lists the workers with a new conversation. `restart --json` then gives `sessionId` as `null`, and `refresh --result` shows the session as `started`.
 
 `start` warns if a worker has no usable id. If `start` cannot confirm a worker, the warning gives the worker's error and remedy. `start` still tries the next worker. The session stays, and the exit code stays 0.
@@ -279,7 +290,7 @@ If the coordinator or a worker that `start` tries to resume waits at a folder qu
 
 One run asks each proxy once.
 
-When the session runs already, `start` resumes no worker, because a worker that was stopped on purpose stays stopped. It warns once and names each recorded worker that has no live pane, with the command that starts it (`factory worker resume ID`). A tmux session of the same name that belongs to another factory folder stops `start` with exit code 3, and the remedy names `factory shutdown` in the folder that owns the session.
+When the session runs already, `start` resumes no worker, because a worker that was stopped on purpose stays stopped. It warns once and names each recorded worker that has no live pane and no stop mark, with the command that starts it (`factory worker resume ID`). It names each stopped worker on a line of its own. With `--json`, `workersWithoutPane` lists both kinds. A tmux session of the same name that belongs to another factory folder stops `start` with exit code 3, and the remedy names `factory shutdown` in the folder that owns the session.
 
 A real `start` also makes the folder `.factory/reviews/` if it is missing. A new folder has mode 700. It is for the review results that the coordinator keeps, and for the inbox and the notes of a dismissed worker. No command deletes it, and the state repo ignores it. `--dry-run` makes no folder.
 
@@ -751,7 +762,7 @@ The inbox, `notes.md` and other entries of `.factory/workers/ID/` move to a new 
 
 After the move, Factory reads the ignored files just before it runs `git worktree remove` without force. The reads of the work copy turn off the file monitor. If the last read or the removal fails, Factory tries to move the files back. The output names the files that could not go back. The dry run and the free give the count and up to 20 paths of the ignored files. Copy each ignored file that you want to keep before you free the worker. They also name each separate git repo in an ignored folder. Such a repo does not stop the free, and the removal deletes it. To keep it, move it out of the work copy before the free. If there are more than 100,000 paths in the ignored folders, or one cannot be read, the output says that the look is not complete. If a `git am` is open in the work copy, the dry run and the free also name its patches, because the removal deletes them. If work copy removal fails part way, the error names the ignored files that are gone and the ignored folders that can lack files. It says where the files that are left are, and how to finish the free. If Git does not know the folder as a work copy then, copy the files that you want to keep. Then move or delete the folder, and run the command again.
 
-Factory deletes `worker.json`, `last-session`, `hold-word` and the last-seen line. It removes the worker folder only if it is empty. If the folder stays, `status` and `worker list` warn that it has no `worker.json`. The remaining folder does not reserve the id. The branch always stays. Delete or rename the branch before you use that id again in the same project. An open item keeps the worker id. The output names `item unassign`. If a step fails, the output names the next step.
+Factory deletes `worker.json`, `last-session`, `hold-word`, the stop mark `stopped`, the background counts in `.factory/state/background/ID.json` and the last-seen line. It removes the worker folder only if it is empty. If the folder stays, `status` and `worker list` warn that it has no `worker.json`. The remaining folder does not reserve the id. The branch always stays. Delete or rename the branch before you use that id again in the same project. An open item keeps the worker id. The output names `item unassign`. If a step fails, the output names the next step.
 
 `--json` prints `factory.dismiss/v1` with the keys `home`, `idle`, `yes`, `freed` and `workers`. The row of the worker has `id`, `project`, `branch`, `head`, `openItems` and `stuck`. `openItems` is null when the board does not say what work the worker has. The row also has `keptCommits`, a list with `commit` and `ref`. Before a free, it lists the commits that the free would keep. A dry run and a free add the lists `ignored`, `patches` and `inbox`, and the list `notes` when the worker has a `notes.md` file. `patches` names the patches of an open `git am`. The row also has `ignoredRepos`, the separate git repos in the ignored folders, and `ignoredReposUnsearched` (true) if the look for them is not complete. If the work copy has too many tracked files to look for a separate git repo, the output says so, and the row has `reposUnsearched` (true). A free also adds `ended` and `movedTo`. For a worker with a folder, the row has `id`, `project` (null), `folder`, `openItems` and `stuck` (an empty list). A dry run and a free add `settingsFile`, `settingsBackup`, `backupNamedBy`, `backupCopy`, `settingsState`, `givenBack`, `stays`, `notGivenBack` and `inbox`, and `notes` when the worker has a `notes.md` file. A free also adds `ended` and `movedTo`.
 
@@ -769,9 +780,20 @@ factory worker stop alpha
 
 You can run the command in the pane of the worker itself. If the tmux session of the same name belongs to another factory folder, the exit code is 3 and nothing ends.
 
-Two live panes with the mark of the worker give exit code 2, and nothing ends. A worker with no pane gives exit code 0, and nothing changes. A pane whose program has ended is closed with no signal. If `worker summon` put the pane in the slot of the window `view`, the board comes back into the slot before the pane closes. Before it sends the signal, the command reads the pane again by its id. If the pane lost the mark of the worker, it exits with code 1 and sends nothing.
+Two live panes with the mark of the worker give exit code 2, and nothing ends. A worker with no pane gives exit code 0: nothing runs, and the command writes only the stop mark. A pane whose program has ended is closed with no signal. If `worker summon` put the pane in the slot of the window `view`, the board comes back into the slot before the pane closes. Before it sends the signal, the command reads the pane again by its id. If the pane lost the mark of the worker, it exits with code 1 and sends nothing.
 
 The tests of the table in `docs/session-stop.md` used background shell tasks only. A cron or a background subagent in a busy session can be lost without a record.
+
+**The stop mark.** After the stop, the command writes the file `.factory/workers/ID/stopped`. `start` and `reboot` then leave the worker stopped. To start it again, run `factory worker resume ID`. `restart` also starts it. Both commands remove the mark, and `dismiss` removes it too. `shutdown` writes no mark, so the next `start` brings back each worker that has none.
+
+The mark holds the newest session of the worker and the time of its last event. A later event of that session, or another session of the worker, cancels the mark. A mark that is damaged or cannot be read counts as stopped, and `start` and `reboot` name it in a warning.
+
+A stop that fails writes no mark, with two cases:
+
+- A worker that stops itself gets the mark before the signal.
+- If the program ends but its pane cannot be closed, the command writes the mark and then gives the error.
+
+If a pane whose program had already ended cannot be closed, the command gives an error and writes no mark. If the mark cannot be written, the stop still counts and the exit code stays 0. A warning says that the next `factory start` starts the worker again.
 
 ### Resume a worker
 
@@ -781,7 +803,9 @@ factory worker resume alpha
 
 `worker resume` starts a stopped worker again, in a new pane of the window `workers`, in its work copy or folder. It runs the same checks as `worker new`: the tools, the role text, the folder and its settings file, and the tmux session of the node (exit code 3, and the message names `factory start`). The id must have a record, else the command exits with code 2. It exits with code 2 when a live pane of the worker exists: the worker runs already. A pane of the worker whose program has ended is removed first. If a summon left that pane in the slot of the window `view`, the board comes back into the slot first.
 
-The new program continues the earlier conversation of the worker, with `--resume`, when the worker has a valid last-seen line. If the worker has no valid line, the command starts a new conversation and prints one warning. The warning says that the earlier conversation is NOT resumed, why, and that a new conversation starts.
+The new program continues the earlier conversation of the worker, with `--resume`, when the worker has a valid last-seen line. When the line is empty, cut or gone, the command can resume by the id of the pointer file only (see "Start a factory"). Else, with no valid line, the command starts a new conversation and prints one warning. The warning says that the earlier conversation is NOT resumed, why, and that a new conversation starts.
+
+Each command that starts a worker reads the panes again directly before it makes the pane. If a live pane of the worker exists, no pane starts, and the message names that pane. The command then removes the stop mark. If it cannot remove the mark, no pane starts, and the message names the file to remove. `start` and `reboot` do not start a worker that its mark holds, so that mark stays.
 
 A resume with `--resume` prints "Resumed" only after the new session proves itself. The command checks up to 10 times, one second apart. At each check, the pane must still run the launch of the worker, and the last-seen line of the worker must hold the event `SessionStart`, written after the start, with the id of the worker as its session marker. The exit codes are these:
 
@@ -803,13 +827,57 @@ factory reboot
 
 `restart`, and `reboot` inside the session, stop only panes that factory made for this factory folder. `shutdown`, and `reboot` outside the session, end the whole tmux session of this factory. Each pane in it ends, also a pane that you opened. A tmux session of another factory, a session of the same name that belongs to another folder, and a program outside the session keep running. Each command reads the list of the panes once. These checks come before the first stop, so a failed check leaves everything as it was:
 
-- A worker that starts again needs a session id. Else the command exits with code 3 and names the step.
+- A worker that starts again needs a session id. Else the command exits with code 3 and names the step. `reboot` also accepts a lost last-seen line when the pointer file alone can give the id (see "Start a factory").
 - `restart` and `reboot` check the tools as `start` does.
 - A stop of the caller pane is exit code 2. `refresh` can restart that pane after the caller exits.
 
 The role text, the settings file, the folder and the proxy of a launch are checked after the stop. A fault there leaves that worker stopped. The message names `factory worker resume ID`, or for `reboot` the command that starts the rest. A process that does not end gives exit code 1. The message then names the workers that stopped before the fault.
 
 `shutdown` stops each worker in each state, stops the coordinator with `kill -TERM` and the same bounded wait, and then ends the tmux session by its exact name. Run in the coordinator pane, it does not stop its own pane: it prints its report first, and then ends the session. A coordinator that does not end in the wait gives exit code 1, and the session stays. If a session of the same name belongs to another factory folder, it ends nothing and exits with code 3. The remedy is `factory shutdown` in the folder that owns the session. With no session it says that nothing runs and exits with code 0. The stop reports of `shutdown`, `restart` and `reboot` say if a stopped session was busy or its state was unknown.
+
+**The list before the stop.** When the checks above pass, `shutdown` prints a list of what ends, before the first stop. Then it goes on, and it asks no question. `restart` and `reboot` print no list.
+
+```
+This ends the session demo:
+SESSION      STATE  BRANCH        CHANGED  NOT ON A REMOTE  DRAFT  ENDS
+coordinator  idle   -             -        -                -      1 monitor
+alpha        busy   worker/alpha  3 files  2 commits        -      2 background commands
+beta         idle   fix/login     0 files  0 commits        in %6  -
+A machine restart can empty the temp folders, for example /tmp. Move the files that you need.
+```
+
+The list has a row for the coordinator, and then one for each worker that has a pane, in the order of the ids. A worker with no pane ends nothing, so it has no row. The list does not name the panes that you opened. The report after the stop names them, as before.
+
+| Column | Value |
+| --- | --- |
+| `SESSION` | The worker id, or `coordinator`. |
+| `STATE` | `idle`, `busy` or `ended` (the program of the pane ended). `busy` includes a session that waits at a dialog. |
+| `BRANCH` | The branch of the work copy, or `no branch` when `HEAD` names none. |
+| `CHANGED` | The count of changed and untracked files in the work copy. |
+| `NOT ON A REMOTE` | The count of commits of `HEAD` that no local copy of a remote branch holds. Factory fetches nothing. |
+| `DRAFT` | `in %6` names the pane whose input box holds a draft that was not sent. The list does not show the text. |
+| `ENDS` | The background work that ends: background commands, monitors, agents, timed wakeups and other background tasks. |
+
+`not known` means that Factory could not read the value. It never means none. In `DRAFT` and `ENDS`, `-` means none. The coordinator and a worker in a folder of yours show `-` in the three Git columns, because Factory runs no Git there. When only some kinds of background work are known, the value ends with `the rest not known`. A cron is not counted, because a resume restores it.
+
+The counts of background work are from the end of the last full turn of each session. Work that started after it is not in the count. After a resume, the counts stay the same until the next turn ends, so the list can name work that already ended.
+
+Factory reads the work copies with the file monitor of Git off, four at a time, for 20 seconds in total. A value that it has not read by then is `not known`.
+
+`--quiet` prints no list. With `--json`, a real run prints the list on standard error, and the JSON document on standard output does not change.
+
+`factory shutdown --dry-run` stops nothing and writes no file of the factory. It prints `Dry run: nothing stops and no file changes.` and then the list, or that nothing runs. In the pane of a worker, a real run stops nothing. The dry run then adds a line that starts with `A real run here stops nothing:`, and it exits with code 0. A session of another factory folder stops it with exit code 3, as in a real run.
+
+With `--json`, the dry run prints `factory.shutdown/v1` with `session`, `running`, `dryRun` (`true`), `refusal` (the text of that line, or `null`) and `sessions`. Each entry of `sessions` has these keys:
+
+- `session` and `pane`.
+- `state`: `idle`, `busy`, `ended` or `unknown`.
+- `branch`: an object with `name`, which is `null` when `HEAD` names no branch.
+- `changedFiles` and `unpushedCommits`.
+- `draft`: `true` or `false`.
+- `background`: a number for each of `command`, `monitor`, `agent`, `wakeup` and `other`.
+
+A value that is not known is `null`. The coordinator and a worker in a folder of yours have no `branch`, `changedFiles` or `unpushedCommits`.
 
 `shutdown`, and `reboot` outside the session, also name what ends with the session:
 
@@ -821,13 +889,13 @@ If the coordinator got the signal and the session then does not end, the error s
 
 With `--json`, `workerStates` is a list with `id` and `state` for each stopped worker. `coordinatorState` is the state of the coordinator before the stop, or null if the command did not stop it. A state is `idle`, `busy` or `unknown`. For a worker whose program had ended, it is `ended`. `otherPanes` is a list with `pane` and `program`. The list is empty if there is no such pane, and in a `reboot` inside the session. It is `null` if Factory could not read the panes. If a `reboot` cannot start the session again, it prints these lines as warnings.
 
-`shutdown`, `restart`, `reboot`, `worker stop` and `dismiss` read the input box of a session once before they end it. If it holds a draft that was not sent, they print `Deleted the draft in the input box of %5: TEXT`. If `shutdown` runs in the coordinator pane, the line for that pane is `The draft in the input box of %3 ends with the session: TEXT`. `--quiet` does not hide these lines. With `--json`, `drafts` is a list with `pane`, `text` and `deleted`. The key is there only if there was a draft. If the program does not end in the wait, a warning says that the draft may be deleted, because the program can still end later. If Factory cannot read the box, for example because a dialog covers it, a warning says so, and the session ends.
+`restart`, `reboot`, `worker stop` and `dismiss` read the input box of a session once before they end it. A real `shutdown` reads each box two times: for the list and again before the stop. With `--quiet` it prints no list, so it reads each box once. If the box holds a draft that was not sent, they print `Deleted the draft in the input box of %5: TEXT`. If `shutdown` runs in the coordinator pane, the line for that pane is `The draft in the input box of %3 ends with the session: TEXT`. `--quiet` does not hide these lines. With `--json`, `drafts` is a list with `pane`, `text` and `deleted`. The key is there only if there was a draft. If the program does not end in the wait, a warning says that the draft may be deleted, because the program can still end later. If Factory cannot read the box, for example because a dialog covers it, a warning says so, and the session ends.
 
 `restart ID` stops the worker and starts it again with `--resume` and its session id. The id must have a record, else exit code 2. With no tmux session it exits with code 3 and names `factory start`. If the new session does not write its line, the command gives the launch error and keeps its remedy. If the launch gives no remedy, `restart` names `factory worker resume ID`.
 
 If the pane matches a folder trust question, `restart` gives the same remedy as `worker resume` and exits with code 3. With `restart --json`, the `factory.error/v1` document has `error.code` set to `"trust-question-wait"` for this error.
 
-`reboot` stops every worker and starts each recorded worker again with its session id. Outside the session, it first runs the file steps of `start`, before it stops any worker. It renders each role block that is out of date and updates the hook settings of the coordinator.
+`reboot` stops every worker and starts each recorded worker again with its session id. A worker that you stopped with `worker stop` stays stopped: it needs no session id, and it changes no exit code. Outside the session, `reboot` first runs the file steps of `start`, before it stops any worker. It renders each role block that is out of date and updates the hook settings of the coordinator.
 
 Then it ends the session as `shutdown` does and starts it again with the recovery of `start`. It prints the command that attaches. Inside the session, `reboot` stops and starts only the workers. The session and the coordinator pane stay. One run asks each proxy once.
 
