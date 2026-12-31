@@ -862,7 +862,7 @@ The list has a row for the coordinator, and then one for each worker that has a 
 
 The counts of background work are from the end of the last full turn of each session. Work that started after it is not in the count. After a resume, the counts stay the same until the next turn ends, so the list can name work that already ended.
 
-Factory reads the work copies with the file monitor of Git off, four at a time, for 20 seconds in total. A value that it has not read by then is `not known`.
+Factory reads the work copies with the file monitor of Git off, four at a time, for 20 seconds in total. Git can still start other programs that the config of a repo names, for example a filter. A value that it has not read by then is `not known`.
 
 `--quiet` prints no list. With `--json`, a real run prints the list on standard error, and the JSON document on standard output does not change.
 

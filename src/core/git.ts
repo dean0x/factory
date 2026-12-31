@@ -37,7 +37,10 @@ export interface GitReadOptions {
   readonly fileMonitorOff?: boolean;
 }
 
-/** The options of each read of a work copy: no program of its config runs to find the changed files. */
+/**
+ * The options of each read of a work copy: they turn off the file monitor only. Git can still start other programs that the
+ * config of the repo names, for example a filter.
+ */
 export const COPY_READ: GitReadOptions = { fileMonitorOff: true };
 
 /** The first words of a git command in the folder `dir`. */
