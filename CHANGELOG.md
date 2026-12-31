@@ -21,7 +21,9 @@ Install the new version: `npm install --global @dean0x/factory@latest`. This rel
 - `factory start` and `factory reboot` no longer start a worker that a person stopped with `worker stop`. They name `factory worker resume ID`. With `--json`, they list these workers in `workers.stopped`.
 - Without an attach, `start` now exits with code 1 when a session did not come back or a recorded worker has no usable id. It exits with code 3 when each of these sessions waits at a question or a dialog. This applies to a new session and, for the open sessions of the last recovery, to a session that runs. In a session that runs, a session with a live pane counts when it waits or no event confirms it. Before, `start` exited with code 0.
 - `reboot` uses these codes also for the coordinator, outside the session, and for a recorded worker with no usable id. Before, only a worker that did not start again changed the code.
-- A second `start` starts the open workers of the last recovery, when they have no live pane and no stop mark.
+- A second `start` starts the workers of the last recovery that are still not back, when they have no live pane and no stop mark.
+- A worker that you make while a `reboot` outside the session runs does not start in that `reboot`. `reboot` names it with `factory worker resume ID` and exits with code 1.
+- `start` says that the coordinator has ended also when its pane is gone.
 - While another `start` or `reboot` is at work, `reboot` stops nothing and starts nothing, and `start` starts no session and no worker.
 - With `--json`, `reboot` adds `coordinatorEnded`, and `start` gives it also for a new session. `coordinatorResumed` is now `true` only when the coordinator is back.
 - When a session waits at a dialog that is not the folder question, `worker resume`, `restart` and `refresh` name the dialog. Their exit codes stay. With `--json`, the error of `worker resume` and `restart` then has the code `dialog-wait`.
