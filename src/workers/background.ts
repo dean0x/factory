@@ -33,11 +33,14 @@ export interface BackgroundOwner {
 /** What a reader gets when there is no file that it can use. */
 const UNKNOWN: BackgroundCounts = { [command]: null, [monitor]: null, [agent]: null, [wakeup]: null, [other]: null };
 
+/** A number for each kind, or null for a kind that is not known. No other key. */
+export const backgroundCountsSchema = z.record(z.enum(backgroundCounts.kinds), z.number().int().min(0).max(backgroundCounts.maxCount).nullable());
+
 const fileSchema = z.strictObject({
   [keys.schema]: z.literal(schemaIds.background),
   [keys.sessionId]: z.string().regex(lastSeen.sessionIdPattern),
   [keys.writtenAt]: z.iso.datetime(),
-  [keys.counts]: z.record(z.enum(backgroundCounts.kinds), z.number().int().min(0).max(backgroundCounts.maxCount).nullable()),
+  [keys.counts]: backgroundCountsSchema,
 });
 
 /** The two parts of a task that the hook reads. Zod drops every other key. */

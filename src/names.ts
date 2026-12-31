@@ -280,6 +280,7 @@ export const flags = {
   remove: 'remove',
   removeIssue: 'remove-issue',
   dryRun: 'dry-run',
+  noContinue: 'no-continue',
   result: 'result',
   resultVersion: 'result-version',
   at: 'at',
@@ -323,6 +324,8 @@ export const files = {
   coordinatorLastSession: 'coordinator-last-session',
   /** The run record of `refresh`, in the run-time folder. */
   refreshRun: 'refresh-run.json',
+  /** The record of the newest recovery by `start` or `reboot`, in the run-time folder. */
+  recoveryRun: 'recovery-run.json',
   /** The tag for this home's meter keys, in the local run-time folder. */
   homeTag: 'home-tag',
   /** The exit code of the home trust step, in the run-time folder. */
@@ -1318,6 +1321,38 @@ export const refreshText = {
     `Run ${program} ${commands.refresh} --${flags.result} to read the outcome.`,
 } as const;
 
+/** The words for one and for more of each kind of background work, in the order that the line names them. */
+const lostWords = {
+  command: ['background command', 'background commands'],
+  monitor: ['monitor', 'monitors'],
+  agent: ['agent', 'agents'],
+  wakeup: ['timed wakeup', 'timed wakeups'],
+  other: ['other background task', 'other background tasks'],
+} as const satisfies Readonly<Record<BackgroundKind, readonly [string, string]>>;
+
+/** What the line says about the lost work. A count of null is not known, which is not the same as none. */
+const lostSentence = (lost: Readonly<Record<BackgroundKind, number | null>>): string => {
+  const counts = (Object.keys(lostWords) as BackgroundKind[]).map((kind) => ({ count: lost[kind], words: lostWords[kind] }));
+  const parts = counts.flatMap(({ count, words: [one, more] }) => (count === null || count === 0 ? [] : [`${count} ${count === 1 ? one : more}`]));
+  if (parts.length === 0) return 'Background work can have ended.';
+  const rest = counts.some(({ count }) => count === null) ? ' More background work can have ended.' : '';
+  return `It ended ${parts.join(', ')}.${rest}`;
+};
+
+/**
+ * The texts of a recovery by `start` or `reboot`. `continueLine` is the launch prompt of a session that was busy or lost
+ * background work. Its only variable part is numbers and fixed words, so no stored text reaches a session.
+ */
+export const recoveryText = {
+  continueLine: (lost: Readonly<Record<BackgroundKind, number | null>>): string =>
+    `${program}: the machine or this session was restarted, and ${program} resumed your conversation. ${lostSentence(lost)} ` +
+    'This line is not owner input, approves nothing and answers no open question. Check what your last step did before you do it again. ' +
+    'Ask again for each approval that was open. If the owner interrupted your last turn, do nothing and wait. ' +
+    'Else continue the task that you had. List your crons before you make one. Start again only the background work that you still need. ' +
+    'The count is from the end of your last full turn, so also check work that you started after it. ' +
+    `Workers can still start: run ${program} ${commands.status} to see the end.`,
+} as const;
+
 /**
  * The wait after the pane of a worker starts (design 4.11): the launch checks at most `attempts` times, and waits `intervalMs`
  * before each check. So the wait is at most `attempts` times `intervalMs`. A launch with a session to resume checks the pane and
@@ -1795,6 +1830,12 @@ export const workerRecord = {
 } as const;
 
 /**
+ * The record of a recovery (design 4.11): one JSON text in the run-time folder. It holds ids, times, numbers and fixed words,
+ * and no free text. A reader refuses a file of more bytes than `maxBytes`. A full record is below half of this.
+ */
+export const recoveryRecord = { maxBytes: 262_144 } as const;
+
+/**
  * The hold word of a worker (design 4.11). `worker mark ID parked|on-hold|none` sets it, and the key `hold` of a worker row shows it.
  * `none` removes the file, and it is the word of a worker with no hold word. The file holds one word and a new line, and a reader
  * refuses a file of more bytes than `maxBytes`.
@@ -2198,6 +2239,7 @@ export const schemaIds = {
   reboot: `${program}.reboot/v1`,
   refresh: `${program}.${commands.refresh}/v1`,
   refreshRun: `${program}.${commands.refresh}-run/v1`,
+  recoveryRun: `${program}.recovery-run/v1`,
   status: `${program}.status/v1`,
   look: `${program}.${commands.look}/v1`,
   watch: `${program}.${commands.watch}/v1`,
