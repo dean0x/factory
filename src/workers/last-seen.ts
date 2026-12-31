@@ -7,7 +7,7 @@ import { ok } from '../core/result.js';
 import { withFolderLock, writeInFolder } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import {
-  emptyStartSources, eventState, files, hookNames, lastSeen, privateFile, roles, schemaIds, sessionStartState,
+  emptyStartSources, eventState, files, hookNames, inUseStartSources, lastSeen, privateFile, roles, schemaIds, sessionStartState,
   workerActivity, type HookEvent, type HookStartSource, type HookState,
 } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
@@ -67,6 +67,15 @@ export const eventAfter = (line: LastSeen, time: number): boolean => Date.parse(
 /** The stored finish time, or the event time if an older line ended with Stop. */
 export const lastFinishOf = (line: LastSeen): string | null =>
   line[keys.finishedAt] ?? (line[keys.event] === workerActivity.finishEvent ? line[keys.eventAt] : null);
+
+/**
+ * True when the last event of the line is a start that a launch can write: a `SessionStart` that is not of a session in use. A
+ * line with no source, from an old hook, counts as such a start.
+ */
+export const isLaunchStart = (line: LastSeen): boolean => {
+  const source = line[keys.startSource];
+  return line[keys.event] === 'SessionStart' && (source === undefined || !inUseStartSources.includes(source));
+};
 
 /** What a read finds: a valid line, a file that is not valid and the reason, or no file. */
 export type LastSeenRead =

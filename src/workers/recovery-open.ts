@@ -1,6 +1,6 @@
-import { commands, commandText, inUseStartSources, lastSeen, openSessionText, roles } from '../names.js';
+import { commands, commandText, lastSeen, openSessionText, roles } from '../names.js';
 import { resumeCommand } from './folder.js';
-import { eventAfter, type LastSeen } from './last-seen.js';
+import { eventAfter, isLaunchStart, type LastSeen } from './last-seen.js';
 import type { RecoveryOwner, RecoveryRecord, RecoveryRow } from './recovery-record.js';
 
 /**
@@ -81,10 +81,8 @@ const sinceRow = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | nul
   if (line === null) return { event: false, worked: false, started: false, dialog: false };
   const event = eventAfter(line, since);
   const name = line[lastSeen.keys.event];
-  const source = line[lastSeen.keys.startSource];
-  const launchStart = name === 'SessionStart' && (source === undefined || !inUseStartSources.includes(source));
   const finished = Date.parse(line[lastSeen.keys.finishedAt] ?? '') > since;
-  const worked = finished || (event && !launchStart);
+  const worked = finished || (event && !isLaunchStart(line));
   return { event, worked, started: event && name === 'SessionStart', dialog: event && name === 'Notification' };
 };
 
