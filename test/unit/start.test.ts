@@ -1662,6 +1662,7 @@ describe('start:the recovery after a kill of the server', () => {
       readonly line: string;
       readonly result: string;
       readonly launched_at: string | null;
+      readonly event_at: string | null;
     }
 
     const recordOf = (deps: FakeDeps): { readonly state: string; readonly rows: readonly Row[] } =>
@@ -1963,6 +1964,13 @@ describe('start:the recovery after a kill of the server', () => {
       const none = { command: null, monitor: null, agent: null, wakeup: null, other: null };
       const splits = (tmux: TmuxLog): number => tmux.commands().filter((command) => command.startsWith('split-window')).length;
       const paneOfWorker = (tmux: TmuxLog, id: string) => workerPanes(tmux).find((pane) => pane.options[tmuxNames.optionWorker] === id);
+      const AT_WORK =
+        'Another recovery of this factory folder is at work, so this start starts no worker. Run "factory start" again when it ends.';
+      const noLivePane = (...ids: readonly string[]): string =>
+        'The session runs already. These workers have no live pane: ' +
+        `${ids.map((id) => `${id} (start it with "factory worker resume ${id}")`).join(', ')}. ` +
+        '"factory start" does not start them, because a worker that was stopped on purpose must stay stopped. ' +
+        'To start them with the other workers, run "factory reboot". It stops the running workers first.';
 
       /**
        * A first start in which the worker alpha did not come back, so its row is open. `fix` removes the fault, and the next
@@ -2306,6 +2314,90 @@ describe('start:the recovery after a kill of the server', () => {
         expect(made.deps.noted).toEqual(['1 of 1: beta is back. It was idle.']);
         expect(made.deps.warned).toEqual([`alpha: waits at a question in ${pane}. Answer it there.`]);
         expect(output.exitCode).toBe(exitCodeOf['not-ready']);
+      });
+
+      it('starts no second pane for a worker that answered, worked and lost its pane, and names it', async () => {
+        const made = await heldAlpha(recordedScreen('trust'));
+        must(await writeLastSeen(made.deps, HOME, SESSION.alpha, { kind: 'event', event: 'UserPromptSubmit' }, 'alpha'));
+        await made.deps.run('tmux', ['kill-pane', '-t', made.pane]);
+        const before = splits(made.tmux);
+        const output = await succeeded(made.deps);
+        expect(splits(made.tmux)).toBe(before);
+        expect(made.deps.warned).toEqual([noLivePane('alpha')]);
+        expect(output.failed).toBe(false);
+        expect(output.exitCode).toBeUndefined();
+      });
+
+      it('sends the owed line of a worker that worked after an earlier launch, and whose last launch made no pane', async () => {
+        const settings = `${COPIES}/alpha/.claude/settings.local.json`;
+        const made = await seeded({ program: takesLine });
+        await succeeded(made.deps);
+        must(await writeLastSeen(made.deps, HOME, SESSION.alpha, { kind: 'event', event: 'UserPromptSubmit' }, 'alpha'));
+        await made.deps.run('tmux', ['kill-session', '-t', '=demo']);
+        made.deps.seed(settings, '[]');
+        await succeeded(made.deps);
+        const open = rowOf(made.deps, 'alpha');
+        expect(open).toMatchObject({ line: 'owed', result: 'not-back' });
+        expect(Date.parse(open?.event_at ?? '')).toBeGreaterThan(Date.parse(open?.launched_at ?? ''));
+        made.deps.seed(settings, OWN_SETTINGS);
+        const before = splits(made.tmux);
+
+        await succeeded(made.deps);
+
+        expect(splits(made.tmux)).toBe(before + 1);
+        expect(paneOfWorker(made.tmux, 'alpha')?.command).toContain(LINE);
+        expect(rowOf(made.deps, 'alpha')).toMatchObject({ line: 'sent', result: 'back' });
+      });
+
+      it('launches nothing and says why, when the panes of the workers cannot be read', async () => {
+        const made = await openAlpha();
+        made.fix();
+        let lists = 0;
+        // The first list is the check of the workers with no pane. The second one is for the open sessions.
+        const flaky: FakeDeps = {
+          ...made.deps,
+          run: async (command, args, options) => {
+            if (command === 'tmux' && args[0] === 'list-panes' && (lists += 1) === 2) return failure('no answer');
+            return made.deps.run(command, args, options);
+          },
+        };
+        const before = splits(made.tmux);
+        const output = await succeeded(flaky);
+        expect(splits(made.tmux)).toBe(before);
+        expect(made.deps.warned).toEqual([
+          'This start starts no worker from the recovery record, because the panes cannot be read: no answer.',
+          noLivePane('alpha'),
+        ]);
+        expect(output.failed).toBe(true);
+      });
+
+      it('names a worker that was back and lost its pane, also while another run is at work', async () => {
+        const made = await seeded({ program: takesLine });
+        await succeeded(made.deps);
+        made.deps.warned.splice(0);
+        await made.deps.run('tmux', ['kill-pane', '-t', paneOfWorker(made.tmux, 'beta')?.id ?? '']);
+        made.deps.seed(RECORD, `${JSON.stringify({ ...recordOf(made.deps), state: 'running', runner: RUNNER })}\n`);
+        const before = splits(made.tmux);
+        const output = await succeeded(made.deps);
+        expect(splits(made.tmux)).toBe(before);
+        expect(made.deps.warned).toEqual([AT_WORK, noLivePane('beta')]);
+        expect(output.failed).toBe(false);
+      });
+
+      it('exits 0 for an ended coordinator whose session worked after its row', async () => {
+        const made = await seeded({
+          coordinator: 'owned', busy: ['coordinator'], workers: [], tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'] },
+        });
+        made.deps.seed(RECORD, `${JSON.stringify({
+          schema: 'factory.recovery-run/v1', command: 'start', started_at_ms: 0, state: 'done', runner: RUNNER,
+          rows: [{
+            role: 'coordinator', id: 'demo', session_id: COORDINATOR_SESSION, unused_id: null, before: 'busy',
+            event_at: '2029-12-31T10:00:00.000Z', finished_at: null, lost: none, line: 'none', launched_at: null, result: 'not-back',
+          }],
+        })}\n`);
+        const output = await succeeded(made.deps);
+        expect(output.json).toMatchObject({ coordinatorEnded: true });
+        expect(output.failed).toBe(false);
       });
 
       it.each<[string, Setup['tmux'], number | undefined, RegExp]>([
