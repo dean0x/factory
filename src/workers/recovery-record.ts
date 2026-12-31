@@ -158,7 +158,7 @@ export const recoveryRunIsLive = async (deps: Deps, { state, runner }: RecoveryR
  * The line of `next`. A `sent` or `off` line keeps its word while the session and its last event are the same, so the same last
  * event never gives two lines.
  */
-const settledLine = (earlier: RecoveryRow | undefined, next: RecoveryRow): RecoveryRow['line'] =>
+export const settledLine = (earlier: RecoveryRow | undefined, next: RecoveryRow): RecoveryRow['line'] =>
   earlier !== undefined && (earlier.line === 'sent' || earlier.line === 'off') &&
     earlier.session_id === next.session_id && earlier.event_at === next.event_at
     ? earlier.line

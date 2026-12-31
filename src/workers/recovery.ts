@@ -1,14 +1,16 @@
-import { asSentence, dialogWait, hasCode, stopMarkHolds, trustQuestionWait, type CliError, type CliResult } from '../cli/errors.js';
+import {
+  asSentence, dialogWait, failure, hasCode, stopMarkHolds, trustQuestionWait, type CliError, type CliResult,
+} from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import {
-  commands, commandText, homeTrustWords, lastSeen, recoveryLook, recoveryText, roles, workerHold,
+  commands, commandText, homeTrustWords, lastSeen, places, recoveryLook, recoveryText, roles, workerHold,
 } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { readBackground, unknownCounts } from './background.js';
 import { lookAtLaunch, paneFailure, unconfirmedLaunch, type LaunchLook } from './confirm.js';
-import { chooseConversation, pointerIdOf, recoverableSessionOf } from './conversation.js';
+import { chooseConversation, ownerName, pointerIdOf, recoverableSessionOf } from './conversation.js';
 import { readHold } from './hold.js';
 import { readOwnCoordinatorSession, readOwnLastSeen, type LastSeen } from './last-seen.js';
 import { requireWorkerFolder, resumeLine, resumeWorker, type LaunchedPane, type PaneGo, type ProxyAnswers } from './launch.js';
@@ -16,7 +18,7 @@ import { listPanes } from './panes.js';
 import { listWorkerRecords, type InvalidWorker, type WorkerRecord } from './registry.js';
 import { planRecovery, type ConversationFacts, type RecoveryReason, type SessionFacts } from './recovery-plan.js';
 import {
-  claimRecoveryRun, recoveryRowOf, updateRecoveryRow,
+  claimRecoveryRun, recoveryRowOf, settledLine, updateRecoveryRow,
   type RecoveryClaimRequest, type RecoveryOwner, type RecoveryRecord, type RecoveryRow,
 } from './recovery-record.js';
 import { readStopMark } from './stop-mark.js';
@@ -30,7 +32,8 @@ import { readStopMark } from './stop-mark.js';
  *
  * A recovery runs in three steps. `readSessionFacts` reads what the files show of one session. `claimRecovery` decides each row
  * (`planRecovery`) and takes the record. `recoverWorkers` launches the workers by the rows that the record holds. With no record,
- * no session gets a line and nothing is stored.
+ * no session gets a line and nothing is stored. `reboot` claims before it stops the sessions, so after the stops it decides each
+ * row again (`decideAgain`).
  */
 
 /** The sentence about an id that the pointer holds and that the run does not use. Empty when the pointer gives no id. */
@@ -240,6 +243,45 @@ export const claimRecovery = async (
     kind: 'claimed',
     run: { record, previous: previous.rows, noLine: noContinue || previous.noLine !== null, sessions },
   });
+};
+
+/**
+ * Decides each session of the run again from what its files show now, and writes its row. A turn can end, and a person can set a
+ * stop mark or a hold word, between the claim and the stop of a session. A line of the same last event keeps its word. A row that
+ * can not be written gets one warning, and its session gets no line. The failure: this run does not hold the record any more.
+ */
+export const decideAgain = async (
+  deps: Deps, home: string, run: ClaimedRun, former: Pick<SessionRequest, 'formerCoordinatorId'>,
+): Promise<CliResult<ClaimedRun>> => {
+  let { record } = run;
+  const sessions: PlannedSession[] = [];
+  const unwritten: RecoveryRow[] = [];
+  for (const { read: { facts: { role, id } } } of run.sessions) {
+    const owner = { role, id };
+    const read = await readSessionFacts(deps, { home, ...owner, ...former });
+    const { row, reason, warnings } = planRecovery(read.facts, recoveryRowOf(run.previous, owner), { noContinue: run.noLine });
+    sessions.push({ read, reason, warnings });
+    const claimed = recoveryRowOf(record.rows, owner);
+    const next = { ...row, line: settledLine(claimed, row) };
+    const written = await updateRecoveryRow(deps, home, run.record.runner, owner, next);
+    if (!written.ok) {
+      const owed = claimed?.line === 'owed' || next.line === 'owed';
+      const who = ownerName(role === roles.coordinator ? null : id);
+      deps.warn(
+        `The recovery record is not up to date for ${who}: ${asSentence(written.error.message)}${owed ? ' It gets no line.' : ''}`,
+      );
+      unwritten.push({ ...next, line: next.line === 'owed' ? 'none' : next.line });
+      continue;
+    }
+    if (written.value.kind === 'not-owner') {
+      return failure(
+        `another recovery of this ${places.folder} holds the record now, so this ${commands.reboot} starts nothing until that one ends`,
+      );
+    }
+    record = written.value.record;
+  }
+  const rows = record.rows.map((row) => recoveryRowOf(unwritten, row) ?? row);
+  return ok({ ...run, record: { ...record, rows }, sessions });
 };
 
 export interface RecoveryRequest {

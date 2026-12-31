@@ -9,7 +9,7 @@ import { chooseProxy, newProxyAnswers, sessionProxyWish } from '../../src/worker
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeBackground } from '../../src/workers/background.js';
 import {
-  claimRecovery, coordinatorResumeOf, noPaneWarning, readSessionFacts, recoverWorkers, workersWithoutPane,
+  claimRecovery, coordinatorResumeOf, decideAgain, noPaneWarning, readSessionFacts, recoverWorkers, workersWithoutPane,
   type ClaimedRun, type RecoveryReport, type RecoveryRun, type SessionRead,
 } from '../../src/workers/recovery.js';
 import type { RecoveryRecord, RecoveryRow } from '../../src/workers/recovery-record.js';
@@ -720,6 +720,18 @@ describe('the recovery of a session whose line is lost: the result of today stay
     const result = await recoverWorkers(made.deps, { home: HOME, config: configWith(), proxyAnswers: newProxyAnswers(), formerCoordinatorId: beta, run: null });
     expect(result.ok && result.value.report.skipped).toEqual(['beta']);
     expect(workersOf(made)).toEqual(['alpha', 'gamma']);
+  });
+
+  it('decides again without the id that the pointer of the coordinator held before this run', async () => {
+    const made = await emptied();
+    made.deps.seed(procStatPath(made.deps.pid), procStatText(made.deps.pid, 'node', 100));
+    const read = await readSessionFacts(made.deps, { home: HOME, role: 'worker', id: 'beta', formerCoordinatorId: beta });
+    const claim = await claimRecovery(made.deps, HOME, { command: 'reboot', sessionRuns: true, noContinue: false, reads: [read] });
+    if (!claim.ok || claim.value.kind !== 'claimed') throw new Error('the claim failed');
+
+    const decided = await decideAgain(made.deps, HOME, claim.value.run, { formerCoordinatorId: beta });
+
+    expect(decided.ok && decided.value.record.rows).toMatchObject([{ id: 'beta', session_id: null, unused_id: beta, result: 'no-id' }]);
   });
 });
 
