@@ -1,5 +1,7 @@
 # Changelog
 
+## [Unreleased]
+
 ## [0.13.0] - 2026-12-31
 
 `shutdown` now lists what ends before it stops a session. After a restart, `start` brings the sessions back, and a session that was busy or lost background work goes on by itself. `start` now ends with an error code when a session did not come back. A worker that you stopped stays stopped. After a sudden power loss, Factory can find a conversation again.
