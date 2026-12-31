@@ -3,7 +3,7 @@ import { backgroundCounts, capitalize, compactStartSource, lastSeen, roles, work
 import { unknownCounts, type BackgroundCounts, type BackgroundRead } from './background.js';
 import { ownerName } from './conversation.js';
 import type { HoldRead } from './hold.js';
-import { lastFinishOf, promptStateOf, type LastSeen } from './last-seen.js';
+import { isLaunchStart, lastFinishOf, promptStateOf, type LastSeen } from './last-seen.js';
 import type { RecoveryOwner, RecoveryRow } from './recovery-record.js';
 
 /**
@@ -14,6 +14,9 @@ import type { RecoveryOwner, RecoveryRow } from './recovery-record.js';
  * a stop mark, a conversation that has no line, a dialog, a hold word, and a state that is not known each give no line. A line
  * that was sent, or held back by a person, is kept in the row, so one event of a session never gives two lines. That also holds
  * for a row with no conversation: its `unused_id` and `event_at` name the event whose line is settled.
+ *
+ * A session that only started after a sent line gives no proof that the line arrived. Its row then keeps the facts of the run
+ * that sent the line, so no later run takes the session as idle.
  */
 
 /** What the run knows of the conversation of a session. */
@@ -138,6 +141,15 @@ const reasonOf = (row: Pick<RecoveryRow, 'before' | 'lost'>, compact: boolean, h
   return Object.values(row.lost).some((count) => (count ?? 0) > 0) ? 'lost' : 'nothing-lost';
 };
 
+/**
+ * The reason for a session that only started after a sent line: what the earlier row says that it did, but a hold of now wins.
+ * When that row names no busy session and no lost work, the state is not known.
+ */
+const sentReasonOf = ({ before, lost }: RecoveryRow, hold: HoldRead): RecoveryReason => {
+  const reason = reasonOf({ before: before === 'busy' || before === 'prompt' ? before : 'unknown', lost }, false, hold);
+  return reason === 'nothing-lost' ? 'unknown' : reason;
+};
+
 const warningsOf = ({ role, id }: RecoveryOwner, reason: RecoveryReason, hold: HoldRead): readonly string[] => {
   const who = capitalize(ownerName(role === roles.coordinator ? null : id));
   if (reason === 'in-compact') return [`${who} was in a compact when it stopped, so it gets no line. Look at its session.`];
@@ -173,6 +185,14 @@ const lineRow = (
   }
 
   const kept = settledOf(earlier, sessionId);
+  // A line with no finish time shows no turn that finished after the sent line.
+  const onlyStarted = isLaunchStart(line) && (seen.finished_at === null || seen.finished_at === kept?.finishedAt);
+  if (earlier !== undefined && kept?.word === 'sent' && onlyStarted) {
+    const { before, event_at: eventAt, finished_at: finishedAt, lost } = earlier;
+    const why = sentReasonOf(earlier, facts.hold);
+    const row: RecoveryRow = { ...seen, before, event_at: eventAt, finished_at: finishedAt, lost, line: kept.word };
+    return { row, reason: why, warnings: warningsOf(facts, why, facts.hold) };
+  }
   // The same last event never gives a second line. Lost work also needs a turn that finished after the settled line.
   if (kept !== null && (kept.eventAt === seen.event_at || (reason === 'lost' && kept.finishedAt === seen.finished_at))) {
     return { row: { ...seen, line: kept.word }, reason, warnings };

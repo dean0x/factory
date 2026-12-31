@@ -1386,7 +1386,7 @@ export const recoveryText = {
     `${didText(lost)}. Its launch had the line to continue, and no event shows that it arrived.`,
   noLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string => `${didText(lost)}. It got no line in this run.`,
   earlierLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string =>
-    `${didText(lost)}. An earlier run sent it the line, so it got no new one.`,
+    `${didText(lost)}. An earlier run marked the line as sent, so it got no new one.`,
   wasIdle: 'It was idle.',
   waitedBefore: 'It waited at a dialog before this run, so it got no line.',
   hasHold: 'It has a hold word, so it got no line.',

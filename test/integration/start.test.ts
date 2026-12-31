@@ -769,8 +769,9 @@ const BUSY_LINE =
  * `argv-<marker>` holds the arguments of the last launch, and `launches-<marker>` has one line for each launch that ran on. A launch
  * with `--resume <id>` acts like the program: the file `no-transcript-<marker>` makes it end at once with an error, the file
  * `silent-<marker>` makes it run with no SessionStart hook, and else the hook of the new session writes its last-seen line. A
- * coordinator with no `--resume` runs the hook with a new session id. A launch with a continue line takes it (UserPromptSubmit).
- * The file `proxy-<marker>` comes first, so a wait for any other file of the launch also covers it.
+ * coordinator with no `--resume` runs the hook with a new session id. A launch with a continue line takes it (UserPromptSubmit),
+ * unless the file `starts-only-<marker>` is there. The file `proxy-<marker>` comes first, so a wait for any other file of the
+ * launch also covers it.
  *
  * A launch whose marker has a file `dialog-<marker>` shows a dialog that is not the folder question and runs no hook. It adds each
  * byte that reaches it to `typed-<marker>`. A launch whose marker has a file `lock-state-<marker>` waits for the second launch of
@@ -813,7 +814,7 @@ const recoveringClaude = (dir: string): string =>
     '}',
     'if [ -n "$session" ] && [ ! -e "$dir/silent-$FACTORY_SESSION" ]; then',
     '  hook SessionStart',
-    '  if [ "$line" = yes ]; then hook UserPromptSubmit; fi',
+    '  if [ "$line" = yes ] && [ ! -e "$dir/starts-only-$FACTORY_SESSION" ]; then hook UserPromptSubmit; fi',
     'fi',
     INPUT_BOX,
     'echo launched >> "$dir/launches-$FACTORY_SESSION"',
@@ -1119,10 +1120,41 @@ describe.skipIf(!hasTmux)(
       await writeFile(lineFile, busyLine);
       const third = await startFactory();
       expect(third.code, third.stderr).toBe(0);
-      expect(third.stderr).toContain('1 of 1: beta is back. It was busy. An earlier run sent it the line, so it got no new one.\n');
+      expect(third.stderr).toContain('1 of 1: beta is back. It was busy. An earlier run marked the line as sent, so it got no new one.\n');
       await waitForLaunches('beta', 3);
       expect(resumeIdOf(await argvOf('beta'))).toBe(SESSIONS.beta);
       expect(await linesOf('beta')).toEqual([]);
+    }, RECOVERY_CASE_MS);
+
+    it('sends no second line to a session that only started after its line, and says that the line is marked as sent', async () => {
+      await killedServer({
+        before: async () => {
+          expect((await hookEvent('demo', COORDINATOR_SESSION, 'UserPromptSubmit')).code).toBe(0);
+          expect((await hookEvent('alpha', SESSIONS.alpha, 'UserPromptSubmit')).code).toBe(0);
+        },
+      });
+      const busy = ['demo', 'alpha'] as const;
+      for (const marker of busy) await writeFile(join(outDir, `starts-only-${marker}`), '');
+
+      const first = await startFactory();
+      expect(first.code, first.stderr).toBe(0);
+      for (const marker of busy) await waitForLaunches(marker, 2);
+      for (const marker of busy) expect(await linesOf(marker)).toHaveLength(1);
+
+      expect((await tmux(['kill-session', '-t', '=demo'])).code).toBe(0);
+      const second = await startFactory();
+
+      expect(second.code, second.stderr).toBe(0);
+      for (const marker of busy) await waitForLaunches(marker, 3);
+      expect(resumeIdOf(await argvOf('demo'))).toBe(COORDINATOR_SESSION);
+      expect(resumeIdOf(await argvOf('alpha'))).toBe(SESSIONS.alpha);
+      for (const marker of busy) expect(await linesOf(marker)).toEqual([]);
+      expect(second.stderr).toContain('alpha is back. It was busy. An earlier run marked the line as sent, so it got no new one.\n');
+      expect(second.stderr).toContain(
+        'The coordinator is back. It was busy. An earlier run marked the line as sent, so it got no new one.\n',
+      );
+      expect((await recordOf()).rows.filter(({ id }) => id !== 'beta').map(({ id, before, line }) => [id, before, line]))
+        .toEqual([['demo', 'busy', 'sent'], ['alpha', 'busy', 'sent']]);
     }, RECOVERY_CASE_MS);
 
     it('skips a worker that has no pointer with one warning, resumes the other worker, keeps the session and exits 1', async () => {

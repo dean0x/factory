@@ -30,7 +30,7 @@ interface LineChange {
   readonly event?: HookEvent | null;
   readonly at?: string | null;
   readonly finished?: string | null;
-  readonly source?: HookStartSource;
+  readonly source?: HookStartSource | undefined;
   readonly sessionId?: string;
 }
 
@@ -310,10 +310,10 @@ describe('the row of the earlier record', () => {
     expect(plan(factsOf({ line: { at: NEXT } }), earlier).row.line).toBe('owed');
   });
 
-  it('keeps the word sent for lost work of a turn that got its line', () => {
+  it.each([['sent', FINISHED], ['off', NEXT]] as const)('keeps the word %s for lost work of a turn that is settled', (word, eventAt) => {
     const facts = factsOf({ line: { event: 'SessionStart', at: NEXT } });
-    const planned = plan(facts, row({ line: 'sent', before: 'prompt', event_at: FINISHED }));
-    expect(planned.row).toMatchObject({ line: 'sent', event_at: NEXT, finished_at: FINISHED });
+    const planned = plan(facts, row({ line: word, before: 'prompt', event_at: FINISHED }));
+    expect(planned.row).toMatchObject({ line: word, event_at: eventAt, finished_at: FINISHED });
   });
 
   it('gives lost work a new line after a sent line when a later turn finished', () => {
@@ -361,6 +361,48 @@ describe('the row of the earlier record', () => {
 
   it('keeps the launch time of the earlier row, so later counts are still checked against it', () => {
     expect(plan(factsOf(), sent).row.launched_at).toBe(LAUNCHED);
+  });
+});
+
+describe('a sent line and then only a start of the session', () => {
+  const HELD: HoldRead = { kind: 'hold', hold: 'parked' };
+  const BROKEN: HoldRead = { kind: 'fault', reason: 'the file can not be read' };
+  const sent = (change: Partial<RecoveryRow> = {}): RecoveryRow => row({ line: 'sent', launched_at: LAUNCHED, ...change });
+  const busy = sent();
+  const lost = sent({ before: 'prompt', event_at: FINISHED });
+  const idOnly = sent({ before: 'id-only', lost: UNKNOWN });
+  const started = (change: LineChange = {}, hold?: HoldRead): SessionFacts =>
+    factsOf({ line: { event: 'SessionStart', source: 'resume', at: NEXT, ...change }, ...(hold === undefined ? {} : { hold }) });
+
+  it.each([
+    ['a busy session', busy, started(), 'busy'],
+    ['a session with lost work', lost, started(), 'lost'],
+    ['a session of which only the id was known', idOnly, started(), 'unknown'],
+    ['a session with lost work and no known count', sent({ before: 'prompt', lost: UNKNOWN }), started(), 'unknown'],
+    ['a session with a hold word', busy, started({}, HELD), 'held'],
+    ['a session with a hold that can not be read', busy, started({}, BROKEN), 'hold-fault'],
+    ['a start with no source', busy, started({ source: undefined }), 'busy'],
+    ['a start of the program', busy, started({ source: 'startup' }), 'busy'],
+    ['a line that has no finish time', busy, started({ finished: null }), 'busy'],
+  ])('keeps the facts of the sent line for %s', (_name, earlier, facts, reason) => {
+    const planned = plan(facts, earlier);
+    expect([planned.row, planned.reason]).toEqual([earlier, reason]);
+  });
+
+  it.each([['busy', busy], ['lost work', lost]])('keeps the facts of a sent line for %s over two restarts', async (_name, earlier) => {
+    const first = plan(started(), earlier).row;
+    expect(await claimOf(first)).toEqual([first]);
+    expect(plan(started({ at: '2030-01-01T10:20:00.000Z' }), first).row).toEqual(earlier);
+  });
+
+  it.each([
+    ['a turn that finished later', busy, started({ finished: NEXT }), 'prompt', 'none'],
+    ['a start after a clear', busy, started({ source: 'clear' }), 'prompt', 'none'],
+    ['a start after a compact', busy, started({ source: 'compact' }), 'unknown', 'none'],
+    ['a line that was owed and not sent', row({ launched_at: LAUNCHED }), started(), 'prompt', 'none'],
+    ['the row of another conversation', sent({ session_id: OTHER }), started(), 'prompt', 'none'],
+  ])('decides again for %s', (_name, earlier, facts, before, line) => {
+    expect(plan(facts, earlier).row).toMatchObject({ before, line, event_at: NEXT });
   });
 });
 
