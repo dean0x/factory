@@ -6,7 +6,7 @@ import { failure, type CliResult } from '../../src/cli/errors.js';
 import { paneListArgs } from '../../src/launch/tmux.js';
 import { refreshRunPath, refreshText, refreshWait, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { lookAtCoordinator } from '../../src/workers/confirm.js';
+import { lookAtCoordinator, watchCoordinator } from '../../src/workers/confirm.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import {
   cancelRefreshRun, claimRefreshRun, readRefreshRun, scheduleRefreshRun, updateRefreshRun, type RefreshWorkerPlan,
@@ -900,5 +900,49 @@ describe('one look at the coordinator pane of a launch, with no wait', () => {
   it('gives ended for a pane that is not the coordinator pane', async () => {
     const { lab, request } = await launch('Stop');
     expect(await lookAtCoordinator(lab.deps, { ...request, paneId: '%99' })).toEqual({ ok: true, value: { kind: 'ended', life: 'gone' } });
+  });
+});
+
+describe('the wait for the coordinator of a new session', () => {
+  /** The pane of the coordinator with a launch that started now, and no event of the session yet. */
+  const launch = async (screen?: string) => {
+    const lab = await make({ events: {} });
+    const launchedAt = lab.deps.now().getTime();
+    if (screen !== undefined) lab.onRun(async (call) => found(call, 'capture-pane') ? exited(0, screen) : undefined);
+    return { lab, request: { home: HOME, config: CONFIG, paneId: lab.coordinator.id, launchedAt } };
+  };
+
+  it('confirms a launch with no line by its SessionStart', async () => {
+    const { lab, request } = await launch();
+    lab.onSleep(async () => { await hook(lab.deps, COORDINATOR, NODE, 'SessionStart'); });
+    expect(await watchCoordinator(lab.deps, { ...request, noLine: true })).toEqual({ ok: true, value: { kind: 'confirmed' } });
+    expect(lab.deps.sleeps).toHaveLength(1);
+  });
+
+  it('does not confirm a launch with a line by its SessionStart alone, and says that the session started', async () => {
+    const { lab, request } = await launch();
+    lab.onSleep(async () => { await hook(lab.deps, COORDINATOR, NODE, 'SessionStart'); });
+    expect(await watchCoordinator(lab.deps, request)).toMatchObject({ ok: true, value: { kind: 'not-yet', started: true } });
+    expect(lab.deps.sleeps).toHaveLength(10);
+  });
+
+  it('says that no session started, after 10 waits, for a launch with no line and no event', async () => {
+    const { lab, request } = await launch();
+    lab.onSleep(async () => {});
+    expect(await watchCoordinator(lab.deps, { ...request, noLine: true })).toEqual({
+      ok: true, value: { kind: 'not-yet', reason: 'the session wrote no SessionStart line', started: false },
+    });
+    expect(lab.deps.sleeps).toHaveLength(10);
+  });
+
+  it.each([
+    ['folder-question', recordedScreen('trust')],
+    ['dialog', recordedScreen('permission')],
+  ] as const)('ends at the first look at %s, and types nothing', async (kind, screen) => {
+    const { lab, request } = await launch(screen);
+    lab.onSleep(async () => {});
+    expect(await watchCoordinator(lab.deps, { ...request, noLine: true })).toEqual({ ok: true, value: { kind } });
+    expect(lab.deps.sleeps).toHaveLength(1);
+    expect(lab.log.typed()).toEqual([]);
   });
 });

@@ -30,7 +30,8 @@ import { readCoordinatorPane, readPaneLife, type PaneLife } from './panes.js';
  * each check the pane must still run the launch. A launch with a session to resume also needs the last-seen line of the session:
  * the line that the hook of the new session writes, and no older line, confirms that the session loaded. A dialog can hold back
  * that hook, so a launch that no check confirms reads the screen of the pane once, to name the folder question or the other dialog.
- * `lookAtLaunch` and `lookAtCoordinator` are one such check with no wait.
+ * `lookAtLaunch` and `lookAtCoordinator` are one such check with no wait. `watchCoordinator` reads the screen at each check, so it
+ * ends at once at a question or a dialog.
  */
 
 const keys = lastSeen.keys;
@@ -169,12 +170,14 @@ const lookAfter = async (deps: Deps, paneId: string, checked: CliResult<LineChec
   return ok(checked.value.kind === 'not-yet' ? await lookAtScreen(deps, paneId, checked.value) : checked.value);
 };
 
+type NotYet = Extract<LaunchLook, { kind: 'not-yet' }>;
+
 /**
  * Checks at most `launchConfirm.attempts` times, each check after a wait of `launchConfirm.intervalMs`, and ends at the first
  * result that is not `not-yet`. A session that started once stays started.
  */
-const waitForCheck = async (deps: Deps, check: () => Promise<CliResult<LineCheck>>): Promise<CliResult<LineCheck>> => {
-  let waiting: Extract<LineCheck, { kind: 'not-yet' }> = { kind: 'not-yet', reason: '', started: false };
+const waitForCheck = async <T extends LaunchLook>(deps: Deps, check: () => Promise<CliResult<T>>): Promise<CliResult<T | NotYet>> => {
+  let waiting: NotYet = { kind: 'not-yet', reason: '', started: false };
   for (let attempt = 1; attempt <= launchConfirm.attempts; attempt += 1) {
     await deps.sleep(launchConfirm.intervalMs);
     const checked = await check();
@@ -226,6 +229,8 @@ export interface CoordinatorLaunch extends CoordinatorTarget {
   readonly launchedAt: number;
   /** The pid of the program that a respawn of the same pane replaces. Only `refresh` gives it: the pane must have a new pid. */
   readonly replacedPid?: number;
+  /** A launch with no continue line: its SessionStart confirms it, because no prompt starts a turn. */
+  readonly noLine?: true;
 }
 
 const coordinatorLife = (pane: CoordinatorPane | null, { paneId, replacedPid }: CoordinatorLaunch): PaneLife => {
@@ -236,7 +241,7 @@ const coordinatorLife = (pane: CoordinatorPane | null, { paneId, replacedPid }: 
 
 /** One check of the coordinator pane and of its last-seen line. It reads the screen only to name the cause of a notification. */
 const checkCoordinator = async (deps: Deps, launch: CoordinatorLaunch): Promise<CliResult<LineCheck>> => {
-  const { home, config, paneId, launchedAt } = launch;
+  const { home, config, paneId, launchedAt, noLine } = launch;
   const pane = await readCoordinatorPane(deps, config.core.node.id);
   if (!pane.ok) return pane;
   const life = coordinatorLife(pane.value, launch);
@@ -245,18 +250,26 @@ const checkCoordinator = async (deps: Deps, launch: CoordinatorLaunch): Promise<
   if (!seen.ok) return seen;
   const event = seen.value.state === 'valid' && eventAfter(seen.value.line, launchedAt) ? seen.value.line[keys.event] : null;
   if (event === 'Notification' && await showsTrustQuestion(deps, paneId)) return ok({ kind: 'folder-question' });
-  return ok(event !== null && WORK_EVENTS.includes(event)
-    ? { kind: 'confirmed' }
+  if (event !== null && (noLine === true ? PROMPT_EVENTS : WORK_EVENTS).includes(event)) return ok({ kind: 'confirmed' });
+  return ok(noLine === true
+    ? { kind: 'not-yet', reason: `the session wrote no ${launchConfirm.event} line`, started: false }
     : { kind: 'not-yet', reason: 'no event confirms the continue line', started: event === launchConfirm.event });
 };
 
-/** One look at the coordinator pane of a launch with a continue line, with no wait. It types nothing. */
+/** One look at the coordinator pane of a launch, with no wait. It types nothing. */
 export const lookAtCoordinator = async (deps: Deps, launch: CoordinatorLaunch): Promise<CliResult<LaunchLook>> =>
   lookAfter(deps, launch.paneId, await checkCoordinator(deps, launch));
 
 /** Waits for the coordinator to prove its launch with a continue line, then looks once at its screen. It types nothing. */
 export const confirmCoordinator = async (deps: Deps, launch: CoordinatorLaunch): Promise<CliResult<LaunchLook>> =>
   lookAfter(deps, launch.paneId, await waitForCheck(deps, () => checkCoordinator(deps, launch)));
+
+/**
+ * The same wait, with a look at the screen at each check: it ends at once at a question or a dialog. For a command that brings the
+ * person to the session next, because only the person answers there. It types nothing.
+ */
+export const watchCoordinator = async (deps: Deps, launch: CoordinatorLaunch): Promise<CliResult<LaunchLook>> =>
+  waitForCheck(deps, () => lookAtCoordinator(deps, launch));
 
 /** The message of a launch whose pane runs and waits for a person. */
 const waitsMessage = ({ paneId, workerId, prompt }: LaunchConfirmRequest, where: string, reason: string): string =>
