@@ -13,10 +13,12 @@ import type { PaneRow } from '../../src/launch/tmux.js';
 import { files, maxDisplayWidth, refreshRunPath, schemaIds, workerActivity, workerRowKeys, type HookEvent } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
-import { writeLastSeen, writeWorkerSession, type LastSeen } from '../../src/workers/last-seen.js';
+import { writeCoordinatorSession, writeLastSeen, writeWorkerSession, type LastSeen } from '../../src/workers/last-seen.js';
 import { cancelRefreshRun, claimRefreshRun, scheduleRefreshRun, updateRefreshRun } from '../../src/workers/refresh-record.js';
-import { writeWorkerRecord, type WorkerRecord } from '../../src/workers/registry.js';
+import { removeWorkerRecord, writeWorkerRecord, type WorkerRecord } from '../../src/workers/registry.js';
+import type { RecoveryRecord, RecoveryRow } from '../../src/workers/recovery-record.js';
 import { boardRowOf, buildStatus, type LineRead, type StatusInput } from '../../src/workers/status.js';
+import { writeStopMark } from '../../src/workers/stop-mark.js';
 import type { WorkItem, WorkItemPort } from '../../src/workers/work-items.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { EMPTY_WAITING } from '../helpers/board-repo.js';
@@ -25,7 +27,7 @@ import { createFakeDeps, registerRoot, type FakeDeps, type RunHandler } from '..
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
-import { psPanes } from '../helpers/ps-fake.js';
+import { LONG_AGO, psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { budgetRow, tokensOf } from '../helpers/token-budget.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -1047,6 +1049,236 @@ describe('status: the refresh run record', () => {
     expect(sink.out.join('')).toContain('No workers yet.');
     expect(sink.errors).toEqual([expect.stringMatching(/^warning: .*refresh run record.*not valid JSON[^\n]*\n$/)]);
     expect(sink.errors.join('')).not.toContain(record.token);
+  });
+});
+
+describe('status: the open sessions of the last recovery', () => {
+  const STARTED = '2001-01-02T00:00:00.000Z';
+  const LAUNCHED = '2001-01-02T00:00:01.000Z';
+  const NOT_YET = '2999-01-01T00:00:00.000Z';
+  const RUNNER = 7001;
+  const RUNNER_START = Date.parse('2001-01-02T00:00:00Z');
+  const RECORD = LAYOUT.recoveryRunFile;
+  const COORDINATOR_SESSION = sessionOf(90);
+  const START_AGAIN = 'not back. Run "factory start" to try again.';
+
+  const row = (id: string, change: Partial<RecoveryRow> = {}): RecoveryRow => ({
+    role: 'worker', id, session_id: sessionOf(1), unused_id: null, before: 'busy', event_at: '2001-01-01T00:00:00.000Z',
+    finished_at: null, lost: { command: 0, monitor: 0, agent: 0, wakeup: 0, other: 0 }, line: 'none', launched_at: LAUNCHED,
+    result: 'not-back', ...change,
+  });
+  const coordinator = (change: Partial<RecoveryRow> = {}): RecoveryRow => row(NODE, { role: 'coordinator', ...change });
+
+  const seedRecord = (made: Made, rows: readonly RecoveryRow[], change: Partial<RecoveryRecord> = {}): void => {
+    made.deps.seed(RECORD, JSON.stringify({
+      schema: schemaIds.recoveryRun, command: 'start', started_at_ms: Date.parse(STARTED), state: 'done',
+      runner: { pid: RUNNER, start_ms: RUNNER_START }, rows, ...change,
+    }));
+  };
+
+  /** alpha has no pane, beta waits in `%8`. Each has a line with the `SessionStart` of its session. */
+  const two = async (setup: Setup = {}): Promise<Made> =>
+    make({
+      workers: [{ id: 'alpha', line: {} }, { id: 'beta', line: { event: 'SessionStart' } }],
+      panes: [pane('beta', { id: '%8' })],
+      ...setup,
+    });
+
+  const seeded = async (rows: readonly RecoveryRow[] = [row('alpha'), row('beta', { result: 'waits' })]): Promise<Made> => {
+    const made = await two();
+    seedRecord(made, rows);
+    return made;
+  };
+
+  const warningsOf = async (made: Made): Promise<readonly string[]> => (await statusOf(made)).warnings ?? [];
+
+  const eventOf = async (made: Made, session: string, marker: string, event: HookEvent = 'UserPromptSubmit'): Promise<void> => {
+    const written = await writeLastSeen(made.deps, HOME, session, { kind: 'event', event }, marker);
+    expect(written.ok).toBe(true);
+  };
+
+  it('gives one warning with the count and one for each open row, and keeps the table and the JSON', async () => {
+    const made = await two();
+    const before = await statusOf(made);
+    seedRecord(made, [row('alpha'), row('beta', { result: 'waits' })]);
+
+    const output = await statusOf(made);
+
+    expect(output.warnings).toEqual([
+      'The last start has 2 open sessions.',
+      `alpha: ${START_AGAIN}`,
+      'beta: waits at a question in %8. Answer it there.',
+    ]);
+    expect(output.json).toEqual(before.json);
+    expect(output.lines).toEqual(before.lines);
+    expect(output.failed).toBe(false);
+    expect(output.exitCode).toBeUndefined();
+  });
+
+  it('drops a row after a later event of its session', async () => {
+    const made = await seeded();
+    await eventOf(made, sessionOf(2), 'beta');
+    expect(await warningsOf(made)).toEqual(['The last start has 1 open session.', `alpha: ${START_AGAIN}`]);
+  });
+
+  it('drops a row after a stop mark, also a damaged one', async () => {
+    const made = await seeded();
+    expect((await writeStopMark(made.deps, HOME, 'alpha')).ok).toBe(true);
+    expect(await warningsOf(made)).toEqual(['The last start has 1 open session.', 'beta: waits at a question in %8. Answer it there.']);
+
+    made.deps.seed(workerPathsOf(HOME, 'beta').stoppedFile, 'not a mark');
+    expect(await warningsOf(made)).toEqual([]);
+  });
+
+  it('drops a row after the dismiss of its worker', async () => {
+    const made = await seeded();
+    expect((await removeWorkerRecord(made.deps, HOME, 'alpha')).ok).toBe(true);
+    expect(await warningsOf(made)).toEqual(['The last start has 1 open session.', 'beta: waits at a question in %8. Answer it there.']);
+  });
+
+  it('keeps a row open after an event before its launch, and after an event of another session or owner', async () => {
+    const made = await two({ panes: [pane('alpha', { id: '%7' }), pane('beta', { id: '%8' })] });
+    seedRecord(made, [row('alpha', { launched_at: NOT_YET }), row('beta', { result: 'waits' })]);
+    await eventOf(made, sessionOf(1), 'alpha');
+    await eventOf(made, sessionOf(50), 'beta');
+    await eventOf(made, COORDINATOR_SESSION, NODE);
+
+    expect(await warningsOf(made)).toEqual([
+      'The last start has 2 open sessions.',
+      'alpha: not confirmed, but its pane %7 runs. Look at it there.',
+      'beta: waits at a question in %8. Answer it there.',
+    ]);
+  });
+
+  it('does not show a pending row whose pane is from before the run of a reboot', async () => {
+    const made = await two();
+    seedRecord(made, [row('beta', { result: 'pending', launched_at: null })], { command: 'reboot' });
+    expect(await warningsOf(made)).toEqual([]);
+  });
+
+  it('adds nothing with no record, with no open row and after a normal start', async () => {
+    const made = await two();
+    expect(await warningsOf(made)).toEqual([]);
+
+    seedRecord(made, []);
+    expect(await warningsOf(made)).toEqual([]);
+
+    seedRecord(made, [
+      coordinator({ result: 'new', session_id: null, before: 'unknown', event_at: null }),
+      row('alpha', { result: 'stopped' }),
+      row('beta', { result: 'back' }),
+    ]);
+    expect(await warningsOf(made)).toEqual([]);
+  });
+
+  it.each([
+    ['still works', 0, [
+      'The last start is still at work. It has 2 open sessions.',
+      'alpha: not started yet.',
+      'beta: started in %8, not confirmed yet.',
+    ]],
+    ['cannot be checked', null, [
+      'The last start has 2 open sessions. factory cannot check if that recovery still runs.',
+      'alpha: not back. Start it with "factory worker resume alpha".',
+      'beta: not confirmed, but its pane %8 runs. Look at it there.',
+    ]],
+    ['is gone, because its pid has another process', 60_000, [
+      'The last start has 2 open sessions.',
+      `alpha: ${START_AGAIN}`,
+      'beta: not confirmed, but its pane %8 runs. Look at it there.',
+    ]],
+  ] as const)('tells a run that %s', async (_name, later, warnings) => {
+    // `ps` gives the runner its recorded start plus `later`, or no start at all.
+    const startOfRunner = later === null ? undefined : RUNNER_START + later;
+    const made = await two({ startOf: (pid) => (pid === RUNNER ? startOfRunner : LONG_AGO) });
+    // The event of beta is older than its launch, so beta stays open with a pane.
+    seedRecord(made, [
+      row('alpha', { result: 'pending', launched_at: null }),
+      row('beta', { result: 'pending', launched_at: NOT_YET }),
+    ], { state: 'running' });
+    expect(await warningsOf(made)).toEqual(warnings);
+  });
+
+  describe('the coordinator', () => {
+    const REMEDY = `Remove the session with "tmux kill-session -t =${NODE}". Then run "factory start --home ${HOME}" again.`;
+
+    const withRow = async (change: Partial<RecoveryRow>, setup: Setup = {}): Promise<Made> => {
+      const made = await make(setup);
+      seedRecord(made, [coordinator(change)]);
+      return made;
+    };
+
+    it('names the remedy for a coordinator that has ended', async () => {
+      const made = await withRow({}, { tmux: { endedCoordinators: [NODE] } });
+      expect(await warningsOf(made)).toEqual(['The last start has 1 open session.', `The coordinator: has ended. ${REMEDY}`]);
+    });
+
+    it('names start when no session runs', async () => {
+      const made = await withRow({}, { tmux: { sessions: {} } });
+      expect(await warningsOf(made)).toEqual(['The last start has 1 open session.', `The coordinator: ${START_AGAIN}`]);
+    });
+
+    it('says that it cannot check the coordinator when tmux gives no answer, and still names the workers', async () => {
+      const made = await two();
+      seedRecord(made, [coordinator(), row('alpha')]);
+      const { run } = made.deps;
+      const deps: FakeDeps = {
+        ...made.deps,
+        run: async (command, args, options) =>
+          command === 'tmux' && args.includes('display-message') ? failure('no answer') : run(command, args, options),
+      };
+
+      expect(await warningsOf({ ...made, deps })).toEqual([
+        expect.stringMatching(/^cannot check the coordinator of the last start: /),
+        'The last start has 1 open session.',
+        `alpha: ${START_AGAIN}`,
+      ]);
+    });
+
+    it('names the pane of a coordinator that waits', async () => {
+      const made = await withRow({ result: 'waits' });
+      expect(await warningsOf(made)).toEqual([
+        'The last start has 1 open session.',
+        expect.stringMatching(/^The coordinator: waits at a question in %\d+\. Answer it there\.$/),
+      ]);
+    });
+
+    it('looks at the own line of a coordinator that is back', async () => {
+      const made = await withRow({ result: 'back', line: 'sent', session_id: COORDINATOR_SESSION });
+      expect((await writeCoordinatorSession(made.deps, HOME, COORDINATOR_SESSION)).ok).toBe(true);
+      await eventOf(made, COORDINATOR_SESSION, NODE, 'SessionStart');
+      expect(await warningsOf(made)).toEqual([
+        'The last start has 1 open session.',
+        expect.stringMatching(/^The coordinator: no event shows that the line to continue arrived\. Look at %\d+\.$/),
+      ]);
+
+      await eventOf(made, COORDINATOR_SESSION, NODE);
+      expect(await warningsOf(made)).toEqual([]);
+    });
+  });
+
+  it('gives one warning for a damaged record, and keeps the exit code and the JSON keys', async () => {
+    const made = await two();
+    const keys = Object.keys(jsonOf(await statusOf(made)));
+    made.deps.seed(RECORD, '{"schema":"SECRET-TEXT"');
+    const sink = captureSink();
+
+    expect(await runCli(['status', '--home', HOME], made.deps, sink)).toBe(0);
+
+    expect(sink.errors).toEqual(['warning: cannot show the recovery record: the text is not valid JSON\n']);
+    expect(sink.errors.join('')).not.toContain('SECRET-TEXT');
+    expect(Object.keys(jsonOf(await statusOf(made)))).toEqual(keys);
+  });
+
+  it('does not change the record', async () => {
+    const made = await seeded();
+    const before = made.deps.files.get(RECORD);
+    const filesBefore = new Set(made.deps.files.keys());
+
+    expect(await warningsOf(made)).toHaveLength(3);
+
+    expect(made.deps.files.get(RECORD)).toBe(before);
+    expect([...made.deps.files.keys()].filter((file) => !filesBefore.has(file))).toEqual([LAYOUT.reportFile]);
   });
 });
 

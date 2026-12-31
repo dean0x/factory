@@ -29,6 +29,8 @@ export interface StatusRequest {
 
 export interface StatusReport {
   readonly entries: readonly WorkerStatus[];
+  /** The read of the last-seen line of each worker, by id. */
+  readonly lines: ReadonlyMap<string, LineRead>;
   /** The folders of the registry that hold no valid record, each with its reason. */
   readonly invalid: readonly InvalidWorker[];
   /** True when a tmux session of this factory runs. */
@@ -150,6 +152,7 @@ export const readStatus = async (deps: Deps, request: StatusRequest): Promise<Cl
   );
   return ok({
     entries: built.entries,
+    lines,
     invalid: records.value.invalid,
     running: panes.value !== null,
     warnings: [...invalid, ...built.warnings, ...[startWarning, items.warning].filter((warning) => warning !== null)],
