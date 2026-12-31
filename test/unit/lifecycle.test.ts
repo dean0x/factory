@@ -1654,6 +1654,20 @@ describe('reboot', () => {
     expectNothingStopped(made);
   });
 
+  it('with no session, does not give a worker the id that the pointer of the coordinator held before', async () => {
+    const made = await make({ sessions: {}, workers: { alpha: { pane: 'none' }, beta: { pane: 'none' } } });
+    must(await writeCoordinatorSession(made.deps, HOME, SESSION.alpha));
+    made.deps.seed(`${layoutOf(HOME).heartbeatDir}/${SESSION.alpha}`, '');
+    // The hook of the new coordinator replaces the pointer before the workers are read.
+    const deps: FakeDeps = { ...made.deps, run: async (command, args, options) => {
+      if (command === 'tmux' && args.includes('new-session')) must(await writeCoordinatorSession(made.deps, HOME, COORDINATOR_SESSION));
+      return made.deps.run(command, args, options);
+    } };
+    const output = await succeeded(runReboot(deps, { home: HOME }));
+    expect(output.json).toMatchObject({ coordinatorResumed: false, workers: { resumed: ['beta'], skipped: ['alpha'] } });
+    expect(resumesOf(made)).toEqual({ beta: SESSION.beta });
+  });
+
   describe('the checks come before any stop', () => {
     it('exits 1 and stops nothing when the coordinator file has a broken marker line', async () => {
       const made = await make({ claudeFile: BROKEN_MARKER });
