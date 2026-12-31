@@ -384,8 +384,11 @@ const openNow = async (
  */
 const isHeld = (session: OpenSession): session is PaneSession => session.kind === 'waits' || session.kind === 'unconfirmed';
 
-/** The kinds of an open session with no live pane that a second start launches. A session that was back and ended early is none. */
-const TO_LAUNCH: ReadonlySet<OpenSession['kind']> = new Set<OpenSession['kind']>(['not-started', 'not-back', 'no-id']);
+/**
+ * True for an open session with no live pane that a second start launches. A session that was back and ended before it worked is
+ * not one of them.
+ */
+const isToLaunch = ({ kind }: OpenSession): boolean => kind === 'not-started' || kind === 'not-back' || kind === 'no-id';
 
 const workerIdsOf = (sessions: readonly OpenSession[]): readonly string[] =>
   sessions.flatMap(({ role, id }) => (role === roles.worker ? [id] : []));
@@ -432,7 +435,7 @@ export const finishOpenRows = async (
   const ending = async (absent: readonly boolean[] = []): Promise<SecondStart> =>
     nothingLaunched([...absent, ...(await nameHeld(deps, held))]);
   if (idle.length === 0 && !coordinatorEnded) return ending();
-  const launchable = open.filter(({ kind }) => TO_LAUNCH.has(kind));
+  const launchable = open.filter(isToLaunch);
   const coordinator = coordinatorEnded && launchable.some(({ role }) => role === roles.coordinator) ? [false] : [];
   if (unread !== null) {
     if (idle.length > 0) noLaunch(`the panes cannot be read: ${unread}`);
