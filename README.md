@@ -111,7 +111,7 @@ Check the reasons. Run check again.
 
 ## Built to keep going
 
-- **Your machine restarts, your team comes back.** Run `factory start`, and the coordinator and its workers resume their own conversations. A worker that you stopped stays stopped.
+- **Your machine restarts, your team comes back.** Run `factory start`, and the coordinator and its workers resume their own conversations. A session that was busy or lost background work gets one line and goes on. A worker that you stopped stays stopped.
 - **Updates land while the team runs.** `factory refresh` waits for each session to finish its turn, restarts it on the new version and keeps its conversation.
 - **Heavy test runs take turns.** `factory lock run -- npm test` lets one run go at a time, across every worker and every factory on your machine.
 - **It grows with you.** Put several repos in one factory. Then put a manager on top of several factories, and see them all with `factory node tree`.
