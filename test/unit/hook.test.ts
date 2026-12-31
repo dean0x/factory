@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { CliResult } from '../../src/cli/errors.js';
+import { failure, type CliResult } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
@@ -960,6 +960,44 @@ describe('factory hook: the background counts of a Stop event', () => {
       ok: true, value: { context: null, problems: ['the background counts were not recorded'] },
     });
     expect(lineOf(deps)).toMatchObject({ event: 'Stop' });
+  });
+
+  it.each([
+    ['the write of the pointer fails', false],
+    ['the pointer is written and its flush fails', true],
+  ])('replaces the older counts of the session when %s', async (_name, written) => {
+    const deps = make({ stdin: payload('Stop') });
+    await runHook(deps, ['Stop']);
+    deps.seed(POINTER, 'not a session id\n');
+    const next: FakeDeps = { ...deps, readStdin: async () => ok(payload('Stop', { background_tasks: [], session_crons: [] })) };
+    const faulty: FakeDeps = {
+      ...next,
+      fs: {
+        ...next.fs,
+        writeTextAtomic: async (path, ...rest) => {
+          if (path !== POINTER) return next.fs.writeTextAtomic(path, ...rest);
+          if (written) await next.fs.writeTextAtomic(path, ...rest);
+          return failure(`cannot write ${path}: disk fault`);
+        },
+      },
+    };
+    expect(await runLine(['hook', 'Stop'], faulty)).toEqual({ code: 0, out: '', err: `factory hook: cannot write ${POINTER}: disk fault\n` });
+    expect(countsOf(deps)).toEqual({ command: 0, monitor: 0, agent: 0, wakeup: 0, other: 0 });
+  });
+
+  it('names both faults when the pointer and the counts can not be written', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    const faulty = withFailingWrites(deps, (path) => path === POINTER || path === COUNTS);
+    expect(await runHook(faulty, ['Stop'])).toEqual({
+      ok: true, value: { context: null, problems: [`cannot write ${POINTER}: disk full`, `cannot write ${COUNTS}: disk full`] },
+    });
+  });
+
+  it('writes no counts for a session of another owner', async () => {
+    const deps = make({ stdin: payload('Stop') });
+    await writeLastSeen(deps, HOME, SESSION, { kind: 'event', event: 'SessionStart' }, 'other-node');
+    expect(errorOf(await runHook(deps, ['Stop']))).toContain('other-node');
+    expect(deps.files.has(COUNTS)).toBe(false);
   });
 });
 

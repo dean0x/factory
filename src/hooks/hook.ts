@@ -146,19 +146,24 @@ export const sessionIdentityOf = async (deps: Deps, registry: RecipeRegistry): P
  * Record the event as the last-seen line of the session, then record the session as the newest session of its owner, the
  * worker or the coordinator, so a reader finds the line from the id of the worker or from the id of the node. The line
  * records the id of the session marker, and a session with one marker never rewrites the line of a session with another.
+ * The error is the reason that the line, and so the pointer, was not written. The value is the problems: the message of a pointer
+ * that failed after the line was written.
  */
 const recordSession = async (
   deps: Deps,
   identity: SessionIdentity,
   { sessionId, startSource }: HookInput,
   event: HookEvent,
-): Promise<CliResult<void>> => {
+): Promise<CliResult<readonly string[]>> => {
   const { home, worker, marker } = identity;
   const written = await writeLastSeen(deps, home, sessionId, {
     kind: 'event', event, ...(startSource === undefined ? {} : { startSource }),
   }, marker);
   if (!written.ok) return written;
-  return worker === null ? writeCoordinatorSession(deps, home, sessionId) : writeWorkerSession(deps, home, worker, sessionId);
+  const pointer = worker === null
+    ? await writeCoordinatorSession(deps, home, sessionId)
+    : await writeWorkerSession(deps, home, worker, sessionId);
+  return ok(pointer.ok ? [] : [pointer.error.message]);
 };
 
 /**
@@ -191,27 +196,28 @@ const startOfWorker = async (
   const role = await roleOutcomeOf(deps, identity.home, registry);
   try {
     const recorded = await recordSession(deps, identity, input, startEvent);
-    return recorded.ok ? role : { ...role, problems: [...role.problems, recorded.error.message] };
+    return { ...role, problems: [...role.problems, ...(recorded.ok ? recorded.value : [recorded.error.message])] };
   } catch {
     return { ...role, problems: [...role.problems, NOT_RECORDED] };
   }
 };
 
 /**
- * Write the background counts of the session. The last-seen line and the pointer are written already, so a fault here is one
- * problem and no failure of the hook. A throw gives a fixed line, because its message could hold a part of the input.
+ * Write the background counts of the session. The last-seen line is written already, so a fault here is one problem and no failure
+ * of the hook. A pointer that failed does not stop the counts: older counts of the same session would else read as the counts of
+ * this turn. A throw gives a fixed line, because its message could hold a part of the input. The value is the problems.
  */
-const countsOutcomeOf = async (
+const countsProblemsOf = async (
   deps: Deps,
   identity: SessionIdentity,
   sessionId: string,
   counts: BackgroundCounts,
-): Promise<HookOutcome> => {
+): Promise<readonly string[]> => {
   try {
     const written = await writeBackground(deps, identity.home, identity, sessionId, counts);
-    return written.ok ? SILENT : { context: null, problems: [written.error.message] };
+    return written.ok ? [] : [written.error.message];
   } catch {
-    return { context: null, problems: [COUNTS_NOT_RECORDED] };
+    return [COUNTS_NOT_RECORDED];
   }
 };
 
@@ -220,8 +226,8 @@ const countsOutcomeOf = async (
  * node or a worker (`sessionIdentityOf`). The hook also records the session as the newest session of its owner after the line is
  * written (see `recordSession`).
  * A `Notification` of a type that does not mean a dialog is a valid input that records nothing: the outcome is silent, and the
- * hook reads no file of the factory. An error is the reason that the hook wrote nothing, or that it did not write the pointer,
- * and it prints nothing to stdout. An input that the hook can not use is such an error.
+ * hook reads no file of the factory. An error is the reason that the hook wrote nothing, and it prints nothing to stdout. An input
+ * that the hook can not use is such an error. A pointer or background counts that can not be written are problems in the outcome.
  * The `SessionStart` of a worker is the one event that gives a context: the role text. For that event the failure of the record
  * is a problem in the outcome, and no early return.
  */
@@ -241,5 +247,6 @@ export const runHook = async (deps: Deps, args: readonly string[], registry: Rec
   const recorded = await recordSession(deps, identity.value, input.value, event);
   if (!recorded.ok) return recorded;
   const { sessionId, background } = input.value;
-  return ok(background === null ? SILENT : await countsOutcomeOf(deps, identity.value, sessionId, background));
+  const counts = background === null ? [] : await countsProblemsOf(deps, identity.value, sessionId, background);
+  return ok({ context: null, problems: [...recorded.value, ...counts] });
 };
