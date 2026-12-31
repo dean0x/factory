@@ -52,6 +52,14 @@ const resumeLineOf = (id: string, seen: OwnSessionRead): CliResult<LastSeen> =>
         `To start it with a new conversation, end its pane. Then run "${commandText(commandLines.workerResume)} ${id}".`,
       );
 
+/** The refusal for a lost line whose conversation `worker resume` can continue by its id: the command does not resume by the id. */
+const lostLine = (id: string): CliResult<never> =>
+  notReady(
+    `The last-seen line of the ${roles.worker} ${id} is lost, but its conversation is on disk.`,
+    `Run "${commandText(commandLines.workerStop)} ${id}". ` +
+      `Then run "${commandText(commandLines.workerResume)} ${id}" to continue that conversation.`,
+  );
+
 export interface TargetCheck {
   /** The factory folder: an absolute path. */
   readonly home: string;
@@ -69,6 +77,7 @@ export interface TargetCheck {
  * The checks before the first stop, which change nothing: the command does not run in the pane of a worker that it ends (exit 2),
  * and each worker that starts again has a session id (exit 3). Without the id, the conversation of the worker would be lost. The
  * value is the line of the session to resume for each worker that starts again. A worker that passes by its id only has no line.
+ * Without `idOnly`, a worker that could pass by its id is refused too, and the remedy names `worker resume` (`lostLine`).
  */
 export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, LastSeen>>> => {
   const { home, again, panes, launches } = request;
@@ -83,7 +92,8 @@ export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<Cl
       lines.set(id, line.value);
       continue;
     }
-    if (request.idOnly !== true || (await recoverableSessionOf(deps, { home, workerId: id })).state !== 'recoverable') return line;
+    if ((await recoverableSessionOf(deps, { home, workerId: id })).state !== 'recoverable') return line;
+    if (request.idOnly !== true) return lostLine(id);
   }
   return ok(lines);
 };

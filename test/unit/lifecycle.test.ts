@@ -1344,12 +1344,25 @@ describe('restart', () => {
     ['a pointer that is not a session id', (deps: FakeDeps) => deps.seed(workerPathsOf(HOME, 'beta').lastSessionFile, 'not an id\n')],
     ['a pointer to a session with no line', (deps: FakeDeps) => deps.seed(workerPathsOf(HOME, 'beta').lastSessionFile, `${SESSION.beta}\n`)],
   ])('exits 3 and stops nothing for a worker with %s', async (_name, change) => {
-    const made = await make({ workers: { alpha: {}, beta: { event: null } } });
+    const made = await make({ workers: { alpha: {}, beta: { event: null } }, unsaved: [SESSION.beta] });
     change(made.deps);
     const error = await failed(restart(made, 'beta'));
     expect(exitCodeOf[error.kind]).toBe(3);
     expect(error.message).toContain('the worker beta has no session id that it may resume');
     expect(error.hint).toContain('"factory worker resume beta"');
+    expectNothingStopped(made);
+  });
+
+  it.each([
+    ['empty', (made: Made, line: string) => made.deps.seed(line, '')],
+    ['gone', (made: Made, line: string) => made.deps.files.delete(line)],
+  ])('exits 3 and stops nothing for a line that is %s while the conversation is on disk, and names worker resume', async (_name, lose) => {
+    const made = await make();
+    lose(made, `${layoutOf(HOME).heartbeatDir}/${SESSION.beta}`);
+    const error = await failed(restart(made, 'beta'));
+    expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.message).toBe('The last-seen line of the worker beta is lost, but its conversation is on disk.');
+    expect(error.hint).toBe('Run "factory worker stop beta". Then run "factory worker resume beta" to continue that conversation.');
     expectNothingStopped(made);
   });
 

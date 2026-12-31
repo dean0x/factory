@@ -827,7 +827,7 @@ factory reboot
 
 `restart`, and `reboot` inside the session, stop only panes that factory made for this factory folder. `shutdown`, and `reboot` outside the session, end the whole tmux session of this factory. Each pane in it ends, also a pane that you opened. A tmux session of another factory, a session of the same name that belongs to another folder, and a program outside the session keep running. Each command reads the list of the panes once. These checks come before the first stop, so a failed check leaves everything as it was:
 
-- A worker that starts again needs a session id. Else the command exits with code 3 and names the step. `reboot` also accepts a lost last-seen line when the pointer file alone can give the id (see "Start a factory").
+- A worker that starts again needs a session id. Else the command exits with code 3 and names the step. `reboot` also accepts a lost last-seen line when the pointer file alone can give the id (see "Start a factory"). `restart` does not. For a lost line whose conversation is on disk, it names `factory worker stop ID`, then `factory worker resume ID`.
 - `restart` and `reboot` check the tools as `start` does.
 - A stop of the caller pane is exit code 2. `refresh` can restart that pane after the caller exits.
 
