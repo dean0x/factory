@@ -40,8 +40,8 @@ import { stateTrackedReason } from './root-content.js';
 
 /**
  * The recovery record in `start` and `reboot` (design 4.11): the claim before a new session or the first stop, the row of the
- * coordinator around its pane, the end of the run, and the open rows that a second start finishes. The start of a new session is
- * one path for a run with a record and for a run with none.
+ * coordinator around its pane, the end of the run, and the open sessions that a second start finishes. The start of a new
+ * session is one path for a run with a record and for a run with none.
  */
 
 /** Resume the workers. A list of the workers that can not be read is one warning, and the value is null. */
@@ -122,8 +122,9 @@ export const claimStart = async (
 };
 
 /**
- * The claim of `reboot`, before its first stop (`claimSessions`). Without `coordinatorId`, the coordinator stays as it is. The
- * failure is a run that still works, or one that can not be checked while the session runs: then nothing stops and nothing starts.
+ * The claim of `reboot`, before its first stop (`claimSessions`). Without `coordinatorId`, the coordinator stays as it is.
+ * `workerIds` is the list that `reboot` read for its checks, so no second read can fail. The failure is a run that still works,
+ * or one that can not be checked while the session runs: then nothing stops and nothing starts.
  */
 export const claimReboot = async (
   deps: Deps, request: Omit<SessionClaimRequest, 'command'>,
@@ -329,15 +330,15 @@ export interface RunningStart extends RunningRequest {
   readonly coordinatorEnded: boolean;
 }
 
-/** What `start` did with the open rows of the record, for a session that runs already. */
+/** What `start` did with the open sessions of the record, for a session that runs already. */
 export interface SecondStart {
   /** The workers that this run had a part in, by their rows. */
   readonly planned: readonly string[];
-  /** The workers of the open rows that another run starts now. */
+  /** The open workers that another run starts now. */
   readonly elsewhere: readonly string[];
   /** The result of the launches, or null when this run had no part or could not list the workers. */
   readonly run: RecoveryRun | null;
-  /** The sessions of open rows that did not come back, for `comeBackExit`. */
+  /** The open sessions that did not come back, for `comeBackExit`. */
   readonly absent: readonly boolean[];
 }
 

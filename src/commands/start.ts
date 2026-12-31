@@ -251,9 +251,9 @@ interface RunningSession {
 }
 
 /**
- * What `start` does for a session that runs already. It finishes the open rows of the recovery record (`finishOpenRows`). Then it
- * warns once about the other recorded workers that have no live pane and no stop mark: it never resumes them, because a worker that
- * was stopped on purpose stays stopped. A fault of the list of the workers is a warning.
+ * What `start` does for a session that runs already. It finishes the open sessions of the recovery record (`finishOpenRows`).
+ * Then it warns once about the other recorded workers that have no live pane and no stop mark: it never resumes them, because a
+ * worker that was stopped on purpose stays stopped. A fault of the list of the workers is a warning.
  */
 const checkRunningSession = async (deps: Deps, request: RunningRequest): Promise<RunningSession> => {
   const { home, config } = request;
