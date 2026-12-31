@@ -59,14 +59,22 @@ interface SessionClaimRequest extends Pick<RunRequest, 'command' | 'sessionRuns'
   readonly coordinatorId?: string;
   /** The id that the pointer of the coordinator holds and that the new conversation replaces: no worker resumes it. */
   readonly formerCoordinatorId?: string;
+  /** The ids of the recorded workers, from a list that the caller read. Absent: the claim reads the list. */
+  readonly workerIds?: readonly string[];
 }
+
+/** The ids of the recorded workers. */
+const listWorkerIds = async (deps: Deps, home: string): Promise<CliResult<readonly string[]>> => {
+  const listed = await listWorkerRecords(deps, home);
+  return listed.ok ? ok(listed.value.workers.map(({ id }) => id)) : listed;
+};
 
 /**
  * Read each session and take the record. Null is a run with no record: it sends no line and stores nothing, and one warning
- * says why.
+ * says why. So is a run whose workers cannot be listed: a record with no row for a worker would leave that worker out of the run.
  */
 const claimSessions = async (
-  deps: Deps, { command, home, coordinatorId, sessionRuns, noContinue, formerCoordinatorId }: SessionClaimRequest,
+  deps: Deps, { command, home, coordinatorId, sessionRuns, noContinue, formerCoordinatorId, workerIds }: SessionClaimRequest,
 ): Promise<RunClaim | null> => {
   const noRecord = (reason: string): null => {
     deps.warn(asSentence(`This ${command} sends no line to a session, because ${reason}`));
@@ -75,11 +83,11 @@ const claimSessions = async (
   // This check comes before each read of the files that a tracked state folder could hold.
   const untrusted = await stateTrackedReason(deps, home);
   if (untrusted !== null) return noRecord(untrusted);
-  const listed = await listWorkerRecords(deps, home);
+  const listed = workerIds === undefined ? await listWorkerIds(deps, home) : ok(workerIds);
+  if (!listed.ok) return noRecord(`the ${roles.worker}s cannot be listed: ${listed.error.message}`);
   const owners: readonly RecoveryOwner[] = [
     ...(coordinatorId === undefined ? [] : [{ role: roles.coordinator, id: coordinatorId }]),
-    // A list that can not be read is named when the workers are resumed.
-    ...(listed.ok ? listed.value.workers.map(({ id }) => ({ role: roles.worker, id })) : []),
+    ...listed.value.map((id) => ({ role: roles.worker, id })),
   ];
   const former = formerCoordinatorId === undefined ? {} : { formerCoordinatorId };
   const reads: SessionRead[] = [];

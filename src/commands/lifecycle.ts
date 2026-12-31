@@ -548,6 +548,8 @@ export const runReboot = async (
     noContinue: options.noContinue === true,
     ...(inside ? {} : { coordinatorId: session }),
     ...former,
+    // With a session, the list of the checks is the list of the claim. A second read that fails can then drop no worker.
+    ...(listed === null ? {} : { workerIds: listed.value.workers.map(({ id }) => id) }),
   });
   if (!claimed.ok) return claimed;
   const run: RebootRun = { home, session, config, answers: newProxyAnswers(), claimed: claimed.value, former };

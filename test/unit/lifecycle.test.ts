@@ -2722,6 +2722,40 @@ describe('reboot and the record of the recovery', () => {
       expect(recordOf(made.deps).state).toBe('done');
     });
 
+    /** The deps whose list of the workers fails each time that `fails` says so, from the number of the list. */
+    const failingList = (made: Made, fails: (list: number) => boolean): FakeDeps => {
+      const listing = made.deps.fs.list;
+      let lists = 0;
+      return { ...made.deps, fs: { ...made.deps.fs, list: async (path) =>
+        path === layoutOf(HOME).workersDir && fails((lists += 1)) ? failure('EIO') : listing(path) } };
+    };
+
+    it.each<[string, 'coordinator' | undefined]>([
+      ['outside the session', undefined],
+      ['inside the session', 'coordinator'],
+    ])('reads the workers one time before the first stop, so a second read that would fail stops no launch, %s', async (_name, from) => {
+      const made = await busy(from === undefined ? {} : { from });
+      const deps = failingList(made, (list) => list > 1 && made.deps.terminated.length === 0);
+
+      const output = await succeeded(runReboot(deps, { home: HOME }));
+
+      expect(resumesOf(made)).toEqual(SESSION);
+      expect(linesOf(made)).toEqual({ ...(from === undefined ? { coordinator: LINE } : {}), alpha: LINE, beta: LINE, gamma: LINE });
+      expect(made.deps.warned).toEqual([]);
+      expect(output.failed).toBe(false);
+    });
+
+    it('starts all workers with no line, and says why, when the list of the workers fails one time and no session runs', async () => {
+      const made = await busy({ sessions: {} });
+
+      const output = await succeeded(runReboot(failingList(made, (list) => list === 1), { home: HOME }));
+
+      expect(resumesOf(made)).toEqual(SESSION);
+      expect(linesOf(made)).toEqual({});
+      expect(made.deps.warned).toEqual(['This reboot sends no line to a session, because the workers cannot be listed: EIO.']);
+      expect(output.failed).toBe(false);
+    });
+
     it.each<[string, (made: Made) => Promise<{ made: Made; deps: FakeDeps }>, string]>([
       ['git tracks a path of the state folder', async (made) => ({ made, deps: made.deps }), 'git tracks a path of the folder .factory/.'],
       ['the check of git fails', async (made) => ({ made, deps: { ...made.deps, run: async (command, args, options) =>

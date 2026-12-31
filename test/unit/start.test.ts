@@ -2490,7 +2490,23 @@ describe('start:the recovery after a kill of the server', () => {
       expect(newSessions(made.tmux)).toBe(1);
       expect(output).toMatchObject({ failed: true, json: { workers: null } });
       expect(output.exitCode).toBeUndefined();
-      expect(made.deps.warned).toEqual([expect.stringContaining('The workers are not resumed: ')]);
+      expect(made.deps.warned).toEqual([
+        'This start sends no line to a session, because the workers cannot be listed: ' +
+          'cannot read /w/node/.factory/workers: it is not a folder.',
+        expect.stringMatching(/^The workers are not resumed: cannot read \/w\/node\/\.factory\/workers: it is not a folder\./),
+      ]);
+    });
+
+    it('resumes all workers with no line, and says why one time, when the list of the workers fails one time', async () => {
+      const made = await seeded({ coordinator: 'owned', busy: ['coordinator', 'alpha'] });
+      const listing = made.deps.fs.list;
+      let failures = 1;
+      const output = await succeeded({ ...made.deps, fs: { ...made.deps.fs, list: async (path) =>
+        path === layoutOf(HOME).workersDir && (failures -= 1) >= 0 ? failure('EIO') : listing(path) } });
+      expect(resumesOf(made.tmux)).toEqual(SESSION);
+      expect(linedOf(made.tmux)).toEqual([]);
+      expect(made.deps.warned).toEqual(['This start sends no line to a session, because the workers cannot be listed: EIO.']);
+      expect(output.failed).toBe(false);
     });
 
     it('names a coordinator whose pane ended, and does not say that it resumes', async () => {
