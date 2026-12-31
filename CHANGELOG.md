@@ -26,6 +26,7 @@ Install the new version: `npm install --global @dean0x/factory@latest`. This rel
 - With `--json`, `reboot` adds `coordinatorEnded`, and `start` gives it also for a new session. `coordinatorResumed` is now `true` only when the coordinator is back.
 - When a session waits at a dialog that is not the folder question, `worker resume`, `restart` and `refresh` name the dialog. Their exit codes stay. With `--json`, the error of `worker resume` and `restart` then has the code `dialog-wait`.
 - Before Factory starts a worker, it reads the panes again. If the worker has a live pane, no second pane starts.
+- When a worker of a project waits at a folder question, the help text names the project clone and the factory folder, and so does the output of `worker new`. Before, they named only the factory folder.
 - The line that `refresh` gives a session tells it to list its crons first, and to make only the missing ones.
 - `dismiss` also removes the stop mark and the background counts of the worker.
 

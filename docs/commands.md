@@ -888,7 +888,7 @@ A resume with `--resume` prints "Resumed" only after the new session proves itse
 
 While Claude Code asks to trust a folder of the launch, the session holds back its hooks, so no line comes. After the last check, the command reads the screen of the pane once and types nothing. A match needs a dialog choice list and both words, "trust" and "folder", on a choice line or the line directly above the choices.
 
-If the screen matches, the exit code is still 3. The message names the question and the reason from the last check. With `worker resume --json`, the `factory.error/v1` document has `error.code` set to `"trust-question-wait"`. The owner can answer in the pane. Then run `factory watch %PANE` in the background. The remedy also names the factory folder step for later starts. If the owner sees no question and the earlier conversation did not load, use the recovery steps above.
+If the screen matches, the exit code is still 3. The message names the question and the reason from the last check. With `worker resume --json`, the `factory.error/v1` document has `error.code` set to `"trust-question-wait"`. The owner can answer in the pane. Then run `factory watch %PANE` in the background. The remedy also names where to run `claude` once by hand, for later starts. For a worker of a project, these are the project clone and the factory folder. For a worker in a folder of yours, it is that folder. If the owner sees no question and the earlier conversation did not load, use the recovery steps above.
 
 A dialog that is not the folder question also gives exit code 3. The message names the dialog and the pane, and `error.code` is `"dialog-wait"`. Answer the dialog in the pane. Factory does not answer it.
 
@@ -996,7 +996,7 @@ factory refresh --cancel
 
 `--result` also looks again at each session that waited at a folder question. If a later event of its live pane shows that the session runs again, the line is `ROLE ID: the folder question is answered, and the session runs again.` With `--json`, that entry of `outcomes` has `answered: true`. If a worker waited at the question, the coordinator was not restarted. The result says so and names `factory refresh`, and the exit code stays 3. If only the coordinator waited and the question is answered, the exit code is 0, unless there is a fault or a skip.
 
-A folder question at a session start holds that resume. `refresh` never answers the question. If a worker waits at a folder question, the coordinator does not restart. To prevent a repeat of the question for the factory folder, run `claude` once there and answer yes if you trust the folder. Claude Code can still ask for other folders (see "Start a factory"). The background tasks, crons and watches of each restarted session end.
+A folder question at a session start holds that resume. `refresh` never answers the question. If a worker waits at a folder question, the coordinator does not restart. To prevent a repeat of the question for the factory folder, run `claude` once there and answer yes if you trust the folder. For a worker of a project, do the same in the project clone. The remedy of that worker names both folders. Claude Code can still ask for other folders (see "Start a factory"). The background tasks, crons and watches of each restarted session end.
 
 ### Summon a worker
 
