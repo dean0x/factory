@@ -20,7 +20,7 @@ import {
   switchArgs,
   type TmuxArgs,
 } from '../launch/tmux.js';
-import { coordinatorEnded, requireOwnSession, sessionExists, tmuxStep } from '../launch/tmux-run.js';
+import { requireOwnSession, sessionExists, tmuxStep } from '../launch/tmux-run.js';
 import {
   capitalize,
   commands,
@@ -48,6 +48,7 @@ import { renderSetupText, repairRootIgnore } from '../upgrade/render.js';
 import { keptSetupLine, removedSetupLine } from '../upgrade/retired-blocks.js';
 import { coordinatorQuestionWarnings } from '../workers/confirm.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish, withOwnProxies, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
+import { readCoordinatorPane } from '../workers/panes.js';
 import {
   coordinatorResumeOf,
   heldByStopMark,
@@ -264,8 +265,10 @@ const checkRunningSession = async (deps: Deps, request: RunningRequest): Promise
   for (const id of ids) {
     if (await heldByStopMark(deps, home, id)) stopped.push(id);
   }
-  // A session that runs already can hold a coordinator pane that stays after its program ended.
-  const ended = await coordinatorEnded(deps, session);
+  // A session that runs already can hold a coordinator pane that stays after its program ended, or no coordinator pane at all. A
+  // pane that cannot be read does not count as ended: the check of the open sessions warns about it.
+  const pane = await readCoordinatorPane(deps, session);
+  const ended = pane.ok && (pane.value === null || pane.value.dead);
   const idle = ids.filter((id) => !stopped.includes(id));
   const second = await finishOpenRows(deps, { ...request, idle, coordinatorEnded: ended });
   const left = idle.filter((id) => !second.planned.includes(id) && !second.elsewhere.includes(id));

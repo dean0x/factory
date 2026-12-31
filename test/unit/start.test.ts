@@ -632,7 +632,7 @@ describe('start:a session that runs already', () => {
       '-V',
       'has-session -t =demo',
       'show-options -q -v -t =demo: @factory_home',
-      'display-message -p -t =demo:view.{left} #{pane_dead}',
+      coordinatorReadArgs('demo').join(' '),
       coordinatorReadArgs('demo').join(' '),
       'capture-pane -p -t %0',
     ]);
@@ -671,8 +671,12 @@ describe('start:a session that runs already', () => {
   });
 
   it('says that the session runs when the state of the coordinator pane cannot be read', async () => {
-    const { deps } = make({ tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'], failing: 'display-message' } });
-    const output = await succeeded(deps);
+    const { deps } = make({ tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'] } });
+    const output = await succeeded({
+      ...deps,
+      run: async (command, args, options) =>
+        command === 'tmux' && args[0] === 'display-message' ? failure('no answer') : deps.run(command, args, options),
+    });
     expect(output.lines.some((line) => line.level === 'warn')).toBe(false);
     expect(output.json).not.toHaveProperty('coordinatorEnded');
   });
@@ -2413,6 +2417,37 @@ describe('start:the recovery after a kill of the server', () => {
         expect(output.failed).toBe(true);
         expect(output.exitCode).toBe(exitCode);
         expect(newSessions(made.tmux)).toBe(1);
+      });
+
+      /** A first start with a coordinator that writes no line, so its row stays open. The value holds the id of its pane. */
+      const openCoordinator = async (): Promise<Made & { readonly pane: string }> => {
+        const made = await seeded({ workers: [], coordinatorProgram: 'silent' });
+        await succeeded(made.deps);
+        made.deps.warned.splice(0);
+        return { ...made, pane: made.tmux.panes().find((pane) => pane.options[tmuxNames.optionNode] === 'demo')?.id ?? '' };
+      };
+
+      it('names a coordinator whose pane is gone as ended, and exits as not back', async () => {
+        const made = await openCoordinator();
+        await made.deps.run('tmux', ['kill-pane', '-t', made.pane]);
+        const output = await succeeded(made.deps);
+        expect(output.lines.map((line) => line.text)).toContain('The coordinator of the session demo has ended.');
+        expect(output.json).toMatchObject({ started: false, coordinatorEnded: true });
+        expect(output.failed).toBe(true);
+        expect(newSessions(made.tmux)).toBe(1);
+      });
+
+      it('does not take a coordinator pane that cannot be read as ended, and says that it is not checked', async () => {
+        const made = await openCoordinator();
+        const unread: FakeDeps = {
+          ...made.deps,
+          run: async (command, args, options) =>
+            command === 'tmux' && args[0] === 'display-message' ? failure('no answer') : made.deps.run(command, args, options),
+        };
+        const output = await succeeded(unread);
+        expect(output.json).not.toHaveProperty('coordinatorEnded');
+        expect(made.deps.warned).toEqual(['cannot check the coordinator of the last start: no answer']);
+        expect(output.failed).toBe(false);
       });
 
       it('names a coordinator at a folder question one time', async () => {

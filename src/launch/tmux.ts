@@ -44,14 +44,6 @@ const coordinatorPane = (id: string): string => `${windowTarget(id, tmuxNames.wi
 
 export const hasSessionArgs = (id: string): TmuxArgs => call('has-session', '-t', sessionTarget(id));
 
-/**
- * Asks whether the program of the coordinator pane has ended. The output is `1` for an ended program and `0` for a program
- * that runs. The pane stays after its program ended, because of remain-on-exit. `display-message` names the one pane
- * exactly, so the answer never comes from the slot pane.
- */
-export const coordinatorEndedArgs = (id: string): TmuxArgs =>
-  call('display-message', '-p', '-t', coordinatorPane(id), '#{pane_dead}');
-
 /** The node home that a session holds in its option. `-q` gives an empty answer, not an error, for a session without the option. */
 export const showHomeArgs = (id: string): TmuxArgs =>
   call('show-options', '-q', '-v', '-t', windowTarget(id, ''), tmuxNames.optionHome);
