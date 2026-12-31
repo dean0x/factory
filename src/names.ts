@@ -1369,6 +1369,32 @@ export const processStart = {
 export const lockStaleWarning = (lockPath: string): string =>
   `the lock file ${lockPath} holds no valid lock and is old: its lock is taken over`;
 
+/**
+ * The list of what `shutdown` ends: the titles of the columns, the words of a cell, and each kind of background work with its
+ * singular and its plural. Each Git read of the list ends at `gitLimitMs` after the first one starts, and `copiesAtOnce` work
+ * copies are read at one time.
+ */
+export const endListWords = {
+  columns: {
+    session: 'SESSION', state: 'STATE', branch: 'BRANCH', changed: 'CHANGED', unpushed: 'NOT ON A REMOTE', draft: 'DRAFT', ends: 'ENDS',
+  },
+  states: { idle: 'idle', busy: 'busy', ended: 'ended' },
+  notKnown: 'not known',
+  none: '-',
+  noBranch: 'no branch',
+  restNotKnown: 'the rest not known',
+  kinds: {
+    command: ['background command', 'background commands'],
+    monitor: ['monitor', 'monitors'],
+    agent: ['agent', 'agents'],
+    wakeup: ['timed wakeup', 'timed wakeups'],
+    other: ['other background task', 'other background tasks'],
+  },
+  temporaryFolders: 'A machine restart can empty the temp folders, for example /tmp. Move the files that you need.',
+  gitLimitMs: 20_000,
+  copiesAtOnce: 4,
+} as const;
+
 /** The words of `worker list`: the titles of the columns, the pane column, the state of a worker and the mark of its context. */
 export const workerListWords = {
   columns: { id: 'ID', project: 'PROJECT', pane: 'PANE', state: 'STATE', context: 'CONTEXT', mark: 'MARK' },
