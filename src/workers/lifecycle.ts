@@ -1,4 +1,4 @@
-import { err, ok } from '../core/result.js';
+import { err, ok, type Err } from '../core/result.js';
 import { failure, notReady, type CliError, type CliResult } from '../cli/errors.js';
 import { readEndingDraft } from '../comms/typing.js';
 import type { Deps } from '../core/deps.js';
@@ -53,7 +53,7 @@ const resumeLineOf = (id: string, seen: OwnSessionRead): CliResult<LastSeen> =>
       );
 
 /** The refusal for a lost line whose conversation `worker resume` can continue by its id: the command does not resume by the id. */
-const lostLine = (id: string): CliResult<never> =>
+export const lostLine = (id: string): Err<CliError> =>
   notReady(
     `The last-seen line of the ${roles.worker} ${id} is lost, but its conversation is on disk.`,
     `Run "${commandText(commandLines.workerStop)} ${id}". ` +

@@ -24,7 +24,7 @@ Install the new version: `npm install --global @dean0x/factory@latest`. This rel
 ### Fixed
 
 - A last-seen line that a power loss left empty, cut or gone no longer loses the conversation. `start`, `reboot` and `worker resume` resume it by the saved session id, when Factory finds that conversation and no other session has the id.
-- `restart` does not resume such a line. It stops nothing and names `factory worker stop ID` and `factory worker resume ID`, which continue the conversation.
+- `restart` and `refresh` do not resume such a line. They name `factory worker stop ID` and `factory worker resume ID`, which continue the conversation. `restart` stops nothing. `refresh` leaves that worker as it is and restarts the others.
 - Factory flushes the worker record and the saved session ids to the disk, so a power loss is less likely to damage them.
 - Before `start`, `reboot` or `worker resume` starts a new conversation in place of a saved one, it prints the saved session id that it does not use.
 

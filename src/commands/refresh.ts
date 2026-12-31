@@ -12,8 +12,9 @@ import {
   refreshText, refreshWait, refreshWords, roles, schemaIds,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
+import { recoverableSessionOf } from '../workers/conversation.js';
 import { promptStateOf, readOwnCoordinatorSession, readOwnLastSeen, type LastSeen } from '../workers/last-seen.js';
-import { runsInside, workersWithPanes } from '../workers/lifecycle.js';
+import { lostLine, runsInside, workersWithPanes } from '../workers/lifecycle.js';
 import { readCoordinatorPane, readPanes, requireCoordinatorPane } from '../workers/panes.js';
 import {
   cancelRefreshRun, cleanRefreshText, failUnclaimedRefreshRun, readRefreshRun, refreshActingRemedy, refreshResultCommand, refreshRunIsLive, scheduleRefreshRun, skippedRefresh,
@@ -97,7 +98,10 @@ const checkWorker = async (deps: Deps, { home }: RefreshTarget, panes: readonly 
   if (record.value.state === 'invalid') return skipOf(row, failure(`its record is not valid: ${record.value.reason}`).error);
   const seen = await readOwnLastSeen(deps, home, id);
   if (!seen.ok) return skipOf(row, seen.error);
-  if (seen.value.state !== 'valid') return skipOf(row, failure(`it has no session id: ${seen.value.reason}`).error);
+  if (seen.value.state !== 'valid') {
+    const saved = await recoverableSessionOf(deps, { home, workerId: id });
+    return skipOf(row, saved.state === 'recoverable' ? lostLine(id).error : failure(`it has no session id: ${seen.value.reason}`).error);
+  }
   const owned = { ...row, resume: 'owned' } as const;
   const [pane, ...others] = live;
   if (pane === undefined || others.length > 0) return skipOf(owned, failure(`it has ${live.length} live panes`).error);
