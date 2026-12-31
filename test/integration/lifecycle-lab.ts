@@ -63,8 +63,8 @@ export const TYPING_AGENT = fileURLToPath(new URL('./typing-agent.mjs', import.m
  * new session writes its last-seen line. A launch whose marker has a file `record-term-<marker>` in the folder records the signal TERM in
  * `termed-<marker>` and ends with the code 143. A hang-up ends it too, but records nothing. A launch whose marker has a file
  * `trust-question-<marker>` in the folder prints a folder trust question and never runs the hook, as a session that waits on the
- * answer of the owner. An exact continue argument makes the fake send the prompt and stop hooks in order. With no resume, the fake then
- * makes a new session id. A coordinator with no resume also runs SessionStart with a new id, as `start` waits for that hook.
+ * answer of the owner. An exact continue argument of `refresh`, or the continue line of a recovery, makes the fake send the prompt and
+ * stop hooks in order. With no resume, the fake then makes a new session id. A coordinator with no resume also runs SessionStart with a new id, as `start` waits for that hook.
  * The file `refresh-events` records each of those calls. The file `proxy-<marker>` comes before any other launch file.
  */
 const fakeClaude = (dir: string): string =>
@@ -88,6 +88,7 @@ const fakeClaude = (dir: string): string =>
     'for arg in "$@"; do',
     '  if [ "$prev" = "--resume" ]; then resume="$arg"; fi',
     '  if [ "$arg" = "$continue_text" ]; then continue=yes; fi',
+    '  case "$arg" in "factory: the machine or this session was restarted"*) continue=yes ;; esac',
     '  prev="$arg"',
     'done',
     'session=$resume',
