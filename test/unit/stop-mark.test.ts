@@ -1,6 +1,10 @@
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
+import { createNodeDeps } from '../../src/core/node-deps.js';
 import { schemaIds } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { readStopMark, removeStopMark, writeStopMark, type StopMarkRead } from '../../src/workers/stop-mark.js';
@@ -82,6 +86,24 @@ describe('writeStopMark', () => {
     const before = new Map(deps.files);
     expect((await writeStopMark(deps, HOME, '../beta')).ok).toBe(false);
     expect(deps.files).toEqual(before);
+  });
+
+  it('replaces a link at the path, and the target of the link stays', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'factory-stop-mark-'));
+    try {
+      const { dir, stoppedFile } = workerPathsOf(home, 'alpha');
+      const target = join(home, 'target');
+      await mkdir(dir, { recursive: true });
+      await writeFile(target, 'the text of a person\n');
+      await symlink(target, stoppedFile);
+      const deps = createNodeDeps();
+      const written = await writeStopMark(deps, home, 'alpha');
+      expect(written.ok).toBe(true);
+      expect(await readFile(target, 'utf8')).toBe('the text of a person\n');
+      expect(await readStopMark(deps, home, 'alpha')).toEqual({ kind: 'stopped' });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
 

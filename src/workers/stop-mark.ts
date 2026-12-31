@@ -93,7 +93,15 @@ export const writeStopMark = async (deps: Deps, home: string, id: string): Promi
     [keys.sessionId]: newest.value.sessionId,
     [keys.eventAt]: newest.value.eventAt,
   };
-  return deps.fs.writeTextAtomic(workerPathsOf(home, id).stoppedFile, `${JSON.stringify(mark)}\n`, workerRecord.fileMode, true);
+  const { stoppedFile } = workerPathsOf(home, id);
+  const kind = await deps.fs.lstat(stoppedFile);
+  if (!kind.ok) return kind;
+  // The atomic write follows a link, so the link goes first.
+  if (kind.value === 'link') {
+    const removed = await deps.fs.removeFile(stoppedFile);
+    if (!removed.ok) return removed;
+  }
+  return deps.fs.writeTextAtomic(stoppedFile, `${JSON.stringify(mark)}\n`, workerRecord.fileMode, true);
 };
 
 /** Remove the stop mark of a worker. No mark is no fault. A folder at the path is a failure, and it stays. */
