@@ -33,7 +33,9 @@ import {
   type StoppedWorker,
 } from '../workers/lifecycle.js';
 import { listPanes, readPanes } from '../workers/panes.js';
-import { recoverWorkers, stoppedText, type RecoveryReport } from '../workers/recovery.js';
+import {
+  coordinatorResumeOf, decideAgain, recoverWorkers, stoppedText, type ClaimedRun, type RecoveryReport,
+} from '../workers/recovery.js';
 import { listWorkerRecords, requireRecord, type WorkerRecord } from '../workers/registry.js';
 import {
   deletedDraftLine,
@@ -49,7 +51,8 @@ import { readStopMark } from '../workers/stop-mark.js';
 import { endListLines, listedJson, readEndList, type EndListRequest } from './end-list.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { comeBackExit } from './recovery-exit.js';
-import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js';
+import { absentWorkers, claimReboot, finishing } from './start-recovery.js';
+import { coordinatorEndedLines, coordinatorResumeLine, renderStartFiles, startAgain } from './start.js';
 
 /**
  * The lifecycle verbs (design 4.11): `shutdown` ends this factory, `restart` stops one worker and starts it again with its session
@@ -69,6 +72,11 @@ export interface ShutdownOptions extends LifecycleOptions {
   readonly json?: boolean;
   /** A real run prints no list. */
   readonly quiet?: boolean;
+}
+
+export interface RebootOptions extends LifecycleOptions {
+  /** No session that this command starts again gets a line to continue. */
+  readonly noContinue?: boolean;
 }
 
 export interface RestartOptions extends LifecycleOptions {
@@ -355,49 +363,74 @@ const recoveryLines = (workers: RecoveryReport | null): readonly OutLine[] =>
         ...(workers.stopped ?? []).map((id) => text(stoppedText(id))),
       ];
 
-/** The exit of a reboot: a worker that it tried to start again and that did not run. A skipped folder with no record is no fault. */
-const rebootExit = (workers: RecoveryReport | null, waits: readonly string[]): Pick<CommandOutput, 'failed' | 'exitCode'> =>
-  comeBackExit((workers?.failed ?? []).map((id) => waits.includes(id)));
-
-/** What a reboot knows after its checks: the folder, the session, the config and the proxy answers of the run. */
+/** What a reboot knows after its checks and its claim. */
 interface RebootRun {
   readonly home: string;
   readonly session: string;
   readonly config: FactoryConfig;
   /** One set of answers for the run, so each proxy is asked once (the start path and the recovery use it). */
   readonly answers: ProxyAnswers;
+  /** The run that holds the record, or null when there is no record. */
+  readonly claimed: ClaimedRun | null;
+  /** The pointer that a new coordinator replaces: no worker resumes that conversation. */
+  readonly former: { readonly formerCoordinatorId?: string };
 }
 
 /** The reboot from a pane of the session: the workers stop and start again, and the session with its coordinator pane stays. */
 const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[]): Promise<CliResult<CommandOutput>> => {
-  const { home, session, config, answers } = run;
-  const stopped = await stopWorkers(deps, { home, session, panes });
-  const drafts = workerDrafts(stopped.stopped);
-  if (stopped.fault !== null) {
-    warnDrafts(deps, drafts);
-    return err(rebootFault(stopped.fault, stopped.stopped, false));
-  }
-  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, run: null });
-  if (!recovered.ok) {
-    warnDrafts(deps, drafts);
-    return err(rebootFault(recovered.error, stopped.stopped, false));
-  }
-  const { report, waits } = recovered.value;
-  const questions = await coordinatorQuestionWarnings(deps, { home, config }, 1);
-  return ok({
-    lines: [
-      ...stoppedLines(stopped.stopped),
-      ...draftLines(drafts),
-      text(`Kept the session ${session} and the ${roles.coordinator} pane.`),
-      ...recoveryLines(report),
-    ],
-    json: {
-      schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped.map(({ id }) => id), started: false, workers: report,
-      workerStates: workerStates(stopped.stopped), coordinatorState: null, otherPanes: [], ...draftFields(drafts),
-    },
-    warnings: questions,
-    ...rebootExit(report, waits),
+  const { home, session, config, answers, claimed, former } = run;
+  return finishing(deps, home, claimed, async (): Promise<CliResult<CommandOutput>> => {
+    const stopped = await stopWorkers(deps, { home, session, panes });
+    const drafts = workerDrafts(stopped.stopped);
+    const fault = (error: CliError) => {
+      warnDrafts(deps, drafts);
+      return err(rebootFault(error, stopped.stopped, false));
+    };
+    if (stopped.fault !== null) return fault(stopped.fault);
+    const decided = claimed === null ? ok(null) : await decideAgain(deps, home, claimed, former);
+    if (!decided.ok) return fault(decided.error);
+    const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, run: decided.value });
+    if (!recovered.ok) return fault(recovered.error);
+    const { report } = recovered.value;
+    const questions = await coordinatorQuestionWarnings(deps, { home, config }, 1);
+    return ok({
+      lines: [
+        ...stoppedLines(stopped.stopped),
+        ...draftLines(drafts),
+        text(`Kept the session ${session} and the ${roles.coordinator} pane.`),
+        ...recoveryLines(report),
+      ],
+      json: {
+        schema: schemaIds.reboot, session, inSession: true, stopped: stopped.stopped.map(({ id }) => id), started: false,
+        workers: report, workerStates: workerStates(stopped.stopped), coordinatorState: null, otherPanes: [], ...draftFields(drafts),
+      },
+      warnings: questions,
+      ...comeBackExit(absentWorkers(recovered.value)),
+    });
   });
+};
+
+/** A fault after the session ended. No result holds the lines of the end, so they are printed here. */
+const faultAfterEnd = (deps: Deps, ended: EndReport, error: CliError) => {
+  for (const line of [...draftLines(endDrafts(ended)), ...endLines(ended)]) deps.warn(line.text);
+  return err(rebootFault(error, ended.stopped, true));
+};
+
+/**
+ * The stops of a reboot from outside, then the second decision of its run (`decideAgain`). With no session, nothing stops and the
+ * claim holds.
+ */
+const endAndDecide = async (
+  deps: Deps,
+  { home, session, claimed, former }: RebootRun,
+  panes: readonly PaneRow[] | null,
+): Promise<CliResult<{ readonly ended: EndReport; readonly run: ClaimedRun | null }>> => {
+  if (panes === null) return ok({ ended: nothingEnded, run: claimed });
+  const ended = await endSession(deps, { home, session, panes, command: commands.reboot });
+  if (!ended.ok) return ended;
+  if (claimed === null) return ok({ ended: ended.value, run: null });
+  const decided = await decideAgain(deps, home, claimed, former);
+  return decided.ok ? ok({ ended: ended.value, run: decided.value }) : faultAfterEnd(deps, ended.value, decided.error);
 };
 
 /**
@@ -409,25 +442,24 @@ const rebootOutside = async (
   run: RebootRun,
   panes: readonly PaneRow[] | null,
 ): Promise<CliResult<CommandOutput>> => {
-  const { home, session, config, answers } = run;
-  const ended = panes === null ? ok(nothingEnded) : await endSession(deps, { home, session, panes, command: commands.reboot });
-  if (!ended.ok) return ended;
-  const { stopped, otherPanes } = ended.value;
-  const started = await startAgain(deps, home, config, answers, null);
-  if (!started.ok) {
-    // No result holds the lines of the end, so they are printed here.
-    for (const line of [...draftLines(endDrafts(ended.value)), ...endLines(ended.value)]) deps.warn(line.text);
-    return err(rebootFault(started.error, stopped, true));
-  }
-  const { proxy, coordinatorResumed, workers, waits, warnings } = started.value;
+  const { home, session, config, answers, claimed } = run;
+  const stops = await endAndDecide(deps, run, panes);
+  // `startAgain` marks the run that it gets as done. A fault before it marks the run here.
+  if (!stops.ok) return finishing(deps, home, claimed, async () => stops);
+  const { ended } = stops.value;
+  const started = await startAgain(deps, home, config, answers, stops.value.run);
+  if (!started.ok) return faultAfterEnd(deps, ended, started.error);
+  const { stopped, otherPanes } = ended;
+  const { proxy, coordinatorResumed, coordinatorEnded, workers, absent, warnings } = started.value;
   return ok({
     lines: [
       ...stoppedLines(stopped),
-      ...draftLines(endDrafts(ended.value)),
-      ...endLines(ended.value),
+      ...draftLines(endDrafts(ended)),
+      ...endLines(ended),
       text(`Started the session ${session} again.`),
       ...(coordinatorResumed ? [coordinatorResumeLine()] : []),
       ...recoveryLines(workers),
+      ...(coordinatorEnded ? coordinatorEndedLines(session, home) : []),
       text(`Attach with: ${attachHint(session)}`),
     ],
     json: {
@@ -436,16 +468,17 @@ const rebootOutside = async (
       inSession: false,
       stopped: stopped.map(({ id }) => id),
       workerStates: workerStates(stopped),
-      coordinatorState: coordinatorState(ended.value.coordinator),
+      coordinatorState: coordinatorState(ended.coordinator),
       otherPanes,
-      ...draftFields(endDrafts(ended.value)),
+      ...draftFields(endDrafts(ended)),
       started: true,
       proxy,
       coordinatorResumed,
       workers,
+      ...(coordinatorEnded ? { coordinatorEnded: true } : {}),
     },
     warnings,
-    ...rebootExit(workers, waits),
+    ...comeBackExit(absent),
   });
 };
 
@@ -466,14 +499,16 @@ const withoutStopMark = async (deps: Deps, home: string, records: readonly Worke
  * (exit 3), from its line, or from its pointer alone when the line is lost. With no session, nothing stops and the start path
  * recovers the workers as `start` does.
  * Outside the session, the steps of `start` that change a file come first (the managed blocks rendered again, and the hook
- * settings), before the first stop. Then the session ends as `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane
- * of the caller is a pane of it), only the workers stop and start again, and the coordinator pane stays. A fault after the first
- * stop names the workers that stopped, and its remedy finishes the reboot (`rebootFault`). A worker that did not start again is named,
- * and the exit code is 1, or 3 when the new pane of each such worker waits on a folder trust question (`comeBackExit`).
+ * settings). Then the run claims the record of the recovery, before the first stop (`claimReboot`). Then the session ends as
+ * `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane of the caller is a pane of it), only the
+ * workers stop and start again, and the coordinator pane stays. After the stops, each session is decided again (`decideAgain`), so
+ * a session gets a line for what it did up to its stop. With `--no-continue`, none gets a line.
+ * A fault after the first stop names the workers that stopped, and its remedy finishes the reboot (`rebootFault`). A session that
+ * did not come back gives the exit code 1, or 3 when each such session waits at a question or a dialog (`comeBackExit`).
  */
 export const runReboot = async (
   deps: Deps,
-  options: LifecycleOptions,
+  options: RebootOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
   const located = await locateHomeFolder(deps, options.home, commands.reboot);
@@ -497,13 +532,24 @@ export const runReboot = async (
   });
   if (!checked.ok) return checked;
   const inside = running !== null && runsInside(deps, running);
-  const run: RebootRun = { home, session, config, answers: newProxyAnswers() };
-  if (running !== null && inside) {
+  if (inside) {
     for (const note of prepared.value.launchNotes) deps.warn(note);
-    return rebootInside(deps, run, running);
+  } else {
+    // Outside the session, the coordinator starts as `start` starts it, so the steps of `start` that change a file come first.
+    const rendered = await renderStartFiles(deps, home, config, commands.reboot);
+    if (!rendered.ok) return rendered;
   }
-  // Outside the session, the coordinator starts as `start` starts it, so the steps of `start` that change a file come first.
-  const rendered = await renderStartFiles(deps, home, config, commands.reboot);
-  if (!rendered.ok) return rendered;
-  return rebootOutside(deps, run, running);
+  // Only a new coordinator replaces a pointer.
+  const unusedId = inside ? undefined : (await coordinatorResumeOf(deps, home)).unusedId;
+  const former = unusedId === undefined ? {} : { formerCoordinatorId: unusedId };
+  const claimed = await claimReboot(deps, {
+    home,
+    sessionRuns: running !== null,
+    noContinue: options.noContinue === true,
+    ...(inside ? {} : { coordinatorId: session }),
+    ...former,
+  });
+  if (!claimed.ok) return claimed;
+  const run: RebootRun = { home, session, config, answers: newProxyAnswers(), claimed: claimed.value, former };
+  return running !== null && inside ? rebootInside(deps, run, running) : rebootOutside(deps, run, running);
 };

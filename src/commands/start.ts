@@ -322,10 +322,12 @@ export interface RestartedSession {
   /** The id, host and port of the proxy of the session, or null for none. Safe to print. */
   readonly proxy: string | null;
   readonly coordinatorResumed: boolean;
+  /** True when the pane of the new coordinator does not run its program any more. */
+  readonly coordinatorEnded: boolean;
   /** The workers by what happened, or null when the workers could not be listed. */
   readonly workers: RecoveryReport | null;
-  /** The workers of `workers.failed` whose new pane waits on a folder trust question or at another dialog. */
-  readonly waits: readonly string[];
+  /** The sessions that did not come back, for `comeBackExit`. */
+  readonly absent: readonly boolean[];
   /** The warnings of the plan (a missing project folder, a coordinator that is not resumed, a proxy that does not answer) and of a folder question. */
   readonly warnings: readonly string[];
 }
@@ -354,12 +356,16 @@ export const startAgain = async (
     const questions = run === null
       ? await coordinatorQuestionWarnings(deps, { home, config }, launchConfirm.attempts)
       : waitWarnings(brought.value);
+    // A run with no record has had no look at its coordinator.
+    const ended = brought.value.ended ||
+      (run === null && questions.length === 0 && (await coordinatorEnded(deps, config.core.node.id)));
     const { workers } = brought.value;
     return ok({
       proxy: proxy.label,
-      coordinatorResumed: coordinatorIsResumed(plan.value, brought.value),
+      coordinatorResumed: !ended && coordinatorIsResumed(plan.value, brought.value),
+      coordinatorEnded: ended,
       workers: workers?.report ?? null,
-      waits: workers?.waits ?? [],
+      absent: [...absentWorkers(workers), ...absentCoordinator(brought.value, questions, ended)],
       warnings: [
         ...warnings.filter((warning) => warning !== replaced?.warning),
         ...(proxy.warning === undefined ? [] : [proxy.warning]),
@@ -485,8 +491,8 @@ export const renderStartFiles = async (
 const hookLines = (hook: HookSettingsOutcome): readonly OutLine[] =>
   hook.kind === 'would-write' ? [...hook.change.split('\n').map(text), text('A real run writes this change.')] : [];
 
-/** The warning for a session whose coordinator pane stays after its program ended, with the remedy. */
-const coordinatorEndedLines = (id: string, home: string): readonly OutLine[] => [
+/** The warning for a session whose coordinator pane stays after its program ended, with the remedy. A reboot gives the same lines. */
+export const coordinatorEndedLines = (id: string, home: string): readonly OutLine[] => [
   { level: 'warn', text: `The ${roles.coordinator} of the session ${id} has ended.` },
   text(
     `The window ${tmuxNames.windowView} shows why. Remove the session with "${commandLine(killSessionArgs(id))}". ` +

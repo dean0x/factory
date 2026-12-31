@@ -298,9 +298,16 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `Stop every ${roles.worker} and start each one again with its session id. ` +
       `A ${roles.worker} that you stopped stays stopped. ` +
       `Outside the ${places.session}, the tmux session of the ${roles.node} ends and starts again too.`,
-    usage: `${commandText(commands.reboot)} [${flagText(flags.home)} DIR]`,
-    options: { [flags.home]: foundHomeOption },
-    run: (given, deps) => runReboot(deps, { home: given.string(flags.home) }, registry),
+    usage:
+      `${commandText(commands.reboot)} [${flagText(flags.home)} DIR] [${flagText(flags.noContinue)}]\n\n` +
+      `Exit codes: 0 when each session that the command started runs. 1 for a session that did not come back or a ${roles.worker} ` +
+      `with no usable id, and 3 when each of these waits at a question or a dialog.`,
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.noContinue]: { type: 'boolean', description: 'Send no line to a session that this command starts again.' },
+    },
+    run: (given, deps) =>
+      runReboot(deps, { home: given.string(flags.home), noContinue: given.bool(flags.noContinue) }, registry),
   },
   {
     name: commands.refresh,

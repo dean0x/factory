@@ -16,6 +16,8 @@ import {
   type Ending,
   type RecoveryRequest,
   type RecoveryRun,
+  type RunClaim,
+  type RunRequest,
   type SessionRead,
 } from '../workers/recovery.js';
 import {
@@ -32,7 +34,7 @@ import { listWorkerRecords } from '../workers/registry.js';
 import { stateTrackedReason } from './root-content.js';
 
 /**
- * The recovery record in `start`, and in the start path of `reboot` (design 4.11): the claim before a new session, the row of the
+ * The recovery record in `start` and `reboot` (design 4.11): the claim before a new session or the first stop, the row of the
  * coordinator around its pane, the end of the run, and the open rows that a second start finishes.
  */
 
@@ -44,45 +46,88 @@ export const resumeWorkers = async (deps: Deps, request: RecoveryRequest): Promi
   return null;
 };
 
-export interface StartClaimRequest {
+/** The sessions that a command has a part in, and how it claims the record for them. */
+interface SessionClaimRequest extends Pick<RunRequest, 'command' | 'sessionRuns' | 'noContinue'> {
   readonly home: string;
-  /** The id of the node, which is the id of the coordinator. */
-  readonly nodeId: string;
-  readonly noContinue: boolean;
+  /** The id of the coordinator, which is the id of the node. Absent: the run has no part in the coordinator. */
+  readonly coordinatorId?: string;
   /** The id that the pointer of the coordinator holds and that the new conversation replaces: no worker resumes it. */
   readonly formerCoordinatorId?: string;
 }
 
 /**
- * Read each session and take the record, for a session that does not run. Null is a run with no record: it sends no line and
- * stores nothing, and one warning says why. The failure is another run that still works: then nothing starts.
+ * Read each session and take the record. Null is a run with no record: it sends no line and stores nothing, and one warning
+ * says why.
  */
-export const claimStart = async (
-  deps: Deps, { home, nodeId, noContinue, formerCoordinatorId }: StartClaimRequest,
-): Promise<CliResult<ClaimedRun | null>> => {
-  const noRecord = (reason: string): CliResult<null> => {
-    deps.warn(asSentence(`This start sends no line to a session, because ${reason}`));
-    return ok(null);
+const claimSessions = async (
+  deps: Deps, { command, home, coordinatorId, sessionRuns, noContinue, formerCoordinatorId }: SessionClaimRequest,
+): Promise<RunClaim | null> => {
+  const noRecord = (reason: string): null => {
+    deps.warn(asSentence(`This ${command} sends no line to a session, because ${reason}`));
+    return null;
   };
   // This check comes before each read of the files that a tracked state folder could hold.
   const untrusted = await stateTrackedReason(deps, home);
   if (untrusted !== null) return noRecord(untrusted);
   const listed = await listWorkerRecords(deps, home);
   const owners: readonly RecoveryOwner[] = [
-    { role: roles.coordinator, id: nodeId },
+    ...(coordinatorId === undefined ? [] : [{ role: roles.coordinator, id: coordinatorId }]),
     // A list that can not be read is named when the workers are resumed.
     ...(listed.ok ? listed.value.workers.map(({ id }) => ({ role: roles.worker, id })) : []),
   ];
   const former = formerCoordinatorId === undefined ? {} : { formerCoordinatorId };
   const reads: SessionRead[] = [];
   for (const owner of owners) reads.push(await readSessionFacts(deps, { home, ...owner, ...former }));
-  const claim = await claimRecovery(deps, home, { command: commands.start, sessionRuns: false, noContinue, reads });
-  if (!claim.ok) return noRecord(`the recovery record cannot be written: ${claim.error.message}`);
-  if (claim.value.kind === 'claimed') return ok(claim.value.run);
+  const claim = await claimRecovery(deps, home, { command, sessionRuns, noContinue, reads });
+  return claim.ok ? claim.value : noRecord(`the recovery record cannot be written: ${claim.error.message}`);
+};
+
+export interface StartClaimRequest {
+  readonly home: string;
+  /** The id of the node, which is the id of the coordinator. */
+  readonly nodeId: string;
+  readonly noContinue: boolean;
+  /** As in `SessionClaimRequest`. */
+  readonly formerCoordinatorId?: string;
+}
+
+/**
+ * The claim of `start` for a session that does not run (`claimSessions`). The failure is another run that still works: then
+ * nothing starts.
+ */
+export const claimStart = async (
+  deps: Deps, { nodeId, ...request }: StartClaimRequest,
+): Promise<CliResult<ClaimedRun | null>> => {
+  const claim = await claimSessions(deps, { ...request, command: commands.start, sessionRuns: false, coordinatorId: nodeId });
+  if (claim === null) return ok(null);
+  if (claim.kind === 'claimed') return ok(claim.run);
   return failure(
     `another ${commands.start} or ${commands.reboot} of this ${places.folder} is at work, so nothing starts`,
     `Wait until it ends, then run "${commandText(commands.start)}" again.`,
   );
+};
+
+/**
+ * The claim of `reboot`, before its first stop (`claimSessions`). Without `coordinatorId`, the coordinator stays as it is. The
+ * failure is a run that still works, or one that can not be checked while the session runs: then nothing stops and nothing starts.
+ */
+export const claimReboot = async (
+  deps: Deps, request: Omit<SessionClaimRequest, 'command'>,
+): Promise<CliResult<ClaimedRun | null>> => {
+  const claim = await claimSessions(deps, { ...request, command: commands.reboot });
+  if (claim === null) return ok(null);
+  if (claim.kind === 'claimed') return ok(claim.run);
+  const nothing = `so this ${commands.reboot} stops nothing and starts nothing`;
+  return claim.checked
+    ? failure(
+        `another ${commands.start} or ${commands.reboot} of this ${places.folder} is at work, ${nothing}`,
+        `Wait until it ends, then run "${commandText(commands.reboot)}" again.`,
+      )
+    // With no session, a check that fails does not stop the claim (`claimRecoveryRun`).
+    : failure(
+        `${program} cannot check if an earlier recovery still runs, ${nothing}`,
+        `Run "${commandText(commands.shutdown)}", then run "${commandText(commands.start)}" in a terminal outside the tmux session.`,
+      );
 };
 
 /** Run `body`, then mark the run as done, so the record is free for the next one. With no run, there is nothing to mark. */
