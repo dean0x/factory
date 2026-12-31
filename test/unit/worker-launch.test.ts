@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { exitCodeOf, failure, type CliResult } from '../../src/cli/errors.js';
+import { exitCodeOf, failure, hasCode, stopMarkHolds, type CliResult } from '../../src/cli/errors.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { sha256Hex } from '../../src/blocks/managed.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
+import { splitWorkerPaneArgs } from '../../src/launch/tmux.js';
 import { launchConfirm, refreshText, roleText, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { readWorkerRecord, writeWorkerRecord } from '../../src/workers/registry.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { lookAtLaunch } from '../../src/workers/confirm.js';
+import { writeStopMark } from '../../src/workers/stop-mark.js';
 import {
   launchWorker,
   type LaunchedPane,
@@ -1342,6 +1344,50 @@ describe('the launch of a worker: the last check of the panes and the stop mark'
     made.deps.seed(stoppedFile, 'a mark\n');
     await failed(made);
     expect(made.deps.files.has(stoppedFile)).toBe(true);
+  });
+
+  it('starts no pane when a stop comes during the call before the pane, and keeps the mark', async () => {
+    const made = make();
+    const error = await failed(made, {
+      keepStopped: true,
+      beforePane: async () => {
+        made.deps.seed(stoppedFile, 'a mark\n');
+        return 'with-prompt';
+      },
+    });
+    expect(error.message).toBe('a stop mark holds the worker alpha. No pane starts');
+    expect(hasCode(error, stopMarkHolds)).toBe(true);
+    expect(splits(made)).toBe(0);
+    expect(made.deps.files.has(stoppedFile)).toBe(true);
+  });
+
+  it('starts no second pane when a live pane of the worker comes during the call before the pane', async () => {
+    const made = make();
+    const error = await failed(made, {
+      keepStopped: true,
+      beforePane: async () => {
+        const args = splitWorkerPaneArgs({ id: 'demo', cwd: COPY, command: launchWordsOf(HOME, 'alpha') });
+        if (!args.ok) throw new Error(args.error);
+        await made.deps.run('tmux', args.value);
+        return 'with-prompt';
+      },
+    });
+    expect(error.message).toBe('the worker alpha has a live pane already: %3. No pane starts');
+    expect(error.hint).toBe('Look at the pane in tmux. End it, then run "factory worker resume alpha" to try again.');
+    // The one split is the split of the other launch.
+    expect(splits(made)).toBe(1);
+  });
+
+  it.each<[string, Partial<WorkerLaunchRequest>, boolean]>([
+    ['keeps a cancelled stop mark with keepStopped', { keepStopped: true }, true],
+    ['removes a cancelled stop mark without keepStopped', {}, false],
+  ])('%s', async (_name, change, stays) => {
+    const made = make();
+    expect((await writeStopMark(made.deps, HOME, 'alpha')).ok).toBe(true);
+    // A session that the mark does not name cancels it.
+    expect((await writeWorkerSession(made.deps, HOME, 'alpha', UUID)).ok).toBe(true);
+    await launched(made, { proxy: null }, change);
+    expect(made.deps.files.has(stoppedFile)).toBe(stays);
   });
 });
 

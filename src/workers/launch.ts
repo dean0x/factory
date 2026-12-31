@@ -123,7 +123,7 @@ export const chooseProxy = async (
   return ok({ baseUrl: null, label: null, warning: `${health.label} does not answer, so the session starts without a proxy.` });
 };
 
-/** What a launch does at the place directly before its pane: it starts with its prompt, with no prompt, or it makes no pane. */
+/** The answer of the call before the pane: the launch starts with its prompt, with no prompt, or it makes no pane. */
 export type PaneGo = 'with-prompt' | 'without-prompt' | 'no-pane';
 
 /** A pane that a launch made and marked: what a later look at it needs, and the warnings of the launch up to that point. */
@@ -148,9 +148,15 @@ export interface WorkerLaunchRequest {
   readonly retry: string;
   /** The answers of the run, for the proxy check. Absent: this launch asks its proxy by itself. */
   readonly proxyAnswers?: ProxyAnswers;
-  /** True: a stop mark holds this launch back and stays (a recovery and a refresh). Absent: the launch ends the stop and removes the mark. */
+  /**
+   * True: a stop mark that holds stops this launch, and the launch removes no mark, also not one that later work cancelled (a
+   * recovery and a refresh). Absent: the launch ends the stop and removes the mark.
+   */
   readonly keepStopped?: true;
-  /** Called one time, directly before the pane, after the last checks. `launchedAt` is a time before the program starts. */
+  /**
+   * Called one time, before the pane, after the last checks. `launchedAt` is a time before the program starts. The panes and the
+   * stop mark are read again after the call, so a call can be followed by no pane.
+   */
   readonly beforePane?: (launchedAt: Date) => Promise<PaneGo>;
   /** Called one time after the pane has its worker mark, before the check of the launch. */
   readonly onPane?: (pane: LaunchedPane) => void;
@@ -187,15 +193,20 @@ const splitRemedy = (workerId: string): string =>
   `Run "${commandText(commands.layout)}" to make the window ${tmuxNames.windowWorkers} and tile its panes. ` +
   `Then run "${resumeCommand(workerId)}".`;
 
+/** The worker that a launch is about to give a pane, and whether a stop mark holds the launch back. */
+interface LaunchTarget {
+  readonly home: string;
+  readonly session: string;
+  readonly workerId: string;
+  readonly keepStopped: boolean;
+}
+
 /**
- * The last step before the pane. The panes are read again: a live pane of the worker stops the launch, so one conversation has one
- * process. A launch with `keepStopped` (a recovery or a refresh) then reads the stop mark, and a mark stops it: a person can stop
- * the worker during the run. Else the stop mark goes, because this launch ends the stop. When the mark can not be removed, no pane starts.
+ * The last checks before the pane. They change nothing. The panes are read again: a live pane of the worker stops the launch, so one
+ * conversation has one process. A launch with `keepStopped` (a recovery or a refresh) then reads the stop mark, and a mark stops it:
+ * a person can stop the worker during the run. A window of one tmux call stays: a stop that comes while tmux makes the pane can be lost.
  */
-const lastChecks = async (
-  deps: Deps,
-  request: { home: string; session: string; workerId: string; keepStopped: boolean },
-): Promise<CliResult<void>> => {
+const lastChecks = async (deps: Deps, request: LaunchTarget): Promise<CliResult<void>> => {
   const { home, workerId, keepStopped } = request;
   const live = await readLivePanesOf(deps, request);
   if (!live.ok) return live;
@@ -208,6 +219,11 @@ const lastChecks = async (
   if (keepStopped && (await readStopMark(deps, home, workerId)).kind !== 'none') {
     return codedFailure(stopMarkHolds, `a stop mark holds the ${roles.worker} ${workerId}. No pane starts`);
   }
+  return ok(undefined);
+};
+
+/** A launch with no `keepStopped` ends the stop of the worker: the mark goes. When the mark can not be removed, no pane starts. */
+const endStop = async (deps: Deps, home: string, workerId: string): Promise<CliResult<void>> => {
   const removed = await removeStopMark(deps, home, workerId);
   if (removed.ok) return removed;
   const { stoppedFile } = workerPathsOf(home, workerId);
@@ -281,10 +297,11 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  * 4. the argument list, with auto mode, the resume id when there is one, the session name and the prompt when there is one;
  * 5. the hook settings of that folder, which bring the role text to the session: an entry that is not there is written. A line says
  *    when the user turned every hook off there, and the launch goes on;
- * 6. a second read of the panes, where a live pane of the worker stops the launch, then the removal of the stop mark. With
- *    `keepStopped`, a stop mark stops the launch instead (`lastChecks`);
- * 7. the call of `beforePane`, which can take the prompt away or stop the launch, then the pane, and the worker mark on the pane
- *    id. The argument list with no prompt is built at step 4 too, so nothing can fail between the call and the pane;
+ * 6. a read of the panes, where a live pane of the worker stops the launch. With `keepStopped`, a stop mark stops the launch too
+ *    (`lastChecks`). Without it, the stop mark is then removed (`endStop`);
+ * 7. the call of `beforePane`, which can take the prompt away or stop the launch. The checks of `lastChecks` run again after the
+ *    call, because a person can act while it runs. Then the pane, and the worker mark on the pane id. The argument list with no
+ *    prompt is built at step 4 too, so no fault of the argument list can come after the call;
  * 8. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
  * 9. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
  *    needs an own SessionStart, or a later launch event if it has a prompt. A pane that ends is exit 1. A resume that the line
@@ -335,11 +352,20 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   // The line comes before the pane, so it shows also when the launch is not confirmed.
   if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
   const session = config.core.node.id;
-  const clear = await lastChecks(deps, { home, session, workerId, keepStopped: request.keepStopped === true });
+  const target: LaunchTarget = { home, session, workerId, keepStopped: request.keepStopped === true };
+  const clear = await lastChecks(deps, target);
   if (!clear.ok) return launchError(clear.error);
+  if (!target.keepStopped) {
+    const ended = await endStop(deps, home, workerId);
+    if (!ended.ok) return launchError(ended.error);
+  }
   const launchedAt = deps.now();
   const go = (await request.beforePane?.(launchedAt)) ?? 'with-prompt';
   if (go === 'no-pane') return failure(`the launch of the ${roles.worker} ${workerId} stopped before its pane. No pane starts`);
+  if (request.beforePane !== undefined) {
+    const stillClear = await lastChecks(deps, target);
+    if (!stillClear.ok) return launchError(stillClear.error);
+  }
   const sent = go === 'with-prompt' ? { words: argv.value, prompt: promptInput } : { words: bare.value, prompt: {} };
   const pane = await startPane(deps, session, workerId, folder, sent.words);
   if (!pane.ok) return launchError(pane.error);
