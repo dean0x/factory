@@ -4,6 +4,7 @@ import { displayLine, visibleLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import {
+  COPY_READ,
   commitNamedOf,
   commitsOnlyNamedBy,
   GIT_ENTRY,
@@ -204,8 +205,6 @@ export const stashNoteOf = async (deps: Deps, clone: string): Promise<CliResult<
   if (stash.value === 0) return ok(null);
   return ok(`the stash of the repo holds ${stash.value} ${stash.value === 1 ? 'entry' : 'entries'}, and every work copy of the project shares it`);
 };
-
-const COPY_READ = { fileMonitorOff: true } as const;
 
 /**
  * The names of a work copy that can be the last name of a commit: a merge names the changes that it put aside with the first one, and

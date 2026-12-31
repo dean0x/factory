@@ -6,11 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
+import type { RunOutput } from '../../src/core/deps.js';
 import {
   absoluteGitDirOf,
   addWorkTree,
   blobTextOf,
   commonDirOf,
+  COPY_READ,
   currentCommonDir,
   currentConfigValue,
   currentWorkTreeTop,
@@ -40,6 +42,7 @@ import {
   stateStatusOf,
   statusOf,
   trackedFilesOf,
+  unpushedCountOf,
   workTreeRootOf,
 } from '../../src/core/git.js';
 import { commands, trackedFiles } from '../../src/names.js';
@@ -1143,6 +1146,23 @@ describe('git: the checks before a work copy is freed', () => {
 
     it('is a failure when git fails', async () => {
       expect(await ignoredFilesOf(asked(exited(128)).deps, COPY, 2)).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    });
+  });
+
+  describe('the commits of HEAD that no remote branch holds', () => {
+    it('counts from HEAD only, so the branches of the other work copies do not count, with the file monitor off', async () => {
+      const { deps, calls } = asked(exited(0, '3\n'));
+      expect(await unpushedCountOf(deps, COPY, COPY_READ)).toEqual({ ok: true, value: 3 });
+      expect(calls).toEqual([['-C', COPY, '-c', 'core.fsmonitor=', 'rev-list', '--count', 'HEAD', '--not', '--remotes']]);
+    });
+
+    it.each<[string, CliResult<RunOutput>]>([
+      ['git fails', exited(128)],
+      ['the run fails', failure('cannot run git: SIGKILL')],
+      ['the answer is empty', exited(0, '')],
+      ['the answer is no number', exited(0, 'many\n')],
+    ])('is a failure, never 0, when %s', async (_name, answer) => {
+      expect(await unpushedCountOf(asked(answer).deps, COPY)).toMatchObject({ ok: false, error: { kind: 'failure' } });
     });
   });
 });
