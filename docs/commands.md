@@ -335,7 +335,7 @@ One run asks each proxy once.
 
 When the session runs already, `start` finishes the open workers of the last recovery. A worker is open when the record shows that it is not back: it did not start yet, did not come back, waits, or had no usable id. `start` starts each open worker that has no live pane and no stop mark, with its line under the rules above. It never starts the coordinator. It starts no other worker. It warns once and names each other recorded worker that has no live pane and no stop mark, with the command that starts it (`factory worker resume ID`). It names each stopped worker on a line of its own. With `--json`, `workersWithoutPane` lists both kinds.
 
-While another recovery is at work, this `start` starts no worker and says so. It also starts none from the record when it cannot check if that recovery still runs, or when the Git check of `.factory/state/` does not pass. The exit code of this `start` counts only the sessions of open rows. An ended coordinator counts when its row is open.
+While another recovery is at work, this `start` starts no worker and says so. It also starts none from the record when it cannot check if that recovery still runs, or when the Git check of `.factory/state/` does not pass. The exit code of this `start` counts only the sessions of open rows. An ended coordinator counts when its row is open. An open worker counts also when `start` cannot check if the earlier recovery still runs.
 
 With `--json`, `coordinatorResumed` is `true` only when the coordinator is back. `coordinatorEnded` is `true` when the coordinator pane no longer runs its program, and the key is there only then.
 

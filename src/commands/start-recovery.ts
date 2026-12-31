@@ -336,6 +336,7 @@ const busyWarning = (checked: boolean): string =>
  * Finish the open rows of the record while the session runs: the workers of these rows that have no live pane and no stop mark.
  * It never launches the coordinator. With no open worker row, or a damaged record, it claims and changes nothing. With no record to
  * trust or to write, and while another run holds it, it launches nothing and says so.
+ * When the record cannot be written, or nothing shows if its run still works, the open sessions count as not back.
  */
 export const finishOpenRows = async (
   deps: Deps, { home, config, answers, noContinue, idle, coordinatorEnded }: RunningStart,
@@ -360,7 +361,7 @@ export const finishOpenRows = async (
     const live = await recoveryRunIsLive(deps, read.record);
     if (live.ok && !live.value) return nothingLaunched(coordinator);
     deps.warn(busyWarning(live.ok));
-    return nothingLaunched([], openWorkers);
+    return nothingLaunched(live.ok ? [] : coordinator, openWorkers);
   }
   // The pointer that a new coordinator replaced stays in its row, so no worker resumes that conversation.
   const former = recoveryRowOf(read.record.rows, { role: roles.coordinator, id: config.core.node.id })?.unused_id;
@@ -376,8 +377,9 @@ export const finishOpenRows = async (
   }
   if (claim.value.kind === 'live') {
     deps.warn(busyWarning(claim.value.checked));
-    // A run that cannot be checked is perhaps gone, so the caller still names its workers.
-    return nothingLaunched([], claim.value.checked ? openWorkers : []);
+    if (claim.value.checked) return nothingLaunched([], openWorkers);
+    // A run that cannot be checked is perhaps gone, so the caller still names its workers, and they count as not back.
+    return nothingLaunched([...ids.map(() => false), ...coordinator]);
   }
   const { run } = claim.value;
   const own = await withOwnProxies(deps, home, config);

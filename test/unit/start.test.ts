@@ -2012,6 +2012,30 @@ describe('start:the recovery after a kill of the server', () => {
         ]);
       });
 
+      it.each<[string, (deps: FakeDeps) => FakeDeps, boolean]>([
+        ['0 while another run is at work', (deps) => deps, false],
+        ['1 when nothing shows if that run still works', (deps) => ({ ...deps, isRunning: () => failure('EPERM') }), true],
+      ])('exits %s, when it prints and an open worker is not back', async (_name, change, failed) => {
+        const made = await openAlpha();
+        made.fix();
+        made.deps.seed(RECORD, `${JSON.stringify({ ...recordOf(made.deps), state: 'running', runner: RUNNER })}\n`);
+        const output = await succeeded(change(made.deps));
+        expect(output.failed).toBe(failed);
+        expect(output.exitCode).toBeUndefined();
+      });
+
+      it('exits 1 for an open coordinator that has ended, when nothing shows if the run of the record still works', async () => {
+        const made = await seeded({ workers: ['alpha'], coordinatorProgram: 'silent', tmux: { programEndsAtOnce: true } });
+        await succeeded(made.deps);
+        const record = recordOf(made.deps);
+        const rows = record.rows.map((row) => (row.role === 'worker' ? { ...row, result: 'not-back' } : row));
+        made.deps.seed(RECORD, `${JSON.stringify({ ...record, rows, state: 'running', runner: RUNNER })}\n`);
+        must(await writeStopMark(made.deps, HOME, 'alpha'));
+        const output = await succeeded({ ...made.deps, isRunning: () => failure('EPERM') });
+        expect(output.json).toMatchObject({ started: false, coordinatorEnded: true });
+        expect(output.failed).toBe(true);
+      });
+
       it('launches nothing, says why and exits 1, when the record cannot be written', async () => {
         const made = await openAlpha();
         made.fix();
