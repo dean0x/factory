@@ -85,7 +85,7 @@ export interface LostSession {
 
 /** What the pointer gives for a session with no usable line: a launch by its id only, or the id that stays unused. */
 export type RecoverableSession =
-  | { readonly state: 'recoverable'; readonly choice: ConversationChoice }
+  | { readonly state: 'recoverable'; readonly choice: ConversationChoice & { readonly resumeId: string } }
   | { readonly state: 'not-recoverable'; readonly pointerId: string | null };
 
 /**

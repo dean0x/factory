@@ -62,6 +62,10 @@ const ownerKey = ({ role, id }: RecoveryOwner): string => (role === roles.coordi
 
 const isWorker = (row: RecoveryRow): boolean => row.role === roles.worker;
 
+/** The row of an owner, or undefined. */
+export const recoveryRowOf = (rows: readonly RecoveryRow[], owner: RecoveryOwner): RecoveryRow | undefined =>
+  rows.find((row) => ownerKey(row) === ownerKey(owner));
+
 const recordSchema = z.strictObject({
   schema: z.literal(schemaIds.recoveryRun),
   command: z.enum([commands.start, commands.reboot]),

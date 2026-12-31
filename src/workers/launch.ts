@@ -11,7 +11,7 @@ import { commands, commandText, env, files, keys, roles, roleText, tmuxNames, va
 import { checkProxyHealth, type ProxyHealth } from '../safety/proxy.js';
 import { workerPathsOf } from '../state/layout.js';
 import { settleSessionSettings } from '../state/session-settings.js';
-import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
+import { confirmLaunch, paneFailure, type LaunchConfirmRequest, type PaneFailureRequest } from './confirm.js';
 import { closePane, readLivePanesOf, type BoundPane } from './panes.js';
 import { requireWorkerFolder, resumeCommand, resumeLine } from './folder.js';
 import { workerFolderOf, type CopyWorkerRecord, type FolderWorkerRecord } from './registry.js';
@@ -123,6 +123,15 @@ export const chooseProxy = async (
   return ok({ baseUrl: null, label: null, warning: `${health.label} does not answer, so the session starts without a proxy.` });
 };
 
+/** What a launch does at the place directly before its pane: it starts with its prompt, with no prompt, or it makes no pane. */
+export type PaneGo = 'with-prompt' | 'without-prompt' | 'no-pane';
+
+/** A pane that a launch made and marked: what a later look at it needs, and the warnings of the launch up to that point. */
+export interface LaunchedPane {
+  readonly look: LaunchConfirmRequest;
+  readonly warnings: readonly string[];
+}
+
 export interface WorkerLaunchRequest {
   /** The node home, the root of the config repo: an absolute path. */
   readonly home: string;
@@ -139,6 +148,10 @@ export interface WorkerLaunchRequest {
   readonly proxyAnswers?: ProxyAnswers;
   /** True: a stop mark holds this launch back and stays (a recovery and a refresh). Absent: the launch ends the stop and removes the mark. */
   readonly keepStopped?: true;
+  /** Called one time, directly before the pane, after the last checks. `launchedAt` is a time before the program starts. */
+  readonly beforePane?: (launchedAt: Date) => Promise<PaneGo>;
+  /** Called one time after the pane has its worker mark, before the check of the launch. */
+  readonly onPane?: (pane: LaunchedPane) => void;
 }
 
 export interface WorkerLaunch {
@@ -268,7 +281,8 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  *    when the user turned every hook off there, and the launch goes on;
  * 6. a second read of the panes, where a live pane of the worker stops the launch, then the removal of the stop mark. With
  *    `keepStopped`, a stop mark stops the launch instead (`lastChecks`);
- * 7. the pane, and the worker mark on the pane id;
+ * 7. the call of `beforePane`, which can take the prompt away or stop the launch, then the pane, and the worker mark on the pane
+ *    id. The argument list with no prompt is built at step 4 too, so nothing can fail between the call and the pane;
  * 8. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
  * 9. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
  *    needs an own SessionStart, or a later launch event if it has a prompt. A pane that ends is exit 1. A resume that the line
@@ -290,7 +304,7 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const proxy = await chooseProxy(deps, config, workerProxyWish(config, workerId, request.retry), request.proxyAnswers);
   if (!proxy.ok) return proxy;
   const path = deps.env[env.path];
-  const argv = workerLaunchArgv({
+  const argvWith = (input: typeof promptInput) => workerLaunchArgv({
     home,
     nodeId: config.core.node.id,
     workerId,
@@ -300,9 +314,12 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
     path: path === undefined || path === '' ? null : path,
     agent: config.core.session.agent,
     ...(resumeId === undefined ? {} : { resumeId }),
-    ...promptInput,
+    ...input,
   });
+  const argv = argvWith(promptInput);
   if (!argv.ok) return failure(argv.error);
+  const bare = argvWith({});
+  if (!bare.ok) return failure(bare.error);
 
   const { idle_compaction: idleCompaction } = config.core.session;
   const settings = await settleSessionSettings(deps, {
@@ -319,26 +336,32 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const clear = await lastChecks(deps, { home, session, workerId, keepStopped: request.keepStopped === true });
   if (!clear.ok) return launchError(clear.error);
   const launchedAt = deps.now();
-  const pane = await startPane(deps, session, workerId, folder, argv.value);
+  const go = (await request.beforePane?.(launchedAt)) ?? 'with-prompt';
+  if (go === 'no-pane') return failure(`the launch of the ${roles.worker} ${workerId} stopped before its pane. No pane starts`);
+  const sent = go === 'with-prompt' ? { words: argv.value, prompt: promptInput } : { words: bare.value, prompt: {} };
+  const pane = await startPane(deps, session, workerId, folder, sent.words);
   if (!pane.ok) return launchError(pane.error);
   const paneRequest = { home, paneId: pane.value, workerId, resuming: resumeId !== undefined };
   const marked = await markPane(deps, paneRequest);
   if (!marked.ok) return launchError(marked.error);
   const tileWarnings = await tilePanes(deps, session);
   const hookCheck = settings.value.kind === 'not-written' ? { noHookCheck: true as const } : {};
-  const confirmed = await confirmLaunch(deps, {
+  const warnings = [...(proxy.value.warning === undefined ? [] : [proxy.value.warning]), ...tileWarnings];
+  const look: LaunchConfirmRequest = {
     ...paneRequest,
     ...(worker.folder === undefined ? {} : { folder }),
     ...hookCheck,
     agent: config.core.session.agent,
     launchedAt,
-    ...promptInput,
-  });
+    ...sent.prompt,
+  };
+  request.onPane?.({ look, warnings });
+  const confirmed = await confirmLaunch(deps, look);
   if (!confirmed.ok) return launchError(confirmed.error);
   return ok({
     paneId: pane.value,
     proxy: proxy.value.label,
-    warnings: [...(proxy.value.warning === undefined ? [] : [proxy.value.warning]), ...tileWarnings],
+    warnings,
     ...(kept === undefined ? {} : { settingsBackup: kept.path, settingsReplaced: kept.replaced }),
     ...hookCheck,
     ...confirmed.value,

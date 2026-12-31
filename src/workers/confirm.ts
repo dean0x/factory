@@ -41,8 +41,8 @@ const PROMPT_EVENTS: readonly HookEvent[] = [launchConfirm.event, ...WORK_EVENTS
 /** What one look at the pane of a launch finds. */
 export type LaunchLook =
   | { readonly kind: 'confirmed' | 'folder-question' | 'dialog' }
-  /** No event confirms the launch yet. */
-  | { readonly kind: 'not-yet'; readonly reason: string }
+  /** No event confirms the launch yet. `started` is true when the session started and no event confirms its prompt. */
+  | { readonly kind: 'not-yet'; readonly reason: string; readonly started: boolean }
   /** The pane does not run the launch. */
   | { readonly kind: 'ended'; readonly life: Exclude<PaneLife, 'running'> };
 
@@ -155,16 +155,18 @@ export const showsTrustQuestion = async (deps: Deps, paneId: string): Promise<bo
   await readStartScreen(deps, paneId) === 'trust-question';
 
 /** The look at a launch that no event confirms: the screen of the pane names a question or a dialog, when it shows one. */
-const lookAtScreen = async (deps: Deps, paneId: string, reason: string): Promise<LaunchLook> => {
+const lookAtScreen = async (
+  deps: Deps, paneId: string, { reason, started }: { readonly reason: string; readonly started: boolean },
+): Promise<LaunchLook> => {
   const screen = await readStartScreen(deps, paneId);
   if (screen === 'trust-question') return { kind: 'folder-question' };
-  return screen === 'dialog' ? { kind: 'dialog' } : { kind: 'not-yet', reason };
+  return screen === 'dialog' ? { kind: 'dialog' } : { kind: 'not-yet', reason, started };
 };
 
 /** The look that one check gives. Only a check that does not settle the launch reads the screen. */
 const lookAfter = async (deps: Deps, paneId: string, checked: CliResult<LineCheck>): Promise<CliResult<LaunchLook>> => {
   if (!checked.ok) return checked;
-  return ok(checked.value.kind === 'not-yet' ? await lookAtScreen(deps, paneId, checked.value.reason) : checked.value);
+  return ok(checked.value.kind === 'not-yet' ? await lookAtScreen(deps, paneId, checked.value) : checked.value);
 };
 
 /**
@@ -292,6 +294,17 @@ const waitsAtDialog = (request: LaunchConfirmRequest, reason: string): CliResult
   );
 };
 
+/**
+ * The failure of a launch that a later look finds waiting or not confirmed: the words that `confirmLaunch` uses for the same
+ * finding. `reason` is what the message gives in brackets.
+ */
+export const unconfirmedLaunch = (
+  request: LaunchConfirmRequest, kind: 'folder-question' | 'dialog' | 'not-yet', reason: string,
+): CliResult<never> => {
+  if (kind === 'folder-question') return waitsOnTrust(request, reason);
+  return kind === 'dialog' ? waitsAtDialog(request, reason) : notConfirmed(request, reason);
+};
+
 /** What a confirm waits for in the last-seen line of the worker. */
 interface Expected {
   /** The line must hold one of these events. */
@@ -357,7 +370,7 @@ export const confirmLaunch = async (deps: Deps, request: LaunchConfirmRequest): 
   if (check.kind === 'ended') return paneFailure(request, check.life);
   if (check.kind === 'folder-question') return waitsOnTrust(request, 'the prompt waits');
   if (check.kind === 'confirmed') return ok(needsLine(request) && request.prompt !== undefined ? { lineConfirmed: true } : undefined);
-  const look = await lookAtScreen(deps, request.paneId, check.reason);
+  const look = await lookAtScreen(deps, request.paneId, check);
   if (look.kind === 'folder-question') return waitsOnTrust(request, check.reason);
   if (look.kind === 'dialog') return waitsAtDialog(request, check.reason);
   return check.started ? ok({ lineConfirmed: false }) : notConfirmed(request, check.reason);

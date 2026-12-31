@@ -1334,13 +1334,24 @@ const lostWords = {
 } as const satisfies Readonly<Record<BackgroundKind, readonly [string, string]>>;
 
 /** What the line says about the lost work. A count of null is not known, which is not the same as none. */
+/** Each count above 0 with its words, for example `1 monitor`. */
+const lostParts = (lost: Readonly<Record<BackgroundKind, number | null>>): readonly string[] =>
+  (Object.keys(lostWords) as BackgroundKind[]).flatMap((kind) => {
+    const count = lost[kind];
+    const [one, more] = lostWords[kind];
+    return count === null || count === 0 ? [] : [`${count} ${count === 1 ? one : more}`];
+  });
+
 const lostSentence = (lost: Readonly<Record<BackgroundKind, number | null>>): string => {
-  const counts = (Object.keys(lostWords) as BackgroundKind[]).map((kind) => ({ count: lost[kind], words: lostWords[kind] }));
-  const parts = counts.flatMap(({ count, words: [one, more] }) => (count === null || count === 0 ? [] : [`${count} ${count === 1 ? one : more}`]));
+  const parts = lostParts(lost);
   if (parts.length === 0) return 'Background work can have ended.';
-  const rest = counts.some(({ count }) => count === null) ? ' More background work can have ended.' : '';
+  const rest = Object.values(lost).some((count) => count === null) ? ' More background work can have ended.' : '';
   return `It ended ${parts.join(', ')}.${rest}`;
 };
+
+/** What a session did that a line is for: the background work that it lost, or null for a session that was busy. */
+const didText = (lost: Readonly<Record<BackgroundKind, number | null>> | null): string =>
+  lost === null ? 'It was busy' : `It lost ${lostParts(lost).join(', ')}`;
 
 /**
  * The texts of a recovery by `start` or `reboot`. `continueLine` is the launch prompt of a session that was busy or lost
@@ -1354,7 +1365,32 @@ export const recoveryText = {
     'Else continue the task that you had. List your crons before you make one. Start again only the background work that you still need. ' +
     'The count is from the end of your last full turn, so also check work that you started after it. ' +
     `Workers can still start: run ${program} ${commands.status} to see the end.`,
+  /** One line for a session as its recovery ends: `done` sessions of `total` ended. */
+  progress: (done: number, total: number, line: string): string => `${done} of ${total}: ${line}`,
+  back: (who: string, after: string): string => `${who} is back. ${after}`,
+  backNew: (who: string): string => `${who} started with a new conversation.`,
+  stopped: (who: string, command: string): string => `${who} stays stopped. Start it with "${command}".`,
+  waitsAtQuestion: (who: string, paneId: string): string => `${who} waits at a question in ${paneId}. Answer it there.`,
+  waitsAtDialog: (who: string, paneId: string): string => `${who} waits at a dialog in ${paneId}. Answer it there.`,
+  notBack: (who: string): string => `${who} is not back.`,
+  noId: (who: string): string => `${who} is not resumed, because it has no usable conversation id.`,
+  /** The sentences about the line of a session that is back. `lost` is as in `didText`. */
+  gotLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string => `${didText(lost)} and got the line to continue.`,
+  unprovenLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string =>
+    `${didText(lost)}. Its launch had the line to continue, and no event shows that it arrived.`,
+  noLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string => `${didText(lost)}. It got no line in this run.`,
+  earlierLine: (lost: Readonly<Record<BackgroundKind, number | null>> | null): string =>
+    `${didText(lost)}. An earlier run sent it the line, so it got no new one.`,
+  wasIdle: 'It was idle.',
+  waitedBefore: 'It waited at a dialog before this run, so it got no line.',
+  hasHold: 'It has a hold word, so it got no line.',
+  holdNotKnown: 'Its hold word is not known, so it got no line.',
+  wasInCompact: 'It was in a compact, so it got no line. Look at its session.',
+  stateNotKnown: 'Its state before this run is not known, so it got no line.',
 } as const;
+
+/** The one look that a recovery shares for all launches that are not settled: it ends after `totalMs` at the most. */
+export const recoveryLook = { totalMs: 30_000, intervalMs: 1_000 } as const;
 
 /**
  * The wait after the pane of a worker starts (design 4.11): the launch checks at most `attempts` times, and waits `intervalMs`

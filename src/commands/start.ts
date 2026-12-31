@@ -239,7 +239,7 @@ const recoverSession = async (
   replaced: StartPlan['replaced'],
 ): Promise<RecoveryRun | null> => {
   const former = replaced === null ? {} : { formerCoordinatorId: replaced.id };
-  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, ...former });
+  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, run: null, ...former });
   if (recovered.ok) return recovered.value;
   deps.warn(`The ${roles.worker}s are not resumed: ${recovered.error.message}. ${recovered.error.hint ?? ''}`.trimEnd());
   return null;
@@ -280,8 +280,8 @@ export interface RestartedSession {
   readonly coordinatorResumed: boolean;
   /** The workers by what happened, or null when the workers could not be listed. */
   readonly workers: RecoveryReport | null;
-  /** The workers of `workers.failed` whose new pane waits on a folder trust question. */
-  readonly waitsOnTrust: readonly string[];
+  /** The workers of `workers.failed` whose new pane waits on a folder trust question or at another dialog. */
+  readonly waits: readonly string[];
   /** The warnings of the plan (a missing project folder, a coordinator that is not resumed, a proxy that does not answer) and of a folder question. */
   readonly warnings: readonly string[];
 }
@@ -310,7 +310,7 @@ export const startAgain = async (
     proxy: proxy.label,
     coordinatorResumed: resumeId !== null,
     workers: workers?.report ?? null,
-    waitsOnTrust: workers?.waitsOnTrust ?? [],
+    waits: workers?.waits ?? [],
     warnings: [
       ...warnings.filter((warning) => warning !== replaced?.warning),
       ...(proxy.warning === undefined ? [] : [proxy.warning]),

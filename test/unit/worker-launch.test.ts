@@ -13,6 +13,7 @@ import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.j
 import { lookAtLaunch } from '../../src/workers/confirm.js';
 import {
   launchWorker,
+  type LaunchedPane,
   newProxyAnswers,
   resumeWorker,
   type WorkerLaunch,
@@ -1177,7 +1178,7 @@ describe('the launch of a worker: one look at the pane of a launch, with no wait
 
   it('gives not-yet with the reason for a session that wrote no line', async () => {
     const { look } = await unconfirmed();
-    expect(await look()).toEqual({ ok: true, value: { kind: 'not-yet', reason: 'the worker has no last-seen line' } });
+    expect(await look()).toEqual({ ok: true, value: { kind: 'not-yet', reason: 'the worker has no last-seen line', started: false } });
   });
 
   it('gives ended for a pane that is gone', async () => {
@@ -1364,5 +1365,64 @@ describe('the launch of a worker: a failure after the pane exists', () => {
     expect(error.kind).toBe('failure');
     expect(error.message).toContain(`the pane ${FIRST_NEW_PANE} stays`);
     expect(error.hint).toBe(`Close the pane with "tmux kill-pane -t ${FIRST_NEW_PANE}". Then run "factory worker resume alpha" to try again.`);
+  });
+});
+
+describe('the launch of a worker: the place directly before the pane', () => {
+  const PROMPT = 'go on with the task';
+  const resume = { resumeId: UUID, prompt: PROMPT };
+  const splits = (made: Made): number => made.tmux.commands().filter((command) => command.startsWith('split-window')).length;
+
+  it('calls back one time before the pane, with a time before the pane', async () => {
+    const made = make();
+    const seen: { splits: number; at: string }[] = [];
+    await launchWorker(made.deps, request({
+      beforePane: async (launchedAt) => {
+        seen.push({ splits: splits(made), at: launchedAt.toISOString() });
+        return 'with-prompt';
+      },
+    }));
+    expect(seen).toEqual([{ splits: 0, at: expect.any(String) }]);
+    expect(splits(made)).toBe(1);
+  });
+
+  it('starts the pane with no prompt word when the call takes the prompt away', async () => {
+    const made = make();
+    await launchWorker(made.deps, request({ ...resume, beforePane: async () => 'without-prompt' }));
+    expect(wordsOf(made.tmux)).toContain(UUID);
+    expect(wordsOf(made.tmux)).not.toContain(PROMPT);
+  });
+
+  it('starts the pane with the prompt when the call keeps it', async () => {
+    const made = make();
+    await launchWorker(made.deps, request({ ...resume, beforePane: async () => 'with-prompt' }));
+    expect(wordsOf(made.tmux)).toContain(PROMPT);
+  });
+
+  it('starts no pane when the call stops the launch', async () => {
+    const made = make();
+    const result = await launchWorker(made.deps, request({ ...resume, beforePane: async () => 'no-pane' }));
+    expect(result).toMatchObject({
+      ok: false, error: { message: 'the launch of the worker alpha stopped before its pane. No pane starts' },
+    });
+    expect(splits(made)).toBe(0);
+  });
+
+  it('does not call back when a live pane of the worker stops the launch', async () => {
+    const made = make({ tmux: { panes: [{ id: '%20', session: 'demo', command: launchWordsOf(HOME, 'alpha') }] } });
+    let calls = 0;
+    await launchWorker(made.deps, request({ beforePane: async () => { calls += 1; return 'with-prompt'; } }));
+    expect(calls).toBe(0);
+  });
+
+  it('gives the marked pane to the caller, also for a launch that no event confirms', async () => {
+    const made = make({ program: () => undefined });
+    const panes: LaunchedPane[] = [];
+    const result = await launchWorker(made.deps, request({ ...resume, onPane: (pane) => panes.push(pane) }));
+    expect(result.ok).toBe(false);
+    expect(panes).toEqual([{
+      look: expect.objectContaining({ paneId: FIRST_NEW_PANE, workerId: 'alpha', resuming: true, prompt: PROMPT, launchedAt: expect.any(Date) }),
+      warnings: [],
+    }]);
   });
 });

@@ -359,10 +359,11 @@ const someFailed = (workers: RecoveryReport | null): boolean => workers !== null
 
 /**
  * The exit code of a run in which a worker did not start again. When the new pane of each such worker waits on a folder trust
- * question, the run is not ready (exit 3): the owner answers in each pane. Any other fault keeps the common failure code.
+ * question or at another dialog, the run is not ready (exit 3): the owner answers in each pane. Any other fault keeps the common
+ * failure code.
  */
-const failedExit = (workers: RecoveryReport | null, waitsOnTrust: readonly string[]): Pick<CommandOutput, 'exitCode'> =>
-  workers !== null && workers.failed.length > 0 && workers.failed.every((id) => waitsOnTrust.includes(id))
+const failedExit = (workers: RecoveryReport | null, waits: readonly string[]): Pick<CommandOutput, 'exitCode'> =>
+  workers !== null && workers.failed.length > 0 && workers.failed.every((id) => waits.includes(id))
     ? { exitCode: exitCodeOf['not-ready'] }
     : {};
 
@@ -384,12 +385,12 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
     warnDrafts(deps, drafts);
     return err(rebootFault(stopped.fault, stopped.stopped, false));
   }
-  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
+  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, run: null });
   if (!recovered.ok) {
     warnDrafts(deps, drafts);
     return err(rebootFault(recovered.error, stopped.stopped, false));
   }
-  const { report, waitsOnTrust } = recovered.value;
+  const { report, waits } = recovered.value;
   const questions = await coordinatorQuestionWarnings(deps, { home, config }, 1);
   return ok({
     lines: [
@@ -404,7 +405,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
     },
     warnings: questions,
     failed: someFailed(report),
-    ...failedExit(report, waitsOnTrust),
+    ...failedExit(report, waits),
   });
 };
 
@@ -427,7 +428,7 @@ const rebootOutside = async (
     for (const line of [...draftLines(endDrafts(ended.value)), ...endLines(ended.value)]) deps.warn(line.text);
     return err(rebootFault(started.error, stopped, true));
   }
-  const { proxy, coordinatorResumed, workers, waitsOnTrust, warnings } = started.value;
+  const { proxy, coordinatorResumed, workers, waits, warnings } = started.value;
   return ok({
     lines: [
       ...stoppedLines(stopped),
@@ -454,7 +455,7 @@ const rebootOutside = async (
     },
     warnings,
     failed: someFailed(workers),
-    ...failedExit(workers, waitsOnTrust),
+    ...failedExit(workers, waits),
   });
 };
 
