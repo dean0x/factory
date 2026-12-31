@@ -392,7 +392,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
     const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, run: decided.value });
     if (!recovered.ok) return fault(recovered.error);
     const { report } = recovered.value;
-    const questions = await coordinatorQuestionWarnings(deps, { home, config }, 1);
+    const questions = await coordinatorQuestionWarnings(deps, { home, config });
     return ok({
       lines: [
         ...stoppedLines(stopped.stopped),

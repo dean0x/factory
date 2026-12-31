@@ -14,6 +14,7 @@ import {
   readSessionFacts,
   recoverWorkers,
   recoveryEndLine,
+  sessionTurn,
   type ClaimedRun,
   type Ending,
   type RecoveryRequest,
@@ -39,11 +40,12 @@ import { stateTrackedReason } from './root-content.js';
 
 /**
  * The recovery record in `start` and `reboot` (design 4.11): the claim before a new session or the first stop, the row of the
- * coordinator around its pane, the end of the run, and the open rows that a second start finishes.
+ * coordinator around its pane, the end of the run, and the open rows that a second start finishes. The start of a new session is
+ * one path for a run with a record and for a run with none.
  */
 
 /** Resume the workers. A list of the workers that can not be read is one warning, and the value is null. */
-export const resumeWorkers = async (deps: Deps, request: RecoveryRequest): Promise<RecoveryRun | null> => {
+const resumeWorkers = async (deps: Deps, request: RecoveryRequest): Promise<RecoveryRun | null> => {
   const recovered = await recoverWorkers(deps, request);
   if (recovered.ok) return recovered.value;
   deps.warn(`The ${roles.worker}s are not resumed: ${recovered.error.message}. ${recovered.error.hint ?? ''}`.trimEnd());
@@ -150,11 +152,15 @@ export interface SessionStart {
   readonly run: (steps: readonly TmuxArgs[]) => Promise<CliResult<void>>;
 }
 
-export interface ClaimedStart {
+/** The start of a new session. */
+export interface NewStart {
   readonly home: string;
   readonly config: FactoryConfig;
   readonly answers: ProxyAnswers;
-  readonly run: ClaimedRun;
+  /** The run that holds the record, or null for a run with no record: it sends no line and stores nothing. */
+  readonly run: ClaimedRun | null;
+  /** The pointer that a new coordinator replaces, so no worker resumes that conversation. With a run, its claim holds it. */
+  readonly formerCoordinatorId?: string;
   readonly session: SessionStart;
 }
 
@@ -162,20 +168,21 @@ export interface ClaimedStart {
 export interface BroughtUp {
   /** Null when the workers could not be listed. */
   readonly workers: RecoveryRun | null;
-  /** How the recovery of the coordinator ended, or null for a run with no record: it takes no look at the pane. */
-  readonly coordinator: Ending | null;
+  /** How the recovery of the coordinator ended. */
+  readonly coordinator: Ending;
   /** True when the pane of the coordinator does not run its program any more. */
   readonly ended: boolean;
 }
 
-/** A write of the row of the coordinator: it is written, another run holds the record, or the write failed. */
+/** A write of the row of the coordinator: it is written, another run holds the record, or nothing is written. */
 const saveCoordinator = async (
   deps: Deps,
-  { home, run }: ClaimedStart,
+  { home, run }: NewStart,
   owner: RecoveryOwner,
   change: Parameters<typeof updateRecoveryRow>[4],
   after = '',
 ): Promise<'written' | 'not-owner' | 'failed'> => {
+  if (run === null) return 'failed';
   const written = await updateRecoveryRow(deps, home, run.record.runner, owner, change);
   if (written.ok) return written.value.kind;
   deps.warn(`The recovery record is not up to date for the ${roles.coordinator}: ${asSentence(written.error.message)}${after}`);
@@ -187,7 +194,7 @@ const saveCoordinator = async (
  * first call. When that write fails, the coordinator gets no line. When another run holds the record, no session starts.
  */
 const startCoordinator = async (
-  deps: Deps, start: ClaimedStart, owner: RecoveryOwner, row: RecoveryRow,
+  deps: Deps, start: NewStart, owner: RecoveryOwner, row: RecoveryRow,
 ): Promise<CliResult<{ readonly launchedAt: Date; readonly sent: boolean }>> => {
   const line = row.line === 'owed' ? recoveryText.continueLine(row.lost) : undefined;
   const plain = await start.session.stepsFor(row.session_id);
@@ -221,7 +228,7 @@ interface CoordinatorLooked {
 
 /** Wait for the coordinator of the new session, before the person goes to it. */
 const lookAtNewCoordinator = async (
-  deps: Deps, { home, config }: ClaimedStart, { launchedAt, sent }: { readonly launchedAt: Date; readonly sent: boolean },
+  deps: Deps, { home, config }: NewStart, { launchedAt, sent }: { readonly launchedAt: Date; readonly sent: boolean },
 ): Promise<CoordinatorLooked> => {
   const pane = await readCoordinatorPane(deps, config.core.node.id);
   if (!pane.ok) return { look: pane, paneId: '' };
@@ -235,7 +242,7 @@ const lookAtNewCoordinator = async (
 
 /** How the recovery of the coordinator ended, from the last look at its pane. */
 const coordinatorEnding = (
-  { look, paneId }: CoordinatorLooked, { home, config }: ClaimedStart, row: RecoveryRow, sent: boolean,
+  { look, paneId }: CoordinatorLooked, { home, config }: NewStart, row: RecoveryRow, sent: boolean,
 ): Ending => {
   const running = (proven: boolean): Ending => {
     if (row.session_id === null) return { result: 'new' };
@@ -270,18 +277,20 @@ const coordinatorEnding = (
 };
 
 /**
- * Make the session with a claimed run: the row of the coordinator, the session, the workers, then the look at the coordinator. The
- * line about the coordinator comes after the lines of the workers. The caller marks the run as done (`finishing`).
+ * Make the session: the row of the coordinator, the session, the workers, then the look at the coordinator. The line about the
+ * coordinator comes after the lines of the workers. With a run, the caller marks it as done (`finishing`).
  */
-export const bringUpClaimed = async (deps: Deps, start: ClaimedStart): Promise<CliResult<BroughtUp>> => {
-  const { home, config, answers, run } = start;
+export const bringUpSession = async (deps: Deps, start: NewStart): Promise<CliResult<BroughtUp>> => {
+  const { home, config, answers, run, formerCoordinatorId } = start;
   const owner = { role: roles.coordinator, id: config.core.node.id };
-  const row = recoveryRowOf(run.record.rows, owner);
-  const planned = run.sessions.find(({ read }) => read.facts.role === owner.role);
-  if (row === undefined || planned === undefined) return failure(`the recovery record has no row for the ${roles.coordinator}`);
+  const former = formerCoordinatorId === undefined ? {} : { formerCoordinatorId };
+  // The read comes before the session: the hook of a new conversation replaces the pointer.
+  const turn = await sessionTurn(deps, { home, run }, owner);
+  if (turn === null) return failure(`the recovery record has no row for the ${roles.coordinator}`);
+  const { row, planned } = turn;
   const launched = await startCoordinator(deps, start, owner, row);
   if (!launched.ok) return launched;
-  const workers = await resumeWorkers(deps, { home, config, proxyAnswers: answers, run });
+  const workers = await resumeWorkers(deps, { home, config, proxyAnswers: answers, run, ...former });
   const looked = await lookAtNewCoordinator(deps, start, launched.value);
   const ending = coordinatorEnding(looked, start, row, launched.value.sent);
   await saveCoordinator(deps, start, owner, { result: ending.result });

@@ -32,7 +32,7 @@ import { readStopMark } from './stop-mark.js';
  *
  * A recovery runs in three steps. `readSessionFacts` reads what the files show of one session. `claimRecovery` decides each row
  * (`planRecovery`) and takes the record. `recoverWorkers` launches the workers by the rows that the record holds. With no record,
- * no session gets a line and nothing is stored. `reboot` claims before it stops the sessions, so after the stops it decides each
+ * no session gets a line, nothing is stored and no background count is read. `reboot` claims before it stops the sessions, so after the stops it decides each
  * row again (`decideAgain`).
  */
 
@@ -161,6 +161,8 @@ export interface SessionRequest extends RecoveryOwner {
   readonly home: string;
   /** The id that the pointer of the coordinator held before this run started a new conversation: no worker resumes it. */
   readonly formerCoordinatorId?: string;
+  /** True: the background counts are not read, so each count is not known. */
+  readonly noCounts?: true;
 }
 
 /** The facts of one session, and the lines about the read that the run prints at the turn of the session. */
@@ -174,7 +176,7 @@ export interface SessionRead {
  * stopped worker gets no other read, so a lost id of it is no problem of the run. It prints nothing and it never fails.
  */
 export const readSessionFacts = async (
-  deps: Deps, { home, role, id, formerCoordinatorId }: SessionRequest,
+  deps: Deps, { home, role, id, formerCoordinatorId, noCounts }: SessionRequest,
 ): Promise<SessionRead> => {
   const worker = role === roles.worker;
   if (worker) {
@@ -184,7 +186,7 @@ export const readSessionFacts = async (
   const { conversation, warning } = worker
     ? await readWorkerSaved(deps, home, id, formerCoordinatorId)
     : await readCoordinatorSaved(deps, home);
-  const counts = conversation.kind === 'line'
+  const counts = conversation.kind === 'line' && noCounts !== true
     ? await readBackground(deps, home, id, conversation.sessionId)
     : { counts: unknownCounts, writtenAt: null };
   const hold = worker ? await readHold(deps, home, id) : { kind: 'hold' as const, hold: workerHold.none };
@@ -399,11 +401,15 @@ const failedWarning = (id: string, error: CliError): string =>
 const invalidWarning = (folder: InvalidWorker): string =>
   `The folder ${folder.name} in the folder of the ${roles.worker}s has no valid record: ${folder.reason}. It is NOT resumed.`;
 
-/** One worker of the run: its record, its row and why it gets a line or none. */
-interface Turn {
-  readonly record: WorkerRecord;
+/** The row of one session of the run, and why it gets a line or none. */
+export interface SessionTurn {
   readonly row: RecoveryRow;
   readonly planned: PlannedSession;
+}
+
+/** One worker of the run: its record and its turn. */
+interface Turn extends SessionTurn {
+  readonly record: WorkerRecord;
 }
 
 /** A launch whose pane is made and not settled. `error` is null for a session that started and did not prove its line. */
@@ -441,11 +447,10 @@ const ledgerOf = (deps: Deps, { home, run }: RecoveryRequest, total: number) => 
     return 'not-owner';
   };
 
-  /** Store the result of a worker and, with a run, print its line. */
+  /** Store the result of a worker, which a run with no record does not do, and print its line. */
   const settle = async ({ record, row, planned }: Turn, ending: Ending): Promise<void> => {
     const { id } = record;
     endings.set(id, ending);
-    if (run === null) return;
     // A stopped worker gets no line, also when it was stopped after the claim.
     const dropped = ending.result === 'stopped' && row.line === 'owed' ? { line: 'none' as const } : {};
     if (row.result !== ending.result) await save(id, { result: ending.result, ...dropped });
@@ -615,20 +620,25 @@ const sharedLook = async (deps: Deps, ledger: Ledger, launches: readonly OpenLau
   for (const { open, last } of looked) await finish(deps, ledger, open, unsettledEnding(open, last));
 };
 
-/** The planned session and the row of a worker: from the record of the run, or with no record from a read at its turn. */
-const workerTurn = async (deps: Deps, request: RecoveryRequest, record: WorkerRecord): Promise<Turn | null> => {
-  const { home, formerCoordinatorId, run } = request;
-  const owner = { role: roles.worker, id: record.id };
+/**
+ * The turn of a session: from the record of the run, or with no record from a read at this time, which takes no background counts.
+ * Null is a session that the run has no part in.
+ */
+export const sessionTurn = async (
+  deps: Deps,
+  { home, formerCoordinatorId, run }: Pick<RecoveryRequest, 'home' | 'formerCoordinatorId' | 'run'>,
+  owner: RecoveryOwner,
+): Promise<SessionTurn | null> => {
   if (run !== null) {
     const planned = run.sessions.find(({ read }) => read.facts.role === owner.role && read.facts.id === owner.id);
     const row = recoveryRowOf(run.record.rows, owner);
-    return planned === undefined || row === undefined ? null : { record, row, planned };
+    return planned === undefined || row === undefined ? null : { row, planned };
   }
   const former = formerCoordinatorId === undefined ? {} : { formerCoordinatorId };
-  const read = await readSessionFacts(deps, { home, ...owner, ...former });
+  const read = await readSessionFacts(deps, { home, ...owner, ...former, noCounts: true });
   const { row, reason } = planRecovery(read.facts, undefined, { noContinue: true });
   // With no record no line is in question, so the lines about that decision are not printed.
-  return { record, row, planned: { read, reason, warnings: [] } };
+  return { row, planned: { read, reason, warnings: [] } };
 };
 
 const reportOf = (ids: readonly string[], endings: ReadonlyMap<string, Ending>, invalid: readonly InvalidWorker[]): RecoveryRun => {
@@ -664,8 +674,8 @@ const reportOf = (ids: readonly string[], endings: ReadonlyMap<string, Ending>, 
  * - an owed line becomes `sent` in the record directly before the pane. When that write fails, the launch has no line. When
  *   another run holds the record, no pane starts and the run launches nothing more.
  * A launch that is not confirmed gets the shared look (`sharedLook`). The warnings of the launches that failed come after it.
- * A worker that waits at a folder question or at another dialog is one of the failed workers, and `waits` names it too. With a
- * run, each worker gets its result in the record and one progress line as it ends; the caller marks the run as done.
+ * A worker that waits at a folder question or at another dialog is one of the failed workers, and `waits` names it too. Each
+ * worker gets one progress line as it ends. With a run, its result also goes to the record, and the caller marks the run as done.
  * A folder with no valid record is skipped with a warning. A worker that a stop mark holds is in `stopped` and is no failure:
  * the mark is read at the read of the worker and again directly before its pane (`keepStopped`), so a worker that a person stops
  * during the run stays stopped. The failure is a list of the workers that can not be read, and nothing has started then.
@@ -680,8 +690,9 @@ export const recoverWorkers = async (deps: Deps, request: RecoveryRequest): Prom
   const ledger = ledgerOf(deps, request, records.length);
   const launches: OpenLaunch[] = [];
   for (const record of records) {
-    const turn = await workerTurn(deps, request, record);
-    if (turn === null) continue;
+    const found = await sessionTurn(deps, request, { role: roles.worker, id: record.id });
+    if (found === null) continue;
+    const turn: Turn = { record, ...found };
     const turned = await turnOf(deps, request, ledger, turn);
     if ('open' in turned) launches.push(turned.open);
     else await ledger.settle(turn, turned.ending);

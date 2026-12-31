@@ -2744,7 +2744,13 @@ describe('reboot and the record of the recovery', () => {
       expect(made.deps.warned.filter((line) => line.startsWith('This reboot sends no line to a session, because '))).toEqual([
         expect.stringContaining(reason),
       ]);
-      expect(made.deps.noted).toEqual([]);
+      // One line for each of the three workers, and one for the coordinator.
+      expect(made.deps.noted).toEqual([
+        expect.stringMatching(/^1 of 3: alpha is back\. /),
+        expect.stringMatching(/^2 of 3: beta is back\. /),
+        expect.stringMatching(/^3 of 3: gamma is back\. /),
+        expect.stringMatching(/^The coordinator is back\. /),
+      ]);
       expect(output.failed).toBe(false);
     });
   });

@@ -1150,7 +1150,11 @@ describe('a recovery with no record', () => {
     expect(result.report.resumed).toEqual([...IDS]);
     expect(promptsOf(made)).toEqual({ alpha: false, beta: false, gamma: false });
     expect(made.deps.files.has(RECORD)).toBe(false);
-    expect(made.deps.noted).toEqual([]);
+    expect(made.deps.noted).toEqual([
+      '1 of 3: alpha is back. It was busy. It got no line in this run.',
+      '2 of 3: beta is back. It was busy. It got no line in this run.',
+      '3 of 3: gamma is back. It was busy. It got no line in this run.',
+    ]);
   });
 
   it('prints the warnings of the failed launches after the other warnings of the run', async () => {

@@ -215,19 +215,14 @@ export const coordinatorWaitWarning = (paneId: string, dialog: boolean, target: 
 };
 
 /**
- * Looks for a folder question in the coordinator pane after a start, at most `checks` times. It ends at a question, at a normal
- * input box, and at a pane that is gone or ended. The value is one warning for a question, else none. It types nothing.
+ * One look for a folder question in the coordinator pane, with no wait. The value is one warning for a question, else none. It
+ * types nothing.
  */
-export const coordinatorQuestionWarnings = async (deps: Deps, target: CoordinatorTarget, checks: number): Promise<readonly string[]> => {
-  for (let check = 1; check <= checks; check += 1) {
-    if (check > 1) await deps.sleep(launchConfirm.intervalMs);
-    const pane = await readCoordinatorPane(deps, target.config.core.node.id);
-    if (!pane.ok || pane.value === null || pane.value.dead) return [];
-    const screen = await readStartScreen(deps, pane.value.paneId);
-    if (screen === 'prompt') return [];
-    if (screen === 'trust-question') return [coordinatorWaitWarning(pane.value.paneId, false, target)];
-  }
-  return [];
+export const coordinatorQuestionWarnings = async (deps: Deps, target: CoordinatorTarget): Promise<readonly string[]> => {
+  const pane = await readCoordinatorPane(deps, target.config.core.node.id);
+  if (!pane.ok || pane.value === null || pane.value.dead) return [];
+  if (!(await showsTrustQuestion(deps, pane.value.paneId))) return [];
+  return [coordinatorWaitWarning(pane.value.paneId, false, target)];
 };
 
 /** The coordinator launch to check. */

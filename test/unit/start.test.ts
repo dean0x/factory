@@ -9,6 +9,7 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { shellWord } from '../../src/core/shell-word.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
+import { writeBackground } from '../../src/workers/background.js';
 import { coordinatorReadArgs } from '../../src/launch/tmux.js';
 import {
   commands, env, hookNames, tmuxNames,
@@ -1790,8 +1791,78 @@ describe('start:the recovery after a kill of the server', () => {
         expect.stringContaining(reason),
       ]);
       expect(resumesOf(made.tmux)).toEqual(SESSION);
-      expect(made.deps.noted).toEqual([]);
       expect(output.json).toMatchObject({ started: true, coordinatorResumed: true });
+    });
+
+    describe('a run with no record', () => {
+      const TRACKED: Setup = { tracked: ['.factory/lessons.md'] };
+      const permission = recordedScreen('permission');
+
+      it.each<[string, Setup, (deps: FakeDeps) => FakeDeps]>([
+        ['git tracks a path of the state folder', TRACKED, (deps) => deps],
+        ['the record cannot be written', {}, (deps) => withFailingWrites(deps, (path) => path === RECORD)],
+      ])('prints one line for each worker and one for the coordinator before it attaches, when %s', async (_name, setup, change) => {
+        const made = await seeded({ ...setup, tty: true, coordinator: 'owned', busy: ['coordinator', 'alpha'] });
+        const events: string[] = [];
+        await succeeded(change({
+          ...made.deps,
+          note: (message) => { events.push(message); },
+          runAttached: async (command, args, options) => {
+            events.push('attach');
+            return made.deps.runAttached(command, args, options);
+          },
+        }));
+        expect(events).toEqual([
+          '1 of 3: alpha is back. It was busy. It got no line in this run.',
+          '2 of 3: beta is back. It was idle.',
+          '3 of 3: gamma is back. It was idle.',
+          'The coordinator is back. It was busy. It got no line in this run.',
+          'attach',
+        ]);
+      });
+
+      it('reads no background counts', async () => {
+        const made = await seeded({ ...TRACKED, workers: ['alpha'] });
+        const counts = { command: 0, monitor: 1, agent: 0, wakeup: 0, other: 0 };
+        must(await writeBackground(made.deps, HOME, { marker: 'alpha', worker: 'alpha' }, SESSION.alpha, counts));
+        await succeeded(made.deps);
+        expect(made.deps.noted).toContain('1 of 1: alpha is back. It was idle.');
+      });
+
+      it.each<[string, Setup, number | undefined, string, RegExp]>([
+        ['waits at a dialog', { coordinatorProgram: 'silent', tmux: { coordinatorScreen: permission } },
+          exitCodeOf['not-ready'], 'The coordinator waits at a dialog in %0. Answer it there.',
+          /^The coordinator waits at a dialog in the pane %0\. Answer the dialog in pane %0\. /],
+        ['wrote no start line', { coordinatorProgram: 'silent' }, undefined, 'The coordinator is not back.',
+          /^The coordinator is not confirmed: the pane %0 runs, but the session wrote no SessionStart line\. /],
+      ])('counts a coordinator that %s', async (_name, setup, exitCode, line, warning) => {
+        const made = await seeded({ ...TRACKED, ...setup, workers: [] });
+        const output = await succeeded(made.deps);
+        expect(made.deps.noted).toEqual([line]);
+        expect([...made.deps.warned, ...output.warnings].filter((text) => warning.test(text))).toHaveLength(1);
+        expect(output.failed).toBe(true);
+        expect(output.exitCode).toBe(exitCode);
+        expect(output.json).toMatchObject({ coordinatorResumed: false });
+      });
+
+      it('names a dialog of the coordinator before it attaches, and exits 0', async () => {
+        const made = await seeded({ ...TRACKED, tty: true, workers: [], coordinatorProgram: 'silent', tmux: { coordinatorScreen: permission } });
+        const output = await succeeded(made.deps);
+        expect(made.deps.noted).toEqual(['The coordinator waits at a dialog in %0. Answer it there.']);
+        expect(made.deps.sleeps).toHaveLength(1);
+        expect(output.failed).toBe(false);
+      });
+
+      it.each<[string, Setup['tmux'], boolean]>([
+        ['waits at a dialog', { coordinatorScreen: permission }, true],
+        ['wrote no start line', {}, false],
+      ])('gives the start path of reboot a coordinator that %s as not back', async (_name, tmux, waits) => {
+        const made = await seeded({ workers: [], coordinatorProgram: 'silent', ...(tmux === undefined ? {} : { tmux }) });
+        const started = await startAgain(made.deps, HOME, sampleConfig(), newProxyAnswers(), null);
+        expect(started).toMatchObject({ ok: true, value: { coordinatorResumed: false, coordinatorEnded: false, absent: [waits] } });
+        expect(made.deps.noted).toHaveLength(1);
+        expect(made.deps.files.has(RECORD)).toBe(false);
+      });
     });
 
     it('gives no session a line with --no-continue, and names the busy ones', async () => {
