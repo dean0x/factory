@@ -1255,6 +1255,9 @@ export const compactStartSource: HookStartSource = 'compact';
 /** The sources of a session start that begin an empty conversation. */
 export const emptyStartSources: readonly HookStartSource[] = ['startup', 'clear'];
 
+/** The sources of a session start that only a session in use writes: a `/clear` and a compact. No launch writes them. */
+export const inUseStartSources: readonly HookStartSource[] = ['clear', compactStartSource];
+
 /** State for each hook event. SessionStart here is the default for lines with no source. */
 export const eventState = {
   SessionStart: 'prompt',
@@ -1353,6 +1356,8 @@ const lostSentence = (lost: Readonly<Record<BackgroundKind, number | null>>): st
 const didText = (lost: Readonly<Record<BackgroundKind, number | null>> | null): string =>
   lost === null ? 'It was busy' : `It lost ${lostParts(lost).join(', ')}`;
 
+const openCount = (count: number): string => `${count} open ${count === 1 ? 'session' : 'sessions'}`;
+
 /**
  * The texts of a recovery by `start` or `reboot`. `continueLine` is the launch prompt of a session that was busy or lost
  * background work. Its only variable part is numbers and fixed words, so no stored text reaches a session.
@@ -1387,6 +1392,40 @@ export const recoveryText = {
   holdNotKnown: 'Its hold word is not known, so it got no line.',
   wasInCompact: 'It was in a compact, so it got no line. Look at its session.',
   stateNotKnown: 'Its state before this run is not known, so it got no line.',
+} as const;
+
+/**
+ * The warnings of `status` about the sessions of the last recovery that are still open: one with the count, then one for each
+ * session. `command` is `start` or `reboot`. A warning names a command only when that command works in the state that it shows.
+ */
+export const openSessionText = {
+  head: {
+    ended: (command: string, count: number): string => `The last ${command} has ${openCount(count)}.`,
+    live: (command: string, count: number): string => `The last ${command} is still at work. It has ${openCount(count)}.`,
+    unchecked: (command: string, count: number): string =>
+      `The last ${command} has ${openCount(count)}. ${program} cannot check if that recovery still runs.`,
+  },
+  /** The name of the row of the coordinator. A row of a worker has the id of the worker. */
+  coordinator: `The ${roles.coordinator}`,
+  notStarted: 'not started yet.',
+  notBack: 'not back.',
+  startAgain: (command: string): string => `not back. Run "${command}" to try again.`,
+  startByHand: (command: string): string => `not back. Start it with "${command}".`,
+  /** `remedy` removes the session of a coordinator that has ended and starts it again. */
+  ended: (remedy: string): string => `has ended. ${remedy}`,
+  noId: 'has no usable conversation id.',
+  noIdResume: (resume: string): string => `has no usable conversation id. Start it with "${resume}".`,
+  noIdStartFirst: (start: string, resume: string): string =>
+    `has no usable conversation id. Run "${start}", then run "${resume}".`,
+  starting: (paneId: string): string => `started in ${paneId}, not confirmed yet.`,
+  unconfirmed: (paneId: string): string => `not confirmed, but its pane ${paneId} runs. Look at it there.`,
+  waits: (paneId: string): string => `waits at a question in ${paneId}. Answer it there.`,
+  idOnly: (paneId: string): string => `resumed from its id, and what it did before is not known. Look at ${paneId}.`,
+  unproven: (paneId: string): string => `no event shows that the line to continue arrived. Look at ${paneId}.`,
+  /** The record of the recovery can not be used, so `status` cannot name the open sessions. */
+  damaged: (reason: string): string => `cannot show the recovery record: ${reason}`,
+  coordinatorUnchecked: (command: string, reason: string): string =>
+    `cannot check the ${roles.coordinator} of the last ${command}: ${reason}`,
 } as const;
 
 /** The one look that a recovery shares for all launches that are not settled: it ends after `totalMs` at the most. */

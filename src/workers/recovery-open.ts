@@ -1,0 +1,207 @@
+import { commands, commandText, inUseStartSources, lastSeen, openSessionText, roles } from '../names.js';
+import { resumeCommand } from './folder.js';
+import { eventAfter, type LastSeen } from './last-seen.js';
+import type { RecoveryOwner, RecoveryRecord, RecoveryRow } from './recovery-record.js';
+
+/**
+ * Which sessions of the last recovery are still open (design 4.11), and the warnings about them. A row of the record is about its
+ * session at `launched_at`. Each read decides it again from the row, the live pane of the session and its last event. This module
+ * reads and writes nothing. A warning holds only fixed words, ids from the registry and pane ids from tmux.
+ */
+
+/** What shows now of one session. */
+export interface SessionNow {
+  /** The live pane that runs the session, or null. */
+  readonly paneId: string | null;
+  /** The own last-seen line of the session, or null for none. */
+  readonly line: LastSeen | null;
+}
+
+export interface SessionsNow {
+  /** Null when the coordinator is not checked. */
+  readonly coordinator: SessionNow | null;
+  /** The workers that have a valid record now, by id. */
+  readonly workers: ReadonlyMap<string, SessionNow>;
+}
+
+/** Whether the run of the record still works. `unchecked`: nothing shows it. */
+export type RunState = 'live' | 'ended' | 'unchecked';
+
+/** What keeps a session with no live pane open. */
+type NoPaneKind = 'not-started' | 'not-back' | 'no-id';
+
+/** What keeps a session with a live pane open. */
+type PaneKind = 'starting' | 'unconfirmed' | 'waits' | 'id-only' | 'unproven';
+
+/** A session that is not back, or one that a person must look at. */
+export type OpenSession = RecoveryOwner &
+  ({ readonly kind: NoPaneKind } | { readonly kind: PaneKind; readonly paneId: string });
+
+/** True when the run of the record launched the session, not an earlier run whose time the row carries over. */
+const launchedByRun = ({ launched_at: launchedAt }: RecoveryRow, record: RecoveryRecord): boolean =>
+  launchedAt !== null && Date.parse(launchedAt) >= record.started_at_ms;
+
+/** What the last-seen line shows since the launch of the session. */
+interface Since {
+  /** The last event is after the launch. */
+  readonly event: boolean;
+  /** The session did more than start: a later event that is not the start of a launch, or a turn that finished. */
+  readonly worked: boolean;
+  /** The last event is a `Notification` after the launch: a dialog waits now. */
+  readonly dialog: boolean;
+}
+
+/** A row with no launch takes the start of the run: a later event is of a launch by hand. */
+const sinceLaunch = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null): Since => {
+  const since = row.launched_at === null ? record.started_at_ms : Date.parse(row.launched_at);
+  if (line === null) return { event: false, worked: false, dialog: false };
+  const event = eventAfter(line, since);
+  const name = line[lastSeen.keys.event];
+  const source = line[lastSeen.keys.startSource];
+  const launchStart = name === 'SessionStart' && (source === undefined || !inUseStartSources.includes(source));
+  const finished = Date.parse(line[lastSeen.keys.finishedAt] ?? '') > since;
+  return { event, worked: finished || (event && !launchStart), dialog: event && name === 'Notification' };
+};
+
+/** Why a person must look at a session that is back, or null. */
+const doubtOf = ({ line, before, event_at: eventAt }: RecoveryRow): 'unproven' | 'id-only' | null => {
+  if (line === 'sent') return 'unproven';
+  return before === 'unknown' && eventAt === null ? 'id-only' : null;
+};
+
+/**
+ * The kind of a row whose session has a live pane, or null for a row that is closed. A pane of a `pending` row can be from before
+ * the run: with no launch in the record, or after a `reboot` that did not launch the session. That session did not stop.
+ */
+const withPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null, run: RunState): PaneKind | null => {
+  const { event, worked, dialog } = sinceLaunch(row, record, line);
+  switch (row.result) {
+    case 'pending': {
+      const older = !launchedByRun(row, record) && (row.launched_at === null || record.command === commands.reboot);
+      if (older || event) return null;
+      return run === 'live' ? 'starting' : 'unconfirmed';
+    }
+    case 'not-back':
+    case 'no-id':
+      return event ? null : 'unconfirmed';
+    case 'waits':
+      return dialog || !worked ? 'waits' : null;
+    case 'back':
+      return worked ? null : doubtOf(row);
+    case 'new':
+    case 'stopped':
+      return null;
+    default: {
+      const unreachable: never = row.result;
+      return unreachable;
+    }
+  }
+};
+
+/** The kind of a row whose session has no live pane, or null. A session that was back is stopped now, as the table shows it. */
+const withoutPane = (row: RecoveryRow, record: RecoveryRecord, run: RunState): NoPaneKind | null => {
+  switch (row.result) {
+    case 'pending':
+      return run === 'live' && !launchedByRun(row, record) ? 'not-started' : 'not-back';
+    case 'not-back':
+    case 'waits':
+      return 'not-back';
+    case 'no-id':
+      return 'no-id';
+    case 'back':
+    case 'new':
+    case 'stopped':
+      return null;
+    default: {
+      const unreachable: never = row.result;
+      return unreachable;
+    }
+  }
+};
+
+const openSessionOf = (row: RecoveryRow, record: RecoveryRecord, { paneId, line }: SessionNow, run: RunState): OpenSession | null => {
+  const owner = { role: row.role, id: row.id };
+  if (paneId === null) {
+    const kind = withoutPane(row, record, run);
+    return kind === null ? null : { ...owner, kind };
+  }
+  const kind = withPane(row, record, line, run);
+  return kind === null ? null : { ...owner, kind, paneId };
+};
+
+/** The coordinator first, then the workers in the order of their ids. */
+const order = (left: OpenSession, right: OpenSession): number =>
+  Number(left.role === roles.worker) - Number(right.role === roles.worker) || Number(left.id > right.id) - Number(left.id < right.id);
+
+/** The open sessions of the record. A worker with no entry in `now` has no record any more. A stop mark is for the caller to check. */
+export const openSessionsOf = (record: RecoveryRecord, now: SessionsNow, run: RunState): readonly OpenSession[] =>
+  record.rows
+    .flatMap((row) => {
+      const session = row.role === roles.coordinator ? now.coordinator : now.workers.get(row.id) ?? null;
+      return session === null ? [] : openSessionOf(row, record, session, run) ?? [];
+    })
+    .sort(order);
+
+/** What the words about an open session need. */
+export interface OpenContext {
+  readonly command: RecoveryRecord['command'];
+  readonly run: RunState;
+  /** True when the tmux session of this factory runs. */
+  readonly sessionRuns: boolean;
+  /** What a person does about a coordinator that has ended in a session that runs. */
+  readonly coordinatorRemedy: string;
+}
+
+/**
+ * The step for a session that is not back and has no live pane. While the run works, there is none. `start` launches it, but not
+ * a coordinator of a session that runs, and no worker while an earlier run can not be checked and the session runs.
+ */
+const notBackStep = ({ role, id }: RecoveryOwner, { run, sessionRuns, coordinatorRemedy }: OpenContext): string => {
+  if (run === 'live') return openSessionText.notBack;
+  if (sessionRuns && role === roles.coordinator) return openSessionText.ended(coordinatorRemedy);
+  if (sessionRuns && run === 'unchecked') return openSessionText.startByHand(resumeCommand(id));
+  return openSessionText.startAgain(commandText(commands.start));
+};
+
+/** `worker resume` needs the session, so with no session `start` comes first. */
+const noIdStep = ({ id }: RecoveryOwner, { run, sessionRuns }: OpenContext): string => {
+  const resume = resumeCommand(id);
+  if (sessionRuns) return openSessionText.noIdResume(resume);
+  return run === 'live' ? openSessionText.noId : openSessionText.noIdStartFirst(commandText(commands.start), resume);
+};
+
+const detailOf = (session: OpenSession, context: OpenContext): string => {
+  switch (session.kind) {
+    case 'not-started':
+      return openSessionText.notStarted;
+    case 'not-back':
+      return notBackStep(session, context);
+    case 'no-id':
+      return noIdStep(session, context);
+    case 'starting':
+      return openSessionText.starting(session.paneId);
+    case 'unconfirmed':
+      return openSessionText.unconfirmed(session.paneId);
+    case 'waits':
+      return openSessionText.waits(session.paneId);
+    case 'id-only':
+      return openSessionText.idOnly(session.paneId);
+    case 'unproven':
+      return openSessionText.unproven(session.paneId);
+    default: {
+      const unreachable: never = session;
+      return unreachable;
+    }
+  }
+};
+
+/** One warning with the count, then one for each open session. With none, no warning. */
+export const openSessionWarnings = (open: readonly OpenSession[], context: OpenContext): readonly string[] => {
+  if (open.length === 0) return [];
+  const head = openSessionText.head[context.run](context.command, open.length);
+  const lines = open.map((session) => {
+    const who = session.role === roles.coordinator ? openSessionText.coordinator : session.id;
+    return `${who}: ${detailOf(session, context)}`;
+  });
+  return [head, ...lines];
+};
