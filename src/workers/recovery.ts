@@ -286,12 +286,10 @@ export const decideAgain = async (
   return ok({ ...run, record: { ...record, rows }, sessions });
 };
 
-export interface RecoveryRequest {
+/** The part of a recovery request that the turn of a session reads (`sessionTurn`). */
+export interface RecoveryScope {
   /** The node home, the root of the config repo: an absolute path. */
   readonly home: string;
-  readonly config: FactoryConfig;
-  /** The proxy answers of the run. The caller makes them once, so each proxy is asked once for the whole run. */
-  readonly proxyAnswers: ProxyAnswers;
   /** The id that the pointer of the coordinator held before this run started a new conversation: no worker resumes it. */
   readonly formerCoordinatorId?: string;
   /**
@@ -299,6 +297,12 @@ export interface RecoveryRequest {
    * session gets a line and nothing is stored. With a run, only the workers that it planned are launched.
    */
   readonly run: ClaimedRun | null;
+}
+
+export interface RecoveryRequest extends RecoveryScope {
+  readonly config: FactoryConfig;
+  /** The proxy answers of the run. The caller makes them once, so each proxy is asked once for the whole run. */
+  readonly proxyAnswers: ProxyAnswers;
 }
 
 /** The ids of the workers by what happened. A folder with no valid record is named by its folder name. */
@@ -626,7 +630,7 @@ const sharedLook = async (deps: Deps, ledger: Ledger, launches: readonly OpenLau
  */
 export const sessionTurn = async (
   deps: Deps,
-  { home, formerCoordinatorId, run }: Pick<RecoveryRequest, 'home' | 'formerCoordinatorId' | 'run'>,
+  { home, formerCoordinatorId, run }: RecoveryScope,
   owner: RecoveryOwner,
 ): Promise<SessionTurn | null> => {
   if (run !== null) {
