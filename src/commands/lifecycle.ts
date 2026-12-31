@@ -1,5 +1,5 @@
 import { err, ok } from '../core/result.js';
-import { asSentence, exitCodeOf, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type OutLine } from '../cli/output.js';
 import { shownDraft } from '../comms/typing.js';
 import { loadConfig } from '../config/load.js';
@@ -48,6 +48,7 @@ import {
 import { readStopMark } from '../workers/stop-mark.js';
 import { endListLines, listedJson, readEndList, type EndListRequest } from './end-list.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
+import { comeBackExit } from './recovery-exit.js';
 import { coordinatorResumeLine, renderStartFiles, startAgain } from './start.js';
 
 /**
@@ -354,18 +355,9 @@ const recoveryLines = (workers: RecoveryReport | null): readonly OutLine[] =>
         ...(workers.stopped ?? []).map((id) => text(stoppedText(id))),
       ];
 
-/** True when a worker that the run tried to start again did not run. A skipped folder with no record is no fault of the run. */
-const someFailed = (workers: RecoveryReport | null): boolean => workers !== null && workers.failed.length > 0;
-
-/**
- * The exit code of a run in which a worker did not start again. When the new pane of each such worker waits on a folder trust
- * question or at another dialog, the run is not ready (exit 3): the owner answers in each pane. Any other fault keeps the common
- * failure code.
- */
-const failedExit = (workers: RecoveryReport | null, waits: readonly string[]): Pick<CommandOutput, 'exitCode'> =>
-  workers !== null && workers.failed.length > 0 && workers.failed.every((id) => waits.includes(id))
-    ? { exitCode: exitCodeOf['not-ready'] }
-    : {};
+/** The exit of a reboot: a worker that it tried to start again and that did not run. A skipped folder with no record is no fault. */
+const rebootExit = (workers: RecoveryReport | null, waits: readonly string[]): Pick<CommandOutput, 'failed' | 'exitCode'> =>
+  comeBackExit((workers?.failed ?? []).map((id) => waits.includes(id)));
 
 /** What a reboot knows after its checks: the folder, the session, the config and the proxy answers of the run. */
 interface RebootRun {
@@ -404,8 +396,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
       workerStates: workerStates(stopped.stopped), coordinatorState: null, otherPanes: [], ...draftFields(drafts),
     },
     warnings: questions,
-    failed: someFailed(report),
-    ...failedExit(report, waits),
+    ...rebootExit(report, waits),
   });
 };
 
@@ -454,8 +445,7 @@ const rebootOutside = async (
       workers,
     },
     warnings,
-    failed: someFailed(workers),
-    ...failedExit(workers, waits),
+    ...rebootExit(workers, waits),
   });
 };
 
@@ -479,7 +469,7 @@ const withoutStopMark = async (deps: Deps, home: string, records: readonly Worke
  * settings), before the first stop. Then the session ends as `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane
  * of the caller is a pane of it), only the workers stop and start again, and the coordinator pane stays. A fault after the first
  * stop names the workers that stopped, and its remedy finishes the reboot (`rebootFault`). A worker that did not start again is named,
- * and the exit code is 1, or 3 when the new pane of each such worker waits on a folder trust question (`failedExit`).
+ * and the exit code is 1, or 3 when the new pane of each such worker waits on a folder trust question (`comeBackExit`).
  */
 export const runReboot = async (
   deps: Deps,
