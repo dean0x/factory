@@ -2725,6 +2725,10 @@ describe('reboot and the record of the recovery', () => {
         command === 'git' && args[1] === HOME && args.includes('ls-files')
           ? exited(128, '', 'fatal: index file corrupt\n')
           : made.deps.run(command, args, options) } }), 'git cannot check if it tracks a path of .factory/'],
+      ['the record cannot be written', async (made) => ({ made, deps: { ...made.deps, fs: { ...made.deps.fs,
+        writeTextAtomic: async (path, text, mode) =>
+          path === RECORD ? failure('disk full') : made.deps.fs.writeTextAtomic(path, text, mode) } } }),
+      'the recovery record cannot be written: disk full.'],
     ])('sends no line, writes no record and says why one time, when %s', async (name, change, reason) => {
       const seeded = await busy(name === 'git tracks a path of the state folder' ? { tracked: ['.factory/lessons.md'] } : {});
       const { made, deps } = await change(seeded);
