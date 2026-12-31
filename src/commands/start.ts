@@ -53,20 +53,31 @@ import {
   coordinatorResumeOf,
   heldByStopMark,
   noPaneWarning,
-  recoverWorkers,
   stoppedText,
   workersWithoutPane,
+  type ClaimedRun,
   type RecoveryReport,
-  type RecoveryRun,
 } from '../workers/recovery.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
 import { renderRoleBlocks, requireCoordinatorFolder, requireSessionPath, toolProblems } from './launch-checks.js';
+import { comeBackExit } from './recovery-exit.js';
 import { reportRoot, scanRoot } from './root-content.js';
+import {
+  absentWorkers,
+  bringUpClaimed,
+  claimStart,
+  finishing,
+  resumeWorkers,
+  type BroughtUp,
+  type SessionStart,
+} from './start-recovery.js';
 
 export interface StartOptions {
   readonly home: string | undefined;
   readonly dryRun: boolean;
   readonly json?: boolean;
+  /** No session that this command starts again gets a line to continue. */
+  readonly noContinue?: boolean;
 }
 
 /** How the command shows the session to the person: attach, switch the client of tmux, or print how to attach. */
@@ -74,7 +85,10 @@ type Reach = 'attach' | 'switch' | 'print';
 
 interface StartPlan {
   readonly proxy: ProxyChoice;
+  /** The tmux calls of the start for `resumeId`, with no line. */
   readonly steps: readonly TmuxArgs[];
+  /** The tmux calls of the start for another conversation to resume, and for a line to continue. */
+  readonly stepsFor: SessionStart['stepsFor'];
   /** The same steps, with the label of the proxy where the URL is. They are safe to print. */
   readonly shown: readonly TmuxArgs[];
   /** A project folder that is missing: the session does not get it. Also the reason that the coordinator does not resume. */
@@ -204,45 +218,28 @@ const planStart = async (
   const projects = await presentProjects(deps, home, recipe.projects);
   if (!projects.ok) return projects;
   const resume = await coordinatorResumeOf(deps, home);
-  const stepsFor = async (proxyBaseUrl: string | null): Promise<CliResult<readonly TmuxArgs[]>> => {
-    const launch = await coordinatorLaunchWords(deps, { home, config, proxyBaseUrl, resumeId: resume.resumeId }, projects.value.folders);
+  const stepsOf = async (
+    proxyBaseUrl: string | null, resumeId: string | null, prompt?: string,
+  ): Promise<CliResult<readonly TmuxArgs[]>> => {
+    const request = { home, config, proxyBaseUrl, resumeId, ...(prompt === undefined ? {} : { prompt }) };
+    const launch = await coordinatorLaunchWords(deps, request, projects.value.folders);
     if (!launch.ok) return launch;
     const steps = startSteps({ id: core.node.id, home, coordinatorDir, launch: launch.value, program: [programFile, ...programRest] });
     return steps.ok ? steps : failure(steps.error);
   };
-  const steps = await stepsFor(proxy.value.baseUrl);
+  const steps = await stepsOf(proxy.value.baseUrl, resume.resumeId);
   if (!steps.ok) return steps;
-  const shown = await stepsFor(proxy.value.label === null ? null : `<${proxy.value.label}>`);
+  const shown = await stepsOf(proxy.value.label === null ? null : `<${proxy.value.label}>`, resume.resumeId);
   if (!shown.ok) return shown;
   return ok({
     proxy: proxy.value,
     steps: steps.value,
+    stepsFor: (resumeId, prompt) => stepsOf(proxy.value.baseUrl, resumeId, prompt),
     shown: shown.value,
     warnings: [...projects.value.warnings, ...(resume.warning === null ? [] : [resume.warning])],
     resumeId: resume.resumeId,
     replaced: resume.unusedId === undefined || resume.warning === null ? null : { id: resume.unusedId, warning: resume.warning },
   });
-};
-
-/** What `start` did after it made the session: the workers that it resumed, skipped and could not start, or null when it could not list them. */
-type Recovery = RecoveryReport | null;
-
-/**
- * What `start` does after it made the session, and only then: each recorded worker runs again. A fault is a warning, the value is
- * null, and the exit code stays 0.
- */
-const recoverSession = async (
-  deps: Deps,
-  home: string,
-  config: FactoryConfig,
-  answers: ProxyAnswers,
-  replaced: StartPlan['replaced'],
-): Promise<RecoveryRun | null> => {
-  const former = replaced === null ? {} : { formerCoordinatorId: replaced.id };
-  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, run: null, ...former });
-  if (recovered.ok) return recovered.value;
-  deps.warn(`The ${roles.worker}s are not resumed: ${recovered.error.message}. ${recovered.error.hint ?? ''}`.trimEnd());
-  return null;
 };
 
 /** The workers of a session that runs already that have no live pane. */
@@ -273,6 +270,42 @@ const checkRunningSession = async (deps: Deps, home: string, session: string): P
   return { withoutPane: missing.value, stopped };
 };
 
+/** What the start of a new session needs: the plan, and the run of the record or null for none. */
+interface NewSession {
+  readonly home: string;
+  readonly config: FactoryConfig;
+  readonly answers: ProxyAnswers;
+  readonly plan: StartPlan;
+  readonly run: ClaimedRun | null;
+}
+
+const formerCoordinatorOf = ({ replaced }: StartPlan): { readonly formerCoordinatorId?: string } =>
+  replaced === null ? {} : { formerCoordinatorId: replaced.id };
+
+/**
+ * Make the session of the plan and recover its coordinator and its workers. With a run, the record decides the conversation and the
+ * line of each session. With none, no session gets a line, nothing is stored and the pane of the coordinator is not looked at here.
+ */
+const bringUp = async (deps: Deps, { home, config, answers, plan, run }: NewSession): Promise<CliResult<BroughtUp>> => {
+  const id = config.core.node.id;
+  if (run !== null) {
+    const session: SessionStart = { stepsFor: plan.stepsFor, run: (steps) => startSession(deps, id, steps) };
+    return bringUpClaimed(deps, { home, config, answers, run, session });
+  }
+  const started = await startSession(deps, id, plan.steps);
+  if (!started.ok) return started;
+  const workers = await resumeWorkers(deps, { home, config, proxyAnswers: answers, run, ...formerCoordinatorOf(plan) });
+  return ok({ workers, coordinator: null, ended: false });
+};
+
+/** True when the coordinator resumes its earlier conversation: with no look at its pane, when its launch resumes one. */
+const coordinatorIsResumed = (plan: StartPlan, { coordinator }: BroughtUp): boolean =>
+  coordinator === null ? plan.resumeId !== null : coordinator.result === 'back';
+
+/** The warning of a coordinator that the look finds at a question or a dialog. */
+const waitWarnings = ({ coordinator }: BroughtUp): readonly string[] =>
+  coordinator?.result === 'waits' ? [coordinator.warning] : [];
+
 /** What `startAgain` made: the session, the coordinator that resumes, and the workers that run again. */
 export interface RestartedSession {
   /** The id, host and port of the proxy of the session, or null for none. Safe to print. */
@@ -289,42 +322,47 @@ export interface RestartedSession {
 /**
  * Makes the session of the node and recovers its coordinator and its workers: the steps of `start` after its checks and before
  * the person reaches the session. The caller has made the checks of the root and the tools, and the session does not run. `reboot`
- * calls this after it ended the session. `answers` holds the proxy answers of the run, so each proxy is asked once.
+ * calls this after it ended the session. `answers` holds the proxy answers of the run, so each proxy is asked once. `run` is the
+ * record that the caller claimed, or null for none. This call marks a claimed run as done.
  */
 export const startAgain = async (
   deps: Deps,
   home: string,
   config: FactoryConfig,
   answers: ProxyAnswers,
-): Promise<CliResult<RestartedSession>> => {
-  const plan = await planStart(deps, home, config, answers);
-  if (!plan.ok) return plan;
-  const { proxy, resumeId, warnings, replaced, steps } = plan.value;
-  // The hook of the new conversation replaces the pointer, so the unused id shows before the session starts.
-  if (replaced !== null) deps.warn(replaced.warning);
-  const started = await startSession(deps, config.core.node.id, steps);
-  if (!started.ok) return started;
-  const workers = await recoverSession(deps, home, config, answers, replaced);
-  const questions = await coordinatorQuestionWarnings(deps, { home, config }, launchConfirm.attempts);
-  return ok({
-    proxy: proxy.label,
-    coordinatorResumed: resumeId !== null,
-    workers: workers?.report ?? null,
-    waits: workers?.waits ?? [],
-    warnings: [
-      ...warnings.filter((warning) => warning !== replaced?.warning),
-      ...(proxy.warning === undefined ? [] : [proxy.warning]),
-      ...questions,
-    ],
+  run: ClaimedRun | null,
+): Promise<CliResult<RestartedSession>> =>
+  finishing(deps, home, run, async (): Promise<CliResult<RestartedSession>> => {
+    const plan = await planStart(deps, home, config, answers);
+    if (!plan.ok) return plan;
+    const { proxy, warnings, replaced } = plan.value;
+    // The hook of the new conversation replaces the pointer, so the unused id shows before the session starts.
+    if (replaced !== null) deps.warn(replaced.warning);
+    const brought = await bringUp(deps, { home, config, answers, plan: plan.value, run });
+    if (!brought.ok) return brought;
+    const questions = run === null
+      ? await coordinatorQuestionWarnings(deps, { home, config }, launchConfirm.attempts)
+      : waitWarnings(brought.value);
+    const { workers } = brought.value;
+    return ok({
+      proxy: proxy.label,
+      coordinatorResumed: coordinatorIsResumed(plan.value, brought.value),
+      workers: workers?.report ?? null,
+      waits: workers?.waits ?? [],
+      warnings: [
+        ...warnings.filter((warning) => warning !== replaced?.warning),
+        ...(proxy.warning === undefined ? [] : [proxy.warning]),
+        ...questions,
+      ],
+    });
   });
-};
 
 /** The line about the coordinator that resumes. A reboot gives the same line. */
 export const coordinatorResumeLine = (): OutLine => text(`The ${roles.coordinator} resumes its earlier conversation.`);
 
 /** The lines about the recovery: the coordinator that resumes, and the workers that run again. A start that resumes nothing says nothing. */
-const recoveryLines = (plan: StartPlan, recovery: Recovery): readonly OutLine[] => [
-  ...(plan.resumeId === null ? [] : [coordinatorResumeLine()]),
+const recoveryLines = (coordinatorResumed: boolean, recovery: RecoveryReport | null): readonly OutLine[] => [
+  ...(coordinatorResumed ? [coordinatorResumeLine()] : []),
   ...(recovery === null || recovery.resumed.length === 0 ? [] : [text(`Resumed the ${roles.worker}s: ${recovery.resumed.join(', ')}.`)]),
   ...(recovery === null || recovery.started.length === 0 ? [] : [text(`Started with a new conversation: ${recovery.started.join(', ')}.`)]),
   ...(recovery?.stopped ?? []).map((id) => text(stoppedText(id))),
@@ -490,6 +528,12 @@ const dryRunOutput = (input: {
   };
 };
 
+/** The coordinator of a new session that did not come back, for `comeBackExit`: true when it waits at a question or a dialog. */
+const absentCoordinator = (brought: BroughtUp, questions: readonly string[], ended: boolean): readonly boolean[] => {
+  if (questions.length > 0) return [true];
+  return ended || brought.coordinator?.result === 'not-back' ? [false] : [];
+};
+
 export const runStart = async (
   deps: Deps,
   options: StartOptions,
@@ -562,33 +606,46 @@ export const runStart = async (
     return ok(dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, notes: [...blocks.value, ...setupNotes.value] }));
   }
 
+  // The recovery runs only for a session that this run made, and before the person is in the session.
+  let up: { readonly brought: BroughtUp; readonly resumed: boolean; readonly claimed: boolean } | null = null;
   if (planned !== null) {
     // The person goes into the session, so these warnings must show before it starts.
     for (const warning of planned.warnings) deps.warn(warning);
     if (planned.proxy.warning !== undefined) deps.warn(planned.proxy.warning);
     if (options.json !== true) await runHomeTrust(deps, home, loaded.value.core.session.agent);
-    const started = await startSession(deps, id, planned.steps);
-    if (!started.ok) return started;
+    const claim = await claimStart(deps, {
+      home, nodeId: id, noContinue: options.noContinue === true, ...formerCoordinatorOf(planned),
+    });
+    if (!claim.ok) return claim;
+    const run = claim.value;
+    const brought = await finishing(deps, home, run, () => bringUp(deps, { home, config, answers, plan: planned, run }));
+    if (!brought.ok) return brought;
+    up = { brought: brought.value, resumed: coordinatorIsResumed(planned, brought.value), claimed: run !== null };
   }
-  // The recovery runs only for a session that this run made, and before the person is in the session.
-  const recovery = planned === null ? null : (await recoverSession(deps, home, config, answers, planned.replaced))?.report ?? null;
   // A session that runs already names the workers that have no pane.
   const { withoutPane, stopped } = planned === null ? await checkRunningSession(deps, home, id) : NO_MISSING_WORKERS;
   // A session that runs already can hold a coordinator pane that stays after its program ended.
-  const ended = planned === null && (await coordinatorEnded(deps, id));
+  const endedBefore = planned === null && (await coordinatorEnded(deps, id));
   const attached = await reach(deps, how, id);
   if (!attached.ok) return attached;
-  // Give a new coordinator time to show a question. The attach call returns only after the person leaves.
-  const questionChecks = planned !== null && how !== 'attach' ? launchConfirm.attempts : 1;
-  const questions = await coordinatorQuestionWarnings(deps, { home, config }, questionChecks);
+  // A new session with no record has had no look at its coordinator, so give it time to show a question. The attach call
+  // returns only after the person leaves.
+  const questionChecks = up !== null && how !== 'attach' ? launchConfirm.attempts : 1;
+  const questions = up?.claimed === true
+    ? waitWarnings(up.brought)
+    : await coordinatorQuestionWarnings(deps, { home, config }, questionChecks);
+  const unlooked = up !== null && !up.claimed && how !== 'attach' && questions.length === 0;
+  const ended = endedBefore || (up?.brought.ended ?? false) || (unlooked && (await coordinatorEnded(deps, id)));
+  const absent = up === null ? [] : [...absentWorkers(up.brought.workers), ...absentCoordinator(up.brought, questions, ended)];
+  const report = up?.brought.workers?.report ?? null;
 
   return ok({
     lines: [
-      ...(planned === null
+      ...(up === null
         ? []
         : [
             text(`Started the session ${id} in ${home}. The ${roles.coordinator} runs in the window ${tmuxNames.windowView}.`),
-            ...recoveryLines(planned, recovery),
+            ...recoveryLines(up.resumed, report),
           ]),
       ...stopped.map((worker) => text(stoppedText(worker))),
       ...(ended ? coordinatorEndedLines(id, home) : []),
@@ -600,11 +657,12 @@ export const runStart = async (
       started: planned !== null,
       attached: attached.value,
       proxy: planned?.proxy.label ?? null,
-      ...(planned === null ? {} : { coordinatorResumed: planned.resumeId !== null, workers: recovery }),
+      ...(up === null ? {} : { coordinatorResumed: up.resumed, workers: report }),
       ...(withoutPane.length === 0 ? {} : { workersWithoutPane: withoutPane }),
       ...(ended ? { coordinatorEnded: true } : {}),
     },
     warnings: questions,
-    failed: false,
+    // A person who was in the session has seen what did not come back.
+    ...comeBackExit(how === 'attach' ? [] : absent),
   });
 };

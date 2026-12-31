@@ -1,4 +1,4 @@
-import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
+import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import type { FakeDeps } from './fake-deps.js';
 import type { TmuxLog } from './tmux-fake.js';
 
@@ -73,6 +73,40 @@ export const startsSessions =
     const worker = wait.resumeId === undefined ? undefined : byResume[wait.resumeId];
     if (worker !== undefined) await startsSession(home, worker)(wait);
   };
+
+/** The id of the conversation of a coordinator that a launch starts with no `--resume`. */
+const NEW_COORDINATOR = '9d8c7b6a-1e2f-4a3b-8c4d-5e6f7a8b9c0d';
+const HOME_WORD = 'FACTORY_HOME=';
+
+/** `silent`: no hook runs. `starts-only`: SessionStart, also for a launch with a line. */
+export type CoordinatorProgram = 'silent' | 'starts-only';
+
+/**
+ * The deps whose `sleep` also runs the hooks of a new coordinator: at the first wait after its session was made, it writes its
+ * pointer and its last-seen line, as the real program does. A launch with a continue line also takes the line.
+ */
+export const withCoordinator = (deps: FakeDeps, node: string, program?: CoordinatorProgram): FakeDeps => {
+  let seen = 0;
+  return {
+    ...deps,
+    sleep: async (ms, signal) => {
+      if (signal !== undefined) return deps.sleep(ms, signal);
+      await deps.sleep(ms);
+      const launches = deps.calls.filter((call) => call.command === 'tmux' && call.args[0] === 'new-session');
+      if (program === 'silent' || launches.length === seen) return;
+      seen = launches.length;
+      const words = launches.at(-1)?.args ?? [];
+      const at = words.indexOf(RESUME_FLAG);
+      const sessionId = (at < 0 ? undefined : words[at + 1]) ?? NEW_COORDINATOR;
+      const home = words.find((word) => word.startsWith(HOME_WORD))?.slice(HOME_WORD.length) ?? '';
+      const events = words.some((word) => word.startsWith('factory: ')) && program !== 'starts-only'
+        ? (['SessionStart', 'UserPromptSubmit'] as const)
+        : (['SessionStart'] as const);
+      await writeCoordinatorSession(deps, home, sessionId);
+      for (const event of events) await writeLastSeen(deps, home, sessionId, { kind: 'event', event }, node);
+    },
+  };
+};
 
 /** The program of the pane ends and tmux removes the pane, as it does in a window that does not keep ended panes. */
 export const endsPane: Program = async ({ deps, pane }) => {

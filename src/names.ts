@@ -1333,7 +1333,6 @@ const lostWords = {
   other: ['other background task', 'other background tasks'],
 } as const satisfies Readonly<Record<BackgroundKind, readonly [string, string]>>;
 
-/** What the line says about the lost work. A count of null is not known, which is not the same as none. */
 /** Each count above 0 with its words, for example `1 monitor`. */
 const lostParts = (lost: Readonly<Record<BackgroundKind, number | null>>): readonly string[] =>
   (Object.keys(lostWords) as BackgroundKind[]).flatMap((kind) => {
@@ -1342,6 +1341,7 @@ const lostParts = (lost: Readonly<Record<BackgroundKind, number | null>>): reado
     return count === null || count === 0 ? [] : [`${count} ${count === 1 ? one : more}`];
   });
 
+/** What the line says about the lost work. A count of null is not known, which is not the same as none. */
 const lostSentence = (lost: Readonly<Record<BackgroundKind, number | null>>): string => {
   const parts = lostParts(lost);
   if (parts.length === 0) return 'Background work can have ended.';

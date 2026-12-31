@@ -203,6 +203,12 @@ export const coordinatorDialog = (paneId: string) => codedNotReady(dialogWait,
   `the ${roles.coordinator} waits at a dialog in the pane ${paneId}`,
   `Answer the dialog in pane ${paneId}. ${capitalize(program)} does not answer it.`);
 
+/** The warning about a coordinator that waits at the folder question, or at another dialog: what it is, and the remedy. */
+export const coordinatorWaitWarning = (paneId: string, dialog: boolean, target: CoordinatorTarget): string => {
+  const { message, hint = '' } = (dialog ? coordinatorDialog(paneId) : coordinatorQuestion(paneId, target)).error;
+  return `${asSentence(capitalize(message))} ${hint}`;
+};
+
 /**
  * Looks for a folder question in the coordinator pane after a start, at most `checks` times. It ends at a question, at a normal
  * input box, and at a pane that is gone or ended. The value is one warning for a question, else none. It types nothing.
@@ -214,10 +220,7 @@ export const coordinatorQuestionWarnings = async (deps: Deps, target: Coordinato
     if (!pane.ok || pane.value === null || pane.value.dead) return [];
     const screen = await readStartScreen(deps, pane.value.paneId);
     if (screen === 'prompt') return [];
-    if (screen === 'trust-question') {
-      const { message, hint = '' } = coordinatorQuestion(pane.value.paneId, target).error;
-      return [`${asSentence(capitalize(message))} ${hint}`];
-    }
+    if (screen === 'trust-question') return [coordinatorWaitWarning(pane.value.paneId, false, target)];
   }
   return [];
 };

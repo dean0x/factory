@@ -36,7 +36,7 @@ import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
 import { budgetRow, tokensOf } from '../helpers/token-budget.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
-import { endsPane, startsSessions, withProgram, type Program } from '../helpers/worker-program.js';
+import { endsPane, startsSessions, withProgram, type Program, withCoordinator } from '../helpers/worker-program.js';
 
 const STATE_DIR = `${HOME}/.factory`;
 const RUNTIME_DIR = `${STATE_DIR}/state`;
@@ -439,7 +439,8 @@ describe('folder workers through the command', () => {
     made.deps.seedDir(USER_CLAUDE);
     made.deps.seed(`${FOLDER}/.claude/settings.local.json`, OWN_SETTINGS);
     seedFolder(made.deps, FOLDER);
-    return { ...made, deps: { ...made.deps, env: { ...made.deps.env, HOME: '/owner' } } };
+    const deps = command === 'start' ? withCoordinator(made.deps, NODE) : made.deps;
+    return { ...made, deps: { ...deps, env: { ...deps.env, HOME: '/owner' } } };
   };
   /** The files and folders outside the factory folder of the test: a refused launch changes none of them. */
   const outsideOf = (deps: FakeDeps) => [...deps.files, ...[...deps.dirs].map((path) => [path, null] as const)]
@@ -482,7 +483,7 @@ describe('folder workers through the command', () => {
       const before = outsideOf(made.deps);
       const result = await run(made.deps, words);
       expect(outsideOf(made.deps)).toEqual(before);
-      expect(result.code, result.text).toBe(words[0] === 'start' ? 0 : code);
+      expect(result.code, result.text).toBe(code);
       expect(result.text).toContain('worker beta');
       expect(result.text).toContain(folder);
       expect(result.text.toLowerCase()).toContain(reason.toLowerCase());

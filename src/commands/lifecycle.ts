@@ -413,7 +413,7 @@ const rebootOutside = async (
   const ended = panes === null ? ok(nothingEnded) : await endSession(deps, { home, session, panes, command: commands.reboot });
   if (!ended.ok) return ended;
   const { stopped, otherPanes } = ended.value;
-  const started = await startAgain(deps, home, config, answers);
+  const started = await startAgain(deps, home, config, answers, null);
   if (!started.ok) {
     // No result holds the lines of the end, so they are printed here.
     for (const line of [...draftLines(endDrafts(ended.value)), ...endLines(ended.value)]) deps.warn(line.text);
