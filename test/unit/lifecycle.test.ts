@@ -6,6 +6,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { env, roleText, schemaIds, tmuxNames, type HookEvent } from '../../src/names.js';
+import type { Fs } from '../../src/core/deps.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { launchWordsOf } from '../helpers/worker-launch-words.js';
@@ -18,6 +19,7 @@ import {
   exited,
   registerRoot,
   withFailingWrites,
+  withFsWatch,
   type FakeDeps,
   type FetchHandler,
   type RunCall,
@@ -113,6 +115,8 @@ interface Setup {
   readonly hookSettings?: string;
   /** The paths that git tracks in the home. Default: none. */
   readonly tracked?: readonly string[];
+  /** True: each work copy answers the reads of Git. It is clean, on the branch of its worker, with one commit on no remote. */
+  readonly copies?: true;
   readonly links?: Readonly<Record<string, string>>;
   readonly fetch?: FetchHandler;
   /** The process of this worker, or of the coordinator, does not end after TERM. */
@@ -150,8 +154,22 @@ interface Made {
 
 const answers: FetchHandler = () => ok({ status: 200 });
 
+/** The reads of a work copy that the list of `shutdown` makes, or null for another call. */
+const workCopyAnswer = (call: RunCall) => {
+  const [, dir = '', ...words] = call.args;
+  if (!dir.startsWith(`${COPIES}/`)) return null;
+  const command = words.filter((word, index) => word !== '-c' && words[index - 1] !== '-c').join(' ');
+  if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
+  if (command === 'symbolic-ref --quiet HEAD') return exited(0, `refs/heads/worker/${dir.slice(COPIES.length + 1)}\n`);
+  if (command === 'rev-list --count HEAD --not --remotes') return exited(0, '1\n');
+  if (command === '--no-optional-locks status --porcelain -z --untracked-files=all') return exited(0);
+  return command === 'ls-files -v --stage -z' ? exited(0) : null;
+};
+
 const gitAnswer = (setup: Setup, { handler } = gitHandler({ saves: { [STATE_DIR]: {} } })) => (call: RunCall) => {
   if (call.args[1] === STATE_DIR) return handler(call);
+  const work = setup.copies === true ? workCopyAnswer(call) : null;
+  if (work !== null) return work;
   const command = call.args.slice(2).join(' ');
   if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
   if (command === 'ls-files -z') return exited(0, (setup.tracked ?? []).map((path) => `${path}\0`).join(''));
@@ -258,6 +276,10 @@ const make = async (setup: Setup = {}): Promise<Made> => {
         events.push(`write ${to}`);
         return base.fs.rename(from, to);
       },
+    },
+    writeStdout: (text) => {
+      events.push('stdout');
+      return base.writeStdout(text);
     },
     terminate: (pid) => {
       events.push(`terminate ${pid}`);
@@ -829,8 +851,160 @@ describe('shutdown', () => {
     expect(output.failed).toBe(false);
     expect(made.deps.warned).toEqual([]);
     expect(made.deps.files.get(OLD_MARK_FILE)).toBe(OLD_MARK);
-    expect(made.events.filter((event) => event.startsWith('git '))).toEqual([]);
+    expect(made.events.filter((event) => /^git (add|commit|commit-tree|update-ref|update-index)$/.test(event))).toEqual([]);
     expect(countOf(made, 'kill-session')).toBe(ends);
+  });
+});
+
+describe('shutdown names what it ends before the first stop', () => {
+  const HEAD = [
+    `This ends the session ${NODE}:`,
+    'SESSION      STATE  BRANCH        CHANGED  NOT ON A REMOTE  DRAFT   ENDS',
+  ];
+  const TEMPORARY = 'A machine restart can empty the temp folders, for example /tmp. Move the files that you need.';
+  const DRY = 'Dry run: nothing stops and no file changes.';
+  const WRITES: ReadonlySet<string> = new Set<keyof Fs>([
+    'appendLine', 'writeText', 'writeTextExclusive', 'syncDirectory', 'writeTextAtomic', 'chmod', 'mkdir', 'mkdirOne', 'rename',
+    'remove', 'removeFile', 'removeEmptyDir', 'copyTree',
+  ]);
+  const two: Setup = { workers: { alpha: { event: 'UserPromptSubmit' }, beta: { screen: draftScreen('a secret idea') } }, copies: true };
+
+  /** The table of the setup `two`, with the pane of beta. */
+  const table = [
+    ...HEAD,
+    'coordinator  not known  -             -        -                -       not known',
+    'alpha        busy       worker/alpha  0 files  1 commit         -       not known',
+    `beta         idle       worker/beta   0 files  1 commit         in ${PANE.beta}  not known`,
+    TEMPORARY,
+  ];
+  const rowsOf = (lines: readonly string[]) => lines.map((line) => line.split(/ {2,}/));
+
+  /** A dry run with each call of a file method that changes the disk. */
+  const dryRun = async (made: Made) => {
+    const writes: string[] = [];
+    const watched = withFsWatch(made.deps, (method, path) => {
+      if (WRITES.has(method)) writes.push(`${method} ${path}`);
+    });
+    const result = await runShutdown(watched, { home: HOME, dryRun: true });
+    return { result, writes };
+  };
+
+  it('prints the state, the branch, the work and the draft of each session to stdout before the first signal', async () => {
+    const made = await make(two);
+    await succeeded(shutdown(made));
+    expect(rowsOf(made.deps.written.join('').trimEnd().split('\n'))).toEqual(rowsOf(table));
+    expect(made.events.indexOf('stdout')).toBeGreaterThanOrEqual(0);
+    expect(made.events.indexOf('stdout')).toBeLessThan(made.events.indexOf(`terminate ${PID.alpha}`));
+    expect(made.events.lastIndexOf('stdout')).toBeLessThan(made.events.indexOf(`terminate ${PID.alpha}`));
+    expect(made.deps.written.join('')).not.toContain('secret');
+  });
+
+  it('prints it before the first signal in the coordinator pane too, where the pane ends with the session', async () => {
+    const made = await make({ ...two, from: 'coordinator' });
+    await succeeded(shutdown(made));
+    expect(made.events.indexOf('stdout')).toBeGreaterThanOrEqual(0);
+    expect(made.events.indexOf('stdout')).toBeLessThan(made.events.indexOf(`terminate ${PID.alpha}`));
+  });
+
+  it('ends the session also when the list can not be written', async () => {
+    const made = await make(two);
+    const deps = { ...made.deps, writeStdout: async () => failure('cannot write to the output: EPIPE') };
+    await succeeded(runShutdown(deps, { home: HOME }));
+    expect(countOf(made, 'kill-session')).toBe(1);
+  });
+
+  it('keeps stdout for the JSON with --json: the list goes to stderr, and the JSON holds no new field', async () => {
+    const made = await make(two);
+    const output = await succeeded(runShutdown(made.deps, { home: HOME, json: true }));
+    expect(made.deps.written).toEqual([]);
+    expect(made.deps.noted[0]).toBe(`This ends the session ${NODE}:`);
+    expect(made.deps.noted.at(-1)).toBe(TEMPORARY);
+    expect(Object.keys(output.json).sort()).toEqual(
+      ['coordinatorState', 'drafts', 'otherPanes', 'running', 'schema', 'session', 'workerStates', 'workers'],
+    );
+  });
+
+  it('prints no list with --quiet, and reads no work copy for it', async () => {
+    const made = await make(two);
+    await succeeded(runShutdown(made.deps, { home: HOME, quiet: true }));
+    expect([...made.deps.written, ...made.deps.noted]).toEqual([]);
+    expect(made.events.filter((event) => event.startsWith('git '))).toEqual([]);
+  });
+
+  it('prints no list and stops nothing when the check before the first stop refuses', async () => {
+    const made = await make({ ...two, from: 'alpha' });
+    expect(exitCodeOf[(await failed(shutdown(made))).kind]).toBe(2);
+    expect(made.deps.written).toEqual([]);
+    expectNothingStopped(made);
+  });
+
+  it('with --dry-run prints the same list, sends no signal and writes no file', async () => {
+    const made = await make(two);
+    const { result, writes } = await dryRun(made);
+    const output = await succeeded(Promise.resolve(result));
+    expect(rowsOf(output.lines.map((line) => line.text))).toEqual(rowsOf([DRY, ...table]));
+    expect(writes).toEqual([]);
+    expect(made.deps.written).toEqual([]);
+    expectNothingStopped(made);
+    expect(made.events.filter((event) => event.startsWith('tmux send'))).toEqual([]);
+    expect(output.failed).toBe(false);
+    expect(output.json).toMatchObject({
+      schema: schemaIds.shutdown, session: NODE, running: true, dryRun: true, refusal: null,
+      sessions: [
+        { session: 'coordinator', state: 'unknown', draft: false },
+        { session: 'alpha', pane: PANE.alpha, state: 'busy', branch: { name: 'worker/alpha' }, changedFiles: 0, unpushedCommits: 1 },
+        { session: 'beta', pane: PANE.beta, state: 'idle', draft: true },
+      ],
+    });
+    expect(JSON.stringify(output.json)).not.toContain('secret');
+  });
+
+  it('with --dry-run and no session says that nothing runs, and writes no file', async () => {
+    const made = await make({ sessions: {} });
+    const { result, writes } = await dryRun(made);
+    const output = await succeeded(Promise.resolve(result));
+    expect(textOf(output)).toBe(`${DRY}\nNothing runs: the tmux session ${NODE} does not run.`);
+    expect(output.json).toMatchObject({ running: false, dryRun: true, sessions: [] });
+    expect(writes).toEqual([]);
+    expectNothingStopped(made);
+  });
+
+  it('writes no file with no session, without --dry-run', async () => {
+    const made = await make({ sessions: {} });
+    const writes: string[] = [];
+    await succeeded(runShutdown(withFsWatch(made.deps, (method) => {
+      if (WRITES.has(method)) writes.push(method);
+    }), { home: HOME }));
+    expect(writes).toEqual([]);
+    expect(made.deps.written).toEqual([]);
+  });
+
+  it('with --dry-run in the pane of a worker shows the refusal of a real run as a line, and exits 0', async () => {
+    const made = await make({ ...two, from: 'alpha' });
+    const { result } = await dryRun(made);
+    const output = await succeeded(Promise.resolve(result));
+    expect(output.lines.at(-1)?.text).toBe(
+      `A real run here stops nothing: cannot end the worker alpha from its own pane ${PANE.alpha}. ` +
+      'Run "factory shutdown" in another pane or in another terminal window.',
+    );
+    expect(output.lines.map((line) => line.text)).toContain(HEAD[0]);
+    expect(output.failed).toBe(false);
+    expectNothingStopped(made);
+  });
+
+  it('with --dry-run exits 3 for a session of the same name with another home, as a real run does', async () => {
+    const made = await make({ sessions: { [NODE]: OTHER_HOME } });
+    const error = await failed(runShutdown(made.deps, { home: HOME, dryRun: true }));
+    expect(exitCodeOf[error.kind]).toBe(3);
+    expectNothingStopped(made);
+  });
+
+  it('takes --dry-run as a flag of the command', async () => {
+    const made = await make(two);
+    const sink = captureSink();
+    expect(await runCli(['shutdown', '--dry-run', '--home', HOME], made.deps, sink)).toBe(0);
+    expect(sink.out.join('')).toContain(DRY);
+    expectNothingStopped(made);
   });
 });
 
@@ -1968,11 +2142,11 @@ describe('a draft in an input box that ends with its session', () => {
     expect(draftsIn(out)).toEqual([`Deleted the draft in the input box of %10: first row ${long}`.slice(0, 'Deleted the draft in the input box of %10: '.length + 4_000)]);
   });
 
-  it('reads the box of each live pane once, with a limit of one second', async () => {
+  it('reads the box of each live pane for the list and again before it ends, with a limit of one second', async () => {
     const made = await drafted();
     await cli(made, 'shutdown');
     const reads = made.deps.calls.filter(({ command, args }) => command === 'tmux' && args.includes('capture-pane'));
-    expect(reads.map(({ timeoutMs }) => timeoutMs)).toEqual([1_000, 1_000, 1_000, 1_000]);
+    expect(reads.map(({ timeoutMs }) => timeoutMs)).toEqual([1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000]);
   });
 
   it.each<[string, Setup]>([
