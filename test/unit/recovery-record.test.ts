@@ -199,7 +199,7 @@ describe('a damaged recovery record', () => {
     expect(record.rows.map(({ line }) => line)).toEqual(['off', 'none']);
     expect(await readRecoveryRun(deps, HOME)).toEqual({ state: 'valid', record });
     expect(deps.warned).toEqual([
-      `The recovery record ${PATH} is damaged: the text is not valid JSON. factory replaces it, and this run sends no line.`,
+      `The recovery record ${PATH} is damaged: the text is not valid JSON. Factory replaces it, and this run sends no line.`,
     ]);
   });
 

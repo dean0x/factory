@@ -1,10 +1,10 @@
 import { z } from 'zod';
-import { failure, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, type CliResult } from '../cli/errors.js';
 import { slug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
 import { processStartOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
-import { commands, files, lastSeen, privateFile, program, recoveryRecord, roles, schemaIds, workerRecord } from '../names.js';
+import { capitalize, commands, files, lastSeen, privateFile, program, recoveryRecord, roles, schemaIds, workerRecord } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
 import { backgroundCountsSchema } from './background.js';
@@ -221,7 +221,8 @@ export const claimRecoveryRun = async (
     });
     if (!saved.ok) return saved;
     if (read.state === 'damaged') {
-      deps.warn(`The recovery record ${recoveryRunFile} is damaged: ${read.reason}. ${program} replaces it, and this run sends no line.`);
+      const damaged = asSentence(`The recovery record ${recoveryRunFile} is damaged: ${read.reason}`);
+      deps.warn(`${damaged} ${capitalize(program)} replaces it, and this run sends no line.`);
     }
     if (standing.noLine === 'unchecked') {
       deps.warn(`${program} cannot check if an earlier recovery still runs. No session runs, so this run goes on, and it sends no line.`);
