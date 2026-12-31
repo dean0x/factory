@@ -21,6 +21,7 @@ import { boardRowOf, buildStatus, type LineRead, type StatusInput } from '../../
 import { writeStopMark } from '../../src/workers/stop-mark.js';
 import type { WorkItem, WorkItemPort } from '../../src/workers/work-items.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
+import { boxedScreen, recordedScreen } from '../helpers/screens.js';
 import { EMPTY_WAITING } from '../helpers/board-repo.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { createFakeDeps, registerRoot, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
@@ -1211,6 +1212,119 @@ describe('status: the open sessions of the last recovery', () => {
       row('beta', { result: 'pending', launched_at: NOT_YET }),
     ], { state: 'running' });
     expect(await warningsOf(made)).toEqual(warnings);
+  });
+
+  describe('a question that a person answered', () => {
+    /** An empty input box as a capture with no colour codes gives it. */
+    const INPUT_BOX = boxedScreen('❯\u00a0');
+    const WAITS = 'beta: waits at a question in %8. Answer it there.';
+    const ONE = 'The last start has 1 open session.';
+
+    /** beta waits in the record, its pane shows `screen`, and its session wrote only `SessionStart` since its launch. */
+    const answered = async (
+      screen: string, change: Partial<RecoveryRow> = {}, tmux: Partial<TmuxFixture> = {},
+    ): Promise<Made> => {
+      const made = await two({ panes: [pane('beta', { id: '%8', screen })], tmux });
+      seedRecord(made, [row('beta', { result: 'waits', session_id: sessionOf(2), ...change })]);
+      const start = { kind: 'event', event: 'SessionStart', startSource: 'resume' } as const;
+      expect((await writeLastSeen(made.deps, HOME, sessionOf(2), start, 'beta')).ok).toBe(true);
+      return made;
+    };
+
+    it('has no open row for a worker whose pane shows the input box, and types nothing', async () => {
+      const made = await answered(INPUT_BOX);
+      expect(await warningsOf(made)).toEqual([]);
+      expect(made.tmux.typed()).toEqual([]);
+    });
+
+    it('says that a line with no proof is not confirmed, and does not close the row', async () => {
+      const made = await answered(INPUT_BOX, { line: 'sent' });
+      expect(await warningsOf(made)).toEqual([ONE, 'beta: no event shows that the line to continue arrived. Look at %8.']);
+    });
+
+    it.each<[string, string, Partial<TmuxFixture>]>([
+      ['still shows a permission dialog', recordedScreen('permission'), {}],
+      ['still shows the folder question', recordedScreen('trust'), {}],
+      ['shows no input box', '', {}],
+      ['cannot be read', INPUT_BOX, { failing: 'capture-pane' }],
+    ])('keeps the question while the pane %s', async (_name, screen, tmux) => {
+      expect(await warningsOf(await answered(screen, {}, tmux))).toEqual([ONE, WAITS]);
+    });
+
+    it('keeps the question of a session that wrote no start since its launch', async () => {
+      const made = await answered(INPUT_BOX, { launched_at: NOT_YET });
+      expect(await warningsOf(made)).toEqual([ONE, WAITS]);
+    });
+
+    it('keeps the question after a Notification, which says that a dialog waits', async () => {
+      const made = await answered(INPUT_BOX);
+      await eventOf(made, sessionOf(2), 'beta', 'Notification');
+      expect(await warningsOf(made)).toEqual([ONE, WAITS]);
+    });
+
+    const coordinatorWith = async (screen: string, change: Partial<RecoveryRow>, tmux: Partial<TmuxFixture> = {}): Promise<Made> => {
+      const made = await make({ tmux: { coordinatorScreen: screen, ...tmux } });
+      seedRecord(made, [coordinator({ result: 'waits', ...change })]);
+      expect((await writeCoordinatorSession(made.deps, HOME, COORDINATOR_SESSION)).ok).toBe(true);
+      await eventOf(made, COORDINATOR_SESSION, NODE, 'SessionStart');
+      return made;
+    };
+
+    it.each<[string, Partial<RecoveryRow>]>([
+      ['that resumed', { session_id: COORDINATOR_SESSION }],
+      ['with a new conversation', { session_id: null, before: 'unknown', event_at: null }],
+    ])('has no open row for a coordinator %s whose pane shows the input box', async (_name, change) => {
+      expect(await warningsOf(await coordinatorWith(INPUT_BOX, change))).toEqual([]);
+    });
+
+    it.each<[string, string, Partial<TmuxFixture>]>([
+      ['still shows a dialog', recordedScreen('permission'), {}],
+      ['cannot be read', INPUT_BOX, { failing: 'capture-pane' }],
+    ])('keeps the question of the coordinator while its pane %s', async (_name, screen, tmux) => {
+      const made = await coordinatorWith(screen, { session_id: COORDINATOR_SESSION }, tmux);
+      expect(await warningsOf(made)).toEqual([
+        ONE,
+        expect.stringMatching(/^The coordinator: waits at a question in %\d+\. Answer it there\.$/),
+      ]);
+    });
+  });
+
+  describe('after a shutdown', () => {
+    const threeWorkers = { workers: [{ id: 'alpha', line: {} }, { id: 'beta', line: {} }, { id: 'gamma', line: {} }] };
+
+    const shutDown = async (rows: readonly RecoveryRow[]): Promise<Made> => {
+      const made = await make(threeWorkers);
+      seedRecord(made, rows);
+      const sink = captureSink();
+      expect(await runCli(['shutdown', '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
+      expect(made.tmux.sessions().has(NODE)).toBe(false);
+      return made;
+    };
+
+    it('names no session that came back and did no work since', async () => {
+      const made = await shutDown([
+        coordinator({ result: 'back' }),
+        row('alpha', { result: 'back', line: 'sent' }),
+        row('beta', { result: 'new', session_id: null }),
+      ]);
+      expect(await warningsOf(made)).toEqual([]);
+    });
+
+    it('still names each session that did not come back', async () => {
+      const made = await shutDown([
+        coordinator({ result: 'pending', launched_at: null }),
+        row('alpha', { result: 'not-back' }),
+        row('beta', { result: 'waits' }),
+        row('gamma', { result: 'no-id', session_id: null }),
+      ]);
+      expect(await warningsOf(made)).toEqual([
+        'The last start has 4 open sessions.',
+        `The coordinator: ${START_AGAIN}`,
+        `alpha: ${START_AGAIN}`,
+        `beta: ${START_AGAIN}`,
+        'gamma: has no usable conversation id. Run "factory start", then run "factory worker resume gamma".',
+      ]);
+    });
   });
 
   describe('the coordinator', () => {

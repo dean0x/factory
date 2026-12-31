@@ -5,8 +5,9 @@ import type { RecoveryOwner, RecoveryRecord, RecoveryRow } from './recovery-reco
 
 /**
  * Which sessions of the last recovery are still open (design 4.11), and the warnings about them. A row of the record is about its
- * session at `launched_at`. Each read decides it again from the row, the live pane of the session and its last event. This module
- * reads and writes nothing. A warning holds only fixed words, ids from the registry and pane ids from tmux.
+ * session at `launched_at`. Each read decides it again from the row, the live pane of the session and its last event, and for an
+ * answered question one look at the pane, which the caller does (`atInputBox`). This module reads and writes nothing. A warning
+ * holds only fixed words, ids from the registry and pane ids from tmux.
  */
 
 /** What shows now of one session. */
@@ -22,6 +23,8 @@ export interface SessionsNow {
   readonly coordinator: SessionNow | null;
   /** The workers that have a valid record now, by id. */
   readonly workers: ReadonlyMap<string, SessionNow>;
+  /** True when the tmux session of this factory runs. */
+  readonly sessionRuns: boolean;
 }
 
 /** Whether the run of the record still works. `unchecked`: nothing shows it. */
@@ -34,7 +37,15 @@ type NoPaneKind = 'not-started' | 'not-back' | 'ended-early' | 'no-id';
 type PaneKind = 'starting' | 'unconfirmed' | 'waits' | 'id-only' | 'unproven';
 
 /** An open session with a live pane. */
-export type PaneSession = RecoveryOwner & { readonly kind: PaneKind; readonly paneId: string };
+export type PaneSession = RecoveryOwner & {
+  readonly kind: PaneKind;
+  readonly paneId: string;
+  /**
+   * Only on a `waits` session whose last event since its launch is `SessionStart`. An answered question can leave only that event,
+   * so one look at the pane decides: what the session is when the pane shows the input box, or null for closed.
+   */
+  readonly atInputBox?: 'unproven' | 'id-only' | null;
+};
 
 /** A session that is not back, or one that a person must look at. */
 export type OpenSession = (RecoveryOwner & { readonly kind: NoPaneKind }) | PaneSession;
@@ -49,6 +60,8 @@ interface Since {
   readonly event: boolean;
   /** The session did more than start: a later event that is not the start of a launch, or a turn that finished. */
   readonly worked: boolean;
+  /** The last event is a `SessionStart` after the launch. */
+  readonly started: boolean;
   /** The last event is a `Notification` after the launch: a dialog waits now. */
   readonly dialog: boolean;
 }
@@ -56,13 +69,14 @@ interface Since {
 /** A row with no launch takes the start of the run: a later event is of a launch by hand. */
 const sinceLaunch = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null): Since => {
   const since = row.launched_at === null ? record.started_at_ms : Date.parse(row.launched_at);
-  if (line === null) return { event: false, worked: false, dialog: false };
+  if (line === null) return { event: false, worked: false, started: false, dialog: false };
   const event = eventAfter(line, since);
   const name = line[lastSeen.keys.event];
   const source = line[lastSeen.keys.startSource];
   const launchStart = name === 'SessionStart' && (source === undefined || !inUseStartSources.includes(source));
   const finished = Date.parse(line[lastSeen.keys.finishedAt] ?? '') > since;
-  return { event, worked: finished || (event && !launchStart), dialog: event && name === 'Notification' };
+  const worked = finished || (event && !launchStart);
+  return { event, worked, started: event && name === 'SessionStart', dialog: event && name === 'Notification' };
 };
 
 /** Why a person must look at a session that is back, or null. */
@@ -103,9 +117,12 @@ const withPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | nul
 
 /**
  * The kind of a row whose session has no live pane, or null. A session that was back and worked is stopped now, as the table shows
- * it. One that did not work yet stays open.
+ * it. One that did not work yet stays open while the session of the factory runs. With no session, the table shows each worker as
+ * stopped, and the next `start` brings the session back.
  */
-const withoutPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null, run: RunState): NoPaneKind | null => {
+const withoutPane = (
+  row: RecoveryRow, record: RecoveryRecord, line: LastSeen | null, run: RunState, sessionRuns: boolean,
+): NoPaneKind | null => {
   switch (row.result) {
     case 'pending':
       return run === 'live' && !launchedByRun(row, record) ? 'not-started' : 'not-back';
@@ -116,7 +133,7 @@ const withoutPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | 
       return 'no-id';
     case 'back':
     case 'new':
-      return sinceLaunch(row, record, line).worked ? null : 'ended-early';
+      return !sessionRuns || sinceLaunch(row, record, line).worked ? null : 'ended-early';
     case 'stopped':
       return null;
     default: {
@@ -126,14 +143,20 @@ const withoutPane = (row: RecoveryRow, record: RecoveryRecord, line: LastSeen | 
   }
 };
 
-const openSessionOf = (row: RecoveryRow, record: RecoveryRecord, { paneId, line }: SessionNow, run: RunState): OpenSession | null => {
+const openSessionOf = (
+  row: RecoveryRow, record: RecoveryRecord, { paneId, line }: SessionNow, run: RunState, sessionRuns: boolean,
+): OpenSession | null => {
   const owner = { role: row.role, id: row.id };
   if (paneId === null) {
-    const kind = withoutPane(row, record, line, run);
+    const kind = withoutPane(row, record, line, run, sessionRuns);
     return kind === null ? null : { ...owner, kind };
   }
   const kind = withPane(row, record, line, run);
-  return kind === null ? null : { ...owner, kind, paneId };
+  if (kind === null) return null;
+  const session = { ...owner, kind, paneId };
+  if (kind !== 'waits' || !sinceLaunch(row, record, line).started) return session;
+  // A new conversation that started has nothing more to prove.
+  return { ...session, atInputBox: row.session_id === null ? null : doubtOf(row) };
 };
 
 /** The coordinator first, then the workers in the order of their ids. */
@@ -145,7 +168,7 @@ export const openSessionsOf = (record: RecoveryRecord, now: SessionsNow, run: Ru
   record.rows
     .flatMap((row) => {
       const session = row.role === roles.coordinator ? now.coordinator : now.workers.get(row.id) ?? null;
-      return session === null ? [] : openSessionOf(row, record, session, run) ?? [];
+      return session === null ? [] : openSessionOf(row, record, session, run, now.sessionRuns) ?? [];
     })
     .sort(order);
 

@@ -156,6 +156,10 @@ const readStartScreen = async (deps: Deps, paneId: string): Promise<StartScreen>
   return trustQuestion.question.test(state.text) || trustQuestion.choice.test(state.text) ? 'trust-question' : 'dialog';
 };
 
+/** True when the pane shows the input box and no dialog. A read that fails is false. */
+export const showsInputBox = async (deps: Deps, paneId: string): Promise<boolean> =>
+  await readStartScreen(deps, paneId) === 'prompt';
+
 /** True when the pane waits on a question about the folder of the session or an added folder. */
 export const showsTrustQuestion = async (deps: Deps, paneId: string): Promise<boolean> =>
   await readStartScreen(deps, paneId) === 'trust-question';

@@ -38,7 +38,7 @@ import {
 import { CLAUDE_ENV, lastEventOf, seedConversations } from '../helpers/conversation.js';
 import { gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
-import { recordedScreen } from '../helpers/screens.js';
+import { boxedScreen, recordedScreen } from '../helpers/screens.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { procStatPath, procStatText } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
@@ -2215,6 +2215,65 @@ describe('start:the recovery after a kill of the server', () => {
         expect(output.failed).toBe(false);
       });
 
+      /** The same node with this screen on each pane, as after a person pressed a key there. */
+      const showing = (deps: FakeDeps, screen: string): FakeDeps => ({
+        ...deps,
+        run: async (command, args, options) =>
+          command === 'tmux' && args[0] === 'capture-pane' ? ok({ exitCode: 0, stdout: screen, stderr: '' }) : deps.run(command, args, options),
+      });
+
+      /** The session wrote only its start, as after the answer of a session that got no line. */
+      const startedOnly = async (deps: FakeDeps, sessionId: string, marker: string): Promise<void> => {
+        const start = { kind: 'event', event: 'SessionStart', startSource: 'resume' } as const;
+        must(await writeLastSeen(deps, HOME, sessionId, start, marker));
+      };
+
+      /** A first start in which the coordinator waits at the folder question. */
+      const heldCoordinator = async (): Promise<Made> => {
+        const made = await seeded({
+          coordinator: 'owned', workers: [], coordinatorProgram: 'silent', tmux: { coordinatorScreen: recordedScreen('trust') },
+        });
+        await succeeded(made.deps);
+        made.deps.warned.splice(0);
+        return made;
+      };
+
+      it.each<[string, () => Promise<Made>, string, string]>([
+        ['worker', () => heldAlpha(recordedScreen('trust')), SESSION.alpha, 'alpha'],
+        ['coordinator', heldCoordinator, COORDINATOR_SESSION, 'demo'],
+      ])('exits 0 and names no %s whose pane shows the input box after an answer', async (_name, held, sessionId, marker) => {
+        const made = await held();
+        await startedOnly(made.deps, sessionId, marker);
+        const output = await succeeded(showing(made.deps, boxedScreen('❯\u00a0')));
+        expect([...made.deps.warned, ...output.warnings]).toEqual([]);
+        expect(output.failed).toBe(false);
+        expect(output.exitCode).toBeUndefined();
+        expect(made.tmux.typed()).toEqual([]);
+      });
+
+      it.each<[string, string, (deps: FakeDeps) => FakeDeps]>([
+        ['still shows a dialog', 'waits at a question', (deps) => showing(deps, recordedScreen('permission'))],
+        ['cannot be read', 'waits at a question', (deps) => ({
+          ...deps,
+          run: async (command, args, options) =>
+            command === 'tmux' && args[0] === 'capture-pane' ? failure('no answer') : deps.run(command, args, options),
+        })],
+      ])('keeps naming a worker and a coordinator while the pane %s', async (_name, words, seen) => {
+        const worker = await heldAlpha(recordedScreen('trust'));
+        await startedOnly(worker.deps, SESSION.alpha, 'alpha');
+        const workerOutput = await succeeded(seen(worker.deps));
+        expect(worker.deps.warned).toEqual([`alpha: ${words} in ${worker.pane}. Answer it there.`]);
+        expect(workerOutput.exitCode).toBe(exitCodeOf['not-ready']);
+
+        const coordinator = await heldCoordinator();
+        await startedOnly(coordinator.deps, COORDINATOR_SESSION, 'demo');
+        const output = await succeeded(seen(coordinator.deps));
+        expect([...coordinator.deps.warned, ...output.warnings]).toEqual([
+          expect.stringMatching(new RegExp(`^The coordinator: ${words} in %\\d+\\. Answer it there\\.$`)),
+        ]);
+        expect(output.exitCode).toBe(exitCodeOf['not-ready']);
+      });
+
       it('exits 0 for a worker at a question while the run of the record is at work', async () => {
         const made = await heldAlpha(recordedScreen('trust'));
         made.deps.seed(RECORD, `${JSON.stringify({ ...recordOf(made.deps), state: 'running', runner: RUNNER })}\n`);
@@ -2282,7 +2341,7 @@ describe('start:the recovery after a kill of the server', () => {
       ['a worker with no usable id', { pointers: { beta: null } }, undefined],
       ['workers that all wait at a question', { program: silent, tmux: { newPaneScreen: trust } }, exitCodeOf['not-ready']],
       ['a coordinator that waits at a question', {
-        workers: [], coordinatorProgram: 'silent', tmux: { coordinatorScreen: trust },
+        workers: [], coordinatorProgram: 'silent', tmux: { coordinatorScreen: recordedScreen('trust') },
       }, exitCodeOf['not-ready']],
       ['one worker that waits and one that failed', {
         program: async (wait) => { if (wait.resumeId === SESSION.beta) await endsPane(wait); },

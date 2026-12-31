@@ -89,7 +89,8 @@ const recoveryWarnings = async (deps: Deps, home: string, facts: NodeFacts): Pro
   const unchecked = coordinator === null || coordinator.ok
     ? []
     : [displayLine(openSessionText.coordinatorUnchecked(record.command, coordinator.error.message))];
-  const now = { coordinator: coordinator?.ok === true ? coordinator.value : null, workers: workersNow(facts) };
+  const seen = coordinator?.ok === true ? coordinator.value : null;
+  const now = { coordinator: seen, workers: workersNow(facts), sessionRuns: running };
   const open = await openSessionsNow(deps, home, record, now, run);
   const context = { command: record.command, run, sessionRuns: running, coordinatorRemedy: coordinatorEndedRemedy(node, home) };
   return [...unchecked, ...openSessionWarnings(open, context)];

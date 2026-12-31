@@ -2,6 +2,7 @@ import type { CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { roles } from '../names.js';
+import { showsInputBox } from './confirm.js';
 import { readOwnCoordinatorSession, readOwnLastSeen } from './last-seen.js';
 import { listPanes, readCoordinatorPane } from './panes.js';
 import { openSessionsOf, type OpenSession, type RunState, type SessionNow, type SessionsNow } from './recovery-open.js';
@@ -45,14 +46,29 @@ export const workersNow = async (
   return ok(now);
 };
 
-/** The open sessions of the record (`openSessionsOf`). A stop mark closes the row of a worker, and so does a damaged mark. */
+/**
+ * The session as one look at its pane leaves it, or null for closed. Only a session with `atInputBox` gets the look. A dialog, and
+ * a read that fails, leave it as it is.
+ */
+const afterLook = async (deps: Deps, session: OpenSession): Promise<OpenSession | null> => {
+  if (!('atInputBox' in session) || session.atInputBox === undefined) return session;
+  if (!(await showsInputBox(deps, session.paneId))) return session;
+  const { atInputBox, ...held } = session;
+  return atInputBox === null ? null : { ...held, kind: atInputBox };
+};
+
+/**
+ * The open sessions of the record (`openSessionsOf`). A stop mark closes the row of a worker, and so does a damaged mark. An
+ * answered question closes with a look at the pane (`afterLook`).
+ */
 export const openSessionsNow = async (
   deps: Deps, home: string, record: RecoveryRecord, now: SessionsNow, run: RunState,
 ): Promise<readonly OpenSession[]> => {
   const open: OpenSession[] = [];
   for (const session of openSessionsOf(record, now, run)) {
     if (session.role === roles.worker && (await readStopMark(deps, home, session.id)).kind !== 'none') continue;
-    open.push(session);
+    const seen = await afterLook(deps, session);
+    if (seen !== null) open.push(seen);
   }
   return open;
 };

@@ -359,7 +359,9 @@ const heldSessions = async (
   if (!coordinator.ok) deps.warn(openSessionText.coordinatorUnchecked(record.command, coordinator.error.message));
   const workers = await workersNow(deps, home, node, ids);
   // A list of the panes that can not be read is named by the check of the workers.
-  const now = { coordinator: coordinator.ok ? coordinator.value : null, workers: workers.ok ? workers.value : new Map() };
+  const now = {
+    coordinator: coordinator.ok ? coordinator.value : null, workers: workers.ok ? workers.value : new Map(), sessionRuns: true,
+  };
   const open = await openSessionsNow(deps, home, record, now, run);
   return open.flatMap((session) => (session.kind === 'waits' || session.kind === 'unconfirmed' ? [session] : []));
 };

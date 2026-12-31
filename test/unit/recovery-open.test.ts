@@ -56,15 +56,19 @@ const nowOf = ({ pane, event, source, finished }: Case): SessionNow => ({
 const linesOf = (given: Case): readonly string[] => {
   const run = given.run ?? 'ended';
   const command = given.command ?? 'start';
-  const open = openSessionsOf(recordOf([row(given.row)], command), { coordinator: null, workers: new Map([['beta', nowOf(given)]]) }, run);
-  return openSessionWarnings(open, { command, run, sessionRuns: given.sessionRuns ?? true, coordinatorRemedy: REMEDY }).slice(1);
+  const sessionRuns = given.sessionRuns ?? true;
+  const now = { coordinator: null, workers: new Map([['beta', nowOf(given)]]), sessionRuns };
+  const open = openSessionsOf(recordOf([row(given.row)], command), now, run);
+  return openSessionWarnings(open, { command, run, sessionRuns, coordinatorRemedy: REMEDY }).slice(1);
 };
 
 /** The same for the row of the coordinator. */
 const coordinatorLines = (given: Case): readonly string[] => {
   const run = given.run ?? 'ended';
-  const open = openSessionsOf(recordOf([coordinator(given.row)]), { coordinator: nowOf(given), workers: new Map() }, run);
-  return openSessionWarnings(open, { command: 'start', run, sessionRuns: given.sessionRuns ?? true, coordinatorRemedy: REMEDY }).slice(1);
+  const sessionRuns = given.sessionRuns ?? true;
+  const now = { coordinator: nowOf(given), workers: new Map(), sessionRuns };
+  const open = openSessionsOf(recordOf([coordinator(given.row)]), now, run);
+  return openSessionWarnings(open, { command: 'start', run, sessionRuns, coordinatorRemedy: REMEDY }).slice(1);
 };
 
 describe('an open row and its line', () => {
@@ -94,7 +98,6 @@ describe('an open row and its line', () => {
     ['a session that was back, lost its pane and never worked', { row: { result: 'back' } }, 'beta: not back. Start it with "factory worker resume beta".'],
     ['a session that only started and lost its pane', { row: unproven, event: ['SessionStart', 60] }, 'beta: not back. Start it with "factory worker resume beta".'],
     ['a new conversation that lost its pane before it worked', { row: newConversation }, 'beta: not back. Start it with "factory worker resume beta".'],
-    ['a new conversation that lost its pane and its session', { row: newConversation, sessionRuns: false }, 'beta: not back. Run "factory start" to try again.'],
     ['a launch of the live run that was back and lost its pane', { row: { result: 'back' }, run: 'live' }, 'beta: not back.'],
     [
       'a launch that was back and lost its pane, in a run that cannot be checked', { row: { result: 'back' }, run: 'unchecked' },
@@ -117,10 +120,6 @@ describe('an open row and its line', () => {
     ['a coordinator that waits', { row: { result: 'waits' }, pane: '%1' }, 'The coordinator: waits at a question in %1. Answer it there.'],
     ['a coordinator with a line with no proof', { row: unproven, pane: '%1' }, 'The coordinator: no event shows that the line to continue arrived. Look at %1.'],
     ['a coordinator that was back and ended before it worked', { row: { result: 'back' } }, `The coordinator: has ended. ${REMEDY}`],
-    [
-      'a new coordinator that lost its pane and its session', { row: newConversation, sessionRuns: false },
-      'The coordinator: not back. Run "factory start" to try again.',
-    ],
   ])('%s', (_name, given, line) => {
     expect(coordinatorLines(given)).toEqual([line]);
   });
@@ -184,6 +183,9 @@ describe('rows that are not open', () => {
     ['back, worked, started again and then lost its pane', { row: { result: 'back' }, event: ['SessionStart', 90], source: 'resume', finished: 60 }],
     ['new, got a prompt and then lost its pane', { row: newConversation, event: ['UserPromptSubmit', 60] }],
     ['stopped with no pane', { row: { result: 'stopped' } }],
+    ['back and lost its pane with the session', { row: { result: 'back' }, sessionRuns: false }],
+    ['back with a line with no proof, and lost its pane with the session', { row: unproven, sessionRuns: false }],
+    ['new and lost its pane with the session', { row: newConversation, sessionRuns: false }],
   ])('%s', (_name, given) => {
     expect(linesOf(given)).toEqual([]);
   });
@@ -201,7 +203,7 @@ describe('rows that are not open', () => {
   });
 
   it('a row of a worker with no record now', () => {
-    expect(openSessionsOf(recordOf([row(), coordinator()]), { coordinator: null, workers: new Map() }, 'ended')).toEqual([]);
+    expect(openSessionsOf(recordOf([row(), coordinator()]), { coordinator: null, workers: new Map(), sessionRuns: true }, 'ended')).toEqual([]);
   });
 });
 
@@ -209,7 +211,7 @@ describe('the first warning', () => {
   const gone: SessionNow = { paneId: null, line: null };
   const warningsFor = (ids: readonly string[], run: RunState, command: RecoveryRecord['command']): readonly string[] => {
     const workers = new Map(ids.map((id) => [id, gone]));
-    const open = openSessionsOf(recordOf(ids.map((id) => row({ id })), command), { coordinator: null, workers }, run);
+    const open = openSessionsOf(recordOf(ids.map((id) => row({ id })), command), { coordinator: null, workers, sessionRuns: true }, run);
     return openSessionWarnings(open, { command, run, sessionRuns: true, coordinatorRemedy: REMEDY });
   };
 
@@ -228,7 +230,7 @@ describe('the first warning', () => {
 
   it('names the coordinator first, then the workers in the order of their ids', () => {
     const workers = new Map([['delta', gone], ['beta', gone]]);
-    const open = openSessionsOf(recordOf([row({ id: 'delta' }), row(), coordinator()]), { coordinator: gone, workers }, 'ended');
+    const open = openSessionsOf(recordOf([row({ id: 'delta' }), row(), coordinator()]), { coordinator: gone, workers, sessionRuns: true }, 'ended');
     expect(open.map(({ id }) => id)).toEqual(['node', 'beta', 'delta']);
   });
 });
