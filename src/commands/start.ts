@@ -245,7 +245,7 @@ interface RunningSession {
   readonly withoutPane: readonly string[];
   /** The workers of `withoutPane` that a stop mark holds. */
   readonly stopped: readonly string[];
-  /** True when the program of the coordinator pane has ended. */
+  /** True when the program of the coordinator pane has ended, or the session has no coordinator pane. */
   readonly ended: boolean;
   readonly second: SecondStart;
 }
@@ -476,10 +476,10 @@ export const coordinatorEndedRemedy = (id: string, home: string): string =>
   `Remove the session with "${commandLine(killSessionArgs(id))}". ` +
   `Then run "${commandText(commands.start)} ${flagText(flags.home)} ${shellWord(home)}" again.`;
 
-/** The warning for a session whose coordinator pane stays after its program ended, with the remedy. A reboot gives the same lines. */
+/** The warning for a coordinator that has ended, with the remedy. Its pane can be there or be gone. A reboot gives the same lines. */
 export const coordinatorEndedLines = (id: string, home: string): readonly OutLine[] => [
   { level: 'warn', text: `The ${roles.coordinator} of the session ${id} has ended.` },
-  text(`The window ${tmuxNames.windowView} shows why. ${coordinatorEndedRemedy(id, home)}`),
+  text(`If its pane is still there, the window ${tmuxNames.windowView} shows why. ${coordinatorEndedRemedy(id, home)}`),
 ];
 
 /** The last line of the output: where the person is now, or how to get to the session. */

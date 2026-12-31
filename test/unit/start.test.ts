@@ -218,6 +218,9 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
   return { deps: withCoordinator(deps, config.core.node.id, setup.coordinatorProgram), tmux: log };
 };
 
+/** The line under the warning about a coordinator that has ended, with a pane or with none. */
+const ENDED_REMEDY = 'If its pane is still there, the window view shows why. ' +
+  'Remove the session with "tmux kill-session -t =demo". Then run "factory start --home /w/node" again.';
 const homeTrustRecord = `${RUNTIME_DIR}/home-trust-done`;
 const homeTrustRemedy = `Run "claude" once in ${HOME} and answer yes there if you trust the folder.`;
 const startFactory = async (deps: FakeDeps, options: Partial<StartOptions> = {}) =>
@@ -648,8 +651,7 @@ describe('start:a session that runs already', () => {
     const warning = output.lines.find((line) => line.level === 'warn');
     expect(warning?.text).toBe('The coordinator of the session demo has ended.');
     const remedy = output.lines.map((line) => line.text).join('\n');
-    expect(remedy).toContain('"tmux kill-session -t =demo"');
-    expect(remedy).toContain('"factory start --home /w/node"');
+    expect(remedy).toContain(ENDED_REMEDY);
     expect(output.json).toEqual({
       schema: 'factory.start/v1',
       session: 'demo',
@@ -2467,7 +2469,9 @@ describe('start:the recovery after a kill of the server', () => {
         const made = await openCoordinator();
         await made.deps.run('tmux', ['kill-pane', '-t', made.pane]);
         const output = await succeeded(made.deps);
-        expect(output.lines.map((line) => line.text)).toContain('The coordinator of the session demo has ended.');
+        const lines = output.lines.map((line) => line.text);
+        expect(lines).toContain('The coordinator of the session demo has ended.');
+        expect(lines).toContain(ENDED_REMEDY);
         expect(output.json).toMatchObject({ started: false, coordinatorEnded: true });
         expect(output.failed).toBe(true);
         expect(newSessions(made.tmux)).toBe(1);

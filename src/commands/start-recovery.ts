@@ -326,7 +326,7 @@ export interface RunningRequest {
 export interface RunningStart extends RunningRequest {
   /** The recorded workers with no live pane and no stop mark. */
   readonly idle: readonly string[];
-  /** True when the program of the coordinator pane has ended. */
+  /** True when the program of the coordinator pane has ended, or the session has no coordinator pane. */
   readonly coordinatorEnded: boolean;
 }
 
