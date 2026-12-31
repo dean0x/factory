@@ -1860,18 +1860,60 @@ describe('worker stop: the stop mark', () => {
     expect(atSignal).toEqual([false]);
   });
 
-  it('stays a success when the mark can not be written, and warns that the next start starts the worker', async () => {
-    const made = await running();
-    const output = await stopped({ ...made, deps: withFailingWrites(made.deps, (path) => path === STOP_MARK) });
+  const MARK_FILE = '/w/node/.factory/workers/alpha/stopped';
+  const NOT_WRITTEN = `cannot write ${MARK_FILE}: disk full. The worker alpha has no stop mark, so "factory reboot", or ` +
+    '"factory start" after the tmux session of the node ended, starts it again. To keep it stopped, correct the cause ' +
+    'that the error names, then run "factory worker stop alpha" again.';
+
+  /** A successful stop with one warning. */
+  const stoppedWithWarning = async (made: Made, warning: string): Promise<void> => {
+    const output = await stopped(made);
     expect(output.failed).toBe(false);
     expect(made.deps.terminated).toEqual([ALPHA_PID]);
-    expect(output.warnings.join('\n')).toContain('The next "factory start" starts the worker alpha again.');
+    expect(output.warnings).toEqual([warning]);
+  };
+
+  it('says that the worker can start again when no mark holds, and a second stop writes the mark', async () => {
+    const made = await running();
+
+    await stoppedWithWarning({ ...made, deps: withFailingWrites(made.deps, (path) => path === MARK_FILE) }, NOT_WRITTEN);
+
+    expect((await stopped(made)).warnings).toEqual([]);
+    expect(await readStopMark(made.deps, HOME, 'alpha')).toEqual({ kind: 'stopped' });
+  });
+
+  it('says that the worker is marked, but that a power loss can remove the mark, when the mark is on the disk', async () => {
+    const made = await running();
+    // The new text is in the file, and only the flush of the folder fails.
+    const deps: FakeDeps = { ...made.deps, fs: { ...made.deps.fs, writeTextAtomic: async (path, text, mode, sync) => {
+      const written = await made.deps.fs.writeTextAtomic(path, text, mode, sync);
+      return path === MARK_FILE ? failure(`cannot write ${path}: the folder was not flushed`) : written;
+    } } };
+
+    await stoppedWithWarning(
+      { ...made, deps },
+      `cannot write ${MARK_FILE}: the folder was not flushed. The worker alpha is marked as stopped, but a power loss can ` +
+        'remove the mark. To make the mark safe, correct the cause that the error names, then run ' +
+        '"factory worker stop alpha" again.',
+    );
+  });
+
+  it('says that the worker counts as stopped while the mark is damaged', async () => {
+    const made = await running();
+    made.deps.seedDir(MARK_FILE);
+
+    await stoppedWithWarning(
+      made,
+      `cannot write ${MARK_FILE}: EISDIR. The worker alpha counts as stopped because of the stop mark ${MARK_FILE}: ` +
+        'it is not a file. While this fault stays, "factory start" and "factory reboot" leave it stopped. To keep it ' +
+        'stopped, correct the cause that the error names, then run "factory worker stop alpha" again.',
+    );
   });
 
   it('warns about a mark that can not be written after a pane that does not close', async () => {
     const made = await running({ tmux: { panes: [alphaPane()], failing: 'kill-pane' } });
-    await stopFailed({ ...made, deps: withFailingWrites(made.deps, (path) => path === STOP_MARK) });
-    expect(made.deps.warned.join('\n')).toContain('The next "factory start" starts the worker alpha again.');
+    await stopFailed({ ...made, deps: withFailingWrites(made.deps, (path) => path === MARK_FILE) });
+    expect(made.deps.warned).toEqual([NOT_WRITTEN]);
   });
 });
 

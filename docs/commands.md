@@ -793,7 +793,7 @@ A stop that fails writes no mark, with two cases:
 - A worker that stops itself gets the mark before the signal.
 - If the program ends but its pane cannot be closed, the command writes the mark and then gives the error.
 
-If a pane whose program had already ended cannot be closed, the command gives an error and writes no mark. If the mark cannot be written, the stop still counts and the exit code stays 0. A warning says that the next `factory start` starts the worker again.
+If a pane whose program had already ended cannot be closed, the command gives an error and writes no mark. If the mark cannot be written, the stop still counts and the exit code stays 0. A warning then says what is left: a mark that a power loss can remove, a damaged mark, or no mark. With no mark, `factory reboot`, or `factory start` after the tmux session ended, starts the worker again. To keep the worker stopped, correct the cause that the warning names. Then run `factory worker stop ID` again.
 
 ### Resume a worker
 
